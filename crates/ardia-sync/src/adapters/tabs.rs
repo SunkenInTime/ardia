@@ -15,7 +15,7 @@ use ardia_state::sync_api::{DeviceKind, device_label, device_symbol};
 
 pub use ardia_sync_protocol::tabs::{
     MAX_DEVICE_TABS, MAX_SENT_TITLE, MAX_SENT_URL, RECEIVED_KEPT_MS,
-    SEND_LIFETIME_MS as SEND_KEPT_MS, is_web_page_url, sendable_url,
+    SEND_LIFETIME_MS as SEND_KEPT_MS, is_web_url, sendable_url,
 };
 pub const SHOW_TAB_ACTION: &str = "showSyncedTab:";
 
@@ -95,7 +95,7 @@ pub fn device_tabs_value(state: &BrowserState, profile: &ProfileId, name: &str) 
             t.profile_id == *profile
                 && t.pin.is_none()
                 && !t.page.is_asleep()
-                && is_web_page_url(&t.url)
+                && is_web_url(&t.url)
                 && state
                     .windows
                     .get(&t.window_id)

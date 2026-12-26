@@ -1,3 +1,7 @@
+const STEP: f64 = 28.0;
+const MOST_STEPS: u8 = 64;
+const ROUNDING: f64 = 2.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f64,
@@ -27,6 +31,13 @@ impl Rect {
             && self.h.is_finite()
             && self.w > 0.0
             && self.h > 0.0
+    }
+
+    fn covers_exactly(self, other: Rect) -> bool {
+        (self.x - other.x).abs() <= ROUNDING
+            && (self.y - other.y).abs() <= ROUNDING
+            && (self.w - other.w).abs() <= ROUNDING
+            && (self.h - other.h).abs() <= ROUNDING
     }
 }
 
@@ -115,6 +126,42 @@ pub fn fit_on_displays(
     let screens = displays.iter().map(|display| display.bounds);
     let keep = holds_most(frame, screens, target);
     Some((target, placed(frame, keep, displays[target].visible)))
+}
+
+pub fn shifted_from(source: Rect, shift: [f64; 2], visible: Rect) -> Rect {
+    let along = |by: f64, end: f64, last: f64| by.min(last - end).max(0.0);
+    let right = along(shift[0], source.x + source.w, visible.x + visible.w);
+    let down = along(shift[1], source.y + source.h, visible.y + visible.h);
+    Rect {
+        x: source.x + right,
+        y: source.y + down,
+        ..source
+    }
+}
+
+fn stops(at: f64, start: f64, last: f64) -> Vec<f64> {
+    let steps = |from: f64| (0..MOST_STEPS).map(move |n| from + f64::from(n) * STEP);
+    let onward = steps(at).take_while(|stop| *stop <= last);
+    let wrapped = steps(start).take_while(|stop| *stop + STEP <= at);
+    onward.chain(wrapped).collect()
+}
+
+pub fn beside(frame: Rect, open: &[Rect], visible: Rect) -> Rect {
+    let free = |spot: Rect| !open.iter().any(|other| other.covers_exactly(spot));
+    if free(frame) {
+        return frame;
+    }
+    let xs = stops(frame.x, visible.x, visible.x + visible.w - frame.w);
+    let ys = stops(frame.y, visible.y, visible.y + visible.h - frame.h);
+    (0..xs.len())
+        .flat_map(|across| (0..ys.len()).map(move |down| (across + down, down)))
+        .map(|(across, down)| Rect {
+            x: xs[across % xs.len()],
+            y: ys[down],
+            ..frame
+        })
+        .find(|spot| visible.holds(*spot) && free(*spot))
+        .unwrap_or(frame)
 }
 
 #[cfg(test)]
@@ -240,5 +287,171 @@ mod tests {
             }
         }
         assert!(checked > 10_000);
+    }
+
+    const SCREEN: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1920.0,
+        h: 1040.0,
+    };
+
+    fn moved(frame: Rect, x: f64, y: f64) -> Rect {
+        rect(frame.x + x, frame.y + y, frame.w, frame.h)
+    }
+
+    #[test]
+    fn a_window_exactly_on_another_one_opens_further_down_and_to_the_right() {
+        let open = rect(320.0, 110.0, 1280.0, 820.0);
+        assert_eq!(beside(open, &[open], SCREEN), moved(open, STEP, STEP));
+        for rounded in [moved(open, 1.0, -1.0), rect(319.4, 110.6, 1281.3, 818.7)] {
+            assert_eq!(beside(open, &[rounded], SCREEN), moved(open, STEP, STEP));
+        }
+        for scale in [1.25, 1.5, 1.75, 2.0, 3.0] {
+            let pixels = |v: f64| (v * scale).round() / scale;
+            let wanted = rect(33.3, 47.7, 1101.1, 703.9);
+            let live = rect(
+                pixels(wanted.x),
+                pixels(wanted.y),
+                pixels(wanted.w),
+                pixels(wanted.h),
+            );
+            assert_eq!(beside(wanted, &[live], SCREEN), moved(wanted, STEP, STEP));
+        }
+    }
+
+    #[test]
+    fn a_new_window_keeps_the_size_and_shifts_only_as_far_as_there_is_room() {
+        let monitor = rect(1920.0, 31.0, 1920.0, 1049.0);
+        let shift = [29.0, 29.0];
+        let from = |source: Rect| shifted_from(source, shift, monitor);
+        let small = rect(1980.0, 71.0, 560.0, 460.0);
+        assert_eq!(from(small), moved(small, 29.0, 29.0));
+        assert_eq!(from(monitor), monitor);
+        let nearly = rect(1920.0, 31.0, 1920.0, 1040.0);
+        assert_eq!(from(nearly), moved(nearly, 0.0, 9.0));
+        let tall = rect(2020.0, 31.0, 640.0, 1049.0);
+        assert_eq!(from(tall), moved(tall, 29.0, 0.0));
+        let behind_the_dock = rect(1920.0, 31.0, 1920.0, 1052.0);
+        assert_eq!(from(behind_the_dock), behind_the_dock);
+        let hanging_over = rect(3600.0, 900.0, 900.0, 700.0);
+        assert_eq!(from(hanging_over), hanging_over);
+        let wrapped = shifted_from(small, [-1000.0, 29.0], monitor);
+        assert_eq!(wrapped, moved(small, 0.0, 29.0));
+    }
+
+    #[test]
+    fn a_window_that_only_overlaps_another_one_stays() {
+        let wanted = rect(320.0, 110.0, 1280.0, 820.0);
+        assert_eq!(beside(wanted, &[], SCREEN), wanted);
+        for other in [
+            moved(wanted, 3.0, 0.0),
+            moved(wanted, 0.0, -3.0),
+            rect(320.0, 110.0, 1280.0, 700.0),
+            rect(320.0, 110.0, 900.0, 820.0),
+            SCREEN,
+        ] {
+            assert_eq!(beside(wanted, &[other], SCREEN), wanted, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn every_window_opened_at_one_place_gets_a_free_spot_until_the_screen_is_full() {
+        let screens = [
+            (SCREEN, rect(320.0, 110.0, 1280.0, 820.0)),
+            (
+                rect(0.0, 0.0, 1440.0, 852.0),
+                rect(80.0, 16.0, 1280.0, 820.0),
+            ),
+            (
+                rect(-2560.0, -300.0, 2560.0, 1400.0),
+                rect(-1900.0, 0.0, 1200.0, 800.0),
+            ),
+            (
+                rect(0.0, 0.0, 1300.0, 820.0),
+                rect(10.0, 0.0, 1280.0, 820.0),
+            ),
+        ];
+        for (screen, wanted) in screens {
+            let mut open = vec![wanted];
+            loop {
+                let spot = beside(wanted, &open, screen);
+                if spot == wanted {
+                    break;
+                }
+                assert!(screen.holds(spot), "{spot:?} leaves {screen:?}");
+                assert_eq!((spot.w, spot.h), (wanted.w, wanted.h));
+                for other in &open {
+                    let apart = (spot.x - other.x).abs().max((spot.y - other.y).abs());
+                    assert!(apart >= STEP, "{spot:?} lies on {other:?}");
+                }
+                open.push(spot);
+            }
+            let across = stops(wanted.x, screen.x, screen.x + screen.w - wanted.w);
+            let down = stops(wanted.y, screen.y, screen.y + screen.h - wanted.h);
+            assert_eq!(open.len(), across.len() * down.len(), "{screen:?}");
+        }
+    }
+
+    #[test]
+    fn six_windows_fill_three_places_across_and_two_down_and_a_seventh_stays() {
+        let screen = rect(0.0, 0.0, 1340.0, 850.0);
+        let wanted = rect(0.0, 0.0, 1280.0, 820.0);
+        let mut open: Vec<Rect> = Vec::new();
+        for _ in 0..6 {
+            open.push(beside(wanted, &open, screen));
+        }
+        let places: Vec<_> = open.iter().map(|spot| (spot.x, spot.y)).collect();
+        assert_eq!(
+            places,
+            [
+                (0.0, 0.0),
+                (28.0, 28.0),
+                (28.0, 0.0),
+                (56.0, 28.0),
+                (56.0, 0.0),
+                (0.0, 28.0)
+            ]
+        );
+        assert_eq!(beside(wanted, &open, screen), wanted);
+        open.remove(4);
+        assert_eq!(beside(wanted, &open, screen), moved(wanted, 56.0, 0.0));
+    }
+
+    #[test]
+    fn a_window_at_the_edge_wraps_around_and_one_without_room_stays() {
+        let corner = rect(640.0, 220.0, 1280.0, 820.0);
+        assert_eq!(
+            beside(corner, &[corner], SCREEN),
+            rect(0.0, 0.0, 1280.0, 820.0)
+        );
+        assert_eq!(beside(SCREEN, &[SCREEN], SCREEN), SCREEN);
+        let larger = rect(-10.0, -10.0, 3000.0, 2000.0);
+        assert_eq!(beside(larger, &[larger], SCREEN), larger);
+    }
+
+    #[test]
+    fn a_window_hanging_over_the_edge_steps_back_inside_the_screen() {
+        for hanging in [
+            rect(-400.0, 100.0, 1000.0, 700.0),
+            rect(1500.0, 100.0, 1000.0, 700.0),
+            rect(300.0, 900.0, 1000.0, 700.0),
+        ] {
+            assert_eq!(beside(hanging, &[], SCREEN), hanging);
+            let spot = beside(hanging, &[hanging], SCREEN);
+            assert!(SCREEN.holds(spot), "{hanging:?} -> {spot:?}");
+        }
+    }
+
+    #[test]
+    fn closing_and_reopening_a_window_never_makes_it_creep() {
+        let other = rect(320.0, 110.0, 1280.0, 820.0);
+        let first = beside(other, &[other], SCREEN);
+        let mut place = first;
+        for round in 0..10 {
+            let open = if round % 2 == 0 { vec![other] } else { vec![] };
+            place = beside(place, &open, SCREEN);
+            assert_eq!(place, first, "round {round}");
+        }
     }
 }

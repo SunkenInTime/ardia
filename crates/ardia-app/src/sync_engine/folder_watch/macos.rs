@@ -1,4 +1,4 @@
-use super::tests::enabled_engine;
+use super::tests::{enabled_engine, only_regular_cycles, test_engine};
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -92,4 +92,39 @@ fn failed_switch_to_a_new_folder_drops_the_old_stream_and_retries() {
     assert_eq!(follower.follow(Some(old_folder)), Followed::Started);
     assert_eq!(follower.follow(None), Followed::Idle);
     assert!(!watcher.watching());
+}
+
+#[test]
+fn every_dropped_batch_of_changes_starts_a_sync_cycle_long_before_the_regular_one() {
+    const MUST_SCAN: u32 = 0x1;
+    let data = tempfile::tempdir().unwrap();
+    let place = tempfile::tempdir().unwrap();
+    let folder = place.path().join("Ardia Sync");
+    let (_store, engine) = test_engine(data.path(), "Flooded");
+    engine.turn_on(&folder.to_string_lossy()).unwrap();
+    engine.run_cycle_now(false, false);
+    let watcher = SyncFolderWatch::watcher(&Arc::downgrade(&engine));
+    watcher.watch(vec![folder.to_string_lossy().into_owned()]);
+    assert!(watcher.watching());
+    watcher.detach_stream();
+    let (cycles, regular) = only_regular_cycles(&engine);
+    let real = std::fs::canonicalize(&folder).unwrap();
+    for batch in 1..=3u64 {
+        let (done, handled) = std::sync::mpsc::channel();
+        watcher.deliver_on_its_queue(vec![(real.clone(), MUST_SCAN)], move || {
+            done.send(()).unwrap();
+        });
+        handled.recv_timeout(Duration::from_secs(60)).unwrap();
+        let looking = engine.once_the_loop_rests();
+        assert_eq!(looking.cycles, cycles + batch - 1);
+        let soon = looking.wakes_in.expect("sync is on");
+        assert!(soon < regular, "batch {batch} asks for no look");
+        engine.move_the_clock(soon);
+        assert_eq!(
+            engine.once_the_loop_rests().cycles,
+            cycles + batch,
+            "batch {batch} was taken for old news"
+        );
+    }
+    engine.shutdown();
 }

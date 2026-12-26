@@ -292,15 +292,6 @@ pub fn track_release_notes(
     }
 }
 
-pub fn track_app_version(
-    saved: Option<ReleaseNotesDoc>,
-    version: &str,
-    has_saved_session: bool,
-    now: Millis,
-) -> ReleaseNotesDoc {
-    track_release_notes(saved, version, has_saved_session, now).doc
-}
-
 pub fn check_in_due(trial_started: Option<Millis>, done: Option<Millis>, now: Millis) -> bool {
     matches!((trial_started, done), (Some(start), None) if now.saturating_sub(start) >= CHECK_IN_AFTER_MS)
 }
@@ -375,6 +366,7 @@ pub fn sharing_patch(
         return patch;
     }
     patch.insert("sharing".into(), json!(on));
+    patch.insert("epoch".into(), Value::Null);
     if on {
         let id = current
             .get("installId")
@@ -383,6 +375,7 @@ pub fn sharing_patch(
             .map_or_else(install_id, str::to_owned);
         patch.insert("installId".into(), json!(id));
         patch.insert("crashCursor".into(), json!(now));
+        patch.insert("crashesSince".into(), json!(now));
         patch.insert("lastVersion".into(), json!(app_version));
         patch.insert("settingsDay".into(), Value::Null);
         patch.insert("sessionOpen".into(), json!(true));
@@ -575,30 +568,6 @@ pub fn inspect_ntp_extras(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LoadedNtpExtras {
-    pub extras: NtpExtras,
-    pub updated: bool,
-}
-
-pub fn load_ntp_extras_with_update(
-    dir: &DataDir,
-    app_version: &str,
-    has_saved_session: bool,
-    now: Millis,
-) -> LoadedNtpExtras {
-    let inspected = inspect_ntp_extras(dir, app_version, has_saved_session, now);
-    let saved = if inspected.release_notes.needs_save {
-        save_release_notes(dir, &inspected.release_notes.doc)
-    } else {
-        true
-    };
-    LoadedNtpExtras {
-        extras: inspected.extras,
-        updated: inspected.release_notes.updated && saved,
-    }
-}
-
 pub fn persist_change(
     dir: &DataDir,
     change: NtpExtrasChange,
@@ -655,18 +624,19 @@ mod tests {
 
     #[test]
     fn release_notes_are_pending_only_after_an_update_with_notes_and_expire_after_a_day() {
-        let fresh = track_app_version(None, "1.0", true, 100);
+        let fresh = track_release_notes(None, "1.0", true, 100).doc;
         assert_eq!(
             fresh.pending.as_ref().map(|p| p.version.as_str()),
             Some("1.0")
         );
-        let none = track_app_version(None, "0.2.49", true, 100);
+        let none = track_release_notes(None, "0.2.49", true, 100).doc;
         assert_eq!(none.pending, None);
-        let first_launch = track_app_version(None, "1.0", false, 100);
+        let first_launch = track_release_notes(None, "1.0", false, 100).doc;
         assert_eq!(first_launch.pending, None);
-        let later = track_app_version(Some(fresh.clone()), "1.0", true, 100 + POSTCARD_MS + 1);
+        let later =
+            track_release_notes(Some(fresh.clone()), "1.0", true, 100 + POSTCARD_MS + 1).doc;
         assert_eq!(later.pending, None);
-        let same_day = track_app_version(Some(fresh), "1.0", true, 200);
+        let same_day = track_release_notes(Some(fresh), "1.0", true, 200).doc;
         assert!(same_day.pending.is_some());
     }
 
@@ -692,12 +662,15 @@ mod tests {
         let (root, dir) = temp();
         std::fs::write(
             root.join(TELEMETRY_DOC),
-            r#"{"sharing":false,"installId":"abc","crashCursor":1,"version":2}"#,
+            r#"{"sharing":false,"installId":"abc","crashCursor":1,"crashesSince":1,"epoch":"old","version":2}"#,
         )
         .expect("write");
         assert!(set_sharing(&dir, true, 50, "9.9", || "fresh".into()));
         let doc = load_telemetry_doc(&dir);
         assert_eq!(doc.get("installId").and_then(Value::as_str), Some("abc"));
+        assert_eq!(doc.get("crashCursor"), Some(&json!(50)));
+        assert_eq!(doc.get("crashesSince"), Some(&json!(50)));
+        assert_eq!(doc.get("epoch"), Some(&Value::Null), "a new period");
         assert_eq!(
             load_telemetry(&dir),
             TelemetryChoice {
@@ -708,7 +681,7 @@ mod tests {
         );
         assert!(record_check_in_done(&dir, 70));
         assert_eq!(load_check_in(&dir).done, Some(70));
-        let tracked = track_app_version(None, "1.0", true, 5);
+        let tracked = track_release_notes(None, "1.0", true, 5).doc;
         assert!(save_release_notes(&dir, &tracked));
         persist_change(
             &dir,
@@ -785,13 +758,14 @@ mod tests {
                 version_tracked: false,
             },
         ));
-        let to_real_030 = load_ntp_extras_with_update(&dir, "0.3.0", true, 100);
-        assert!(to_real_030.updated);
+        let to_real_030 = inspect_release_notes(&dir, "0.3.0", true, 100);
+        assert!(to_real_030.updated && to_real_030.needs_save);
+        assert!(save_release_notes(&dir, &to_real_030.doc));
         let saved = load_release_notes(&dir).expect("saved");
         assert_eq!(saved.last_version, "0.3.0");
         assert!(saved.version_tracked);
-        let repeat_030 = load_ntp_extras_with_update(&dir, "0.3.0", true, 200);
-        assert!(!repeat_030.updated);
+        let repeat_030 = inspect_release_notes(&dir, "0.3.0", true, 200);
+        assert!(!repeat_030.updated && !repeat_030.needs_save);
 
         assert!(save_release_notes(
             &dir,
@@ -801,35 +775,37 @@ mod tests {
                 version_tracked: false,
             },
         ));
-        let to_nightly = load_ntp_extras_with_update(&dir, "0.2.50-nightly.4", true, 300);
-        assert!(to_nightly.updated);
+        let to_nightly = inspect_release_notes(&dir, "0.2.50-nightly.4", true, 300);
+        assert!(to_nightly.updated && to_nightly.needs_save);
+        assert!(save_release_notes(&dir, &to_nightly.doc));
         assert_eq!(
             load_release_notes(&dir).map(|doc| (doc.last_version, doc.version_tracked)),
             Some(("0.2.50-nightly.4".into(), true))
         );
-        let repeat_nightly = load_ntp_extras_with_update(&dir, "0.2.50-nightly.4", true, 400);
-        assert!(!repeat_nightly.updated);
+        let repeat_nightly = inspect_release_notes(&dir, "0.2.50-nightly.4", true, 400);
+        assert!(!repeat_nightly.updated && !repeat_nightly.needs_save);
         let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
-    fn newer_schema_and_unwritable_marker_never_report_updated() {
+    fn a_newer_marker_is_left_alone_and_an_unwritable_one_fails_to_save() {
         let (root, dir) = temp();
         std::fs::write(
             root.join(RELEASE_NOTES_DOC),
             r#"{"lastVersion":"0.2.50-nightly.2","pending":null,"version":99}"#,
         )
         .expect("newer doc");
-        let newer = load_ntp_extras_with_update(&dir, "0.2.50-nightly.3", true, 100);
-        assert!(!newer.updated);
+        let newer = inspect_release_notes(&dir, "0.2.50-nightly.3", true, 100);
+        assert!(!newer.updated && !newer.needs_save);
+        assert!(!save_release_notes(&dir, &newer.doc));
         let raw = std::fs::read_to_string(root.join(RELEASE_NOTES_DOC)).expect("raw");
         assert!(raw.contains(r#""version":99"#));
         let _ = std::fs::remove_dir_all(root);
 
         let (root, dir) = temp();
         std::fs::create_dir(root.join(RELEASE_NOTES_DOC)).expect("blocking dir");
-        let unwritable = load_ntp_extras_with_update(&dir, "0.2.50-nightly.3", true, 100);
-        assert!(!unwritable.updated);
+        let unwritable = inspect_release_notes(&dir, "0.2.50-nightly.3", true, 100);
+        assert!(!save_release_notes(&dir, &unwritable.doc));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -153,7 +153,17 @@ impl TabLifecycle {
         }
         self.selected_id = id.map(str::to_owned);
         if let Some(target) = id {
+            self.view_space_of(target);
             self.touch(target, now, transition);
+        }
+    }
+
+    fn view_space_of(&mut self, id: &str) {
+        if self.space_filter.is_split()
+            && let Some(tab) = self.open.iter().find(|tab| tab.id == id)
+            && let Some(space) = self.space_filter.space_of(tab.space_id.as_ref()).cloned()
+        {
+            self.space_filter.current = Some(space);
         }
     }
 
@@ -212,10 +222,20 @@ impl TabLifecycle {
         }
         if self.selected_id.as_deref().is_some_and(|s| set.contains(s)) {
             let neighbour = surviving.and_then(|gap| {
-                let remaining: Vec<&str> = self.space_tabs().map(|tab| tab.id.as_str()).collect();
-                after_close(&remaining, gap, self.policy.close_side, |_| 0, |_| true)
-                    .copied()
-                    .map(str::to_owned)
+                let filter = &self.space_filter;
+                let closed = closing
+                    .iter()
+                    .find(|tab| self.selected_id.as_ref() == Some(&tab.id))?;
+                let space = filter.space_of(closed.space_id.as_ref());
+                let remaining: Vec<&TabEntry> = self.space_tabs().collect();
+                after_close(
+                    &remaining,
+                    gap,
+                    self.policy.close_side,
+                    |tab| usize::from(filter.space_of(tab.space_id.as_ref()) != space),
+                    |_| true,
+                )
+                .map(|tab| tab.id.clone())
             });
             self.selected_id.clone_from(&neighbour);
             if let Some(neighbour) = neighbour {
@@ -328,12 +348,6 @@ impl TabLifecycle {
         if let Some(target) =
             after_reopen(&reopened_ids, None, selected, self.policy.reopen_fallback)
         {
-            if self.space_filter.is_split()
-                && let Some(tab) = self.find(target)
-                && let Some(space) = self.space_filter.space_of(tab.space_id.as_ref()).cloned()
-            {
-                self.space_filter.current = Some(space);
-            }
             self.apply_select(Some(target), now, transition);
         }
     }

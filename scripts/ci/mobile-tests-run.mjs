@@ -23,7 +23,6 @@ export function repository(root = REPO) {
 }
 
 export const isKotlinTest = (path) => /\/src\/(?:test|androidTest)\w*\/.*\.kt$/.test(path);
-export const isDeviceTest = (path) => /\/src\/androidTest\w*\//.test(path);
 export const isSwiftTest = (path) => /\/Tests\/[^/]+\/.*\.swift$|^packages\/sync\/tests\/[^/]+\.swift$/.test(path);
 
 const matcher = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*")}$`);

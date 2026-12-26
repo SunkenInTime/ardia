@@ -65,6 +65,8 @@ internal class MenuItems {
                     shapes = MenuDefaults.groupShape(index, visible.size),
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = containerColor,
+                    shadowElevation = liftOf(MenuDefaults.ShadowElevation),
+                    border = flatEdge(),
                     contentPadding = PaddingValues(vertical = 4.dp),
                 ) {
                     items.forEachIndexed { position, item ->

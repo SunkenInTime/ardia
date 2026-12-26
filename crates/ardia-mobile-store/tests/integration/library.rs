@@ -436,6 +436,98 @@ fn downloads_page_newest_first_and_report_each_change() {
     );
 }
 
+const SECRET: &str = "https://me:pass@files.example:8443/private/a.zip?token=1#part";
+const SITE: &str = "https://files.example:8443";
+
+fn put_as(store: &Store, id: &str, started_ms: i64, state: DownloadState, source_url: &str) {
+    let record = DownloadRecord {
+        source_url: source_url.to_owned(),
+        state,
+        ..download(id, started_ms)
+    };
+    store.put_download(&record).unwrap();
+}
+
+fn addresses(store: &Store) -> Vec<String> {
+    let mut records = store.downloads(100).unwrap();
+    records.reverse();
+    records
+        .into_iter()
+        .map(|record| record.source_url)
+        .collect()
+}
+
+fn download_resets(seen: &Mutex<Vec<StoreEvent>>) -> usize {
+    let reset = StoreEvent::DownloadsChanged {
+        change: DownloadsChange::Reset,
+    };
+    seen.lock().iter().filter(|event| **event == reset).count()
+}
+
+#[test]
+fn clearing_all_history_blanks_every_download_address_and_keeps_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    store.clear_history().unwrap();
+    assert_eq!(addresses(&store), ["", ""]);
+    assert_eq!(download_resets(&seen), 1);
+}
+
+#[test]
+fn clearing_a_range_blanks_only_the_downloads_started_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    for (id, started_ms) in [("d1", 9), ("d2", 10), ("d3", 19), ("d4", 20)] {
+        put_as(&store, id, started_ms, DownloadState::Failed, SECRET);
+    }
+    store.delete_history_range(10, 20).unwrap();
+    assert_eq!(addresses(&store), [SECRET, "", "", SECRET]);
+    assert_eq!(download_resets(&seen), 1);
+}
+
+#[test]
+fn a_download_that_ends_after_a_clear_does_not_bring_its_address_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Running, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Running, SECRET);
+    store.clear_history().unwrap();
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    assert_eq!(addresses(&store), ["", ""]);
+}
+
+#[test]
+fn a_finished_download_keeps_only_its_site_and_a_failed_one_can_still_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    let blob = "blob:https://files.example/0f8f";
+    put_as(&store, "d1", 1, DownloadState::Running, SECRET);
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Finished, blob);
+    put_as(&store, "d3", 3, DownloadState::Failed, SECRET);
+    assert_eq!(addresses(&store), [SITE, "", SECRET]);
+}
+
+#[test]
+fn opening_a_store_shortens_the_finished_addresses_an_older_build_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    store.close().unwrap();
+    drop(store);
+    let side =
+        rusqlite::Connection::open(dir.path().join(ardia_mobile_store::DATABASE_FILE)).unwrap();
+    side.execute("UPDATE downloads SET source_url = ?1", [SECRET])
+        .unwrap();
+    drop(side);
+    let (reopened, _) = watched_store(dir.path());
+    assert_eq!(addresses(&reopened), [SITE, SECRET]);
+}
+
 #[test]
 fn a_visit_cursor_is_exclusive() {
     let dir = tempfile::tempdir().unwrap();
@@ -518,6 +610,91 @@ fn legacy_removals_are_scoped_and_roll_back_with_their_receipt() {
         store.delete_history_urls(vec![page.into()], None).unwrap(),
         1
     );
+}
+
+#[test]
+fn deleting_a_site_takes_every_page_the_row_calls_by_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    let of_site = [
+        "https://news.example/",
+        "https://news.example/a?b=c#d",
+        "https://www.news.example/a",
+        "http://news.example/a",
+        "https://news.example:8443/a",
+        "https://NEWS.example/upper",
+        "https://me:secret@news.example/signed-in",
+        "https://news.example./dot",
+        "https://www.www.news.example/twice",
+        r"https://news.example\@evil.example/backslash",
+    ];
+    let others = [
+        "https://mail.news.example/",
+        "https://news.example.evil.example/",
+        "https://badnews.example/",
+        "https://news.example@evil.example/",
+        r"https://evil.example\@news.example/",
+        "https://evil.example/news.example/",
+        "https://evil.example/?u=https://news.example/",
+        "https://news%example/",
+        "https://news.example ",
+        "https://news_example/",
+    ];
+    for start in of_site {
+        for (at, url) in (1..).zip(of_site.iter().chain(&others)) {
+            for space in [None, Some("work")] {
+                let mut input = visit(url, at);
+                input.space_id = space.map(str::to_owned);
+                store.record_visit(&input).unwrap().unwrap();
+            }
+        }
+        seen.lock().clear();
+        let removed = store.delete_history_site(start.to_owned()).unwrap();
+        assert_eq!(removed, 2 * of_site.len() as u64, "from {start}");
+        let left = store.history_page(None, "", 100).unwrap();
+        assert_eq!(left.len(), 2 * others.len(), "from {start}");
+        assert!(left.iter().all(|visit| others.contains(&&*visit.url)));
+        let gone = store.take_gone_pages().unwrap();
+        for space in [None, Some("work")] {
+            assert!(of_site.iter().all(|url| gone.covers(url, space)));
+            assert!(!others.iter().any(|url| gone.covers(url, space)));
+        }
+        let events = std::mem::take(&mut *seen.lock());
+        let [
+            StoreEvent::HistoryChanged {
+                change: HistoryChange::RemovedUrls { urls },
+            },
+        ] = events.as_slice()
+        else {
+            panic!("from {start}: {events:?}");
+        };
+        let mut told: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let mut expected = of_site.to_vec();
+        told.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(told, expected);
+        store.clear_history().unwrap();
+        store.take_gone_pages().unwrap();
+    }
+}
+
+#[test]
+fn a_site_with_more_pages_than_an_event_lists_goes_in_one_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    for page in 0..1001 {
+        let url = format!("https://news.example/{page}");
+        store.record_visit(&visit(&url, page)).unwrap().unwrap();
+    }
+    store
+        .record_visit(&visit("https://other.example/", 1))
+        .unwrap();
+    seen.lock().clear();
+    let removed = store.delete_history_site("https://news.example/0".to_owned());
+    assert_eq!(removed.unwrap(), 1001);
+    let change = HistoryChange::Reset;
+    assert_eq!(*seen.lock(), [StoreEvent::HistoryChanged { change }]);
+    assert_eq!(store.history_page(None, "", 10).unwrap().len(), 1);
 }
 
 #[test]

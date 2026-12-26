@@ -36,6 +36,26 @@ struct OnboardingControllerTests {
     #expect(haptics.played == Array(repeating: .selection, count: 6))
   }
 
+  @Test func `a step that stops being offered while it shows gives way to the next, and other steps stay`() {
+    let settings = InMemoryOnboardingSettings(offersDefaultBrowser: false)
+    let controller = controller(settings)
+    controller.advance()
+    settings.offersSearchEngine = false
+    controller.offerChanged()
+    #expect(controller.step == .appearance)
+    settings.offersSearchEngine = true
+    controller.advance()
+    #expect(controller.step == .searchEngine)
+    controller.offerChanged()
+    #expect(controller.step == .searchEngine)
+    settings.offersSearchEngine = false
+    controller.offerChanged()
+    #expect(controller.step == .blocking)
+    #expect(model.onboardingStep == OnboardingStep.blocking.rawValue)
+    controller.back()
+    #expect(controller.step == .appearance)
+  }
+
   @Test func `back moves to the previous step`() {
     let controller = controller(InMemoryOnboardingSettings(offersDefaultBrowser: false))
     while controller.step != .allSet { controller.advance() }

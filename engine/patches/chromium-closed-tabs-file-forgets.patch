@@ -1,0 +1,174 @@
+Chromium keeps two files of closed tabs (Sessions/Tabs_* and the encrypted copy beside it): the current one and the one
+before it, because it never checks that the current one has reached the disk. After history is removed or cleared it
+writes a new file, but the one before still holds the removed addresses, titles and typed form text until the next
+start. Now such a change is saved at once, the new file is flushed, and only then is the older one deleted, along with
+the file of the last session. If the new file can't be written or flushed, the older one stays and the next save tries
+again. Ordinary rewriting keeps its older file. Several removals within 2.5 seconds share one save.
+
+--- a/components/sessions/core/command_storage_backend.cc
++++ b/components/sessions/core/command_storage_backend.cc
+@@ -534,6 +534,8 @@ void CommandStorageBackend::AppendCommands(
+     last_or_current_path_with_valid_marker_ = open_file_->path;
+   }
+ 
++  DeleteOlderFileIfSaved();
++
+   if (!open_file_ && status == WriteStatus::kUnknown) {
+     // Note that `IsError()` is true for `kUnknown`, so this cannot test
+     // `!IsError(status)`: that would leave `status` as `kUnknown` and trip the
+@@ -608,8 +610,33 @@ CommandStorageBackend::ReadLastSessionCommands() {
+   return result;
+ }
+ 
++void CommandStorageBackend::DeleteOlderFileOnceSaved() {
++  CHECK(type_ == SessionType::kTabRestore);
++  delete_older_file_once_saved_ = true;
++}
++
++void CommandStorageBackend::DeleteOlderFileIfSaved() {
++  if (!delete_older_file_once_saved_ || !open_file_ ||
++      !open_file_->did_write_marker || !open_file_->file->Flush()) {
++    return;
++  }
++  if (second_to_last_path_with_valid_marker_ &&
++      !base::DeleteFile(*second_to_last_path_with_valid_marker_)) {
++    return;
++  }
++  second_to_last_path_with_valid_marker_.reset();
++  delete_older_file_once_saved_ = false;
++  if (std::exchange(delete_last_session_once_saved_, false)) {
++    DeleteLastSession();
++  }
++}
++
+ void CommandStorageBackend::DeleteLastSession() {
+   InitIfNecessary();
++  if (delete_older_file_once_saved_) {
++    delete_last_session_once_saved_ = true;
++    return;
++  }
+   if (last_session_info_) {
+     VLOG(1)
+         << "CommandStorageBackend::DeleteLastSession, deleting session file: "
+--- a/components/sessions/core/command_storage_backend.h
++++ b/components/sessions/core/command_storage_backend.h
+@@ -127,6 +127,8 @@ class SESSIONS_EXPORT CommandStorageBackend
+   // Returns the commands from the last session file.
+   ReadCommandsResult ReadLastSessionCommands();
+ 
++  void DeleteOlderFileOnceSaved();
++
+   // Deletes the file containing the commands for the last session.
+   void DeleteLastSession();
+ 
+@@ -203,6 +205,8 @@ class SESSIONS_EXPORT CommandStorageBackend
+   // the header couldn't be written.
+   void TruncateOrOpenFile();
+ 
++  void DeleteOlderFileIfSaved();
++
+   // Opens the current file and writes the header. On success a handle to
+   // the file is returned.
+   std::unique_ptr<base::File> OpenAndWriteHeader(
+@@ -302,6 +306,9 @@ class SESSIONS_EXPORT CommandStorageBackend
+   std::optional<base::FilePath> last_or_current_path_with_valid_marker_;
+   std::optional<base::FilePath> second_to_last_path_with_valid_marker_;
+ 
++  bool delete_older_file_once_saved_ = false;
++  bool delete_last_session_once_saved_ = false;
++
+   WriteStatus force_write_status_for_testing_ = WriteStatus::kUnknown;
+ };
+ 
+--- a/components/sessions/core/command_storage_manager.cc
++++ b/components/sessions/core/command_storage_manager.cc
+@@ -433,6 +433,40 @@ void CommandStorageManager::Save() {
+   }
+ }
+ 
++void CommandStorageManager::SaveAndDeleteOlderFile() {
++  pending_reset_ = true;
++  if (ShouldWriteCleartextFiles()) {
++    backend_task_runner_->PostNonNestableTask(
++        FROM_HERE,
++        base::BindOnce(&CommandStorageBackend::DeleteOlderFileOnceSaved,
++                       backend_));
++  }
++  if (ShouldWriteEncryptedFiles()) {
++    DeleteOlderEncryptedFileOnceSaved();
++  }
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (last_save_with_deletion_.is_null() ||
++      now - last_save_with_deletion_ >= kSaveDelay) {
++    last_save_with_deletion_ = now;
++    Save();
++  } else {
++    StartSaveTimer();
++  }
++}
++
++void CommandStorageManager::DeleteOlderEncryptedFileOnceSaved() {
++  if (!encrypted_backend_) {
++    pending_encrypted_ops_.push_back(base::BindOnce(
++        &CommandStorageManager::DeleteOlderEncryptedFileOnceSaved,
++        weak_factory_.GetWeakPtr()));
++    return;
++  }
++  backend_task_runner_->PostNonNestableTask(
++      FROM_HERE,
++      base::BindOnce(&CommandStorageBackend::DeleteOlderFileOnceSaved,
++                     encrypted_backend_));
++}
++
+ bool CommandStorageManager::HasPendingSave() const {
+   return weak_factory_for_timer_.HasWeakPtrs();
+ }
+--- a/components/sessions/core/command_storage_manager.h
++++ b/components/sessions/core/command_storage_manager.h
+@@ -111,6 +111,8 @@ class SESSIONS_EXPORT CommandStorageManager {
+   // Passes all pending commands to the backend for saving.
+   void Save();
+ 
++  void SaveAndDeleteOlderFile();
++
+   // Returns true if StartSaveTimer() has been called, but a save has not yet
+   // occurred.
+   bool HasPendingSave() const;
+@@ -161,6 +163,8 @@ class SESSIONS_EXPORT CommandStorageManager {
+       bool truncate,
+       base::OnceClosure error_callback);
+ 
++  void DeleteOlderEncryptedFileOnceSaved();
++
+   const base::FilePath file_path_;
+   const SessionType session_type_;
+ 
+@@ -188,6 +192,8 @@ class SESSIONS_EXPORT CommandStorageManager {
+   // over the commands.
+   bool pending_reset_ = true;
+ 
++  base::TimeTicks last_save_with_deletion_;
++
+   // The number of commands sent to the backend before doing a reset.
+   int commands_since_reset_ = 0;
+ 
+--- a/components/sessions/core/tab_restore_service_impl.cc
++++ b/components/sessions/core/tab_restore_service_impl.cc
+@@ -813,8 +813,7 @@ void TabRestoreServiceImpl::PersistenceDelegate::OnWillSaveCommands() {
+ 
+ void TabRestoreServiceImpl::PersistenceDelegate::
+     OnErrorWritingSessionCommands() {
+-  command_storage_manager_->set_pending_reset(true);
+-  command_storage_manager_->StartSaveTimer();
++  ScheduleFullRewrite();
+ }
+ 
+ void TabRestoreServiceImpl::PersistenceDelegate::OnClearEntries() {
+@@ -837,6 +836,7 @@ void TabRestoreServiceImpl::PersistenceDelegate::OnClearEntries() {
+ 
+ void TabRestoreServiceImpl::PersistenceDelegate::OnNavigationEntriesDeleted() {
+   ScheduleFullRewrite();
++  command_storage_manager_->SaveAndDeleteOlderFile();
+ }
+ 
+ void TabRestoreServiceImpl::PersistenceDelegate::OnEntriesModified() {

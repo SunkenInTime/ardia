@@ -183,7 +183,8 @@ private fun MiniPlayerCard(browser: Browser, media: PageMediaSessionItem, skipSe
         modifier = Modifier.fillMaxWidth().height(MiniPlayerSize.height),
         shape = CircleShape,
         color = scheme.surfaceContainer,
-        shadowElevation = 2.dp,
+        shadowElevation = liftOf(2.dp),
+        border = flatEdge(),
     ) {
         BoxWithConstraints {
             val lead = MiniPlayerSize.inset + MiniPlayerSize.art + 10.dp + MiniPlayerSize.titleRoom * fontScale + 4.dp + 6.dp
@@ -244,7 +245,8 @@ fun MiniPlayerBeside(browser: Browser, view: MiniPlayerView, visible: Boolean) {
                 modifier = Modifier.width(MiniPlayerSize.besideWidth).height(Bar.pillHeight),
                 shape = CircleShape,
                 color = scheme.surfaceContainer,
-                shadowElevation = 2.dp,
+                shadowElevation = liftOf(2.dp),
+                border = flatEdge(),
             ) {
                 Row(Modifier.fillMaxHeight().padding(start = (Bar.pillHeight - MiniPlayerSize.besideArt) / 2, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(

@@ -95,9 +95,11 @@ class SiteDataCleared : public content::BrowsingDataRemover::Observer {
                   Reply reply,
                   uint32_t cookies,
                   std::string domain,
-                  SiteClearFence fence)
+                  SiteClearFence fence,
+                  bool containers_cleared)
       : reply_(std::move(reply)),
         cookies_(cookies),
+        containers_cleared_(containers_cleared),
         domain_(std::move(domain)),
         fence_(std::move(fence)) {
     observation_.Observe(remover);
@@ -116,7 +118,8 @@ class SiteDataCleared : public content::BrowsingDataRemover::Observer {
                              .Set("storage", storage)
                              .Set("domain", std::move(domain)));
             },
-            std::move(reply_), cookies_, failed_data_types == 0,
+            std::move(reply_), cookies_,
+            failed_data_types == 0 && containers_cleared_,
             std::move(domain_)));
     delete this;
   }
@@ -124,6 +127,7 @@ class SiteDataCleared : public content::BrowsingDataRemover::Observer {
  private:
   Reply reply_;
   const uint32_t cookies_;
+  const bool containers_cleared_;
   std::string domain_;
   SiteClearFence fence_;
   base::ScopedObservation<content::BrowsingDataRemover,
@@ -139,7 +143,8 @@ namespace {
 
 void ClearSiteInDefaultPartition(Reply reply,
                                  base::WeakPtr<Profile> weak_profile,
-                                 std::string domain) {
+                                 std::string domain,
+                                 bool containers_cleared) {
   Profile* profile = weak_profile.get();
   if (!profile) {
     return reply.Send(
@@ -153,7 +158,8 @@ void ClearSiteInDefaultPartition(Reply reply,
       ardia::SiteFilter(domain)->BuildCookieDeletionFilter(),
       base::BindOnce(
           [](ardia::Reply reply, base::WeakPtr<Profile> profile,
-             std::string domain, ardia::SiteClearFence fence, uint32_t own) {
+             std::string domain, ardia::SiteClearFence fence,
+             bool containers_cleared, uint32_t own) {
             if (!profile) {
               return reply.Send(base::DictValue()
                                     .Set("cookies", static_cast<int>(own))
@@ -167,7 +173,8 @@ void ClearSiteInDefaultPartition(Reply reply,
                     base::BindOnce(
                         [](ardia::Reply reply, base::WeakPtr<Profile> profile,
                            std::string domain, ardia::SiteClearFence fence,
-                           uint32_t own, uint32_t embedded) {
+                           bool containers_cleared, uint32_t own,
+                           uint32_t embedded) {
                           const uint32_t deleted = own + embedded;
                           if (!profile) {
                             return reply.Send(
@@ -185,6 +192,7 @@ void ClearSiteInDefaultPartition(Reply reply,
                                          base::WeakPtr<Profile> profile,
                                          std::string domain,
                                          ardia::SiteClearFence fence,
+                                         bool containers_cleared,
                                          uint32_t deleted) {
                                         if (!profile) {
                                           return reply.Send(
@@ -209,17 +217,18 @@ void ClearSiteInDefaultPartition(Reply reply,
                                             new ardia::SiteDataCleared(
                                                 remover, std::move(reply),
                                                 deleted, std::move(domain),
-                                                std::move(fence)));
+                                                std::move(fence),
+                                                containers_cleared));
                                       },
                                       std::move(reply), profile,
                                       std::move(domain), std::move(fence),
-                                      deleted));
+                                      containers_cleared, deleted));
                         },
                         std::move(reply), profile, domain, std::move(fence),
-                        own));
+                        containers_cleared, own));
           },
-          std::move(reply), profile->GetWeakPtr(), domain,
-          std::move(fence)));
+          std::move(reply), profile->GetWeakPtr(), domain, std::move(fence),
+          containers_cleared));
 }
 
 }
@@ -235,10 +244,10 @@ AC_PROFILE_CALL(ac_site_data_clear, ardia::OffTheRecord::kAllow) {
   base::WeakPtr<Profile> profile = call.profile()->GetWeakPtr();
   if (!call.Bool("containers") || call.off_the_record()) {
     return ardia::ClearSiteInDefaultPartition(call.TakeReply(), profile,
-                                              std::move(domain));
+                                              std::move(domain), true);
   }
   const std::string swept = domain;
-  ardia::ClearContainerPartitions(
+  ardia::ClearContainerPartitionsWithOutcome(
       call.profile(), ardia::kSiteDataTypes, base::Time(), swept,
       base::BindOnce(&ardia::ClearSiteInDefaultPartition, call.TakeReply(),
                      profile, std::move(domain)));

@@ -1,11 +1,10 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { emittedKeys } from "./telemetry-emitters.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path) => readFileSync(join(root, path), "utf8");
-const ops = ".agents/skills/ardia-ops/scripts/prod-telemetry.mjs";
 const privacy = new Set(["SafeCount", "SafeMs", "SafeEnum", "HashedBucket", "Diagnostic"]);
 
 export function parseSchema(text) {
@@ -124,18 +123,17 @@ export function checkRepository(extra = []) {
   const schema = parseSchema(read("telemetry/schema.toml"));
   checkEmitters(schema);
   const files = [...queryFiles("scripts"), ...queryFiles("infra")];
-  if (existsSync(join(root, ops))) files.push(ops);
   let reads = 0;
   for (const path of [...files, ...extra]) {
     const count = checkQuery(schema, path, extra.includes(path) ? readFileSync(path, "utf8") : read(path));
-    if ((path === ops || extra.includes(path)) && !count) throw new Error(`No telemetry property reads resolved in ${path}`);
+    if (extra.includes(path) && !count) throw new Error(`No telemetry property reads resolved in ${path}`);
     reads += count;
   }
   const keys = [...schema.values()].reduce((sum, fields) => sum + fields.size, 0);
-  return { keys, reads, ops: files.includes(ops) };
+  return { keys, reads };
 }
 
 if (import.meta.main) {
   const result = checkRepository(process.argv.slice(2));
-  console.log(`${result.keys} declared keys, ${result.reads} query reads, prod-telemetry.mjs ${result.ops ? "checked" : "absent"}`);
+  console.log(`${result.keys} declared keys, ${result.reads} query reads`);
 }

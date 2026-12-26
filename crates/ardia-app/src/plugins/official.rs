@@ -16,6 +16,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ardia_fs::settled_times::AskedAt;
 use sha2::{Digest, Sha256};
 
 use super::beneath::{Folder, file_stamp};
@@ -41,7 +42,7 @@ pub use metadata::{
     read_manifest_text, refusal, sha_of_folder_id,
 };
 use platform::remove_sealed_file;
-pub use tree::{TreeStamp, discard, is_sealed, seal, tree_pinned, tree_stamp};
+pub use tree::{TreeStamp, discard, is_sealed, seal, settled_tree_stamp, tree_pinned, tree_stamp};
 #[cfg(test)]
 pub use tree::{threads_that_hashed, tree_hashes_so_far};
 
@@ -94,11 +95,10 @@ pub struct PinnedCopy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Stamp,
-    Tree,
     Full,
 }
 
-type Stamp = Vec<(String, [u64; 9])>;
+type Stamp = Vec<(String, EntryStamp)>;
 
 #[derive(Default)]
 struct Known {
@@ -185,7 +185,7 @@ fn walk_copy(
         return Err(CopyProblem::Changed);
     }
     let mut walked = WalkedCopy {
-        stamp: vec![(String::new(), top.stamp)],
+        stamp: vec![(String::new(), top)],
         lines: Vec::new(),
     };
     let mut pending = vec![(String::new(), top)];
@@ -236,7 +236,7 @@ fn walk_copy(
                 (EntryKind::File, None) => {}
                 (EntryKind::Other, _) => return Err(CopyProblem::Changed),
             }
-            walked.stamp.push((child, entry.stamp));
+            walked.stamp.push((child, entry));
         }
     }
     Ok(walked)
@@ -268,7 +268,7 @@ fn archive_present(archive: &Path) -> Result<(), CopyProblem> {
     }
 }
 
-fn archive_stamp(archive: &Path) -> Result<[u64; 9], CopyProblem> {
+fn archive_stamp(archive: &Path) -> Result<EntryStamp, CopyProblem> {
     let file = OpenOptions::new()
         .read(true)
         .open_flags(NO_FOLLOW | NO_WAIT)
@@ -284,7 +284,7 @@ fn archive_stamp(archive: &Path) -> Result<[u64; 9], CopyProblem> {
     if stamp.kind != EntryKind::File {
         return Err(CopyProblem::Gone);
     }
-    Ok(stamp.stamp)
+    Ok(stamp)
 }
 
 impl Store {
@@ -355,10 +355,6 @@ impl Store {
         self.verify(name, sha, if fresh { Check::Full } else { Check::Stamp })
     }
 
-    pub fn launch_copy(&self, name: &str, sha: &str) -> Result<VerifiedCopy, CopyProblem> {
-        self.verify(name, sha, Check::Tree)
-    }
-
     fn verify(&self, name: &str, sha: &str, check: Check) -> Result<VerifiedCopy, CopyProblem> {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
@@ -366,6 +362,7 @@ impl Store {
         let path = self.copy_path(name, sha);
         let archive = self.archive_path(name, sha);
         archive_present(&archive)?;
+        let asked_at = AskedAt::now();
         let archive_stamp = archive_stamp(&archive)?;
         let folder = Folder::open(&path).map_err(|_| CopyProblem::Gone)?;
         folder.id().map_err(|_| CopyProblem::Unreadable)?;
@@ -379,15 +376,16 @@ impl Store {
             .and_then(|known| known.pinned.clone());
         let verified = match known {
             Some(pinned) => Ok(pinned),
-            None => self.matches_archive(name, sha, &folder, check != Check::Tree),
+            None => self.matches_archive(name, sha, &folder),
         };
         let mut stamps = VERIFIED_STAMPS.lock();
         let kept = stamps.entry(path.clone()).or_default().under(self.limits);
         match verified {
             Ok(_) => {
-                if check != Check::Tree {
-                    kept.stamp = Some(stamp);
-                }
+                let settled = stamp
+                    .iter()
+                    .all(|(_, entry)| asked_at.sees_every_change_after(entry.changed_at));
+                kept.stamp = settled.then_some(stamp);
                 Ok(VerifiedCopy { path })
             }
             Err(problem) => {
@@ -448,9 +446,8 @@ impl Store {
         name: &str,
         sha: &str,
         folder: &Folder,
-        recheck: bool,
     ) -> Result<Arc<Pinned>, CopyProblem> {
-        let pinned = self.pinned(name, sha, recheck)?;
+        let pinned = self.pinned(name, sha, true)?;
         let found = digest_lines(walk_copy(folder, &self.limits, Some(&pinned))?.lines);
         if found == pinned.payload {
             Ok(pinned)

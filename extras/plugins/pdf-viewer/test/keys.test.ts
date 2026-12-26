@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { MASK, keyAction, maskEdit, masked, normalizeKey, parsePageInput } from "../src/keys.ts";
 import type { KeyEvent } from "../src/keys.ts";
 import { box, bytes, countLabel, imageSrc, kindLabel, middleTruncate, percent, pointsToSize, px } from "../src/look.ts";
-import { engineTheme, flowToMarkdown, parseAnnots, parseColor, parseEdit, parseFields, parseFindMatches, parseFlow, parseInfo, parseLinks, parseOutline, parseRect, parseSelection, parseThumb, sameTheme } from "../src/parse.ts";
+import { engineTheme, parseAnnots, parseColor, parseEdit, parseFields, parseFindMatches, parseFlow, parseInfo, parseLinks, parseOutline, parseRect, parseSelection, parseThumb, sameTheme } from "../src/parse.ts";
 import { emptyFind } from "../src/store.ts";
 
 const none = { shift: false, control: false, alt: false, platform: false };
@@ -126,16 +126,6 @@ test("the daemon's own shapes read the same as the plugin's", () => {
   assert.equal(parseThumb({}), null);
   assert.deepEqual(parseFlow({ blocks: [{ kind: "title", text: "T", page: 0 }, { kind: "orderedList", text: "a", page: 0 }] }).map((block) => [block.kind, block.level]), [["heading", 1], ["list", 0]]);
   assert.deepEqual([engineTheme("light"), engineTheme("dark"), sameTheme("paper", "light"), sameTheme("dark", "light")], ["paper", "dark", true, false]);
-});
-
-test("reflowed blocks become Markdown", () => {
-  const markdown = flowToMarkdown([
-    { kind: "heading", text: "Title", level: 2, page: 0 },
-    { kind: "paragraph", text: "Body", level: 0, page: 0 },
-    { kind: "list", text: "- one\n• two", level: 0, page: 0 },
-    { kind: "quote", text: "said", level: 0, page: 1 },
-  ]);
-  assert.equal(markdown, "## Title\n\nBody\n\n- one\n- two\n\n> said");
 });
 
 test("display helpers format numbers, names and styles", () => {

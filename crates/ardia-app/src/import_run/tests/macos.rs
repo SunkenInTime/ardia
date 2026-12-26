@@ -1,4 +1,9 @@
 use crate::import_readers::fixture;
+use crate::import_run::read::patience::{Hand, Patience};
+use crate::import_run::read::read_parts;
+use crate::import_run::tests::patience::{
+    case, copied_home, each_part_fails_alone, read_by_hand, read_only_in_timed_parts,
+};
 use crate::import_run::tests::{apply, coordinator};
 use crate::import_run::*;
 use ardia_ui::host_data::{ImportBrowserProfile, ImportPlan};
@@ -272,4 +277,75 @@ fn safari_without_a_bookmarks_file_skips_bookmarks_and_a_corrupt_one_fails() {
     std::fs::write(safari.join("Bookmarks.plist"), b"not a plist").unwrap();
     let read = read_plan(&plan, Some(home.path()), &AtomicBool::new(false)).unwrap();
     assert!(read[0].bookmarks.as_ref().is_some_and(Result::is_err));
+}
+
+#[test]
+fn safari_is_read_in_timed_parts_and_a_stuck_one_fails_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let home = copied_home(root.path());
+    let direct = case(
+        SAFARI,
+        &home,
+        "",
+        "",
+        &["bookmarks", "history", "tabs", "cookies"],
+        &[],
+    );
+    read_only_in_timed_parts(root.path(), &direct);
+    let mut lost = each_part_fails_alone(&home, &direct);
+    lost.sort_unstable();
+    assert_eq!(lost, ["bookmarks", "cookies", "history", "tabs"]);
+}
+
+#[test]
+fn a_stuck_safari_export_fails_every_kind_it_holds() {
+    let waits = Hand::waits(|hand, _, read| {
+        hand.never_answer();
+        read();
+    });
+    let plan = ImportPlan {
+        source_id: SAFARI_EXPORT.into(),
+        source_name: "Safari".into(),
+        kinds: ["bookmarks", "history", "passwords", "cards"]
+            .map(str::to_owned)
+            .to_vec(),
+        file: Some(fixture("safari/Safari Export.zip").display().to_string()),
+        ..ImportPlan::default()
+    };
+    let read = read_by_hand(&plan, &fixture("home"), waits);
+    assert_eq!(
+        read[0].unanswered,
+        ["bookmarks", "history", "passwords", "cards"]
+    );
+    assert!(read[0].bookmarks.is_none() && read[0].history.is_none());
+}
+
+#[test]
+fn a_stuck_dia_sidebar_asks_dia_or_fails_what_only_the_file_has() {
+    let plan = dia_plan(&["tabs", "pinnedTabs", "favorites"], false);
+    for (asks, refused) in [
+        (true, vec!["favorites"]),
+        (false, vec!["tabs", "pinnedTabs", "favorites"]),
+    ] {
+        let waits = Hand::waits(|hand, title, read| {
+            if title == "Sidebar" {
+                hand.never_answer();
+            }
+            read();
+        });
+        let cancel = AtomicBool::new(false);
+        let patience = Patience::new(&cancel, waits, &|_| {});
+        let key = crate::import_readers::chromium_secrets::derive_key(b"ardia-fixture-secret");
+        let answer = || {
+            Some(Ok(crate::import_readers::dia_tabs::DiaTabsResult {
+                window_count: 1,
+                ..Default::default()
+            }))
+        };
+        let read = read_parts(&plan, None, Some(key), asks, &answer, &patience).unwrap();
+        assert!(read[0].dia.unreadable);
+        for kind in refused {
+            assert!(read[0].refused.contains(&kind), "{asks}: {kind}");
+        }
+    }
 }

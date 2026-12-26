@@ -31,6 +31,10 @@ impl WriteGate {
         self.shared.writing.try_write_until(deadline).is_some()
     }
 
+    pub fn ended(&self) -> bool {
+        self.sealed() && self.shared.writing.try_write().is_some()
+    }
+
     pub fn sealed(&self) -> bool {
         self.shared.sealed.load(Ordering::Acquire)
     }

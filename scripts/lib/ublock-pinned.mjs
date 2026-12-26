@@ -13,7 +13,6 @@ const UBLOCK_REPO = /^UBO_REPO="([^"]+)"/m.exec(uboScript)?.[1] ?? "imputnet/uBl
 const UBLOCK_VERSION = /^UBO_VERSION="([^"]+)"/m.exec(uboScript)[1];
 const UBLOCK_ASSET_ID = /^UBO_ASSET_ID="([0-9]+)"/m.exec(uboScript)[1];
 const UBLOCK_SHA256 = /^UBO_SHA256="([0-9a-f]{64})"/m.exec(uboScript)[1];
-export const HIDING_CLEANUP = /^hiding_cleanup = r'''\n([\s\S]*?)^'''$/m.exec(uboScript)?.[1];
 
 const ZIP = `uBlock0_${UBLOCK_VERSION}.chromium.zip`;
 const URL_OF_ZIP = `https://github.com/${UBLOCK_REPO}/releases/download/${UBLOCK_VERSION}/${ZIP}`;

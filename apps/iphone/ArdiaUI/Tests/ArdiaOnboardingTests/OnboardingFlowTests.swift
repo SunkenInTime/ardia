@@ -6,18 +6,20 @@ nonisolated struct OnboardingFlowTests {
   static let nothing = OnboardingOffer(defaultBrowser: false, sync: false)
   static let syncOnly = OnboardingOffer(defaultBrowser: false, sync: true)
   static let browserOnly = OnboardingOffer(defaultBrowser: true, sync: false)
+  static let engineFromMac = OnboardingOffer(defaultBrowser: false, sync: true, searchEngine: false)
 
   @Test(arguments: [
     (everything, [OnboardingStep.welcome, .appearance, .searchEngine, .blocking, .defaultBrowser, .sync, .allSet]),
     (nothing, [.welcome, .appearance, .searchEngine, .blocking, .allSet]),
     (syncOnly, [.welcome, .appearance, .searchEngine, .blocking, .sync, .allSet]),
     (browserOnly, [.welcome, .appearance, .searchEngine, .blocking, .defaultBrowser, .allSet]),
+    (engineFromMac, [.welcome, .appearance, .blocking, .sync, .allSet]),
   ])
   func `steps follow the fixed order and skip what is not offered`(offer: OnboardingOffer, expected: [OnboardingStep]) {
     #expect(OnboardingFlow.steps(for: offer) == expected)
   }
 
-  @Test(arguments: [everything, nothing, syncOnly, browserOnly])
+  @Test(arguments: [everything, nothing, syncOnly, browserOnly, engineFromMac])
   func `next and previous walk the offered steps both ways`(offer: OnboardingOffer) {
     let steps = OnboardingFlow.steps(for: offer)
     for (current, following) in zip(steps, steps.dropFirst()) {
@@ -53,6 +55,7 @@ nonisolated struct OnboardingFlowTests {
     (OnboardingStep.sync.rawValue, browserOnly, .allSet),
     (OnboardingStep.defaultBrowser.rawValue, syncOnly, .sync),
     (OnboardingStep.defaultBrowser.rawValue, nothing, .allSet),
+    (OnboardingStep.searchEngine.rawValue, engineFromMac, .blocking),
   ])
   func `restoration lands on an offered step`(stored: Int?, offer: OnboardingOffer, expected: OnboardingStep) {
     #expect(OnboardingFlow.restored(stored, offer: offer) == expected)

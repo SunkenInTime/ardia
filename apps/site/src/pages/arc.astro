@@ -67,7 +67,7 @@ const comparison = [
   { feature: "Built-in ad & tracker blocking", ardia: "Full uBlock Origin built in", arc: "Extension", dia: "Extension", helium: "uBlock Origin", zen: "Extension" },
   { feature: "AI approach", ardia: "No built-in AI · bring your own agent CLI", arc: "Arc Max", dia: "Built-in AI first", helium: "No AI", zen: "No AI" },
   { feature: `Cold launch (${vsDia.date})`, ardia: launchDia?.ardiaText ?? "278 ms", arc: "—", dia: launchDia?.rivalText ?? "1,811 ms", helium: launchHelium?.rivalText ?? "450 ms", zen: "—" },
-  { feature: `10-tab memory (${vsDia.date})`, ardia: mem10Dia?.ardiaText ?? "504 MB", arc: "—", dia: mem10Dia?.rivalText ?? "709 MB", helium: mem10Helium?.rivalText ?? "569 MB", zen: "—" },
+  ...(mem10Dia && mem10Helium ? [{ feature: `10-tab memory (${vsDia.date})`, ardia: mem10Dia.ardiaText, arc: "—", dia: mem10Dia.rivalText, helium: mem10Helium.rivalText, zen: "—" }] : []),
   { feature: `Idle power, 11 tabs (${vsDia.date})`, ardia: powerIdleDia?.ardiaText ?? "3.5 mW", arc: "—", dia: powerIdleDia?.rivalText ?? "848 mW", helium: powerIdleHelium?.rivalText ?? "4 mW", zen: "—" },
   { feature: "Platforms", ardia: "Mac, Windows, Linux, iOS, Android", arc: "Mac, Windows, iOS", dia: "Mac", helium: "Mac, Windows, Linux", zen: "Mac, Windows, Linux" },
   { feature: "License & price", ardia: "Free · Open source (GPL-3.0)", arc: "Closed source", dia: "Closed source", helium: "Open source", zen: "Open source" },
@@ -155,7 +155,7 @@ const jsonLd = [
       <div class="wrap">
         <h2 class="poster" id="compare-title">Compare browsers</h2>
         <p class="note">
-          Same Chromium engine and Chrome extensions as Arc, measured {launchDia?.deltaText} at cold launch and {mem10Dia?.deltaText} at 10 tabs than Dia.{" "}
+          Same Chromium engine and Chrome extensions as Arc, measured {launchDia?.deltaText} at cold launch{mem10Dia && ` and ${mem10Dia.deltaText} at 10 tabs`} than Dia.{" "}
           <a class="link" href={pagePath("vsDia")}>Full Ardia vs Dia breakdown →</a>{" "}
           <a class="link" href={pagePath("vsHelium")}>Ardia vs Helium →</a>
         </p>

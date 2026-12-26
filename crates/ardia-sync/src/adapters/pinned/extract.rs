@@ -366,7 +366,15 @@ pub fn extract_pinned(
 ) -> Option<Extraction> {
     let s = cycle.view.profile_view(profile)?;
     let recorded = super::recorded_folds(cycle, profile, cx.state(), PIN_NEST_GROUP);
-    let values = pinned_values(&s, profile, &|k| cx.base(k), &recorded, cx.now);
+    let mut values = pinned_values(&s, profile, &|k| cx.base(k), &recorded, cx.now);
+    let outgoing = super::told_pages::hold_told_pages(
+        cycle,
+        (&s, profile),
+        (PIN_TAB, "ti"),
+        &mut values,
+        &|k| cx.base(k),
+        cx.now,
+    );
     let chosen = choices(&s, profile);
     let republished: HashSet<String> = cx
         .state()
@@ -409,6 +417,7 @@ pub fn extract_pinned(
         .republishing(move |k| republished.contains(k))
         .keeping_local(move |k| kept.contains(k))
         .on_published(move |keys| {
+            outgoing.sent(&cycle, &profile, keys);
             let published: HashMap<String, String> = keys
                 .iter()
                 .filter(|k| k.starts_with("pin:"))

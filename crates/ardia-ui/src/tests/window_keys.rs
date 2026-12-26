@@ -245,6 +245,29 @@ fn the_quit_shortcut_dispatches_through_the_browser_window(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_quit_shortcut_works_in_little_ardia(cx: &mut TestAppContext) {
+    use ardia_state::platform::Platform;
+    for platform in Platform::ALL {
+        cx.update(|cx| crate::platform::set(platform, cx));
+        let host = MockUiHost::fresh();
+        let (little, _) = super::little_ardia_counts::little_ardia(cx, &host, false);
+        cx.run_until_parked();
+        host.take_calls();
+        let key = if platform.is_mac() {
+            "cmd-q"
+        } else {
+            "ctrl-shift-q"
+        };
+        cx.simulate_keystrokes(little.into(), key);
+        assert_eq!(
+            count_quit(&host.take_calls()),
+            usize::from(!platform.is_mac()),
+            "{platform:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn desktop_quit_settings_and_command_bar_shortcuts_on_windows_and_linux(cx: &mut TestAppContext) {
     use ardia_state::platform::Platform;
     for platform in [Platform::Windows, Platform::Linux] {

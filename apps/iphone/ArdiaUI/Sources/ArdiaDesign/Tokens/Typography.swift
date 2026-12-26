@@ -123,7 +123,6 @@ nonisolated public enum LargeTextThreshold {
   public static let pageMenuTitleBelowButtons: CGFloat = 1.6
   public static let hidesVoiceButton: CGFloat = 1.5
   public static let wrapsSearchRows: CGFloat = 1.5
-  public static let hidesPinTitles: CGFloat = 1.5
   public static let appIconGridTwoPerRow: CGFloat = 1.2
 }
 

@@ -6,6 +6,7 @@ public struct DeckFlying: Identifiable {
   public let relative: CGFloat
   public let isLast: Bool
   public let zIndex: Double
+  public let centring: CGFloat
   public let offset: SpringAnimator
 
   public var id: String { tab.id }

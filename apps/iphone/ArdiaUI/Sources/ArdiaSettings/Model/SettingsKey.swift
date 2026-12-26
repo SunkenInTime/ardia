@@ -16,6 +16,7 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
   case pageBorder = "browsing.pageBorder"
   case pageCornerRadius = "browsing.pageCornerRadius"
   case searchSuggestions = "browsing.searchSuggestions"
+  case switchToOpenTab = "browsing.switchToOpenTab"
   case searchEngine = "browsing.searchEngine"
   case autoOpenSearch = "settings.autoOpenKeyboard"
   case collapseBottomBar = "settings.collapseBottomBar"
@@ -24,8 +25,6 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
   case presetThemes = "settings.presetThemes"
   case barMatchesPage = "settings.barMatchesPage"
   case barTint = "settings.barTint"
-  case tintNewTabMenu = "settings.tintNewTabMenu"
-  case interfaceStyle = "settings.interfaceStyle"
   case schemeChoice = "settings.schemeChoice"
   case glassClarity = "settings.glassClarity"
   case keepsPlaying = "media.keepsPlaying"
@@ -52,16 +51,14 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
     case .appLinks: .text(AppLinks.app.rawValue)
     case .pageBorder: .bool(true)
     case .pageCornerRadius: .number(16)
-    case .searchSuggestions: .bool(true)
+    case .searchSuggestions, .switchToOpenTab: .bool(true)
     case .searchEngine: .text("google")
     case .autoOpenSearch: .bool(false)
     case .collapseBottomBar: .bool(true)
     case .color, .customTheme: .unset
     case .presetThemes: .text("{}")
     case .barMatchesPage: .bool(true)
-    case .barTint: .text(BarTint.none.rawValue)
-    case .tintNewTabMenu: .bool(false)
-    case .interfaceStyle: .text(InterfaceStyle.glass.rawValue)
+    case .barTint: .text(BarTint.bar.rawValue)
     case .schemeChoice: .text(SchemeChoice.system.rawValue)
     case .glassClarity: .number(0.5)
     case .keepsPlaying, .autoPictureInPicture: .bool(true)

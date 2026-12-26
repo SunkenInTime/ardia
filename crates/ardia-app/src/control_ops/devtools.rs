@@ -18,7 +18,7 @@ mod held;
 #[cfg(test)]
 pub use held::tests::gate_next_parse;
 use held::{Events, HeldEvents};
-pub use held::{Loss, TRANSPORT_LOSS};
+pub use held::{Loss, TRANSPORT_LOSS, Taken};
 
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
@@ -582,10 +582,12 @@ pub fn watch_inspection(session: i64, profile: &str, owner: &str) {
     });
 }
 
+pub fn take_inspection_events(session: i64) -> Option<Taken> {
+    with_inspecting(|book| book.get_mut(&session).map(|watched| watched.events.take()))
+}
+
 pub async fn inspection_events(session: i64) -> Option<Events> {
-    let taken =
-        with_inspecting(|book| book.get_mut(&session).map(|watched| watched.events.take()))?;
-    Some(taken.read().await)
+    Some(take_inspection_events(session)?.read().await)
 }
 
 pub fn forget_inspection(session: i64) {

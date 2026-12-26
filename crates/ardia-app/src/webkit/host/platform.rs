@@ -33,4 +33,6 @@ impl ardia_webkit::site_sync::CookieObserver for AppCoordinator {}
 pub(crate) fn carry_host_zoom(_: &ardia_state::BrowserState, _: &ardia_state::tabs::Tab, _: &str) {}
 
 #[cfg(test)]
-pub use ardia_webkit::services::page_url;
+pub fn page_url(tab: &ardia_state::TabId) -> Option<String> {
+    crate::race_lab::WEBKIT_PAGES.with(|pages| pages.borrow().get(tab).cloned())
+}

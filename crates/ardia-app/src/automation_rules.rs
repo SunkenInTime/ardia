@@ -16,6 +16,12 @@ use serde_json::Value;
 use crate::coordinator::AppCoordinator;
 use crate::plugins::folders::FoundFile;
 
+mod link_rules;
+mod stamp;
+
+pub(crate) use link_rules::{DecideRules, LINK_RULES_WAIT};
+use stamp::Stamp;
+
 const MAX_HOOKS_BYTES: u64 = 1 << 20;
 const MAX_APPROVALS_BYTES: u64 = 16 << 20;
 const LAUNCH_UI_WAIT: Duration = Duration::from_millis(50);
@@ -35,10 +41,6 @@ fn ui_command_waiting(
 const OMNIBOX_PROVIDER_PREFIX: &str = "omniboxProvider:";
 const SNAPSHOT_FRESH_FOR: Duration = Duration::from_millis(500);
 
-type Stamp = Option<(SystemTime, u64)>;
-
-const UNREAD: Stamp = Some((SystemTime::UNIX_EPOCH, u64::MAX));
-
 #[derive(Clone, Default)]
 struct Loaded {
     hooks_path: PathBuf,
@@ -54,20 +56,32 @@ struct Loaded {
     decisions_outdated: bool,
 }
 
+#[derive(PartialEq)]
+struct Sources {
+    read: bool,
+    path: PathBuf,
+    stamps: [Option<(SystemTime, u64)>; 2],
+    hooks: Vec<HookSpec>,
+    approvals: Approvals,
+}
+
 impl Loaded {
     fn settle_decisions(&mut self) {
         if std::mem::take(&mut self.decisions_outdated) {
             crate::control_decide::cancel_all();
+        } else {
+            crate::control_decide::cancel_unapproved(&self.hooks, &self.approvals);
         }
     }
 
-    fn sources(&self) -> (bool, PathBuf, Stamp, Stamp) {
-        (
-            self.read,
-            self.hooks_path.clone(),
-            self.hooks_stamp,
-            self.approvals_stamp,
-        )
+    fn sources(&self) -> Sources {
+        Sources {
+            read: self.read,
+            path: self.hooks_path.clone(),
+            stamps: [self.hooks_stamp.seen, self.approvals_stamp.seen],
+            hooks: self.hooks.clone(),
+            approvals: self.approvals.clone(),
+        }
     }
 }
 
@@ -76,6 +90,32 @@ struct RuleSlot {
     loaded: Mutex<Option<Loaded>>,
     refreshing: AtomicBool,
     notices: Mutex<crate::approval_notices::Notices>,
+    links: link_rules::LinkReads,
+    #[cfg(test)]
+    crashes: AtomicBool,
+}
+
+struct Refreshing(std::sync::Arc<RuleSlot>);
+
+impl Drop for Refreshing {
+    fn drop(&mut self) {
+        self.0.refreshing.store(false, Ordering::Release);
+    }
+}
+
+impl RuleSlot {
+    fn claim_refresh(self: &std::sync::Arc<Self>) -> Option<Refreshing> {
+        let free = !self.refreshing.swap(true, Ordering::AcqRel);
+        free.then(|| Refreshing(std::sync::Arc::clone(self)))
+    }
+
+    #[cfg(test)]
+    fn crash_if_told(&self) {
+        assert!(
+            !self.crashes.swap(false, Ordering::Relaxed),
+            "told to crash"
+        );
+    }
 }
 
 type RuleSlots = std::collections::HashMap<(PathBuf, PathBuf), std::sync::Arc<RuleSlot>>;
@@ -101,13 +141,12 @@ fn refresh_in_background_then(
     data: PathBuf,
     then: Option<Box<dyn FnOnce() + Send>>,
 ) {
-    if slot.refreshing.swap(true, Ordering::AcqRel) {
+    let Some(refreshing) = slot.claim_refresh() else {
         if let Some(then) = then {
             then();
         }
         return;
-    }
-    let running = slot.clone();
+    };
     let scope = crate::control_scope::ControlScope::current();
     let carried = crate::counted::carried();
     let spawned = std::thread::Builder::new()
@@ -115,14 +154,16 @@ fn refresh_in_background_then(
         .spawn(move || {
             let _counting = carried.enter();
             let _scope = scope.enter();
-            refresh_detached(&running.loaded, &config, &data);
-            running.refreshing.store(false, Ordering::Release);
+            refresh_detached(&refreshing.0.loaded, &config, &data);
+            #[cfg(test)]
+            refreshing.0.crash_if_told();
+            drop(refreshing);
             if let Some(then) = then {
                 then();
             }
         });
-    if spawned.is_err() {
-        slot.refreshing.store(false, Ordering::Release);
+    if let Err(problem) = spawned {
+        log::warn!("[automation] couldn't refresh the rules: {problem}");
     }
 }
 
@@ -149,9 +190,9 @@ fn read_snapshot<R>(
     })
 }
 
-fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &Path) {
+fn refresh_detached(slot: &Mutex<Option<Loaded>>, config_dir: &Path, data_dir: &Path) -> bool {
     let copy = slot.lock().clone().unwrap_or_default();
-    commit_refresh(slot, reread(copy, config_dir, data_dir));
+    commit_refresh(slot, reread(copy, config_dir, data_dir))
 }
 
 fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64, bool) {
@@ -165,22 +206,18 @@ fn reread(mut copy: Loaded, config_dir: &Path, data_dir: &Path) -> (Loaded, u64,
 fn commit_refresh(
     slot: &Mutex<Option<Loaded>>,
     (mut copy, generation, changed): (Loaded, u64, bool),
-) {
+) -> bool {
     let mut guard = slot.lock();
     let current = guard.get_or_insert_with(Loaded::default);
     if current.generation != generation {
         ardia_telemetry::counts::count("automation_rules_stale_refreshes_dropped");
-        return;
+        return false;
     }
     copy.folders_stale = current.folders_stale || changed;
     copy.generation = generation + 1;
     copy.settle_decisions();
     *current = copy;
-}
-
-fn stamp_of(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
+    true
 }
 
 fn read_text(path: &Path, limit: u64) -> Result<String, String> {
@@ -229,8 +266,11 @@ fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
 
 fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
     let hooks_path = found.path;
-    let hooks_stamp = stamp_of(&hooks_path);
-    if !loaded.read || hooks_stamp != loaded.hooks_stamp || hooks_path != loaded.hooks_path {
+    let hooks_stamp = Stamp::of(&hooks_path);
+    if !loaded.read
+        || !loaded.hooks_stamp.still_holds(hooks_stamp)
+        || hooks_path != loaded.hooks_path
+    {
         if found.ignored > 0 {
             log::warn!(
                 "[automation] more than one {HOOKS_FILE}; only the first one is used, see spec/config.md"
@@ -243,7 +283,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
         }
         loaded.hooks_stamp = hooks_stamp;
         loaded.hooks_path.clone_from(&hooks_path);
-        match hooks_stamp {
+        match hooks_stamp.seen {
             None => {
                 loaded.decisions_outdated |= loaded.read && !loaded.hooks.is_empty();
                 loaded.hooks.clear();
@@ -268,16 +308,16 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
                     }
                 }
                 Err(problem) => {
-                    loaded.hooks_stamp = UNREAD;
+                    loaded.hooks_stamp = Stamp::UNREAD;
                     loaded.problems = vec![format!("{HOOKS_FILE} can't be read ({problem})")];
                 }
             },
         }
     }
     let approvals_path = data_dir.join(APPROVALS_DOC);
-    let approvals_stamp = stamp_of(&approvals_path);
+    let approvals_stamp = Stamp::of(&approvals_path);
     if !loaded.read
-        || (approvals_stamp != loaded.approvals_stamp
+        || (!loaded.approvals_stamp.still_holds(approvals_stamp)
             && !ardia_fs::durable::is_pending(&approvals_path))
     {
         loaded.approvals_stamp = approvals_stamp;
@@ -331,6 +371,11 @@ pub fn is_key_approved(approvals: &Approvals, key: &str) -> bool {
     approvals.is_approved(key)
         || (!key.starts_with(OMNIBOX_PROVIDER_PREFIX)
             && approvals.is_approved(&format!("{OMNIBOX_PROVIDER_PREFIX}{key}")))
+}
+
+fn decide_rules(loaded: &Loaded) -> DecideRules {
+    let deciding = loaded.hooks.iter().filter(|hook| hook.decide.is_some());
+    (deciding.cloned().collect(), loaded.approvals.clone())
 }
 
 fn download_folders(loaded: &Loaded) -> Vec<String> {
@@ -529,19 +574,8 @@ impl AppCoordinator {
             .unwrap_or_default()
     }
 
-    pub(crate) fn active_decide_hooks(&self) -> (Vec<HookSpec>, Approvals) {
-        self.with_rules(|loaded| {
-            (
-                loaded
-                    .hooks
-                    .iter()
-                    .filter(|h| h.decide.is_some())
-                    .cloned()
-                    .collect(),
-                loaded.approvals.clone(),
-            )
-        })
-        .unwrap_or_default()
+    pub(crate) fn active_decide_hooks(&self) -> DecideRules {
+        self.with_rules(decide_rules).unwrap_or_default()
     }
 
     pub(crate) fn active_omnibox_hooks(&self) -> Vec<HookSpec> {
@@ -573,9 +607,9 @@ impl AppCoordinator {
             let mut guard = slot.loaded.lock();
             let loaded = guard.get_or_insert_with(Loaded::default);
             refresh(loaded, &config, &data);
-            loaded.settle_decisions();
             let offered = self.offered_rules(loaded);
             change(&mut loaded.approvals, &offered);
+            loaded.settle_decisions();
             loaded.generation += 1;
             match serde_json::to_vec(&loaded.approvals.to_value()) {
                 Ok(bytes) => ardia_fs::durable::save_later(
@@ -587,7 +621,7 @@ impl AppCoordinator {
             }
         }
         let folders = slot.loaded.lock().as_mut().map(|loaded| {
-            loaded.approvals_stamp = stamp_of(&path);
+            loaded.approvals_stamp = Stamp::of(&path);
             loaded.generation += 1;
             download_folders(loaded)
         });
@@ -618,6 +652,14 @@ pub(crate) mod tests {
     pub(crate) fn coordinator_with_hooks(
         hooks: &str,
     ) -> (tempfile::TempDir, std::sync::Arc<AppCoordinator>) {
+        let patient = crate::CoordinatorConfig::default().link_rules_wait;
+        coordinator_waiting(hooks, patient)
+    }
+
+    pub(super) fn coordinator_waiting(
+        hooks: &str,
+        link_rules_wait: Duration,
+    ) -> (tempfile::TempDir, std::sync::Arc<AppCoordinator>) {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         let dir = tempfile::tempdir().expect("dir");
         std::fs::create_dir_all(dir.path().join("config")).expect("config");
@@ -633,10 +675,28 @@ pub(crate) mod tests {
             crate::CoordinatorConfig {
                 data_dir: Some(dir.path().to_path_buf()),
                 scratch: true,
+                link_rules_wait,
                 ..crate::CoordinatorConfig::default()
             },
         );
         (dir, app)
+    }
+
+    #[test]
+    fn a_crashed_refresh_lets_the_next_one_start() {
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config");
+        let slot = std::sync::Arc::new(RuleSlot::default());
+        slot.crashes.store(true, Ordering::Relaxed);
+        refresh_in_background(slot.clone(), config, dir.path().to_path_buf());
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while slot.refreshing.load(Ordering::Acquire) {
+            assert!(std::time::Instant::now() < until, "the claim is stuck");
+            std::thread::yield_now();
+        }
+        assert!(!slot.crashes.load(Ordering::Relaxed), "the refresh crashed");
+        assert!(slot.claim_refresh().is_some());
+        assert!(slot.claim_refresh().is_some(), "a dropped claim is free");
     }
 
     #[test]
@@ -762,10 +822,57 @@ pub(crate) mod tests {
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1);
         std::fs::write(config.join(HOOKS_FILE), r#"{"hooks": [{"name": "x"}, 1]}"#).expect("write");
-        loaded.hooks_stamp = None;
+        loaded.hooks_stamp = Stamp::default();
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1);
         assert!(!loaded.problems.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rules_are_read_again_until_the_times_of_their_files_settle() {
+        use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).expect("config");
+        let (hooks, approvals) = (config.join(HOOKS_FILE), dir.path().join(APPROVALS_DOC));
+        let same_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |name: &str| {
+            let route = serde_json::json!({"profile": "Work"});
+            let hook = serde_json::json!({"name": name, "on": "link.opening", "route": route});
+            let mut approved = Approvals::default();
+            approved.dismissed.push(name.to_owned());
+            let hook = serde_json::json!({ "hooks": [hook] });
+            for (path, text) in [(&hooks, hook), (&approvals, approved.to_value())] {
+                std::fs::write(path, text.to_string()).expect("write");
+                let file = std::fs::File::options().write(true).open(path);
+                file.and_then(|file| file.set_modified(same_time))
+                    .expect("same time");
+            }
+        };
+        let mut loaded = Loaded::default();
+        let mut look = |after: Duration| {
+            let before = loaded.sources();
+            after_the_last_change(&hooks, after, || {
+                refresh(&mut loaded, &config, dir.path());
+            });
+            let settled = loaded.hooks_stamp.settled && loaded.approvals_stamp.settled;
+            let names = (
+                loaded.hooks[0].name.clone(),
+                loaded.approvals.dismissed.clone(),
+            );
+            (names, before != loaded.sources(), settled)
+        };
+        let long = FILE_TIME_STEP * 1_000;
+        let of = |name: &str| (name.to_owned(), vec![name.to_owned()]);
+        for name in ["one", "two"] {
+            write(name);
+            assert_eq!(look(Duration::ZERO), (of(name), true, false));
+        }
+        for _ in 0..2 {
+            assert_eq!(look(long), (of("two"), false, true), "nothing is new");
+        }
     }
 
     #[test]
@@ -875,6 +982,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rule_that_loses_its_approval_closes_only_its_own_open_questions() {
+        use crate::control_decide::{answer, tests::open_decision};
+        use futures::FutureExt as _;
+        for way in [
+            "in Settings",
+            "in the file",
+            "in the file, read in the background",
+        ] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let ask = |connection: u64| json!({"name": format!("Ask {connection}"), "on": "tab.opening", "run": ["/bin/cat"]});
+            let hooks = json!({"hooks": [ask(9501), ask(9502)]});
+            let (dir, app) = coordinator_with_hooks(&hooks.to_string());
+            let rules = app.automation_rules_view().pending;
+            for rule in &rules {
+                app.approve_rule(&rule.key);
+            }
+            let path = dir.path().join(APPROVALS_DOC);
+            let saved = || ardia_fs::durable::flush_path(&path, Duration::from_secs(10));
+            assert!(saved());
+            let (removed, kept) = (open_decision(9501), open_decision(9502));
+            let rule = rules.iter().find(|rule| rule.name == "Ask 9501");
+            let key = &rule.expect("the rule asks for approval").key;
+            if way == "in Settings" {
+                app.revoke_approved_rule(key);
+                assert!(saved());
+            } else {
+                let mut approvals = read_approvals(&path);
+                approvals.remove(key);
+                std::fs::write(&path, approvals.to_value().to_string()).expect("write");
+            }
+            if way == "in the file" {
+                app.loaded_hooks();
+            } else if way != "in Settings" {
+                let (config, data) = app.rule_dirs().expect("folders");
+                assert!(refresh_detached(
+                    &slot_for(&config, &data).loaded,
+                    &config,
+                    &data
+                ));
+            }
+            let reply = |connection: u64, id: &str| {
+                answer(connection, &json!({"decide": id, "answer": {"open": true}}))
+            };
+            assert!(reply(9501, &removed.id).is_err(), "{way}");
+            assert_eq!(removed.answer.now_or_never(), Some(Ok(None)), "{way}");
+            assert!(reply(9502, &kept.id).is_ok(), "{way}");
+            for connection in [9501, 9502] {
+                crate::control_events::closed(connection);
+            }
+        }
+    }
+
+    #[test]
     fn only_a_refresh_that_counts_cancels_open_decisions() {
         use crate::control_decide::{answer, tests::open_decision};
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -943,7 +1103,7 @@ pub(crate) mod tests {
             assert_eq!(loaded.problems.is_empty(), readable, "{mode:o}");
         }
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("mode");
-        loaded.hooks_stamp = UNREAD;
+        loaded.hooks_stamp = Stamp::UNREAD;
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1, "the last good hooks stay");
         std::fs::remove_file(&file).expect("remove");

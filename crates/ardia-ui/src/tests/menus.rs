@@ -771,6 +771,139 @@ fn sleep_other_and_selected_tabs_target_live_background_tabs(cx: &mut TestAppCon
     assert!(!sleep_targets(&multi, "Sleep Other Tabs").0);
 }
 
+#[gpui::test]
+fn a_private_tab_offers_sleep_in_either_engine(cx: &mut TestAppContext) {
+    use ardia_state::model::PageEngine;
+    use ardia_state::windows::WindowKind;
+    let browser = Browser::open(cx);
+    let open = |cx: &mut TestAppContext, url: &str, kind| {
+        browser.act(
+            cx,
+            Action::OpenWindow {
+                kind,
+                profile: None,
+                url: Some(url.into()),
+                frame: None,
+            },
+        );
+    };
+    open(cx, "https://private.example/", WindowKind::Incognito);
+    let state = browser.state();
+    let window = state
+        .windows
+        .values()
+        .find(|window| window.kind == WindowKind::Incognito)
+        .expect("the private window")
+        .id
+        .clone();
+    let hidden = state.windows[&window].active_tab().expect("a tab").clone();
+    browser.act(
+        cx,
+        Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://front.example/".into()),
+                ..Default::default()
+            },
+        },
+    );
+    for engine in [PageEngine::Webkit, PageEngine::Chromium] {
+        let loaded = (engine == PageEngine::Chromium).then(|| "1".to_owned());
+        browser.act(
+            cx,
+            Action::SetEngine {
+                tab: hidden.clone(),
+                engine: Some(engine),
+            },
+        );
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: hidden.clone(),
+                update: ardia_state::PageUpdate {
+                    engine_tab_id: Some(loaded),
+                    ..Default::default()
+                },
+            },
+        );
+        let state = browser.state();
+        assert!(state.tabs[&hidden].is_incognito());
+        let menu = tab_or_selection(&state, &state.windows[&window], &hidden);
+        assert!(find(&menu, &["Sleep Tab"]).is_some(), "{engine:?}");
+    }
+}
+
+#[gpui::test]
+fn sleep_menus_reach_webkit_tabs_like_chromium_tabs(cx: &mut TestAppContext) {
+    use ardia_state::model::PageEngine;
+    let browser = Browser::open(cx);
+    let active = browser.active();
+    let first = browser.new_tab(cx, "https://webkit-a.example/");
+    let second = browser.new_tab(cx, "https://webkit-b.example/");
+    for tab in [&first, &second] {
+        browser.act(
+            cx,
+            Action::SetEngine {
+                tab: tab.clone(),
+                engine: Some(PageEngine::Webkit),
+            },
+        );
+    }
+    browser.create_group(cx, vec![first.clone()], "Work");
+    browser.activate_tab(cx, &active);
+
+    let targets = |entries: &[MenuEntry], title: &str| -> Option<(bool, Vec<TabId>)> {
+        let MenuEntry::Item(item) = find(entries, &[title])? else {
+            panic!("{title} is no item");
+        };
+        let tabs = item.msgs.iter().find_map(|msg| match msg {
+            Msg::SleepFromMenu(tabs) => Some(tabs.clone()),
+            _ => None,
+        });
+        Some((item.enabled, tabs.expect("it sleeps tabs")))
+    };
+    let menus = |awake: &[&TabId]| {
+        let state = browser.state();
+        let window = window_of(&browser, &state);
+        let group = state.group_of(first.as_str()).expect("grouped").id.clone();
+        let among = |tabs: &[&TabId]| {
+            let left: Vec<TabId> = tabs
+                .iter()
+                .filter(|tab| awake.contains(tab))
+                .map(|tab| (*tab).clone())
+                .collect();
+            Some((!left.is_empty(), left))
+        };
+        let single = tab_or_selection(&state, &window, &active);
+        assert_eq!(
+            targets(&single, "Sleep Other Tabs"),
+            among(&[&first, &second])
+        );
+        let selected = [active.clone(), first.clone()];
+        let multi = multi_tab_menu(&state, &window, &selected);
+        assert_eq!(targets(&multi, "Sleep Selected Tabs"), among(&[&first]));
+        assert_eq!(targets(&multi, "Sleep Other Tabs"), among(&[&second]));
+        let grouped = group_menu(&state, &window, &group, false);
+        assert_eq!(targets(&grouped, "Sleep Tabs"), among(&[&first]));
+        let own = tab_or_selection(&state, &window, &second);
+        let sleeps = awake.contains(&&second);
+        assert_eq!(
+            targets(&own, "Sleep Tab"),
+            sleeps.then(|| (true, vec![second.clone()]))
+        );
+    };
+    let state = browser.state();
+    for tab in [&first, &second] {
+        assert_eq!(state.tabs[tab].live.engine_tab_id, None);
+        assert!(state.tabs[tab].page.has_page());
+    }
+    menus(&[&first, &second]);
+    browser.sleep_tabs(cx, vec![first.clone()]);
+    menus(&[&second]);
+    browser.sleep_tabs(cx, vec![second.clone()]);
+    menus(&[]);
+}
+
 fn drawn_and_named_glyphs(
     entries: &[MenuEntry],
     out: &mut Vec<(String, Option<Icon>, Option<Icon>)>,
@@ -873,5 +1006,59 @@ fn show_profiles_menu_opens_under_the_profile_button(cx: &mut TestAppContext) {
             menu.left() < button.right() && menu.right() > button.left(),
             "{case}: the menu {menu:?} sits under the profile button {button:?}"
         );
+    }
+}
+
+fn choices(entries: &[MenuEntry]) -> Vec<(String, Vec<Msg>)> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(item) => {
+                let mut next = Some(item);
+                while let Some(item) = next {
+                    out.push((item.title.to_string(), item.msgs.clone()));
+                    next = item.alternate.as_deref();
+                }
+            }
+            MenuEntry::Submenu(sub) => out.extend(choices(&sub.children)),
+            MenuEntry::Header(_) | MenuEntry::Separator => {}
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn every_choice_on_a_tab_out_of_view_names_that_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let clicked = browser.active();
+    let window = window_of(&browser, &browser.state()).id;
+    browser.act(
+        cx,
+        Action::NewTab {
+            window,
+            tab: ardia_state::NewTab {
+                url: Some("https://in-view.example/".into()),
+                ..Default::default()
+            },
+        },
+    );
+    assert_ne!(browser.active(), clicked);
+    for pin in [None, Some(TabPin::Row), Some(TabPin::TILE)] {
+        browser.set_pin(cx, &clicked, pin.clone());
+        let state = browser.state();
+        let entries = tab_or_selection(&state, &window_of(&browser, &state), &clicked);
+        for (title, msgs) in choices(&entries) {
+            for msg in &msgs {
+                let acts_on_the_tab_in_view = match msg {
+                    Msg::Command(id) => id != "manageBookmarks" && !id.contains(clicked.as_str()),
+                    Msg::Store(Action::OpenSplitPane { .. } | Action::ActivateTab { .. }) => true,
+                    _ => false,
+                };
+                assert!(
+                    !acts_on_the_tab_in_view,
+                    "{title} ({pin:?}) relies on the tab in view: {msgs:?}"
+                );
+            }
+        }
     }
 }

@@ -449,7 +449,7 @@ fn window_prompt_actions_fit_a_narrow_window_at_maximum_scale(cx: &mut TestAppCo
         "{detail:?} {cancel:?} {close:?}"
     );
     assert!(cancel.bottom() < close.top(), "{cancel:?} {close:?}");
-    visual.simulate_click(gpui::point(px(5.), px(5.)), gpui::Modifiers::none());
+    visual.simulate_click(cancel.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     assert_eq!(reply.try_recv(), Ok(Some(1)));
 

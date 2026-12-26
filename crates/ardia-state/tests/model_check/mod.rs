@@ -57,7 +57,8 @@ fn canonical(s: &BrowserState) -> String {
                 &w.chrome.peek,
                 &w.emptied_profiles,
                 &w.chrome.strip_returns,
-                &w.chrome.strip_detours
+                &w.chrome.strip_detours,
+                &w.chrome.folder_opening
             )
         )
         .unwrap();

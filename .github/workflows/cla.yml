@@ -11,6 +11,7 @@ permissions: {}
 jobs:
   cla:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     if: >-
       github.event_name == 'pull_request_target' &&
       (github.event.action != 'closed' || github.event.pull_request.merged)
@@ -35,6 +36,7 @@ jobs:
 
   cla-comment:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     if: >-
       github.event_name == 'issue_comment' &&
       github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&

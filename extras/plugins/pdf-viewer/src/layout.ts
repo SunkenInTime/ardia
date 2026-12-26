@@ -263,12 +263,6 @@ export function anchorScroll(before: Layout, after: Layout, scroll: Point, ancho
   return { x: Math.max(0, target.x - anchor.x), y: Math.max(0, target.y - anchor.y) };
 }
 
-export function scrollForPage(layout: Layout, page: number): number {
-  if (layout.tops.length === 0) return 0;
-  const at = Math.min(Math.max(0, page), layout.tops.length - 1);
-  return Math.max(0, layout.rowTops[at] - GAP);
-}
-
 export function clampScroll(layout: Layout, scroll: Point, viewport: [number, number]): Point {
   return {
     x: Math.min(Math.max(0, scroll.x), Math.max(0, layout.width - viewport[0])),

@@ -418,7 +418,7 @@ if [[ $name == cargo ]]; then
     AC_LOCKED_STARTED="" exec "$@"
   fi
   warm_seed_lib="$(dirname "$0")/../lib/warm-seed.sh"
-  [[ -f "$warm_seed_lib" ]] && . "$warm_seed_lib" && ardia_warm_prepare
+  [[ -f "$warm_seed_lib" ]] && . "$warm_seed_lib" && ardia_warm_prepare && ardia_tidy_target
   cargo_path_lib="$(dirname "$0")/../lib/cargo-path.sh"
   [[ -f "$cargo_path_lib" ]] && . "$cargo_path_lib" && ardia_cargo_on_path
   if [[ -z "${RUSTC_WRAPPER+set}" ]]; then

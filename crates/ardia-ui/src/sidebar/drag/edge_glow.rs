@@ -88,7 +88,7 @@ pub fn edge_glow(c: &Chrome) -> Option<AnyElement> {
                         .when(moving, |d| d.child(crate::sidebar::tab_row::frame_pump())),
                 ),
         )
-        .with_priority(1)
+        .with_priority(crate::window::overlay_layers::OVERLAY_CATCHER_PRIORITY)
         .into_any_element(),
     )
 }

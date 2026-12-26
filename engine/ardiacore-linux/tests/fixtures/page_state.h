@@ -58,6 +58,7 @@ class Value {
   bool is_bool() const { return std::holds_alternative<bool>(data_); }
   bool is_list() const { return std::holds_alternative<std::shared_ptr<ListValue>>(data_); }
   const DictValue* GetIfDict() const { return is_dict() ? &GetDict() : nullptr; }
+  DictValue TakeDict() &&;
   Value Clone() const;
   friend bool operator==(const Value& a, const Value& b);
  private:
@@ -77,6 +78,7 @@ class DictValue {
   std::optional<int> FindInt(std::string_view key) const { auto* v=Find(key); return v && v->is_int() ? std::optional<int>(static_cast<int>(v->GetDouble())):std::nullopt; }
   std::optional<bool> FindBool(std::string_view key) const { auto* v=Find(key); return v && v->is_bool() ? std::optional<bool>(v->GetBool()):std::nullopt; }
   const ListValue* FindList(std::string_view key) const;
+  bool contains(std::string_view key) const { return Find(key) != nullptr; }
   const DictValue* FindDict(std::string_view key) const { auto* v=Find(key); return v && v->is_dict() ? &v->GetDict():nullptr; }
   void Merge(DictValue v) { for (auto& [key,value] : v.data_) data_.insert_or_assign(key,std::move(value)); }
   DictValue Clone() const { DictValue v; for (const auto& [k,x]:data_) v.Set(k,x.Clone()); return v; }
@@ -114,6 +116,7 @@ class ListValue {
 };
 inline Value::Value(DictValue v):data_(std::make_shared<DictValue>(std::move(v))) {}
 inline Value::Value(ListValue v):data_(std::make_shared<ListValue>(std::move(v))) {}
+inline DictValue Value::TakeDict() && { return std::move(GetDict()); }
 inline const ListValue* DictValue::FindList(std::string_view key) const { auto* v=Find(key); return v && v->is_list() ? &v->GetList():nullptr; }
 inline bool operator==(const DictValue& a, const DictValue& b) { return a.storage() == b.storage(); }
 inline bool operator==(const ListValue& a, const ListValue& b) {
@@ -159,10 +162,22 @@ template<class R,class... A> class RepeatingCallback<R(A...)> {
  private: std::function<R(A...)> fn_;
 };
 using RepeatingClosure=RepeatingCallback<void()>;
+template<class> class OnceCallback;
+template<class R,class... A> class OnceCallback<R(A...)> {
+ public:
+  OnceCallback() = default;
+  template<class F> OnceCallback(F f): fn_(std::move(f)) {}
+  R Run(A... args) && { return fn_(std::forward<A>(args)...); }
+  explicit operator bool() const { return bool(fn_); }
+ private: std::function<R(A...)> fn_;
+};
+using OnceClosure=OnceCallback<void()>;
+template<class T> T* Unretained(T* p) { return p; }
 enum TerminationStatus : int { TERMINATION_STATUS_NORMAL_TERMINATION=0,TERMINATION_STATUS_ABNORMAL_TERMINATION=1,TERMINATION_STATUS_PROCESS_WAS_KILLED=2,TERMINATION_STATUS_PROCESS_CRASHED=3,TERMINATION_STATUS_STILL_RUNNING=4,TERMINATION_STATUS_LAUNCH_FAILED=7,TERMINATION_STATUS_OOM=8,TERMINATION_STATUS_EVICTED_FOR_MEMORY=9 };
 inline bool StringToInt(std::string_view text,int* out) { if (text.empty()||text.size()>10) return false; long long v=0; size_t i=0; bool negative=text[0]=='-'; if (negative) i=1; if (i==text.size()) return false; for (;i<text.size();++i) { if (text[i]<'0'||text[i]>'9') return false; v=v*10+(text[i]-'0'); } v=negative?-v:v; if (v<INT32_MIN||v>INT32_MAX) return false; *out=static_cast<int>(v); return true; }
 inline std::string NumberToString(int value) { return std::to_string(value); }
 template<class F,class... B> auto BindRepeating(F f,B... bound) { return [f,bound...](auto&&... args) { return f(bound...,std::forward<decltype(args)>(args)...); }; }
+template<class C,class R,class... P,class... B> auto BindRepeating(R (C::*m)(P...),WeakPtr<C> target,B... bound) { return [m,target,bound...](auto&&... args) { if (C* obj=target.get()) (obj->*m)(bound...,std::forward<decltype(args)>(args)...); }; }
 class CheckedObserver {};
 template<class... Args> std::string StringPrintf(const char* format, Args... args) { char out[128]; std::snprintf(out,sizeof(out),format,args...); return out; }
 template<class T> std::string HexEncode(const T& bytes) { std::string result; for (auto c:bytes) result+=StringPrintf("%02X",static_cast<unsigned char>(c)); return result; }
@@ -182,10 +197,11 @@ class GURL {
   bool has_port() const { return host_.find(':')!=std::string::npos; }
   bool SchemeIs(std::string_view scheme) const { return scheme_==scheme; }
   bool SchemeIsHTTPOrHTTPS() const { return SchemeIs("http") || SchemeIs("https"); }
+  bool SchemeIsFile() const { return SchemeIs("file"); }
  private: std::string value_,scheme_,host_;
 };
 namespace blink::mojom { struct FaviconURL { GURL icon_url; }; using FaviconURLPtr=std::shared_ptr<FaviconURL>; }
-namespace url { struct Origin { GURL value; static Origin Create(GURL url) { return {url}; } std::string Serialize() const { return std::string(value.SchemeIs("https")?"https://":"http://")+std::string(value.host()); } }; }
+namespace url { struct Origin { GURL value; static Origin Create(GURL url) { return {url}; } std::string Serialize() const { return std::string(value.SchemeIs("https")?"https://":"http://")+std::string(value.host()); } bool IsSameOriginWith(const Origin& other) const { return Serialize()==other.Serialize(); } }; }
 namespace ui { class BaseWindow {}; }
 namespace views { class Widget { public: base::WeakPtr<Widget> GetWeakPtr() { return weak_.GetWeakPtr(); } private: base::WeakPtrFactory<Widget> weak_{this}; }; }
 class Profile {
@@ -249,10 +265,21 @@ struct WeakDocumentPtr {
   base::WeakPtr<RenderFrameHost> value;
   RenderFrameHost* AsRenderFrameHostIfValid() const { return value.get(); }
 };
+struct Page { bool primary=true; bool IsPrimary() const { return primary; } };
 struct RenderFrameHost {
-  bool live=true;
+  bool live=true, main=true, active=true;
+  GURL url{"https://example.com/page"};
+  Page page;
+  std::vector<std::pair<std::string,std::string>> calls;
   WeakDocumentPtr GetWeakDocumentPtr() { return {document.GetWeakPtr()}; }
   bool IsRenderFrameLive() const { return live; }
+  bool IsActive() const { return active; }
+  bool IsInPrimaryMainFrame() const { return main && page.primary; }
+  const Page& GetPage() const { return page; }
+  const GURL& GetLastCommittedURL() const { return url; }
+  url::Origin GetLastCommittedOrigin() const { return url::Origin::Create(url); }
+  RenderFrameHost* GetOutermostMainFrame() { return this; }
+  Profile* GetBrowserContext() { return nullptr; }
   void NewDocument() { document.InvalidateWeakPtrs(); }
   base::WeakPtrFactory<RenderFrameHost> document{this};
 };
@@ -280,7 +307,6 @@ struct NavigationHandle {
   bool HasCommitted() const { return committed; }
   int64_t GetNavigationId() const { return id; }
 };
-struct Page {};
 class WebContentsObserver {
  public:
   explicit WebContentsObserver(WebContents* contents=nullptr);
@@ -304,7 +330,9 @@ class WebContents {
   explicit WebContents(Profile* p):profile(p) {}
   ~WebContents() { destroying=true; auto copy=observers; for(auto* o:copy) if (std::find(observers.begin(),observers.end(),o)!=observers.end()) o->WebContentsDestroyed(); copy=observers; for(auto* o:copy) o->ResetWebContents(); }
   base::WeakPtr<WebContents> GetWeakPtr() { return weak.GetWeakPtr(); }
+  void InvalidateWeakPtrsForTest() { weak.InvalidateWeakPtrs(); }
   RenderFrameHost* GetPrimaryMainFrame() const { return primary; }
+  template<class Fn> void ForEachRenderFrameHost(Fn&& fn) { if (primary) fn(primary); }
   Profile* GetBrowserContext() const { return profile; }
   NavigationController& GetController() { return controller; }
   GURL GetLastCommittedURL() const { return committed; }
@@ -352,6 +380,7 @@ class TabStripModel {
   int lookups=0;
   int GetIndexOfWebContents(const content::WebContents* contents) { ++lookups; auto it=std::find(tabs.begin(),tabs.end(),contents); return it==tabs.end()?-1:it-tabs.begin(); }
   bool ContainsIndex(int index) const { return index>=0 && index<static_cast<int>(tabs.size()); }
+  int count() const { return static_cast<int>(tabs.size()); }
   content::WebContents* GetWebContentsAt(int index) const { return ContainsIndex(index)?tabs[index]:nullptr; }
 };
 class BrowserWindowInterface {

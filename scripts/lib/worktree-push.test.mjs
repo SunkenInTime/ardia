@@ -9,7 +9,6 @@ import { gitVersionAtLeast, guardPushes } from "./worktree-push.mjs";
 import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 
 const env = { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, GIT_CONFIG_NOSYSTEM: "1" };
-for (const name of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "GIT_COMMON_DIR"]) delete env[name];
 const author = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false"];
 
 function git(directory, ...args) {

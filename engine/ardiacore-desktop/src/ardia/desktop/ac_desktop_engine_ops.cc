@@ -29,15 +29,18 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/profile_observer.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "extensions/browser/extension_install_prompt_client.h"
 #include "extensions/browser/install_prompt_data.h"
 #include "extensions/common/extension.h"
+#include "extensions/common/extension_id.h"
 #include "ui/gfx/image/image.h"
 
 namespace ardia::desktop {
@@ -298,6 +301,39 @@ bool HostDesktopExtensionInstallPrompt(
   return true;
 }
 
+DesktopBridgeEventEmitter& SidePanelEmitter() {
+  static base::NoDestructor<DesktopBridgeEventEmitter> emitter;
+  return *emitter;
+}
+
+bool HostDesktopExtensionSidePanel(BrowserWindowInterface* browser,
+                                   content::WebContents* contents,
+                                   const extensions::ExtensionId& extension_id,
+                                   bool open) {
+  if (!SidePanelEmitter()) {
+    return false;
+  }
+  if (tabs::TabInterface* active = !contents && browser
+                                       ? browser->GetActiveTabInterface()
+                                       : nullptr) {
+    contents = active->GetContents();
+  }
+  DesktopTabObserver* observer =
+      contents ? DesktopTabObserver::FromWebContents(contents) : nullptr;
+  if (!observer || observer->key().empty()) {
+    return true;
+  }
+  base::DictValue panel;
+  panel.Set("extensionId", extension_id);
+  panel.Set("open", open);
+  base::DictValue event;
+  event.Set("event", "extensionSidePanel");
+  event.Set("key", observer->key());
+  event.Set("panel", std::move(panel));
+  SidePanelEmitter().Run(std::move(event));
+  return true;
+}
+
 }
 
 DesktopEngineOpHooks::DesktopEngineOpHooks() = default;
@@ -336,6 +372,18 @@ void UninstallDesktopExtensionInstallPrompt() {
     entry.reset();
     std::move(done).Run(InstallPayload(InstallResult::ABORTED));
   }
+}
+
+void InstallDesktopExtensionSidePanel(DesktopBridgeEventEmitter emit) {
+  SidePanelEmitter() = std::move(emit);
+  g_ardia_extension_side_panel = &HostDesktopExtensionSidePanel;
+}
+
+void UninstallDesktopExtensionSidePanel() {
+  if (g_ardia_extension_side_panel == &HostDesktopExtensionSidePanel) {
+    g_ardia_extension_side_panel = nullptr;
+  }
+  SidePanelEmitter().Reset();
 }
 
 void ResolveDesktopExtensionInstall(const std::string& request_id,

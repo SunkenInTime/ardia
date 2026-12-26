@@ -1,3 +1,4 @@
+use ardia_fs::settled_times::AskedAt;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -95,12 +96,17 @@ impl ShimsCache {
     }
 }
 
-pub(super) fn finish_reading() {
-    CACHE.with(|cache| cache.reading = false);
+pub(super) struct ReadingClaim(());
+
+impl Drop for ReadingClaim {
+    fn drop(&mut self) {
+        CACHE.with(|cache| cache.reading = false);
+    }
 }
 
-pub(super) fn claim_reading() -> bool {
-    CACHE.with(|cache| !std::mem::replace(&mut cache.reading, true))
+pub(super) fn claim_reading() -> Option<ReadingClaim> {
+    let free = CACHE.with(|cache| !std::mem::replace(&mut cache.reading, true));
+    free.then(|| ReadingClaim(()))
 }
 
 pub(super) fn read(folder: &ShimsFolder, began: Instant) -> bool {
@@ -134,16 +140,21 @@ fn commit(folder: &ShimsFolder, reading: Reading, began: Instant) -> bool {
     })
 }
 
-fn modified_at(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
+fn modified_at(path: &Path, asked_at: AskedAt) -> (Option<SystemTime>, bool) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, false);
+    };
+    (
+        meta.modified().ok(),
+        asked_at.sees_every_later_change_to(&meta),
+    )
 }
 
 impl Reading {
     fn of(folder: &ShimsFolder, seen: Option<Stamps>) -> Self {
         let known = seen.unwrap_or_default();
-        let shims = modified_at(&folder.dir);
+        let asked_at = AskedAt::now();
+        let (shims, shims_settled) = modified_at(&folder.dir, asked_at);
         let (apps, shims) = if seen.is_some() && shims.is_some() && shims == known.shims {
             (None, shims)
         } else {
@@ -153,7 +164,7 @@ impl Reading {
             }
         };
         let path = folder.chromium_dir.join("Local State");
-        let local_state = modified_at(&path);
+        let (local_state, state_settled) = modified_at(&path, asked_at);
         let (profiles, local_state) =
             if seen.is_some() && local_state.is_some() && local_state == known.local_state {
                 (None, local_state)
@@ -170,7 +181,10 @@ impl Reading {
         Self {
             apps,
             profiles,
-            seen: Stamps { shims, local_state },
+            seen: Stamps {
+                shims: shims.filter(|_| shims_settled),
+                local_state: local_state.filter(|_| state_settled),
+            },
         }
     }
 }
@@ -654,8 +668,8 @@ mod tests {
         };
         clear_injected_shims();
         assert_eq!(shown("https://first.test/", start), (None, true));
-        assert!(claim_reading());
-        assert!(!claim_reading(), "one read at a time");
+        let claim = claim_reading().expect("nobody reads yet");
+        assert!(claim_reading().is_none(), "one read at a time");
         assert!(read(&f, start), "the first read finds the app");
         assert_eq!(
             shown("https://first.test/", start),
@@ -671,8 +685,12 @@ mod tests {
             "a stale answer still shows while the folder is read again"
         );
         assert_eq!(shown("https://second.test/", later), (None, true));
-        finish_reading();
-        assert!(claim_reading(), "a finished read lets the next one start");
+        let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _claim = claim;
+            panic!("told to crash");
+        }));
+        assert!(crashed.is_err());
+        let _claim = claim_reading().expect("a read that ended lets the next one start");
         read(&f, later);
         assert_eq!(
             shown("https://second.test/", later),
@@ -701,6 +719,44 @@ mod tests {
         assert!(!commit(&f, slow, began), "the older scan is dropped");
         let shown = installed_app_matching(&f, "https://notes.test/", later).0;
         assert_eq!(shown.map(|app| app.name).as_deref(), Some("Notes"));
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn a_clicks_read_that_beats_the_background_one_still_tells_the_menu() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = AppCoordinator::new(
+            std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+                ardia_ui::mock::fresh_state(),
+                ardia_state::ids::IdGen::with_launch("installed-apps-menu"),
+            )),
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        app.start();
+        app.pump();
+        let scratch = tempfile::tempdir().unwrap();
+        write_shim(
+            scratch.path(),
+            "Notes",
+            "https://notes.test/",
+            &web_app_dir("Default", "_crx_1"),
+        );
+        let f = folder(scratch.path(), "Default");
+        clear_injected_shims();
+        let began = Instant::now();
+        let in_background = Reading::of(&f, None);
+        let before = app.menu_revision();
+        app.read_shims_now(&f);
+        app.pump();
+        assert!(
+            !commit(&f, in_background, began),
+            "the late read says nothing"
+        );
+        assert_eq!(app.menu_revision(), before + 1);
+        app.read_shims_now(&f);
+        app.pump();
+        assert_eq!(app.menu_revision(), before + 1, "nothing changed");
         clear_injected_shims();
     }
 
@@ -819,6 +875,27 @@ mod tests {
             Some("Late")
         );
         clear_injected_shims();
+    }
+
+    #[test]
+    fn a_folder_is_scanned_again_until_its_times_settle() {
+        use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+        let scratch = tempfile::tempdir().unwrap();
+        write_shim(
+            scratch.path(),
+            "New",
+            "https://new.test/",
+            &web_app_dir("Default", "_crx_1"),
+        );
+        let f = folder(scratch.path(), "Default");
+        let scanned_twice = || {
+            let first = Reading::of(&f, None);
+            Reading::of(&f, Some(first.seen)).apps.is_some()
+        };
+        for (after, again) in [(Duration::ZERO, true), (FILE_TIME_STEP, false)] {
+            let scanned = after_the_last_change(scratch.path(), after, scanned_twice);
+            assert_eq!(scanned, again, "asked {after:?} after the last change");
+        }
     }
 
     #[cfg(unix)]

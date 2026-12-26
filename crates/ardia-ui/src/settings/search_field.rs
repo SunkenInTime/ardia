@@ -1,14 +1,21 @@
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, prelude::*};
+use ardia_theme::tokens::bar_button;
+use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, prelude::*};
 
-use super::SettingsWindowView;
-use crate::primitives::glass::{GlassRole, glass_surface_styled};
-
+use super::{PANE_TILE, SettingsWindowView};
 use crate::primitives::controls::{KeyCap, field_metrics, search_field_box};
+use crate::primitives::glass::{GlassRole, glass_surface_styled};
 use crate::primitives::text_input;
-
+use crate::primitives::tokens::{
+    HAIRLINE, THICK_HAIRLINE, border, capsule, line_height, space, spacing, type_size,
+};
+use crate::scale::px;
 use crate::window::caption_buttons::{WindowFrame, captions, maximized_for_buttons, platform};
 
 const SEARCH_IN_TOOLBAR_ROW: f32 = (super::TITLEBAR - field_metrics::TEXT_HEIGHT) / 2.0;
+
+fn slash_hint_ink(p: &crate::look::Palette) -> gpui::Hsla {
+    p.panel_text.supporting
+}
 
 pub(super) fn nav_top(window: &Window) -> f32 {
     let platform = platform();
@@ -65,7 +72,12 @@ impl SettingsWindowView {
     }
 
     pub(super) fn search_field(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let p = self.look.p;
+        let mut p = self.look.p;
+        if self.look.glass {
+            p.field = p.url_pill;
+        }
+        let search_icon = space::L;
+        let hint_target = space::XXL;
         let hint =
             (self.query.is_empty() && self.can_focus_search_with_slash(window, cx)).then(|| {
                 crate::primitives::controls::PushButton::press_target(
@@ -78,10 +90,28 @@ impl SettingsWindowView {
                 )
                 .debug_selector(|| "settings-search-hint".into())
                 .flex_none()
+                .size(px(hint_target))
+                .mr(px((search_icon - hint_target) / 2.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .cursor_text()
-                .child(KeyCap::hint("/", &p))
+                .child(
+                    KeyCap::hint("/", &p)
+                        .size(px(bar_button::GLYPH_BOX))
+                        .border(px(HAIRLINE))
+                        .border_color(p.control_border)
+                        .text_size(px(type_size::badge()))
+                        .line_height(px(line_height::badge()))
+                        .pl(px(THICK_HAIRLINE))
+                        .pb(px(space::XXS))
+                        .text_color(slash_hint_ink(&p)),
+                )
             });
+        let label_start = spacing(space::M) * 2. + PANE_TILE;
+        let icon_end = border::FIELD + space::ML + search_icon;
         let field = search_field_box(&self.search, &p)
+            .gap(px(label_start - icon_end))
             .id("settings-search")
             .occlude()
             .debug_selector(|| "settings-search".into())
@@ -89,12 +119,39 @@ impl SettingsWindowView {
         if !self.look.glass {
             return field.into_any_element();
         }
-        glass_surface_styled(
-            field
-                .bg(gpui::transparent_black())
-                .border_color(gpui::transparent_black()),
-            GlassRole::Command.style(p.glass_panel_tint),
-        )
-        .into_any_element()
+        div()
+            .relative()
+            .child(glass_surface_styled(
+                div()
+                    .id("settings-search-glass")
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(capsule(field_metrics::TEXT_HEIGHT))),
+                GlassRole::Command.style(p.glass_panel_tint),
+            ))
+            .child(field)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slash_hint_ink;
+    use ardia_theme::{ProfileColor, Theme, ThemeFamily};
+
+    #[test]
+    fn slash_hint_ink_raises_contrast_in_high_contrast_mode() {
+        for dark in [false, true] {
+            let base = Theme::preset(ThemeFamily::Preset(ProfileColor::Neutral), dark);
+            let high = base.high_contrast();
+            let base_p =
+                crate::look::Palette::new(&base, &base.treatment(), base.roles.text_primary);
+            let high_p =
+                crate::look::Palette::new(&high, &high.treatment(), high.roles.text_primary);
+            let base_ink = slash_hint_ink(&base_p);
+            let high_ink = slash_hint_ink(&high_p);
+            assert!(high_ink.a > base_ink.a);
+            assert!(high_ink.a >= ardia_theme::tokens::HIGH_CONTRAST_INK.secondary - 1e-4);
+        }
     }
 }

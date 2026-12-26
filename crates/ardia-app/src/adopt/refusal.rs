@@ -392,6 +392,12 @@ pub fn take_or_leave_open(
 }
 
 pub fn refuse_without_backup(refusal: &Refusal) -> i32 {
+    note_start_refused(refusal);
+    drop_queued_links(refusal);
+    4
+}
+
+pub(crate) fn note_start_refused(refusal: &Refusal) {
     log::error!(
         "not starting without a backup of {}: {refusal}",
         refusal.data_dir.display()
@@ -400,10 +406,12 @@ pub fn refuse_without_backup(refusal: &Refusal) -> i32 {
         SKIP_TITLE,
         &format!("{}\n\n{SKIP_DETAIL}", refusal.reason.plain()),
     );
+}
+
+pub(crate) fn drop_queued_links(refusal: &Refusal) {
     if let Some(queue) = crate::instance::launch_queue(&refusal.data_dir) {
         crate::instance::discard_queued(&queue);
     }
-    4
 }
 
 struct SystemHost;

@@ -92,7 +92,7 @@ pub(crate) fn handles_command_on(platform: crate::platform::Platform, id: &str) 
             | "searchWithLittleArdia"
             | "toggleKeepOnTop"
     ) || id.starts_with("switchProfile:")
-        || (matches!(id, "std:undo:" | "std:redo:")
+        || (matches!(id, "std:quit:" | "std:undo:" | "std:redo:")
             && home_of_on(platform, id) == Some(CommandHome::App))
         || ardia_state::commands::Command::parse_id(id).is_some_and(|(command, arg)| {
             crate::settings::SettingsDestination::from_command(command, arg, None).is_some()
@@ -487,7 +487,9 @@ impl LittleArdiaWindowView {
         match outcome {
             Outcome::Stay => {}
             Outcome::Close => self.dismiss_open_panel(window, cx),
-            Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             Outcome::Remove(url) => {
                 if let Some(profile) = self
                     .state
@@ -880,20 +882,24 @@ impl LittleArdiaWindowView {
             }
             "littleArdia:copyLink" => self.copy_link(cx),
             "littleArdia:profileMenu" => {}
-            "std:undo:" | "std:redo:" | "searchWithLittleArdia" | "toggleKeepOnTop" => {
-                self.host.run_app_command(self.window_id.clone(), id)
-            }
-            "copyUrl" => {
-                if let Some(toast) = self.panel.copy_highlighted_url(cx) {
+            "std:quit:"
+            | "std:undo:"
+            | "std:redo:"
+            | "searchWithLittleArdia"
+            | "toggleKeepOnTop" => self.host.run_app_command(self.window_id.clone(), id),
+            "copyUrl" => match self.panel.copy_highlighted_url(cx) {
+                Some(Ok(toast)) => {
                     ardia_telemetry::counts::count("little_ardia_url_copies");
                     self.host.dispatch(Action::PushToast {
                         window: self.window_id.clone(),
                         toast,
                     });
-                } else {
+                }
+                Some(Err(_)) => {}
+                None => {
                     self.copy_url(cx);
                 }
-            }
+            },
             "reload" | "forceReload" => {
                 if let Some(tab) = tab {
                     self.host
@@ -1607,7 +1613,7 @@ impl LittleArdiaWindowView {
                             emit.send(Msg::CloseOverlays, window, cx);
                         },
                     ))
-                    .with_priority(1),
+                    .with_priority(overlay_layers::OVERLAY_CATCHER_PRIORITY),
                 )
                 .child(crate::popovers::context_menu::context_menu(
                     &chrome, &target, at,

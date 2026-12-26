@@ -1,15 +1,13 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use ardia_state::platform_copy::PLATFORM;
+use ardia_state::platform_copy::RECOVERY_KIT_INTRO;
 
 mod files;
-mod page;
 use crate::platform::recovery_kit as platform;
 
 pub use files::TempKit;
 use files::{still_running, write_private_atomic};
-pub use page::{intro_on, moving_text_on, moving_title_on, png_size};
 pub use platform::{created_date, pdf, preview_png, qr_png};
 
 pub const PDF_NAME: &str = "Ardia Recovery Kit.pdf";
@@ -18,15 +16,12 @@ pub const TEMPORARY_FOLDER: &str = "Ardia Recovery Kit";
 pub const HIDDEN_WORD: &str = "••••••";
 pub const QR_SCALE: f64 = 8.0;
 
-pub const INTRO: &str = "If you don’t have access to the Mac on which you first turned on sync, you can still get your synced data on another Mac:";
 pub const STEPS: [&str; 3] = [
     "Open Ardia › Settings › General › Sync, and choose the same sync folder.",
     "Click Enter Recovery Phrase.",
     "Paste the 24 words below.",
 ];
 pub const WARNING: &str = "Keep this kit somewhere safe, like a password manager or a printed copy. Anyone with these words and your sync folder can read your synced data. Ardia can’t recover the words for you: there’s no server and no other copy.";
-pub const MOVING_TITLE: &str = "Moving to a new Mac?";
-pub const MOVING_TEXT: &str = "Scan this code with your iPhone’s camera to copy the words, then paste them on the new Mac with Universal Clipboard.";
 
 pub fn hidden_words() -> Vec<String> {
     vec![HIDDEN_WORD.to_owned(); 24]
@@ -37,7 +32,7 @@ pub fn text(words: &[String], date: &str, device: &str) -> String {
         "Ardia Recovery Kit".into(),
         format!("Created {date} on {device}"),
         String::new(),
-        intro_on(PLATFORM).into(),
+        RECOVERY_KIT_INTRO.into(),
         String::new(),
     ];
     lines.extend(
@@ -120,11 +115,7 @@ pub fn write_temporary_kit(pdf: &[u8]) -> std::io::Result<PathBuf> {
     *written = true;
     let dir = temporary_folder();
     std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
+    crate::fs_modes::set_mode(&dir, 0o700)?;
     let path = dir.join(PDF_NAME);
     write_private_atomic(&dir, &path, "", pdf)?;
     Ok(path)
@@ -141,9 +132,8 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()>
 
 #[cfg(test)]
 mod tests {
-    use ardia_state::platform_copy::Platform;
-
     use super::*;
+    use crate::capture::png_size;
 
     #[test]
     fn the_text_kit_matches_the_swift_sheet() {
@@ -152,7 +142,7 @@ mod tests {
         let lines: Vec<&str> = kit.split('\n').collect();
         assert_eq!(lines[0], "Ardia Recovery Kit");
         assert_eq!(lines[1], "Created November 26, 2026 on Studio");
-        assert_eq!(lines[3], intro_on(PLATFORM));
+        assert_eq!(lines[3], RECOVERY_KIT_INTRO);
         assert_eq!(
             lines[5],
             "1. Open Ardia › Settings › General › Sync, and choose the same sync folder."
@@ -162,31 +152,6 @@ mod tests {
         assert_eq!(lines[34], "24. w24");
         assert_eq!(lines[36], WARNING);
         assert_eq!(*lines.last().unwrap(), "");
-    }
-
-    #[test]
-    fn the_kit_only_mentions_the_mac_on_a_mac() {
-        assert_eq!(
-            (
-                intro_on(Platform::Mac),
-                moving_title_on(Platform::Mac),
-                moving_text_on(Platform::Mac)
-            ),
-            (INTRO, MOVING_TITLE, MOVING_TEXT)
-        );
-        for platform in [Platform::Windows, Platform::Linux] {
-            for copy in [
-                intro_on(platform),
-                moving_title_on(platform),
-                moving_text_on(platform),
-            ] {
-                assert!(
-                    ardia_state::platform_copy::mac_only_words_in(copy).is_empty()
-                        && !copy.contains("Mac"),
-                    "{platform:?}: {copy}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -272,8 +237,15 @@ mod tests {
     }
 
     #[test]
-    fn each_copy_of_ardia_writes_its_kit_in_its_own_folder() {
+    fn each_copy_of_ardia_writes_its_kit_in_its_own_private_folder() {
+        use crate::fs_modes::{KEEPS_EXECUTE_BITS, mode_of, set_mode};
+        std::fs::create_dir_all(temporary_folder()).expect("the folder is made");
+        set_mode(&temporary_folder(), 0o755).expect("the folder starts open to others");
         let path = write_temporary_kit(b"%PDF-1.4 kit").expect("the kit is written");
+        let folder = std::fs::metadata(temporary_folder()).expect("the folder is there");
+        if KEEPS_EXECUTE_BITS {
+            assert_eq!(mode_of(&folder) & 0o777, 0o700, "only its owner opens it");
+        }
         assert_eq!(path.parent(), Some(temporary_folder().as_path()));
         assert_eq!(
             temporary_folder().file_name().and_then(|n| n.to_str()),

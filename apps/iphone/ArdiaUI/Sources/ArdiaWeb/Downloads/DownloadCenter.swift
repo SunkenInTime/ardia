@@ -33,6 +33,10 @@ public final class DownloadCenter: NSObject {
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
   @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
+  @ObservationIgnored private(set) var partialFiles: [UUID: URL] = [:]
+  @ObservationIgnored var stopDownload: (WKDownload, @escaping @MainActor @Sendable () -> Void) -> Void = { download, done in
+    download.cancel { _ in Task { @MainActor in done() } }
+  }
   @ObservationIgnored private var progressWatches: [UUID: [NSKeyValueObservation]] = [:]
   @ObservationIgnored private let directory: URL?
   @ObservationIgnored private let privateRoot: URL?
@@ -109,6 +113,10 @@ public final class DownloadCenter: NSObject {
     return url
   }
 
+  nonisolated static func isRepeatable(_ request: URLRequest?) -> Bool {
+    (request?.httpMethod ?? "GET").uppercased() == "GET"
+  }
+
   public func retryURL(for id: String) -> URL? {
     guard let uuid = UUID(uuidString: id),
       let item = items.first(where: { $0.id == uuid && $0.isPrivate }),
@@ -172,7 +180,8 @@ public final class DownloadCenter: NSObject {
     let id = UUID()
     download.delegate = self
     downloads[ObjectIdentifier(download)] = (id, download, isPrivate)
-    let sourceURL = Self.retryableURL(download.originalRequest?.url)
+    let request = download.originalRequest
+    let sourceURL = Self.isRepeatable(request) ? Self.retryableURL(request?.url) : nil
     let item = Item(id: id, name: DownloadName.fallback, isPrivate: isPrivate, startedAt: now(), site: site, sourceURL: sourceURL)
     if let confirm { unconfirmed[id] = (item, confirm) } else { items.append(item) }
     let progress = download.progress
@@ -199,8 +208,21 @@ public final class DownloadCenter: NSObject {
 
   public func cancel(_ id: UUID) {
     guard let entry = downloads.values.first(where: { $0.id == id }) else { return }
-    entry.download.cancel { _ in }
+    let isPrivate = entry.isPrivate
+    stopDownload(entry.download) { [weak self] in
+      guard let self, let partial = self.partialFiles.removeValue(forKey: id) else { return }
+      self.discardPartial(partial, isPrivate: isPrivate)
+    }
     finish(id, phase: .failed(.cancelled))
+  }
+
+  private func discardPartial(_ file: URL, isPrivate: Bool) {
+    if isPrivate {
+      discard(file)
+      if FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) { try? FileManager.default.removeItem(at: file) }
+    } else {
+      try? FileManager.default.removeItem(at: file)
+    }
   }
 
   @discardableResult
@@ -253,10 +275,12 @@ public final class DownloadCenter: NSObject {
     observer?.downloadChanged(items[index])
     switch phase {
     case .finished:
+      partialFiles[id] = nil
       let finished = now()
       items[index].finishedAt = finished
       lastFinishedAt = finished
     case .failed(let reason) where reason != .cancelled:
+      if let partial = partialFiles.removeValue(forKey: id) { discardPartial(partial, isPrivate: items[index].isPrivate) }
       unseenFailures += 1
       onFailure?(items[index].name, reason)
     default:
@@ -277,7 +301,8 @@ public final class DownloadCenter: NSObject {
       return nil
     }
     let unique = DownloadName.unique(name) { candidate in
-      FileManager.default.fileExists(atPath: directory.appending(path: candidate).path(percentEncoded: false))
+      let target = directory.appending(path: candidate)
+      return partialFiles.values.contains(target) || FileManager.default.fileExists(atPath: target.path(percentEncoded: false))
     }
     return directory.appending(path: unique)
   }
@@ -303,7 +328,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = name
       if response.expectedContentLength > 0 { items[index].expected = response.expectedContentLength }
-      if let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
+      if Self.isRepeatable(download.originalRequest), let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
     }
     guard !ResponseDownload.isRefused(response) else {
       finish(id, phase: .failed(.noFile))
@@ -316,6 +341,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = url.lastPathComponent
       observer?.downloadChanged(items[index])
+      partialFiles[id] = url
     }
     return url
   }
@@ -338,6 +364,7 @@ extension DownloadCenter: WKDownloadDelegate {
     if let index = items.firstIndex(where: { $0.id == id }), final.completedUnitCount > items[index].received {
       items[index].received = final.completedUnitCount
     }
+    partialFiles[id] = nil
     guard let item = items.first(where: { $0.id == id }), let directory = folder(isPrivate: item.isPrivate) else { return }
     let file = directory.appending(path: item.name)
     let protection: FileProtectionType = item.isPrivate ? .complete : .completeUntilFirstUserAuthentication
@@ -348,6 +375,9 @@ extension DownloadCenter: WKDownloadDelegate {
   public func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     guard let id = item(for: download) else { return }
     let error = error as NSError
+    if let partial = partialFiles.removeValue(forKey: id) {
+      discardPartial(partial, isPrivate: items.first(where: { $0.id == id })?.isPrivate ?? false)
+    }
     finish(id, phase: .failed(DownloadFailureReason.from(domain: error.domain, code: error.code)))
   }
 }

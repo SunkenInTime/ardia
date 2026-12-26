@@ -179,19 +179,52 @@ test("only deterministic outcomes are final", () => {
   assert.equal(mergeMain.isFinal({ outcome: "error", detail: "fetch failed" }), false);
 });
 
-test("candidates each get their own scratch folder and one error doesn't stop the rest", async () => {
-  const { root, origin, commit } = setup();
+test("candidates share one bare repo, deleted remote refs skip, and one error doesn't stop the rest", async () => {
+  const { root, origin, seed, commit } = setup();
   try {
-    const head = commit("pr", { [FIELDS]: '{\n "a": "1",\n "b": "2",\n "c": "3"\n}\n' });
+    git(seed, "branch", "pr-bad");
+    git(seed, "branch", "pr-two");
+    const badHead = commit("pr-bad", { [FIELDS]: '{\n "a": "1",\n "b": "2",\n "c": "3"\n}\n' });
+    const goodHead = commit("pr", { [FIELDS]: '{\n "a": "1",\n "b": "2",\n "c": "3"\n}\n' });
+    const twoHead = commit("pr-two", { [FIELDS]: '{\n "a": "1",\n "e": "5",\n "c": "3"\n}\n' });
     commit("main", { [FIELDS]: '{\n "a": "1",\n "c": "3",\n "d": "4"\n}\n' });
     const results = await mergeMain.mergeCandidates({
-      candidates: [{ number: 1, branch: "missing", head: "b".repeat(40) }, { number: 2, branch: "pr", head }],
+      candidates: [
+        { number: 1, branch: "missing", head: "b".repeat(40) },
+        { number: 2, branch: "pr-bad", head: badHead },
+        { number: 3, branch: "pr", head: goodHead },
+        { number: 4, branch: "pr-two", head: twoHead },
+      ],
       remote: origin,
       defaultBranch: "main",
       root: path.join(root, "scratch"),
+      driver: (candidate) => (candidate.number === 2 ? path.join(root, "missing-driver.cjs") : path.join(__dirname, "json-merge.cjs")),
+      retryDelayMs: 0,
     });
-    assert.deepEqual(results.map((result) => [result.number, result.outcome]), [[1, "error"], [2, "merged"]]);
+    assert.deepEqual(results.map((result) => [result.number, result.outcome]), [[1, "skipped"], [2, "error"], [3, "merged"], [4, "merged"]]);
+    assert.match(results[0].detail, /no longer exists/);
+    assert.equal(mergeMain.isFinal(results[0]), false);
     assert.deepEqual(fs.readdirSync(path.join(root, "scratch")), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a deleted remote PR ref in mergeMain skips without failing", async () => {
+  const { root, origin } = setup();
+  try {
+    const result = await mergeMain.mergeMain({
+      remote: origin,
+      branch: "deleted-mid-tick",
+      expectedHead: "b".repeat(40),
+      workdir: path.join(root, "work"),
+      retryDelayMs: 0,
+    });
+    assert.equal(result.outcome, "skipped");
+    assert.match(result.detail, /no longer exists/);
+    assert.equal(mergeMain.isFinal(result), false);
+    assert.equal(mergeMain.isMissingRemoteRef({ status: 128, stderr: "fatal: couldn't find remote ref refs/heads/gone\n" }), true);
+    assert.equal(mergeMain.isMissingRemoteRef({ status: 128, stderr: "fatal: unable to access https://github.com/o/r.git: 502" }), false);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

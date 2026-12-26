@@ -1,20 +1,5 @@
 use super::rows::{Pane, Row};
 
-impl Pane {
-    pub const fn tint(self) -> ardia_theme::ProfileColor {
-        use ardia_theme::ProfileColor;
-        match self {
-            Pane::General | Pane::Advanced => ProfileColor::Neutral,
-            Pane::Profiles => ProfileColor::Blue,
-            Pane::Tabs => ProfileColor::Orange,
-            Pane::Appearance => ProfileColor::Purple,
-            Pane::Automations => ProfileColor::Plum,
-            Pane::Plugins => ProfileColor::Green,
-            Pane::Shortcuts => ProfileColor::Pink,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Preferences {
     Search,

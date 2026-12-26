@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app-host/src/windows.rs",
+  "stubs": {
+    "stop": "desktop-only:the-windows-host-has-no-loop-to-stop"
+  }
+}

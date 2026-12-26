@@ -269,6 +269,6 @@ impl RenderOnce for Select {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .child(deferred(popup).with_priority(6))
+            .child(deferred(popup).with_priority(crate::window::overlay_layers::POPUP_PRIORITY))
     }
 }

@@ -7,7 +7,7 @@ use gpui::{
     Styled, div, prelude::*,
 };
 
-use crate::content::load_fill::{FLOOR as LOAD_FILL_FLOOR, FieldLoadFill, filled_at};
+use crate::content::load_fill::{FLOOR as LOAD_FILL_FLOOR, FieldLoadFill, Pace, filled_at};
 use crate::host::{PendingUpdate, UpdateStage};
 use crate::primitives::controls::{PushButton, PushTint, tooltip};
 use crate::primitives::glass::{GlassLook, GlassState};
@@ -202,9 +202,10 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
             id: load_id,
             loading: in_progress,
             progress: fill_progress(&update, button_width),
+            pace: Pace::Measured,
             width: button_width,
             height: HEIGHT,
-            color: crate::content::toolbar::field_load_color(c),
+            colors: crate::content::toolbar::field_load_colors(c),
             radius,
         });
     let tint = if glass {
@@ -223,7 +224,8 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
         }
     };
     let show_tip = tooltip(SharedString::from(tip(&update)), c.p);
-    let prepare = (cfg!(target_os = "macos") && update.downloaded).then(|| c.host.clone());
+    let prepare = (crate::platform::Platform::current().is_mac() && update.downloaded)
+        .then(|| c.host.clone());
     PushButton::tinted(
         "update-button",
         tip(&update),

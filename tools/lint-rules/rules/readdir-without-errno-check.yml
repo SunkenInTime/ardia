@@ -1,0 +1,52 @@
+id: readdir-without-errno-check
+language: rust
+severity: error
+message: "readdir returns NULL for a failed read and for the end of the directory, so an unchecked failure passes for a short listing"
+note: "List names through ardia_fs::atomic::read_dir_names (or read_dir_names_limited, read_dir_names_matching). A raw loop must call posix::clear_errno() right before `let entry = unsafe { libc::readdir(..) };`, then open with `if entry.is_null()` and read io::Error::last_os_error() in that branch's first statement, before another call can change errno."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - third_party/**
+utils:
+  clears-errno:
+    kind: expression_statement
+    regex: ^([a-z_]+::)*clear_errno\(\);$
+  reads-errno:
+    kind: call_expression
+    regex: ^([A-Za-z_]+::)*last_os_error\(\)$
+rule:
+  all:
+    - any:
+        - pattern: libc::readdir($$$)
+        - pattern: ::libc::readdir($$$)
+    - not:
+        inside:
+          stopBy: end
+          all:
+            - any:
+                - pattern: let $ENTRY = unsafe { libc::readdir($$$) };
+                - pattern: let $ENTRY = unsafe { ::libc::readdir($$$) };
+            - follows:
+                matches: clears-errno
+            - precedes:
+                kind: expression_statement
+                has:
+                  kind: if_expression
+                  all:
+                    - has:
+                        field: condition
+                        pattern: $ENTRY.is_null()
+                    - has:
+                        field: consequence
+                        has:
+                          nthChild: 1
+                          any:
+                            - matches: reads-errno
+                            - has:
+                                stopBy: end
+                                matches: reads-errno
+    - not:
+        matches: in-test-code

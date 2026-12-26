@@ -36,8 +36,16 @@ impl RestMark {
         crate::i18n::active().hash(&mut hasher);
         crate::chrome_slots::revision(SlotId::SidebarTabRow).hash(&mut hasher);
         crate::chrome_slots::revision(SlotId::SidebarGroupRow).hash(&mut hasher);
-        sidebar::row_height().to_bits().hash(&mut hasher);
-        sidebar::row_gap().to_bits().hash(&mut hasher);
+        let metrics = sidebar::row_metrics();
+        for metric in [
+            metrics.row_height,
+            metrics.row_gap,
+            metrics.pinned_height,
+            metrics.pinned_gap,
+            metrics.pinned_to_list,
+        ] {
+            metric.to_bits().hash(&mut hasher);
+        }
         favicons.hash(&mut hasher);
         selection.hash(&mut hasher);
         Self {

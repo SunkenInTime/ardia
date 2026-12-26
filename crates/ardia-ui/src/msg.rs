@@ -38,10 +38,6 @@ pub enum Msg {
         hard: bool,
     },
     Stop(TabId),
-    Mute {
-        tab: TabId,
-        muted: bool,
-    },
     Zoom {
         tab: TabId,
         step: i32,
@@ -154,7 +150,7 @@ pub enum Msg {
     },
     MiddleCancelTab(TabId),
     ClearUnpinned,
-    UndoClear,
+    CleanUpTabs,
     DismissToast(u64),
     RestoreMenuFocus,
     FocusPanePage,
@@ -199,7 +195,6 @@ pub enum Msg {
     NativePopoverClosed(u64),
     Rename(Option<RenameTarget>),
     TileLetters(Option<TabId>),
-    HoverTab(Option<TabId>),
     EdgeHover(bool),
     EdgeLeftOuterEdge,
     PaneHover(Option<TabId>),
@@ -302,7 +297,6 @@ impl Msg {
             Msg::Forward(tab) => host.send(HostCommand::GoForward(tab)),
             Msg::Reload { tab, hard } => host.send(HostCommand::Reload(tab, hard)),
             Msg::Stop(tab) => host.send(HostCommand::StopLoading(tab)),
-            Msg::Mute { tab, muted } => host.send(HostCommand::SetMuted(tab, muted)),
             Msg::Zoom { tab, step } => host.send(HostCommand::ZoomStep(tab, step.signum())),
             Msg::DevToolsTool(tab, tool) => host.send(HostCommand::DevToolsTool(tab, tool)),
             Msg::DevTools(tab, None) => host.send(HostCommand::ToggleDevTools(tab)),
@@ -473,7 +467,9 @@ impl Msg {
             Msg::Live(command) => host.live_command(command),
             Msg::Calendar(command) => host.calendar_command(command),
             Msg::Report(command) => host.report_command(command),
-            Msg::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            Msg::Copy(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
             Msg::ClearSiteData(tab) => host.send(HostCommand::ClearSiteData(tab)),
             Msg::Noop => {}
             Msg::TileLetters(tab) => match window {

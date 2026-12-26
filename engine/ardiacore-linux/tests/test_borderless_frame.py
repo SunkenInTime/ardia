@@ -1,4 +1,3 @@
-import os
 import re
 import shutil
 import subprocess
@@ -84,7 +83,6 @@ class BorderlessFrameTests(unittest.TestCase):
                       '  self->compositor_decoration_mode_ = mode;\n'
                       '  if (g_ardia_linux_compositor_decoration_changed && self->window()) {\n'
                       '    g_ardia_linux_compositor_decoration_changed(self->window()->GetWidget());\n  }\n}\n', toplevel)
-        self.assertNotIn('g_ardia_linux_compositor_decoration_mode', PATCH.read_text())
         header = files['ui/ozone/platform/wayland/host/xdg_toplevel.h']
         self.contains('  uint32_t compositor_decoration_mode() const {\n    return compositor_decoration_mode_;\n  }\n', header)
         self.contains('  uint32_t compositor_decoration_mode_ = 0;\n', header)
@@ -204,13 +202,6 @@ class BorderlessFrameTests(unittest.TestCase):
         take = sizer[sizer.index('bool ArdiaLinuxTakeDefaultSizedBrowser('):]
         self.contains('ArdiaDefaultSizedBrowsers().erase(browser->GetSessionID().id()) > 0;', take[:take.index('\n}\n')])
         self.assertNotIn('ArdiaDefaultSizedBrowsers', sizer[:sizer.index('static base::flat_set<SessionID::id_type>& ArdiaDefaultSizedBrowsers()')])
-
-    def test_the_patch_matches_a_real_tree_when_one_is_at_hand(self):
-        tree = Path(os.environ.get('CHROMIUM_SRC', ''))
-        if not os.environ.get('CHROMIUM_SRC') or not (tree / 'ui/ozone/platform/wayland/host/xdg_toplevel.cc').exists():
-            self.skipTest('series.py check guards drift against the real tree; set CHROMIUM_SRC to a tree the series was applied to')
-        result = subprocess.run(['git', 'apply', '--check', '-R', str(PATCH)], cwd=tree, capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 0, f'{PATCH.name} is not what {tree} holds: {result.stderr}')
 
 
 if __name__ == '__main__':

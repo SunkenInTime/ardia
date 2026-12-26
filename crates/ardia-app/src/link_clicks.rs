@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{EngineTabId, PageMessage};
+use ardia_engine::{EngineTabId, OfferClick, PageMessage};
 use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
@@ -35,10 +35,6 @@ pub fn since_input(now: Instant) -> Option<Duration> {
     LAST_INPUT
         .with(|last| *last)
         .map(|at| now.saturating_duration_since(at))
-}
-
-pub fn may_hold_activation(now: Instant) -> bool {
-    since_input(now).is_some_and(|since| since <= ACTIVATION_LIFESPAN)
 }
 
 pub fn holds_for_note(since_input: Option<Duration>, test_input: bool, tries: u32) -> bool {
@@ -264,10 +260,6 @@ impl LinkNotes {
         self.notes.remove(found).map(Note::into_click)
     }
 
-    pub fn take_hidden(&mut self, tab: EngineTabId, now: Instant) -> Option<String> {
-        self.take_hidden_click(tab, now).map(|click| click.url)
-    }
-
     pub fn take_hidden_click(&mut self, tab: EngineTabId, now: Instant) -> Option<NotedClick> {
         if let Some(url) = self.blank.take(tab, now) {
             return Some(NotedClick { url, mouse: false });
@@ -345,7 +337,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_offered_link_click(&self, offer: &ardia_engine::TabOffer) {
-        let Some(opener) = offer.opener.filter(|_| offer.from_click) else {
+        let clicked = offer.click != OfferClick::None;
+        let Some(opener) = offer.opener.filter(|_| clicked) else {
             return;
         };
         self.bridge
@@ -427,6 +420,7 @@ impl AppCoordinator {
             notes.forget_blank(tab);
         }
         bridge.link_clicks.remove(&tab);
+        bridge.offered_plain_clicks.remove(&tab);
         bridge.link_waits.remove(&tab);
     }
 
@@ -437,6 +431,26 @@ impl AppCoordinator {
 
     pub(crate) fn opened_by_click(&self, tab: EngineTabId, disposition: &str) -> bool {
         !waits_for_click(disposition) || self.link_click(tab) != LinkClick::Unmatched
+    }
+
+    pub(crate) fn note_offered_plain_click(&self, tab: EngineTabId, click: OfferClick) {
+        if click == OfferClick::PlainMouse {
+            self.bridge.lock().offered_plain_clicks.insert(tab);
+        }
+    }
+
+    pub(crate) fn keys_behind_link_tab(&self, tab: EngineTabId, disposition: &str) -> Option<u8> {
+        if !self.opened_by_click(tab, disposition) {
+            return None;
+        }
+        if self.bridge.lock().offered_plain_clicks.contains(&tab) {
+            return Some(0);
+        }
+        crate::new_tab_links::click_keys(
+            &crate::peek_links::last_mouse_up(),
+            self.clock_now(),
+            crate::peek_links::peek_test_hooks(),
+        )
     }
 
     pub(crate) fn opened_by_plain_mouse_click(&self, tab: EngineTabId) -> bool {
@@ -638,13 +652,18 @@ mod tests {
         assert_eq!(notes.take_for(&["https://5.example/"], later), None);
     }
 
+    fn hidden(notes: &mut LinkNotes, tab: EngineTabId, now: Instant) -> Option<String> {
+        notes.take_hidden_click(tab, now).map(|click| click.url)
+    }
+
     #[test]
     fn a_tab_that_opened_blank_takes_the_newest_note_within_a_second() {
         let then = Instant::now();
         let mut notes = LinkNotes::default();
         notes.note("https://a.example/", false, then);
         assert_eq!(
-            notes.take_hidden(
+            hidden(
+                &mut notes,
                 tab(9),
                 then + HIDDEN_NOTE_LIFETIME + Duration::from_millis(1)
             ),
@@ -652,7 +671,7 @@ mod tests {
         );
         notes.note("https://b.example/", false, then);
         assert_eq!(
-            notes.take_hidden(tab(9), then).as_deref(),
+            hidden(&mut notes, tab(9), then).as_deref(),
             Some("https://b.example/")
         );
     }
@@ -670,7 +689,7 @@ mod tests {
         let later = then + Duration::from_millis(200);
         assert_eq!(notes.take_for(&["https://late.example/"], later), None);
         assert_eq!(
-            notes.take_hidden(tab(1), later).as_deref(),
+            hidden(&mut notes, tab(1), later).as_deref(),
             Some("https://late.example/")
         );
         assert!(notes.is_empty());
@@ -685,9 +704,7 @@ mod tests {
         notes.opened_blank(tab(2), then + Duration::from_millis(10));
         notes.note("https://x.example/", true, then + Duration::from_millis(20));
         assert_eq!(
-            notes
-                .take_hidden(tab(2), then + Duration::from_millis(300))
-                .as_deref(),
+            hidden(&mut notes, tab(2), then + Duration::from_millis(300)).as_deref(),
             Some("https://x.example/")
         );
     }

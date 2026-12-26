@@ -615,6 +615,72 @@ fn a_pending_page_focus_cannot_steal_the_keyboard_back_from_an_extensions_new_ta
 }
 
 #[gpui::test]
+fn only_an_extensions_new_tab_page_keeps_the_keys_from_the_page_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let browser = extension_page(cx, Layout::Vertical);
+    let home = browser.active();
+    let page_under_the_pointer_hears = |cx: &mut TestAppContext| {
+        browser.redraw(cx);
+        cx.leaves_keys_to_pointer(browser.handle.into())
+    };
+    assert!(
+        !page_under_the_pointer_hears(cx),
+        "a new tab with the extension's page keeps the keys for the omnibar"
+    );
+    let go_to = |cx: &mut TestAppContext, url: &str| {
+        browser.update_page(
+            cx,
+            &home,
+            PageUpdate {
+                url: Some(url.to_owned()),
+                ..PageUpdate::default()
+            },
+        );
+        browser.redraw(cx);
+        browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+    };
+    go_to(cx, "https://example.com/article");
+    assert!(
+        page_under_the_pointer_hears(cx),
+        "Space and the arrows still scroll an ordinary page under the pointer"
+    );
+    go_to(cx, EXTENSION_NEW_TAB);
+    assert!(!page_under_the_pointer_hears(cx), "Back keeps them again");
+
+    browser.open_peek(cx, "https://peek.example", Some(home.clone()));
+    browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+    assert!(
+        page_under_the_pointer_hears(cx),
+        "a peek over the page is an ordinary page"
+    );
+    browser.act(
+        cx,
+        Action::ClosePeek {
+            window: browser.window.clone(),
+        },
+    );
+    assert!(
+        !page_under_the_pointer_hears(cx),
+        "closing the peek keeps them again"
+    );
+
+    let article = browser.new_tab(cx, "https://example.com/other");
+    browser.redraw(cx);
+    browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+    assert!(
+        page_under_the_pointer_hears(cx),
+        "another tab is an ordinary page"
+    );
+    browser.close_tabs(cx, vec![article]);
+    browser.activate_tab(cx, &home);
+    assert!(
+        !page_under_the_pointer_hears(cx),
+        "coming back to the tab keeps them again"
+    );
+}
+
+#[gpui::test]
 fn function_keys_and_an_open_peek_do_not_type_into_the_omnibar(cx: &mut TestAppContext) {
     let browser = extension_page(cx, Layout::Vertical);
     cx.dispatch_keystroke(

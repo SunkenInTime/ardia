@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_state::model::Frame;
-use ardia_state::window_fit::{Display, Rect, fit_on_displays};
+use ardia_state::window_fit::{Display, Rect, beside, fit_on_displays};
 use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{Action, BrowserState, WindowId};
 use gpui::{
-    App, Bounds, Context, Pixels, Task, Window, WindowBounds, WindowOptions, point, px, size,
+    App, Bounds, Context, DisplayId, Pixels, Task, Window, WindowBounds, WindowOptions, point, px,
+    size,
 };
 
 use crate::host::UiHost;
@@ -48,14 +49,36 @@ pub fn place_like_last(
     note(host, &window.id, (last.frame, last.maximized));
 }
 
-pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
+fn open_frames(cx: &mut App) -> Vec<Rect> {
+    let windows = cx.windows().into_iter();
+    let browsers = windows.filter_map(|window| window.downcast::<BrowserWindowView>());
+    browsers
+        .filter_map(|browser| {
+            let bounds = browser.update(cx, |_, window, _| window.window_bounds());
+            match bounds.ok()? {
+                WindowBounds::Windowed(bounds) => Some(fit_rect(bounds)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub fn restore(
+    options: &mut WindowOptions,
+    saved: &BrowserWindow,
+    first_opening: bool,
+    cx: &mut App,
+) -> Option<Frame> {
     let Some(WindowBounds::Windowed(mut bounds)) = options.window_bounds else {
-        return;
+        return None;
     };
+    let mut aside = None;
     let has_frame = saved.frame.as_ref().is_some_and(Frame::is_valid);
-    if has_frame && cx.compositor_name() == super::WAYLAND_COMPOSITOR {
+    let wayland = cx.compositor_name() == super::WAYLAND_COMPOSITOR;
+    let may_step_aside = first_opening && !saved.maximized && !wayland;
+    if has_frame && wayland {
         bounds.origin = Default::default();
-    } else if has_frame {
+    } else if has_frame || may_step_aside {
         let (ids, shapes): (Vec<_>, Vec<_>) = cx
             .displays()
             .into_iter()
@@ -78,9 +101,17 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
         let primary = cx.primary_display().map(|primary| primary.id());
         let primary = ids.iter().position(|id| Some(*id) == primary);
         if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
-            bounds = pixel_bounds(fitted);
-            options.display_id = Some(ids[index]);
-            options.restore_position = true;
+            let spot = if may_step_aside {
+                beside(fitted, &open_frames(cx), shapes[index].visible)
+            } else {
+                fitted
+            };
+            if has_frame || spot != fitted {
+                bounds = pixel_bounds(spot);
+                options.display_id = Some(ids[index]);
+                options.restore_position = true;
+            }
+            aside = (spot != fitted).then(|| Frame::new(spot.x, spot.y, spot.w, spot.h));
         }
     }
     options.window_bounds = Some(if saved.maximized {
@@ -88,6 +119,51 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     } else {
         WindowBounds::Windowed(bounds)
     });
+    aside
+}
+
+pub fn fit_to_displays(options: &mut WindowOptions, cx: &App) {
+    let displays: Vec<(DisplayId, Display)> = cx
+        .displays()
+        .into_iter()
+        .flat_map(|display| {
+            let id = display.id();
+            display
+                .monitor_bounds()
+                .into_iter()
+                .map(move |(monitor, visible)| {
+                    (
+                        id,
+                        Display {
+                            bounds: fit_rect(monitor),
+                            visible: fit_rect(visible),
+                        },
+                    )
+                })
+        })
+        .collect();
+    fit_among(
+        options,
+        &displays,
+        cx.primary_display().map(|primary| primary.id()),
+    );
+}
+
+fn fit_among(
+    options: &mut WindowOptions,
+    displays: &[(DisplayId, Display)],
+    primary: Option<DisplayId>,
+) {
+    let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+        return;
+    };
+    let shapes: Vec<Display> = displays.iter().map(|(_, shape)| *shape).collect();
+    let primary = displays.iter().position(|(id, _)| Some(*id) == primary);
+    if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
+        options.window_bounds = Some(WindowBounds::Windowed(pixel_bounds(fitted)));
+        options.display_id = Some(displays[index].0);
+        options.restore_position = true;
+    }
 }
 
 fn fit_rect(bounds: Bounds<Pixels>) -> Rect {
@@ -106,7 +182,7 @@ fn pixel_bounds(rect: Rect) -> Bounds<Pixels> {
     )
 }
 
-fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
+pub fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
     let (bounds, maximized) = match bounds {
         WindowBounds::Windowed(bounds) => (bounds, false),
         WindowBounds::Maximized(bounds) => (bounds, true),
@@ -218,7 +294,7 @@ fn schedule_save(
     })
 }
 
-fn note(host: &Arc<dyn UiHost>, id: &WindowId, placed: (Frame, bool)) {
+pub fn note(host: &Arc<dyn UiHost>, id: &WindowId, placed: (Frame, bool)) {
     UNSAVED.with(|unsaved| {
         unsaved
             .borrow_mut()
@@ -305,12 +381,12 @@ mod tests {
         cx.update(|cx| {
             for frame in [None, Some(Frame::default())] {
                 saved.frame = frame;
-                restore(&mut options, &saved, cx);
+                restore(&mut options, &saved, false, cx);
                 assert!(!options.restore_position);
             }
             saved.frame = placement(WindowBounds::Windowed(bounds())).map(|(frame, _)| frame);
             saved.maximized = true;
-            restore(&mut options, &saved, cx);
+            restore(&mut options, &saved, false, cx);
             assert!(options.restore_position);
             assert_eq!(
                 options.display_id,
@@ -340,7 +416,7 @@ mod tests {
                 ..WindowOptions::default()
             };
             cx.update(|cx| {
-                restore(&mut options, &saved, cx);
+                restore(&mut options, &saved, false, cx);
                 assert!(options.restore_position);
                 let primary = cx.primary_display().expect("a display");
                 assert_eq!(options.display_id, Some(primary.id()));
@@ -360,6 +436,57 @@ mod tests {
                 maximized
             );
         }
+    }
+
+    #[test]
+    fn a_saved_frame_picks_its_monitor_from_its_coordinates() {
+        let screen = |x| {
+            let bounds = fit_rect(Bounds::new(
+                point(px(x), px(0.)),
+                size(px(1920.), px(1080.)),
+            ));
+            Display {
+                bounds,
+                visible: bounds,
+            }
+        };
+        let [left, right] = [1, 2].map(DisplayId::new);
+        let displays = [(left, screen(0.)), (right, screen(1920.))];
+        for (x, display) in [(100., left), (2400., right)] {
+            let frame = Bounds::new(point(px(x), px(80.)), size(px(1000.), px(700.)));
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(frame)),
+                ..WindowOptions::default()
+            };
+            fit_among(&mut options, &displays, Some(left));
+            assert_eq!(options.display_id, Some(display));
+            assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(frame)));
+        }
+    }
+
+    #[gpui::test]
+    fn settings_reopened_on_a_screen_below_its_minimum_size_still_fits(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let screen = cx.primary_display().unwrap().visible_bounds().size;
+            let minimum = [
+                f32::from(screen.width) + 40.0,
+                f32::from(screen.height) + 40.0,
+            ];
+            let options = crate::utility_options(
+                crate::window::WindowClass::Settings,
+                "Settings",
+                crate::UtilityPlacement {
+                    origin: Some([0.0, 0.0]),
+                    size: minimum,
+                    shown: true,
+                },
+                minimum,
+                true,
+                cx,
+            );
+            assert_eq!(options.window_bounds.unwrap().get_bounds().size, screen);
+            assert_eq!(options.window_min_size, Some(screen));
+        });
     }
 
     #[gpui::test]
@@ -476,5 +603,133 @@ mod tests {
         assert_eq!((saved.frame, saved.maximized), (Some(frame), true));
         let second = open();
         assert_eq!((second.frame, second.maximized), (None, false));
+    }
+
+    fn show(
+        host: &Arc<dyn UiHost>,
+        id: &WindowId,
+        first_opening: bool,
+        cx: &mut TestAppContext,
+    ) -> gpui::AnyWindowHandle {
+        let target = crate::OpenWindowTarget {
+            window_id: id.clone(),
+            first_opening,
+            ..Default::default()
+        };
+        let opened = cx.update(|cx| crate::open_browser_window(Arc::clone(host), target, cx));
+        cx.run_until_parked();
+        opened.expect("the window opens")
+    }
+
+    fn open(
+        browser: &crate::tests::support::Browser,
+        kind: WindowKind,
+        first_opening: bool,
+        cx: &mut TestAppContext,
+    ) -> (WindowId, gpui::AnyWindowHandle) {
+        let page = Some("https://example.com/second");
+        let id = browser.host.open_window(kind, page).expect("a window");
+        let host: Arc<dyn UiHost> = browser.host.clone();
+        let handle = show(&host, &id, first_opening, cx);
+        (id, handle)
+    }
+
+    fn origin(handle: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> (f32, f32) {
+        let bounds = handle
+            .update(cx, |_, window, _| window.window_bounds().get_bounds())
+            .expect("the window is open");
+        (bounds.origin.x.into(), bounds.origin.y.into())
+    }
+
+    #[gpui::test]
+    fn windows_a_person_opens_never_cover_each_other_exactly(cx: &mut TestAppContext) {
+        if !APP_SAVES_FRAMES {
+            return;
+        }
+        let browser = crate::tests::support::Browser::open(cx);
+        let (x, y) = origin(browser.handle.into(), cx);
+        for (step, kind) in [
+            (28., WindowKind::Main),
+            (56., WindowKind::Incognito),
+            (84., WindowKind::Incognito),
+            (112., WindowKind::Main),
+        ] {
+            let (id, handle) = open(&browser, kind, true, cx);
+            assert_eq!(origin(handle, cx), (x + step, y + step), "{kind:?}");
+            assert!(flush(&id));
+            let state = browser.state();
+            let saved = state.window(id.as_str()).and_then(|w| w.frame);
+            let saved = saved.expect("the new place is saved");
+            assert_eq!(
+                (saved.x, saved.y),
+                (f64::from(x + step), f64::from(y + step))
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn windows_the_app_puts_back_open_exactly_where_they_were(cx: &mut TestAppContext) {
+        let browser = crate::tests::support::Browser::open(cx);
+        let place = origin(browser.handle.into(), cx);
+        let (id, handle) = open(&browser, WindowKind::Main, false, cx);
+        assert_eq!(origin(handle, cx), place);
+        assert!(!flush(&id));
+    }
+
+    #[gpui::test]
+    fn a_maximized_window_neither_steps_aside_nor_counts(cx: &mut TestAppContext) {
+        if !APP_SAVES_FRAMES {
+            return;
+        }
+        let browser = crate::tests::support::Browser::open(cx);
+        let live = browser.update(cx, |_, window, _| window.bounds());
+        let mut saved = BrowserWindow::new(
+            WindowId::from("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        saved.frame = placement(WindowBounds::Windowed(live)).map(|(frame, _)| frame);
+        let aside = |saved: &BrowserWindow, cx: &mut TestAppContext| {
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(live)),
+                ..WindowOptions::default()
+            };
+            cx.update(|cx| restore(&mut options, saved, true, cx))
+        };
+        assert!(aside(&saved, cx).is_some());
+        saved.maximized = true;
+        assert_eq!(aside(&saved, cx), None);
+        saved.maximized = false;
+        for covering in [
+            WindowBounds::Maximized(live),
+            WindowBounds::Fullscreen(live),
+        ] {
+            cx.simulate_unconfirmed_window_bounds(browser.handle.into(), covering);
+            assert_eq!(aside(&saved, cx), None);
+        }
+    }
+
+    #[gpui::test]
+    fn a_window_closed_and_reopened_ten_times_stays_in_its_place(cx: &mut TestAppContext) {
+        if !APP_SAVES_FRAMES {
+            return;
+        }
+        let browser = crate::tests::support::Browser::open(cx);
+        let host: Arc<dyn UiHost> = browser.host.clone();
+        let (mut id, mut handle) = open(&browser, WindowKind::Main, true, cx);
+        let place = origin(handle, cx);
+        assert_ne!(place, origin(browser.handle.into(), cx));
+        for round in 0..10 {
+            flush(&id);
+            host.dispatch(Action::CloseWindow { window: id.clone() });
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+            cx.run_until_parked();
+            host.dispatch(Action::ReopenClosed { window: None });
+            id = browser.state().window_order.last().expect("open").clone();
+            assert_ne!(id, browser.window, "round {round}");
+            handle = show(&host, &id, true, cx);
+            assert_eq!(origin(handle, cx), place, "round {round}");
+        }
     }
 }

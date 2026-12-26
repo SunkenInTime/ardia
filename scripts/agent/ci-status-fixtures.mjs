@@ -48,8 +48,8 @@ export function writeJson(file, value) {
   renameSync(staging, file);
 }
 
-export function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a"), fork = false, branch = `branch-${number}` } = {}) {
-  const nodes = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
+export function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS", null]], threads = [], more = false, moreThreads = false, title = `PR ${number}`, head = `${number}`.padEnd(40, "a"), fork = false, branch = `branch-${number}`, labels = undefined } = {}) {
+  const every = checks.map(([name, status, conclusion, at = "2026-11-30T20:00:00Z", workflow = "CI"]) => ({
     __typename: "CheckRun",
     name,
     status,
@@ -60,7 +60,8 @@ export function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS
     checkSuite: { workflowRun: { workflow: { name: workflow } } },
   }));
   const tally = {};
-  for (const node of nodes) {
+  const nodes = every.slice(0, 100);
+  for (const node of every) {
     const key = node.status === "COMPLETED" ? node.conclusion : node.status;
     tally[key] = (tally[key] ?? 0) + 1;
   }
@@ -72,7 +73,8 @@ export function pr(number, { state = "PENDING", checks = [["build", "IN_PROGRESS
     headRefOid: head,
     mergeStateStatus: "UNKNOWN",
     updatedAt: "2026-11-30T20:00:00Z",
-    statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], pageInfo: { hasNextPage: more }, nodes } },
+    statusCheckRollup: { state, contexts: { checkRunCountsByState: counts(Object.entries(tally)), statusContextCountsByState: [], totalCount: every.length, pageInfo: { hasNextPage: more || every.length > 100 }, nodes }, newest: { nodes: every.slice(-100) } },
+    ...(labels && { labels: { nodes: labels.map((name) => ({ name })) } }),
     reviewThreads: { pageInfo: { hasNextPage: moreThreads }, nodes: threads.map((isResolved) => ({ isResolved })) },
   };
 }

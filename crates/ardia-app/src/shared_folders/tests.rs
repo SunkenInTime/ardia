@@ -124,7 +124,7 @@ fn the_directory_reads_writes_and_refuses_like_the_swift_one() {
         },
     );
     save_folders(parent.path(), &folders, None).unwrap();
-    assert_eq!(load_folders(parent.path()), folders);
+    assert_eq!(load_folders(parent.path()).unwrap(), folders);
     assert_eq!(file_url_of("/a b/c").as_deref(), Some("file:///a%20b/c/"));
     assert_eq!(
         status_text(&SharedFolderState::Waiting(2), "/x"),

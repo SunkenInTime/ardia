@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use serde_json::{Value, json};
 
-use super::{home_window, main_windows, new_group_id, new_tab_id, pinned_members};
+use super::{home_window, keys_in_use, main_windows, new_group_id, new_tab_id, pinned_members};
 use crate::adapters::{CycleContext, PROFILE_OPEN_TABS};
 use crate::profile_scope;
 
@@ -512,15 +513,6 @@ pub fn adapters(cx: &CycleContext, profile: &ProfileId) -> Vec<Box<dyn Adapter>>
     })]
 }
 
-fn keys_in_use(s: &BrowserState) -> HashSet<String> {
-    let mut keys: HashSet<String> = s.tabs.keys().map(|k| k.to_string()).collect();
-    keys.extend(s.tabs.values().map(|t| t.pin_key().to_owned()));
-    for park in s.persisted.parked_pins.values() {
-        keys.extend(park.tabs.iter().map(|p| p.id.clone()));
-    }
-    keys
-}
-
 fn forget_closed_pages(
     s: &BrowserState,
     state: &ScopeState,
@@ -713,6 +705,14 @@ impl OpenTabsAdapter {
                 values.insert(format!("{OPEN_TAB}{key}"), tab_json(&value));
             }
         });
+        let outgoing = super::told_pages::hold_told_pages(
+            &self.cx,
+            (&s, &self.profile),
+            (OPEN_TAB, "t"),
+            &mut values,
+            &|k| cx.base(k),
+            cx.now,
+        );
         let mut referenced: HashSet<String> = HashSet::new();
         let reference = |group: Option<String>,
                          referenced: &mut HashSet<String>,
@@ -762,6 +762,7 @@ impl OpenTabsAdapter {
         Extraction::of(values)
             .ignoring(move |k| !deletes(k))
             .on_published(move |keys| {
+                outgoing.sent(&cycle, &profile, keys);
                 ardia_telemetry::counts::add(
                     "sync_open_tabs_published",
                     keys.iter().filter(|k| k.starts_with(OPEN_TAB)).count() as u64,
@@ -989,7 +990,7 @@ pub fn open_tabs_state(
     Some((next, gone))
 }
 
-fn apply_open_tabs(
+pub(super) fn apply_open_tabs(
     cx: &CycleContext,
     profile: &ProfileId,
     visible: &IndexMap<String, Value>,
@@ -1006,14 +1007,16 @@ fn apply_open_tabs(
                     || *next.windows != *s.windows
                     || *next.groups != *s.groups;
                 let folds = super::folds_of(&next, profile, false, OPEN_GROUP, visible);
-                (edited.then_some(next), Some((gone, seen, folds)))
+                let wrote = edited.then(|| (s.clone(), next.clone()));
+                (edited.then_some(next), Some((gone, seen, folds, wrote)))
             }
             None => (None, None),
         }
     });
-    let Some(Some((gone, seen, folds))) = settled else {
+    let Some(Some((gone, seen, folds, wrote))) = settled else {
         return false;
     };
+    super::told_pages::forget_pages_sync_wrote(cx, profile, OPEN_TAB, wrote);
     super::note_folds(cx, profile, folds);
     with_pages(cx, profile, |pages| pages.seen = seen);
     if !gone.is_empty() {
@@ -1209,26 +1212,21 @@ pub fn closed_open_tabs(
     if quitting || Arc::ptr_eq(&prev.tabs, &next.tabs) {
         return Vec::new();
     }
-    let members = pinned_members(prev);
-    let cleaned_up = newly_cleaned_up(prev, next);
+    let members = LazyCell::new(|| pinned_members(prev));
+    let cleaned_up = LazyCell::new(|| newly_cleaned_up(prev, next));
     let mut kept_local = 0u64;
-    let families: HashSet<(ProfileId, String)> = next
-        .tabs
-        .values()
-        .map(|t| (t.profile_id.clone(), t.pin_key().to_owned()))
-        .collect();
+    let families: LazyCell<HashSet<(&ProfileId, &str)>, _> = LazyCell::new(|| {
+        next.tabs
+            .values()
+            .map(|t| (&t.profile_id, t.pin_key()))
+            .collect()
+    });
     let mut out = Vec::new();
-    let mut ids: Vec<&TabId> = prev.tabs.keys().collect();
-    ids.extend(next.tabs.keys().filter(|k| !prev.tabs.contains_key(*k)));
-    for id in ids {
-        let was = prev.tabs.get(id);
+    for (id, was) in prev.tabs.iter() {
         let now = next.tabs.get(id);
-        if let (Some(a), Some(b)) = (was, now)
-            && Arc::ptr_eq(a, b)
-        {
+        if now.is_some_and(|now| Arc::ptr_eq(was, now)) {
             continue;
         }
-        let Some(was) = was else { continue };
         if !next
             .profiles
             .get(&was.profile_id)
@@ -1244,7 +1242,7 @@ pub fn closed_open_tabs(
             continue;
         }
         let key = was.pin_key().to_owned();
-        if families.contains(&(was.profile_id.clone(), key.clone())) {
+        if families.contains(&(&was.profile_id, key.as_str())) {
             continue;
         }
         if now.is_none() && cleaned_up.contains(&(was.profile_id.clone(), key.clone())) {

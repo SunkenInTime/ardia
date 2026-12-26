@@ -1,0 +1,22 @@
+id: loaded-page-from-engine-tab-id
+language: rust
+severity: error
+message: "reads engine_tab_id in UI code, which only Chromium tabs have"
+note: "A WebKit tab never has an engine_tab_id, so a menu or view that takes it for a loaded page treats every WebKit tab as unloaded (#16947). Ask ardia_state::engines::has_loaded_page(state, tab), which knows both engines."
+files:
+  - crates/ardia-ui/src/**
+ignores:
+  - crates/**/tests/**
+rule:
+  all:
+    - any:
+        - all:
+            - kind: field_expression
+            - has:
+                field: field
+                regex: ^engine_tab_id$
+        - all:
+            - kind: macro_invocation
+            - regex: \.engine_tab_id\b
+    - not:
+        matches: in-test-code

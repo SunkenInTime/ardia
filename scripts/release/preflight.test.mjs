@@ -546,7 +546,8 @@ test("release preflight evaluates only the latest check run per name and ignores
       "261\tqueued\tnull\tlabels",
       "300\tcompleted\tcancelled\tevaluate",
       "301\tin_progress\tnull\tLand gate",
-      "302\tcompleted\tfailure\tsweep\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/1",
+      "302\tcompleted\tfailure\tstale\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/1",
+      "303\tcompleted\tfailure\tsweep\thttps://github.com/ardia-browser/ardia/actions/runs/9400/job/1",
     ].join("\n"),
   });
   assert.equal(superseded.status, 0, superseded.output);

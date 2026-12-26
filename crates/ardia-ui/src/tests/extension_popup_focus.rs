@@ -7,6 +7,7 @@ use super::support::{
 };
 use crate::host_data::ExtensionPopupView;
 use crate::mock::HostCall;
+use crate::window::close_question::CloseQuestion;
 
 const POPUP_VIEW: usize = 0x5100;
 const REPLACEMENT_VIEW: usize = 0x5200;
@@ -380,7 +381,7 @@ fn ask_to_confirm_close(browser: &Browser, cx: &mut TestAppContext) {
     browser
         .handle
         .update(cx, |view, _, cx| {
-            view.confirm_close = true;
+            view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
             cx.notify();
         })
         .expect("the window is open");

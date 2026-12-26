@@ -194,7 +194,7 @@ test("the smoke page paints the colours and field the frame check looks for", ()
   assert.match(SMOKE_PAGE, /<title>Ardia GPUI Smoke<\/title>/);
   assert.match(SMOKE_PAGE, /background: rgb\(255, 0, 255\)/);
   assert.match(SMOKE_PAGE, new RegExp(`left: ${FIELD_BOX.x}px; top: ${FIELD_BOX.y}px; width: ${FIELD_BOX.width}px; height: ${FIELD_BOX.height}px`));
-  for (const type of ["click", "input", "ready", "fullscreen"]) assert.ok(SMOKE_PAGE.includes(`type: "${type}"`), type);
+  for (const type of ["click", "input", "ready", "fullscreen", "pointer"]) assert.ok(SMOKE_PAGE.includes(`type: "${type}"`), type);
 });
 
 function runSmokePageScript() {
@@ -426,7 +426,8 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   const menuAt = [PAGE_RECT.x - 24, PAGE_RECT.y + 160].map(String);
   const click = ({ x, y }) => [["seat", "-", "cursor", "set", String(x), String(y)], ["seat", "-", "cursor", "press", "button1"], ["seat", "-", "cursor", "release", "button1"]];
   const middle = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  assert.deepEqual(swaymsg.map((call) => call.args.slice(2)), [
+  assert.ok(swaymsg.some((call) => call.args.includes("move")), "the smoke moves the pointer, since its arrival alone tells the page nothing");
+  assert.deepEqual(swaymsg.map((call) => call.args.slice(2)).filter((args) => !args.includes("move")), [
     ["seat", "-", "cursor", "set", ...centre], ["seat", "-", "cursor", "press", "button1"], ["seat", "-", "cursor", "release", "button1"],
     ["seat", "-", "cursor", "set", ...menuAt], ["seat", "-", "cursor", "press", "button3"], ["seat", "-", "cursor", "release", "button3"],
     ...click(siteControlsPoint(PAGE_RECT, 1)), ...click(middle(EXTENSION_UI.icon)), ...click(middle(EXTENSION_UI.popup)), ...click(middle(EXTENSION_UI.popup)),
@@ -444,7 +445,7 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   assert.deepEqual(wtype.args, ["-k", "Shift_L", "-s", "200", "-d", "30", TYPED_TEXT, "-"]);
   assert.equal(wtype.wayland, "wayland-1");
   const pointerLife = ["bind wl_seat v1", `bind ${VIRTUAL_POINTER_MANAGER} v1`, "create_virtual_pointer seat=wl_seat", "destroy virtual pointer"];
-  assert.deepEqual(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n"), [...pointerLife, ...pointerLife], "the page stages and the extension stage each hold the seat's pointer and let it go");
+  assert.deepEqual(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n"), pointerLife, "one pointer serves every stage, so no later stage presses a pointer Ardia hasn't taken up yet");
   const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
   assert.match(summary, /PASS  headless sway serving wayland-1 on a 1280x1024 output \(HEADLESS-1\), with no X display/);
   assert.match(summary, /PASS  chrome input: with no web page open, wtype typed Ctrl\+T into Ardia and it opened a tab \(0 -> 1\)/);
@@ -482,7 +483,7 @@ test("a Wayland click on an extension in the page menu that opens no popup fails
     writeFileSync(join(dir, "extension-behaviour.json"), JSON.stringify({ opensPopup: false }));
     return {};
   }, /extension: clicking the probe at \(1008,308\) in the page menu opened no popup on Wayland: none of the popup's rgb\(0, 255, 255\) is on screen \(wayland-extension-popup\.png, #8400\)/);
-  assert.equal(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n").filter((line) => line === "destroy virtual pointer").length, 2, "the extension stage lets the seat's pointer go even when it fails");
+  assert.equal(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n").filter((line) => line === "destroy virtual pointer").length, 1, "the seat's pointer is let go even when a later stage fails");
 });
 
 test("a page the compositor resizes after it reported ready is checked at its new size, not the frozen first one", async (t) => {
@@ -574,6 +575,19 @@ test("swayViewState reports Ardia's full-screen mode, size and focus from a sway
 
 test("a page that Escape leaves in full screen fails the Wayland smoke", async (t) => {
   await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { stuckFullScreen: true }) }), /full screen: timed out after 2000 ms waiting for Escape to leave full screen with the page back at its 1000x900 viewport: the page is still in full screen at 1280x1024/);
+});
+
+test("a toolbar in the page's own colour is not taken for the page", () => {
+  const viewport = { width: PAGE_RECT.width, height: PAGE_RECT.height, scale: 1 };
+  const below = (toolbar, down = 0) => findPage(frame((fill) => {
+    fill({ ...PAGE_RECT, y: PAGE_RECT.y - toolbar, height: PAGE_RECT.height + toolbar }, PAGE_COLOR);
+    fill({ ...FIELD_RECT, y: FIELD_RECT.y + down }, FIELD_COLOR);
+  }), viewport);
+  const tinted = below(41);
+  assert.equal(tinted.ok, true, tinted.why);
+  assert.deepEqual([tinted.page.x, tinted.page.y, tinted.page.width, tinted.page.height], [PAGE_RECT.x, PAGE_RECT.y, PAGE_RECT.width, PAGE_RECT.height]);
+  assert.match(below(41, 20).why, /spans 1000x880 at \(240,120\), not the 1000x900 viewport/, "a page that lies too low still fails");
+  assert.match(below(80).why, /spans 1000x980 at \(240,20\), not the 1000x900 viewport/, "no toolbar is that high");
 });
 
 test("the full-screen exit waits for the page back where it was on screen, not just for its windowed viewport", () => {

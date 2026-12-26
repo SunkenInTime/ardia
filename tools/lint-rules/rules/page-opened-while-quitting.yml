@@ -1,0 +1,27 @@
+id: page-opened-while-quitting
+language: rust
+severity: error
+message: "A function that opens a page also checks that Ardia isn't quitting: an answer can arrive after the quit began, and a page opened then crashes the engine, so what wasn't saved yet is lost."
+note: "Return before open_tab or restore_tab when is_shutting_down() is true, or reserve the page's window with reserve_hidden in the same function, which refuses while quitting. This rule only sees that both calls are in one function, not their order (#16489)."
+files:
+  - crates/ardia-app/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+rule:
+  all:
+    - any:
+        - pattern: $ENGINE.open_tab($$$ARGS)
+        - pattern: $ENGINE.restore_tab($$$ARGS)
+    - not:
+        inside:
+          stopBy: end
+          kind: function_item
+          has:
+            stopBy: end
+            any:
+              - pattern: $APP.is_shutting_down()
+              - pattern: $APP.reserve_hidden($$$RESERVED)
+    - not:
+        matches: in-test-code

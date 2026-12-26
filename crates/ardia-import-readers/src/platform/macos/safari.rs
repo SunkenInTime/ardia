@@ -25,8 +25,6 @@ pub struct SafariData {
     pub bookmarks_problem: Option<String>,
     pub credentials: Vec<Credential>,
     pub cards: Vec<crate::ImportedCard>,
-    pub cookies: Vec<crate::chromium_secrets::Cookie>,
-    pub tabs: Vec<SafariTab>,
     pub profiles: Vec<SafariProfile>,
     pub warnings: Vec<String>,
 }
@@ -64,7 +62,7 @@ pub struct SafariTab {
 }
 
 pub fn tabs(file: &Path) -> Vec<SafariTab> {
-    let Some(top) = std::fs::read(file)
+    let Some(top) = crate::pulse::read(file)
         .ok()
         .and_then(|bytes| parse_binary(&bytes))
     else {
@@ -191,7 +189,7 @@ fn bookmark_at(source: &Plist, depth: usize) -> Option<BookmarkNode> {
 }
 
 pub fn bookmarks(file: &Path) -> Result<BookmarkNode, String> {
-    let bytes = std::fs::read(file).map_err(|e| {
+    let bytes = crate::pulse::read(file).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "No Safari bookmarks".to_owned()
         } else {
@@ -243,45 +241,6 @@ pub fn history(file: &Path) -> Result<Vec<HistoryEntry>, String> {
         }
         true
     })?;
-    Ok(out)
-}
-
-pub fn load_direct_with(home: &Path, cookies: bool, now_ms: f64) -> Result<SafariData, String> {
-    let mut out = load_direct(home)?;
-    if cookies {
-        match super::safari_cookies::load(home, now_ms) {
-            Ok(found) => out.cookies = found,
-            Err(problem) => out.warnings.push(problem),
-        }
-    }
-    Ok(out)
-}
-
-pub fn load_direct(home: &Path) -> Result<SafariData, String> {
-    if !has_access(home) {
-        return Err(FULL_DISK_ACCESS_NEEDED.into());
-    }
-    let dir = directory(home);
-    let mut out = SafariData::default();
-    let bookmarks_file = dir.join("Bookmarks.plist");
-    match bookmarks(&bookmarks_file) {
-        Ok(tree) => out.bookmarks = Some(tree),
-        Err(problem) => {
-            if !crate::confirmed_absent(&bookmarks_file) {
-                out.bookmarks_problem = Some(problem.clone());
-            }
-            out.warnings.push(problem);
-        }
-    }
-    out.tabs = tabs(&dir.join("LastSession.plist"));
-    match history(&dir.join("History.db")) {
-        Ok(entries) => out.profiles.push(SafariProfile {
-            name: None,
-            history: entries,
-            extensions: Vec::new(),
-        }),
-        Err(problem) => out.warnings.push(problem),
-    }
     Ok(out)
 }
 
@@ -381,7 +340,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 recognised = true;
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
-                    Ok(found) => out.credentials.extend(found),
+                    Ok((found, _)) => out.credentials.extend(found),
                     Err(problem) => out
                         .warnings
                         .push(format!("Couldn't read {name}: {problem}")),
@@ -484,7 +443,7 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
                     stack.push(file);
                 } else if kind.is_file() {
                     let file_name = entry.file_name().to_string_lossy().into_owned();
-                    match std::fs::read(&file) {
+                    match crate::pulse::read(&file) {
                         Ok(bytes) => files.push((file_name, bytes)),
                         Err(e) => {
                             if let Some(problem) = unread_bookmarks_problem(&file_name, &e) {
@@ -496,7 +455,7 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
             }
         }
     } else {
-        let data = std::fs::read(path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
+        let data = crate::pulse::read(path).map_err(|e| format!("Couldn't read {name}: {e}"))?;
         let archive = crate::zip::Archive::open(&data)?;
         for entry in &archive.entries {
             if entry.name.ends_with('/') || entry.name.starts_with("__MACOSX/") {

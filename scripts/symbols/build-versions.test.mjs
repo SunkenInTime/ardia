@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { buildVersions, crashedVersionSql } from "./build-versions.mjs";
 
@@ -46,4 +46,13 @@ test("the query takes the build ID's version and falls back to the label", () =>
   const sql = crashedVersionSql("label", new Map([[ids[0], "0.3.0"], [ids[1], "0.3.1-nightly.1"]]));
   assert.match(sql, /= 'Ardia'/);
   assert.ok(sql.endsWith(`, ['${ids[0]}', '${ids[1]}'], ['0.3.0', '0.3.1-nightly.1'], label)`), sql);
+});
+
+test("nothing reads a crash report's version without checking its build ID", () => {
+  const root = resolve(import.meta.dirname, "../..");
+  const files = ["scripts", "apps/dashboard/src"].flatMap((dir) => readdirSync(join(root, dir), { recursive: true }).map((file) => join(dir, file)));
+  const sources = files.filter((file) => /\.(ts|tsx|mjs)$/.test(file) && !/\.test\.\w+$/.test(file) && !file.includes("node_modules"));
+  const reading = sources.map((file) => [file, readFileSync(join(root, file), "utf8")]).filter(([, text]) => text.includes("crashed_version"));
+  assert.ok(reading.length);
+  assert.deepEqual(reading.filter(([, text]) => !/\b(crashedVersionSql|crashedVersion|versionThatRan)\(/.test(text)).map(([file]) => file), []);
 });

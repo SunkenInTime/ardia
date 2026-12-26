@@ -127,7 +127,7 @@ impl Manager {
         }
         let receipts = official::read_receipts(&self.config.data_dir);
         let before = (dir == self.official_root().join(id))
-            .then(|| official::tree_stamp(dir))
+            .then(|| self.begin_intact_check(id, dir))
             .flatten();
         let verified = (dir == self.official_root().join(id))
             .then(|| official::verified_copy(&self.official_catalog(), &receipts, id, dir))
@@ -137,22 +137,17 @@ impl Manager {
             self.unlink_programs(id, false);
             return Err(TAMPERED_OFFICIAL.to_owned());
         };
-        let settled = before.filter(|stamp| official::tree_stamp(dir).as_ref() == Some(stamp));
-        match (settled, receipts.get(id)) {
-            (Some(stamp), Some(receipt)) => {
-                self.record_intact(id, receipt.digest.clone(), stamp.clone(), true);
-                let launch_pin = LaunchPin {
-                    dir: dir.to_path_buf(),
-                    stamp,
-                    pinned,
-                };
-                Ok((manifest, Some(launch_pin)))
-            }
-            _ => {
-                self.invalidate_intact(id);
-                Ok((manifest, None))
-            }
-        }
+        let Some(receipt) = receipts.get(id) else {
+            self.invalidate_intact(id);
+            return Ok((manifest, None));
+        };
+        let stamp = self.finish_intact_check(id, dir, before, (receipt, true));
+        let launch_pin = stamp.map(|stamp| LaunchPin {
+            dir: dir.to_path_buf(),
+            stamp,
+            pinned,
+        });
+        Ok((manifest, launch_pin))
     }
 
     pub(super) fn reconcile_programs_at_start(&self) {
@@ -232,65 +227,6 @@ impl Manager {
         self.env.changed();
     }
 
-    pub(super) fn invalidate_intact(&self, name: &str) {
-        self.intact_cache.lock().remove(name);
-    }
-
-    pub(super) fn record_intact(
-        &self,
-        name: &str,
-        digest: String,
-        stamp: official::TreeStamp,
-        intact: bool,
-    ) {
-        self.intact_cache.lock().insert(
-            name.to_owned(),
-            super::IntactCacheEntry {
-                digest,
-                stamp,
-                intact,
-                verified_at: std::time::Instant::now(),
-            },
-        );
-    }
-
-    pub(super) fn intact_verified(&self, name: &str, receipt: &Receipt) -> bool {
-        let dir = self.official_root().join(name);
-        let before = official::tree_stamp(&dir);
-        let intact = official::intact_receipt(receipt, name, &dir);
-        match before.filter(|stamp| official::tree_stamp(&dir).as_ref() == Some(stamp)) {
-            Some(stamp) => self.record_intact(name, receipt.digest.clone(), stamp, intact),
-            None => self.invalidate_intact(name),
-        }
-        intact
-    }
-
-    pub(super) fn intact_cached(&self, name: &str, receipt: &Receipt) -> bool {
-        let dir = self.official_root().join(name);
-        if dir.file_name().is_none_or(|leaf| leaf != name) {
-            self.invalidate_intact(name);
-            return false;
-        }
-        let Some(stamp) = official::tree_stamp(&dir) else {
-            self.invalidate_intact(name);
-            return false;
-        };
-        if let Some(cached) = self.intact_cache.lock().get(name)
-            && cached.digest == receipt.digest
-            && cached.stamp == stamp
-            && cached.is_fresh()
-        {
-            return cached.intact;
-        }
-        let intact = official::intact_receipt(receipt, name, &dir);
-        if official::tree_stamp(&dir).as_ref() == Some(&stamp) {
-            self.record_intact(name, receipt.digest.clone(), stamp, intact);
-        } else {
-            self.invalidate_intact(name);
-        }
-        intact
-    }
-
     pub fn official_plugins(&self) -> Vec<OfficialPlugin> {
         let catalog = self.official_catalog();
         let mut shown: Vec<OfficialPlugin> = catalog
@@ -334,6 +270,7 @@ impl Manager {
         shown
     }
 
+    #[cfg(test)]
     pub fn show_officials(&self, shown: &mut [OfficialPlugin]) {
         let catalog = self.official_catalog();
         self.show_officials_with_catalog(&catalog, shown);
@@ -575,21 +512,24 @@ impl Manager {
     }
 
     pub fn remove_confirmed_user(&self, id: &str, confirmed: &RemovalIdentity) -> PluginRemoval {
-        let _serial = self.lifecycle.lock();
+        let _serial = self.removal_turn();
         if self.user_removal_identity_on_disk(id).as_ref() != Some(confirmed) {
             return PluginRemoval {
                 removed: false,
                 reason: Some("It changed while you were deciding. Try again.".into()),
+                secrets: None,
             };
         }
         match self.uninstall_locked(id) {
             Ok(()) => PluginRemoval {
                 removed: true,
                 reason: None,
+                secrets: None,
             },
             Err(problem) => PluginRemoval {
                 removed: !self.ids().iter().any(|known| known == id),
                 reason: Some(problem),
+                secrets: None,
             },
         }
     }
@@ -665,12 +605,6 @@ impl Manager {
                 })
             })
             .collect()
-    }
-
-    pub fn relink_programs(&self, id: &str) -> Result<(), String> {
-        let result = self.programs.relink(id).map(|_| ());
-        self.env.changed();
-        result
     }
 
     pub(super) fn unlink_programs(&self, id: &str, uninstalled: bool) {

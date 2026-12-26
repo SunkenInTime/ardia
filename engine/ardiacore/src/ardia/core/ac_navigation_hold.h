@@ -11,7 +11,7 @@ class NavigationThrottleRegistry;
 
 namespace ardiacore {
 
-void HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id);
+bool HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id, bool renew);
 
 void ReleaseNavigationHold(Profile* profile, const std::string& reason);
 

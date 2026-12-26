@@ -95,7 +95,8 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     use crate::{
-        AvailableSpace, Bounds, ContentMask, Context, Entity, Modifiers, MouseButton,
+        AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Element, Entity,
+        GlobalElementId, InspectorElementId, LayoutId, Modifiers, MouseButton, Pixels,
         StyleRefinement, TestAppContext, Window, anchored, canvas, deferred, div, point,
         prelude::*, px, size,
     };
@@ -355,5 +356,384 @@ mod tests {
 
         cx.simulate_click(point(px(150.), px(50.)), Modifiers::none());
         assert_eq!(clicks.get(), 1, "the clipped area should not block clicks");
+    }
+
+    struct CapElement {
+        cap: Option<usize>,
+        child: AnyElement,
+    }
+
+    impl Element for CapElement {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ()) {
+            (self.child.request_layout(window, cx), ())
+        }
+
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            match self.cap {
+                Some(cap) => window.with_deferred_priority_cap(cap, |window| {
+                    self.child.prepaint(window, cx);
+                }),
+                None => window.without_deferred_priority_cap(|window| {
+                    self.child.prepaint(window, cx);
+                }),
+            }
+        }
+
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.paint(window, cx);
+        }
+    }
+
+    struct CappedOverlayView {
+        plugin_clicks: Rc<Cell<usize>>,
+        chrome_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for CappedOverlayView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let plugin_direct = self.plugin_clicks.clone();
+            let plugin_nested = self.plugin_clicks.clone();
+            let chrome = self.chrome_clicks.clone();
+            let plugin_tree = div()
+                .size_full()
+                .child(
+                    deferred(
+                        div()
+                            .absolute()
+                            .left(px(10.))
+                            .top(px(10.))
+                            .size(px(100.))
+                            .bg(crate::rgb(0x111111))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                plugin_direct.set(plugin_direct.get() + 1);
+                            })
+                            .child(
+                                deferred(
+                                    div()
+                                        .absolute()
+                                        .left(px(10.))
+                                        .top(px(10.))
+                                        .size(px(100.))
+                                        .bg(crate::rgb(0x222222))
+                                        .occlude()
+                                        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                            plugin_nested.set(plugin_nested.get() + 1);
+                                        }),
+                                )
+                                .with_priority(999),
+                            ),
+                    )
+                    .with_priority(999),
+                )
+                .child(CapElement {
+                    cap: None,
+                    child: deferred(
+                        div()
+                            .absolute()
+                            .left(px(10.))
+                            .top(px(10.))
+                            .size(px(100.))
+                            .bg(crate::rgb(0x333333))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                chrome.set(chrome.get() + 1);
+                                cx.stop_propagation();
+                            }),
+                    )
+                    .with_priority(3)
+                    .into_any_element(),
+                })
+                .into_any_element();
+            div().size_full().child(CapElement {
+                cap: Some(0),
+                child: plugin_tree,
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn deferred_priority_cap_clamps_direct_and_nested_paint_and_hit_order(cx: &mut TestAppContext) {
+        let plugin_clicks = Rc::new(Cell::new(0));
+        let chrome_clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let plugin_clicks = plugin_clicks.clone();
+            let chrome_clicks = chrome_clicks.clone();
+            |_, _| CappedOverlayView {
+                plugin_clicks,
+                chrome_clicks,
+            }
+        });
+        cx.run_until_parked();
+
+        cx.simulate_click(point(px(50.), px(50.)), Modifiers::none());
+        assert_eq!(chrome_clicks.get(), 1);
+        assert_eq!(plugin_clicks.get(), 0);
+
+        cx.update(|window, _| {
+            let scene = window.rendered_scene();
+            let order_of = |hex: u32| {
+                let target = crate::Hsla::from(crate::rgb(hex));
+                scene
+                    .quads
+                    .iter()
+                    .find(|q| q.background.solid == target)
+                    .map(|q| q.order)
+                    .expect("quad painted")
+            };
+            let direct = order_of(0x111111);
+            let nested = order_of(0x222222);
+            let chrome = order_of(0x333333);
+            assert!(direct < chrome);
+            assert!(nested < chrome);
+        });
+    }
+
+    struct CachedPluginChild {
+        tick: usize,
+    }
+
+    impl Render for CachedPluginChild {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let color = if self.tick % 2 == 0 {
+                0x112233
+            } else {
+                0x223344
+            };
+            div().size(px(80.)).child(
+                deferred(
+                    crate::anchored()
+                        .position(point(px(10.), px(10.)))
+                        .child(div().size(px(60.)).bg(crate::rgb(color))),
+                )
+                .with_priority(999),
+            )
+        }
+    }
+
+    struct CachedExemptChild;
+
+    impl Render for CachedExemptChild {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(80.)).child(CapElement {
+                cap: None,
+                child: deferred(
+                    crate::anchored()
+                        .position(point(px(10.), px(10.)))
+                        .child(div().size(px(60.)).bg(crate::rgb(0x445566))),
+                )
+                .with_priority(3)
+                .into_any_element(),
+            })
+        }
+    }
+
+    struct CachedCappedHost {
+        plugin: Entity<CachedPluginChild>,
+        exempt: Entity<CachedExemptChild>,
+        tick: usize,
+    }
+
+    impl Render for CachedCappedHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let _ = self.tick;
+            div()
+                .size_full()
+                .child(CapElement {
+                    cap: Some(0),
+                    child: div()
+                        .size_full()
+                        .child(
+                            self.plugin
+                                .clone()
+                                .cached(StyleRefinement::default().size(px(80.))),
+                        )
+                        .child(
+                            self.exempt
+                                .clone()
+                                .cached(StyleRefinement::default().size(px(80.))),
+                        )
+                        .into_any_element(),
+                })
+                .child(
+                    deferred(
+                        crate::anchored()
+                            .position(point(px(10.), px(10.)))
+                            .child(div().size(px(60.)).bg(crate::rgb(0x778899))),
+                    )
+                    .with_priority(2),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn retained_splice_and_cached_reuse_preserve_priority_cap_and_exemption(
+        cx: &mut TestAppContext,
+    ) {
+        let plugin = cx.new(|_| CachedPluginChild { tick: 0 });
+        let exempt = cx.new(|_| CachedExemptChild);
+        let (host, cx) = cx.add_window_view({
+            let plugin = plugin.clone();
+            let exempt = exempt.clone();
+            |_, _| CachedCappedHost {
+                plugin,
+                exempt,
+                tick: 0,
+            }
+        });
+        cx.run_until_parked();
+
+        let assert_order = |cx: &mut crate::VisualTestContext, plugin_hex: u32| {
+            cx.update(|window, _| {
+                let scene = window.rendered_scene();
+                let order_of = |hex: u32| {
+                    let target = crate::Hsla::from(crate::rgb(hex));
+                    scene
+                        .quads
+                        .iter()
+                        .find(|q| q.background.solid == target)
+                        .map(|q| q.order)
+                        .expect("quad painted")
+                };
+                let plugin_order = order_of(plugin_hex);
+                let mid_chrome = order_of(0x778899);
+                let exempt_order = order_of(0x445566);
+                assert!(plugin_order < mid_chrome);
+                assert!(mid_chrome < exempt_order);
+            });
+        };
+
+        assert_order(cx, 0x112233);
+
+        plugin.update(cx, |child, cx| {
+            child.tick += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_order(cx, 0x223344);
+
+        host.update(cx, |host, cx| {
+            host.tick += 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_order(cx, 0x223344);
+    }
+
+    struct NestedCappedOverlayHost {
+        host_clicks: Rc<Cell<usize>>,
+        plugin_clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for NestedCappedOverlayHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let host_clicks = self.host_clicks.clone();
+            let plugin_clicks = self.plugin_clicks.clone();
+            let mut fillers = Vec::new();
+            for index in 0..20 {
+                fillers.push(
+                    div()
+                        .absolute()
+                        .left(px(200. + (index as f32) * 4.))
+                        .top(px(200.))
+                        .size(px(4.))
+                        .occlude(),
+                );
+            }
+            div().size_full().children(fillers).child(
+                deferred(
+                    crate::anchored().position(point(px(10.), px(10.))).child(
+                        div()
+                            .size(px(80.))
+                            .bg(crate::rgb(0x11aa22))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                host_clicks.set(host_clicks.get() + 1);
+                                cx.stop_propagation();
+                            })
+                            .child(CapElement {
+                                cap: Some(0),
+                                child: deferred(
+                                    crate::anchored().position(point(px(10.), px(10.))).child(
+                                        div()
+                                            .size(px(80.))
+                                            .bg(crate::rgb(0xaa1122))
+                                            .occlude()
+                                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                                plugin_clicks.set(plugin_clicks.get() + 1);
+                                                cx.stop_propagation();
+                                            }),
+                                    ),
+                                )
+                                .with_priority(999)
+                                .into_any_element(),
+                            }),
+                    ),
+                )
+                .with_priority(3),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn lower_priority_deferred_child_inside_higher_priority_overlay_stays_below_in_paint_and_hit_order(
+        cx: &mut TestAppContext,
+    ) {
+        let host_clicks = Rc::new(Cell::new(0));
+        let plugin_clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let host_clicks = host_clicks.clone();
+            let plugin_clicks = plugin_clicks.clone();
+            |_, _| NestedCappedOverlayHost {
+                host_clicks,
+                plugin_clicks,
+            }
+        });
+        cx.run_until_parked();
+
+        cx.simulate_click(point(px(40.), px(40.)), Modifiers::none());
+        cx.simulate_click(point(px(45.), px(45.)), Modifiers::none());
+        assert_eq!(host_clicks.get(), 2);
+        assert_eq!(plugin_clicks.get(), 0);
+
+        cx.update(|window, _| {
+            let scene = window.rendered_scene();
+            let order_of = |hex: u32| {
+                let target = crate::Hsla::from(crate::rgb(hex));
+                scene
+                    .quads
+                    .iter()
+                    .find(|q| q.background.solid == target)
+                    .map(|q| q.order)
+                    .expect("quad painted")
+            };
+            assert!(order_of(0xaa1122) < order_of(0x11aa22));
+        });
     }
 }

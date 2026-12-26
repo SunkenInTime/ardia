@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/task/thread_pool.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -26,6 +27,7 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/core/ac_power_reads.h"
 
 namespace ardiacore {
 
@@ -35,7 +37,7 @@ NSString* const kLittleArdiaWindow = @"ardia.window.small";
 
 struct Conditions {
   bool enabled = true;
-  std::optional<bool> on_battery;
+  PowerReads power;
   std::optional<bool> test_on_battery;
   std::optional<bool> test_low_power;
   std::optional<bool> test_thermal_pressure;
@@ -67,10 +69,7 @@ bool OnBattery() {
   if (State().test_on_battery) {
     return *State().test_on_battery;
   }
-  if (State().on_battery) {
-    return *State().on_battery;
-  }
-  return ReadBatteryPower().value_or(false);
+  return State().power.on_battery();
 }
 
 bool LowPower() {
@@ -178,6 +177,30 @@ content::WebContents* FocusedTab(WindowHost* host) {
   return contents;
 }
 
+void PowerAnswered(std::optional<bool> on_battery);
+
+void ReadPower() {
+  if (!State().power.Ask()) {
+    return;
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+      base::BindOnce(&ReadBatteryPower), base::BindOnce(&PowerAnswered));
+}
+
+void PowerAnswered(std::optional<bool> on_battery) {
+  const bool asked_again = State().power.Answer(on_battery);
+  if (State().stopped) {
+    return;
+  }
+  if (asked_again) {
+    ReadPower();
+  }
+  VideoUpscalingInputsChanged();
+}
+
 void Update() {
   Conditions& state = State();
   state.update_posted = false;
@@ -239,13 +262,12 @@ void StartVideoUpscaling() {
         if (State().stopped) {
           return;
         }
-        State().on_battery = ReadBatteryPower();
-        VideoUpscalingInputsChanged();
+        ReadPower();
       });
   if (status == NOTIFY_STATUS_OK) {
     State().power_source_token = token;
-    State().on_battery = ReadBatteryPower();
   }
+  ReadPower();
   State().observers = [NSMutableArray array];
   NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
   for (NSNotificationName name : @[

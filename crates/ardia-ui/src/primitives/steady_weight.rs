@@ -23,7 +23,7 @@ pub fn steady_weight_label(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::borrow::Cow;
     use std::sync::{Arc, Mutex};
 
@@ -38,12 +38,24 @@ mod tests {
     use crate::look::Palette;
     use crate::primitives::list::ListRow;
 
-    struct WeightedWidths {
+    pub(in crate::primitives) struct WeightedWidths {
         noop: NoopTextSystem,
         weights: Mutex<Vec<FontWeight>>,
     }
 
     impl WeightedWidths {
+        pub(in crate::primitives) fn new() -> Arc<Self> {
+            Arc::new(Self {
+                noop: NoopTextSystem::new(),
+                weights: Mutex::default(),
+            })
+        }
+
+        pub(in crate::primitives) fn move_every_face(&self) {
+            let mut weights = self.weights.lock().expect("the font weights");
+            weights.insert(0, FontWeight::THIN);
+        }
+
         fn weight_of(&self, font_id: FontId) -> FontWeight {
             self.weights.lock().expect("the font weights")[font_id.0]
         }
@@ -157,10 +169,7 @@ mod tests {
 
     #[test]
     fn choosing_another_panel_tab_leaves_every_tab_where_it_was() {
-        let text = Arc::new(WeightedWidths {
-            noop: NoopTextSystem::new(),
-            weights: Mutex::default(),
-        });
+        let text = WeightedWidths::new();
         let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text);
         let state = crate::mock::fresh_state();
         let p = crate::look::Look::new(&state, "missing", gpui::WindowAppearance::Dark).p;

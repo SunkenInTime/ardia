@@ -123,8 +123,8 @@ function startPageServer(page) {
   });
 }
 
-async function launchArdia({ layout, dataDir, args, xvfb, out, name }) {
-  const env = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11", [RUN_MARKER]: randomUUID() };
+export async function launchArdia({ layout, dataDir, args, xvfb, out, name, env: extra = {} }) {
+  const env = { ...process.env, ...extra, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", XDG_SESSION_TYPE: "x11", [RUN_MARKER]: randomUUID() };
   delete env.WAYLAND_DISPLAY;
   const [command, commandArgs] = launchCommand({ launcher: layout.launcher, args, xvfb, compositor: false });
   const proc = spawn(command, commandArgs, { cwd: layout.runtime, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -196,7 +196,7 @@ async function connectReady(run, socketPath) {
   run.version = hello.version;
 }
 
-async function quitArdia(run) {
+export async function quitArdia(run) {
   const quit = await run.request("quit");
   if (quit?.quitting !== true) throw new Error(`quit returned ${JSON.stringify(quit)}`);
   run.client.close();

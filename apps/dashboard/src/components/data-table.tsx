@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ChevronsUpDown } from "lucide-react";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
@@ -147,5 +148,19 @@ export function DataTable<T>({
         </button>
       ) : null}
     </div>
+  );
+}
+
+export function VersionCell({ version, nightly, children }: { version: string; nightly?: boolean; children?: ReactNode }) {
+  return (
+    <span className="flex items-center gap-1.5 font-mono text-[12px] whitespace-nowrap">
+      {version}
+      {nightly ? (
+        <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+          nightly
+        </Badge>
+      ) : null}
+      {children}
+    </span>
   );
 }

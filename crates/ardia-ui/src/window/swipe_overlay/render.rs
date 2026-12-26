@@ -188,11 +188,7 @@ impl SwipeOverlay {
                         space::M,
                     ) * k))
                     .when_some(
-                        crate::primitives::list::list_row_fill(
-                            true,
-                            crate::primitives::list::SelectedTone::Row,
-                            &p,
-                        ),
+                        crate::primitives::list::list_row_fill(true, &p),
                         |this, fill| this.bg(fill),
                     ),
             )

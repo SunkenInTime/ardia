@@ -90,7 +90,7 @@ export function triggerGlobs(root = REPO) {
 const globPattern = (glob) =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*").replace(/\u0001/g, "(?:.*/)?")}$`);
 
-export const triggered = (globs, path) => globs.some((glob) => globPattern(glob).test(path));
+export const triggered = (globs, path) => globs.findLast((glob) => globPattern(glob.replace(/^!/, "")).test(path))?.startsWith("!") === false;
 
 const isSuiteEntry = (path, files) =>
   SUITES.includes(posix.dirname(path)) && isEntry(path) && files.has(path);

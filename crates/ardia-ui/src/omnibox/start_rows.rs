@@ -1,7 +1,9 @@
 use ardia_state::model::TabPin;
 use ardia_state::omnibox::suggest::{Suggestion, SuggestionResult, best_by_key};
 use ardia_state::settings::{NewTabCommandBar, Settings};
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::tab_share::{command_bar_tabs, open_tabs_by_use};
+use ardia_state::{BrowserState, TabId, WindowId};
+use std::collections::HashSet;
 
 const OPEN_TAB_START_LIMIT: usize = 8;
 
@@ -14,8 +16,11 @@ pub(super) fn open_tab_start(state: &BrowserState, window: &WindowId) -> Suggest
     if start.limit == 0 || (start.compact && !start.show_pinned) {
         return SuggestionResult::default();
     }
-    let tabs = ardia_state::tab_share::open_tabs_by_use(state, &shown.profile_id, &shown.id)
+    let offered = command_bar_tabs(state, &shown.profile_id, &shown.id);
+    let offered: HashSet<&TabId> = offered.iter().map(|t| &t.id).collect();
+    let tabs = open_tabs_by_use(state, &shown.profile_id, &shown.id)
         .into_iter()
+        .filter(|(t, _)| offered.contains(&t.id))
         .filter(|(t, _)| start.keeps(t.pin.as_ref()))
         .filter(|(t, _)| !t.url.is_empty() && Some(&t.id) != active.as_ref());
     let tabs = best_by_key(tabs, start.limit, |(_, used)| std::cmp::Reverse(*used));

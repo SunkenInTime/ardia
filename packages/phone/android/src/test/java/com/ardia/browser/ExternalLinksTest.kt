@@ -1,5 +1,6 @@
 package com.ardia.browser
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExternalLinksTest {
+    @Test
+    fun aTappedLinkToAnotherSiteTriesItsAppUnlessItIsAFile() {
+        assertTrue(ExternalLinks.triesAppFirst("https://www.youtube.com/watch?v=1", "news.example"))
+        assertTrue(ExternalLinks.triesAppFirst("https://github.com/a/b.zip/issues", "news.example"))
+        assertTrue(ExternalLinks.triesAppFirst("https://github.com/a/b?file=c.apk", "news.example"))
+        assertTrue(ExternalLinks.triesAppFirst("https://github.com", null))
+        assertFalse(ExternalLinks.triesAppFirst("https://www.youtube.com/watch?v=1", "youtube.com"))
+        assertFalse(ExternalLinks.triesAppFirst("https://github.com/ardia-browser/ardia/releases/download/android-v1.1.4/Ardia-1.1.4.apk", "ardia.dev"))
+        assertFalse(ExternalLinks.triesAppFirst("https://github.com/a/App.DMG?raw=1#top", "news.example"))
+        assertFalse(ExternalLinks.triesAppFirst("https://github.com/a/App%2Eapk", "news.example"))
+        assertFalse(ExternalLinks.triesAppFirst("https://github.com/a/App.%61pk", "news.example"))
+        assertFalse(ExternalLinks.triesAppFirst("https://github.com/a/100%.apk", "news.example"))
+        assertFalse(ExternalLinks.triesAppFirst("ardia://start", null))
+        assertFalse(ExternalLinks.triesAppFirst("about:blank", null))
+    }
+
+    @Test
+    fun aSiteIncludesItsSubdomains() {
+        assertTrue(ExternalLinks.isSameSite("https://www.youtube.com/watch?v=1", "m.youtube.com"))
+        assertTrue(ExternalLinks.isSameSite("https://news.bbc.co.uk/1", "bbc.co.uk"))
+        assertFalse(ExternalLinks.isSameSite("https://maps.co.uk/", "shop.co.uk"))
+        assertFalse(ExternalLinks.isSameSite("https://b.github.io/", "a.github.io"))
+        assertFalse(ExternalLinks.isSameSite("https://www.youtube.com/", null))
+    }
+
+    @Test
+    fun iPhoneKeepsTheSameFiles() {
+        fun endings(path: String, start: String): Set<String> {
+            val source = File(checkNotNull(System.getProperty("ardia.phonePackage"))).resolve(path).readText()
+            return Regex("\"([a-z0-9]+)\"").findAll(source.substringAfter(start).substringBefore(if ('[' in start) "]" else ")")).map { it.groupValues[1] }.toSet()
+        }
+        val android = endings("android/src/main/java/com/ardia/browser/ExternalLinks.kt", "fileEndings = setOf(")
+        assertTrue("apk" in android)
+        assertEquals(android, endings("../../apps/iphone/ArdiaUI/Sources/ArdiaWeb/Policy/NavigationPolicy.swift", "fileEndings: Set<String> = ["))
+    }
+
     @Test
     fun webSchemesStayInThePage() {
         for (url in listOf("https://example.com", "http://example.com/a", "about:blank", "data:text/html,hi", "blob:https://x/1", "ardia://start")) {

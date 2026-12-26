@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app-host/src/linux.rs",
+  "stubs": {
+    "remember_wide_failure": "desktop-only:only-windows-passes-wide-text"
+  }
+}

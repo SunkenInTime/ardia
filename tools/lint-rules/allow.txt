@@ -3,9 +3,6 @@ process-wide-view-state crates/ardia-ui/src/window/native_views.rs::RETIRED_PAGE
 process-wide-view-state crates/ardia-ui/src/window/native_views.rs::HELD_ELSEWHERE native views a window lends another; shared by design
 process-wide-view-state crates/ardia-ui/src/press_telemetry.rs::SWITCHER the app's one press-telemetry tally; no test reads it
 process-wide-view-state crates/ardia-ui/src/press_telemetry.rs::WATCHING the app's one press-telemetry tally; no test reads it
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::WATCHING the app launches once; launch frame timings
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::CONTENT_AT the app launches once; launch frame timings
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::USABLE_AT the app launches once; launch frame timings
 process-wide-view-state crates/ardia-ui/src/ntp/extras.rs::ASK_SHOWN_TABS New Tabs the sharing ask was shown in, app-wide; no test reads it
 process-wide-view-state crates/ardia-ui/src/primitives/text_editing.rs::FOCUSED_FIELD the app has one focused field, read by the Edit menu; no ardia-ui test reads it
 process-wide-view-state crates/ardia-ui/src/primitives/favicon.rs::TONES a bounded cache keyed by render image ID, seeded by icon decode workers
@@ -73,7 +70,7 @@ no-raw-spacing-const crates/ardia-ui/src/sidebar/strip_layout.rs::GROUP_TITLE_GA
 no-raw-spacing-const crates/ardia-ui/src/sidebar/strip_layout.rs::MEMBERS_INSET the sidebar strip's Dia-measured geometry
 no-raw-spacing-const crates/ardia-ui/src/sidebar/drag.rs::SPLIT_GAP the split drop target's distance, not a spacing step
 no-raw-spacing-const crates/ardia-ui/src/onboarding/tour.rs::GAP the coach card's gap from its target, kept where the old tour put it
-no-instant-now-in-ui crates/ardia-ui/src/launch_frames.rs::watch_first_window launch frame timings measure real time for telemetry, not motion
+no-instant-now-in-ui crates/ardia-ui/src/launch_frames.rs::watch_first_frame launch frame timings measure real time for telemetry, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_press_started press telemetry measures real time, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_press_released press telemetry measures real time, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_drag_ended press telemetry measures real time, not motion
@@ -101,12 +98,25 @@ no-raw-alpha-const crates/ardia-ui/src/content/peek_overlay.rs::LEAST_SHOWN_OPAC
 padded-resizing-box crates/ardia-ui/src/content/pane_handle.rs::pane_handle the top padding places the capsule inside its strip; fitting it into the strip is #11860
 padded-resizing-box crates/ardia-ui/src/bookmarks_bar/menus.rs::render_panels the folder list is never shorter than three rows, which hold both row insets
 active-window-from-main-window-alone third_party/gpui/gpui_macos/src/window.rs::open a new sheet hangs off the main window, and automatic tabbing joins the main window's tab group
+file-change-by-times-alone crates/ardia-mobile-sync/src/folder.rs::list lists the folder for the phone; nothing here decides whether a file changed
+file-change-by-times-alone crates/ardia-sync/src/lib.rs::stalled_migration_stop_and_away_folder_keep_key_and_handle_unchecked_sync_json a test that checks a 1 TB file is left alone
+file-change-by-times-alone crates/ardia-sync/src/folder_news.rs::at also compares vault::held, the inode, and on Windows the file's ID since #16798
+file-change-by-times-alone crates/ardia-app/src/plugins/v3/host/fs.rs::stat tells a plugin a file's size and times; it compares nothing
+file-change-by-times-alone crates/ardia-app/src/user_scripts/path_tree/portable.rs::stamp_of only for systems without file IDs, and unix tests
+file-change-by-times-alone crates/ardia-mobile-store/src/legacy/files.rs::family_stamp also compares the inode and the contents
+file-change-by-times-alone crates/ardia-state/src/downloads.rs::with_id takes the file's device and inode, or its ID on Windows, from the caller
+file-change-by-times-alone crates/ardia-sync/src/store/migrate.rs::unread_identity an old state file too big to read; only decides whether moving it is tried again
+file-change-by-times-alone crates/ardia-app/src/favicons/cleanup.rs::prune_disk removes the oldest icons to stay under a size
+file-change-by-times-alone crates/ardia-app/src/favicons.rs::read_cached a cached icon's age and size limit
+file-change-by-times-alone crates/ardia-telemetry/src/native_crash.rs::read_since crash reports newer than a moment, up to a size
+file-change-by-times-alone crates/ardia-telemetry/src/native_crash/dump_scan.rs::dump_in when a dump was made, and whether it is empty
 idle-wakeup crates/ardia-app/src/plugins/official/fetch.rs::download active plugin transfer cancellation and stall watchdog
 idle-wakeup crates/ardia-app/src/plugins/v3/host/fs.rs::print_file active print command with a deadline and plugin cancellation
 idle-wakeup crates/ardia-app/src/control_ops/logpoints.rs::held_for opening an inspection session until OPENING_WAIT
 idle-wakeup crates/ardia-app/src/intro_music/macos.rs::ramp finite intro volume fade
 idle-wakeup crates/ardia-app/src/update_prewarm.rs::end_group process teardown until its deadline
 idle-wakeup crates/ardia-app/src/ipc/unix/connection.rs::wait_until_at_most backpressure only above the active request limit with peer checks
+chromium-tab-as-any-page crates/ardia-app/src/control_ops/tab_fork.rs::has_copyable_page only Chromium can copy a page with its history
 idle-wakeup crates/ardia-app/src/sync_engine/actions/platform/mod.rs::pick_folder checks shutdown while a native folder panel is open
 idle-wakeup crates/ardia-app/src/sync_engine/actions/platform/mod.rs::save_panel checks shutdown while the recovery kit save panel is open
 idle-wakeup crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs::ask_engine active authentication prompt cancellation
@@ -117,13 +127,25 @@ raw-state-file-write crates/ardia-app/src/report_local.rs::export_for_report wri
 raw-state-file-write crates/ardia-app/src/report.rs::gzip_file compresses a throwaway report attachment
 raw-state-file-write crates/ardia-app/src/recorder/macos.rs::frame writes a recording's thumbnail, a media output rebuilt from the recording
 raw-state-file-write crates/ardia-app/src/favicons.rs::write_cached stages a favicon cache entry that is fetched again when missing or unreadable
+raw-state-file-write crates/ardia-telemetry/src/client/end_note.rs::note_end a mark that must not wait for a slow disk (#16693); a torn one reads as no mark, and telemetry.json still says the same once it is saved
 raw-state-file-write crates/ardia-app/src/meadow/mod.rs::write_page writes a constant page that is compared and rewritten on every launch
 raw-state-file-write crates/ardia-app/src/middle_click_autoscroll.rs::remember creates an empty marker whose presence is the whole state
 raw-state-file-write crates/ardia-app/src/instance/windows.rs::write_pid_beside writes the running instance's pid, rewritten at each launch
 raw-state-file-write crates/ardia-app/src/plugins/official/fetch.rs::copy_local copies a downloaded plugin archive that is verified by hash before use
 raw-state-file-write crates/ardia-app/src/shared_folders/unix.rs::staged stages a copy inside a private folder that is moved into the shared folder whole
 window-display-without-fit crates/ardia-ui/src/lib.rs::open_setup the welcome window opens over the live browser window's frame on the display that window is on now
+window-display-without-fit crates/ardia-ui/src/window/opening_display.rs::place a new Little Ardia is sized for the display it opens on and centred there; it has no saved frame that could be off screen
 metal-layer-presentation-outside-renderer third_party/gpui/gpui_macos/src/window/native_views/warp_sheet.rs::place the Peek chrome sheet is a plain CALayer this file owns, given a CGImage inside the native-view layout pass that commits with the frame; it never holds an IOSurface or touches a Metal layer's transaction mode
 single-tab-close-ignores-window-policy crates/ardia-ui/src/onboarding/pins.rs::pin_sites_into onboarding closes the duplicate tab it opened itself, never one a person pointed at
 set-modified-read-only crates/ardia-app/src/installed_apps/shims.rs::a_rescan_follows_a_different_shims_folder a Unix-only test ages a folder, which can't be opened for writing
 set-modified-read-only crates/ardia-hotpatch/src/cgu_graph.rs::the_newest_finished_session_is_picked a macOS-only crate ages a folder, which can't be opened for writing
+page-opened-without-blocker-check crates/ardia-app/src/content_blocker/mod.rs::blocker_page uBlock Origin's own hidden page, opened after the blocker loaded
+page-opened-without-blocker-check crates/ardia-app/src/live/session.rs::run_on_coordinator a hidden github.com page that only reads the signed-in session; it shows no ads
+fixed-pause-in-sync-test crates/ardia-sync/src/rebase_tests.rs::remote_profile_edit_and_stop_guards gives a stop or edit that ignores the lock time to end early; a slow machine can't fail it
+fixed-pause-in-sync-test crates/ardia-sync/src/crash_tests.rs::stop_races_unconfirmed_flushes_and_stubborn_keys lets a second stop join the first one; if it comes late the disk still fails it, too
+panel-opened-quietly crates/ardia-app/src/download_watch.rs::open_downloads_panel_for opens by itself when a download starts; the open popup may have started it
+panel-opened-quietly crates/ardia-app/src/events_pump.rs::set_tab_popover the device chooser a page asks for opens by itself; closing the popup could interrupt someone using it
+panel-opened-quietly crates/ardia-app/src/menu_bridge.rs::for_ui hands a command to the window, which closes the popup itself if the command opens a panel there
+panel-opened-quietly crates/ardia-app/src/site.rs::popup_was_blocked the blocked pop-ups notice opens by itself; closing the popup could interrupt someone using it
+folder-read-error-dropped crates/ardia-app/src/linux_updates.rs::release_folder clears unfinished downloads; one it can't list stays until the next update
+folder-read-error-dropped crates/ardia-hotpatch/src/cgu_graph.rs::scan reads the build output of the developer hot patch tool, which never ships

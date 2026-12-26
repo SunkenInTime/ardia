@@ -745,7 +745,6 @@ ardia::desktop::DesktopTabCallHooks BuildTabCallHooks(
   });
   hooks.stop_finding_clear_selection = false;
   hooks.navigation_entries_display_urls = false;
-  hooks.short_circuit_kept_awake = true;
   hooks.evaluate_requires_live_frame = false;
   return hooks;
 }
@@ -810,9 +809,12 @@ bool CallTabMethod(content::WebContents* contents,
   if (method == "setFrozen" || method == "mediaCommand") {
     TabEvents::Attach(contents);
   }
-  if (ardia::desktop::DispatchDesktopTabCall(contents, method, args, done,
-                                              hooks)) {
-    return true;
+  {
+    OwnReasonsPausedForSleepQuestion chromium_reasons_only(method);
+    if (ardia::desktop::DispatchDesktopTabCall(contents, method, args, done,
+                                                hooks)) {
+      return true;
+    }
   }
   if (pending->has_value()) {
     reply = std::move(pending->value());
@@ -840,6 +842,7 @@ bool CallTabOp(content::WebContents* contents,
                ExtensionBrowserHook on_extension_browser) {
   ardia::desktop::DesktopTabCallHooks hooks =
       BuildTabCallHooks(false, std::move(on_extension_browser));
+  OwnReasonsPausedForSleepQuestion chromium_reasons_only(op);
   return ardia::desktop::DispatchDesktopTabOp(contents, op, args, reply, hooks);
 }
 

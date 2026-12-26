@@ -12,16 +12,8 @@ pub use ardia_webkit::plugin_bridge::{
     BRIDGE_SIGNAL, FRAME_HANDLER, FRAME_SIGNAL, frame_register_js,
 };
 
-fn literal(value: &Value) -> String {
-    serde_json::to_string(value)
-        .unwrap_or_else(|_| "null".into())
-        .replace('<', "\\u003c")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-}
-
 fn text(value: &str) -> String {
-    literal(&Value::String(value.to_owned()))
+    super::bridge_shim::literal(&Value::String(value.to_owned()))
 }
 
 pub fn style_file(id: &str) -> String {
@@ -152,7 +144,7 @@ pub fn worker_js(styles: &[LiveStyle]) -> String {
   chrome.runtime.onInstalled.addListener(() => {{ restyle(); }});
 }})();
 "##,
-        table = literal(&Value::Array(table)),
+        table = super::bridge_shim::literal(&Value::Array(table)),
         port = text(STYLE_PORT),
         matcher = url_match::MATCHER_JS,
     )

@@ -1,0 +1,9 @@
+id: plain-text-prompt-buttons
+valid:
+  - 'fn f() { window.prompt(level, title, None, &["OK"], cx); }'
+  - 'fn f() { window.prompt(level, title, None, &[PromptButton::ok("Close"), PromptButton::cancel("Keep Downloading")], cx); }'
+  - 'fn f() { window.prompt(level, title, detail, &self.buttons, cx); }'
+invalid:
+  - 'fn f() { window.prompt(level, title, None, &["Close", "Keep Downloading"], cx); }'
+  - 'fn f() { window.prompt(level, &self.title, Some(&self.detail), &[self.leave.as_str(), self.keep.as_str()], cx); }'
+  - 'fn f() { window.prompt(level, title, None, &[r#"Close"#, r#"Keep Downloading"#], cx); }'

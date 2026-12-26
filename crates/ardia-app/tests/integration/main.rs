@@ -17,6 +17,7 @@ mod extension_groups;
 mod extension_tab_activation;
 mod fixed_bugs_app_props;
 mod hardening;
+mod harness_names;
 mod history_downloads;
 mod host_data;
 mod last_tab_policy;
@@ -43,6 +44,7 @@ mod translate;
 mod typed_redirects;
 mod usage_counts;
 mod window_stack_props;
+mod windows_after_quit;
 
 #[cfg_attr(target_os = "macos", path = "macos_integration/mod.rs")]
 mod platform;

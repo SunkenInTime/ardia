@@ -2,7 +2,7 @@ use crate::common::World;
 use ardia_state::actions::Action;
 use ardia_state::downloads::{Download, download_visible_in};
 use ardia_state::windows::WindowKind;
-use ardia_state::{ProfileId, WindowId};
+use ardia_state::{DownloadId, ProfileId, WindowId};
 use serde_json::json;
 
 fn download(
@@ -499,6 +499,7 @@ fn removing_or_clearing_hands_back_the_rows_for_the_engine_to_forget() {
         ("kept", None, "downloading"),
         ("one", None, "finished"),
         ("two", None, "failed"),
+        ("three", None, "finished"),
         ("hidden", Some(true), "finished"),
     ] {
         upsert(&mut w, download(id, Some(&engine_work), private, state));
@@ -522,6 +523,13 @@ fn removing_or_clearing_hands_back_the_rows_for_the_engine_to_forget() {
         gone(w.act(Action::RemoveDownload { id: "one".into() })),
         ["one"]
     );
+    let listed = ["missing", "hidden", "kept", "three"].map(DownloadId::new);
+    assert_eq!(
+        gone(w.act(Action::RemoveDownloads { ids: listed.into() })),
+        ["three"],
+        "a private or running row stays even when it is named"
+    );
+    assert!(w.state.downloads.get("kept").is_some() && w.state.downloads.get("hidden").is_some());
     assert_eq!(
         gone(w.act(Action::ClearDownloads { window: None })),
         ["two"],
@@ -625,4 +633,270 @@ fn a_listing_marks_restored_rows_heard_once_without_copying_per_row() {
         !store.snapshot().downloads.restored_unheard(id),
         "the listing marks every row it reported as heard, and the store keeps it"
     );
+}
+
+#[test]
+fn clearing_addresses_goes_by_profile_and_start_and_no_later_report_writes_one_back() {
+    const ENGINE_ID: &str = "3f2504e0-4f89-41d3-9a0c-000000000001";
+    let (mut w, work, _, _) = two_profiles();
+    let _private = open(&mut w, WindowKind::Incognito, &work);
+    let engine_work = w.state.engine_profile(&work);
+    let row = |id: &str, profile: &str, private: bool, state: &str, start: Option<f64>| {
+        let mut row = download(id, Some(profile), Some(private), state);
+        row.start_time = start;
+        row
+    };
+    let rows = [
+        row(ENGINE_ID, &engine_work, false, "finished", Some(2_000.5)),
+        row("running", &engine_work, false, "downloading", Some(3_000.0)),
+        row("before", &engine_work, false, "finished", Some(1_999.9)),
+        row("undated", &engine_work, false, "finished", None),
+        row("personal", "", false, "finished", Some(3_000.0)),
+        row("private", &engine_work, true, "finished", Some(3_000.0)),
+    ];
+    for row in &rows {
+        upsert(&mut w, row.clone());
+    }
+    let without = |w: &World| {
+        let mut out: Vec<String> = w
+            .state
+            .downloads
+            .items()
+            .iter()
+            .filter(|d| d.url.is_empty())
+            .map(|d| d.id.to_string())
+            .collect();
+        out.sort();
+        out
+    };
+    let clear = |w: &mut World, since, until| {
+        w.act(Action::ClearDownloadAddresses {
+            engine_profile: engine_work.clone(),
+            since,
+            until,
+        })
+    };
+    clear(&mut w, Some(2_000), None);
+    assert_eq!(without(&w), [ENGINE_ID, "running"]);
+    assert_eq!(
+        w.state
+            .downloads
+            .engine_removals()
+            .keys()
+            .collect::<Vec<_>>(),
+        [ENGINE_ID],
+        "the engine is asked to let go of its own record"
+    );
+    let mut ended = rows[1].clone();
+    ended.state = ardia_state::downloads::DownloadState::Finished;
+    upsert(&mut w, ended);
+    upsert(&mut w, rows[0].clone());
+    assert_eq!(without(&w), [ENGINE_ID, "running"]);
+    let kept = w.state.downloads.get("running").expect("the row stays");
+    assert_eq!(kept.state, ardia_state::downloads::DownloadState::Finished);
+    assert_eq!(kept.path, "/tmp/running");
+    clear(&mut w, Some(2_000), Some(4_000));
+    clear(&mut w, None, None);
+    clear(&mut w, None, Some(4_000));
+    assert_eq!(without(&w), [ENGINE_ID, "before", "running", "undated"]);
+    assert_eq!(w.state.downloads.len(), rows.len());
+}
+
+#[test]
+fn a_download_reported_late_loses_its_address_only_if_it_started_before_the_clear_ended() {
+    let (mut w, work, _, _) = two_profiles();
+    let _private = open(&mut w, WindowKind::Incognito, &work);
+    let engine_work = w.state.engine_profile(&work);
+    let clear = |w: &mut World, since, until| {
+        w.act(Action::ClearDownloadAddresses {
+            engine_profile: engine_work.clone(),
+            since,
+            until,
+        })
+    };
+    let report = |w: &mut World, n: u32, profile: &str, private: bool, start: f64| {
+        let id = format!("3f2504e0-4f89-41d3-9a0c-{n:012x}");
+        let mut row = download(&id, Some(profile), Some(private), "finished");
+        row.start_time = Some(start);
+        upsert(w, row);
+        let kept = w.state.downloads.get(&id).expect("the row comes");
+        let asked = w.state.downloads.engine_removals().contains_key(&id);
+        assert_eq!(kept.url.is_empty(), asked, "{n}");
+        asked
+    };
+    clear(&mut w, Some(2_000), None);
+    assert!(report(&mut w, 1, &engine_work, false, 9_000.0));
+    clear(&mut w, Some(2_000), Some(4_000));
+    assert!(report(&mut w, 2, &engine_work, false, 2_000.0));
+    assert!(report(&mut w, 3, &engine_work, false, 4_000.0));
+    assert!(!report(&mut w, 4, &engine_work, false, 1_999.0));
+    assert!(!report(&mut w, 5, &engine_work, false, 4_001.0));
+    assert!(!report(&mut w, 6, "", false, 3_000.0));
+    assert!(!report(&mut w, 7, &engine_work, true, 3_000.0));
+    clear(&mut w, Some(3_500), None);
+    clear(&mut w, Some(3_500), Some(5_000));
+    assert!(report(&mut w, 8, &engine_work, false, 2_500.0));
+    assert!(report(&mut w, 9, &engine_work, false, 5_000.0));
+    assert!(!report(&mut w, 10, &engine_work, false, 5_001.0));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ClearStep {
+    Begins(usize),
+    Succeeds(usize),
+    Fails(usize),
+    LateReport,
+    EngineForgets,
+    RemovalSent,
+}
+
+fn orders_of_two_clears() -> Vec<Vec<ClearStep>> {
+    fn grow(done: &mut Vec<ClearStep>, all: &mut Vec<Vec<ClearStep>>) {
+        let has = |step: ClearStep| done.contains(&step);
+        let ended = |n| has(ClearStep::Succeeds(n)) || has(ClearStep::Fails(n));
+        let mut next = Vec::new();
+        for n in 0..2 {
+            if !has(ClearStep::Begins(n)) {
+                next.push(ClearStep::Begins(n));
+            } else if !ended(n) {
+                next.extend([ClearStep::Succeeds(n), ClearStep::Fails(n)]);
+            }
+        }
+        for once in [
+            ClearStep::LateReport,
+            ClearStep::EngineForgets,
+            ClearStep::RemovalSent,
+        ] {
+            if !has(once) {
+                next.push(once);
+            }
+        }
+        if next.is_empty() {
+            all.push(done.clone());
+        }
+        for step in next {
+            done.push(step);
+            grow(done, all);
+            done.pop();
+        }
+    }
+    let mut all = Vec::new();
+    grow(&mut Vec::new(), &mut all);
+    all
+}
+
+#[test]
+fn a_failed_clear_gives_back_exactly_the_addresses_no_other_clear_took_in_every_order() {
+    const STARTS: [f64; 3] = [1_000.0, 3_000.0, 3_500.0];
+    const SENT: usize = 0;
+    const FORGOTTEN: usize = 1;
+    const LATE: usize = 2;
+    let id = |row: usize| format!("3f2504e0-4f89-41d3-9a0c-{row:012x}");
+    let orders = orders_of_two_clears();
+    assert!(orders.len() > 500, "{}", orders.len());
+    for sinces in [
+        [Some(2_000), None],
+        [None, None],
+        [Some(2_000), Some(3_200)],
+    ] {
+        for order in &orders {
+            let (mut w, work, _, _) = two_profiles();
+            let engine_work = w.state.engine_profile(&work);
+            let report = |w: &mut World, row: usize| {
+                let mut row_now = download(&id(row), Some(&engine_work), Some(false), "finished");
+                row_now.start_time = Some(STARTS[row]);
+                upsert(w, row_now);
+            };
+            report(&mut w, 0);
+            report(&mut w, 1);
+            let address = |row| download(&id(row), None, None, "finished").url;
+            let (mut forgotten, mut sent) = (false, false);
+            for (at, step) in order.iter().enumerate() {
+                let engine_profile = engine_work.clone();
+                let covers = |n: usize, row: usize| {
+                    sinces[n].is_none_or(|since| STARTS[row] >= since as f64)
+                };
+                let cleared_by = |now: &[ClearStep], n: usize| {
+                    now.contains(&ClearStep::Begins(n)) && !now.contains(&ClearStep::Fails(n))
+                };
+                let action = match *step {
+                    ClearStep::Begins(n) => Some(Action::ClearDownloadAddresses {
+                        engine_profile,
+                        since: sinces[n],
+                        until: None,
+                    }),
+                    ClearStep::Succeeds(n) => Some(Action::ClearDownloadAddresses {
+                        engine_profile,
+                        since: sinces[n],
+                        until: Some(4_000),
+                    }),
+                    ClearStep::Fails(n) => {
+                        Some(Action::KeepDownloadAddresses(engine_profile, sinces[n]))
+                    }
+                    ClearStep::LateReport => {
+                        report(&mut w, LATE);
+                        None
+                    }
+                    ClearStep::EngineForgets => {
+                        let row = w.state.downloads.get(&id(FORGOTTEN)).expect("a row");
+                        forgotten = row.address_cleared();
+                        forgotten.then(|| Action::ForgetEngineRemovals {
+                            ids: vec![id(FORGOTTEN)],
+                        })
+                    }
+                    ClearStep::RemovalSent => {
+                        let row = w.state.downloads.get(&id(SENT)).expect("a row");
+                        sent = row.address_cleared();
+                        sent.then(|| Action::SettleDownloadAddresses(vec![id(SENT)]))
+                    }
+                };
+                if let Some(action) = action {
+                    w.act(action);
+                }
+                let now = &order[..=at];
+                for row in 0..STARTS.len() {
+                    let Some(shown) = w.state.downloads.get(&id(row)) else {
+                        assert!(row == LATE && !now.contains(&ClearStep::LateReport));
+                        continue;
+                    };
+                    let engine_forgot = row == FORGOTTEN && forgotten;
+                    let taken = (0..2).any(|n| covers(n, row) && cleared_by(now, n));
+                    let state = format!("{sinces:?}, row {row} after {now:?}");
+                    let settled = row == SENT && sent;
+                    let empty = taken || engine_forgot || settled;
+                    assert_eq!(shown.address_cleared(), empty, "{state}");
+                    assert!(
+                        shown.address_cleared() || shown.url == address(row),
+                        "{state}"
+                    );
+                    let asked = w.state.downloads.engine_removals().contains_key(&id(row));
+                    assert_eq!(asked, (taken || settled) && !engine_forgot, "{state}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_saved_row_without_its_address_never_takes_one_from_a_report_after_a_restart() {
+    let (mut w, _, _, _) = two_profiles();
+    let reported = download("kept", Some(""), Some(false), "finished");
+    let mut saved = reported.clone();
+    saved.url.clear();
+    w.state.downloads =
+        std::sync::Arc::new(ardia_state::downloads::DownloadList::from_saved(vec![
+            saved,
+        ]));
+    let id = w
+        .state
+        .downloads
+        .items()
+        .iter()
+        .next()
+        .expect("a row")
+        .id
+        .clone();
+    upsert(&mut w, Download { id, ..reported });
+    assert_eq!(w.state.downloads.len(), 1);
+    assert!(w.state.downloads.items().iter().all(|d| d.url.is_empty()));
 }

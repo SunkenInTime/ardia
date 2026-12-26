@@ -532,10 +532,6 @@ impl<E: BrowserEngine + ?Sized> Sites<'_, E> {
             .call("ac_site_settings_reset", json!({ "origin": origin }))
     }
 
-    pub fn clear_data(&self, origin: &str) -> Reply<Value> {
-        self.clear_data_in(origin, false, false)
-    }
-
     pub fn clear_data_in(
         &self,
         origin: &str,

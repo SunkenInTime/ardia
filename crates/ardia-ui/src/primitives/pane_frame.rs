@@ -16,7 +16,7 @@ impl PaneFrame {
             toolbar: layout.toolbar.max(0.0),
             window_edge_radius: layout.window_edge_radius,
             framed: layout.frame.inset > 0.0,
-            radius: layout.frame.radius,
+            radius: layout.page_corner_radius(),
         }
     }
 

@@ -7,7 +7,7 @@ use x11rb::rust_connection::RustConnection;
 
 use super::{hop, keyboard_remapped, pressed};
 use crate::coordinator::AppCoordinator;
-use crate::global_hotkey::registry::{GlobalShortcut, Presses};
+use crate::global_hotkey::registry::{GlobalShortcut, TimedPresses};
 use crate::global_hotkey::search::HotKeyRole;
 use crate::global_hotkey::{self, Chord};
 
@@ -241,7 +241,7 @@ fn listen(
     grabs: &Mutex<Vec<Grab>>,
     coordinator: &Weak<AppCoordinator>,
 ) {
-    let mut presses = Presses::default();
+    let mut presses = TimedPresses::default();
     let mut tickets = [0u64; 2];
     while coordinator.strong_count() > 0 {
         let event = match connection.wait_for_event() {
@@ -261,7 +261,13 @@ fn listen(
                 }
                 if presses.pressed(grab.role, u64::from(key.time)) {
                     let (role, ticket) = (grab.role, grab.ticket);
-                    hop(coordinator, move |app| pressed(app, role, ticket, None));
+                    hop(coordinator, move |app| {
+                        let closed_the_bar = role == HotKeyRole::Search
+                            && gpui_platform::x11_popup_lost_keyboard_since(key.time);
+                        if !closed_the_bar {
+                            pressed(app, role, ticket, None);
+                        }
+                    });
                 }
             }
             Event::KeyRelease(key) => {

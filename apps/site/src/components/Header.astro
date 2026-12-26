@@ -304,15 +304,10 @@ const pages: { page?: Page; href: string; section?: string; label: string; label
     --download-ink: var(--hero-cta-ink, #301e2b);
     --download-texture: var(--hero-texture, var(--impasto-soft));
   }
-  :global(body:has(.hero[data-sky="dark"])) .bar[data-underlay="hero"]:not([data-tone="stage"], [data-tone="leaving"], [data-tone="page"]) .bar-inner {
+  .bar[data-sky="dark"][data-underlay="hero"]:not([data-tone="stage"], [data-tone="leaving"], [data-tone="page"]) .bar-inner {
     --ink: #efe8dc;
     --forest: #efe8dc;
     --stamp: #fbcf5b;
-  }
-  :global(:root:not([data-look]) body:has(.navbar-underlay.dark)) .bar:not([data-tone="stage"], [data-tone="leaving"], [data-tone="page"]) .bar-inner {
-    --ink: var(--night-ink);
-    --forest: var(--night-ink);
-    --stamp: var(--sun-pale);
   }
   .bar:is([data-tone="stage"], [data-tone="leaving"]) .bar-inner {
     --ink: var(--on-stage, var(--night-ink));

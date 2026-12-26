@@ -28,7 +28,12 @@ fn a_window_mounts_at_most_the_cap_of_viewports() {
     begin_frame(window, tabs.clone(), Vec::new(), gpui::black(), false);
     let placed: Vec<bool> = tabs
         .iter()
-        .map(|tab| matches!(place(window, tab, 0.), Placement::Live { .. }))
+        .map(|tab| {
+            matches!(
+                place(window, tab, Corners::default()),
+                Placement::Live { .. }
+            )
+        })
         .collect();
     assert_eq!(
         placed.iter().filter(|live| **live).count(),
@@ -40,9 +45,13 @@ fn a_window_mounts_at_most_the_cap_of_viewports() {
     let report = report(window);
     assert_eq!(report.capped, 4);
     for tab in &tabs[..MAX_VIEWPORTS_PER_WINDOW] {
-        let _ = place(window, tab, 0.);
+        let _ = place(window, tab, Corners::default());
     }
-    redeclare(window, &tabs[MAX_VIEWPORTS_PER_WINDOW + 1], 0.);
+    redeclare(
+        window,
+        &tabs[MAX_VIEWPORTS_PER_WINDOW + 1],
+        Corners::default(),
+    );
     let after = begin_frame(window, tabs, Vec::new(), gpui::black(), false);
     assert_eq!(
         after.mounted.len(),
@@ -65,8 +74,8 @@ fn awake_tabs_need_measured_on_screen_bounds() {
         gpui::black(),
         false,
     );
-    let _ = place(window, &shown, 0.);
-    let _ = place(window, &hidden, 0.);
+    let _ = place(window, &shown, Corners::default());
+    let _ = place(window, &hidden, Corners::default());
     let everywhere = bounds(0., 0., 800., 600.).unwrap();
     record_bounds(
         window,
@@ -93,8 +102,8 @@ fn a_viewport_scrolled_out_of_its_clip_sleeps_but_keeps_its_layout() {
         gpui::black(),
         false,
     );
-    let _ = place(window, &clipped, 0.);
-    let _ = place(window, &peeking, 0.);
+    let _ = place(window, &clipped, Corners::default());
+    let _ = place(window, &peeking, Corners::default());
     let scroller = bounds(0., 100., 400., 200.).unwrap();
     let below = bounds(0., 400., 400., 150.).unwrap();
     let half = bounds(0., 250., 400., 150.).unwrap();
@@ -138,7 +147,7 @@ fn place_caps_live_mounts_per_window() {
     let mut live = 0;
     let mut capped = 0;
     for tab in &tabs {
-        match place(window, tab, 0.0) {
+        match place(window, tab, Corners::default()) {
             Placement::Live { .. } => live += 1,
             Placement::Capped => capped += 1,
             Placement::Duplicate | Placement::Foreign => {
@@ -149,7 +158,7 @@ fn place_caps_live_mounts_per_window() {
     assert_eq!(live, MAX_VIEWPORTS_PER_WINDOW);
     assert_eq!(capped, 4);
     let extra = TabId::new(format!("tab-{}", MAX_VIEWPORTS_PER_WINDOW + 1));
-    redeclare(window, &extra, 0.0);
+    redeclare(window, &extra, Corners::default());
     let frame = begin_frame(
         window,
         tabs.iter().cloned(),
@@ -168,7 +177,7 @@ fn a_viewport_scrolled_above_its_clip_anchors_overlays_to_its_visible_top() {
     let tab = TabId::new("scrolled-up");
     open(window);
     begin_frame(window, vec![tab.clone()], Vec::new(), gpui::black(), false);
-    let _ = place(window, &tab, 0.);
+    let _ = place(window, &tab, Corners::default());
     let scroller = bounds(0., 40., 400., 500.).unwrap();
     let scrolled_up = bounds(0., -120., 400., 300.).unwrap();
     assert!(record_bounds(window, &tab, scrolled_up, scroller));

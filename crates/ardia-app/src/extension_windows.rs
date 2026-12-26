@@ -282,9 +282,9 @@ impl AppCoordinator {
                             .get(id)
                             .copied()
                             .unwrap_or_else(|| saved_look(window)),
-                        active: window
-                            .active_tab()
-                            .and_then(|tab| bridge.tabs.by_left(tab).copied()),
+                        active: state
+                            .shown_page(id.as_str())
+                            .and_then(|tab| bridge.tabs.by_left(&tab.id).copied()),
                     };
                     let done: Vec<String> = bridge
                         .extension_windows

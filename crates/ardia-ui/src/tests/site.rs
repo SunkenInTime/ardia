@@ -4,6 +4,7 @@ use ardia_state::windows::Popover;
 use gpui::{TestAppContext, point, px, size};
 
 use super::support::send_and_park as send;
+use crate::host_data::HostTopics;
 use crate::mock::HostCall;
 use crate::msg::Msg;
 use crate::sidebar::motion_clock;
@@ -661,7 +662,8 @@ fn selection_search_bar_appears_after_its_delay(cx: &mut TestAppContext) {
             },
         }),
     );
-    send(&browser, cx, Msg::Site(SiteMsg::SelectionChanged));
+    browser.host.signal().emit(HostTopics::SITE);
+    cx.run_until_parked();
     assert!(browser.bounds(cx, "selection-bar").is_none());
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(200));
@@ -689,7 +691,8 @@ fn scrolling_over_the_selection_search_bar_dismisses_it(cx: &mut TestAppContext)
             },
         }),
     );
-    send(&browser, cx, Msg::Site(SiteMsg::SelectionChanged));
+    browser.host.signal().emit(HostTopics::SITE);
+    cx.run_until_parked();
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();

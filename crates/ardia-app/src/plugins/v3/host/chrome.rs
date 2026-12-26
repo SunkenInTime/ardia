@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ardia_shell::{HostModule, MountSpec, Signature};
-use ardia_state::docks::{DockEdge, valid_panel_id};
+use ardia_state::docks::{DockEdge, DockOp, valid_panel_id};
 use ardia_ui::chrome_slots::{Composition, SlotId, SlotPolicy, valid_panel_title};
 use serde_json::{Map, Value, json};
 
@@ -99,10 +99,48 @@ pub fn dock_mount(ctx: &Arc<PluginCtx>, options: &Map<String, Value>) -> Result<
     })
 }
 
+fn run_dock_op(
+    ctx: &Arc<PluginCtx>,
+    args: &[Value],
+    op: fn(DockEdge) -> DockOp,
+) -> Result<Value, String> {
+    if !ctx.alive() {
+        return Err(STOPPED.into());
+    }
+    if !ctx
+        .manifest
+        .capabilities
+        .has(super::super::capabilities::Capability::Chrome)
+    {
+        return Err("Dock control requires capabilities.chrome".into());
+    }
+    let edge = match args.first() {
+        None | Some(Value::Null) => DockEdge::Right,
+        Some(Value::String(name)) => {
+            DockEdge::parse(name).ok_or("edge must be left, right, top or bottom")?
+        }
+        _ => return Err("edge must be left, right, top or bottom".into()),
+    };
+    let Some(state) = ctx.env.shown_state() else {
+        return Ok(Value::Bool(false));
+    };
+    let Some(window) = super::browser::focused_window(&state, ctx.effective.private_windows) else {
+        return Ok(Value::Bool(false));
+    };
+    ctx.env.dispatch(ardia_state::Action::Dock {
+        window,
+        op: op(edge),
+    })?;
+    Ok(Value::Bool(true))
+}
+
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
     let action_ctx = Arc::clone(ctx);
     let slot_ctx = Arc::clone(ctx);
     let dock_ctx = Arc::clone(ctx);
+    let open_dock_ctx = Arc::clone(ctx);
+    let close_dock_ctx = Arc::clone(ctx);
+    let toggle_dock_ctx = Arc::clone(ctx);
     let drop_ctx = Arc::clone(ctx);
     let commands_ctx = Arc::clone(ctx);
     let notify_ctx = Arc::clone(ctx);
@@ -214,6 +252,42 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                         .send(UiOp::Dock(Box::new(mount), Some(responder))),
                     Err(problem) => responder.reject(problem),
                 }
+            },
+        )
+        .async_fn(
+            "openDock",
+            Signature::new()
+                .opt_param("edge", "\"left\" | \"right\" | \"top\" | \"bottom\"")
+                .returns("boolean"),
+            move |args, responder| match run_dock_op(&open_dock_ctx, &args, |edge| DockOp::Open {
+                edge,
+            }) {
+                Ok(value) => responder.resolve(value),
+                Err(problem) => responder.reject(problem),
+            },
+        )
+        .async_fn(
+            "closeDock",
+            Signature::new()
+                .opt_param("edge", "\"left\" | \"right\" | \"top\" | \"bottom\"")
+                .returns("boolean"),
+            move |args, responder| match run_dock_op(&close_dock_ctx, &args, |edge| {
+                DockOp::Collapse { edge }
+            }) {
+                Ok(value) => responder.resolve(value),
+                Err(problem) => responder.reject(problem),
+            },
+        )
+        .async_fn(
+            "toggleDock",
+            Signature::new()
+                .opt_param("edge", "\"left\" | \"right\" | \"top\" | \"bottom\"")
+                .returns("boolean"),
+            move |args, responder| match run_dock_op(&toggle_dock_ctx, &args, |edge| {
+                DockOp::Toggle { edge }
+            }) {
+                Ok(value) => responder.resolve(value),
+                Err(problem) => responder.reject(problem),
             },
         )
         .async_fn(

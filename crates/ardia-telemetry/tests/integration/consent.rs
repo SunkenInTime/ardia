@@ -697,7 +697,7 @@ fn temporary_sharing_ends_while_running_through_the_opt_out_path() {
     start(dir.path(), poster);
     assert!(ardia_telemetry::consent_now().is_some());
     let client = ardia_telemetry::client().expect("client");
-    client.check_watch(now + 601_000);
+    client.check_watch(|| now + 601_000);
     assert!(ardia_telemetry::consent_now().is_none());
     assert!(!client.is_sharing());
     assert_eq!(
@@ -744,7 +744,7 @@ fn launch_keeps_the_time_a_watch_ran_while_quit_even_if_the_clock_then_goes_back
             .saved_number("watchCheckedAt")
             .is_some_and(|at| at >= now)
     );
-    client.check_watch(now - 8 * day);
+    client.check_watch(|| now - 8 * day);
     assert!(
         client
             .saved_number("watchCountedMs")
@@ -998,6 +998,14 @@ fn small_dump(platform: u32, crashed_at_s: u32) -> Vec<u8> {
 
 const MINUTE: Duration = Duration::from_secs(60);
 
+fn since_epoch(at: std::time::SystemTime) -> Duration {
+    at.duration_since(std::time::UNIX_EPOCH).unwrap()
+}
+
+fn seconds(at: std::time::SystemTime) -> u32 {
+    u32::try_from(since_epoch(at).as_secs()).unwrap()
+}
+
 fn write_at(path: &Path, bytes: impl AsRef<[u8]>, at: std::time::SystemTime) {
     std::fs::write(path, bytes).unwrap();
     std::fs::File::options()
@@ -1046,7 +1054,7 @@ fn a_crash_dump_written_while_sharing_was_off_is_never_sent() {
     );
     write_at(
         &crashes.join("pending/on.dmp"),
-        small_dump(LINUX, 1_000_000),
+        small_dump(LINUX, seconds(now + MINUTE)),
         now + MINUTE,
     );
     assert_eq!(report(&poster).0, 1);
@@ -1240,7 +1248,7 @@ fn sharing_with_no_recorded_start_counts_from_now_and_sends_no_older_crash() {
     let pending = dir.path().join("pending");
     let crash = |name: &str, at| {
         std::fs::create_dir_all(&pending).unwrap();
-        let dump = small_dump(LINUX, 1_000_000);
+        let dump = small_dump(LINUX, seconds(at));
         write_at(&pending.join(format!("{name}.dmp")), dump, at);
         let body = json!({
             "procPath": owner.executable, "exception": {"signal": "SIGSEGV"},
@@ -1469,4 +1477,122 @@ fn a_mac_crash_names_the_version_that_ran_even_after_an_update_replaced_the_app(
     assert_eq!(sent[0]["crashed_build"], "101");
     assert!(!json!(sent).to_string().contains("private note"));
     stop();
+}
+
+#[test]
+fn only_crashes_from_after_an_id_reset_or_sharing_was_turned_on_are_sent() {
+    use ardia_telemetry::native_crash::{Owner, note_run, report_new, report_new_dumps};
+
+    let _serial = SERIAL.lock();
+    let owner = Owner {
+        executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+        bundle: "/Applications/Ardia.app".into(),
+        ..Owner::default()
+    };
+    for (mac, reset) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("mac report: {mac}, ID reset: {reset}");
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        note_run(dir.path(), 700, 1_797_900_468_876, &Default::default());
+        let crash = |name: &str, crashed_at: std::time::SystemTime, written_at| {
+            if mac {
+                let at = i64::try_from(since_epoch(crashed_at).as_millis()).unwrap();
+                let at = ardia_telemetry::ids::iso_timestamp(at);
+                let body = json!({
+                    "procPath": owner.executable, "exception": {"signal": "SIGSEGV"},
+                    "pid": 700, "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+                    "captureTime": at.replace('T', " ").replace('Z', " +0000"),
+                });
+                let report = dir.path().join(format!("Ardia-{name}.ips"));
+                write_at(&report, format!("{{}}\n{body}"), written_at);
+            } else {
+                let dump = small_dump(LINUX, seconds(crashed_at));
+                write_at(&pending.join(format!("{name}.dmp")), dump, written_at);
+            }
+        };
+        sharing_doc(dir.path(), reset);
+        let poster = Capture::new(200);
+        start(dir.path(), poster.clone());
+        let client = ardia_telemetry::client().unwrap();
+        let report = || {
+            let consent = ardia_telemetry::consent_now();
+            let context = |_: &_| Map::new();
+            if mac {
+                report_new(&client, &owner, dir.path(), consent.as_ref(), &context)
+            } else {
+                report_new_dumps(&client, dir.path(), consent.as_ref(), &context)
+            }
+        };
+        let now = std::time::SystemTime::now();
+        crash("unread", now - MINUTE, now - MINUTE);
+        if reset {
+            ardia_telemetry::reset_anonymous_id(&client);
+        } else {
+            ardia_telemetry::set_sharing(true, SharingSource::Settings, None);
+        }
+        assert_eq!(report(), 0, "a crash from before, {case}");
+        crash("written-late", now - MINUTE, now + MINUTE);
+        assert_eq!(report(), 0, "a report written after its crash, {case}");
+        crash("after", now + MINUTE, now + 2 * MINUTE);
+        assert_eq!(report(), 1, "a crash from after, {case}");
+        assert_eq!(report(), 0, "sent once, {case}");
+        assert!(flush_until_sent(&poster, &["$exception"]));
+        assert_eq!(exceptions(&poster).len(), 1, "{case}");
+        stop();
+    }
+}
+
+#[test]
+fn a_reset_during_a_scan_leaves_the_crashes_it_refused_for_the_next_one() {
+    use ardia_telemetry::native_crash::{Owner, note_run, report_new, report_new_dumps};
+
+    let _serial = SERIAL.lock();
+    let owner = Owner {
+        executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+        bundle: "/Applications/Ardia.app".into(),
+        ..Owner::default()
+    };
+    for mac in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("pending");
+        std::fs::create_dir_all(&pending).unwrap();
+        note_run(dir.path(), 700, 1_797_900_468_876, &Default::default());
+        for n in 1..=2 {
+            let at = std::time::SystemTime::now() + n * MINUTE;
+            if mac {
+                let body = json!({
+                    "procPath": owner.executable, "exception": {"signal": "SIGSEGV"},
+                    "pid": 700, "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+                });
+                let report = dir.path().join(format!("Ardia-{n}.ips"));
+                write_at(&report, format!("{{}}\n{body}"), at);
+            } else {
+                let dump = small_dump(LINUX, seconds(at));
+                write_at(&pending.join(format!("{n}.dmp")), dump, at);
+            }
+        }
+        sharing_doc(dir.path(), true);
+        start(dir.path(), Capture::new(200));
+        let client = ardia_telemetry::client().unwrap();
+        let resets = std::cell::Cell::new(1);
+        let report = || {
+            let consent = ardia_telemetry::consent_now();
+            let context = |_: &_| {
+                if resets.replace(0) == 1 {
+                    client.replace_install_id();
+                }
+                Map::new()
+            };
+            if mac {
+                report_new(&client, &owner, dir.path(), consent.as_ref(), &context)
+            } else {
+                report_new_dumps(&client, dir.path(), consent.as_ref(), &context)
+            }
+        };
+        assert_eq!(report(), 0, "mac report: {mac}, the period ended");
+        assert_eq!(report(), 2, "mac report: {mac}, both are still there");
+        assert_eq!(report(), 0, "mac report: {mac}, sent once");
+        stop();
+    }
 }

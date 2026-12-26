@@ -115,14 +115,6 @@ pub(crate) fn decode_cover(answer: &Value, desktop: bool) -> EngineResult<Option
     Ok((covered && cover > 0).then_some(cover))
 }
 
-pub(crate) fn decode_chrome_window_id(answer: Value, desktop: bool) -> EngineResult<i32> {
-    if desktop {
-        field(&answer, "id", "chromeWindowId", true)
-    } else {
-        typed(answer, "chromeWindowId", false)
-    }
-}
-
 pub(crate) fn decode_chrome_command(answer: Value, desktop: bool) -> EngineResult<bool> {
     if desktop {
         answer
@@ -207,15 +199,24 @@ macro_rules! delegate_wire_engine_methods {
             kinds: &[BrowsingDataKind],
             since_ms: Option<f64>,
         ) -> Reply<()> {
-            use crate::wire_engine::{WireTarget::Profile, WireTransport, finite_start};
+            use crate::wire_engine::{WireTarget::Profile, WireTransport, acknowledged, finite_start};
             if let Err(error) = finite_start(since_ms) {
                 return Reply::err(error);
             }
-            self.wire_async(
-                Profile(profile),
-                serde_json::json!({ "op": "clearBrowsingData", "types": kinds, "sinceMs": since_ms }),
-                |_| Ok(()),
-            )
+            if <Self as WireTransport>::DESKTOP_WIRE {
+                return self.wire_async(
+                    Profile(profile),
+                    serde_json::json!({ "op": "clearBrowsingData", "types": kinds, "sinceMs": since_ms }),
+                    |answer| acknowledged("clearBrowsingData", &answer),
+                );
+            }
+            let folder = match self.profile_info(profile) {
+                Ok(info) => info.path,
+                Err(error) => return Reply::err(error),
+            };
+            let asked = serde_json::json!({ "types": kinds, "sinceMs": since_ms });
+            self.call_service("ac_browsing_data_clear", &folder, &asked.to_string())
+                .acknowledged("ac_browsing_data_clear")
         }
 
         fn clear_container(
@@ -235,14 +236,13 @@ macro_rules! delegate_wire_engine_methods {
             if let Err(error) = check {
                 return Reply::err(error);
             }
-            let desktop = <Self as WireTransport>::DESKTOP_WIRE;
             self.wire_async(
                 Profile(profile),
                 serde_json::json!({
                     "op": "container_clear", "container": container, "types": kinds,
                     "origin": origin, "since": since_ms,
                 }),
-                move |answer| if desktop { acknowledged("container_clear", &answer) } else { Ok(()) },
+                |answer| acknowledged("container_clear", &answer),
             )
         }
 
@@ -251,11 +251,10 @@ macro_rules! delegate_wire_engine_methods {
             if let Err(error) = self.wire_validate_container(container) {
                 return Reply::err(error);
             }
-            let desktop = <Self as WireTransport>::DESKTOP_WIRE;
             self.wire_async(
                 Profile(profile),
                 serde_json::json!({ "op": "container_delete", "container": container }),
-                move |answer| if desktop { acknowledged("container_delete", &answer) } else { Ok(()) },
+                |answer| acknowledged("container_delete", &answer),
             )
         }
 
@@ -266,16 +265,6 @@ macro_rules! delegate_wire_engine_methods {
                 "unloadIdleProfile",
                 serde_json::json!({ "op": "unloadIdleProfile" }),
             )
-        }
-
-        fn chrome_window_id(&self, window: EngineWindowId, profile: EngineProfileId) -> EngineResult<i32> {
-            use crate::wire_engine::{WireTransport, decode_chrome_window_id};
-            let answer = self.wire_window_profile_sync(
-                window,
-                profile,
-                serde_json::json!({ "op": "chromeWindowId", "profile": profile }),
-            )?;
-            decode_chrome_window_id(answer, <Self as WireTransport>::DESKTOP_WIRE)
         }
 
         fn execute_chrome_command(

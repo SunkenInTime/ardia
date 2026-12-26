@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ardia.android.ui.BrowserOverlay
+import com.ardia.android.ui.ComposeFrames
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.time.Duration
@@ -32,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -45,8 +47,12 @@ import org.robolectric.shadows.ShadowLog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class DownloadOpenerTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     internal class SlowMedia : ContentProvider() {
         val files = linkedMapOf("report.pdf" to 7L, "photo.jpg" to 8L)
+        val added = mutableMapOf<String, Long>()
         val askedFrom = java.util.concurrent.CopyOnWriteArrayList<Thread>()
         val asked = CountDownLatch(1)
 
@@ -69,13 +75,16 @@ class DownloadOpenerTest {
         override fun onCreate() = true
 
         override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor {
-            if (selectionArgs!!.single() == neverAnswersFor && onAWorker) {
+            val wanted = selectionArgs?.single()
+            if (wanted != null && wanted == neverAnswersFor && onAWorker) {
                 stuck.countDown()
                 letGo.await()
             }
             waits()
-            val found = MatrixCursor(arrayOf(MediaStore.MediaColumns._ID))
-            files[selectionArgs.single()]?.let { found.addRow(arrayOf(it)) }
+            val found = MatrixCursor(projection!!)
+            for ((name, id) in files) {
+                if (wanted == null || wanted == name) found.addRow(arrayOf(id, name, added[name] ?: 0L))
+            }
             return found
         }
 
@@ -204,6 +213,65 @@ class DownloadOpenerTest {
         tap(finished("c", "photo.jpg", "application/octet-stream"))
         mediaAnswers()
         assertEquals("image/jpeg", opened().single().type)
+    }
+
+    private fun opensAs(record: DownloadRecord): String? {
+        tap(record)
+        threads.submit {}.get(20, TimeUnit.SECONDS)
+        settle()
+        return opened().singleOrNull()?.data?.lastPathSegment
+    }
+
+    private fun stored(name: String, id: Long, addedSeconds: Long) {
+        media.files[name] = id
+        media.added[name] = addedSeconds
+    }
+
+    private fun downloaded(name: String, fromSeconds: Long, toSeconds: Long) =
+        finished("$name $fromSeconds", name, null).copy(startedMs = fromSeconds * 1000, finishedMs = toSeconds * 1000)
+
+    @Test
+    fun aFileAndroidStoredUnderAnotherNameStillOpens() {
+        media.answer.countDown()
+        stored("microg (1).apk", 20, addedSeconds = 101)
+        stored("photo (1).png", 21, addedSeconds = 201)
+        stored("two  spaces.txt", 22, addedSeconds = 301)
+        stored("a.tar (12).gz", 23, addedSeconds = 401)
+        showList()
+        assertEquals("20", opensAs(downloaded("microg.apk", 100, 160)))
+        assertEquals("21", opensAs(downloaded("Photo.PNG", 200, 260)))
+        assertEquals("22", opensAs(downloaded("two spaces.txt", 300, 360)))
+        assertEquals("23", opensAs(downloaded("a.tar.gz", 400, 460)))
+        assertEquals(emptyList<String>(), notices)
+    }
+
+    @Test
+    fun filesWhoseNamesTidyToTheSameEachOpenFromTheirOwnRow() {
+        media.answer.countDown()
+        stored("two  spaces.txt", 20, addedSeconds = 101)
+        stored("two   spaces.txt", 21, addedSeconds = 201)
+        showList()
+        assertEquals("20", opensAs(downloaded("two spaces.txt", 100, 110)))
+        assertEquals("21", opensAs(downloaded("two spaces.txt", 200, 210)))
+    }
+
+    @Test
+    fun anotherFileNeverOpensInstead() {
+        media.answer.countDown()
+        stored("report (1).pdf", 20, addedSeconds = 500)
+        stored("report (2).pdf", 21, addedSeconds = 50)
+        stored("report (1) copy.pdf", 22, addedSeconds = 101)
+        stored("report.zip", 23, addedSeconds = 101)
+        media.files -= "report.pdf"
+        showList()
+        assertNull("files from another time", opensAs(downloaded("report.pdf", 100, 160)))
+        stored("report (3).pdf", 24, addedSeconds = 102)
+        assertEquals("24", opensAs(downloaded("report.pdf", 100, 160)))
+        stored("report (4).pdf", 25, addedSeconds = 103)
+        assertNull("two files fit", opensAs(downloaded("report.pdf", 100, 160)))
+        stored("report.pdf", 26, addedSeconds = 900)
+        assertEquals("the file that has the name wins", "26", opensAs(downloaded("report.pdf", 100, 160)))
+        assertEquals(List(2) { "This file isn\u2019t in Downloads anymore" }, notices)
     }
 
     @Test

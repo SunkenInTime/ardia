@@ -274,7 +274,7 @@
  }
  
  bool WebLocalFrameImpl::HasStickyUserActivation() {
-@@ -2518,6 +2530,12 @@
+@@ -2520,6 +2532,12 @@
    }
  
    Frame* opener_frame = opener ? ToCoreFrame(*opener) : nullptr;

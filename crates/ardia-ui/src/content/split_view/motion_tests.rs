@@ -563,8 +563,9 @@ fn hover_at(b: &Browser, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
 }
 
 #[gpui::test]
-fn the_pane_handle_fades_out_and_back_in_from_where_it_is(cx: &mut TestAppContext) {
+fn on_the_mac_the_pane_handle_fades_out_and_back_in_from_where_it_is(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
+    cx.update(|cx| crate::platform::set(crate::platform::Platform::Mac, cx));
     let (b, tabs, _) = split_pair(cx, Orientation::Horizontal);
     b.patch(cx, SettingsPatch::new().set("addressBar", "sidebar"));
     wait(cx, SETTLE);

@@ -1,8 +1,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    CHROME_PARTS, FONT_WEIGHTS, PINNED_HEIGHTS, PLACES, RADII, ROW_GAPS, ROW_HEIGHTS, SCALE,
-    SIDEBAR_WIDTHS, TYPE_SIZES, ThemeLook, WEIGHTS, size_range,
+    CHROME_PARTS, FONT_WEIGHTS, LIBRARIES, PINNED_GAPS, PINNED_HEIGHTS, PINNED_TO_LISTS, PLACES,
+    RADII, ROW_GAPS, ROW_HEIGHTS, SCALE, SIDEBAR_WIDTHS, SPACE_TINTS, TYPE_SIZES, ThemeLook,
+    WEIGHTS, size_range,
 };
 
 pub(crate) fn schema_number(value: f32) -> Value {
@@ -77,6 +78,8 @@ pub(crate) fn look_schema() -> Map<String, Value> {
             "rowHeight": range(ROW_HEIGHTS, Some(stock.metrics.row_height)),
             "rowGap": range(ROW_GAPS, Some(stock.metrics.row_gap)),
             "pinnedHeight": range(PINNED_HEIGHTS, Some(stock.metrics.pinned_height)),
+            "pinnedGap": range(PINNED_GAPS, Some(stock.metrics.pinned_gap)),
+            "pinnedToList": range(PINNED_TO_LISTS, Some(stock.metrics.pinned_to_list)),
             "sidebarWidth": range(SIDEBAR_WIDTHS, None),
             "radius": block(radii),
         } }),
@@ -91,6 +94,8 @@ pub(crate) fn look_schema() -> Map<String, Value> {
             },
             "addressField": { "type": "string", "enum": PLACES, "default": PLACES[0] },
             "newTab": { "type": "string", "enum": PLACES },
+            "spaceTint": { "type": "string", "enum": SPACE_TINTS, "default": SPACE_TINTS[0] },
+            "library": { "type": "string", "enum": LIBRARIES, "default": LIBRARIES[0] },
         } }),
     );
     out.insert(

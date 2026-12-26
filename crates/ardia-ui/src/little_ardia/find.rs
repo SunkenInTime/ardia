@@ -71,7 +71,10 @@ pub fn little_find_bar(
         .flex_col()
         .gap(px(ardia_theme::layout::panel::POPOVER_MARGIN))
         .child(bar)
-        .child(deferred(toasts.relative().left_0().top_0().flex_none()).with_priority(2))
+        .child(
+            deferred(toasts.relative().left_0().top_0().flex_none())
+                .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
+        )
         .into_any_element()
 }
 
@@ -165,6 +168,7 @@ impl LittleArdiaWindowView {
         match find {
             FindMsg::Open | FindMsg::OpenReplace | FindMsg::OpenWith(_) => {
                 if !state.open {
+                    self.close_extension_popup();
                     ardia_telemetry::counts::count("find_opens");
                 }
                 let query = match &find {

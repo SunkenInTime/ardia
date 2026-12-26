@@ -7,7 +7,6 @@ use ardia_platform::{
     WindowRole,
 };
 use ardia_state::WindowId;
-use ardia_ui::host::UtilityWindowKind;
 
 use crate::coordinator::AppCoordinator;
 
@@ -49,10 +48,7 @@ pub trait HostWindowBridge: Send + Sync {
 
     fn geometry(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry>;
 
-    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
-        self.geometry(coordinator, window)
-            .is_some_and(|geometry| geometry.is_visible_on_screen())
-    }
+    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
     fn set_frame(
         &self,
@@ -68,10 +64,7 @@ pub trait HostWindowBridge: Send + Sync {
         on: bool,
     ) -> Result<WindowGeometry, FrameOpError>;
 
-    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
-        self.geometry(coordinator, window)
-            .map(|geometry| geometry.is_key())
-    }
+    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool>;
 
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion>;
 
@@ -84,27 +77,6 @@ pub trait HostWindowBridge: Send + Sync {
     fn accessibility_subrole(&self, handle: HostWindowHandle) -> Option<String>;
 
     fn caller_app_for_link(&self, sent_by: Option<&str>) -> Option<CallerApp>;
-}
-
-pub trait WindowChromeBridge {
-    fn capabilities(&self) -> HostCapabilities;
-
-    fn corner_sample(&self, window: &gpui::Window) -> Option<CornerSample>;
-
-    fn request_hidden_frame(&self, window: &mut gpui::Window);
-
-    fn keep_above_other_apps(&self, window: &mut gpui::Window) -> bool;
-
-    fn toggle_keep_on_top(&self, window: &mut gpui::Window) -> Option<bool>;
-
-    fn floats_above_other_apps(&self, window: &mut gpui::Window) -> bool;
-
-    fn settle_utility_level(
-        &self,
-        window: &mut gpui::Window,
-        kind: UtilityWindowKind,
-        floating: bool,
-    );
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -175,44 +147,6 @@ impl HostWindowBridge for NativeHostWindowBridge {
 
     fn caller_app_for_link(&self, sent_by: Option<&str>) -> Option<CallerApp> {
         backend::caller_app_for_link(sent_by)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NativeWindowChromeBridge;
-
-impl WindowChromeBridge for NativeWindowChromeBridge {
-    fn capabilities(&self) -> HostCapabilities {
-        backend::capabilities()
-    }
-
-    fn corner_sample(&self, window: &gpui::Window) -> Option<CornerSample> {
-        backend::corner_sample(window)
-    }
-
-    fn request_hidden_frame(&self, window: &mut gpui::Window) {
-        backend::request_hidden_frame(window);
-    }
-
-    fn keep_above_other_apps(&self, window: &mut gpui::Window) -> bool {
-        backend::keep_above_other_apps(window)
-    }
-
-    fn toggle_keep_on_top(&self, window: &mut gpui::Window) -> Option<bool> {
-        backend::toggle_keep_on_top(window)
-    }
-
-    fn floats_above_other_apps(&self, window: &mut gpui::Window) -> bool {
-        backend::floats_above_other_apps(window)
-    }
-
-    fn settle_utility_level(
-        &self,
-        window: &mut gpui::Window,
-        kind: UtilityWindowKind,
-        floating: bool,
-    ) {
-        backend::settle_utility_level(window, kind, floating);
     }
 }
 
@@ -403,26 +337,7 @@ pub fn handoff_app_link_opened_from(tab: Option<ardia_state::TabId>) {
     backend::handoff_app_link_opened_from(tab);
 }
 
-pub fn corner_sample(window: &gpui::Window) -> Option<CornerSample> {
-    NativeWindowChromeBridge.corner_sample(window)
-}
-
-pub fn request_hidden_frame(window: &mut gpui::Window) {
-    NativeWindowChromeBridge.request_hidden_frame(window);
-}
-
-pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {
-    NativeWindowChromeBridge.keep_above_other_apps(window)
-}
-
-pub fn toggle_keep_on_top(window: &mut gpui::Window) -> Option<bool> {
-    NativeWindowChromeBridge.toggle_keep_on_top(window)
-}
-
-pub fn floats_above_other_apps(window: &mut gpui::Window) -> bool {
-    NativeWindowChromeBridge.floats_above_other_apps(window)
-}
-
-pub fn settle_utility_level(window: &mut gpui::Window, kind: UtilityWindowKind, floating: bool) {
-    NativeWindowChromeBridge.settle_utility_level(window, kind, floating);
-}
+pub use backend::{
+    corner_sample, floats_above_other_apps, keep_above_other_apps, request_hidden_frame,
+    settle_utility_level, toggle_keep_on_top,
+};

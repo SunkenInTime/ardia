@@ -1,37 +1,22 @@
 use crate::platform::boot as platform;
 
-#[cfg(any(unix, windows))]
 mod ipc;
-#[cfg(not(any(unix, windows)))]
-mod ipc {
-    use super::{AppCoordinator, Arc, LaunchConfig};
-
-    pub(super) fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) {
-        if config.startup.ipc {
-            log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
-        }
-    }
-}
 
 #[cfg(windows)]
 #[path = "boot/windows.rs"]
 mod handoff;
-#[cfg(not(windows))]
-mod handoff {
-    pub(super) fn retry_after_handoff(
-        _: &super::LaunchConfig,
-        _: i32,
-    ) -> std::io::Result<Option<crate::instance::InstanceLock>> {
-        Ok(None)
-    }
-}
+#[cfg(unix)]
+#[path = "boot/unix.rs"]
+mod handoff;
 
 mod shutdown;
 pub use shutdown::*;
 
 use std::{ffi::OsString, sync::Arc};
 
+use ardia_engine::desktop::profile_folder_on_disk;
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_platform::OsKind;
 use ardia_state::persistence::{documents, session::SessionSource};
 use ardia_state::{BrowserStore, DataDir};
 
@@ -142,7 +127,10 @@ impl OwnerWrites {
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     crate::private_folder::ensure(&config.data_dir)?;
-    let dir = DataDir::new(&config.data_dir);
+    let dir = DataDir::new(&config.data_dir)
+        .with_profile_folders(config.chromium_data_dir(), |folder| {
+            profile_folder_on_disk(folder, OsKind::current().is_windows())
+        });
     let saved = documents::load_onboarding(&dir);
     let ardia_state::launch_rescue::Opened {
         store,
@@ -163,7 +151,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         log::warn!("the last starts didn't finish, so the session opens with its tabs unloaded");
     }
     if let Some(problem) = problem {
-        log::warn!("couldn't bring back the session the launch guard set aside: {problem}");
+        log::warn!("couldn't fully bring back the session the launch guard set aside: {problem}");
     }
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);
@@ -330,7 +318,7 @@ fn download_history_counts(
 }
 
 fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
-    let _instance = match crate::instance::claim(&config.data_dir)? {
+    let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => {
             let exit = crate::instance::hand_off(&mut config, pid);
@@ -348,7 +336,11 @@ fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
     prepare_environment(&config);
     crate::launch_journey::mark_startup();
     crate::profiling::start(&config.data_dir);
-    platform::launch(config, adopts)
+    let ended = platform::launch(config, adopts);
+    if !ardia_telemetry::writes_ended() {
+        std::mem::forget(instance);
+    }
+    ended
 }
 
 pub(crate) fn launch_standalone(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
@@ -442,6 +434,7 @@ pub fn hosted_coordinator(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(config),
+            link_rules_wait: crate::automation_rules::LINK_RULES_WAIT,
             launch_window: crate::launch_open::launch_window_switch(&config.switches),
             ..CoordinatorConfig::default()
         },
@@ -528,6 +521,7 @@ fn run_standalone(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(&config),
+            link_rules_wait: crate::automation_rules::LINK_RULES_WAIT,
             launch_window: crate::launch_open::launch_window_switch(&config.switches),
             ..CoordinatorConfig::default()
         },

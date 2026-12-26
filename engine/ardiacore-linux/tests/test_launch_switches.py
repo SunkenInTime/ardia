@@ -11,6 +11,7 @@ from support import SOURCE, DESKTOP_SOURCE, REPO
 
 
 SHARED = SOURCE.parents[1] / 'ardiacore/src'
+RUST_PARSERS = 'UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust'
 
 FIXTURE = r'''
 #pragma once
@@ -325,6 +326,15 @@ int main(int argc, char** argv) {
   } else if (scenario == "test-authority") {
     assert(ardiacore::BackgroundInstance());
     assert(!config.At("isolated").boolean);
+  } else if (scenario == "background") {
+    assert(ardiacore::BackgroundInstance());
+    assert(ardiacore::LinuxPrivateClipboard());
+  } else if (scenario == "private-clipboard-only") {
+    assert(!ardiacore::BackgroundInstance());
+    assert(ardiacore::LinuxPrivateClipboard());
+  } else if (scenario == "foreground") {
+    assert(!ardiacore::BackgroundInstance());
+    assert(!ardiacore::LinuxPrivateClipboard());
   } else if (scenario == "environment") {
     assert(ardiacore::BackgroundInstance());
     assert(config.At("background").boolean);
@@ -356,14 +366,14 @@ int main(int argc, char** argv) {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,"
            "V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush");
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust");
     assert(command->SwitchCount("enable-features") == 1);
   } else if (scenario == "qualified-features") {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "V8ConcurrentSparkplug.A:V8ConcurrentSparkplugMaxThreads/2,"
            "*V8ConcurrentMaglevHighPriorityThreads,"
            "V8ConcurrentSparkplugHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush");
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust");
     assert(command->SwitchCount("enable-features") == 1);
   } else if (scenario == "user-features") {
     assert(command->GetSwitchValueASCII("disable-features") ==
@@ -376,7 +386,8 @@ int main(int argc, char** argv) {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "Example,V8ConcurrentSparkplug<Trial,V8ConcurrentSparkplugHighPriorityThreads,"
            "V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush,BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard,"
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust,"
+           "BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard,"
            "WebUICodeCache");
     assert(command->SwitchCount("enable-features") == 1);
     ardiacore::MergeLinuxFeatures(command, "disable-features", "HardwareMediaKeyHandling");
@@ -623,6 +634,16 @@ fn main() {
     def test_environment_allowlist_and_real_root_isolation(self):
         self.run_case('environment', f'user-data-dir={self.alias}', environment={'ARDIA_BACKGROUND': '1', 'ARDIA_SWITCHES': 'example=on,newTabPrewarm=on', 'ARDIA_INSTANCE': 'unknown=secret,reauth=grant,downloadsDir=/tmp/downloads,updateFeed=secret'})
 
+    def test_every_launch_the_app_hides_keeps_its_clipboard_private_and_nothing_else_changes(self):
+        self.run_case('background', environment={'ARDIA_BACKGROUND': '1'})
+        self.run_case('background', 'ardia-background')
+        for value in ('true', 'yes', ' 1 '):
+            self.run_case('private-clipboard-only', environment={'ARDIA_BACKGROUND': value})
+        self.run_case('private-clipboard-only', 'background')
+        for value in ('0', '', 'no', '11'):
+            self.run_case('foreground', environment={'ARDIA_BACKGROUND': value})
+        self.run_case('foreground', 'open-in-background')
+
     def test_hyprland_socket_values_come_from_the_launch_environment(self):
         self.run_case('hyprland', environment={'XDG_RUNTIME_DIR': '/run/user/1000', 'HYPRLAND_INSTANCE_SIGNATURE': 'abc_123'})
 
@@ -701,7 +722,7 @@ fn main() {
                     'Canvas2dDeferredFlush,DevToolsAcceptDebuggingConnections,'
                     'MemoryMeasurementInFreezingPolicy'
                 ),
-                'FIXTURE_ENABLED_FEATURES': v8,
+                'FIXTURE_ENABLED_FEATURES': f'{v8},{RUST_PARSERS}',
             },
         )
         self.run_case(
@@ -709,9 +730,25 @@ fn main() {
             'enable-features=Example',
             environment={
                 'FIXTURE_DISABLED_FEATURES': 'DevToolsAcceptDebuggingConnections,MemoryMeasurementInFreezingPolicy',
-                'FIXTURE_ENABLED_FEATURES': f'Example,{v8},Canvas2dDeferredFlush',
+                'FIXTURE_ENABLED_FEATURES': f'Example,{v8},Canvas2dDeferredFlush,{RUST_PARSERS}',
             },
         )
+
+    def test_each_rust_parser_is_on_unless_explicitly_disabled(self):
+        others = ('V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,'
+                  'V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,'
+                  'Canvas2dDeferredFlush').split(',')
+        parsers = RUST_PARSERS.split(',')
+        for off in parsers:
+            with self.subTest(off=off):
+                self.run_case(
+                    'frozen-memory-poll',
+                    f'disable-features={off}',
+                    environment={
+                        'FIXTURE_DISABLED_FEATURES': f'{off},DevToolsAcceptDebuggingConnections,MemoryMeasurementInFreezingPolicy',
+                        'FIXTURE_ENABLED_FEATURES': ','.join([*others, *(p for p in parsers if p != off)]),
+                    },
+                )
 
     def test_chrome_inspect_approval_mode_never_replaces_the_control_server(self):
         self.run_case('approval', 'disable-features=DevToolsAcceptDebuggingConnections:x')
@@ -720,7 +757,7 @@ fn main() {
         v8 = (
             'V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,'
             'V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,'
-            'Canvas2dDeferredFlush'
+            f'Canvas2dDeferredFlush,{RUST_PARSERS}'
         )
         for enable_entry in (
             'MemoryMeasurementInFreezingPolicy',

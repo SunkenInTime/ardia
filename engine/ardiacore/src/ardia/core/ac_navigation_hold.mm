@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ardia/ac_quiet_time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "content/public/browser/navigation_handle.h"
@@ -37,6 +39,10 @@ namespace {
 
 constexpr base::TimeDelta kDeadline = base::Seconds(10);
 
+int64_t NowMs() {
+  return (base::TimeTicks::Now() - base::TimeTicks()).InMilliseconds();
+}
+
 class HoldThrottle;
 
 class Hold : public ProfileObserver {
@@ -52,17 +58,29 @@ class Hold : public ProfileObserver {
   }
   const std::string& extension_id() const { return extension_id_; }
 
+  bool Renew(const std::string& extension_id) {
+    if (extension_id != extension_id_) {
+      return false;
+    }
+    quiet_.Heard(NowMs());
+    return true;
+  }
+
   void Release(bool in_force, const std::string& why);
 
   void OnProfileWillBeDestroyed(Profile* profile) override;
 
  private:
+  void Arm(int64_t delay_ms);
+  void OnBeat();
+
   raw_ptr<Profile> profile_;
   const std::string extension_id_;
   const base::TimeTicks since_ = base::TimeTicks::Now();
   base::TimeTicks first_deferred_;
   std::vector<base::WeakPtr<HoldThrottle>> throttles_;
-  base::OneShotTimer deadline_;
+  ardia::QuietTime quiet_{NowMs()};
+  base::OneShotTimer beat_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
 };
 
@@ -109,9 +127,23 @@ class HoldThrottle : public content::NavigationThrottle {
 Hold::Hold(Profile* profile, std::string extension_id)
     : profile_(profile), extension_id_(std::move(extension_id)) {
   observation_.Observe(profile);
-  deadline_.Start(FROM_HERE, kDeadline,
-                  base::BindOnce(&Hold::Release, base::Unretained(this), false,
-                                 std::string("timed out")));
+  Arm(ardia::kQuietBeatMs);
+}
+
+void Hold::Arm(int64_t delay_ms) {
+  beat_.Start(FROM_HERE, base::Milliseconds(delay_ms),
+              base::BindOnce(&Hold::OnBeat, base::Unretained(this)));
+}
+
+void Hold::OnBeat() {
+  const int64_t now_ms = NowMs();
+  quiet_.Beat(now_ms);
+  const int64_t left = kDeadline.InMilliseconds() - quiet_.QuietMs(now_ms);
+  if (left > 0) {
+    Arm(std::min(left, ardia::kQuietBeatMs));
+    return;
+  }
+  Release(false, "timed out");
 }
 
 Hold::~Hold() = default;
@@ -159,21 +191,26 @@ void OnRulesetsInForce(content::BrowserContext* context,
 
 }
 
-void HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id) {
+bool HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id, bool renew) {
   g_ardia_dnr_rulesets_in_force = &OnRulesetsInForce;
-  Profile* original = profile->GetOriginalProfile();
-  if (Holds().contains(original)) {
-    return;
+  Hold* running = HoldFor(profile);
+  if (renew) {
+    return running && running->Renew(extension_id);
   }
+  if (running) {
+    return true;
+  }
+  Profile* original = profile->GetOriginalProfile();
   auto* rules =
       extensions::declarative_net_request::RulesMonitorService::Get(original);
   if (!rules) {
-    return;
+    return false;
   }
   if (rules->ruleset_manager()->GetMatcherForExtension(extension_id)) {
-    return;
+    return false;
   }
   Holds()[original] = std::make_unique<Hold>(original, extension_id);
+  return true;
 }
 
 void ReleaseNavigationHold(Profile* profile, const std::string& reason) {

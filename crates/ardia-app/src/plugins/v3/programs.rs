@@ -51,6 +51,26 @@ struct Book {
     generation: u64,
 }
 
+pub struct Relink {
+    book: Arc<Mutex<Book>>,
+    id: String,
+    generation: u64,
+    before: Option<(u64, LinkState)>,
+}
+
+impl Drop for Relink {
+    fn drop(&mut self) {
+        let mut book = self.book.lock();
+        if book.states.get(&self.id).map(|(at, _)| *at) != Some(self.generation) {
+            return;
+        }
+        match self.before.take() {
+            Some(before) => book.states.insert(self.id.clone(), before),
+            None => book.states.remove(&self.id),
+        };
+    }
+}
+
 pub struct Linker {
     data_dir: PathBuf,
     isolated: bool,
@@ -394,6 +414,24 @@ impl Linker {
         }
     }
 
+    pub fn begin_relink(&self, id: &str) -> Option<Relink> {
+        let mut book = self.book.lock();
+        let before = book.states.get(id).cloned();
+        if !book.requests.contains_key(id) || matches!(before, Some((_, LinkState::Linking))) {
+            return None;
+        }
+        book.generation += 1;
+        let generation = book.generation;
+        book.states
+            .insert(id.to_owned(), (generation, LinkState::Linking));
+        Some(Relink {
+            book: Arc::clone(&self.book),
+            id: id.to_owned(),
+            generation,
+            before,
+        })
+    }
+
     pub fn relink(&self, id: &str) -> Result<LinkState, String> {
         let _serial = self.serial.lock();
         let (request, _) = self
@@ -505,3 +543,7 @@ impl Linker {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "programs_states_tests.rs"]
+mod states_tests;

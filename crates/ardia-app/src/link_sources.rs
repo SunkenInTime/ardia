@@ -150,6 +150,22 @@ impl Unsaved {
 struct Saver {
     unsaved: Mutex<Unsaved>,
     settled: Condvar,
+    #[cfg(test)]
+    crashes: std::sync::atomic::AtomicBool,
+}
+
+struct Saving<'a>(&'a Saver);
+
+impl Drop for Saving<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let mut unsaved = self.0.unsaved.lock();
+            unsaved.saving = false;
+            unsaved.failed = true;
+            drop(unsaved);
+            self.0.settled.notify_all();
+        }
+    }
 }
 
 impl Saver {
@@ -174,12 +190,19 @@ impl Saver {
     }
 
     fn save_all(&self) {
+        let _saving = Saving(self);
         loop {
             let taken = self.unsaved.lock().take();
             if taken.is_empty() {
                 self.settled.notify_all();
                 return;
             }
+            #[cfg(test)]
+            assert!(
+                !self
+                    .crashes
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+            );
             let saved = save(taken);
             self.unsaved.lock().failed = !saved;
         }
@@ -399,6 +422,29 @@ mod tests {
         let worker = std::thread::spawn(save);
         assert_eq!(saver.settled_by(soon()), Settled::DONE);
         worker.join().expect("the worker");
+        let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
+        assert_eq!(saved.len(), 1);
+    }
+
+    #[test]
+    fn a_quit_never_waits_for_a_save_that_crashed_and_the_next_one_works() {
+        let dir = tempfile::tempdir().expect("dir");
+        let saver = Arc::new(Saver::default());
+        let note = |app: &str| {
+            let source = source(Some(app), None);
+            saver.unsaved.lock().add(dir.path(), &source);
+            saver.start(|save| {
+                let _ = std::thread::spawn(save).join();
+                Ok(())
+            });
+        };
+        saver
+            .crashes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        note("app.lost");
+        assert_eq!(saver.settled_by(Instant::now()), Settled::FAILED);
+        note("app.next");
+        assert_eq!(saver.settled_by(Instant::now()), Settled::DONE);
         let saved = load_recent_apps(&DataDir::new(dir.path().to_path_buf()));
         assert_eq!(saved.len(), 1);
     }

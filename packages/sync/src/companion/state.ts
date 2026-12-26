@@ -168,12 +168,6 @@ export function companionChangeFolder(input?: { folder?: string }) {
   }
 }
 
-export function companionStateUnsaved() {
-  savedJSON = "";
-  savedPrint = "";
-  return true;
-}
-
 function fingerprint(c: CompanionState): string {
   const scopes = Object.keys(c.scopes)
     .sort()

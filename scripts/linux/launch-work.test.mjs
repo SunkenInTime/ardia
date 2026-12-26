@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkPolicy } from "../benchmarks/perf-ratchet.mjs";
-import { COUNTS, countLaunch, readCeilings, readTrace, skipReason, verdict } from "./launch-work.mjs";
+import { COUNTS, countLaunch, indexVerdict, readCeilings, readTrace, skipReason, verdict } from "./launch-work.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const path = "scripts/linux/launch-work.json";
@@ -46,6 +46,7 @@ test("a trace is judged only once it holds the browser's first window", () => {
 test("a trace that can't show the work fails instead of counting zero", () => {
   assert.throws(() => readTrace([BROWSER, INDEX, WINDOW].join("\n")), /join counter wasn't loaded/);
   assert.throws(() => readTrace(trace()), /fonts are loaded somewhere this check can't see/);
+  assert.deepEqual(readTrace(trace(), { indexed: false }).fontFilesParsed, []);
 });
 
 test("a count over its ceiling says which, by how much, what it was and where to look", () => {
@@ -56,6 +57,12 @@ test("a count over its ceiling says which, by how much, what it was and where to
   assert.match(flushed, /^FAIL .*filesFlushed is 1, 1 over its ceiling of 0 .*: \/data\/PluginsV3\)/);
   assert.match(joined, /^WARN .*threadsJoined fell to 4\. Lower its ceiling in scripts\/linux\/launch-work\.json from 5 to 4/);
   assert.ok(verdict({ fontFilesParsed: [], filesFlushed: [], threadsJoined: ["", "", "", "", ""] }, ceilings).every((line) => line.startsWith("PASS")));
+});
+
+test("a launch that reads every font on a worker again fails", () => {
+  assert.match(indexVerdict(7, 7), /^PASS/);
+  assert.match(indexVerdict(7, 8), /^FAIL .*saved again although no font changed/);
+  assert.match(indexVerdict(undefined, 8), /^FAIL .*no earlier launch saved/);
 });
 
 test("raising a ceiling needs a fresh reason, and every count has one ceiling and real files to look at", () => {

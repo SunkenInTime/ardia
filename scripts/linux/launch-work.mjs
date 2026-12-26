@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,7 +39,7 @@ export const COUNTS = {
   },
 };
 
-export function readTrace(text) {
+export function readTrace(text, { indexed = true } = {}) {
   const calls = text.split("\n");
   const started = calls.findLastIndex((call) => call.startsWith("execve(") && call.endsWith(" = 0") && basename(call.split('"')[1] ?? "") === PACKAGED_BROWSER);
   const window = calls.findIndex((call, at) => at > started && FIRST_WINDOW.test(call));
@@ -47,7 +47,7 @@ export function readTrace(text) {
   const before = calls.slice(started, window);
   const found = Object.fromEntries(Object.entries(COUNTS).map(([name, { from }]) => [name, before.map(from).filter((item) => item !== undefined)]));
   if (!before.some((call) => call.startsWith('write(-1, "launch-work: ready"'))) throw new Error("launch work: the join counter wasn't loaded into Ardia, so joins can't be counted (launch-work-joins.c)");
-  if (!found.fontFilesParsed.length && !before.some((call) => call.includes(FONT_INDEX))) {
+  if (indexed && !found.fontFilesParsed.length && !before.some((call) => call.includes(FONT_INDEX))) {
     throw new Error(`launch work: the main thread read neither ${FONT_INDEX} nor a font, so fonts are loaded somewhere this check can't see. Update COUNTS in scripts/linux/launch-work.mjs`);
   }
   return found;
@@ -68,6 +68,14 @@ export function verdict(found, ceilings) {
   return lines;
 }
 
+const indexSaved = (dataDir) => statSync(join(dataDir, FONT_INDEX), { throwIfNoEntry: false })?.ino;
+
+export function indexVerdict(before, after) {
+  if (before !== undefined && before === after) return "PASS  launch work: the font index was reused";
+  const problem = before === undefined ? `no earlier launch saved ${FONT_INDEX}` : `${FONT_INDEX} was saved again although no font changed, so a worker read every font`;
+  return `FAIL  launch work: ${problem}. Look at ${COUNTS.fontFilesParsed.look}`;
+}
+
 export const readCeilings = () => JSON.parse(readFileSync(new URL("./launch-work.json", import.meta.url), "utf8")).ceilings;
 
 export function skipReason({ wayland = false, xvfb = true, browser = PACKAGED_BROWSER }, env = process.env, arch = process.arch) {
@@ -85,6 +93,7 @@ export async function countLaunch({ layout, dataDir, env, out, noSandbox = false
   const built = spawnSync("cc", ["-shared", "-fPIC", "-O2", "-Wall", "-Werror", "-o", joins, JOINS_SOURCE, "-ldl"], { encoding: "utf8" });
   if (built.status !== 0) throw new Error(`launch work: cc couldn't build the join counter: ${built.error?.message ?? built.stderr.trim()}`);
   const trace = join(out, "launch-work.strace");
+  const indexed = existsSync(join(dataDir, FONT_INDEX));
   rmSync(trace, { force: true });
   const { command, args, env: launchEnv } = displayLaunch({ noSandbox }, layout.launcher, { ...env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, [RUN_MARKER]: randomUUID() });
   args.splice(args.indexOf(layout.launcher), 0, "strace", "-o", trace, "-y", "-e", "trace=execve,?open,openat,fsync,fdatasync,syncfs,sync,write,writev", "-E", `LD_PRELOAD=${joins}`);
@@ -101,7 +110,7 @@ export async function countLaunch({ layout, dataDir, env, out, noSandbox = false
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       const over = ended ?? (Date.now() > deadline ? `nothing after ${timeoutMs / 1000} s` : null);
-      const found = existsSync(trace) ? readTrace(readFileSync(trace, "latin1")) : null;
+      const found = existsSync(trace) ? readTrace(readFileSync(trace, "latin1"), { indexed }) : null;
       if (found && settled()) return found;
       if (over) throw new Error(`launch work: Ardia's first window never showed up in the trace (${over}). If the app opens windows differently now, update FIRST_WINDOW in scripts/linux/launch-work.mjs. ${readFileSync(log, "utf8").trim().slice(-600)}`);
       await sleep(50);
@@ -114,7 +123,9 @@ export async function countLaunch({ layout, dataDir, env, out, noSandbox = false
 export async function checkLaunchWork(options) {
   const started = performance.now();
   seedSession(options.dataDir);
+  const before = indexSaved(options.dataDir);
   const lines = verdict(await countLaunch(options), readCeilings());
+  lines.push(indexVerdict(before, indexSaved(options.dataDir)));
   lines.push(`INFO  launch work: took ${((performance.now() - started) / 1000).toFixed(1)} s`);
   return lines;
 }

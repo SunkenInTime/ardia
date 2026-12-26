@@ -39,6 +39,7 @@ import {
   clampKeyframeSec,
   computeSyncOffsets,
   executePlan,
+  serveBurstyPage,
   serveSlowPage,
   getScenario,
   makeBadgePng,
@@ -77,6 +78,7 @@ const EXPECTED_SCENARIOS = [
   "settings-strip-modes",
   "settings-filter-lists",
   "page-loading",
+  "page-loading-bursts",
   "tab-clone",
   "tab-hover-card-glass",
   "close-last-tab-home",
@@ -987,6 +989,33 @@ test("the slow page holds its headers, then streams its body in chunks, so a loa
     served.close();
   }
   assert.ok(SLOW_PAGE.headerDelayMs + SLOW_PAGE.chunks * SLOW_PAGE.chunkMs >= 6000);
+});
+
+test("the bursty page announces every stylesheet at once and sends each piece at its arrival time", async () => {
+  const held = [];
+  const schedule = (run, ms) => {
+    held.push(ms);
+    return setTimeout(run, 0);
+  };
+  const served = await serveBurstyPage({ arrivals: [300, 360, 440, 520, 640, 700, 1500], now: () => 1000, schedule });
+  try {
+    const body = await (await fetch(served.url)).text();
+    const sheets = [...body.matchAll(/href="([^"]+)"/g)].map((match) => match[1]);
+    assert.equal(sheets.length, 6);
+    const sizes = [];
+    for (const sheet of sheets) {
+      const response = await fetch(new URL(sheet, served.url));
+      const bytes = (await response.arrayBuffer()).byteLength;
+      assert.equal(response.headers.get("content-type"), "text/css");
+      assert.equal(Number(response.headers.get("content-length")), bytes);
+      sizes.push(bytes);
+    }
+    assert.deepEqual(held, [300, 1500, 360, 440, 520, 640, 700]);
+    assert.ok(sizes[0] > sizes[1], "the first stylesheet carries the seventh arrival");
+    assert.equal((await fetch(new URL("/favicon.ico", served.url))).status, 404);
+  } finally {
+    served.close();
+  }
 });
 
 test("page-loading opens the slow page it serves for each side and closes it afterwards", async () => {

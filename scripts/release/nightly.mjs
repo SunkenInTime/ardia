@@ -179,9 +179,9 @@ async function survey(io, wanted, issue, checked) {
       written += `${(body ?? "").split("<!--")[0].replace(/^closes #\d+.*$/gim, "")}\n`;
     }
     const named = [...new Set([...written.matchAll(/#(\d+)\b/g), ...notes.matchAll(/\/pull\/(\d+)\b/g)].map((match) => match[1]))];
-    const onMain = local("git", "log", "--format=%s", main);
+    const onMain = `\n${local("git", "log", "--format=%s", main)}`;
     const missing = [];
-    for (const number of named.filter((candidate) => !onMain.includes(`(#${candidate})`))) {
+    for (const number of named.filter((candidate) => ![`(#${candidate})`, `\nMerge pull request #${candidate} from `].some((subject) => onMain.includes(subject)))) {
       const [item] = await github(`${API}/issues/${number}`, "{title, state, pull: (.pull_request != null), merged: (.pull_request.merged_at != null)}", { missing: true });
       if (item?.pull && (item.state === "open" || item.merged)) missing.push(`#${number} (${item.title})`);
     }

@@ -98,9 +98,7 @@ impl Dir {
     }
 
     pub fn stamp(&self) -> io::Result<String> {
-        open_without_following(&self.0)?
-            .metadata()
-            .map(|meta| stamp_of(&meta))
+        stamp_of(&open_without_following(&self.0)?)
     }
 
     pub fn identity(&self) -> io::Result<PathBuf> {

@@ -1,4 +1,7 @@
-use crate::common::{T0, World, check_invariants, lost_for_good, reloaded};
+use crate::common::{
+    T0, World, check_invariants, lost_for_good, pages_taken_from_the_front, reloaded,
+};
+use crate::forgotten_history_keys::{cleared_by, first_lost_history};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane};
 use ardia_state::arrangement::Arrangement;
 use ardia_state::docks::{DockEdge, DockOp};
@@ -10,13 +13,14 @@ use ardia_state::saved_layout::{
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
 use ardia_state::splits::{PaneDirection, SplitSide, SplitSlot, SplitView};
 use ardia_state::state::BrowserState;
-use ardia_state::tabs::is_new_tab_url;
+use ardia_state::tabs::{Tab, is_new_tab_url};
 use ardia_state::tidy::{Tidied, TidyScope, can_tidy_pins};
 use ardia_state::windows::WindowKind;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -46,6 +50,7 @@ enum Op {
     MoveGroup(u8, Option<u8>, bool, Option<u8>),
     TileFolder(Vec<u8>, u8, Option<u8>),
     SplitPane(u8, u8),
+    SplitBeside(u8, u8),
     RemovePane(u8),
     Unsplit(u8),
     Swap(u8, u8),
@@ -293,6 +298,22 @@ fn sidebar_move() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn pinning_move() -> impl Strategy<Value = Op> {
+    let n = any::<u8>();
+    prop_oneof![
+        2 => Just(Op::OpenWindow(0, false)),
+        1 => n.prop_map(Op::FocusWindow),
+        2 => (n, any::<bool>()).prop_map(|(w, bg)| Op::NewTab(w, true, None, bg)),
+        4 => n.prop_map(Op::Activate),
+        5 => (n, 0u8..3).prop_map(|(t, p)| Op::Pin(t, p)),
+        4 => n.prop_map(Op::Navigate),
+        4 => (n, any::<bool>()).prop_map(|(t, audible)| Op::Commit(t, audible)),
+        2 => (n, any::<bool>()).prop_map(|(t, typed)| Op::PinnedUrl(t, typed)),
+        2 => n.prop_map(Op::Sleep),
+        1 => (n, any::<bool>()).prop_map(|(t, last)| Op::Close(vec![t], last)),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let n = any::<u8>();
     let some = || proptest::collection::vec(any::<u8>(), 1..4);
@@ -324,6 +345,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (n, proptest::option::of(n), any::<bool>(), proptest::option::of(n)).prop_map(|(g, b, pin, parent)| Op::MoveGroup(g, b, pin, parent)),
         2 => (proptest::collection::vec(n, 1..3), n, proptest::option::of(n)).prop_map(|(t, onto, b)| Op::TileFolder(t, onto, b)),
         2 => (n, 0u8..4).prop_map(|(w, side)| Op::SplitPane(w, side)),
+        2 => (n, 0u8..4).prop_map(|(t, side)| Op::SplitBeside(t, side)),
         1 => n.prop_map(Op::RemovePane),
         1 => n.prop_map(Op::Unsplit),
         1 => (n, n).prop_map(|(a, b)| Op::Swap(a, b)),
@@ -566,7 +588,11 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
                 url: url.then(|| SITES[usize::from(*w) % SITES.len()].to_owned()),
                 opener: opener.as_ref().and_then(tab),
                 background: *background,
-                ..NewTab::default()
+                ..if *url {
+                    NewTab::default()
+                } else {
+                    NewTab::by_command()
+                }
             },
         },
         Op::Activate(t) => Action::ActivateTab { tab: tab(t)? },
@@ -666,6 +692,10 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             window: window(w)?,
             side: SplitSide::ALL[usize::from(*side)],
             url: Some("pane.com".into()),
+        },
+        Op::SplitBeside(t, side) => Action::SplitBeside {
+            tab: tab(t)?,
+            side: SplitSide::ALL[usize::from(*side)],
         },
         Op::RemovePane(t) => Action::RemoveFromSplit { tab: tab(t)? },
         Op::Unsplit(sp) => Action::Unsplit {
@@ -1025,11 +1055,39 @@ proptest! {
     fn any_sequence_of_actions_keeps_the_state_consistent(ops in proptest::collection::vec(op(), 1..90)) {
         keeps_the_state_consistent(&ops)?;
     }
+
+    #[test]
+    fn sharing_tabs_on_and_off_never_loses_a_page(ops in proptest::collection::vec(pinning_move(), 1..40)) {
+        switching_sharing_keeps_every_page(&ops)?;
+    }
+}
+
+fn switching_sharing_keeps_every_page(ops: &[Op]) -> Result<(), TestCaseError> {
+    let mut w = World::new();
+    w.open();
+    for op in ops {
+        if let Some(action) = action(&w.state, op) {
+            let _ = w.try_act(action);
+        }
+    }
+    for shared in [true, false] {
+        let before = w.state.clone();
+        let switch = Action::UpdateSettings {
+            patch: SettingsPatch::new().set("shareTabsAcrossWindows", shared),
+            from_sync: false,
+        };
+        w.act(switch.clone());
+        check_invariants(&w.state);
+        let lost = lost_for_good(&before, &switch, &w.state, w.now);
+        prop_assert!(lost.is_empty(), "sharing: {} lost {:?}", shared, lost);
+    }
+    Ok(())
 }
 
 fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
     let mut w = World::new();
     w.open();
+    let mut cleared = Vec::new();
     for (step, op) in ops.iter().enumerate() {
         let Some(action) = action(&w.state, op) else {
             continue;
@@ -1059,8 +1117,20 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
             Ok(_) => {
                 check_invariants(&w.state);
                 let (was, action) = &asked;
+                if let Action::ClearRecentlyClosed { window } = action {
+                    cleared.extend(cleared_by(was, window.as_ref()));
+                    let lost = first_lost_history(&w, &cleared);
+                    prop_assert_eq!(lost, None, "{} forgets a history", shown);
+                }
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                let taken = pages_taken_from_the_front(was, &w.state);
+                prop_assert!(
+                    taken.is_empty(),
+                    "{} took {:?} from the front",
+                    shown,
+                    taken
+                );
                 if let Action::ClearUnpinned { window } = action
                     && was.cleared.get(window) != w.state.cleared.get(window)
                     && let Some(cleared) = w.state.cleared.get(window)
@@ -1128,6 +1198,7 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
             );
         }
     }
+    prop_assert_eq!(first_lost_history(&w, &cleared), None);
     let once = reloaded(&w.state, w.now + 1);
     check_invariants(&once);
     let twice = reloaded(&once, w.now + 1);
@@ -1412,8 +1483,8 @@ classify_actions! {
         ClearUnpinned CloseDuplicateTabs ArrangeTabs CleanUpTabs TidyTabs TidyPins UntidyTabs
         Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup
         RemoveFromGroups Ungroup CloseGroup DeleteGroup DuplicateGroup NewNestedGroup
-        MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane RemoveFromSplit Unsplit
-        SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
+        MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane SplitBeside RemoveFromSplit
+        Unsplit SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
         DropIntoSplit SplitLinkTab MoveGroup AddToTileFolder LeaveTileFolder ReplaceSplitPane
         PutTabInPane RemoveEmptySplitPane CreateProfile DeleteProfile UpdateSettings PromotePeek
         PromotePeekBehind
@@ -1433,9 +1504,9 @@ classify_actions! {
         ToggleReopenAtPinnedUrl SetSyncMark RememberFolderLooks ForgetFolderLooks
         ForgetSyncRetired UpdateProfile ShareProfileData CreateContainer UpdateContainer
         DeleteContainer ApplySyncedSettings InferSettings SetShortcut ResetShortcut SetFind
-        SetPopover SetCommandBar PushToast DismissToast RemoveDownload NoteEngineDownloadsListed
-        ForgetEngineRemovals RecordVisit UpdateVisit RemoveHistory RemoveHistoryPages
-        ClearHistory RecordTypedRedirect ReplaceHistory AddBookmark RemoveBookmark MoveBookmark
+        SetPopover SetCommandBar PushToast DismissToast RemoveDownload RemoveDownloads
+        NoteEngineDownloadsListed ClearDownloadAddresses KeepDownloadAddresses SettleDownloadAddresses ForgetEngineRemovals RecordVisit UpdateVisit RemoveHistory RemoveHistoryPages
+        DropHistoryPages ClearHistory RecordTypedRedirect ReplaceHistory AddBookmark RemoveBookmark MoveBookmark
         SetAirTraffic RenameBookmark UpdateBookmark AddBookmarkFolder AddBookmarkAt
         MoveBookmarks RemoveBookmarks RestoreBookmarks
     }
@@ -1616,6 +1687,61 @@ fn a_pinned_group_tab_keeps_its_pinned_url_when_its_window_s_layout_is_restored(
 }
 
 #[test]
+fn restoring_a_layout_over_a_full_window_keeps_a_sleeping_pins_page() {
+    replay(&[
+        Op::RestoreCrafted(
+            0,
+            Box::new(Crafted {
+                tabs: vec![
+                    (1, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                    (0, None, None, None, false),
+                ],
+                groups: vec![],
+                folders: 0,
+                splits: vec![],
+                active: None,
+                wild: false,
+            }),
+            false,
+        ),
+        Op::SplitPane(0, 0),
+        Op::SplitPane(0, 0),
+        Op::SplitBeside(28, 0),
+        Op::Duplicate(0),
+        Op::Commit(67, false),
+        Op::RestoreLayout(0, 0, false),
+        Op::Peek(0),
+        Op::TearOff(vec![141]),
+        Op::RemoveEmptySplitPane(112),
+        Op::ReplaceSplitPane(9, 27, 4),
+        Op::RestoreLayout(32, 104, false),
+        Op::RestoreLayout(152, 14, false),
+        Op::RestoreCrafted(
+            44,
+            Box::new(Crafted {
+                tabs: vec![(0, None, None, None, false), (0, None, None, None, false)],
+                groups: vec![],
+                folders: 0,
+                splits: vec![],
+                active: None,
+                wild: false,
+            }),
+            false,
+        ),
+        Op::MoveGroupToProfile(0, 0, false),
+        Op::RestoreLayout(14, 133, true),
+        Op::Duplicate(2),
+        Op::OpenWindow(2, false),
+        Op::Close(vec![146], false),
+        Op::RestoreLayout(65, 190, true),
+    ]);
+}
+
+#[test]
 fn moving_a_split_group_to_another_profile_keeps_its_panes_unpinned() {
     use Op::*;
     let mut w = World::new();
@@ -1645,6 +1771,150 @@ fn moving_a_split_group_to_another_profile_keeps_its_panes_unpinned() {
         .split_of(panes[0].as_str())
         .expect("the moved split");
     assert_eq!(&split.tab_ids(), panes);
+}
+
+#[test]
+fn moving_a_group_to_another_profile_keeps_its_split_together() {
+    let crafted = |tabs: &[Option<u8>], groups, split| {
+        Op::RestoreCrafted(
+            0,
+            Box::new(Crafted {
+                tabs: tabs.iter().map(|g| (0, *g, None, None, false)).collect(),
+                groups,
+                folders: 0,
+                splits: vec![(false, split)],
+                active: None,
+                wild: false,
+            }),
+            false,
+        )
+    };
+    let window = || Op::OpenWindow(0, false);
+    let in_child_and_parent = [
+        Op::CloseWindow(0),
+        window(),
+        Op::FocusWindow(0),
+        Op::SwitchProfile(0, 0),
+        Op::CreateProfile,
+        crafted(
+            &[None, Some(1), Some(0), Some(1)],
+            vec![(None, false, false), (Some(0), false, false)],
+            vec![(5, None), (2, None)],
+        ),
+        Op::MoveGroupToProfile(12, 49, false),
+    ];
+    let in_pinned_groups = [
+        window(),
+        Op::AddToGroup(0, 0),
+        window(),
+        window(),
+        window(),
+        Op::CreateProfile,
+        crafted(
+            &[Some(0), Some(7), Some(3), Some(1)],
+            vec![
+                (None, true, false),
+                (Some(0), true, false),
+                (None, false, false),
+            ],
+            vec![(0, Some(2)), (1, None)],
+        ),
+        Op::MoveGroupToProfile(30, 151, false),
+    ];
+    let after_dropping_a_pane_into_the_group = [
+        Op::CreateProfile,
+        Op::CloseWindow(0),
+        window(),
+        Op::SplitPane(0, 0),
+        Op::CreateProfile,
+        Op::NewTab(0, false, None, false),
+        Op::Split(vec![79, 66], false),
+        Op::GroupTabs(vec![9], false),
+        Op::NewNestedGroup(0),
+        Op::DropTabsInProfile(vec![105], 3, Some(72), Lane::List(Some(91))),
+        Op::MoveGroupToProfile(104, 73, false),
+    ];
+    for ops in [
+        &in_child_and_parent[..],
+        &in_pinned_groups,
+        &after_dropping_a_pane_into_the_group,
+    ] {
+        replay(ops);
+        let (last, earlier) = ops.split_last().unwrap();
+        let mut w = World::new();
+        w.open();
+        for op in earlier {
+            if let Some(action) = action(&w.state, op) {
+                let _ = w.try_act(action);
+            }
+        }
+        let last = action(&w.state, last).expect("the group can move");
+        let Action::MoveGroupToProfile { group, .. } = &last else {
+            panic!("{last:?} doesn't move a group");
+        };
+        let members = &w.state.groups[group].tab_ids;
+        let is_whole = |panes: &Vec<TabId>| panes.iter().all(|pane| members.contains(pane));
+        let splits = w.state.splits.values().map(|split| split.tab_ids());
+        let splits: Vec<_> = splits.filter(is_whole).collect();
+        assert!(!splits.is_empty(), "the group holds a split");
+        w.act(last);
+        for panes in splits {
+            let split = w.state.split_of(panes[0].as_str());
+            assert_eq!(split.map(|split| split.tab_ids()), Some(panes));
+        }
+    }
+}
+
+#[test]
+fn splitting_beside_a_sleeping_pin_open_elsewhere_keeps_the_page_it_was_on() {
+    use Op::*;
+    replay(&[
+        NewTab(48, true, None, false),
+        PinTabs(vec![158, 47], 1),
+        NewTab(0, false, None, true),
+        Commit(178, false),
+        Clear(0),
+        NewTab(7, false, None, false),
+        DropTabsInProfile(vec![24], 0, None, Lane::List(None)),
+        NewTab(0, false, None, false),
+        TearOff(vec![186]),
+        ForgetTabs(vec![47]),
+        PinnedUrl(23, true),
+        FocusWindow(0),
+        OpenWindow(0, false),
+        SplitBeside(87, 0),
+    ]);
+}
+
+#[test]
+fn a_page_loading_in_one_window_keeps_the_page_its_pin_waits_for_in_another() {
+    use Op::*;
+    replay(&[
+        Pin(0, 1),
+        Navigate(0),
+        Close(vec![0], false),
+        SplitPane(0, 0),
+        NewTab(0, false, None, false),
+        RemovePane(0),
+        Duplicate(0),
+        Reopen(None),
+        TearOff(vec![131]),
+        DropPinnedRows(vec![38], None),
+        SplitBeside(179, 0),
+        PinnedUrl(221, true),
+        NewTab(0, false, None, false),
+        NewTab(0, false, None, false),
+        ReplaceSplitPane(0, 49, 138),
+        NewTab(0, false, None, false),
+        ReplaceSplitPane(0, 0, 102),
+        SplitPane(0, 0),
+        Duplicate(0),
+        Close(vec![33], false),
+        NewTab(0, false, None, false),
+        Pin(6, 1),
+        Reopen(None),
+        Commit(13, false),
+    ]);
 }
 
 #[test]
@@ -1697,6 +1967,71 @@ fn a_moved_top_app_merged_with_its_blank_mirror_keeps_its_page_as_home() {
         );
         restores_each_window_unchanged(&ops).unwrap();
     }
+}
+
+#[test]
+fn a_page_that_becomes_the_address_of_its_pin_is_not_lost() {
+    use Op::*;
+    let ops = [
+        NewTab(0, false, None, false),
+        OpenWindow(0, true),
+        SplitPane(19, 0),
+        Duplicate(10),
+        OpenWindow(1, false),
+        NewTab(1, false, None, false),
+        NewTab(77, true, None, false),
+        SplitPane(3, 1),
+        SplitBeside(47, 0),
+        CloseElsewhere(vec![17, 136], false),
+        ReplaceSplitPane(71, 2, 3),
+        PinTabs(vec![174], 1),
+        RemoveEmptySplitPane(47),
+        RemovePane(187),
+        NewTab(15, false, None, false),
+        NewTab(42, false, None, false),
+        PinnedUrl(34, true),
+        Peek(7),
+        NewTab(17, false, None, false),
+        DropIntoSplit(66, 186, 0),
+        SplitBeside(123, 0),
+        DropPinnedRows(vec![199, 181], None),
+        Reopen(Some(8)),
+        RemovePane(158),
+    ];
+    let mut w = World::new();
+    w.open();
+    for op in &ops {
+        if let Some(action) = action(&w.state, op) {
+            let _ = w.try_act(action);
+        }
+    }
+    let before = w.state.clone();
+    let forget = action(&before, &ForgetTabs(vec![85])).expect("a tab to forget");
+    w.act(forget.clone());
+    let left = |t: &&Tab| {
+        let was = before.tabs.get(&t.id);
+        t.pinned_url.as_deref() == Some("https://home1.com/")
+            && was.is_some_and(|was| was.url == "https://home1.com/" && was.url != t.url)
+    };
+    let tab = w.state.tabs.values().map(|t| &**t).find(left);
+    let tab = tab
+        .expect("a tab that left the address of its pin")
+        .id
+        .clone();
+    let lost = lost_for_good(&before, &forget, &w.state, w.now);
+    assert!(lost.is_empty(), "{lost:?}");
+
+    let mut elsewhere = w.state.clone();
+    for t in Arc::make_mut(&mut elsewhere.tabs).values_mut() {
+        if t.pinned_url.as_deref() == Some("https://home1.com/") {
+            Arc::make_mut(t).pinned_url = Some("https://other.com/".into());
+        }
+    }
+    assert_eq!(
+        lost_for_good(&before, &forget, &elsewhere, w.now),
+        [tab],
+        "a page its pin doesn't lead to is still lost"
+    );
 }
 
 #[test]
@@ -1901,5 +2236,221 @@ fn deleting_a_profile_two_windows_show_through_one_mirrored_tile_moves_both_off_
     check_invariants(&w.state);
     for window in [&first, &second] {
         assert_ne!(w.state.windows[window].profile_id, profile);
+    }
+}
+
+#[test]
+fn known_sharing_losses_stay_fixed() {
+    let share = Op::Settings(4);
+    let window = || Op::OpenWindow(0, false);
+    let page = |w| Op::NewTab(w, true, None, false);
+    let sequences = [
+        vec![
+            Op::Navigate(0),
+            Op::Activate(0),
+            Op::Pin(0, 1),
+            Op::PinnedUrl(0, true),
+            window(),
+            Op::Pin(44, 0),
+            Op::NewTab(0, false, None, false),
+            Op::NewTab(0, false, None, false),
+            Op::Navigate(23),
+            Op::FocusWindow(0),
+            Op::FocusWindow(0),
+            Op::Settings(242),
+        ],
+        vec![
+            Op::Navigate(0),
+            Op::Pin(0, 1),
+            Op::Commit(0, false),
+            window(),
+            window(),
+            Op::Pin(24, 0),
+            window(),
+            share.clone(),
+        ],
+        vec![
+            page(0),
+            Op::Pin(125, 1),
+            Op::Commit(11, false),
+            Op::Close(vec![104], false),
+            window(),
+            Op::PinnedUrl(17, true),
+            share.clone(),
+            Op::Pin(80, 0),
+        ],
+        vec![
+            Op::Navigate(0),
+            share.clone(),
+            window(),
+            Op::Activate(20),
+            Op::Pin(108, 1),
+            Op::PinnedUrl(70, true),
+            Op::Commit(60, false),
+            page(1),
+            Op::Pin(116, 0),
+        ],
+        vec![
+            window(),
+            Op::Pin(85, 1),
+            window(),
+            page(0),
+            page(0),
+            Op::Navigate(37),
+            Op::PinnedUrl(1, true),
+            Op::Navigate(21),
+            Op::Activate(0),
+            Op::Activate(106),
+            window(),
+            share.clone(),
+            Op::Pin(206, 0),
+            Op::Commit(8, false),
+        ],
+        vec![
+            Op::Pin(0, 1),
+            window(),
+            Op::Pin(32, 0),
+            Op::Navigate(47),
+            Op::Commit(87, false),
+            share.clone(),
+            window(),
+            Op::Close(vec![0], false),
+        ],
+        vec![
+            Op::Navigate(0),
+            Op::Pin(0, 1),
+            window(),
+            page(44),
+            window(),
+            Op::Close(vec![23], false),
+            window(),
+            Op::Move(71, 144, 0),
+            Op::Pin(82, 0),
+            Op::Pin(114, 1),
+            Op::Navigate(190),
+            Op::PinnedUrl(116, true),
+            Op::Commit(206, false),
+            share,
+            Op::Pin(211, 1),
+        ],
+    ];
+    let losing: Vec<_> = sequences
+        .iter()
+        .enumerate()
+        .filter_map(|(n, ops)| Some((n, keeps_the_state_consistent(ops).err()?)))
+        .collect();
+    assert!(losing.is_empty(), "{losing:#?}");
+}
+
+#[test]
+fn a_page_that_can_still_be_reached_is_not_reported_as_lost() {
+    type Forget = fn(&mut BrowserState);
+    let window = || Op::OpenWindow(0, false);
+    let page = |w, background| Op::NewTab(w, true, None, background);
+    let empty_list: Forget = |s| Arc::make_mut(&mut s.closed).tabs.clear();
+    let cases: [(&str, &str, Forget, Vec<Op>); 4] = [
+        (
+            "moving a pin onto a copy that is at its pinned address",
+            "tab-test-2",
+            |s| {
+                for tab in Arc::make_mut(&mut s.tabs).values_mut() {
+                    Arc::make_mut(tab).pinned_url = Some("https://moved.example/".into());
+                }
+            },
+            vec![
+                Op::Activate(0),
+                Op::Pin(0, 1),
+                Op::Navigate(0),
+                Op::Commit(0, false),
+                Op::Close(vec![0], false),
+                window(),
+                Op::Commit(27, false),
+                Op::Close(vec![106], false),
+                Op::Move(29, 182, 0),
+            ],
+        ),
+        (
+            "closing a window after the page was listed by the pin's other copy",
+            "tab-test-c",
+            empty_list,
+            vec![
+                Op::OpenWindow(2, false),
+                Op::Close(vec![31], false),
+                Op::NewTab(1, false, None, false),
+                page(0, false),
+                Op::DropPinnedRows(vec![189], None),
+                Op::MoveGroupToProfile(0, 0, false),
+                Op::Group(vec![92, 21, 16]),
+                Op::ArrangeTabs(0, vec![29, 69]),
+                Op::NewNestedGroup(0),
+                Op::ClosePeek(0),
+                Op::TearOff(vec![250]),
+                Op::Close(vec![204], false),
+                Op::SplitPane(32, 0),
+                Op::GroupTabs(vec![173, 91], false),
+                Op::PinnedUrl(113, true),
+                Op::CloseWindow(84),
+            ],
+        ),
+        (
+            "closing a tab after the page was listed by the pin's other copy",
+            "tab-test-9",
+            empty_list,
+            vec![
+                Op::Pin(0, 1),
+                window(),
+                Op::Commit(42, false),
+                page(62, true),
+                window(),
+                Op::PinnedUrl(215, true),
+                Op::Activate(38),
+                Op::Navigate(92),
+                Op::Close(vec![6], false),
+                Op::Close(vec![255], true),
+                Op::Close(vec![126], true),
+            ],
+        ),
+        (
+            "a shared tab that went on to its next page in one window",
+            "tab-test-2",
+            |s| {
+                let tabs = Arc::make_mut(&mut s.tabs);
+                let tab = tabs.get_mut(&TabId::new("tab-test-2")).unwrap();
+                Arc::make_mut(tab).url = "https://elsewhere.example/".into();
+            },
+            vec![
+                Op::Navigate(2),
+                window(),
+                Op::Navigate(115),
+                Op::Settings(4),
+                Op::Activate(146),
+                Op::Activate(13),
+                Op::Sleep(200),
+                Op::Commit(26, false),
+                Op::Pin(125, 1),
+            ],
+        ),
+    ];
+    for (name, page, forget, ops) in cases {
+        let checked = keeps_the_state_consistent(&ops);
+        assert!(checked.is_ok(), "{name}: {checked:?}");
+        let mut w = World::new();
+        w.open();
+        let (last, earlier) = ops.split_last().unwrap();
+        for op in earlier {
+            if let Some(action) = action(&w.state, op) {
+                let _ = w.try_act(action);
+            }
+        }
+        let before = w.state.clone();
+        let last = action(&before, last).unwrap();
+        w.act(last.clone());
+        forget(&mut w.state);
+        let lost = lost_for_good(&before, &last, &w.state, w.now);
+        assert_eq!(
+            lost,
+            [TabId::new(page)],
+            "{name}: a page that is gone is lost"
+        );
     }
 }

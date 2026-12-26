@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 const core = (name) => readFileSync(new URL(`../../../engine/ardiacore/src/ardia/core/${name}`, import.meta.url), "utf8");
 const source = core("ac_video_upscaling.mm");
@@ -24,6 +25,7 @@ test("unplugging pauses upscaling on the next update and plugging back in resume
       #include <IOKit/ps/IOPowerSources.h>
       #include <optional>
       #include <set>
+      #include "ardia/core/ac_power_reads.h"
       namespace content { class WebContents; }
       namespace ardiacore {
       ${conditions}
@@ -56,15 +58,18 @@ test("unplugging pauses upscaling on the next update and plugging back in resume
         if (ardiacore::allowed) return 2;
         [Engine setVideoUpscalingTestConditions:@{@"onBattery": @NO, @"lowPower": @NO, @"thermalPressure": @YES}];
         if (ardiacore::allowed) return 3;
-        ardiacore::state.on_battery = true;
+        if (ardiacore::state.power.Answer(true)) return 6;
         [Engine setVideoUpscalingTestConditions:@{@"onBattery": @NO, @"lowPower": @NO, @"thermalPressure": @NO}];
         if (!ardiacore::allowed) return 4;
         [Engine setVideoUpscalingTestConditions:@{@"lowPower": @NO, @"thermalPressure": @NO}];
         if (ardiacore::allowed) return 5;
+        if (ardiacore::state.power.Answer(false)) return 7;
+        [Engine setVideoUpscalingTestConditions:@{@"lowPower": @NO, @"thermalPressure": @NO}];
+        if (!ardiacore::allowed) return 8;
       }
     `;
     execFileSync("clang++", [
-      "-std=c++20", "-fobjc-arc", "-x", "objective-c++", "-",
+      "-std=c++20", "-fobjc-arc", "-I", fileURLToPath(new URL("../../../engine/ardiacore/src", import.meta.url)), "-x", "objective-c++", "-",
       "-framework", "AppKit", "-framework", "IOKit", "-o", binary,
     ], { input: program, timeout: 60_000 });
     execFileSync(binary);
@@ -75,8 +80,16 @@ test("unplugging pauses upscaling on the next update and plugging back in resume
 
 test("power source changes recompute the gate and the diagnostic reports the same source", () => {
   assert.match(source, /state\.enabled && !OnBattery\(\) && !LowPower\(\)/);
-  assert.match(source, /notify_register_dispatch\(\s*kIOPSNotifyAnyPowerSource,[^;]+dispatch_get_main_queue\(\),\s*\^\(int\)\s*\{[^]*?State\(\)\.on_battery = ReadBatteryPower\(\);\s*VideoUpscalingInputsChanged\(\);/);
+  assert.match(source, /notify_register_dispatch\(\s*kIOPSNotifyAnyPowerSource,[^;]+dispatch_get_main_queue\(\),\s*\^\(int\)\s*\{[^]*?ReadPower\(\);\s*\}\);/);
+  assert.match(source, /void PowerAnswered\([^]*?VideoUpscalingInputsChanged\(\);\n\}/);
   assert.match(source, /@"onBattery"\s*:\s*@\(OnBattery\(\)\)/);
+});
+
+test("the battery is read on a worker only, never on the main thread", () => {
+  assert.equal(source.match(/IOPSCopyPowerSourcesInfo\(/g).length, 1);
+  const uses = source.match(/.*\bReadBatteryPower\b.*/g).map((line) => line.trim());
+  assert.deepEqual(uses, ["std::optional<bool> ReadBatteryPower() {", "base::BindOnce(&ReadBatteryPower), base::BindOnce(&PowerAnswered));"]);
+  assert.match(source, /ThreadPool::PostTaskAndReplyWithResult\(\s*FROM_HERE,\s*\{base::MayBlock\(\)[^;]+CONTINUE_ON_SHUTDOWN\},\s*base::BindOnce\(&ReadBatteryPower\)/);
 });
 
 test("engine shutdown and session end stop the power source and window callbacks", () => {

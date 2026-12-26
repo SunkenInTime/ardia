@@ -74,6 +74,7 @@ elif name == "swiftc":
 elif name == "sqlite3":
     print("763130" if state["item"] else "")
 elif name == "open" and args[0] == "late":
+    open(os.path.join(here, "standing-by"), "w").close()
     while not json.load(open(path))["cleaning"]: time.sleep(0.02)
     try: subprocess.Popen([args[1]], start_new_session=True); tried = "started"
     except PermissionError: tried = "refused"
@@ -346,7 +347,8 @@ async function interrupted(name, { group = false } = {}) {
     }
   };
   await reached((state) => state.opened.length === 2, "the new build never started");
-  if (name !== "late") await reached(() => running(at).filter((line) => line.includes("Ardia.app/Contents/")).length === 2, "the app and its helper never ran");
+  const launched = name === "late" ? () => existsSync(join(at.dir, "standing-by")) : () => running(at).filter((line) => line.includes("Ardia.app/Contents/")).length === 2;
+  await reached(launched, "what the new build launches never ran");
   assert.notDeepEqual(at.state().list, original.list);
   return { ...at, ended, send, reached, goOn: () => writeFileSync(join(at.dir, "go-on"), "") };
 }

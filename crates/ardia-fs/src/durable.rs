@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use plan::{Source, Step};
 pub use writer::{
     Ended, end_folder_by, flush, flush_folder, flush_path, is_pending, restore_later, retry_after,
-    save_later, try_now,
+    save_later, start_saving, try_now,
 };
 
 pub type Validate = fn(&[u8]) -> bool;
@@ -153,14 +153,20 @@ enum Refused {
     SettleAfterPublishing,
 }
 
-struct Moved {
-    settled: io::Result<()>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameFlush {
+    File,
+    Folder,
 }
 
-impl Moved {
-    fn settled() -> Moved {
-        Moved { settled: Ok(()) }
-    }
+pub const NAME_FLUSH: NameFlush = platform::NAME_FLUSH;
+
+pub fn new_private_file(path: &Path) -> io::Result<File> {
+    platform::new_file(path, true)
+}
+
+pub fn rename(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<File>> {
+    platform::replace(staged, from, to)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
@@ -203,6 +209,45 @@ pub fn refuse_writes_to(target: &Path) -> Refusal {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
+type Held = (
+    PathBuf,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
+#[cfg(any(test, feature = "test-hooks"))]
+static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[must_use = "the write goes on once the sender is dropped"]
+pub fn hold_next_write_to(
+    target: &Path,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached, reaching) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((target.to_path_buf(), reached, released));
+    (reaching, release)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn wait_while_held(target: &Path) {
+    let held = {
+        let mut held = HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter()
+            .position(|(path, ..)| path == target)
+            .map(|at| held.swap_remove(at))
+    };
+    if let Some((_, reached, released)) = held {
+        let _ = reached.send(());
+        let _ = released.recv();
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn refuse_folder_sync_after_writing(target: &Path) -> Refusal {
     refuse(target, Refused::FolderSync)
 }
@@ -238,17 +283,21 @@ fn sync_folder(folder: &Path) -> io::Result<()> {
     platform::sync_folder(folder)
 }
 
+fn flush_name(renamed: io::Result<File>) -> io::Result<()> {
+    match NAME_FLUSH {
+        NameFlush::File => renamed?.sync_all(),
+        NameFlush::Folder => Ok(()),
+    }
+}
+
 fn publish(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<()>> {
-    let moved = platform::replace(staged, from, to).inspect_err(|_| {
+    let renamed = rename(staged, from, to).inspect_err(|_| {
         let _ = std::fs::remove_file(from);
     })?;
+    let settled = flush_name(renamed);
     #[cfg(any(test, feature = "test-hooks"))]
-    let moved = Moved {
-        settled: moved
-            .settled
-            .and_then(|()| refused(to, Refused::SettleAfterPublishing)),
-    };
-    Ok(moved.settled)
+    let settled = settled.and_then(|()| refused(to, Refused::SettleAfterPublishing));
+    Ok(settled)
 }
 
 fn sync_folder_of(target: &Path, folder: &Path) -> io::Result<()> {
@@ -302,7 +351,10 @@ fn execute(
     strictness: Strictness,
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
-    refused(target, Refused::Writes)?;
+    {
+        refused(target, Refused::Writes)?;
+        wait_while_held(target);
+    }
     let folder = folder_of(target);
     create_folders(target, folder)?;
     let new_temp = temp_path(target, "new").ok_or_else(no_name)?;

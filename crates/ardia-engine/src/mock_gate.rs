@@ -22,6 +22,9 @@ pub enum HeldKind {
         tab: EngineTabId,
         method: String,
     },
+    LoadProfile {
+        folder: String,
+    },
 }
 
 impl HeldKind {
@@ -38,6 +41,7 @@ impl HeldKind {
             Self::Service { name, .. } => name.clone(),
             Self::Evaluate { tab, .. } => format!("evaluate@{}", tab.get()),
             Self::DevTools { tab, method } => format!("{method}@{}", tab.get()),
+            Self::LoadProfile { folder } => format!("load_profile@{folder}"),
         }
     }
 

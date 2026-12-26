@@ -85,7 +85,7 @@ fun syncStatusWords(state: SyncState, now: Long = System.currentTimeMillis()): S
     SyncHealth.Offline -> if (state.usesDrive) "Can’t reach Google Drive right now" else "Can’t reach the sync folder right now"
     SyncHealth.FolderProblem -> if (state.usesDrive) "Reconnect Google Drive" else "Choose the sync folder again"
     SyncHealth.NeedsReset -> "Needs to be set up again"
-    SyncHealth.ChainMissing -> "Your Mac stopped syncing to this folder"
+    SyncHealth.ChainMissing -> "Your computer stopped syncing to this folder"
 }
 
 fun syncProblemTitle(state: SyncState): String = if (state.usesDrive) "Reconnect Google Drive" else "Choose Your Sync Folder Again"
@@ -128,7 +128,7 @@ fun SyncSettingsPage(sync: AndroidSync) {
     val legacySyncProblem = state.legacySyncProblem
     if (state.pairing == null && legacySyncProblem != null) {
         SettingsHero(
-            title = "Sync With Mac",
+            title = "Sync With Computer",
             subtitle = legacySyncProblem,
             leading = { SettingsHeroTile(ArdiaSymbols.macbookAndIphone, SettingsBadgeTints.blue) },
         )
@@ -166,8 +166,8 @@ fun SyncSettingsPage(sync: AndroidSync) {
 @Composable
 private fun SyncOverview(offersDrive: Boolean, onConnect: () -> Unit) {
     SettingsHero(
-        title = "Sync With Mac",
-        subtitle = "Keep your tabs, spaces, bookmarks, and history in sync across your Mac and phone.",
+        title = "Sync With Computer",
+        subtitle = "Keep your tabs, spaces, bookmarks, and history in sync across your computer and phone.",
         leading = { SettingsHeroTile(ArdiaSymbols.macbookAndIphone, SettingsBadgeTints.blue) },
         action = {
             Button(
@@ -176,7 +176,7 @@ private fun SyncOverview(offersDrive: Boolean, onConnect: () -> Unit) {
                 shape = Corners.pill,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 0.dp),
             ) {
-                Text("Connect to Your Mac", style = MaterialType.labelLarge, maxLines = 1)
+                Text("Connect to Your Computer", style = MaterialType.labelLarge, maxLines = 1)
             }
         },
     )
@@ -188,7 +188,7 @@ private fun SyncOverview(offersDrive: Boolean, onConnect: () -> Unit) {
             "End-to-end encrypted in your sync folder."
         },
     ) {
-        item { BenefitRow(ArdiaSymbols.macbook, "Your Mac’s Tabs") }
+        item { BenefitRow(ArdiaSymbols.macbook, "Your Computer’s Tabs") }
         item { BenefitRow(ArdiaSymbols.pinFill, "Pinned Tabs and Spaces") }
         item { BenefitRow(ArdiaSymbols.paperplaneFill, "Send Tabs Both Ways") }
         item { BenefitRow(ArdiaSymbols.clockArrowCirclepath, "History and Bookmarks") }
@@ -218,7 +218,7 @@ private fun SyncConnectSteps(
     val canScan = remember(context) { offersSyncCodeScan(context) }
     val scheme = MaterialTheme.colorScheme
     SettingsHero(
-        title = "Connect to Your Mac",
+        title = "Connect to Your Computer",
         subtitle = null,
         leading = { SettingsHeroTile(ArdiaSymbols.macbookAndIphone, SettingsBadgeTints.blue) },
     )
@@ -227,7 +227,7 @@ private fun SyncConnectSteps(
             Column(Modifier.fillMaxWidth().padding(Spacing.page), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 SetupStep(
                     number = 1,
-                    title = "Show the Code on Your Mac",
+                    title = "Show the Code on Your Computer",
                     detail = "Settings › General › Sync › Connect Another Device",
                     progress = if (state.phraseAdded) StepProgress.Done else StepProgress.Current,
                 ) {
@@ -278,11 +278,11 @@ private fun SyncConnectSteps(
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
                 SetupStep(
                     number = 2,
-                    title = if (useDrive != null) "Choose Where Your Mac Syncs" else "Choose the Ardia Sync Folder",
+                    title = if (useDrive != null) "Choose Where Your Computer Syncs" else "Choose the Ardia Sync Folder",
                     detail = if (useDrive != null) {
-                        "Choose Google Drive or the folder your Mac syncs to."
+                        "Choose Google Drive or the folder your computer syncs to."
                     } else {
-                        "Choose the folder your Mac syncs to, for example in Dropbox or on this phone."
+                        "Choose the folder your computer syncs to, for example in Dropbox or on this phone."
                     },
                     progress = if (state.phraseAdded) StepProgress.Current else StepProgress.Upcoming,
                 ) {
@@ -401,7 +401,7 @@ private fun SyncPhraseEntry(sync: AndroidSync, onDone: () -> Unit) {
     SettingsGroup(
         footer = check?.let {
             phraseWords(count, expected, it.unknownWordIndexes.map { idx -> idx.toInt() })
-        } ?: "Enter the 24 words from your Mac, separated by spaces.",
+        } ?: "Enter the 24 words from your computer, separated by spaces.",
     ) {
         custom {
             Column(Modifier.fillMaxWidth().padding(Spacing.page), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -472,7 +472,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
     val scheme = MaterialTheme.colorScheme
     val busy = state.cycling || state.connecting
     SettingsHero(
-        title = "Sync With Mac",
+        title = "Sync With Computer",
         subtitle = syncStatusWords(state, now),
         leading = { SettingsHeroTile(ArdiaSymbols.macbookAndIphone, SettingsBadgeTints.blue) },
         action = if (state.health is SyncHealth.Ok || state.health == SyncHealth.Offline || busy) {
@@ -517,12 +517,12 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
     }
     SettingsGroup(
         header = "This Phone",
-        footer = "Shown on your Mac. Encrypted so only your devices can read it.",
+        footer = "Shown on your computer. Encrypted so only your devices can read it.",
     ) {
         item {
             SettingsNavRow(
                 title = pairing.deviceName.ifEmpty { sync.deviceName },
-                detail = "Name your Mac sees",
+                detail = "Name your computer sees",
                 leading = { SettingsIconBadge(ArdiaSymbols.iphone, SettingsBadgeTints.blue) },
                 onClick = { naming = true },
             )
@@ -532,7 +532,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
             item {
                 SettingsNavRow(
                     title = SyncLocation.Drive.NAME,
-                    detail = if (reconnect) "Reconnect your Google account" else "Signed in to your Mac’s Google account",
+                    detail = if (reconnect) "Reconnect your Google account" else "Signed in to your computer’s Google account",
                     leading = { SettingsIconBadge(ArdiaSymbols.checkmarkIcloudFill, SettingsBadgeTints.blue) },
                     enabled = !state.connecting && useDrive != null,
                     onClick = useDrive,
@@ -631,9 +631,9 @@ private fun DeviceRow(device: ViewDevice, now: Long) {
 }
 
 private fun healthAdvice(health: SyncHealth, drive: Boolean): String? = when (health) {
-    SyncHealth.FolderProblem -> if (drive) "Ardia can’t open Google Drive. Tap Google Drive below and choose your Mac’s Google account." else "Ardia can’t open the sync folder. Choose it again below."
+    SyncHealth.FolderProblem -> if (drive) "Ardia can’t open Google Drive. Tap Google Drive below and choose your computer’s Google account." else "Ardia can’t open the sync folder. Choose it again below."
     SyncHealth.NeedsReset -> "This phone’s sync data can’t be read. Stop syncing, then connect again with your recovery phrase."
-    SyncHealth.ChainMissing -> if (drive) "Your Mac’s sync data is gone from Google Drive. Turn sync back on on your Mac, or choose where it syncs now." else "Your Mac’s sync data is gone from this folder. Turn sync back on on your Mac, or choose the folder it uses now."
+    SyncHealth.ChainMissing -> if (drive) "Your computer’s sync data is gone from Google Drive. Turn sync back on on your computer, or choose where it syncs now." else "Your computer’s sync data is gone from this folder. Turn sync back on on your computer, or choose the folder it uses now."
     SyncHealth.Offline -> "Ardia will try again in a minute."
     else -> null
 }

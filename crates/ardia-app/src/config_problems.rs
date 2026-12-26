@@ -151,7 +151,8 @@ impl ProblemsToast {
             Interest::Topics(Topics::CHROME | Topics::WINDOWS | Topics::FOCUS),
             move |_| {
                 let me = me.clone();
-                if let Some(app) = me.upgrade().and_then(|t| t.app.upgrade()) {
+                let watched = me.upgrade().filter(|t| t.has_problems());
+                if let Some(app) = watched.and_then(|t| t.app.upgrade()) {
                     app.post(move |_| {
                         if let Some(me) = me.upgrade() {
                             me.toasts_changed();
@@ -186,6 +187,10 @@ impl ProblemsToast {
 
     pub fn shown_in(&self) -> Option<(WindowId, u64)> {
         self.shown.lock().toast.clone()
+    }
+
+    fn has_problems(&self) -> bool {
+        !self.shown.lock().reported.is_empty()
     }
 
     fn toasts_changed(&self) {
@@ -309,9 +314,28 @@ pub fn toast_command(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_ui::UiHost as _;
 
     fn lines(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_tab_switch_without_problems_asks_for_no_second_reconcile() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let toast = ProblemsToast::new(Arc::downgrade(app));
+        toast.watch();
+        let before = app.reconcile_runs();
+        app.dispatch(Action::ActivateTab {
+            tab: world.hidden[0].clone(),
+        });
+        world.pump();
+        assert_eq!(app.reconcile_runs(), before + 1);
+        toast.report(lines(&["config.json: broken"]));
+        world.pump();
+        assert!(toast.shown_in().is_some());
     }
 
     #[test]

@@ -335,6 +335,11 @@ pub fn page_engine_of(state: &BrowserState, tab: &Tab) -> PageEngine {
     engine_of(state, tab, 0)
 }
 
+pub fn has_loaded_page(state: &BrowserState, tab: &Tab) -> bool {
+    tab.live.engine_tab_id.is_some()
+        || (tab.page.has_page() && page_engine_of(state, tab) == PageEngine::Webkit)
+}
+
 pub fn engine_under_mode(state: &BrowserState, settings: &Settings, tab: &Tab) -> PageEngine {
     if tab.container_id.is_some() {
         return PageEngine::Chromium;
@@ -522,6 +527,47 @@ mod tests {
 
     fn settings() -> Settings {
         Settings::default()
+    }
+
+    fn with_page_in(kind: crate::windows::WindowKind) -> (BrowserState, Tab) {
+        let mut state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(Default::default()),
+            1,
+        );
+        let ids = crate::ids::IdGen::with_launch("engine-pages");
+        let open = crate::Action::OpenWindow {
+            kind,
+            profile: None,
+            url: Some("https://page.example/".into()),
+            frame: None,
+        };
+        let window = state.apply(open, 2, &ids).expect("a window").window;
+        let window = window.expect("its id");
+        let tab = state.active_tab(window.as_str()).expect("its tab");
+        let tab = tab.as_ref().clone();
+        (state, tab)
+    }
+
+    #[test]
+    fn a_page_counts_as_loaded_in_either_engine() {
+        use crate::model::{PageKind, TabPage};
+        let (state, mut tab) = with_page_in(crate::windows::WindowKind::Main);
+        for (engine, kind, engine_tab, loaded) in [
+            (PageEngine::Webkit, PageKind::Loaded, None, true),
+            (PageEngine::Webkit, PageKind::Adopted, None, true),
+            (PageEngine::Webkit, PageKind::Idle, None, false),
+            (PageEngine::Webkit, PageKind::Asleep, None, false),
+            (PageEngine::Chromium, PageKind::Loaded, None, false),
+            (PageEngine::Chromium, PageKind::Loaded, Some("1"), true),
+        ] {
+            tab.engine = Some(engine);
+            tab.page = TabPage {
+                kind: kind.clone(),
+                ..TabPage::LOADED
+            };
+            tab.live.engine_tab_id = engine_tab.map(str::to_owned);
+            assert_eq!(has_loaded_page(&state, &tab), loaded, "{engine:?} {kind:?}");
+        }
     }
 
     #[test]

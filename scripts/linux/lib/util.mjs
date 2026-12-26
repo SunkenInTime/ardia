@@ -1,19 +1,8 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
 export class DeadlineError extends Error {}
 
-const cancellation = new AsyncLocalStorage();
-
-export function withSignal(signal, body) {
-  return cancellation.run(signal, body);
-}
-
-export function currentSignal() {
-  return cancellation.getStore() ?? null;
-}
-
-export function throwIfCancelled(signal = currentSignal()) {
+function throwIfCancelled(signal) {
   if (signal?.aborted) throw signal.reason;
 }
 
@@ -24,7 +13,7 @@ export function whenCancelled(signal, reject) {
   return () => signal.removeEventListener("abort", onAbort);
 }
 
-export async function pause(ms, signal = currentSignal()) {
+export async function pause(ms, signal = null) {
   throwIfCancelled(signal);
   await delay(ms, undefined, signal ? { signal } : undefined).catch((error) => {
     if (signal?.aborted) throw signal.reason;
@@ -32,17 +21,7 @@ export async function pause(ms, signal = currentSignal()) {
   });
 }
 
-export async function settles(promise, timeout) {
-  let timer;
-  const settled = promise.then(() => true, () => true);
-  try {
-    return await Promise.race([settled, new Promise((resolve) => { timer = setTimeout(resolve, timeout, false); })]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-export async function until(test, { timeout = 15000, interval = 100, label = "condition", abort, signal = currentSignal() } = {}) {
+export async function until(test, { timeout = 15000, interval = 100, label = "condition", abort, signal = null } = {}) {
   const deadline = Date.now() + timeout;
   let last;
   let lastValue;

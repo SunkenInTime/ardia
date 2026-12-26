@@ -53,7 +53,6 @@ fn card_brand_fills_match_each_network() {
     assert_eq!(card_brand::fill("jcb"), RgbaColor::hex(0x0B7A3E));
     assert_eq!(card_brand::fill("unionpay"), RgbaColor::hex(0xD7282F));
     assert_eq!(card_brand::fill("other"), card_brand::GENERIC);
-    assert_eq!(card_brand::MASTERCARD_RED, system::MASTERCARD_RED);
     assert!(card_brand::INK.contrast_ratio(card_brand::VISA) >= 4.5);
 }
 

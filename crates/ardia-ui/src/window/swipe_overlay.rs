@@ -43,6 +43,7 @@ pub enum SwipePhase {
     Ended,
     Cancelled,
     Swipe,
+    Done,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -597,7 +598,7 @@ impl SwipeOverlay {
                 self.dismiss(Duration::ZERO, &mut out, now);
                 return out;
             }
-            SwipePhase::Began | SwipePhase::Changed => {}
+            SwipePhase::Began | SwipePhase::Changed | SwipePhase::Done => {}
         }
         let progress = swipe_progress(event.distance);
         if self.list_open() && progress < LIST_FOLD_PROGRESS {

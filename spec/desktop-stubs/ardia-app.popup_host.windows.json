@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/popup_host/windows.rs",
+  "stubs": {
+    "NativePopupHostBridge::observe_menus": "desktop-only:macos-native-menus"
+  }
+}

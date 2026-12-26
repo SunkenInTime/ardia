@@ -125,6 +125,22 @@ test("a click that never reaches the page fails the Wayland smoke", async (t) =>
   await failingWaylandSmoke(t, (dir) => ({ swaymsg: fakeSwaymsg(dir, { clicks: 0 }) }), /timed out after \d+ ms waiting for the page to count a click/);
 });
 
+test("the click waits until the page sees the seat's new pointer, since a press before that reaches nobody", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const procRoot = join(dir, "proc");
+  const runtime = waylandApp(dir, procRoot);
+  writeFileSync(join(runtime, "libwayland-client.so.0"), "so");
+  const res = await runSmoke(waylandOptions(dir, out, procRoot, { swaymsg: fakeSwaymsg(dir, { pointerSeenAfterMs: 1500 }) }));
+  assert.equal(res.ok, true, res.results.join("\n"));
+  assert.ok(res.results.some((line) => /^PASS  pointer: .* the page counted exactly 1 click$/.test(line)), res.results.join("\n"));
+});
+
+test("a page that never sees the seat's pointer fails the Wayland smoke before any press", async (t) => {
+  const { dir } = await failingWaylandSmoke(t, (dir) => ({ swaymsg: fakeSwaymsg(dir, { pointerSeenAfterMs: null }) }), /timed out after \d+ ms waiting for the page to see the seat's new pointer move/);
+  assert.doesNotMatch(readFileSync(join(dir, "swaymsg.log"), "utf8"), /"press"/);
+});
+
 test("a missing keyboard suffix still fails and releases the virtual keyboard", async (t) => {
   await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { dropTail: 2 }) }), /keyboard: timed out .*it holds 'ardiawayland'\)/);
 });

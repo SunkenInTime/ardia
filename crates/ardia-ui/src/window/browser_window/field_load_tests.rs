@@ -53,6 +53,10 @@ fn sidebar_address_progress_ticks_keep_the_sidebar_and_move_only_the_field_fill(
         assert!(view.sidebar_field, "the address field sits in the sidebar");
         view.gpui_window
     });
+    let navigation = browser.view(cx, |view| {
+        let tab = view.state.tab(tab.as_str()).expect("the loading tab");
+        tab.page.nav_seq
+    });
     let drawn = browser.view(cx, |view| view.sidebar_drawn().expect("a drawn sidebar"));
     let renders = sidebar_renders(cx, &browser);
     let rows = crate::sidebar::tab_row::rows_built();
@@ -74,6 +78,7 @@ fn sidebar_address_progress_ticks_keep_the_sidebar_and_move_only_the_field_fill(
                 tab: tab.clone(),
                 loading: true,
                 progress,
+                navigation,
             }),
             "tick {i}: the field fill draws the newest progress"
         );

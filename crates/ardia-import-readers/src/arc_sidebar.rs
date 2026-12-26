@@ -17,6 +17,7 @@ pub struct ArcSidebar {
 
 pub fn bounded_read(file: &Path, within: &Path, limit: u64) -> Option<Vec<u8>> {
     let root = within.canonicalize().ok()?;
+    crate::pulse::beat();
     let crate::opened_file::Opened::File(opened, meta) =
         crate::opened_file::open(file, crate::opened_file::Links::Refuse)
     else {
@@ -28,7 +29,7 @@ pub fn bounded_read(file: &Path, within: &Path, limit: u64) -> Option<Vec<u8>> {
     if !crate::opened_file::opened_path(&opened)?.starts_with(&root) {
         return None;
     }
-    crate::opened_file::read_limited(opened, limit)
+    crate::read_opened(opened, limit).ok()
 }
 
 pub fn load(arc_folder: &Path) -> Option<ArcSidebar> {

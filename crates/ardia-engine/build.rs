@@ -137,6 +137,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         "bridge.h",
         "bridge.mm",
         "code_range.h",
+        "link_event.h",
         "tab_adopt.h",
     ] {
         println!("cargo:rerun-if-changed=src/macos/{file}");

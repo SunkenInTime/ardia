@@ -166,6 +166,15 @@ fn closed_tabs_are_pruned_from_webkit_side_maps() {
     let world = World::new(1);
     let open = world.front.clone();
     let closed = TabId::from("closed-webkit-tab");
+    let leaving = |tab: &TabId| {
+        world.app.hold_pages_left(
+            tab,
+            vec![(PageEngine::Chromium, "https://left.example/".into())],
+            false,
+        )
+    };
+    drop(leaving(&open));
+    let _moves = (leaving(&open), leaving(&closed));
     {
         let mut bridge = world.app.bridge.lock();
         let book = &mut bridge.webkit;
@@ -193,5 +202,11 @@ fn closed_tabs_are_pruned_from_webkit_side_maps() {
         assert!(!bridge.webkit.webkit_sites.contains_key(&closed));
         assert!(!bridge.webkit.real_can_go_back.contains_key(&closed));
         assert!(!bridge.webkit.cooling.contains(&closed));
+        let left: Vec<_> = bridge.webkit.left_pages.iter().map(|l| &l.tab).collect();
+        assert_eq!(
+            left,
+            [&open],
+            "a closed tab's move and a dropped one are gone"
+        );
     }
 }

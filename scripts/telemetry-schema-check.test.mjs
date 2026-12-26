@@ -6,7 +6,7 @@ import { checkEmitters, checkQuery, checkRepository, parseSchema } from "./telem
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const manifest = read("telemetry/schema.toml");
 const schema = parseSchema(manifest);
-const ops = ".agents/skills/ardia-ops/scripts/prod-telemetry.mjs";
+const queries = "infra/queries.sql";
 
 test("the checked-in emitters and ClickHouse consumers agree in both directions", () => {
   const { reads } = checkRepository();
@@ -19,10 +19,10 @@ test("the checked-in emitters and ClickHouse consumers agree in both directions"
 
 test("the production p95 query has both the slot and metric in the key", () => {
   const query = "SELECT quantile(0.95)(toFloat64OrZero(properties['frame_main_frame_p95_ms'])) FROM telemetry.events WHERE event = 'perf_gpui'";
-  assert.equal(checkQuery(schema, ops, query), 1);
-  assert.throws(() => checkQuery(schema, ops, query.replace("main_frame", "main")), /prod-telemetry.mjs:1 .*frame_main_p95_ms/);
-  assert.throws(() => checkQuery(schema, ops, query.replace("perf_gpui", "perf_launch")), /frame_main_frame_p95_ms/);
-  assert.throws(() => checkQuery(schema, ops, query.replace("frame_main_frame_p95_ms", "p95_ms")), /p95_ms/);
+  assert.equal(checkQuery(schema, queries, query), 1);
+  assert.throws(() => checkQuery(schema, queries, query.replace("main_frame", "main")), /queries\.sql:1 .*frame_main_p95_ms/);
+  assert.throws(() => checkQuery(schema, queries, query.replace("perf_gpui", "perf_launch")), /frame_main_frame_p95_ms/);
+  assert.throws(() => checkQuery(schema, queries, query.replace("frame_main_frame_p95_ms", "p95_ms")), /p95_ms/);
 });
 
 test("SQL, OTel, map helpers and template substitutions cannot silently read missing fields", () => {
@@ -35,9 +35,9 @@ test("SQL, OTel, map helpers and template substitutions cannot silently read mis
   ]) {
     assert.throws(() => checkQuery(schema, "infra/test.sql", `SELECT\n${access} FROM telemetry.events`), /infra\/test.sql:2/);
   }
-  assert.equal(checkQuery(schema, ops, "SELECT JSON_VALUE(properties, '$.launch_ms'), e.properties.`launch_ms` WHERE e.event = 'perf_launch'"), 2);
-  assert.equal(checkQuery(schema, ops, "const field = 'launch_ms'; SELECT properties['${field}'] WHERE event = 'perf_launch'"), 1);
-  assert.throws(() => checkQuery(schema, ops, "SELECT LogAttributes['$session_id'] WHERE Event = 'daily_active'"), /session_id/);
+  assert.equal(checkQuery(schema, queries, "SELECT JSON_VALUE(properties, '$.launch_ms'), e.properties.`launch_ms` WHERE e.event = 'perf_launch'"), 2);
+  assert.equal(checkQuery(schema, queries, "const field = 'launch_ms'; SELECT properties['${field}'] WHERE event = 'perf_launch'"), 1);
+  assert.throws(() => checkQuery(schema, queries, "SELECT LogAttributes['$session_id'] WHERE Event = 'daily_active'"), /session_id/);
   assert.equal(checkQuery(schema, "scripts/symbols/job.mjs", read("scripts/symbols/job.mjs")), 7);
 });
 
@@ -78,8 +78,8 @@ test("each Android crash branch must emit its declared event and shared properti
 test("phone and desktop crash schemas cannot substitute for one another", () => {
   for (const [event, field] of [["app_crashed", "reason"], ["$exception", "crash_thread"]]) {
     const query = `SELECT LogAttributes['${field}'] FROM telemetry.otel_logs WHERE Event = '${event}'`;
-    assert.equal(checkQuery(schema, ops, query), 1);
+    assert.equal(checkQuery(schema, queries, query), 1);
     const other = event === "app_crashed" ? "$exception" : "app_crashed";
-    assert.throws(() => checkQuery(schema, ops, query.replace(event, other)), /undeclared/);
+    assert.throws(() => checkQuery(schema, queries, query.replace(event, other)), /undeclared/);
   }
 });

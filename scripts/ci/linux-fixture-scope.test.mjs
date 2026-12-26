@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { REPO, scope, suiteFiles, triggerGlobs } from "./linux-fixture-scope.mjs";
+import { REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/ardiacore-linux/tests/test_keys.py", "(REPO / 'crates/ardia-ui/src/keybindings.rs').read_text()"],
@@ -61,6 +61,13 @@ test("a change whose only fixture inputs are crate sources, suite test entries, 
   assert.equal(scope(["engine/patches/build/tests/test_deleted.py"], fake, fakeWithTests), null, "a deleted test file in any suite runs every fixture");
 });
 
+test("a path the workflow leaves out can't widen a scoped change", () => {
+  const globs = ["scripts/linux/**", "!scripts/linux/**/*.test.mjs", "crates/ardia-ui/src/keybindings.rs"];
+  assert.deepEqual(["scripts/linux/a.sh", "scripts/linux/a.test.mjs", "scripts/linux/lib/b.test.mjs", "spec/a.md"].map((path) => triggered(globs, path)), [true, false, false, false]);
+  assert.deepEqual(scope(["crates/ardia-ui/src/keybindings.rs", "scripts/linux/a.test.mjs"], fake, globs), ["engine/ardiacore-linux/tests/test_keys.py"]);
+  assert.equal(scope(["crates/ardia-ui/src/keybindings.rs", "scripts/linux/a.sh"], fake, globs), null);
+});
+
 test("any other fixture input runs every Linux engine fixture", () => {
   assert.equal(scope([], fake, fakeGlobs), null, "an unknown diff runs everything");
   assert.equal(scope(["crates/ardia-ui/src/keybindings.rs", "engine/patches/series"], fake, fakeGlobs), null);
@@ -96,11 +103,13 @@ test("real pull requests: macOS and UI crate changes run a few modules, engine, 
   assert.deepEqual(
     scope(["engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py"], files, globs),
     [
+      "engine/ardiacore-desktop/tests/test_desktop_layer.py",
       "engine/ardiacore-linux/tests/test_contract.py",
       "engine/ardiacore-linux/tests/test_extensions.py",
       "engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py",
       "engine/patches/build/tests/test_bookmark_sync_key.py",
       "engine/patches/build/tests/test_tab_console_flood.py",
+      "engine/patches/build/tests/test_web_app_clean_up_keeps_containers.py",
     ],
   );
   assert.deepEqual(scope(["engine/ardiacore-desktop/tests/test_desktop_layer.py"], files, globs), ["engine/ardiacore-desktop/tests/test_desktop_layer.py"]);

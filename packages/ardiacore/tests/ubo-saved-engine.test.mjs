@@ -16,7 +16,7 @@ async function sources(t) {
   built ??= patchedUblock(UBO_SCRIPT).then(({ ext, remove }) => {
     const read = (name) => readFileSync(new URL(`js/${name}`, ext), "utf8");
     try {
-      return { storage: read("storage.js"), start: read("start.js") };
+      return { storage: read("storage.js"), start: read("start.js"), vapi: read("vapi-background.js") };
     } finally {
       remove();
     }
@@ -36,11 +36,16 @@ function block(source, inside) {
   return source.slice(source.lastIndexOf("\n{\n", at) + 1, end);
 }
 
-function versionCheck(source) {
-  const from = "const onVersionReady = async lastVersion => {\n";
+function shippedFunction(source, from) {
   const at = source.indexOf(from);
-  assert.notEqual(at, -1, "start.js compares the stored version");
+  assert.notEqual(at, -1, `uBlock Origin has ${from.trim()}`);
   return source.slice(at, source.indexOf("\n};\n", at) + 4);
+}
+
+function shippedIntFromVersion(source) {
+  const found = /^    intFromVersion: function\(s\) \{\n[\s\S]*?^    \},\n/m.exec(source)?.[0];
+  assert.ok(found, "vapi-background.js compares versions");
+  return vm.runInNewContext(`({${found}})`).intFromVersion;
 }
 
 function clock() {
@@ -70,7 +75,7 @@ function clock() {
   };
 }
 
-function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, version = "1.77.4.52", lastVersion = version } = {}) {
+function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, version = "1.77.4b53", lastVersion = version, texts, savedMagic = 1 } = {}) {
   const time = clock();
   const later = (ms, value) => new Promise((done) => time.set(() => done(value), ms));
   const engine = () => ({
@@ -99,9 +104,19 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
   });
   const network = engine();
   const extended = engine();
+  const recompiled = [];
   const µb = {
     hiddenSettings: { selfieDelayInSeconds: 3 },
-    systemSettings: { selfieMagic: 1 },
+    systemSettings: { compiledMagic: 1, selfieMagic: 1 },
+    userFiltersPath: "user-filters",
+    compiledFormatChanged: false,
+    badLists: new Map(),
+    isTrustedList: () => false,
+    extractFilterListMetadata() {},
+    compileFilters(text, { assetKey }) {
+      recompiled.push(assetKey);
+      return `${µb.systemSettings.compiledMagic}\n${text}`;
+    },
     userSettings: {},
     inMemoryFilters: [],
     availableFilterLists: {},
@@ -139,13 +154,14 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     µb,
     vAPI: {
       alarms: { clear() {}, create() {} },
-      app: { version, intFromVersion: (text) => text.split(".").reduce((sum, part) => sum * 1000 + Number(part), 0) },
+      app: { version, intFromVersion: shippedIntFromVersion(source.vapi) },
       defer,
       Net: { canSuspend: () => false },
       net: { unsuspend() {} },
       storage: { set() {} },
     },
     io: {
+      get: async (assetKey) => ({ assetKey, content: texts[assetKey] }),
       toCache: async (key, value) => {
         disk[key] = plain(value);
       },
@@ -158,21 +174,25 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     staticExtFilteringEngine: extended,
     redirectEngine: { freeze() {}, invalidateResourcesSelfie() {} },
     staticFilteringReverseLookup: { resetLists() {} },
+    cacheStorage: { set() {} },
     logger: { writeOne() {} },
     ubolog() {},
     broadcast() {},
     filteringBehaviorChanged() {},
   });
   const functions = `let lastVersionInt = 0, thisVersionInt = 0;
-  ${versionCheck(source.start)}
+  ${shippedFunction(source.start, "const onVersionReady = async lastVersion => {\n")}
+  ${shippedFunction(source.start, "const onCacheSettingsReady = async (fetched = {}) => {\n")}
+  ${texts ? shippedFunction(source.storage, "µb.getCompiledFilterList = async function(assetKey) {\n") : ""}
   µb.start = async () => {
     await onVersionReady(${JSON.stringify(lastVersion)});
+    await onCacheSettingsReady({ compiledMagic: ${savedMagic}, selfieMagic: 1 });
     if (await µb.selfieManager.load() !== true) await µb.loadFilterLists();
     else µb.usedSaved = true;
     µb.readyToFilter = true;
   };`;
   vm.runInContext(`${block(source.storage, "const loadedListKeys = [];")}\n${block(source.storage, "µb.selfieManager = { load, create, destroy };")}\n${functions}`, context);
-  return { µb, disk, network, extended, time };
+  return { µb, disk, network, extended, time, recompiled };
 }
 
 async function nextStart(source, disk, options = {}) {
@@ -262,7 +282,7 @@ test("an incomplete engine saved by an earlier version is replaced by a complete
     [KEYS[1]]: { active: ["easylist"] },
     [KEYS[2]]: { active: [] },
   };
-  const next = await nextStart(source, earlier, { lastVersion: "1.77.4.45" });
+  const next = await nextStart(source, earlier, { lastVersion: "1.77.4b45" });
   assert.equal(next.µb.usedSaved, undefined);
   assert.deepEqual(next.network.active.toSorted(), lists.toSorted());
   assert.deepEqual(next.disk[KEYS[0]].builtFrom, { chosen: CHOSEN, missing: [] });
@@ -293,4 +313,46 @@ test("a saved part that can't be read never becomes part of a new saved engine",
   assert.deepEqual(Object.keys(first.disk), [], "nothing is saved before the lists are loaded again");
   const next = await nextStart(source, first.disk);
   assert.deepEqual(next.extended.active.toSorted(), lists.toSorted());
+});
+
+const texts = Object.fromEntries(CHOSEN.map((key) => [key, `${key} saved text`]));
+const compiledBefore = (magic) => Object.fromEntries(CHOSEN.map((key) => [`compiled/${key}`, `${magic}\n${key} compiled before`]));
+
+test("an update keeps the compiled lists and compiles only My filters again, once", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const { disk } = await nextStart(source, compiledBefore(1), { texts });
+  const expected = ["1\nuser-filters saved text", ...lists.map((key) => `1\n${key} compiled before`)];
+  const next = await nextStart(source, disk, { texts, lastVersion: "1.77.4b52" });
+  assert.equal(next.µb.usedSaved, undefined, "the saved engine is built again");
+  assert.deepEqual(next.recompiled, ["user-filters"]);
+  assert.deepEqual(next.network.active.toSorted(), expected.toSorted());
+  assert.equal(next.disk["compiled/user-filters"], expected[0]);
+  void next.µb.loadFilterLists();
+  await next.time.runTo(120_000);
+  assert.deepEqual(next.recompiled, ["user-filters"], "later loads use the compiled copy of My filters");
+  const later = await nextStart(source, next.disk, { texts });
+  assert.equal(later.µb.usedSaved, true);
+  assert.deepEqual(later.recompiled, []);
+});
+
+test("an update from before 1.77.4b45, whose packaged lists were older, compiles every list again", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  for (const [lastVersion, expected] of [["1.77.2b40", CHOSEN], ["1.77.4b43", CHOSEN], ["1.77.4b45", ["user-filters"]]]) {
+    const next = await nextStart(source, compiledBefore(1), { texts, lastVersion });
+    assert.deepEqual(next.recompiled.toSorted(), expected.toSorted(), lastVersion);
+  }
+});
+
+test("a changed compiledMagic compiles every list again, with or without an update", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  for (const lastVersion of ["1.77.4b52", undefined]) {
+    const { disk } = await nextStart(source, compiledBefore(1), { texts });
+    const next = await nextStart(source, { ...disk, ...compiledBefore(0) }, { texts, savedMagic: 0, lastVersion });
+    assert.equal(next.µb.usedSaved, undefined);
+    assert.deepEqual(next.recompiled.toSorted(), CHOSEN.toSorted());
+    assert.deepEqual(next.network.active.toSorted(), CHOSEN.map((key) => `1\n${key} saved text`).toSorted());
+  }
 });

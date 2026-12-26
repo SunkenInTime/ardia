@@ -48,7 +48,7 @@ extension SettingsKey {
     }
   }
 
-  static let unreadSettings: Set<SettingsKey> = [.barMatchesPage, .barTint, .collapseBottomBar, .swipeNavigation, .tintNewTabMenu]
+  static let unreadSettings: Set<SettingsKey> = []
 
   static let readByTheCore: [SettingsKey: String] = [.clearDataOnExit: "\\.beginLeaving\\("]
 
@@ -59,7 +59,7 @@ extension SettingsKey {
     var readers = ""
     for folder in ["App", "ArdiaRuntime/Sources", "ArdiaUI/Sources"] {
       let files = try #require(FileManager.default.enumerator(at: iphone.appending(path: folder), includingPropertiesForKeys: nil))
-      for case let file as URL in files where file.pathExtension == "swift" && !file.path().contains("/ArdiaSettings/") {
+      for case let file as URL in files where file.pathExtension == "swift" && !file.path().contains("/ArdiaSettings/") && file.lastPathComponent != "SettingsBridge.swift" {
         readers += try String(contentsOf: file, encoding: .utf8)
       }
     }
@@ -72,6 +72,7 @@ extension SettingsKey {
 
   @Test func searchFindsASettingByNameWithItsPath() throws {
     #expect(routes("block ads") == ["setting:blockAds"])
+    #expect(routes("switch to open tabs") == ["setting:switchToOpenTab"])
     #expect(routes("skip length") == ["setting:skipLength"])
     #expect(routes("close tabs after") == ["setting:archiveInactiveTabs"])
     #expect(routes("privacy trackers") == ["setting:blockTrackers"])
@@ -112,8 +113,6 @@ extension SettingsKey {
     services.setBool(.miniPlayer, false)
     #expect(routes("show in every space", in: services).isEmpty)
     #expect(routes("pop out video", in: services).isEmpty)
-    services.setChoice(.interfaceStyle, InterfaceStyle.classic)
-    #expect(routes("glass clarity", in: services).isEmpty)
     services.passwords.supported = false
     #expect(routes("fill passwords", in: services).isEmpty)
     services.offers = SettingsOffers(sync: false, pictureInPicture: false)

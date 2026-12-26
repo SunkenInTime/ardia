@@ -300,6 +300,8 @@ pub struct DocumentInfo {
     pub edited_by: Option<String>,
     #[serde(default)]
     pub place: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recency_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -701,14 +703,7 @@ pub fn folder_rows(
     rows
 }
 
-pub fn order_items(items: &mut [LiveItem]) {
-    items.sort_by(|a, b| {
-        a.section_or_authored()
-            .order()
-            .cmp(&b.section_or_authored().order())
-            .then(b.updated_at.cmp(&a.updated_at))
-    });
-}
+pub use documents::order_items;
 
 fn without<T>(map: &mut BTreeMap<String, T>, key: &str) {
     map.remove(key);

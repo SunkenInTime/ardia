@@ -3,18 +3,6 @@ use std::collections::HashMap;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
-pub const WEBKIT_SITE_SETTINGS: [&str; 10] = [
-    "camera",
-    "microphone",
-    "location",
-    "notifications",
-    "popups",
-    "javascript",
-    "images",
-    "cookies",
-    "autoplay",
-    "clipboard",
-];
 pub const ASKED_KINDS: [&str; 4] = ["camera", "microphone", "location", "notifications"];
 pub const SITE_RULES: [&str; 6] = [
     "popups",
@@ -45,6 +33,49 @@ pub const CLIPBOARD_GUARD: &str = r#"(() => {
       value: { [name]() { return Promise.reject(new DOMException("Read permission denied.", "NotAllowedError")); } }[name],
     });
   }
+})();"#;
+
+pub const AUTOPLAY_GUARD: &str = "window.__ardia?.blockAutoplay();";
+pub const PUSHED_ADDRESSES: &str = r#"(() => {
+  if (window.navigation) return;
+  const apply = Reflect.apply;
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  const Told = Event;
+  const doc = document;
+  const telling = (name, change) =>
+    new Proxy(change, {
+      apply(change, self, args) {
+        apply(dispatch, doc, [new Told("ardia:address-look")]);
+        const result = apply(change, self, args);
+        apply(dispatch, doc, [new Told(name)]);
+        return result;
+      },
+    });
+  History.prototype.pushState = telling("ardia:address-pushed", History.prototype.pushState);
+  History.prototype.replaceState = telling("ardia:address-look", History.prototype.replaceState);
+})();"#;
+pub const SHADOW_ROOTS: &str = r#"(() => {
+  const apply = Reflect.apply;
+  const dispatch = EventTarget.prototype.dispatchEvent;
+  const append = Node.prototype.appendChild;
+  const remove = Element.prototype.remove;
+  const Told = MouseEvent;
+  const doc = document;
+  const create = Document.prototype.createElement;
+  const line = doc.createElement("i");
+  const handOver = () => !apply(dispatch, doc, [new Told("ardia:shadow-line", { relatedTarget: line, cancelable: true })]);
+  if (!handOver()) doc.addEventListener("ardia:shadow-ask", handOver, { once: true });
+  Element.prototype.attachShadow = new Proxy(Element.prototype.attachShadow, {
+    apply(attach, self, args) {
+      const root = apply(attach, self, args);
+      const probe = apply(create, doc, ["i"]);
+      apply(dispatch, line, [new Told("ardia:shadow-probe", { relatedTarget: probe })]);
+      apply(append, root, [probe]);
+      apply(dispatch, probe, [new Told("ardia:shadow-root")]);
+      apply(remove, probe, []);
+      return root;
+    },
+  });
 })();"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +320,23 @@ pub fn origins_from(value: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_site_plays_only_what_somebody_asked_for() {
+        let tests =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/block_autoplay.test.mjs");
+        let output = std::process::Command::new("node")
+            .arg("--test")
+            .arg(&tests)
+            .output()
+            .expect("node runs the autoplay rule's tests");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     #[test]
     fn policies_follow_the_old_rules() {

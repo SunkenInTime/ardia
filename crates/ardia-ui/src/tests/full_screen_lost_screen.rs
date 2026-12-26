@@ -140,6 +140,35 @@ fn a_window_without_the_keyboard_only_comes_into_view(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn a_screen_going_away_asks_nothing_about_a_window_outside_full_screen(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    cx.simulate_display_added(DisplayId::new(LAPTOP), None);
+    activate(cx, browser.handle.into());
+    browser.redraw(cx);
+    let before = browser.host.window_sights_asked();
+    for display in [DESK, LAPTOP] {
+        cx.simulate_display_removed(DisplayId::new(display));
+        cx.run_until_parked();
+    }
+    assert_eq!(browser.host.window_sights_asked(), before);
+}
+
+#[gpui::test]
+fn full_screen_asks_once_until_the_space_changes(cx: &mut TestAppContext) {
+    let browser = in_full_screen(cx);
+    let before = browser.host.window_sights_asked();
+    assert!(before > 0, "the first look is needed");
+    for _ in 0..20 {
+        browser.redraw(cx);
+    }
+    assert_eq!(browser.host.window_sights_asked(), before);
+    browser.host.switch_space(WindowSight::Shown);
+    cx.run_until_parked();
+    browser.redraw(cx);
+    assert_eq!(browser.host.window_sights_asked(), before + 1);
+}
+
 fn page_took_the_window(cx: &mut TestAppContext) -> (Browser, TabId) {
     let browser = Browser::open(cx);
     cx.simulate_display_added(DisplayId::new(LAPTOP), None);

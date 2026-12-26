@@ -253,11 +253,11 @@ begin
   end;
 end;
 
-function ArdiaRuns(Launcher: String): Boolean;
+function ArdiaRuns(Launcher: String; IfUnknown: Boolean): Boolean;
 var
   Locator, Service, Found: Variant;
 begin
-  Result := True;
+  Result := IfUnknown;
   try
     StringChangeEx(Launcher, '\', '\\', True);
     StringChangeEx(Launcher, '''', '\''', True);
@@ -270,6 +270,31 @@ begin
   end;
 end;
 
+function ArdiaLeftOpen: Boolean;
+var
+  Launcher: String;
+  Waited: Integer;
+begin
+  Result := False;
+  if RelaunchAsked or WizardSilent then Exit;
+  Launcher := ExpandConstant('{app}\Ardia.exe');
+  while AppBlocksUpdate and ArdiaRuns(Launcher, False) do
+  begin
+    if MsgBox('Ardia is open, so setup can''t install this version yet.' + #13#10#13#10 + 'Choose Quit Ardia in Ardia''s menu, then click Retry. Or click Cancel to install nothing.', mbInformation, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Log('Ardia stays open, so nothing is installed');
+      Result := True;
+      Exit;
+    end;
+    Waited := 0;
+    while AppBlocksUpdate and (Waited < 10000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+  end;
+end;
+
 procedure ReopenArdia;
 var
   Launcher: String;
@@ -278,7 +303,7 @@ begin
   Launcher := ExpandConstant('{app}\Ardia.exe');
   if GetSystemMetrics($2000) <> 0 then
     Log('Windows is shutting down, so Ardia stays closed')
-  else if ArdiaRuns(Launcher) then
+  else if ArdiaRuns(Launcher, True) then
     Log('Ardia still runs, so it is not opened again')
   else if Exec(Launcher, '', '', SW_SHOWNORMAL, ewNoWait, Code) then
     Log('Ardia opens again on the version it had')
@@ -293,20 +318,31 @@ begin
   ReopenArdia;
 end;
 
+function WaitLimit: Integer;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:waitlimit|30000}'), 30000);
+  if (Result < 0) or (Result > 30000) then Result := 30000;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Waited, Block: Integer;
 begin
   Result := '';
+  if ArdiaLeftOpen then
+  begin
+    Result := 'Ardia is still open, so nothing was installed or changed. Quit Ardia, then run this installer again.';
+    Exit;
+  end;
   Waited := 0;
-  while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
+  while RelaunchAsked and AppBlocksUpdate and (Waited < WaitLimit) do
   begin
     Sleep(250);
     Waited := Waited + 250;
   end;
   if RelaunchAsked and AppBlocksUpdate then
   begin
-    Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
+    Log('Ardia was still running, or another program kept its files from being replaced, for ' + IntToStr(Waited) + ' ms, so the update stops without changing it');
     Result := 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
     ReopenArdia;
     Exit;

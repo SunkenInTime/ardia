@@ -8,7 +8,7 @@ use crate::synthetic_input::{NativeKey, NativeMouse, NativeScroll, NativeText, S
 
 mod native_view;
 
-pub(crate) const SUPPORTS_CURSOR_UPDATE: bool = true;
+pub(crate) const DELIVERS_NATIVE_INPUT: bool = true;
 
 pub(crate) fn needs_mixed_scroll_sequence(steps: &[Step]) -> bool {
     steps.iter().any(|s| s.native().is_some()) && steps.iter().any(|s| s.native().is_none())

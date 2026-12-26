@@ -12,7 +12,7 @@ use ardia_omnibox::suggest::{
 };
 use ardia_omnibox::suggest_pace::SuggestPacer;
 use ardia_omnibox::url::{InputKind as InnerKind, classify, resolve_input};
-use ardia_omnibox::{Millis, TabId};
+use ardia_omnibox::{Millis, TabId, text_to_suggest_for};
 use parking_lot::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::cancel::CancelToken;
@@ -519,7 +519,8 @@ impl Omnibox {
     #[must_use]
     pub fn remote_request(&self, query: String) -> Option<String> {
         let omnibox = &self.inner.omnibox;
-        let request = omnibox.config().engine.suggest_request(&query)?;
+        let text = text_to_suggest_for(&query)?;
+        let request = omnibox.config().engine.suggest_request(text)?;
         let resting = omnibox
             .suggest_pacer
             .lock()

@@ -99,7 +99,7 @@ fun SyncCodeScanner(sync: AndroidSync, onDone: () -> Unit) {
                     ) {
                         com.ardia.android.ui.Symbol(ArdiaSymbols.xmark, tint = Color.White)
                     }
-                    Text("Scan the code on your Mac", style = MaterialType.titleMedium, color = Color.White)
+                    Text("Scan the code on your computer", style = MaterialType.titleMedium, color = Color.White)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when (access) {

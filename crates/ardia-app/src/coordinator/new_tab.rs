@@ -9,6 +9,28 @@ pub(super) fn dispatch_from_ui(app: &AppCoordinator, action: Action) {
     dispatch(app, action);
 }
 
+pub(super) fn dispatch_batch(app: &AppCoordinator, actions: Vec<Action>) {
+    let before = app.shown_state();
+    let has_restore = actions
+        .iter()
+        .any(|action| matches!(action, Action::RestoreClosed { .. }));
+    if app.store.dispatch_batch(actions).is_ok() && has_restore {
+        let after = app.shown_state();
+        let mut profiles = std::collections::HashSet::new();
+        for (id, tab) in after.tabs.iter() {
+            if !before.tabs.contains_key(id) {
+                profiles.insert(tab.profile_id.clone());
+            }
+        }
+        for profile in &profiles {
+            app.clear_profile_failures(profile);
+        }
+        if !profiles.is_empty() && app.side.is_owner() && app.is_started() {
+            app.reconcile();
+        }
+    }
+}
+
 pub(super) fn dispatch(app: &AppCoordinator, action: Action) {
     if let Action::ActivateTab { tab } = &action {
         crate::launch_journey::note_switch_asked(&app.store.snapshot(), tab);

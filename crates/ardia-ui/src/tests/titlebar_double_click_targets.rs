@@ -419,6 +419,60 @@ fn double_clicking_the_top_of_the_page_never_zooms(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_plate_behind_the_corner_buttons_moves_the_window_and_never_zooms(cx: &mut TestAppContext) {
+    use super::corner_plate_overlays::Drawn;
+    let _windows = Drawn::on(ardia_state::shortcuts::Platform::Windows, None);
+    let sharing = super::sharing::on("corner-plate-drag");
+    let browser = open(cx, &LAYOUTS[2]);
+    browser.update(cx, |view, window, cx| {
+        view.handle(crate::msg::Msg::command("toggleSidebar"), window, cx);
+        view.snap_dock(0.0);
+    });
+    browser.redraw(cx);
+    let plate = browser.drawn(cx, "caption-corner-plate");
+    let buttons = ["caption-minimize", "caption-maximize", "caption-close"]
+        .map(|selector| browser.drawn(cx, selector));
+    let middle = plate.center().y;
+    let mut spots = vec![
+        point(plate.center().x, plate.top() + px(EDGE)),
+        point(plate.center().x, plate.bottom() - px(EDGE)),
+    ];
+    spots.extend(
+        buttons
+            .windows(2)
+            .map(|pair| point((pair[0].right() + pair[1].left()) / 2.0, middle)),
+    );
+    let _ = sharing.taken("window_drags_native");
+    for at in spots {
+        let mut visual = browser.visual(cx);
+        visual.simulate_mouse_move(at, None, Modifiers::none());
+        assert_eq!(
+            visual.window_control_under_mouse(),
+            None,
+            "{at:?} must not be a native caption, whose double-click Windows turns into a zoom"
+        );
+        assert_eq!(double_click_zooms(&browser, cx, at), 0, "{at:?}");
+        assert_eq!(
+            sharing.taken("window_drags_native"),
+            2,
+            "each press on the plate at {at:?} hands the move to the system"
+        );
+    }
+    for button in buttons {
+        browser.visual(cx).simulate_mouse_down(
+            button.center(),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        assert_eq!(
+            sharing.taken("window_drags_native"),
+            0,
+            "a press on the button at {button:?} never moves the window"
+        );
+    }
+}
+
+#[gpui::test]
 fn double_clicking_the_empty_top_bar_band_still_zooms_once(cx: &mut TestAppContext) {
     for layout in LAYOUTS
         .iter()

@@ -1,11 +1,13 @@
 ---
 import { bench } from "../../data/bench";
-import { mac, powerNote } from "../../data/speed";
+import { cpu, mac, memory, powerNote } from "../../data/speed";
 import { pagePath } from "../../data/site";
+
+const manyTabs = [memory.holds && "Memory", cpu.holds && "CPU"].filter(Boolean).join(" and ");
 ---
 
 <p class="method">
-  <span>Medians on one {mac}. {bench?.dated ?? bench?.versions}. Memory and CPU with 20 copies of one test page open. Power is the browser alone, on an {powerNote.mac} in {powerNote.month} with {powerNote.versions}.</span>
+  <span>Medians on one {mac}. {bench?.dated ?? bench?.versions}. {manyTabs && `${manyTabs} with 20 copies of one test page open. `}Power is the browser alone, on an {powerNote.mac} in {powerNote.month} with {powerNote.versions}.</span>
   <a class="link" href={pagePath("benchmarks")}>Every result, even the ones we lose</a>
 </p>
 

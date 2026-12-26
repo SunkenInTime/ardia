@@ -303,18 +303,18 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn person_pressed_page(&self, tab: &TabId) {
+    pub(crate) fn agent_just_pressed(&self, tab: &TabId) -> bool {
         let now = self.clock_now();
-        let collapsed = {
-            let mut bridge = self.bridge.lock();
-            let echo = bridge
-                .handoffs
-                .input(tab)
-                .and_then(|input| input.at)
-                .is_some_and(|at| now.saturating_duration_since(at) < AGENT_ECHO);
-            !echo && bridge.handoffs.collapse(tab, None)
-        };
-        if collapsed {
+        self.bridge
+            .lock()
+            .handoffs
+            .input(tab)
+            .and_then(|input| input.at)
+            .is_some_and(|at| now.saturating_duration_since(at) < AGENT_ECHO)
+    }
+
+    pub(crate) fn person_pressed_page(&self, tab: &TabId) {
+        if !self.agent_just_pressed(tab) && self.bridge.lock().handoffs.collapse(tab, None) {
             ardia_telemetry::counts::count("cli_handoff_page_collapses");
             self.signal.emit(HostTopics::PAGE);
         }

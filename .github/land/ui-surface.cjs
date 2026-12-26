@@ -373,10 +373,6 @@ function parseUnifiedDiff(diffText) {
   return files;
 }
 
-function analyzeDiff(diffText) {
-  return analyzeFiles(parseUnifiedDiff(diffText));
-}
-
 function readGitDiff(range, cwd = process.cwd()) {
   if (typeof range !== "string" || !range || range.startsWith("-")) {
     throw new Error(`Invalid git diff range: ${String(range)}`);
@@ -520,7 +516,6 @@ module.exports = {
   parsePatchLines,
   parseUnifiedDiff,
   analyzeFiles,
-  analyzeDiff,
   readGitDiff,
   runCli,
 };

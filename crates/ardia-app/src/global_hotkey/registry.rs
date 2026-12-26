@@ -153,27 +153,42 @@ impl<H: Copy + PartialEq> Registry<H> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Presses {
     held: [bool; 2],
-    released_at: [Option<u64>; 2],
 }
 
 impl Presses {
-    pub fn pressed(&mut self, role: HotKeyRole, at: u64) -> bool {
-        let i = role.index();
-        let repeat = self.held[i] || self.released_at[i] == Some(at);
-        self.held[i] = true;
-        !repeat
+    pub fn pressed(&mut self, role: HotKeyRole) -> bool {
+        !std::mem::replace(&mut self.held[role.index()], true)
     }
 
-    pub fn released(&mut self, role: HotKeyRole, at: u64) {
-        let i = role.index();
-        self.held[i] = false;
-        self.released_at[i] = Some(at);
+    pub fn released(&mut self, role: HotKeyRole) {
+        self.held[role.index()] = false;
     }
 
     pub fn forget(&mut self, role: HotKeyRole) {
-        let i = role.index();
-        self.held[i] = false;
-        self.released_at[i] = None;
+        self.released(role);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TimedPresses {
+    presses: Presses,
+    released_at: [Option<u64>; 2],
+}
+
+impl TimedPresses {
+    pub fn pressed(&mut self, role: HotKeyRole, at: u64) -> bool {
+        let autorepeat = self.released_at[role.index()] == Some(at);
+        self.presses.pressed(role) && !autorepeat
+    }
+
+    pub fn released(&mut self, role: HotKeyRole, at: u64) {
+        self.presses.released(role);
+        self.released_at[role.index()] = Some(at);
+    }
+
+    pub fn forget(&mut self, role: HotKeyRole) {
+        self.presses.forget(role);
+        self.released_at[role.index()] = None;
     }
 }
 
@@ -274,7 +289,7 @@ mod model {
 #[cfg(kani)]
 mod proofs {
     use super::model::{Os, chord, holds};
-    use super::{Claim, HotKeyRole, HotKeys, Presses, Registry};
+    use super::{Claim, HotKeyRole, HotKeys, Presses, Registry, TimedPresses};
 
     fn any_chord() -> Option<super::Chord> {
         let pick: u8 = kani::any();
@@ -319,9 +334,30 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(7)]
+    fn without_times_a_press_fires_exactly_when_the_key_was_up() {
+        let mut presses = Presses::default();
+        let mut down = [false; 2];
+        for _ in 0..6 {
+            let role = if kani::any() {
+                HotKeyRole::Little
+            } else {
+                HotKeyRole::Search
+            };
+            if kani::any() {
+                assert!(presses.pressed(role) != down[role.index()]);
+                down[role.index()] = true;
+            } else {
+                presses.released(role);
+                down[role.index()] = false;
+            }
+        }
+    }
+
+    #[kani::proof]
     #[kani::unwind(5)]
     fn a_held_key_fires_once_until_a_real_release() {
-        let mut presses = Presses::default();
+        let mut presses = TimedPresses::default();
         let mut fired_since_release = false;
         for _ in 0..4 {
             let at: u64 = kani::any();
@@ -345,7 +381,7 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::model::{Os, chord, holds};
-    use super::{Claim, GlobalShortcut, HotKeyRole, HotKeys, Presses, Registry};
+    use super::{Claim, GlobalShortcut, HotKeyRole, HotKeys, Presses, Registry, TimedPresses};
 
     #[derive(Clone, Copy, Debug)]
     enum Step {
@@ -513,8 +549,21 @@ mod tests {
     }
 
     #[test]
-    fn autorepeat_fires_once_per_real_press() {
+    fn without_times_every_press_after_a_release_fires_and_a_held_key_fires_once() {
         let mut presses = Presses::default();
+        for _ in 0..3 {
+            assert!(presses.pressed(HotKeyRole::Search));
+            assert!(!presses.pressed(HotKeyRole::Search));
+            assert!(presses.pressed(HotKeyRole::Little));
+            presses.released(HotKeyRole::Search);
+            assert!(!presses.pressed(HotKeyRole::Little));
+            presses.forget(HotKeyRole::Little);
+        }
+    }
+
+    #[test]
+    fn autorepeat_fires_once_per_real_press() {
+        let mut presses = TimedPresses::default();
         assert!(presses.pressed(HotKeyRole::Little, 10));
         assert!(!presses.pressed(HotKeyRole::Little, 11));
         presses.released(HotKeyRole::Little, 12);

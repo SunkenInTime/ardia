@@ -1,21 +1,27 @@
-use ardia_engine::{BrowsingDataKind, Services};
+use ardia_engine::{BrowsingDataKind, Reply, Services};
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
+use ardia_state::closed::{Removed, forget_removed_pages};
+use ardia_state::history::History;
 use ardia_ui::ClearBrowsingData;
 use futures::channel::oneshot;
 
 use crate::coordinator::AppCoordinator;
 
-pub fn browsing_data_kinds(request: &ClearBrowsingData) -> Vec<BrowsingDataKind> {
-    let mut kinds = Vec::new();
-    if request.history {
-        kinds.push(BrowsingDataKind::History);
+pub(super) const HISTORY_KINDS: [BrowsingDataKind; 2] =
+    [BrowsingDataKind::History, BrowsingDataKind::Downloads];
+pub(super) const SITE_DATA_KINDS: [BrowsingDataKind; 2] =
+    [BrowsingDataKind::SiteData, BrowsingDataKind::Cache];
+
+async fn refused(what: &str, reply: Option<Reply<()>>) -> bool {
+    let Some(reply) = reply else {
+        return false;
+    };
+    let problem = reply.await.err();
+    if let Some(problem) = &problem {
+        log::warn!("{what} wasn't cleared: {problem}");
     }
-    if request.site_data {
-        kinds.push(BrowsingDataKind::SiteData);
-        kinds.push(BrowsingDataKind::Cache);
-    }
-    kinds
+    problem.is_some()
 }
 
 impl AppCoordinator {
@@ -74,14 +80,79 @@ impl AppCoordinator {
         reply
     }
 
+    pub(crate) fn forget_closed_pages(&self, profile: &ProfileId, removed: Removed<'_>) {
+        let syncs = crate::sync_engine::ui_bridge::open_tabs_sync(self);
+        self.store().edit(|state| {
+            let mut next = state.clone();
+            forget_removed_pages(&mut next, profile, removed, &syncs).then_some((next, ()))
+        });
+    }
+
+    pub(crate) fn forget_closed_pages_deleted_by(&self, action: &Action) {
+        match action {
+            Action::RemoveHistory { profile, url } => {
+                self.forget_closed_pages(profile, Removed::Pages(std::slice::from_ref(url)));
+            }
+            Action::RemoveHistoryPages { profile, urls } => {
+                self.forget_closed_pages(profile, Removed::Pages(urls));
+            }
+            _ => {}
+        }
+    }
+
+    fn forget_cleared_closed_pages(
+        &self,
+        profile: &ProfileId,
+        request: &ClearBrowsingData,
+        before: Option<&History>,
+    ) {
+        if request.history {
+            let removed = Removed::Visited {
+                since: request.since,
+                until: request.started_at,
+                before,
+            };
+            self.forget_closed_pages(profile, removed);
+            self.store().flush_soon();
+        }
+    }
+
+    fn forget_download_addresses(
+        &self,
+        profile: &ProfileId,
+        engine_profile: &str,
+        request: &ClearBrowsingData,
+        until: Option<ardia_state::Millis>,
+    ) {
+        if request.history && !profile.is_incognito() {
+            self.dispatch_quietly(Action::ClearDownloadAddresses {
+                engine_profile: engine_profile.to_owned(),
+                since: request.since,
+                until,
+            });
+            self.store().flush_soon();
+        }
+    }
+
+    pub(super) async fn engine_events_applied(me: &std::sync::Weak<Self>) {
+        let (done, applied) = oneshot::channel();
+        let Some(app) = me.upgrade() else {
+            return;
+        };
+        app.post_effect_under(crate::counted::token(), move |_| {
+            let _ = done.send(());
+        });
+        drop(app);
+        let _ = applied.await;
+    }
+
     pub fn clear_browsing_data_for(
         &self,
         profile: ProfileId,
         request: ClearBrowsingData,
     ) -> oneshot::Receiver<bool> {
         let (answer, reply) = oneshot::channel();
-        let kinds = browsing_data_kinds(&request);
-        if kinds.is_empty() {
+        if !request.history && !request.site_data {
             let _ = answer.send(false);
             return reply;
         }
@@ -93,7 +164,7 @@ impl AppCoordinator {
             return reply;
         }
         let carry_profile = self.store().snapshot().engine_profile(&profile);
-        let change = self.begin_site_change();
+        let change = self.begin_clear_in(&carry_profile);
         let holds_carries = request.site_data || request.history;
         let carries_settled =
             holds_carries.then(|| crate::webkit::site_data::begin_site_data_clear(&carry_profile));
@@ -127,6 +198,7 @@ impl AppCoordinator {
             site_data: false,
             history: false,
         });
+        let visits = self.store().snapshot().history_of(&profile).cloned();
         let since = request.since.map(|ms| ms as f64);
         let me = self.weak();
         let consent = crate::counted::token();
@@ -137,9 +209,17 @@ impl AppCoordinator {
                 Some(settled) => settled.await,
                 None => true,
             };
-            let cleared = engine_side.map(|(engine, engine_profile)| {
-                engine.clear_browsing_data(engine_profile, &kinds, since)
-            });
+            if let Some(me) = me.upgrade() {
+                me.forget_download_addresses(&profile, &carry_profile, &request, None);
+            }
+            let ask = |wanted: bool, kinds: &[BrowsingDataKind]| {
+                let (engine, engine_profile) = engine_side.as_ref().filter(|_| wanted)?;
+                Some(engine.clear_browsing_data(*engine_profile, kinds, since))
+            };
+            let history_reply = ask(request.history, &HISTORY_KINDS);
+            let site_data_reply = ask(request.site_data, &SITE_DATA_KINDS);
+            let engine_asked = engine_side.is_some();
+            drop(engine_side);
             let mut webkit_cleared = true;
             if let Some(webkit_profile) = webkit_profile {
                 let (finished, cleared_webkit) = oneshot::channel();
@@ -167,36 +247,40 @@ impl AppCoordinator {
                     1,
                 );
             }
-            let engine_cleared = match cleared {
-                Some(cleared) => Some(
-                    cleared
-                        .await
-                        .inspect_err(|problem| {
-                            log::warn!("browsing data wasn't cleared: {problem}")
-                        })
-                        .is_ok(),
-                ),
-                None => None,
-            };
+            let history_refused = refused("history", history_reply).await;
+            let site_data_refused = refused("site data", site_data_reply).await;
+            if history_refused {
+                Self::engine_events_applied(&me).await;
+                if let Some(me) = me.upgrade() {
+                    let kept = Action::KeepDownloadAddresses(carry_profile.clone(), request.since);
+                    me.dispatch_quietly(kept);
+                    me.store().flush_soon();
+                }
+            } else if let Some(me) = me.upgrade() {
+                let ended = ardia_state::store::now_ms();
+                me.forget_download_addresses(&profile, &carry_profile, &request, Some(ended));
+            }
             if let Some(guard) = clear_guard.as_mut() {
                 guard.finish(request.site_data, request.history);
             }
             if request.history
-                && engine_cleared != Some(false)
+                && !history_refused
                 && let Some(me) = me.upgrade()
             {
+                me.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
                 me.dispatch_quietly(Action::ClearHistory {
                     profile,
                     since: request.since,
                     until: request.started_at,
                 });
+                me.store().flush_soon();
             }
             let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {
                 Some(cleared) => cleared.await.unwrap_or(false),
                 None => false,
             };
-            let complete = engine_cleared != Some(false) && !held_back && icons_cleared;
-            if engine_cleared.is_some() {
+            let complete = !history_refused && !site_data_refused && !held_back && icons_cleared;
+            if engine_asked {
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
                     if complete {

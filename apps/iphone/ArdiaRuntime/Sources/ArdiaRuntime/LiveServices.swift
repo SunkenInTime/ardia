@@ -81,13 +81,13 @@ public final class LiveServices {
       downloadsDirectory: DownloadCenter.standardDirectory(),
       actions: LibraryActions(
         cancelDownload: { [weak web] id in web?.downloads.cancel(activityID: id) },
-        retryDownload: { [weak model] url in
-          guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
-          model.openPage(validated)
+        retryDownload: { [weak web, weak model] id, url in
+          guard let model, let web else { return false }
+          return LiveLibrarySource.retryDownload(id, from: url, model: model, web: web)
         },
         retryPrivateDownload: { [weak web, weak model] id in
-          guard let model, let downloads = web?.downloads else { return false }
-          return LiveLibrarySource.retryPrivateDownload(id, model: model, downloads: downloads)
+          guard let model, let web else { return false }
+          return LiveLibrarySource.retryPrivateDownload(id, model: model, web: web)
         },
         bookmarks: { [weak sync, weak deckSource] in
           guard let profiles = sync?.view?.profiles else { return nil }
@@ -139,7 +139,7 @@ public final class LiveServices {
     web.hiddenElements = LiveHiddenElements(runtime: runtime)
     web.sites = sites
     web.configureWebView = { [weak nightShade] webView, isPrivate in
-      nightShade?.install(in: webView, isPrivate: isPrivate)
+      nightShade?.install(in: webView, host: nil, isPrivate: isPrivate)
     }
     web.prepareNavigation = { [weak nightShade] webView, host, isPrivate in
       nightShade?.prepare(webView, host: host, isPrivate: isPrivate)
@@ -159,7 +159,9 @@ public final class LiveServices {
     watchChosenLook()
     watchTabsInUse()
     watchArchiveInterval()
-    web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
+    web.downloads.observer = recorder
+    LiveLibrarySource.clearsUpRetries(of: web, in: runtime, recorder: recorder)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
     settings.hooks = SettingsHooks(
@@ -375,6 +377,7 @@ public final class LiveServices {
     guard !Task.isCancelled, isCurrent() else { return false }
     services?.nightShade.forgetTones()
     let icons = await FaviconLoader.shared.forget()
+    guard !Task.isCancelled, isCurrent() else { return false }
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     guard !Task.isCancelled, isCurrent() else { return false }
     let widgets = await services?.forgetWidgetTabs() ?? true

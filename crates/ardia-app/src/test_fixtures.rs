@@ -66,6 +66,28 @@ pub(crate) fn link_brings_ardia_forward(
 
 const MOST_UPDATES_DELIVERED_AT_THE_END: usize = 10_000;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptIn {
+    Missing,
+    Taken,
+    Used,
+}
+
+thread_local! {
+    static OPT_IN: std::cell::Cell<OptIn> = const { std::cell::Cell::new(OptIn::Missing) };
+}
+
+pub(crate) fn app_starts() {
+    if !gpui::test_is_running() {
+        return;
+    }
+    assert!(
+        OPT_IN.get() != OptIn::Missing,
+        "a #[gpui::test] that starts the app calls AppThreads::may_wake_windows(cx) first, or one of the app's threads fails it at random"
+    );
+    OPT_IN.set(OptIn::Used);
+}
+
 #[must_use = "window updates left waiting are delivered when this is dropped"]
 pub(crate) struct AppThreads(gpui::TestDispatcher);
 
@@ -74,7 +96,14 @@ impl AppThreads {
         cx.executor().allow_parking();
         cx.executor().forbid_parking();
         crate::calendar::keep_off_unless_running();
+        OPT_IN.set(OptIn::Taken);
         Self(cx.dispatcher.clone())
+    }
+
+    fn without_an_app(cx: &gpui::TestAppContext) -> Self {
+        let threads = Self::may_wake_windows(cx);
+        OPT_IN.set(OptIn::Used);
+        threads
     }
 
     fn deliver_waiting_updates(&self) -> Result<(), usize> {
@@ -92,14 +121,27 @@ impl AppThreads {
     }
 }
 
+struct OptInEnds;
+
+impl Drop for OptInEnds {
+    fn drop(&mut self) {
+        OPT_IN.set(OptIn::Missing);
+    }
+}
+
 impl Drop for AppThreads {
     fn drop(&mut self) {
+        let _ends = OptInEnds;
         if std::thread::panicking() {
             return;
         }
         if let Err(waiting) = self.deliver_waiting_updates() {
             panic!("the test ended with {waiting} window updates still waiting");
         }
+        assert!(
+            OPT_IN.get() == OptIn::Used,
+            "AppThreads::may_wake_windows turns GPUI's thread check off, so only a test that starts the app may call it"
+        );
     }
 }
 
@@ -133,7 +175,7 @@ mod tests {
 
     #[gpui::test]
     fn a_signal_from_an_app_thread_updates_the_window_on_its_own_thread(cx: &mut TestAppContext) {
-        let _threads = AppThreads::may_wake_windows(cx);
+        let _threads = AppThreads::without_an_app(cx);
         let signal = HostSignal::new();
         let window = cx.add_window(|window, cx| Listening {
             _link: HostLink::new(
@@ -164,7 +206,7 @@ mod tests {
 
     #[gpui::test(iterations = 20)]
     fn updates_from_an_app_thread_arrive_in_the_order_they_were_sent(cx: &mut TestAppContext) {
-        let _threads = AppThreads::may_wake_windows(cx);
+        let _threads = AppThreads::without_an_app(cx);
         let arrived = Rc::new(RefCell::new(Vec::new()));
         let senders: Vec<oneshot::Sender<()>> = (0..20)
             .map(|sent| {
@@ -193,7 +235,7 @@ mod tests {
 
     #[gpui::test]
     fn updates_left_at_the_end_are_delivered_or_reported(cx: &mut TestAppContext) {
-        let threads = AppThreads::may_wake_windows(cx);
+        let threads = AppThreads::without_an_app(cx);
         let delivered = Rc::new(Cell::new(false));
         let seen = Rc::clone(&delivered);
         cx.spawn(async move |_| seen.set(true)).detach();
@@ -221,5 +263,64 @@ mod tests {
             message.downcast_ref::<String>().map(String::as_str),
             Some("the test ended with 1 window updates still waiting")
         );
+    }
+
+    fn failure(run: impl FnOnce()) -> String {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        let message = ended.expect_err("it fails");
+        message
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                message
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_owned())
+            })
+            .expect("a message")
+    }
+
+    #[gpui::test]
+    fn an_app_started_without_the_opt_in_fails_every_time(cx: &mut TestAppContext) {
+        use crate::tab_lifecycle::tests::World;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let start = || drop(World::new(0));
+        for _ in 0..2 {
+            assert!(failure(start).contains("may_wake_windows(cx) first"));
+        }
+        let threads = AppThreads::may_wake_windows(cx);
+        start();
+        drop(threads);
+        assert!(failure(start).contains("may_wake_windows(cx) first"));
+    }
+
+    #[gpui::test]
+    fn an_app_started_by_the_last_updates_is_still_opted_in(cx: &mut TestAppContext) {
+        use crate::tab_lifecycle::tests::World;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let threads = AppThreads::may_wake_windows(cx);
+        let started = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&started);
+        cx.spawn(async move |_| {
+            drop(World::new(0));
+            seen.set(true);
+        })
+        .detach();
+        assert!(!started.get());
+        drop(threads);
+        assert!(started.get());
+        assert!(failure(|| drop(World::new(0))).contains("may_wake_windows(cx) first"));
+    }
+
+    #[gpui::test]
+    fn an_opt_in_that_starts_no_app_fails(cx: &mut TestAppContext) {
+        let threads = AppThreads::may_wake_windows(cx);
+        assert!(failure(|| drop(threads)).contains("only a test that starts the app"));
+    }
+
+    #[test]
+    fn a_test_without_windows_starts_the_app_freely() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        assert!(!gpui::test_is_running());
+        drop(crate::tab_lifecycle::tests::World::new(0));
     }
 }

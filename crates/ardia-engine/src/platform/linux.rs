@@ -2,6 +2,7 @@
 pub mod linux;
 
 pub(crate) const XDG_ACTIVATION: bool = true;
+pub(crate) const LINK_WITHOUT_FOCUS: crate::LinkActivation = crate::LinkActivation::Background;
 
 #[cfg(test)]
 mod tests {

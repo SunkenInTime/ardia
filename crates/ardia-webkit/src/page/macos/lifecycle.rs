@@ -95,6 +95,14 @@ pub(super) fn still_idle(web: &WKWebView) -> bool {
     shown_address(web).is_none() && !still_loading(web)
 }
 
+pub(super) fn has_document(web: &WKWebView) -> bool {
+    if !responds(web, sel!(_committedURL)) {
+        return !still_idle(web);
+    }
+    let committed: Option<Retained<NSURL>> = unsafe { msg_send![web, _committedURL] };
+    committed.is_some()
+}
+
 pub(super) fn start_loading(web: &WKWebView, url: &str) -> Option<Retained<WKNavigation>> {
     if url.is_empty() {
         return None;
@@ -159,7 +167,13 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
             .filter(|_| spec.history == crate::page::OpeningHistory::Saved),
         url: spec.url.clone(),
     };
-    let ticket = (!plan.url.is_empty()).then(|| delegate.ivars().first_load.arm());
+    let ticket = (!plan.url.is_empty()).then(|| {
+        delegate
+            .ivars()
+            .asked_address
+            .replace(Some(plan.url.clone()));
+        delegate.ivars().first_load.arm()
+    });
     let handle = handle_of(&web);
     let first = Weak::from_retained(&web);
     PAGES.with(|pages| {
@@ -223,6 +237,7 @@ impl FirstLoadTarget for OpeningPage {
     fn restore(&self, state: &[u8]) -> bool {
         let restored = apply_history(&self.web, state);
         if restored && let Some(delegate) = delegate_of(&self.tab) {
+            delegate.ivars().asked_address.take();
             note_asked(&delegate, Some(committed_url(&self.web)));
             note_restoring(&delegate);
             delegate.emit(WebKitEvent::HistoryRestored(pages_before(&self.tab)));
@@ -360,22 +375,17 @@ pub fn drop_held(held: &str) {
     }
 }
 
-fn retire(page: Page) {
+pub(super) fn retire(page: Page) {
     for decision in page.delegate.ivars().held_decisions.take() {
         decision.cancel();
     }
     page.delegate.ivars().first_load.close_page();
     answer_popup_decisions_of(&page.delegate);
-    cancel_history_save(&page.delegate);
-    save_history_now(&page.delegate);
+    let_go_of_tab(&page.delegate);
     forget_safety(&page.delegate);
     forget_external_asks_for_delegate(&page.delegate);
     if let Some(host) = crate::host::current() {
         host.retired(handle_of(&page.web));
-    }
-    if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
-        crate::page_events::forget_security(tab);
-        drop_capture_requests(tab);
     }
     page.delegate.unwatch(&page.web);
     unsafe {
@@ -383,10 +393,9 @@ fn retire(page: Page) {
             let _: () = msg_send![&*page.web, _setFindDelegate: None::<&AnyObject>];
         }
         page.web.setNavigationDelegate(None);
-        page.web.setUIDelegate(None);
         page.web.stopLoading();
-        page.web.pauseAllMediaPlaybackWithCompletionHandler(None);
     }
+    quiet(&page.web);
     exit_fullscreen_view(&page.web);
     end_page(&page.web);
     page.web.removeFromSuperview();
@@ -396,25 +405,8 @@ fn retire(page: Page) {
     }
 }
 
-fn capturing(web: &WKWebView) -> bool {
-    unsafe {
-        let camera: isize = if responds(web, sel!(cameraCaptureState)) {
-            msg_send![web, cameraCaptureState]
-        } else {
-            0
-        };
-        let microphone: isize = if responds(web, sel!(microphoneCaptureState)) {
-            msg_send![web, microphoneCaptureState]
-        } else {
-            0
-        };
-        let display: isize = if responds(web, sel!(_displayCaptureState)) {
-            msg_send![web, _displayCaptureState]
-        } else {
-            0
-        };
-        camera != 0 || microphone != 0 || display != 0
-    }
+pub fn is_capturing(tab: &TabId) -> bool {
+    with_page(tab, |page| capturing(&page.web)).unwrap_or(false)
 }
 
 fn end_page(web: &WKWebView) {
@@ -422,22 +414,7 @@ fn end_page(web: &WKWebView) {
     PLAIN_ESCAPE_PENDING.with(|pending| {
         pending.borrow_mut().remove(&key);
     });
-    if capturing(web) {
-        ardia_telemetry::counts::count("webkit_captures_stopped_on_close");
-    }
     unsafe {
-        let none = std::ptr::null::<AnyObject>();
-        if responds(web, sel!(_stopMediaCapture)) {
-            let _: () = msg_send![web, _stopMediaCapture];
-        } else {
-            if responds(web, sel!(setCameraCaptureState:completionHandler:)) {
-                let _: () = msg_send![web, setCameraCaptureState: 0isize, completionHandler: none];
-            }
-            if responds(web, sel!(setMicrophoneCaptureState:completionHandler:)) {
-                let _: () =
-                    msg_send![web, setMicrophoneCaptureState: 0isize, completionHandler: none];
-            }
-        }
         if responds(web, sel!(_close)) {
             let _: () = msg_send![web, _close];
         }
@@ -537,7 +514,14 @@ pub fn drain_on_exit() {
                 .collect()
         })
         .unwrap_or_default();
-    for page in pages.into_iter().chain(held).chain(retiring) {
+    let left: Vec<Page> = LEFT
+        .try_with(|left| {
+            std::mem::take(&mut *left.borrow_mut())
+                .into_values()
+                .collect()
+        })
+        .unwrap_or_default();
+    for page in pages.into_iter().chain(held).chain(retiring).chain(left) {
         retire(page);
     }
     let leftover_safety: Vec<Safety> = SAFETY

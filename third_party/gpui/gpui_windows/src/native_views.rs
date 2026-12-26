@@ -8,9 +8,9 @@ use std::{
 };
 
 use gpui::{
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
-    NativeViewDevicePlacement as NativeViewPlacement, NativeViewId, NavigationDirection, Pixels,
-    PlatformInput, Point, Scene,
+    HoveredPage, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    NativeViewDevicePlacement as NativeViewPlacement, NativeViewId, NativeViewPointerEvent,
+    NavigationDirection, Pixels, PlatformInput, Point, Scene,
 };
 use windows::{
     Win32::{
@@ -44,6 +44,7 @@ pub(crate) struct NativeViews {
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
     focused: Cell<Option<NativeViewId>>,
+    page_under_pointer: Cell<HWND>,
     buttons_pressed_in_view: RefCell<Vec<MouseButton>>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
@@ -677,6 +678,19 @@ impl WindowsWindowInner {
                 }
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn handle_page_pointer(&self, page: WPARAM) -> Option<isize> {
+        self.pointer_over_page(HWND(page.0 as *mut c_void));
+        Some(0)
+    }
+
+    pub(crate) fn pointer_over_page(&self, page: HWND) {
+        if self.native_views.page_under_pointer.replace(page) != page {
+            self.dispatch_input(PlatformInput::NativeViewPointer(NativeViewPointerEvent {
+                page: (!page.is_invalid()).then_some(HoveredPage::AtCursor),
+            }));
         }
     }
 

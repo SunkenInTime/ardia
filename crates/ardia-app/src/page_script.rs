@@ -229,6 +229,10 @@ fn refused(body: &str) -> Option<LocalBoxFuture<'static, Option<Value>>> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn has_loaded_page(&self, tab: &TabId) -> bool {
+        page::has(tab) || self.engine_tab(tab).is_some()
+    }
+
     pub(crate) fn evaluate_page(
         &self,
         tab: &TabId,
@@ -325,6 +329,58 @@ mod tests {
             }
         }
         found
+    }
+
+    #[test]
+    fn only_a_bookmarklet_the_person_starts_reaches_a_webkit_pages_own_world() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        let naming = |name: &str| {
+            let mut found: Vec<String> = files
+                .iter()
+                .filter(|file| !file.ends_with("page_script.rs"))
+                .filter(|file| std::fs::read_to_string(file).is_ok_and(|text| names(&text, name)))
+                .map(|file| {
+                    let name = file.strip_prefix(&root).unwrap_or(file);
+                    name.to_string_lossy().replace('\\', "/")
+                })
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(naming("run_bookmarklet"), ["bookmark_actions.rs"]);
+        assert_eq!(
+            naming("run_bookmarklet_in"),
+            [
+                "bookmark_actions.rs",
+                "coordinator/host_commands.rs",
+                "scripting.rs"
+            ],
+            "where it is written, a bookmark the person opens, and AppleScript behind its own setting"
+        );
+    }
+
+    fn names(text: &str, name: &str) -> bool {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == name)
+    }
+
+    #[test]
+    fn any_spelling_of_a_call_names_the_bookmarklet_runner() {
+        for call in [
+            "app.run_bookmarklet_in(&tab, url)",
+            "AppCoordinator::run_bookmarklet_in(&app, &tab, url)",
+            "app\n    .run_bookmarklet_in (&tab, url)",
+            "let run = AppCoordinator::run_bookmarklet_in;",
+        ] {
+            assert!(names(call, "run_bookmarklet_in"), "{call}");
+            assert!(!names(call, "run_bookmarklet"), "{call}");
+        }
+        assert!(names(
+            "use page::{run_bookmarklet as run};",
+            "run_bookmarklet"
+        ));
     }
 
     #[test]

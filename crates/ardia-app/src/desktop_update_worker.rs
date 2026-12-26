@@ -1,6 +1,7 @@
 use std::fs::OpenOptions;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use ardia_ui::host::UpdateChannel;
 use ardia_update_core::SHA256_BYTES;
@@ -103,8 +104,17 @@ pub(crate) fn download_signed(
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct Check {
+    pub(crate) wanted: bool,
+    pub(crate) read_until: Option<Instant>,
+    pub(crate) undelivered: bool,
+    pub(crate) lost: bool,
+}
+
 pub(crate) struct WorkerState<R> {
     pub(crate) gate: Gate,
+    pub(crate) check: Check,
     pub(crate) ready: Option<(UpdateChannel, R)>,
 }
 
@@ -112,6 +122,7 @@ impl<R> Default for WorkerState<R> {
     fn default() -> Self {
         Self {
             gate: Gate::default(),
+            check: Check::default(),
             ready: None,
         }
     }
@@ -124,7 +135,9 @@ struct SettlesOnDrop<R> {
 
 impl<R> Drop for SettlesOnDrop<R> {
     fn drop(&mut self) {
-        self.worker.0.lock().gate.settle_check(self.session);
+        if std::thread::panicking() {
+            self.worker.loses(self.session);
+        }
     }
 }
 
@@ -145,6 +158,10 @@ impl<R> Default for UpdateWorker<R> {
 impl<R> UpdateWorker<R> {
     pub(crate) fn busy(&self) -> bool {
         self.0.lock().gate.active != WorkerActivity::Idle
+    }
+
+    pub(crate) fn undelivered(&self) -> bool {
+        self.0.lock().check.undelivered
     }
 
     pub(crate) fn active_session(&self) -> Option<u64> {
@@ -169,6 +186,43 @@ impl<R> UpdateWorker<R> {
             .take_if(|(channel, ready)| forget(*channel, ready));
     }
 
+    pub(crate) fn join(&self, read_until: Option<Instant>) -> Option<u64> {
+        let mut state = self.0.lock();
+        if state.gate.checking_session().is_some() {
+            state.check.wanted = true;
+            state.check.read_until = state.check.read_until.or(read_until);
+        } else if !state.check.undelivered {
+            return None;
+        }
+        Some(state.gate.session)
+    }
+
+    pub(crate) fn read_until(&self) -> Option<Instant> {
+        self.0.lock().check.read_until
+    }
+
+    pub(crate) fn delivers(&self, session: u64) -> bool {
+        let mut state = self.0.lock();
+        let current = state.gate.session == session;
+        if current {
+            state.check.undelivered = false;
+        }
+        current
+    }
+
+    pub(crate) fn loses(&self, session: u64) {
+        let mut state = self.0.lock();
+        state.gate.settle_check(session);
+        if state.gate.session == session {
+            state.check.undelivered = false;
+            state.check.lost = true;
+        }
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        self.0.lock().check.lost
+    }
+
     pub(crate) fn start_session(
         &self,
         thread: &'static str,
@@ -183,7 +237,7 @@ impl<R> UpdateWorker<R> {
         })
     }
 
-    fn start_session_with(
+    pub(crate) fn start_session_with(
         &self,
         failure: &'static str,
         run: impl FnOnce(u64) + Send + 'static,
@@ -192,10 +246,14 @@ impl<R> UpdateWorker<R> {
     where
         R: Send + 'static,
     {
-        let session = self.0.lock().gate.admit_check()?;
+        let mut state = self.0.lock();
+        let session = state.gate.admit_check()?;
+        let before = std::mem::take(&mut state.check);
         if let Err(problem) = spawn(Box::new(move || run(session))) {
+            state.gate.unspawned_check(session);
+            state.check = before;
+            drop(state);
             log::warn!("[updater] {failure}: {problem}");
-            self.0.lock().gate.unspawned_check(session);
             return None;
         }
         Some(session)
@@ -205,7 +263,8 @@ impl<R> UpdateWorker<R> {
         &self,
         thread: &'static str,
         failure: &'static str,
-        run: impl FnOnce() -> V + Send + 'static,
+        fetch: bool,
+        run: impl FnMut(bool) -> V + Send + 'static,
         update: impl FnOnce(&V, &mut Option<(UpdateChannel, R)>) + Send + 'static,
         finish: impl FnOnce(u64, V) + Send + 'static,
     ) -> Option<u64>
@@ -213,12 +272,13 @@ impl<R> UpdateWorker<R> {
         R: Send + 'static,
         V: Send + 'static,
     {
-        self.start_session(thread, failure, self.settled(run, update, finish))
+        self.start_session(thread, failure, self.settled(fetch, run, update, finish))
     }
 
-    fn settled<V>(
+    pub(crate) fn settled<V>(
         &self,
-        run: impl FnOnce() -> V + Send + 'static,
+        mut fetch: bool,
+        mut run: impl FnMut(bool) -> V + Send + 'static,
         update: impl FnOnce(&V, &mut Option<(UpdateChannel, R)>) + Send + 'static,
         finish: impl FnOnce(u64, V) + Send + 'static,
     ) -> impl FnOnce(u64) + Send + 'static
@@ -232,12 +292,17 @@ impl<R> UpdateWorker<R> {
                 worker: worker.clone(),
                 session,
             };
-            let value = run();
-            {
+            let value = loop {
+                let value = run(fetch);
                 let mut state = worker.0.lock();
-                state.gate.settle_check(session);
-                update(&value, &mut state.ready);
-            }
+                if fetch || !state.check.wanted {
+                    state.gate.settle_check(session);
+                    state.check.undelivered = fetch;
+                    update(&value, &mut state.ready);
+                    break value;
+                }
+                fetch = true;
+            };
             drop(settles);
             finish(session, value);
         }
@@ -248,40 +313,70 @@ impl<R> UpdateWorker<R> {
 mod tests {
     use super::*;
 
-    fn run_here(job: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok();
-        Ok(())
+    fn run_here<R: Send + 'static>(
+        worker: &UpdateWorker<R>,
+        run: impl FnOnce(u64) + Send + 'static,
+    ) -> Option<u64> {
+        let mut started = None;
+        let session = worker.start_session_with("check", run, |job| {
+            started = Some(job);
+            Ok(())
+        });
+        if let Some(job) = started {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok();
+        }
+        session
     }
 
     #[test]
     fn a_check_that_panics_leaves_the_worker_idle_and_its_staged_update_in_place() {
         let worker: UpdateWorker<String> = UpdateWorker::default();
         let staged = worker.settled(
-            || "staged".to_owned(),
+            false,
+            |_| "staged".to_owned(),
             |value, slot| *slot = Some((UpdateChannel::Nightly, value.clone())),
             |_, _| {},
         );
-        let first = worker
-            .start_session_with("first", staged, run_here)
-            .expect("first check admitted");
+        let first = run_here(&worker, staged).expect("first check admitted");
         let panics = worker.settled(
-            || -> String { panic!("the check crashed") },
+            false,
+            |_| -> String { panic!("the check crashed") },
             |_, slot| *slot = None,
             |_, _| unreachable!("a crashed check never finishes"),
         );
-        let crashed = worker
-            .start_session_with("crashing", panics, run_here)
-            .expect("crashing check admitted");
+        let crashed = run_here(&worker, panics).expect("crashing check admitted");
         assert_ne!(crashed, first);
         assert!(!worker.busy(), "a crashed check must not wedge the worker");
         assert_eq!(worker.active_session(), None);
         assert_eq!(worker.current_session(), crashed);
+        assert!(worker.lost());
         assert_eq!(
             worker.ready(UpdateChannel::Nightly).as_deref(),
             Some("staged")
         );
         let next = worker.start_session_with("next", |_| {}, |_| Ok(()));
         assert_eq!(next, Some(crashed.wrapping_add(1)));
+        assert!(!worker.lost());
+    }
+
+    #[test]
+    fn a_click_after_the_answer_was_judged_still_gets_its_package() {
+        let worker: UpdateWorker<bool> = UpdateWorker::default();
+        let clicking = worker.clone();
+        let check = worker.settled(
+            false,
+            move |fetch| {
+                assert!(clicking.join(None).is_some());
+                fetch
+            },
+            |fetched, slot| *slot = Some((UpdateChannel::Stable, *fetched)),
+            |_, _| {},
+        );
+        let session = run_here(&worker, check);
+        assert_eq!(worker.ready(UpdateChannel::Stable), Some(true));
+        assert_eq!(worker.join(None), session);
+        assert!(worker.delivers(session.unwrap()));
+        assert_eq!(worker.join(None), None);
     }
 
     #[test]
@@ -292,7 +387,8 @@ mod tests {
             .begin(
                 "test-check-a",
                 "failed to start test check a",
-                || "ready".to_owned(),
+                false,
+                |_| "ready".to_owned(),
                 |value, slot| *slot = Some((UpdateChannel::Stable, value.clone())),
                 move |session, _| {
                     let _ = done_tx.send(session);
@@ -318,7 +414,8 @@ mod tests {
             .begin(
                 "test-check-c",
                 "failed to start test check c",
-                || "ready-c".to_owned(),
+                false,
+                |_| "ready-c".to_owned(),
                 |value, slot| *slot = Some((UpdateChannel::Stable, value.clone())),
                 move |session, _| {
                     let _ = done_c_tx.send(session);
@@ -331,6 +428,87 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_cannot_start_leaves_the_one_before_it_as_it_was() {
+        let worker: UpdateWorker<bool> = UpdateWorker::default();
+        let cannot_start = || {
+            let failed = worker.start_session_with(
+                "no thread",
+                |_| unreachable!("the thread never starts"),
+                |_| Err(std::io::Error::other("thread limit")),
+            );
+            assert_eq!(failed, None);
+            assert!(!worker.busy());
+        };
+        cannot_start();
+        assert!(!worker.undelivered() && !worker.lost());
+
+        let check = worker.settled(true, |fetch| fetch, |_, _| {}, |_, _| {});
+        let session = run_here(&worker, check);
+        assert!(worker.undelivered());
+        cannot_start();
+        assert!(worker.undelivered());
+        assert_eq!(
+            worker.join(None),
+            session,
+            "a click still gets the answer that waits to be delivered"
+        );
+        assert!(worker.delivers(session.unwrap()));
+        cannot_start();
+        assert_eq!(
+            worker.join(None),
+            None,
+            "a delivered answer stays delivered"
+        );
+
+        worker.loses(session.unwrap());
+        cannot_start();
+        assert!(worker.lost());
+    }
+
+    #[test]
+    fn nobody_sees_a_check_before_its_thread_has_started() {
+        type Meanwhile = fn(&UpdateWorker<bool>, u64) -> Option<u64>;
+        let meanwhile: [(Meanwhile, bool); 3] = [
+            (|worker, _| worker.join(None), true),
+            (
+                |worker, session| worker.delivers(session).then_some(session),
+                false,
+            ),
+            (
+                |worker, session| {
+                    worker.loses(session);
+                    worker.lost().then_some(session)
+                },
+                false,
+            ),
+        ];
+        for (meanwhile, still_waits) in meanwhile {
+            let worker: UpdateWorker<bool> = UpdateWorker::default();
+            let check = worker.settled(true, |fetch| fetch, |_, _| {}, |_, _| {});
+            let session = run_here(&worker, check).expect("a check");
+            let mut other = None;
+            let failed = worker.start_session_with(
+                "no thread",
+                |_| unreachable!("the thread never starts"),
+                |_| {
+                    assert!(
+                        worker.0.try_lock().is_none(),
+                        "a click could join a check that may never start"
+                    );
+                    let worker = worker.clone();
+                    other = Some(std::thread::spawn(move || meanwhile(&worker, session)));
+                    Err(std::io::Error::other("thread limit"))
+                },
+            );
+            assert_eq!(failed, None);
+            let seen = other.expect("another thread").join().unwrap();
+            assert_eq!(seen, Some(session), "it finds the check before");
+            assert_eq!(worker.undelivered(), still_waits);
+            assert_eq!(worker.join(None), still_waits.then_some(session));
+        }
+    }
+
+    #[test]
     fn install_job_preserves_check_session_id_and_blocks_concurrent_checks() {
         let worker: UpdateWorker<String> = UpdateWorker::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -338,7 +516,8 @@ mod tests {
             .begin(
                 "test-check-install",
                 "failed to start test check",
-                || "ready".to_owned(),
+                false,
+                |_| "ready".to_owned(),
                 |_, _| {},
                 move |session, _| {
                     let _ = done_tx.send(session);

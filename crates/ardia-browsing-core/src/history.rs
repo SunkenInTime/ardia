@@ -213,40 +213,6 @@ pub fn search_words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn frecency_weight(now_ms: i64, visited_ms: i64) -> f64 {
-    let diff = now_ms.saturating_sub(visited_ms);
-    if diff <= -DAY_MS {
-        10.0
-    } else if diff < 4 * DAY_MS {
-        100.0
-    } else if diff < 14 * DAY_MS {
-        70.0
-    } else if diff < 31 * DAY_MS {
-        50.0
-    } else if diff < 90 * DAY_MS {
-        30.0
-    } else {
-        10.0
-    }
-}
-
-#[must_use]
-pub fn frecency_score(visits: u32, last_visit_ms: i64, visit_times: &[i64], now_ms: i64) -> f64 {
-    let fallback = [last_visit_ms];
-    let samples = if visit_times.is_empty() {
-        fallback.as_slice()
-    } else {
-        visit_times
-    };
-    let sample_count = u32::try_from(samples.len()).map_or(f64::from(u32::MAX), f64::from);
-    let mean = samples
-        .iter()
-        .map(|&at| frecency_weight(now_ms, at))
-        .sum::<f64>()
-        / sample_count;
-    mean * f64::from(visits.max(1))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,24 +394,5 @@ mod tests {
         assert_eq!(words[0], "one");
         assert_eq!(words[7].len(), LONGEST_SEARCH_WORD);
         assert_eq!(search_words("   "), Vec::<String>::new());
-    }
-
-    #[test]
-    fn frecency_score_applies_age_buckets_fallback_and_extreme_bounds() {
-        let now = 200 * DAY_MS;
-        assert!((frecency_score(1, now, &[], now) - 100.0).abs() < f64::EPSILON);
-        assert!((frecency_score(0, now, &[], now) - 100.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now - 4 * DAY_MS, &[], now) - 70.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now - 14 * DAY_MS, &[], now) - 50.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now - 31 * DAY_MS, &[], now) - 30.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now - 90 * DAY_MS, &[], now) - 10.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now + DAY_MS, &[], now) - 10.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, now + DAY_MS - 1, &[], now) - 100.0).abs() < f64::EPSILON);
-
-        let mixed = frecency_score(4, now, &[now, now - 14 * DAY_MS], now);
-        assert!((mixed - 300.0).abs() < f64::EPSILON);
-
-        assert!((frecency_score(1, -1, &[], i64::MAX) - 10.0).abs() < f64::EPSILON);
-        assert!((frecency_score(1, i64::MAX, &[i64::MAX], i64::MIN) - 10.0).abs() < f64::EPSILON);
     }
 }

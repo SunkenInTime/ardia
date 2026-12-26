@@ -16,4 +16,4 @@ mod retained;
 #[cfg_attr(not(test), path = "../abi/platform.rs")]
 pub(crate) mod services;
 
-pub(crate) use host::XDG_ACTIVATION;
+pub(crate) use host::{LINK_WITHOUT_FOCUS, XDG_ACTIVATION};

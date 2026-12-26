@@ -42,7 +42,7 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       contents: read
       issues: read
@@ -53,6 +53,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -69,6 +70,7 @@ jobs:
         with:
           node-version: 24
       - name: Repository conventions, video design system, dated skips and plugin tests
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           design_log="$RUNNER_TEMP/check-design.log"
@@ -103,6 +105,7 @@ jobs:
           exit "$test_rc"
       - name: Service, dashboard and plugin tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           node --no-warnings --test --test-concurrency=4 "infra/feedback/test/*.test.mjs" "extras/plugins/pdf-viewer/test/*.test.ts" extras/plugins/kitchen-sink/test/sink.test.ts engine/ardiacore-desktop/tests/media_command_script.test.mjs
@@ -110,14 +113,23 @@ jobs:
           (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
       - name: Tracked parity gaps point at open issues
         if: github.event_name == 'pull_request'
+        timeout-minutes: 22
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
-          if git diff --quiet "$BASE_SHA" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json; then
+          diff_base="$BASE_SHA"
+          if [ "$(git rev-parse --verify -q HEAD^1 2>/dev/null || true)" = "$BASE_SHA" ]; then
+            diff_base="HEAD^1"
+          elif [ "$(git rev-parse --verify -q HEAD^2 2>/dev/null || true)" = "$HEAD_SHA" ] && git rev-parse --verify -q HEAD^1 >/dev/null 2>&1; then
+            diff_base="HEAD^1"
+          else
+            git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
+          fi
+          if git diff --quiet "$diff_base" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json; then
             export TABLES_CHANGED=false
           fi
           node scripts/parity-open-issues.mjs

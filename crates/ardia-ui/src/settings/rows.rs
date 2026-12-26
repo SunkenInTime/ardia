@@ -86,16 +86,16 @@ impl Pane {
         crate::i18n::t(self.title())
     }
 
-    pub const fn symbol(self) -> &'static str {
+    pub(super) const fn tile_svg(self) -> &'static [u8] {
         match self {
-            Pane::General => "gearshape.fill",
-            Pane::Profiles => "person.2.fill",
-            Pane::Tabs => "square.on.square.fill",
-            Pane::Appearance => "circle.lefthalf.filled",
-            Pane::Automations => "wand.and.rays",
-            Pane::Plugins => "puzzlepiece.fill",
-            Pane::Shortcuts => "keyboard.fill",
-            Pane::Advanced => "slider.horizontal.3",
+            Pane::General => include_bytes!("../../assets/settings/general.svg"),
+            Pane::Profiles => include_bytes!("../../assets/settings/profiles.svg"),
+            Pane::Tabs => include_bytes!("../../assets/settings/tabs.svg"),
+            Pane::Appearance => include_bytes!("../../assets/settings/appearance.svg"),
+            Pane::Automations => include_bytes!("../../assets/settings/automations.svg"),
+            Pane::Plugins => include_bytes!("../../assets/settings/plugins.svg"),
+            Pane::Shortcuts => include_bytes!("../../assets/settings/shortcuts.svg"),
+            Pane::Advanced => include_bytes!("../../assets/settings/advanced.svg"),
         }
     }
 

@@ -62,21 +62,12 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let Some(found) = view.state.profile(profile.as_str()) else {
         return div().into_any_element();
     };
-    let supported = crate::popovers::tab_menu_extras::TAB_CONTAINERS;
     let mut rows: Vec<AnyElement> = found
         .containers
         .iter()
-        .map(|container| container_row(view, container, supported))
+        .map(|container| container_row(view, container))
         .collect();
-    if supported {
-        rows.push(add_row(view, rows.is_empty()));
-    } else {
-        rows.push(
-            subpages::row("container-unsupported", &p)
-                .title("Tab containers aren\u{2019}t available on this system yet.")
-                .into_any_element(),
-        );
-    }
+    rows.push(add_row(view, rows.is_empty()));
     panes::revealed_block(
         view,
         row,
@@ -111,7 +102,7 @@ fn row_button(key: String, button: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-fn container_row(view: &SettingsWindowView, container: &Container, supported: bool) -> AnyElement {
+fn container_row(view: &SettingsWindowView, container: &Container) -> AnyElement {
     let p = view.look.p;
     let id = container.id.as_str().to_owned();
     let row_id = format!("container:{id}");
@@ -143,33 +134,28 @@ fn container_row(view: &SettingsWindowView, container: &Container, supported: bo
                 .text_color(p.text)
                 .child(SharedString::from(container.name.clone())),
         )
-        .children(supported.then(|| {
-            row_button(
-                format!("container-clear:{id}"),
-                PushButton::new(format!("container-clear:{id}"), "Clear Data\u{2026}", &p)
-                    .on_click(
-                        view.emit
-                            .click(Msg::Command(SharedString::from(format!("{CLEAR}{id}")))),
-                    ),
+        .child(row_button(
+            format!("container-clear:{id}"),
+            PushButton::new(format!("container-clear:{id}"), "Clear Data\u{2026}", &p).on_click(
+                view.emit
+                    .click(Msg::Command(SharedString::from(format!("{CLEAR}{id}")))),
+            ),
+        ))
+        .child(row_button(
+            format!("container-edit:{id}"),
+            IconButton::new(
+                SharedString::from(format!("container-edit:{id}")),
+                Icon::Pencil,
+                &p,
             )
-        }))
-        .children(supported.then(|| {
-            row_button(
-                format!("container-edit:{id}"),
-                IconButton::new(
-                    SharedString::from(format!("container-edit:{id}")),
-                    Icon::Pencil,
-                    &p,
-                )
-                .size(ardia_theme::tokens::icon_button::M)
-                .tooltip("Edit", &p)
-                .label(crate::i18n::tf("Edit {name}", &[("name", &container.name)]))
-                .on_click(
-                    view.emit
-                        .click(Msg::Command(SharedString::from(format!("{EDIT}{id}")))),
-                ),
-            )
-        }))
+            .size(ardia_theme::tokens::icon_button::M)
+            .tooltip("Edit", &p)
+            .label(crate::i18n::tf("Edit {name}", &[("name", &container.name)]))
+            .on_click(
+                view.emit
+                    .click(Msg::Command(SharedString::from(format!("{EDIT}{id}")))),
+            ),
+        ))
         .child(row_button(
             format!("container-remove:{id}"),
             IconButton::new(

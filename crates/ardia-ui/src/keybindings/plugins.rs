@@ -332,6 +332,7 @@ pub fn dispatch_live_in(
     if crate::chrome_slots::latched() || !has_live_bindings(cx) {
         return false;
     }
+    super::page_keyboard::end_chord_of_left_page(cx);
     let allowed = private.then(private_window_owners);
     let (outcomes, timeout) = {
         let registry = cx.global_mut::<PluginKeymapRegistry>();
@@ -373,7 +374,7 @@ pub fn dispatch_live_in(
         cx.spawn(async move |cx| {
             cx.background_executor().timer(timeout).await;
             cx.update(|cx| {
-                let active = cx.active_window().map(|handle| handle.window_id());
+                let active = super::page_keyboard::keyboard_window(cx);
                 fire_pending(origin, now + timeout, active, cx);
             });
         })

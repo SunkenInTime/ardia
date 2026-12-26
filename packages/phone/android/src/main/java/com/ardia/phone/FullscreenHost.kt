@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,6 +65,12 @@ class FullscreenHost {
         val decor = activity.window.decorView as? ViewGroup ?: return
         val holder = HeldFrame(activity).apply { setBackgroundColor(Color.BLACK) }
         holder.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> onLayout?.invoke() }
+        if (video.endsWhenTyping) {
+            ViewCompat.setOnApplyWindowInsetsListener(holder) { _, insets ->
+                if (insets.isVisible(WindowInsetsCompat.Type.ime())) holder.post { if (shown === video) endForTyping(activity, video) }
+                insets
+            }
+        }
         (video.view.parent as? ViewGroup)?.removeView(video.view)
         holder.addView(video.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val usage: (String) -> Unit = { action -> pageId?.let { onUsage?.invoke(it, action) } }
@@ -88,6 +95,12 @@ class FullscreenHost {
         if (video.playback != null) usage("opened")
         pageId?.let { onChanged?.invoke(it, true) }
         if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB fullscreen starts, in ${if (activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait"}")
+    }
+
+    private fun endForTyping(activity: Activity, video: FullscreenVideo) {
+        val decor = activity.window.decorView
+        video.exit()
+        decor.post { bars(activity, decor).show(WindowInsetsCompat.Type.ime()) }
     }
 
     fun hide(reason: String = "replaced") {

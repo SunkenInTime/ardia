@@ -222,3 +222,53 @@ fn only_the_visible_scaled_native_view_receives_input_inside_the_window_curve(
         );
     }
 }
+
+#[test]
+fn an_image_that_would_miss_a_group_is_refused_even_when_a_layer_holds_it() {
+    let mut renderer = WgpuHeadlessRenderer::new().expect("the group test needs WGPU");
+    let extent = size(gpui::DevicePixels(32), gpui::DevicePixels(32));
+    let painted = |grouped: bool| {
+        let bounds = Bounds::new(
+            Default::default(),
+            size(ScaledPixels(32.), ScaledPixels(32.)),
+        );
+        let mut scene = Scene::default();
+        if grouped {
+            scene.push_group(0.5);
+        }
+        scene.insert_primitive(Quad {
+            bounds,
+            content_mask: ContentMask { bounds },
+            background: gpui::red().into(),
+            ..Default::default()
+        });
+        if grouped {
+            scene.pop_group();
+        }
+        scene.finish();
+        scene
+    };
+    let layered = |content: Scene| {
+        let mut scene = Scene::default();
+        scene.layers.frames.push(gpui::LayerFrame {
+            key: gpui::LayerKey(1),
+            generation: 1,
+            background: gpui::rgb(0xffffff),
+            tile_size: 32,
+            content: content.into(),
+            dirty_tiles: Vec::new(),
+        });
+        scene.finish();
+        scene
+    };
+    for scene in [painted(false), layered(painted(false))] {
+        renderer.render_scene_to_image(&scene, extent).unwrap();
+    }
+    for scene in [painted(true), layered(painted(true))] {
+        let refusal = renderer.render_scene_to_image(&scene, extent).unwrap_err();
+        assert!(
+            refusal.to_string().contains("paint the window again"),
+            "{refusal}"
+        );
+    }
+}

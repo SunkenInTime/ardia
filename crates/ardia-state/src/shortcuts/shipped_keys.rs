@@ -62,14 +62,6 @@ fn shipped() -> Shipped {
     serde_json::from_str(include_str!("shipped_keys.json")).expect("shipped_keys.json reads")
 }
 
-fn label(key: &Shortcut, platform: Platform) -> String {
-    let text = key.format(platform);
-    if key.modifiers.function && !platform.is_mac() {
-        return format!("Fn+{text}");
-    }
-    text
-}
-
 fn default_keys() -> Keys {
     let profiles: Vec<ProfileId> = (1..=PROFILE_SHORTCUTS)
         .map(|n| ProfileId::new(format!("profile-{n}")))
@@ -78,7 +70,7 @@ fn default_keys() -> Keys {
         let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for source in default_sources(platform, &profiles) {
             for key in source.keys {
-                let commands = keys.entry(label(&key, platform)).or_default();
+                let commands = keys.entry(key.format(platform)).or_default();
                 if !commands.contains(&source.id) {
                     commands.push(source.id.clone());
                 }
@@ -125,7 +117,7 @@ fn text_field_keys() -> TextFieldKeys {
             ] {
                 let shortcut = Shortcut::new(key, modifiers);
                 if shortcut.text_field_takes_first(platform) {
-                    typed.insert(label(&shortcut, platform));
+                    typed.insert(shortcut.format(platform));
                 }
             }
         }
@@ -290,8 +282,10 @@ fn the_function_key_is_part_of_every_label() {
     let mut key = Shortcut::new(Key::Char('t'), Modifiers::COMMAND);
     for (_, platform) in PLATFORMS {
         key.modifiers.function = false;
-        let plain = label(&key, platform);
+        let plain = key.format(platform);
         key.modifiers.function = true;
-        assert_ne!(label(&key, platform), plain);
+        assert_ne!(key.format(platform), plain);
     }
+    let labels = PLATFORMS.map(|(_, platform)| key.format(platform));
+    assert_eq!(labels, ["⌘🌐T", "Fn+Ctrl+T", "Fn+Ctrl+T"]);
 }

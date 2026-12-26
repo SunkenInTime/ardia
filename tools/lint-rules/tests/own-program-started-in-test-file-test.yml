@@ -1,0 +1,6 @@
+id: own-program-started-in-test-file
+valid:
+  - 'pub(crate) mod programs { fn run(path: &Path) { crate::spawn::spawn(Command::new(path).arg("60")).expect("spawn"); } }'
+  - 'fn shell(script: &str) { Command::new("sh").arg("-c").arg(script).status().expect("sh"); }'
+invalid:
+  - 'pub(crate) mod programs { fn run(path: &Path) { Command::new(path).arg("60").spawn().expect("spawn"); } }'

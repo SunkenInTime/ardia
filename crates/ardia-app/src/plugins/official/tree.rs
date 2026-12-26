@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ardia_fs::settled_times::AskedAt;
+
 use super::platform::{self, TreeEntryKind, file_stamp_kind, remove_sealed_file};
 use super::{
     Limits, Pinned, PinnedFile, digest_lines, is_real_folder, is_reparse, random_suffix,
@@ -20,6 +22,19 @@ struct TreeEntryStamp {
 }
 
 pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
+    stamp_and_see(root, |_| {})
+}
+
+pub fn settled_tree_stamp(root: &Path) -> Option<(TreeStamp, bool)> {
+    let asked_at = AskedAt::now();
+    let mut settled = true;
+    let stamp = stamp_and_see(root, |file| {
+        settled &= asked_at.sees_every_later_change_to(file);
+    })?;
+    Some((stamp, settled))
+}
+
+fn stamp_and_see(root: &Path, mut see: impl FnMut(&std::fs::Metadata)) -> Option<TreeStamp> {
     let root_meta = std::fs::symlink_metadata(root).ok()?;
     if !root_meta.is_dir() || is_reparse(&root_meta) {
         return None;
@@ -37,7 +52,7 @@ pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
                 format!("{relative}/{leaf}")
             };
             let path = root.join(&name);
-            let meta = std::fs::symlink_metadata(&path).ok()?;
+            let (meta, id) = ardia_fs::file_id::entry(&path).ok()?;
             if meta.is_dir() && !is_reparse(&meta) {
                 entries.push(TreeEntryStamp {
                     name: name.clone(),
@@ -45,10 +60,11 @@ pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
                 });
                 pending.push(name);
             } else if meta.is_file() && !is_reparse(&meta) {
+                see(&meta);
                 let executable = pinned_executable(u64::from(mode_of(&meta)), KEEPS_EXECUTE_BITS);
                 entries.push(TreeEntryStamp {
                     name,
-                    kind: file_stamp_kind(&meta, executable),
+                    kind: file_stamp_kind(&meta, id, executable),
                 });
             } else {
                 return None;
@@ -216,4 +232,24 @@ pub fn discard(path: &Path) {
         path.to_path_buf()
     };
     let _ = std::fs::remove_dir_all(doomed);
+}
+
+#[cfg(test)]
+mod replaced_tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_file_of_the_same_length_and_times_changes_the_tree() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("kit");
+        std::fs::create_dir(&root).unwrap();
+        let [file, other] = [root.join("main.js"), scratch.path().join("other")];
+        std::fs::write(&file, "three").unwrap();
+        std::fs::write(&other, "seven").unwrap();
+        ardia_fs::file_id::give_the_same_times([&file, &other]);
+        let before = tree_stamp(&root).unwrap();
+        assert_eq!(tree_stamp(&root).unwrap(), before);
+        std::fs::rename(&other, &file).unwrap();
+        assert_ne!(tree_stamp(&root).unwrap(), before);
+    }
 }

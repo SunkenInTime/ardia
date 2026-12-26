@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ardia_state::tabs::Tab;
 use ardia_state::windows::BrowserWindow;
-use ardia_state::{BrowserState, ProfileId};
+use ardia_state::{BrowserState, ProfileId, TabId};
 
 use super::{Entry, Sections, build_sections};
 
@@ -17,6 +17,7 @@ struct SectionsMemo {
 }
 
 const MEMO_LIMIT: usize = 16;
+const FEW_CHANGED: usize = 8;
 
 crate::window::forget::window_state! {
     static SECTIONS: Vec<SectionsMemo> where |m: &SectionsMemo, key: &str| m.window.id.as_str() == key;
@@ -121,7 +122,14 @@ impl SectionsMemo {
         }
         let mut changed = false;
         let mut restamped = false;
-        for id in &self.window.tab_ids {
+        let own = &self.window.tab_ids;
+        let mut moved = state.tabs.changed_ids(&self.tabs);
+        if moved.len() <= FEW_CHANGED {
+            moved.retain(|id| own.contains(id));
+        } else {
+            moved.clone_from(own);
+        }
+        for id in &moved {
             let (Some(old), Some(new)) = (self.tabs.get(id), state.tabs.get(id)) else {
                 return false;
             };
@@ -151,10 +159,10 @@ impl SectionsMemo {
                 sections.generation = next_generation();
             }
             for tab in &mut sections.tiles {
-                refresh_tab(state, tab);
+                refresh_tab(state, &moved, tab);
             }
-            refresh_entries(state, &mut sections.pinned);
-            refresh_entries(state, &mut sections.unpinned);
+            refresh_entries(state, &moved, &mut sections.pinned);
+            refresh_entries(state, &moved, &mut sections.unpinned);
         }
         self.tabs = Arc::clone(&state.tabs);
         true
@@ -165,7 +173,10 @@ fn only_restamped(old: &Tab, new: &Tab) -> bool {
     old.last_active_at != new.last_active_at && new.eq_ignoring_last_active(old)
 }
 
-fn refresh_tab(state: &BrowserState, tab: &mut Arc<Tab>) {
+fn refresh_tab(state: &BrowserState, moved: &[TabId], tab: &mut Arc<Tab>) {
+    if moved.len() <= FEW_CHANGED && !moved.contains(&tab.id) {
+        return;
+    }
     if let Some(next) = state.tabs.get(&tab.id)
         && !Arc::ptr_eq(tab, next)
     {
@@ -173,16 +184,226 @@ fn refresh_tab(state: &BrowserState, tab: &mut Arc<Tab>) {
     }
 }
 
-fn refresh_entries(state: &BrowserState, entries: &mut [Entry]) {
+fn refresh_entries(state: &BrowserState, moved: &[TabId], entries: &mut [Entry]) {
     for entry in entries {
         match entry {
-            Entry::Tab { tab, .. } => refresh_tab(state, tab),
+            Entry::Tab { tab, .. } => refresh_tab(state, moved, tab),
             Entry::Split { tabs, .. } => {
                 for tab in tabs {
-                    refresh_tab(state, tab);
+                    refresh_tab(state, moved, tab);
                 }
             }
-            Entry::Group { children, .. } => refresh_entries(state, children),
+            Entry::Group { children, .. } => refresh_entries(state, moved, children),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ardia_state::actions::{Action, NewTab, PageUpdate};
+    use ardia_state::model::TabPin;
+    use ardia_state::windows::WindowKind;
+    use ardia_state::{BrowserStore, IdGen};
+
+    use super::*;
+
+    const KINDS: usize = 16;
+
+    fn change(state: &BrowserState, kind: usize, step: usize) -> Option<Action> {
+        let window = state.windows.get_index(step % state.windows.len())?.1;
+        let other = state.windows.get_index((step + 1) % state.windows.len())?.1;
+        let tab = window
+            .tab_ids
+            .get(step % window.tab_ids.len().max(1))?
+            .clone();
+        let page = |update| Action::UpdatePage {
+            tab: tab.clone(),
+            update,
+        };
+        let blank = PageUpdate::default;
+        let profile = state.profile_order[step % state.profile_order.len()].clone();
+        let id = window.id.clone();
+        Some(match kind {
+            0 => page(PageUpdate {
+                title: Some(format!("Title {step}")),
+                ..blank()
+            }),
+            1 => page(PageUpdate {
+                favicon: Some(Some(format!("https://i{step}.test/"))),
+                ..blank()
+            }),
+            2 => page(PageUpdate {
+                loading: Some(step.is_multiple_of(2)),
+                ..blank()
+            }),
+            3 => page(PageUpdate {
+                audible: Some(step.is_multiple_of(2)),
+                ..blank()
+            }),
+            4 => page(PageUpdate {
+                url: Some(format!("https://moved{step}.test/")),
+                ..blank()
+            }),
+            5 => Action::ActivateTab { tab },
+            6 => Action::NewTab {
+                window: id,
+                tab: NewTab {
+                    url: Some(format!("https://n{step}.test/")),
+                    ..NewTab::default()
+                },
+            },
+            7 => Action::CloseTabs {
+                tabs: vec![tab],
+                last_closes_window: false,
+            },
+            8 => Action::MoveTab {
+                tab,
+                window: id,
+                index: 0,
+            },
+            9 => Action::MoveTab {
+                tab,
+                window: other.id.clone(),
+                index: 1,
+            },
+            10 => Action::SetPin {
+                tab,
+                pin: Some(TabPin::Row),
+            },
+            11 => Action::SetPin { tab, pin: None },
+            12 => Action::MoveTabsToProfile {
+                tabs: vec![tab],
+                profile,
+                before: None,
+                background: true,
+            },
+            13 => Action::SwitchProfile {
+                window: id,
+                profile,
+            },
+            14 => Action::SleepTabs {
+                tabs: window.tab_ids.clone(),
+            },
+            _ => Action::GroupTabs {
+                tabs: vec![tab],
+                name: format!("G{step}"),
+                pinned: false,
+            },
+        })
+    }
+
+    fn rows(sections: &Sections) -> String {
+        format!(
+            "{:?}",
+            (&sections.tiles, &sections.pinned, &sections.unpinned)
+        )
+    }
+
+    fn step(store: &BrowserStore, kind: usize, at: usize) {
+        let before = store.snapshot();
+        let Some(action) = change(&before, kind, at) else {
+            return;
+        };
+        let was: Vec<_> = before
+            .windows
+            .keys()
+            .map(|id| shared_sections(&before, id.as_str()))
+            .collect();
+        let _ = store.dispatch(action);
+        let after = store.snapshot();
+        for (window, was) in after.windows.keys().zip(was) {
+            for profile in after.profile_order.iter() {
+                let kept = shared_sections_for(&after, window.as_str(), Some(profile));
+                let fresh = build_sections(&after, window.as_str(), Some(profile));
+                assert_eq!(rows(&kept), rows(&fresh), "kind {kind} at {at}");
+            }
+            let now = shared_sections(&after, window.as_str());
+            let stamped = |s: &Sections| {
+                let ids = s.ordered_tabs();
+                let tab = |id: &TabId, from: &BrowserState| from.tab(id.as_str()).cloned();
+                let state = if std::ptr::eq(s, &*was) {
+                    &before
+                } else {
+                    &after
+                };
+                ids.iter().map(|id| tab(id, state)).collect::<Vec<_>>()
+            };
+            let (old, new) = (stamped(&was), stamped(&now));
+            let same = old.len() == new.len()
+                && old.iter().zip(&new).all(|pair| match pair {
+                    (Some(a), Some(b)) => a.eq_ignoring_last_active(b),
+                    _ => false,
+                });
+            assert!(
+                same || was.generation != now.generation,
+                "kind {kind} at {at}"
+            );
+        }
+        let details = before.tabs.len() == after.tabs.len()
+            && after.tabs.iter().all(|(id, next)| {
+                before.tabs.get(id).is_some_and(|was| {
+                    Arc::ptr_eq(was, next) || was.differs_only_in_page_details(next)
+                })
+            });
+        assert_eq!(before.tabs_differ_only_in_page_details(&after), details);
+    }
+
+    fn two_windows(tabs: usize) -> BrowserState {
+        let ids = IdGen::with_launch("memo");
+        let store = BrowserStore::in_memory(BrowserState::default(), ids);
+        let open = |_| Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        };
+        store.dispatch_batch((0..2).map(open).collect()).unwrap();
+        let work = Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        };
+        store.dispatch(work).unwrap();
+        for at in 0..tabs {
+            store
+                .dispatch(change(&store.snapshot(), 6, at).unwrap())
+                .unwrap();
+        }
+        BrowserState::clone(&store.snapshot())
+    }
+
+    fn store_of(state: &BrowserState) -> BrowserStore {
+        BrowserStore::in_memory(state.clone(), IdGen::with_launch("run"))
+    }
+
+    #[test]
+    fn kept_sections_match_a_full_rebuild_after_every_short_sequence() {
+        let start = two_windows(4);
+        for code in 0..KINDS.pow(3) {
+            let store = store_of(&start);
+            for (at, kind) in [code, code / KINDS, code / KINDS / KINDS]
+                .into_iter()
+                .enumerate()
+            {
+                step(&store, kind % KINDS, at + code % 3);
+            }
+        }
+    }
+
+    #[test]
+    fn kept_sections_match_a_full_rebuild_through_long_random_runs() {
+        let start = two_windows(40);
+        for seed in 1..=8u64 {
+            let store = store_of(&start);
+            let mut roll = seed;
+            for _ in 0..150 {
+                roll = roll.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                step(
+                    &store,
+                    (roll >> 33) as usize % KINDS,
+                    (roll >> 40) as usize % 97,
+                );
+            }
         }
     }
 }

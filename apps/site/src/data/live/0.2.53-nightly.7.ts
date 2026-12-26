@@ -1,3 +1,4 @@
+import { zoomOverRightThenLeftPage } from "./props.ts";
 import type { Scene, Step } from "./types";
 
 const topTiles = { zoom: 2.2, x: 0, y: 0 };
@@ -24,10 +25,7 @@ export const nightly7: Scene[] = [
     before: "Over the other page",
     after: "Over your page",
     steps: { before: [{ do: "split", tabs: ["ardia.dev", "wikipedia"] }, { do: "activate", tab: "ardia.dev" }] },
-    props: [
-      { kind: "panel", when: "before", rows: [{ text: "Zoom", detail: "125%" }], at: { top: "24px", left: "auto", right: "28px", width: "230px" } },
-      { kind: "panel", when: "after", rows: [{ text: "Zoom", detail: "125%" }], at: { top: "24px", left: "auto", right: "42%", width: "230px" } },
-    ],
+    props: zoomOverRightThenLeftPage,
   },
   {
     points: ["a full-screen window comes back"],

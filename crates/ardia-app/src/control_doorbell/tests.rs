@@ -1,8 +1,10 @@
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
+use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::control_peer::Signer;
+use crate::folder_watch::start_later::Start;
 
 #[test]
 #[cfg(unix)]
@@ -889,6 +891,58 @@ pub(crate) fn settling_rig_in(
     (app, gate)
 }
 
+#[test]
+fn without_a_thread_an_answer_is_saved_later_and_a_refusal_ends_at_once() {
+    use Outcome::{Always, Busy, Deny, HalfHour, Once, Replaced, Unshown};
+    for outcome in [HalfHour, Always, Once, Deny, Unshown, Replaced, Busy] {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, gate) = settling_rig_in(Some(dir.path().to_path_buf()));
+        gate.refuses_threads.store(true, Ordering::Release);
+        let p = peer("agent");
+        let ring =
+            gate.state
+                .lock()
+                .doorbell
+                .ring(1, &p, p.approval_key(), token(7), now_seconds());
+        let ask = asked(ring).ask;
+        let open = || gate.state.lock().doorbell.open_asks().contains(&ask);
+        let saved = || {
+            crate::control_approvals::load(dir.path(), now_seconds())
+                .entries
+                .len()
+        };
+        app.run_prompt_steps(vec![PromptStep::Answer(ask, outcome)]);
+        let saves = matches!(outcome, HalfHour | Always);
+        assert_eq!(open(), saves, "{outcome:?} waits only when it has to save");
+        assert_eq!(saved(), 0, "{outcome:?} was saved on the caller's thread");
+        gate.refuses_threads.store(false, Ordering::Release);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while open() {
+            assert!(std::time::Instant::now() < until, "{outcome:?} was lost");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(saved(), usize::from(saves), "{outcome:?}");
+    }
+}
+
+#[test]
+fn a_question_that_ended_stops_the_tries_to_save_its_answer() {
+    let (app, gate) = settling_rig();
+    gate.refuses_threads.store(true, Ordering::Release);
+    let p = peer("agent");
+    let ring = gate
+        .state
+        .lock()
+        .doorbell
+        .ring(1, &p, p.approval_key(), token(7), now_seconds());
+    let ask = asked(ring).ask;
+    assert_eq!(app.settle_again(ask, Outcome::Always), Start::Refused);
+    let too_late = now_seconds() + ASK_SECONDS + 1.0;
+    let ended = gate.state.lock().doorbell.check(too_late, |_| true);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(app.settle_again(ask, Outcome::Always), Start::Settled);
+}
+
 type AskEnding = fn(&AppCoordinator, &ControlGate);
 
 #[test]
@@ -1015,6 +1069,36 @@ pub(crate) fn coordinator_with_control(
 }
 
 #[cfg(any(unix, windows))]
+pub(crate) fn admit_live(app: &AppCoordinator, id: u64, instance: bool) -> impl Sized + use<> {
+    let (peer, other) = PeerHandle::pair();
+    #[cfg(unix)]
+    app.register_live(
+        &app.control_gate(),
+        id,
+        Grant {
+            instance,
+            ..Grant::default()
+        },
+        peer,
+    )
+    .expect("live peer");
+    #[cfg(windows)]
+    app.admit_same_user_peer(id, instance, peer.into_pipe())
+        .expect("live peer");
+    other
+}
+
+#[test]
+#[cfg(windows)]
+fn a_caller_that_closed_its_pipe_is_gone_at_once() {
+    let (app, _) = coordinator_with_control(true);
+    let caller = admit_live(&app, 61, false);
+    assert!(app.control_connection_live(61));
+    drop(caller);
+    assert!(!app.control_connection_live(61));
+}
+
+#[cfg(any(unix, windows))]
 fn program_grant() -> Grant {
     Grant {
         key: Some("agent".into()),
@@ -1031,14 +1115,7 @@ fn windows_devtools_requires_both_engine_services_before_returning_a_grant() {
 
     for (issuer, revoker) in [(false, false), (true, false), (false, true), (true, true)] {
         let (app, engine) = coordinator_with_control(true);
-        app.admit_same_user_peer(
-            51,
-            false,
-            crate::ipc::socket::Pipe::from(std::os::windows::io::OwnedHandle::from(
-                tempfile::tempfile().unwrap(),
-            )),
-        )
-        .expect("a live Windows peer");
+        let _caller = admit_live(&app, 51, false);
         engine.take_calls();
         if issuer {
             engine.set_service_handler(DEVTOOLS_ENDPOINT_CALL, |_, args| {
@@ -1094,12 +1171,10 @@ fn windows_devtools_requires_both_engine_services_before_returning_a_grant() {
 #[cfg(windows)]
 fn an_abandoned_revoker_probe_never_issues_a_devtools_grant() {
     use crate::control_methods::{DEVTOOLS_ENDPOINT_CALL, DEVTOOLS_REVOKE_CALL};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     let (app, engine) = coordinator_with_control(true);
-    let pipe = std::os::windows::io::OwnedHandle::from(tempfile::tempfile().unwrap());
-    app.admit_same_user_peer(61, false, crate::ipc::socket::Pipe::from(pipe))
-        .expect("a live Windows peer");
+    let _caller = admit_live(&app, 61, false);
     engine.set_service_handler(DEVTOOLS_REVOKE_CALL, |_, _| {
         Ok(serde_json::json!({"revoked": false, "closed": 0}))
     });
@@ -1145,22 +1220,7 @@ fn devtools_grants_end_when_the_peer_closes_or_control_turns_off() {
     };
     let mut peers = Vec::new();
     for id in 41..=44 {
-        let (peer, other) = PeerHandle::pair();
-        peers.push(other);
-        #[cfg(unix)]
-        app.register_live(
-            &app.control_gate(),
-            id,
-            Grant {
-                instance: id == 43,
-                ..Grant::default()
-            },
-            peer,
-        )
-        .expect("live peer");
-        #[cfg(windows)]
-        app.admit_same_user_peer(id, id == 43, peer.into_pipe())
-            .expect("live peer");
+        peers.push(admit_live(&app, id, id == 43));
     }
     assert_eq!(app.claim_control_token_scope(0), Some(TokenScope::Server));
     for id in [41, 42] {

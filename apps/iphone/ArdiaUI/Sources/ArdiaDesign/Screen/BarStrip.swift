@@ -36,6 +36,11 @@ nonisolated public struct BarStrip: Hashable, Sendable {
     side(near: buttonInset, far: farInset + edge)
   }
 
+  public func rowMidX(in width: CGFloat, edge: CGFloat) -> CGFloat {
+    let nudge = (farInset + edge - rowInset) / 2
+    return width / 2 + (isTrailing ? nudge : -nudge)
+  }
+
   var rowPadding: EdgeInsets { side(near: rowReserve, far: 0) }
 
   private func side(near: CGFloat, far: CGFloat) -> EdgeInsets {

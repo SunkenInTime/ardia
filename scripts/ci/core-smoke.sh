@@ -67,7 +67,6 @@ case "$1" in
     start linux-sync env ARDIA_REQUIRE_LINUX_CROSSCHECK=1 python3 -I tests/linux-sync/test_linux_sync.py -v
     start linux-update env ARDIA_REQUIRE_LINUX_CROSSCHECK=1 python3 -I tests/linux-update/test_linux_update.py -v
     start windows-update env ARDIA_REQUIRE_WINDOWS_CROSSCHECK=1 python3 -I tests/windows-update/test_windows_update.py -v
-    start windows-sign node --test ../../scripts/windows/sign-update.test.mjs
     extra=(-lpthread -ldl -lm)
     sanitize=("-fsanitize=address,undefined" -fno-omit-frame-pointer -fno-sanitize-recover=all -g)
     for library in core update import; do

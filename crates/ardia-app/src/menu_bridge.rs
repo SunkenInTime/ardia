@@ -59,14 +59,6 @@ pub enum CommandOutcome {
 
 pub const RECENTLY_CLOSED_SHOWN: usize = 10;
 
-pub fn closed_window_title(tabs: usize) -> String {
-    match tabs {
-        0 => "Window (Pinned Tabs)".to_owned(),
-        1 => "Window (1 Tab)".to_owned(),
-        count => format!("Window ({count} Tabs)"),
-    }
-}
-
 pub(crate) fn newest_closed_window_in<'a>(
     state: &'a ardia_state::BrowserState,
     window: Option<&WindowId>,
@@ -129,7 +121,7 @@ pub fn recently_closed_in(
         entries.push((
             closed.closed_at,
             closed.id.clone(),
-            closed_window_title(closed.tabs.len()),
+            ardia_ui::sidebar::overflow_menu::closed_window_title(closed.tabs.len()),
         ));
     }
     entries.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
@@ -277,11 +269,12 @@ impl AppCoordinator {
             .window(window.as_str())
             .and_then(|w| w.chrome.popover.clone());
         let next = (shown.as_ref() != Some(&popover)).then_some(popover);
-        self.dispatch_quietly(Action::SetPopover {
+        self.dispatch_action(Action::SetPopover {
             window,
             popover: next,
-        });
-        Ok(CommandOutcome::Ran)
+        })
+        .map(|_| CommandOutcome::Ran)
+        .map_err(|e| e.to_string())
     }
 
     pub fn copy_text(&self, text: String) {

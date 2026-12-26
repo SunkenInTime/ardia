@@ -1,0 +1,30 @@
+id: writer-wait-without-hurry
+language: rust
+severity: error
+message: "waiting for the session writer without hurrying it: on a busy computer the background thread may not run before the wait ends, and the last changes are lost"
+note: "Wait through BrowserStore::wait_for_the_writer, which raises the writer's priority until the wait ends, however it ends (#16241)."
+files:
+  - crates/ardia-state/src/store.rs
+  - crates/ardia-state/src/store/**/*.rs
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        kind: field_expression
+        all:
+          - has:
+              field: field
+              regex: '^wait(_|$)'
+          - has:
+              field: value
+              regex: '(^|\.)\s*saved$'
+    - not:
+        inside:
+          stopBy: end
+          kind: function_item
+          has:
+            field: name
+            regex: '^wait_for_the_writer$'
+    - not:
+        matches: in-test-code

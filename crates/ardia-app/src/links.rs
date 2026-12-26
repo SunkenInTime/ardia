@@ -41,6 +41,14 @@ impl LinkPlan {
 pub(crate) struct LinkOrigin {
     pub return_to: Option<crate::little_handoff::LinkReturn>,
     pub activation: ardia_engine::LinkActivation,
+    pub pointer: Option<[f64; 2]>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LinkArrival {
+    pub front_incognito: Option<FrontIncognito>,
+    pub activation: ardia_engine::LinkActivation,
+    pub pointer: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1415,6 +1423,40 @@ mod tests {
                 effect,
                 ShellEffect::FocusWindow { .. } | ShellEffect::FocusWindowWithToken { .. }
             )));
+        }
+
+        #[test]
+        fn a_link_that_stays_behind_is_shown_without_bringing_ardia_forward() {
+            use ardia_engine::LinkActivation;
+            let _scope = crate::control_scope::ControlScope::isolated();
+            for (activation, comes_forward) in [
+                (LinkActivation::Behind, false),
+                (LinkActivation::Normal, true),
+            ] {
+                let app = app(tabs_in_main_windows().set("switchToExistingTab", "sameWindow"));
+                let open = |links: &[&str]| {
+                    let links = serde_json::json!({ "urls": links });
+                    app.open_launch_urls(&links, activation.clone()).unwrap();
+                    settle(&app);
+                    let state = app.store().snapshot();
+                    let window = state.focus_order.first().expect("a window");
+                    let shown = state.active_tab(window.as_str()).expect("a tab");
+                    let forward = app.take_effects().iter().any(|effect| {
+                        matches!(
+                            effect,
+                            ShellEffect::FocusWindow { .. }
+                                | ShellEffect::FocusWindowWithToken { .. }
+                                | ShellEffect::OpenSettings { activate: true, .. }
+                        )
+                    });
+                    (shown.url.clone(), forward)
+                };
+                let (one, two) = ("https://one.test/", "https://two.test/");
+                assert_eq!(open(&[one]), (one.to_owned(), comes_forward));
+                assert_eq!(open(&[one, two]), (two.to_owned(), comes_forward));
+                assert_eq!(open(&[one]), (one.to_owned(), comes_forward));
+                assert_eq!(open(&["ardia://settings"]), (one.to_owned(), comes_forward));
+            }
         }
 
         #[test]

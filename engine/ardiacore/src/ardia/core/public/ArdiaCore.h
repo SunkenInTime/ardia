@@ -129,6 +129,7 @@ ARDIACORE_EXPORT
 - (nullable NSString*)loadComponentExtension:(NSString*)path;
 - (void)warmSpareRenderer;
 - (void)holdNavigationsUntilRulesetsOf:(NSString*)extensionId;
+- (BOOL)holdNavigationsUntilRulesetsOf:(NSString*)extensionId renew:(BOOL)renew;
 - (void)releaseNavigationHold:(NSString*)reason;
 - (void)releaseNavigationHoldReady;
 - (void)watchCastRoutes;
@@ -136,9 +137,6 @@ ARDIACORE_EXPORT
 @property BOOL addressesAutofilled;
 @property BOOL cardsAutofilled;
 @property BOOL preloadPages;
-- (void)clearBrowsingData:(NSArray<NSString*>*)types
-                    since:(nullable NSDate*)since
-               completion:(nullable void (^)(void))completion;
 - (void)clearContainer:(NSString*)container
                  types:(NSArray<NSString*>*)types
                sinceMs:(double)sinceMs
@@ -333,6 +331,7 @@ ARDIACORE_EXPORT
 @property(readonly) BOOL initialDocumentAccessed;
 @property(readonly) BOOL committedInitial;
 - (void)closeNow;
+- (void)closeNowLeavingDocument:(int)agreedDocument;
 @property(readonly) BOOL asksBeforeLeaving;
 - (void)askBeforeLeaving:(void (^)(BOOL leave))answer;
 @property(nonatomic) BOOL temporary;
@@ -350,6 +349,7 @@ ARDIACORE_EXPORT
 - (BOOL)showAutofillSuggestions:(BOOL)passwords;
 @property(readonly, nullable) NSDictionary<NSString*, NSNumber*>* popupFeatures;
 @property(readonly) NSSize preferredSize;
+- (void)setPopupMaxHeight:(NSInteger)height;
 @end
 
 @interface ArdiaCoreTab (Navigation)

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use super::codec::{FORMAT, SnapshotBodyRef, SnapshotHeader, doc_value, encoded_len};
-use super::durable::MAX_WRITE;
+use super::durable::MAX_LOADED_STATE;
 use super::model::Head;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,10 +141,12 @@ pub fn bounded_applying(head: &Head, max_batches_per_prefix: usize) -> Result<()
     let Some(bytes) = next_snapshot_len_of(head) else {
         return Err(Broken::new(10, "snapshot length could not be measured"));
     };
-    if bytes > MAX_WRITE {
+    if bytes > MAX_LOADED_STATE {
         return Err(Broken::new(
             10,
-            format!("next compacted snapshot length {bytes} exceeds write cap {MAX_WRITE}"),
+            format!(
+                "next compacted snapshot length {bytes} exceeds the {MAX_LOADED_STATE} Ardia loads"
+            ),
         ));
     }
     Ok(())
@@ -361,11 +363,11 @@ pub fn check_growth_bound(samples: &[GrowthSample], limits: &GrowthLimits) -> Re
                 ),
             ));
         }
-        if sample.snapshot_bytes > MAX_WRITE {
+        if sample.snapshot_bytes > MAX_LOADED_STATE {
             return Err(Broken::new(
                 10,
                 format!(
-                    "cycle {} snapshot_bytes {} exceeded write cap {MAX_WRITE}",
+                    "cycle {} snapshot_bytes {} exceeded the {MAX_LOADED_STATE} Ardia loads",
                     sample.cycle, sample.snapshot_bytes
                 ),
             ));

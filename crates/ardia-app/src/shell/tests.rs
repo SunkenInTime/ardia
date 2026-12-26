@@ -490,6 +490,25 @@ fn a_relaunch_in_the_same_pump_as_the_last_window_closing_opens_a_window(
 }
 
 #[gpui::test]
+fn the_search_bar_keeps_the_global_shortcuts_that_close_it(cx: &mut gpui::TestAppContext) {
+    let ids = ardia_state::ids::IdGen::with_launch("search-bar-in-front");
+    let app = crate::AppCoordinator::new(
+        std::sync::Arc::new(crate::test_fixtures::fresh_store(ids)),
+        std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let bar = cx
+        .update(|cx| ardia_ui::little_search::open(app, true, cx))
+        .expect("the search bar opens");
+    let window = cx
+        .add_empty_window()
+        .update(|window, _| window.window_handle());
+
+    assert!(!super::in_front(Some(bar)));
+    assert!(super::in_front(Some(window)));
+}
+
+#[gpui::test]
 fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 
@@ -526,7 +545,7 @@ fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::
         .cloned()
         .expect("a fresh session has a window");
     assert_eq!(
-        app.present_window(&focused),
+        app.window_presentation(&focused),
         crate::coordinator::Presentation::Activate
     );
     let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
@@ -798,9 +817,73 @@ fn the_downloads_question_names_what_cancels_them() {
 }
 
 #[gpui::test]
+fn escape_keeps_the_downloads(cx: &mut gpui::TestAppContext) {
+    cx.update(ardia_ui::alert::install_prompt_builder);
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+
+    for quitting in [false, true] {
+        let question = DownloadsQuestion::new(1, quitting);
+        let mut answer = cx.update(|window, cx| question.prompt(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert_eq!(answer.try_recv(), Ok(Some(1)), "{:?}", question.title);
+    }
+}
+
+#[gpui::test]
+fn closing_a_window_makes_ardia_look_again_whether_it_is_in_front(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Blank;
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let app = crate::tab_lifecycle::tests::World::new(0).app;
+    for _ in 0..12 {
+        if app.pump().rounds == 0 {
+            break;
+        }
+    }
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let woken = wakes.clone();
+    app.set_waker(move || {
+        woken.fetch_add(1, Ordering::SeqCst);
+    });
+    cx.update(|cx| super::watch_closed_windows(app.clone(), cx));
+    let stays_open: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    let window: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    window
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| cx.active_window()), Some(window));
+    let before = wakes.load(Ordering::SeqCst);
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    assert_eq!(cx.windows(), [stays_open]);
+    assert!(
+        wakes.load(Ordering::SeqCst) > before,
+        "nothing else tells Ardia that another app is in front now (#17243)"
+    );
+    app.set_waker(|| {});
+}
+
+#[gpui::test]
 fn a_pump_that_stays_busy_gives_the_platform_a_turn_before_pumping_again(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -931,6 +1014,7 @@ fn launch_warms_the_first_frame_faces_and_leaves_bold_and_tabular_digits_for_lat
 fn launch_binds_the_keymap_the_first_window_would_otherwise_reinstall(
     cx: &mut gpui::TestAppContext,
 ) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(0);
     let state = world.app.store().snapshot();
@@ -1005,5 +1089,296 @@ fn a_question_closes_when_its_asker_stops_waiting(cx: &mut gpui::TestAppContext)
     assert!(
         !drawn(cx),
         "a question withdrawn before it was drawn never shows"
+    );
+}
+
+#[gpui::test]
+fn copied_diagnostics_end_with_the_graphics_line(cx: &mut gpui::TestAppContext) {
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use std::sync::Arc;
+
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("copy-diagnostics"),
+    ));
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+    app.take_effects();
+    assert_eq!(
+        app.run_command("copyDiagnostics", None),
+        Ok(crate::menu_bridge::CommandOutcome::Ran)
+    );
+    let copied = app
+        .take_effects()
+        .into_iter()
+        .find(|effect| matches!(effect, crate::ShellEffect::CopyDiagnostics(_)))
+        .expect("the copy");
+    let expected = format!("{}\ngraphics: unknown", app.diagnostics());
+    let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
+    cx.update(|cx| shell.apply(copied, cx));
+    let text = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(text, Some(expected));
+}
+
+#[gpui::test]
+fn a_shortcut_held_in_a_page_stops_with_the_window_it_closed(cx: &mut gpui::TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_ui::keybindings::{RunCommand, RunReservedCommand};
+    use gpui::{InteractiveElement as _, ParentElement as _};
+
+    use crate::ShellEffect;
+
+    type Ran = Rc<RefCell<Vec<(usize, bool)>>>;
+    struct Browser(usize, Ran, gpui::FocusHandle);
+    impl gpui::Render for Browser {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let note = |at: usize, ran: &Ran| {
+                let ran = ran.clone();
+                move || ran.borrow_mut().push((at, gpui::key_repeats()))
+            };
+            let (reserved, plain) = (note(self.0, &self.1), note(self.0, &self.1));
+            gpui::div()
+                .track_focus(&self.2)
+                .on_action(move |_: &RunReservedCommand, _, _| reserved())
+                .on_action(move |_: &RunCommand, _, _| plain())
+                .child("page")
+        }
+    }
+
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("held-page-close"),
+    ));
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+    let ran = Ran::default();
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    let windows: Vec<(ardia_state::WindowId, gpui::AnyWindowHandle)> = (0..3)
+        .map(|at| {
+            let handle = cx.add_window(|_, cx| Browser(at, ran.clone(), cx.focus_handle()));
+            handle
+                .update(cx, |view, window, cx| window.focus(&view.2, cx))
+                .unwrap();
+            let id = ardia_state::WindowId::from(format!("held-{at}"));
+            app.bridge.lock().gpui.insert(id.clone(), handle.into());
+            (id, handle.into())
+        })
+        .collect();
+    cx.run_until_parked();
+    gpui::watch_key_holds();
+    let w = || vec!["w".to_owned()];
+    let shortcut = |at: usize, is_repeat: bool| ShellEffect::RunPageShortcut {
+        window: windows[at].0.clone(),
+        command: "closeWindow".to_owned(),
+        hold: 0,
+        pressed: w(),
+        is_repeat,
+        key_hold: gpui::key_hold(&w()),
+    };
+    let mut run = |cx: &mut gpui::TestAppContext, effects: Vec<ShellEffect>| {
+        cx.update(|cx| {
+            for effect in effects {
+                shell.apply(effect, cx);
+            }
+        });
+        cx.run_until_parked();
+        assert!(!gpui::key_repeats(), "it ends with the shortcut");
+        std::mem::take(&mut *ran.borrow_mut())
+    };
+    let close = |cx: &mut gpui::TestAppContext, at: usize| {
+        cx.update(|cx| {
+            windows[at]
+                .1
+                .update(cx, |_, window, _| window.remove_window())
+        })
+        .unwrap();
+    };
+
+    let none: [(usize, bool); 0] = [];
+    assert_eq!(run(cx, vec![shortcut(0, false)]), [(0, false)]);
+    assert_eq!(
+        run(cx, vec![shortcut(0, true), shortcut(0, false)]),
+        [(0, true), (0, false)],
+        "it repeats in its own window, and each one says so for itself"
+    );
+    close(cx, 0);
+    gpui::note_window_closed(w());
+    assert_eq!(run(cx, vec![shortcut(1, true)]), none);
+    assert_eq!(
+        run(cx, vec![shortcut(1, false)]),
+        none,
+        "Chromium can miss it"
+    );
+    let queued = shortcut(1, true);
+    gpui::note_keys_still_held(&[]);
+    assert_eq!(run(cx, vec![queued]), none, "queued before it was let go");
+    gpui::note_window_closed(w());
+    assert_eq!(
+        run(cx, vec![shortcut(1, false)]),
+        [(1, true)],
+        "held again in this page while an unrelated window closed"
+    );
+    close(cx, 1);
+    gpui::note_keys_still_held(&[]);
+    gpui::note_window_closed(Vec::new());
+    assert_eq!(run(cx, vec![shortcut(2, false)]), [(2, false)]);
+}
+
+thread_local! {
+    static PAGE_IN: std::cell::Cell<Option<gpui::WindowId>> = const { std::cell::Cell::new(None) };
+}
+
+struct PageKeyboard;
+
+impl PageKeyboard {
+    fn follow() -> Self {
+        ardia_ui::keybindings::page_keyboard::set_page_keyboard_owner(|| PAGE_IN.get());
+        Self
+    }
+}
+
+impl Drop for PageKeyboard {
+    fn drop(&mut self) {
+        ardia_ui::keybindings::page_keyboard::set_page_keyboard_owner(|| None);
+        PAGE_IN.set(None);
+    }
+}
+
+#[gpui::test]
+fn a_question_for_no_window_in_particular_is_asked_where_the_keyboard_is(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use ardia_engine::MockBrowserEngine;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Keyboard {
+        Nowhere,
+        Ardia,
+        Page,
+        ClosedPage,
+    }
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let [named, keyboard, closed]: [gpui::AnyWindowHandle; 3] =
+        std::array::from_fn(|_| cx.add_window(|_, _| gpui::Empty).into());
+    gpui::VisualTestContext::from_window(closed, cx).update(|window, _| window.remove_window());
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("window-to-ask"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let name = ardia_state::WindowId::new("named");
+    let gone = ardia_state::WindowId::new("gone");
+    app.bridge.lock().gpui.insert(name.clone(), named);
+    let _page = PageKeyboard::follow();
+    for asked in [None, Some(&name), Some(&gone)] {
+        for holder in [
+            Keyboard::Nowhere,
+            Keyboard::Ardia,
+            Keyboard::Page,
+            Keyboard::ClosedPage,
+        ] {
+            let mut native = gpui::VisualTestContext::from_window(keyboard, cx);
+            native.update(|window, _| window.activate_window());
+            native.run_until_parked();
+            if holder != Keyboard::Ardia {
+                native.deactivate_window();
+            }
+            PAGE_IN.set(match holder {
+                Keyboard::Page => Some(keyboard.window_id()),
+                Keyboard::ClosedPage => Some(closed.window_id()),
+                Keyboard::Nowhere | Keyboard::Ardia => None,
+            });
+            let expected = match (asked, holder) {
+                (Some(window), _) if *window == name => Some(named),
+                (_, Keyboard::Ardia) | (None, Keyboard::Page) => Some(keyboard),
+                _ => None,
+            };
+            assert_eq!(
+                cx.update(|cx| super::Shell::window_to_ask(&app, asked, cx)),
+                expected,
+                "{asked:?}, keyboard {holder:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn quitting_asks_in_the_window_whose_page_has_the_keyboard(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use crate::ShellEffect;
+    use ardia_engine::MockBrowserEngine;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("quit-in-a-page"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    gpui::VisualTestContext::from_window(handle, cx).deactivate_window();
+    assert_eq!(cx.update(|cx| cx.active_window()), None);
+    let _page = PageKeyboard::follow();
+    PAGE_IN.set(Some(handle.window_id()));
+
+    let mut reply = app.ask_confirmation(
+        None,
+        ardia_ui::Confirmation {
+            title: "Quit Ardia?".into(),
+            message: String::new(),
+            confirm: "Quit".into(),
+            destructive: false,
+        },
+        "Cancel",
+    );
+    let question = app
+        .take_effects()
+        .into_iter()
+        .find(|effect| matches!(effect, ShellEffect::Confirm(_)))
+        .expect("a question for the shell");
+    let answered = Rc::new(Cell::new(None));
+    let left = answered.clone();
+    cx.update(|cx| shell.apply(question, cx));
+    assert!(cx.has_pending_prompt(), "the quit question shows");
+    cx.simulate_prompt_answer("Quit");
+    cx.run_until_parked();
+    assert_eq!(reply.try_recv(), Ok(Some(true)));
+
+    cx.update(|cx| {
+        shell.ask_about_downloads(
+            None,
+            DownloadsQuestion::new(1, true),
+            true,
+            cx,
+            move |choice| left.set(Some((choice.leave, choice.chosen))),
+        )
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "the downloads question shows");
+    assert_eq!(answered.get(), None, "nothing is decided yet");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert_eq!(
+        answered.get(),
+        Some((false, true)),
+        "the download keeps going"
     );
 }

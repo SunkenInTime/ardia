@@ -950,9 +950,11 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
         activation: Default::default(),
         urls: vec!["https://apple-event.example".into()],
         sender: None,
+        pointer: None,
     });
     h.engine.emit(EngineEvent::ContinuedActivity {
         url: "https://handoff.example/read".into(),
+        pointer: None,
     });
     h.app
         .queue_urls(vec!["https://launched.example/".to_owned()]);
@@ -998,6 +1000,7 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
                 bundle_id: Some("com.tinyspeck.slackmacgap".into()),
                 app_name: Some("Slack".into()),
             }),
+            pointer: None,
         });
         h.pump();
         let state = h.state();
@@ -1246,6 +1249,27 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.app.run_command("newTab", None).unwrap();
     h.pump();
     assert_eq!((tabs(&first), tabs(&second)), (bf + 1, bs));
+    let grouped = h.open(&first, "https://grouped.example/");
+    let folder = h
+        .app
+        .dispatch_action(Action::GroupTabs {
+            tabs: vec![grouped.clone()],
+            name: "Folder".into(),
+            pinned: false,
+        })
+        .unwrap()
+        .group
+        .unwrap();
+    h.patch_settings(SettingsPatch::new().set("newTabPosition", json!("nextToCurrent")));
+    h.app.run_command("newTab", None).unwrap();
+    h.pump();
+    let fresh = h.active(&first);
+    assert_ne!(fresh, grouped);
+    assert_eq!(tabs(&first), bf + 3);
+    assert_eq!(
+        h.state().group_of(fresh.as_str()).map(|g| g.id.clone()),
+        Some(folder)
+    );
     h.app.follow_platform_focus(None);
     assert_eq!(h.state().focus_order.first(), Some(&first));
 
@@ -1592,7 +1616,10 @@ fn favicons_downloads_media_titles_history_and_settings_propagation() {
     h.pump();
     assert_eq!(h.state().downloads.get("d1").unwrap().progress(), Some(0.1));
     assert!(h.state().tab(media.as_str()).unwrap().live.audible);
-    h.app.send(HostCommand::SetMuted(media.clone(), true));
+    h.app.dispatch(Action::SetMuted {
+        tab: media.clone(),
+        muted: true,
+    });
     h.pump();
     assert!(h.calls().contains(&MockCall::Tab(
         media_et,
@@ -2293,7 +2320,7 @@ fn hosted_windows_and_download_confirmation_questions() {
             })
     );
     assert_eq!(app.held_prompts().len(), 1);
-    app.answer_close_with_downloads(41, false);
+    app.answer_downloads_question(41, false, true);
     assert_eq!(answered(), Some(false));
     assert!(app.held_prompts().is_empty());
 
@@ -2325,12 +2352,12 @@ fn hosted_windows_and_download_confirmation_questions() {
     app.pump();
     assert_eq!(asked(9), 0);
     engine.refuse_download_answers(true);
-    app.answer_close_with_downloads(9, true);
+    app.answer_downloads_question(9, true, true);
     app.pump();
     assert_eq!((asked(9), app.held_prompts().len()), (1, 1));
     engine.refuse_download_answers(false);
     confirm(9, 3);
-    app.answer_close_with_downloads(9, true);
+    app.answer_downloads_question(9, true, true);
     app.pump();
     assert_eq!((asked(9), app.held_prompts().len()), (0, 0));
     confirm(10, 1);
@@ -2344,16 +2371,7 @@ fn hosted_windows_and_download_confirmation_questions() {
     let (engine, app) = hosted(true);
     let window = app.focused_window().unwrap();
     let ew = app.engine_window(&window).unwrap();
-    assert_eq!(
-        app.present_window(&window),
-        ardia_app::Presentation::ShowInactive
-    );
-    assert!(
-        engine
-            .calls()
-            .contains(&MockCall::Window(ew, WindowCommand::ShowInactive))
-    );
-    assert!(engine.window_info(ew).unwrap().visible);
+    assert!(!app.should_focus_browser_window(&window));
     engine.emit(EngineEvent::ConfirmCloseWithDownloads {
         window: ew,
         count: 1,
@@ -2372,30 +2390,15 @@ fn hosted_windows_and_download_confirmation_questions() {
             .any(|e| matches!(e, ShellEffect::ConfirmCloseWithDownloads { .. }))
     );
 
-    let (engine, app) = hosted(false);
+    let (_engine, app) = hosted(false);
     let first = app.focused_window().unwrap();
-    assert_eq!(
-        app.present_window(&first),
-        ardia_app::Presentation::Activate
-    );
+    assert!(app.should_focus_browser_window(&first));
     app.run_command("newWindow", None).unwrap();
     app.pump();
     let second = app.focused_window().unwrap();
     assert_ne!(second, first);
-    assert_eq!(
-        app.present_window(&second),
-        ardia_app::Presentation::Activate
-    );
-    assert_eq!(
-        app.present_window(&first),
-        ardia_app::Presentation::ShowInactive
-    );
-    assert!(
-        engine
-            .window_info(app.engine_window(&first).unwrap())
-            .unwrap()
-            .visible
-    );
+    assert!(app.should_focus_browser_window(&second));
+    assert!(!app.should_focus_browser_window(&first));
 
     let h = Harness::new();
     downloading(&h);

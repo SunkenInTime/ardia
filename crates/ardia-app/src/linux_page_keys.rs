@@ -122,6 +122,13 @@ fn typed_key(event: &KeyEvent) -> Option<String> {
     }
 }
 
+pub fn key_names(event: &KeyEvent) -> Vec<String> {
+    typed_key(event)
+        .into_iter()
+        .chain(named_key(event.key_code))
+        .collect()
+}
+
 fn prefix(modifiers: Modifiers, shift: bool) -> String {
     let mut out = String::with_capacity(20);
     for (on, name) in [

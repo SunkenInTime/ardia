@@ -155,7 +155,7 @@ impl BrowserWindowView {
 
     pub(super) fn cover_page(
         &self,
-        card_view: gpui::AnyElement,
+        (card_view, strip_view): (gpui::AnyElement, Option<gpui::AnyElement>),
         chrome: &crate::window::chrome::Chrome,
         page: crate::window::layout::Rect,
         cover: f32,
@@ -166,7 +166,7 @@ impl BrowserWindowView {
             keep_active: self.holds_key_appearance(cx),
             painted: self.backdrop.panel_fallback(window),
         };
-        cover_page(card_view, chrome, page, cover, surface)
+        cover_page(card_view, strip_view, chrome, page, cover, surface)
     }
 
     fn strip_slide_overhang(&self, layout: &ChromeLayout, now: Instant) -> f32 {

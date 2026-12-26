@@ -713,6 +713,7 @@ impl AppCoordinator {
             _ => {}
         }
         if gone.last_of_profile && !self.is_shutting_down() {
+            self.note_profile_without_pages(gone.profile);
             self.post(|coordinator| {
                 coordinator.release_unused_profiles(&coordinator.store().snapshot());
             });

@@ -2,7 +2,6 @@ pub use ardia_state::platform::{
     ChromeBackground, ChromeProfile, FloatingWindowKind, InputBehavior, Platform,
     PlatformCapabilities, PlatformProfile,
 };
-pub use ardia_state::platform_copy::PlatformCopy;
 use gpui::{App, Global, WindowBackgroundAppearance, WindowKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,10 +32,6 @@ pub fn capabilities(cx: &App) -> PlatformCapabilities {
     profile(cx).capabilities
 }
 
-pub fn copy(cx: &App) -> PlatformCopy {
-    PlatformCopy::for_os(current(cx))
-}
-
 pub const fn chrome_background_for(platform: Platform) -> WindowBackgroundAppearance {
     match PlatformProfile::for_os(platform).chrome.chrome_background {
         ChromeBackground::LiquidGlass => WindowBackgroundAppearance::LiquidGlass,
@@ -51,6 +46,14 @@ pub const fn floating_kind_for(platform: Platform) -> WindowKind {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn set_native_titlebar_visibility(window: &gpui::Window, visible: bool) {
+    window.set_native_titlebar_visibility(visible);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_native_titlebar_visibility(_window: &gpui::Window, _visible: bool) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,7 +67,6 @@ mod tests {
             assert_eq!(cx.read(current), os);
             assert_eq!(cx.read(profile), PlatformProfile::for_os(os));
             assert_eq!(cx.read(capabilities), PlatformCapabilities::for_os(os));
-            assert_eq!(cx.read(copy), PlatformCopy::for_os(os));
         }
     }
 

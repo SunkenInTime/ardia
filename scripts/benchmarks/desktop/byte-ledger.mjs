@@ -392,7 +392,7 @@ async function main() {
   await withCleanup(async () => {
     await withCleanup(async () => {
       sample();
-      instance = await launch(app, { data, cast: true, js: "none", ready: false, onboarded: true,
+      instance = await launch(app, { data, cast: true, onboarded: true,
         env: { ARDIACORE_FRAMEWORK: chromiumBinary },
         args, session: gpuiSeedSession(page.href), startTimeout: seconds * 1000,
         beforeOpen(start) {

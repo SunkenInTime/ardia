@@ -170,7 +170,11 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
             .name("ardia-system-probe".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let changed = self.store_if_current(probe(), generation);
+                let value = {
+                    let _claim = crate::if_it_crashes::IfItCrashes(|| self.give_up());
+                    probe()
+                };
+                let changed = self.store_if_current(value, generation);
                 let stale = self.generation.load(Ordering::Acquire) != generation;
                 let waiters = {
                     let mut waiting = self.waiting.lock();
@@ -184,10 +188,16 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
                 }
             });
         if spawned.is_err() {
-            let mut waiting = self.waiting.lock();
-            self.refreshing.store(false, Ordering::Release);
-            waiting.clear();
+            self.give_up();
         }
+    }
+
+    fn give_up(&self) {
+        let mut waiting = self.waiting.lock();
+        self.refreshing.store(false, Ordering::Release);
+        let never_told = std::mem::take(&mut *waiting);
+        drop(waiting);
+        drop(never_told);
     }
 }
 

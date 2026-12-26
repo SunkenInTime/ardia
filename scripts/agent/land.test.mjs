@@ -302,7 +302,7 @@ test("a board written before land queued auto-merge doesn't send the agent back 
 
 const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
 const gateCheck = (workflow, name, extra = {}) => ({ kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow, event: "pull_request", runId: 1, name, status: "COMPLETED", conclusion: "SUCCESS", title: "", ...extra });
-const gateGreen = () => [gateCheck("Conventions", "conventions"), gateCheck(gate.MERGE_CHECK.workflow, gate.MERGE_CHECK.job, { id: 9, suiteId: 9 }), { ...gateCheck("", "Greptile Review"), app: "greptile-apps", workflow: "", event: "" }];
+const gateGreen = () => [gateCheck("Conventions", "conventions"), { ...gateCheck("", "Greptile Review"), app: "greptile-apps", workflow: "", event: "" }];
 const linkedIssue = { state: "linked", numbers: [12] };
 
 test("a stale not-queued reason beside checks still running keeps the watch waiting, using the gate's own words", () => {
@@ -358,4 +358,26 @@ test("a PR blocked on human UI sign-off needs the agent at once and is never tre
   const result = run(["--watch", "7", "--deadline", "5"], env);
   assert.equal(result.status, 3, result.out);
   assert.match(result.out, /Needs human UI sign-off/);
+});
+
+test("a pending CodeRabbit review waits while a paused or failed CodeRabbit review needs the agent", () => {
+  const fresh = "2026-11-30T20:01:00Z";
+  const waiting = gate.evaluate({ labels: ["vouch:trusted", "land"], issue: linkedIssue, visual: { state: "unneeded" }, uiSurface: { state: "unneeded" }, contexts: gateGreen(), coderabbit: { unresolved: 0, complete: true } });
+  assert.equal(waiting.state, "pending");
+  assert.ok(waiting.reasons.some((reason) => reason.startsWith(gate.CODERABBIT_UNFINISHED)));
+  const waitOnly = setup({ prs: [entry({ gate: "failure", gateReasons: waiting.reasons, labels: ["land"] })], generatedAt: fresh });
+  assert.equal(run(["--status", "7"], waitOnly.env).status, 0, waiting.reasons.join(" | "));
+  const paused = gate.evaluate({
+    labels: ["vouch:trusted", "land"],
+    issue: linkedIssue,
+    visual: { state: "unneeded" },
+    uiSurface: { state: "unneeded" },
+    contexts: [...gateGreen(), { ...gateCheck("", "CodeRabbit", { conclusion: "SKIPPED", title: "Review paused" }), app: "coderabbitai", workflow: "", event: "" }],
+    coderabbit: { unresolved: 0, complete: true },
+  });
+  assert.equal(paused.state, "failure");
+  const failed = setup({ prs: [entry({ gate: paused.state, gateReasons: paused.reasons, labels: ["vouch:trusted", "land"] })], generatedAt: fresh });
+  const result = run(["--status", "7"], failed.env);
+  assert.equal(result.status, 3, result.out);
+  assert.match(result.out, /CodeRabbit skipped reviewing this head/);
 });

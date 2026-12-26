@@ -483,6 +483,10 @@ recording: of three unpinned tabs, the two unselected close and the selected one
 
 ### Command bar panel (`AssistantPanelRootView`, recovered from the binary)
 
+- Suggestions come from Chromium's `AutocompleteController` behind Dia's own Swift UI (`ArcAutocompleteMatch`,
+  `SwitchToTabProvider`, `DeleteSuggestionView` in the binary). In the owner's 2026-10-08 recording, `gi` shows
+  `github.com` with `thub.com` selected and the search row second; ⌫ removes the completion and puts the search row
+  first, further ⌫ keep it off, and typing again completes.
 - With the area light on: an `NSVisualEffectView` (`.hudWindow`, `.withinWindow`) under the
   `TransparentBackground` fill, which is dark (24,24,24) at 0.8 and light (255,255,255) at 0.85.
   The area light shows through. A new tab's bar starts at a neutral (24,22,23) and settles at

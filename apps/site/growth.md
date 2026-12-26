@@ -355,8 +355,9 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     prebuilt release binary: `react-native-artifacts-<hermes-engine version in Podfile.lock>-hermes-ios-release.tar.gz`
     on Maven Central holds it unstripped (`destroot/Library/Frameworks/macosx`), and `atos -o … -l 0 <offset>` resolves
     a `hermes + 0x…` frame once `dwarfdump --uuid` matches the report's `crash_images` uuid.
-  - The dashboard's health table credits app crashes to `crashed_version` and lists a version that has crashes but no
-    usage in the window, with no rate.
+  - The dashboard's health table credits app crashes to the version their `Ardia` build ID was published with, or to
+    `crashed_version` when no published ID matches, and lists a version that has crashes but no usage in the window,
+    with no rate.
 - **Checks of the pipeline:** send with service `ardia-selftest` (or version `0.0.0-selftest`); the views
   leave those out.
 - **History and old versions:** `posthog_events` (`source = 'posthog-cloud'` in the view) is the history from

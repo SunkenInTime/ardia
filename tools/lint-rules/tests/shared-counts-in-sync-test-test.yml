@@ -1,0 +1,25 @@
+id: shared-counts-in-sync-test
+valid:
+  - |
+    fn counted() {
+        let _started = ardia_telemetry::test_client::start_isolated(true);
+    }
+invalid:
+  - |
+    fn counted() {
+        let _started = ardia_telemetry::test_client::start_shared(true);
+    }
+  - |
+    fn counted() {
+        let started = test_client::start_shared(false);
+    }
+  - |
+    use ardia_telemetry::test_client::start_shared;
+  - |
+    use ardia_telemetry::test_client::{Started, start_shared};
+  - |
+    use ardia_telemetry::test_client::start_shared as started;
+  - |
+    fn counted() {
+        let _started = start_shared(true);
+    }

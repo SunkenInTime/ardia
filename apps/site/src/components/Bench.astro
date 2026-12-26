@@ -60,6 +60,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
                 )}
               </div>
 
+              {c.outdated && <p class="outdated">{c.outdated}</p>}
               <div class="card-body">
                 <div class="call">
                   {c.context && <p class="label context">{c.context}</p>}
@@ -495,6 +496,13 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
   }
   .meta {
     color: var(--ink-2);
+  }
+  .outdated {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    line-height: 1.45;
+    text-wrap: pretty;
   }
   .foot {
     margin-top: var(--ardia-space-tight);

@@ -52,18 +52,12 @@ fn an_installed_windows_build_sets_up_updates_and_lights_the_button_for_a_verifi
         path: data.path().join("Updates").join("Ardia-Setup-7400.exe"),
     };
     let session = backend.current_session();
-    platform::deliver(&backend, NIGHTLY, session, Session::Found(offer), false);
+    platform::deliver(&backend, NIGHTLY, session, Session::Found(offer));
     assert_eq!(
         pending_update(),
         Some(PendingUpdate::available("0.2.51 Nightly 4"))
     );
-    platform::deliver(
-        &backend,
-        NIGHTLY,
-        session,
-        Session::Ready(ready.clone()),
-        false,
-    );
+    platform::deliver(&backend, NIGHTLY, session, Session::Ready(ready.clone()));
     assert_eq!(
         pending_update(),
         Some(PendingUpdate::ready("0.2.51 Nightly 4"))
@@ -75,31 +69,23 @@ fn an_installed_windows_build_sets_up_updates_and_lights_the_button_for_a_verifi
         Session::UpToDate {
             newer_than_latest: false,
         },
-        false,
     );
     assert_eq!(pending_update(), None);
 
-    platform::deliver(
-        &backend,
-        NIGHTLY,
-        session,
-        Session::Ready(ready.clone()),
-        false,
-    );
+    platform::deliver(&backend, NIGHTLY, session, Session::Ready(ready.clone()));
     CHANNEL.with(|current| current.set(STABLE));
     platform::deliver(
         &backend,
         STABLE,
         session,
         Session::Failed(crate::windows_updates::Failure::Status(503)),
-        false,
     );
     assert_eq!(
         pending_update(),
         None,
         "a nightly offered before the switch to Stable is gone even when Stable's check fails"
     );
-    platform::deliver(&backend, NIGHTLY, session, Session::Ready(ready), false);
+    platform::deliver(&backend, NIGHTLY, session, Session::Ready(ready));
     assert_eq!(
         pending_update(),
         None,
@@ -144,7 +130,6 @@ fn a_failed_install_drops_only_its_own_build_and_keeps_a_newer_offer() {
         NIGHTLY,
         backend.current_session(),
         Session::Ready(newer),
-        false,
     );
     let mut check = SwitchCheck::default();
     for event in NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut())) {

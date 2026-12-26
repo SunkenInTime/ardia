@@ -17,15 +17,19 @@ impl Tx<'_> {
 
     pub(in crate::actions) fn close_synced_tabs(&mut self, ids: &[TabId]) {
         let batch = (ids.len() > 1).then(|| self.ids.next("batch"));
+        let mut rows = WindowRows::default();
         let entries: Vec<ClosedTab> = ids
             .iter()
             .filter_map(|id| self.s.tabs.get(id))
             .filter(|tab| !crate::tabs::is_blank_address(&tab.url))
             .filter(|tab| !crate::tabs::is_new_tab_url(&tab.url))
-            .map(|tab| ClosedTab {
-                group: None,
-                parents: Vec::new(),
-                ..self.closed_entry(tab, batch.as_deref(), false)
+            .map(|tab| {
+                let (index, profile_index) = rows.of(self.s, tab);
+                ClosedTab {
+                    group: None,
+                    parents: Vec::new(),
+                    ..self.closed_entry_at(tab, batch.as_deref(), false, index, profile_index)
+                }
             })
             .collect();
         self.close_tabs_recording(ids, false, false);

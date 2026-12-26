@@ -63,6 +63,12 @@ const external = href?.startsWith("https://");
   )
 }
 
+<script>
+  import { quietClosedFolds } from "../../scripts/foldVideo";
+
+  quietClosedFolds(document.querySelectorAll<HTMLDetailsElement>("[data-fold]"));
+</script>
+
 <style>
   .entry {
     --version-column: 10.5rem;

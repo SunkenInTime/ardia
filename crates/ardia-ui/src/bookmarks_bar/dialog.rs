@@ -654,7 +654,7 @@ pub fn render_prompt(
                     .child(prompt),
             ),
         )
-        .with_priority(9)
+        .with_priority(crate::window::overlay_layers::DIALOG_POPOVER_PRIORITY)
         .into_any_element(),
     )
 }
@@ -964,7 +964,7 @@ pub fn render(
                         .child(editor),
                 ),
             )
-            .with_priority(8)
+            .with_priority(crate::window::overlay_layers::DIALOG_PRIORITY)
             .into_any_element(),
         );
     };
@@ -1009,7 +1009,7 @@ pub fn render(
         );
     Some(
         deferred(anchored().position(point(px(0.), px(0.))).child(backdrop))
-            .with_priority(8)
+            .with_priority(crate::window::overlay_layers::DIALOG_PRIORITY)
             .into_any_element(),
     )
 }

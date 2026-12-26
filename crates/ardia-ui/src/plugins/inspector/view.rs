@@ -1,9 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_shell::ConsoleLevel;
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
+    AnyElement, App, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, Styled, Task, Window, div, px,
 };
 
 use super::model::{
@@ -12,8 +13,10 @@ use super::model::{
 };
 
 use crate::chrome_slots::inspection;
+use crate::host::UiHost;
 use crate::look::Palette;
 use crate::primitives::tokens::space;
+use crate::window::app_shortcuts;
 
 pub const REFRESH: Duration = Duration::from_millis(500);
 pub const CONSOLE_SHOWN: usize = 30;
@@ -24,11 +27,17 @@ pub struct PluginInspectorView {
     snapshot: InspectorSnapshot,
     hovered: Option<u64>,
     inspection: inspection::Inspection,
+    lights: Option<gpui::Point<gpui::Pixels>>,
+    scroll: gpui::ScrollHandle,
+    focus: FocusHandle,
+    pub(super) host: Arc<dyn UiHost>,
     _refresh: Task<()>,
 }
 
 impl PluginInspectorView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(host: Arc<dyn UiHost>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let refresh = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
@@ -48,6 +57,10 @@ impl PluginInspectorView {
             snapshot: InspectorSnapshot::default(),
             hovered: None,
             inspection: inspection::state(),
+            lights: None,
+            scroll: gpui::ScrollHandle::new(),
+            focus,
+            host,
             _refresh: refresh,
         };
         view.snapshot = collect(cx);
@@ -56,6 +69,20 @@ impl PluginInspectorView {
 
     pub fn snapshot(&self) -> &InspectorSnapshot {
         &self.snapshot
+    }
+
+    pub fn lights(&self) -> Option<gpui::Point<gpui::Pixels>> {
+        self.lights
+    }
+
+    fn place_lights(&mut self, window: &mut Window) {
+        let origin = crate::primitives::theme_bridge::traffic_light_origin(
+            ardia_theme::layout::lights::SETTINGS_CENTER,
+        );
+        if self.lights != Some(origin) {
+            window.set_traffic_light_origin(origin);
+            self.lights = Some(origin);
+        }
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -400,7 +427,13 @@ fn plugin_card(
 
 impl Render for PluginInspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = &crate::alert::default_palette(window.appearance());
+        self.place_lights(window);
+        let look = crate::look::Look::new(
+            &ardia_state::BrowserState::default(),
+            "",
+            window.appearance(),
+        );
+        let p = &look.p;
         let banner = self.snapshot.safe_mode.clone();
         let latched = self.snapshot.latched || banner.is_some();
         let header = div()
@@ -410,6 +443,7 @@ impl Render for PluginInspectorView {
             .gap(px(space::M))
             .child(
                 div()
+                    .debug_selector(|| "inspector-title".into())
                     .flex_1()
                     .text_size(px(crate::primitives::tokens::type_size::title()))
                     .text_color(p.text)
@@ -464,15 +498,10 @@ impl Render for PluginInspectorView {
             .map(|section| plugin_card(section, p, cx))
             .collect();
         let empty = cards.is_empty();
-        div()
-            .id("plugin-inspector")
-            .size_full()
+        let body = div()
             .flex()
             .flex_col()
             .gap(px(space::ML))
-            .p(px(space::XL))
-            .bg(p.panel)
-            .overflow_y_scroll()
             .child(header)
             .children(self.inspection.picking.then(|| {
                 line(
@@ -549,6 +578,23 @@ impl Render for PluginInspectorView {
                 )
             }))
             .children(empty.then(|| line("No Plugins v3 plugins are installed.", p.text_secondary)))
-            .children(cards)
+            .children(cards);
+        let root = div()
+            .key_context("ArdiaWindow PluginInspector")
+            .track_focus(&self.focus);
+        app_shortcuts::listen(root, cx)
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.panel)
+            .child(crate::primitives::sheets::window_scroll_body(
+                "plugin-inspector",
+                space::XL,
+                &self.scroll,
+                p.panel,
+                look.high_contrast,
+                window,
+                body,
+            ))
     }
 }

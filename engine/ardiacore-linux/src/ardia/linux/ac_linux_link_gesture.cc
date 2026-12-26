@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "ardia/linux/ac_linux_page_shortcuts.h"
+
 namespace ardiacore {
 
 int LinuxLinkKeyFlags(std::string_view key) {
@@ -62,8 +64,13 @@ void LinuxLinkGestureGate::NoteRelease(uintptr_t surface, int flags, double now,
   up_at_ = now;
   up_point_ = point;
   pressed_since_up_ = false;
+  key_since_up_ = false;
   press_open_ = false;
   ++up_sequence_;
+}
+
+void LinuxLinkGestureGate::NoteKey(int windows_key_code) {
+  if (!linux_app::IsModifierOnlyKey(windows_key_code)) key_since_up_ = true;
 }
 
 void LinuxLinkGestureGate::Forget(uintptr_t surface) {
@@ -80,6 +87,18 @@ void LinuxLinkGestureGate::Forget(uintptr_t surface) {
   if (surface != up_surface_) return;
   up_surface_ = 0;
   up_point_.reset();
+}
+
+uint64_t LinuxLinkGestureGate::PlainClick(uintptr_t surface, double now) const {
+  const bool plain = surface && up_surface_ == surface && up_flags_ == 0 && !pressed_since_up_ && !key_since_up_ &&
+                     up_at_ >= 0 && now >= up_at_ && now - up_at_ <= kPlainClickLifetime;
+  return plain ? up_sequence_ : 0;
+}
+
+bool LinuxLinkGestureGate::TakePlainClick(uint64_t click) {
+  if (!click || !plain_taken_.insert(click).second) return false;
+  if (plain_taken_.size() > kPlainClicksKept) plain_taken_.erase(plain_taken_.begin());
+  return true;
 }
 
 LinuxLinkDecision LinuxLinkGestureGate::Decide(const LinuxLinkRequest& request, const LinuxPageOptions& options) {

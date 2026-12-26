@@ -5,7 +5,7 @@ legacy manifest 2 plugin host. Code: `crates/ardia-app/src/plugins/v3/`.
 
 ## Where plugins live
 
-- `<data>/Plugins/<id>/plugin.json` (installed copies, `Manager::install_from`)
+- `<data>/Plugins/<id>/plugin.json` (installed copies)
 - `~/.config/ardia/plugins/<id>/plugin.json` (development folders, shared with manifest 2)
 
 Discovery only takes folders whose `plugin.json` says `"manifest": 3`, and manifest 2 discovery
@@ -121,7 +121,7 @@ a lost file never undoes your Off.
 | `ardia/browser` | `call(method, params)` across Ardia's control catalog, `methods()`, `windows()`. Page-reading/driving methods (`tabs.snapshot`, `tabs.pageDelta`, `tabs.networkDelta`, `tabs.act`, `tabs.waitSettled`, `tabs.hitTest`, `tabs.click`, `tabs.screenshot`, `tabs.diagnostics`, `tabs.input`, `tabs.setInterceptors`, `tabs.getInterceptors`, `tabs.answerDialog`, `offscreen`) require `cdp`, `extensions.*` requires `extensions`, `downloads.open`/`downloads.reveal` require `process`, and `files.*`, `passwords.*`, `autofill.*`, `permissions.*`, `sites.set`/`sites.reset`, `downloads.setSettings`/`downloads.keep`, `devtools.*` (use `ardia/cdp`), and `test.*` are excluded. |
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
-| `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
+| `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. In a browser window they also run while a web page has focus on macOS, Windows and native Wayland; on Linux X11 a focused page keeps them (#8681). |
 | `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
 
 ## Document files

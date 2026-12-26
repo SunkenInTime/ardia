@@ -48,6 +48,8 @@ pub struct OpenWindowTarget {
     pub window_id: WindowId,
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
+    pub first_opening: bool,
+    pub from_link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,7 +157,6 @@ pub enum HostCommand {
     StopLoading(TabId),
     RecoverCrashedPage(TabId),
     ResolveUnresponsive(TabId, bool),
-    SetMuted(TabId, bool),
     SetZoom(TabId, f64),
     ZoomStep(TabId, i32),
     FindInPage {
@@ -218,6 +219,14 @@ pub type ConditionalDispatch =
 pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn dispatch_batch(&self, actions: Vec<Action>) {
+        for action in actions {
+            self.dispatch(action);
+        }
+    }
+    fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        tabs
+    }
     fn conditional_dispatch(&self) -> ConditionalDispatch {
         let store = Arc::clone(self.store());
         Box::new(move |action, commits| matches!(store.dispatch_if(action, commits), Ok(Some(_))))
@@ -250,6 +259,9 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
     fn page_views_never_attach(&self) -> bool {
         false
     }
+    fn page_holes_closed(&self, _window: &WindowId) -> bool {
+        true
+    }
     fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
     fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
     fn page_slots(
@@ -277,6 +289,9 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
     fn extension_command(&self, _command: ExtensionCommand) {}
+    fn run_extension_shortcut(&self, _tab: &TabId, _key: gpui::NativeKey) -> bool {
+        false
+    }
     fn open_little_ardia_in_main(&self, window_id: WindowId);
     fn open_utility_window(&self, kind: UtilityWindowKind);
     fn open_onboarding_picker(&self);
@@ -574,6 +589,10 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
 
     fn window_sight(&self, _window: &gpui::Window) -> crate::window::lost_screen::Sighting {
         Default::default()
+    }
+
+    fn space_switches(&self) -> u64 {
+        0
     }
 
     fn window_transitions(&self, _window_id: &WindowId) -> u64 {
@@ -976,6 +995,8 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
 
     fn finish_tab_switch(&self, _window_id: &WindowId, _tab_id: &TabId, _ticket: u64) {}
 
+    fn pages_on_screen(&self, _window_id: &WindowId, _pages: Vec<ardia_engine::ViewToken>) {}
+
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
         None
     }
@@ -1135,9 +1156,9 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         &self,
         name: &str,
         confirmed: &crate::plugins::model::RemovalIdentity,
-    ) -> crate::plugins::model::PluginRemoval {
+    ) -> futures::channel::oneshot::Receiver<crate::plugins::model::PluginRemoval> {
         let _ = (name, confirmed);
-        crate::plugins::model::PluginRemoval::default()
+        futures::channel::oneshot::channel().1
     }
 
     fn install_official_plugin(
@@ -1321,10 +1342,6 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         Vec::new()
     }
 
-    fn set_access_toggle(&self, change: crate::plugins::disclosure::AccessChange) {
-        let _ = change;
-    }
-
     fn plugin_folder(&self) -> Option<String> {
         None
     }
@@ -1341,9 +1358,12 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         Vec::new()
     }
 
-    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+    fn relink_programs(
+        &self,
+        plugin: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let _ = plugin;
-        Err("This plugin has no programs.".to_owned())
+        None
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<DownloadSettings> {

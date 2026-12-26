@@ -8,6 +8,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+mod addresses;
 #[cfg(unix)]
 #[path = "downloads/unix.rs"]
 mod platform;
@@ -293,7 +294,7 @@ fn canonical_profile_folder(raw: &str) -> String {
     }
 }
 
-fn saved_profile_folder(profile: &str) -> Option<String> {
+pub(crate) fn saved_profile_folder(profile: &str) -> Option<String> {
     if profile == "." || profile == ".." || profile.contains(['/', '\\', '\0']) {
         return None;
     }
@@ -433,6 +434,7 @@ pub struct DownloadList {
     pub(crate) loaded_at: Option<f64>,
     pub(crate) engine_removals: BTreeMap<String, String>,
     restored_unheard: HashSet<DownloadId>,
+    cleared_ranges: Vec<addresses::ClearedRange>,
 }
 
 pub fn is_engine_download_id(id: &str) -> bool {
@@ -589,10 +591,6 @@ impl DownloadList {
             kept
         });
         before != self.items.len()
-    }
-
-    pub fn clear_inactive(&mut self) -> usize {
-        self.clear_inactive_where(|_| true)
     }
 
     pub fn clear_inactive_where(&mut self, cleared: impl Fn(&Download) -> bool) -> usize {
@@ -773,7 +771,7 @@ mod tests {
         list.upsert(live);
         assert_eq!(list.active_progress(), Some(0.25));
         assert_eq!(list.saved()[0].state, DownloadState::Failed);
-        assert_eq!(list.clear_inactive(), 2);
+        assert_eq!(list.clear_inactive_where(|_| true), 2);
         assert!(list.remove("live"));
         assert!(list.is_empty());
     }

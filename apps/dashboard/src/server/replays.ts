@@ -2,6 +2,7 @@ import { createGunzip } from "node:zlib";
 import { windowFor, type RangeKey } from "../lib/range";
 import { num, query, str } from "./clickhouse";
 import { serverEnv } from "./env";
+import { loadInOrder } from "./ordered-loads";
 import type { ReplayCondition, ReplayMatch, ReplaySort } from "../lib/replay-query";
 import { buildReplayList, buildReplayOptions, CUSTOMIZE_EVENT, DOWNLOAD_EVENT, REPLAY_PAGE_SIZE } from "./replay-sql";
 import { OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
@@ -97,6 +98,7 @@ const FETCH_TIMEOUT_MS = 10_000;
 const DEADLINE_MS = 30_000;
 const MAX_CHUNK_COMPRESSED = 4 * 1024 * 1024;
 const MAX_CHUNK_DECOMPRESSED = 32 * 1024 * 1024;
+const CHUNKS_AT_ONCE = 6;
 const MAX_SESSION_BYTES = 150 * 1024 * 1024;
 const MAX_SESSION_EVENTS = 400_000;
 
@@ -145,12 +147,12 @@ function gunzipCapped(input: Buffer, cap: number): Promise<Buffer> {
   });
 }
 
-async function loadChunks(sessionId: string, days: string[], signal: AbortSignal) {
+export async function loadChunks(sessionId: string, days: string[], signal: AbortSignal) {
   const base = replaysBase();
   const headers = replayHeaders();
-  const get = async (url: string, accept?: string) => {
+  const get = async (url: string, accept?: string, stop?: AbortSignal) => {
     try {
-      return await fetch(url, { headers: accept ? { ...headers, Accept: accept } : headers, signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]) });
+      return await fetch(url, { headers: accept ? { ...headers, Accept: accept } : headers, signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_TIMEOUT_MS), ...(stop ? [stop] : [])]) });
     } catch (error) {
       if (signal.aborted) throw new Error("Loading the replay took too long and was stopped.");
       const cause = (error as { cause?: { code?: string; message?: string } }).cause;
@@ -174,22 +176,20 @@ async function loadChunks(sessionId: string, days: string[], signal: AbortSignal
   const events: { timestamp: number }[] = [];
   let bytes = 0;
   let stoppedAt: number | null = null;
-  for (const [seq, file] of ordered) {
-    const res = await get(`${base}${file.day}/${sessionId}/${file.name}`);
+  const loadChunk = async ([seq, file]: (typeof ordered)[number], stop: AbortSignal) => {
+    const res = await get(`${base}${file.day}/${sessionId}/${file.name}`, undefined, stop);
     if (!res.ok) throw new Error(`Replay storage: ${res.status} for chunk ${seq}`);
-    let body: Buffer;
     try {
       const raw = await readCapped(res, MAX_CHUNK_COMPRESSED);
       if (!file.gz && raw.length > MAX_CHUNK_DECOMPRESSED) throw new TooLarge();
-      body = file.gz ? await gunzipCapped(raw, MAX_CHUNK_DECOMPRESSED) : raw;
+      return { seq, body: file.gz ? await gunzipCapped(raw, MAX_CHUNK_DECOMPRESSED) : raw };
     } catch (error) {
-      if (error instanceof TooLarge) {
-        stoppedAt = seq;
-        break;
-      }
+      if (error instanceof TooLarge) return { seq, body: null };
       throw error;
     }
-    if (bytes + body.length > MAX_SESSION_BYTES) {
+  };
+  for await (const { seq, body } of loadInOrder(ordered, CHUNKS_AT_ONCE, loadChunk)) {
+    if (!body || bytes + body.length > MAX_SESSION_BYTES) {
       stoppedAt = seq;
       break;
     }

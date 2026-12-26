@@ -11,23 +11,34 @@ import Testing
     #expect(storage.choice(.nightShade, as: NightShadeMode.self) == .disabled)
     #expect(storage.choice(.schemeChoice, as: SchemeChoice.self) == .system)
     #expect(storage.bool(.searchSuggestions))
+    #expect(storage.bool(.switchToOpenTab))
     #expect(!storage.bool(.deckGrid))
     #expect(storage.number(.mediaSkipSeconds) == 15)
   }
 
+  @Test func barTintOffersNoneAndWholeBarAndStaysWholeBarUntilNoneIsChosen() {
+    #expect(BarTint.allCases == [.none, .bar])
+    #expect(InMemorySettingsStorage().choice(.barTint, as: BarTint.self) == .bar)
+    #expect(InMemorySettingsStorage([.barTint: .text("plus")]).choice(.barTint, as: BarTint.self) == .bar)
+    #expect(InMemorySettingsStorage([.barTint: .text("none")]).choice(.barTint, as: BarTint.self) == BarTint.none)
+  }
+
   @Test func unknownStoredChoiceFallsBackToTheDefault() {
     let storage = InMemorySettingsStorage([.barTint: .text("rainbow"), .swipeNavigation: .number(3)])
-    #expect(storage.choice(.barTint, as: BarTint.self) == BarTint.none)
+    #expect(storage.choice(.barTint, as: BarTint.self) == .bar)
     #expect(storage.choice(.swipeNavigation, as: SwipeNavigation.self) == .screenEdges)
   }
 
   @Test func writesUseTheCoreKeyNames() {
     let storage = InMemorySettingsStorage()
-    storage.setChoice(.interfaceStyle, InterfaceStyle.classic)
+    storage.setChoice(.barTint, BarTint.none)
     storage.setBool(.clearDataOnExit, true)
-    #expect(storage.values[.interfaceStyle] == .text("classic"))
+    storage.setBool(.switchToOpenTab, false)
+    #expect(storage.values[.barTint] == .text("none"))
     #expect(storage.values[.clearDataOnExit] == .bool(true))
-    #expect(SettingsKey.interfaceStyle.rawValue == "settings.interfaceStyle")
+    #expect(!storage.bool(.switchToOpenTab))
+    #expect(SettingsKey.barTint.rawValue == "settings.barTint")
+    #expect(SettingsKey.switchToOpenTab.rawValue == "browsing.switchToOpenTab")
     #expect(SettingsKey.autoArchiveInterval.rawValue == "tabs.autoArchiveInterval")
   }
 

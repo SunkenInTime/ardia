@@ -417,19 +417,37 @@ pub fn write_ledger_file(path: &Path, text: &str, consent: Option<ardia_telemetr
 }
 
 pub fn save_soon() {
-    let start = with_book(|book| !std::mem::replace(&mut book.save_pending, true));
-    if start {
+    save_soon_on(|| {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let saving = consent.clone();
-        let started =
-            crate::counted::thread_under("ardia-site-data-save-soon", consent, move || {
-                std::thread::sleep(SAVE_DELAY);
-                save_now_under(saving);
-            });
-        if let Err(problem) = started {
-            log::debug!("the site data ledger save didn't start: {problem}");
-        }
+        crate::counted::thread_under("ardia-site-data-save-soon", consent, move || {
+            std::thread::sleep(SAVE_DELAY);
+            save_now_under(saving);
+        })
+    });
+}
+
+fn save_soon_on(start_thread: impl FnOnce() -> std::io::Result<()>) {
+    if with_book(|book| std::mem::replace(&mut book.save_pending, true)) {
+        return;
     }
+    if let Err(problem) = start_thread() {
+        with_book(|book| book.save_pending = false);
+        log::debug!("the site data ledger save didn't start: {problem}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_save_whose_thread_never_started_lets_the_next_one_start() {
+    save_soon_on(|| Err(std::io::Error::other("no thread")));
+    let started = std::cell::Cell::new(false);
+    save_soon_on(|| {
+        started.set(true);
+        Ok(())
+    });
+    with_book(|book| book.save_pending = false);
+    assert!(started.get());
 }
 
 pub fn site_of_host(host: &str) -> String {

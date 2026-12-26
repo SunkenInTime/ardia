@@ -60,10 +60,6 @@ pub mod native {
 
     pub use crate::window_roles::{FLOATING_LEVEL, NORMAL_LEVEL};
 
-    pub fn toggle_keep_on_top(window: &mut gpui::Window) -> Option<bool> {
-        crate::host_window::backend::toggle_keep_on_top(window)
-    }
-
     pub fn check_command(bar: &mut ardia_engine::macos::menu::MenuBar, id: &str, on: bool) {
         use ardia_engine::macos::menu::MenuItem;
         fn walk(items: &mut [MenuItem], id: &str, on: bool) {

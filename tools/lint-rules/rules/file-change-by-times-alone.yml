@@ -1,0 +1,49 @@
+id: file-change-by-times-alone
+language: rust
+severity: error
+message: "a file's length and times don't tell two versions apart: a file that replaces another at the same moment can have the same ones"
+note: "On Windows a new file can even take over the creation time of the one it replaces (#16719, #16795). Compare ardia_fs::file_id as well, or trust a stamp only once ardia_fs::settled_times says it is old enough to show every later change. A function that uses both for something else belongs in tools/lint-rules/allow.txt."
+files:
+  - crates/*/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+rule:
+  all:
+    - kind: function_item
+    - has:
+        stopBy: end
+        any:
+          - pattern: $FILE.modified()
+          - pattern: $FILE.last_write_time()
+          - kind: macro_invocation
+            regex: '\.(modified|last_write_time)\(\)'
+    - has:
+        stopBy: end
+        any:
+          - pattern: $FILE.len()
+          - pattern: $FILE.file_size()
+          - kind: macro_invocation
+            regex: '\.(len|file_size)\(\)'
+    - not:
+        has:
+          stopBy: end
+          any:
+            - kind: call_expression
+              has:
+                field: function
+                regex: '((^|::)(file_id::entry|FileId::of|file_identity)|\.(ino|sees_every_\w+))$'
+            - kind: macro_invocation
+              regex: '\.ino\(\)'
+            - kind: parameter
+              has:
+                field: type
+                regex: '\bFileId\b'
+    - not:
+        inside:
+          stopBy: end
+          kind: mod_item
+          has:
+            field: name
+            regex: '^tests$'

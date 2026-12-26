@@ -39,6 +39,7 @@ public final class AppModel {
   public private(set) var isClosingPrivateCover = false
   var incognitoViews: Set<UUID> = []
   public private(set) var searchEpoch = 0
+  public private(set) var searchResumeRequests = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
   public private(set) var presentationOrigin: PresentationOrigin?
@@ -69,6 +70,7 @@ public final class AppModel {
   @ObservationIgnored public var fetchArchivedTab: (String) async -> String? = { _ in nil }
   @ObservationIgnored public var restoreArchivedTab: (_ tabID: String, _ selecting: Bool) -> Bool = { _, _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
+  @ObservationIgnored public var followSpace: (_ tabID: String?, _ atLaunch: Bool) -> Void = { _, _ in }
   @ObservationIgnored public var moveTabToSpace: (_ tabID: String, _ spaceID: String) -> Bool = { _, _ in false }
 
   public init(
@@ -142,12 +144,29 @@ public final class AppModel {
     return searchEpoch
   }
 
+  public func resumeSearch(_ epoch: Int) -> Bool {
+    guard isSearchClosing, epoch == searchEpoch else { return false }
+    isSearchClosing = false
+    return true
+  }
+
+  private func resumesFold(_ requested: SearchSession) -> Bool {
+    guard var folding = shell.search else { return false }
+    if requested == folding { return true }
+    folding.incognito = isIncognito
+    return requested == folding
+  }
+
   public func finishSearchClose(_ epoch: Int) {
     guard isSearchClosing, epoch == searchEpoch else { return }
     send(.closeSearch, by: .app)
   }
 
   public func openSearch(_ session: SearchSession, by mover: Mover = .person) {
+    if shell.search != nil, isIncognito != session.incognito {
+      isSearchClosing = false
+      searchEpoch += 1
+    }
     enterDetour(incognito: session.incognito)
     send(.openSearch(session), by: mover)
   }
@@ -174,7 +193,9 @@ public final class AppModel {
   }
 
   private func followSelection(from previous: String?) {
-    if shell.surface == .browsing, tabs.selectedId != previous { followSelectedPage() }
+    guard shell.surface == .browsing, tabs.selectedId != previous else { return }
+    followSpace(tabs.selectedId, false)
+    followSelectedPage()
   }
 
   private func followSelectedPage() {
@@ -202,6 +223,12 @@ public final class AppModel {
   public func send(_ event: ShellEvent, by mover: Mover = .person) {
     if mover == .person { personActed() }
     if event == .dismissAll || event.opensSearch { launchHasDestination = true }
+    if isSearchClosing, case .openSearch(let requested) = event, resumesFold(requested) {
+      isSearchClosing = false
+      if requested != shell.search { shell.handle(event) }
+      searchResumeRequests += 1
+      return
+    }
     let wasOnboarding = shell.isOnboarding
     let surface = shell.surface
     let hadCover = shell.cover != nil
@@ -232,6 +259,7 @@ public final class AppModel {
   public func selectTab(id: String?) -> Bool {
     do {
       tabs = try core.apply(.select(id: id), nowMs: wallClockMs())
+      followSpace(id, false)
       send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
       return true
     } catch {
@@ -241,8 +269,18 @@ public final class AppModel {
   }
 
   public func closeTab(id: String, by mover: Mover = .person) {
+    close(id, by: mover, after: nil)
+  }
+
+  public func closeTab(id: String, goingBackTo earlier: String?) {
+    let goesBack = tabs.selectedId == id && (earlier == nil || tabs.tabs.contains { $0.id == earlier })
+    close(id, by: .app, after: goesBack ? .select(id: earlier) : nil)
+  }
+
+  private func close(_ id: String, by mover: Mover, after first: CoreTabAction?) {
     let previous = tabs.selectedId
     do {
+      if let first { tabs = try core.apply(first, nowMs: wallClockMs()) }
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
       send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
       followSelection(from: previous)
@@ -252,10 +290,26 @@ public final class AppModel {
   }
 
   @discardableResult
-  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false) -> Bool {
+  public func openPage(_ url: ValidatedUrl, isPrivate: Bool = false, openerId: String? = nil) -> Bool {
+    openPage(url, isPrivate: isPrivate, openerId: openerId, inBackground: false)
+  }
+
+  private func openPage(_ url: ValidatedUrl, isPrivate: Bool, openerId: String?, inBackground: Bool) -> Bool {
     do {
-      tabs = try core.apply(.open(url: url.url, isPrivate: isPrivate, fromAnotherApp: url.fromAnotherApp), nowMs: wallClockMs())
-      send(.showSelectedTab(hasPage: true))
+      let previous = selectedTab?.id
+      tabs = try core.apply(
+        .open(url: url.url, isPrivate: isPrivate, fromAnotherApp: url.fromAnotherApp, openerId: openerId), nowMs: wallClockMs())
+      if inBackground, let previous {
+        do {
+          tabs = try core.apply(.select(id: previous), nowMs: wallClockMs())
+        } catch {
+          reportStorage(error)
+          followSpace(tabs.selectedId, false)
+        }
+      } else {
+        followSpace(tabs.selectedId, false)
+      }
+      send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
       return true
     } catch {
       reportStorage(error)
@@ -263,11 +317,10 @@ public final class AppModel {
     }
   }
 
-  public func openPageInBackground(_ url: ValidatedUrl, isPrivate: Bool) {
+  public func openPageInBackground(_ url: ValidatedUrl, isPrivate: Bool, openerId: String? = nil) {
     let previous = tabs.selectedId
     let mode = modeBeforeDetour ?? isIncognito
-    openPage(url, isPrivate: isPrivate)
-    guard let previous, selectTab(id: previous) else { return }
+    guard openPage(url, isPrivate: isPrivate, openerId: openerId, inBackground: true), let previous, tabs.selectedId == previous else { return }
     isIncognito = mode
   }
 
@@ -364,7 +417,6 @@ public final class AppModel {
   }
 
   private func openRegularSearch(query: String = "") {
-    if shell.search != nil, isIncognito { _ = beginSearchClose() }
     openSearch(SearchSession(anchor: nil, query: query, incognito: false))
   }
 
@@ -443,6 +495,7 @@ public final class AppModel {
     isIncognito = false
     send(.dismissAll)
     refreshTabs()
+    followSpace(tabs.selectedId, false)
     send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
   }
 
@@ -538,6 +591,7 @@ public final class AppModel {
   private func hydrate() {
     let opening = core.isOpening
     reloadTabs()
+    if hydrationPending { followSpace(tabs.selectedId, true) }
     if !opening {
       stopAwaitingHydration()
       let links = launchLinks

@@ -1,10 +1,12 @@
-"""usage: x11_click.py --display DISPLAY (--at X,Y [--button N] | --keys KEYS)
+"""usage: x11_click.py --display DISPLAY (--at X,Y [--button N] | --keys KEYS | --free-keys)
 
 Moves the pointer of an X display to X,Y on its root window and presses and
 releases button N (default 1) there through the XTEST extension, so the server
 routes it like a person's click: to whichever window takes input at that point.
 With --keys it types one chord instead, such as ctrl+t or Escape: the keys are
 pressed in order and released in reverse, and go wherever the keyboard focus is.
+With --free-keys it takes the keyboard from every window (X focus PointerRoot),
+so X sends each key to whatever is under the pointer.
 The Linux smoke test uses it to right-click Ardia's sidebar, click its page and
 open the command bar on X11 without xdotool."""
 
@@ -14,6 +16,7 @@ import ctypes.util
 import sys
 
 SETTLE_MS = 50
+POINTER_ROOT = 1
 
 
 def parse_point(text):
@@ -62,6 +65,8 @@ def send(display_name, fake):
     xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
     xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
     xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    xlib.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    xlib.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
     display = xlib.XOpenDisplay(display_name.encode())
     if not display:
         raise RuntimeError(f'can not open X display {display_name}')
@@ -102,16 +107,30 @@ def type_chord(display_name, keysyms):
     send(display_name, fake)
 
 
+def free_keys(display_name):
+    def fake(xlib, xtst, display):
+        xlib.XSetInputFocus(display, POINTER_ROOT, POINTER_ROOT, 0)
+        holder, revert = ctypes.c_ulong(), ctypes.c_int()
+        xlib.XGetInputFocus(display, ctypes.byref(holder), ctypes.byref(revert))
+        if holder.value != POINTER_ROOT:
+            raise RuntimeError(f'window {holder.value:#x} on {display_name} still holds the keyboard')
+
+    send(display_name, fake)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--display', required=True)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument('--at', type=parse_point)
     target.add_argument('--keys', type=parse_keys)
+    target.add_argument('--free-keys', action='store_true')
     parser.add_argument('--button', type=parse_button, default=1)
     args = parser.parse_args(argv)
     try:
-        if args.keys:
+        if args.free_keys:
+            free_keys(args.display)
+        elif args.keys:
             type_chord(args.display, args.keys)
         else:
             click(args.display, args.at, args.button)

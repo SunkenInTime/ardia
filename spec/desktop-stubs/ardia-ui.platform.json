@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-ui/src/platform.rs",
+  "stubs": {
+    "set_native_titlebar_visibility": "desktop-only:the-search-window-has-no-system-title-bar-there"
+  }
+}

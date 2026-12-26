@@ -12,6 +12,7 @@ use gpui::TestAppContext;
 
 use super::manager::{Manager, ManagerConfig};
 use super::manifest;
+use super::staging;
 use super::test_support::{Recorded, StoreEnv};
 use super::ui::{UiOp, UiState};
 
@@ -29,7 +30,7 @@ struct World {
     _host: Arc<ardia_ui::MockUiHost>,
     sink: Arc<Recorded>,
     manager: Arc<Manager>,
-    _data: tempfile::TempDir,
+    data: tempfile::TempDir,
     _config: tempfile::TempDir,
 }
 
@@ -53,7 +54,7 @@ impl World {
             _host: host,
             sink,
             manager,
-            _data: data,
+            data,
             _config: config,
         }
     }
@@ -120,17 +121,16 @@ fn zen_tiling_shell_mounts_the_window_root_and_leaves_nothing_behind_when_disabl
 ) {
     cx.executor().allow_parking();
     let world = World::new();
-    let id = world
-        .manager
-        .install_from(&zen_source())
-        .expect("the reference plugin installs");
-    assert_eq!(id, ZEN);
+    let id = ZEN;
+    let installed = world.data.path().join("Plugins").join(id);
+    staging::copy_tree(&zen_source(), &installed).expect("the reference plugin copies");
+    world.manager.discover();
     assert_eq!(
-        world.manager.set_grant(&id, AccessToggle::Enabled, true),
+        world.manager.set_grant(id, AccessToggle::Enabled, true),
         Ok(true)
     );
-    world.manager.enable(&id).expect("the plugin starts");
-    let ctx = world.manager.running(&id).expect("the plugin runs");
+    world.manager.enable(id).expect("the plugin starts");
+    let ctx = world.manager.running(id).expect("the plugin runs");
     assert!(ctx.effective.window_root && ctx.effective.tab_viewport && ctx.effective.ui_overrides);
 
     let ops = world.sink.take();
@@ -186,7 +186,7 @@ fn zen_tiling_shell_mounts_the_window_root_and_leaves_nothing_behind_when_disabl
         assert!(chrome_slots::replaced(SlotId::WindowRoot));
     });
 
-    assert!(world.manager.disable(&id));
+    assert!(world.manager.disable(id));
     assert!(!ctx.alive());
     let released = world.sink.take();
     assert!(

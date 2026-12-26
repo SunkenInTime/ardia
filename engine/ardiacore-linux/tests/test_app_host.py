@@ -147,6 +147,107 @@ class LinuxAppHostTests(unittest.TestCase):
         self.assertIn('ardia::desktop::DispatchDesktopTabOp(', host)
         self.assertNotIn('"closeDevTools"', host)
 
+    def test_hosted_tabs_attach_page_channel_and_configure_link_peek_keys(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('#include "ardia/linux/ac_linux_page_channel.h"', host)
+        self.assertEqual(host.count('AppTabObserver::Attach('), 1)
+        self.assertIn('AppTabObserver* observer = AttachTab(offered, key);', host)
+        self.assertIn('base::BindOnce(&LinuxAppHost::AttachTab, base::Unretained(this))', host)
+        self.assertIn('hooks.attach_tab = base::BindRepeating(&LinuxAppHost::AttachTab,', host)
+        dispatch = method(host, '  void DispatchHostCall(')
+        self.assertIn('if (verb == "peek.config") {\n      reply.SendDict(ConfigurePageLinks(args));\n      return;\n    }', dispatch)
+        linux_host = (LINUX / 'ac_linux_host.cc').read_text()
+        self.assertLess(
+            linux_host.index('g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;'),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
+
+    def test_gpui_peek_channel_lifecycle_across_attach_replace_and_detach(self):
+        compiler = os.environ.get('CXX', 'c++')
+        channel_src = (LINUX / 'ac_linux_page_channel.cc').read_text()
+        host_src = (LINUX / 'ac_linux_app_host.cc').read_text()
+        channel_methods = '\n'.join(
+            method(channel_src, signature)
+            for signature in (
+                'void PushOptionsToChannels()',
+                'const char* Disposition(LinuxLinkOutcome outcome)',
+                'void LinuxPageChannel::Attach(LinuxPageChannelHooks hooks)',
+                'void LinuxPageChannel::Detach()',
+                'bool LinuxPageChannel::PeeksOtherSites() const',
+                'LinuxLinkTabMatch LinuxPageChannel::MatchLinkTab(',
+                'uint64_t LinuxPageChannel::PlainClick() const',
+                'bool LinuxPageChannel::TakePlainClick(uint64_t click)',
+                'void LinuxPageChannel::Greet(content::RenderFrameHost& frame)',
+                'void LinuxPageChannel::PushOptions()',
+                'void LinuxPageChannel::Post(const std::string& kind, const std::string& json)',
+                'void LinuxPageChannel::Accept(content::RenderFrameHost& frame, LinuxPageMessage message)',
+                'void LinuxPageChannel::Follow(content::RenderFrameHost& frame, const std::string& url, const std::string& reason)',
+                'void LinuxPageChannel::Peek(content::RenderFrameHost& frame, const base::DictValue& data)',
+                'void LinuxPageChannel::LinkDrop(const std::string& spec)',
+                'void LinuxPageChannel::WebContentsDestroyed()',
+                'base::DictValue ConfigureLinuxPageLinks(const base::DictValue& args)',
+            )
+        )
+        host_methods = '\n'.join(
+            method(host_src, signature)
+            for signature in (
+                '  void StopWatchingBrowsers() {',
+                '  bool ShowsTab(content::WebContents* contents) const {',
+                '  void AttachPageChannel(content::WebContents* contents) {',
+                '  void DetachPageChannel(content::WebContents* contents) {',
+                '  base::DictValue ConfigurePageLinks(const base::DictValue& args) {',
+                '  LinuxPageChannel* ChannelOf(const std::string& key) const {',
+                '  void OfferTab(ardia::desktop::DesktopOpenedTab opened,',
+                '  void OfferClickedTab(base::DictValue payload,',
+                '  AppTabObserver* AttachTab(content::WebContents* tab, std::string key) {',
+                '  void ReplaceTabContents(Browser* browser,',
+                '  void OnTabStripModelChanged(TabStripModel* tab_strip_model,',
+            )
+        )
+        with tempfile.TemporaryDirectory(prefix='ardia-gpui-peek-lifecycle-') as directory:
+            root = Path(directory)
+            base_dir = root / 'base'
+            base_dir.mkdir(parents=True, exist_ok=True)
+            (base_dir / 'values.h').write_text(f'#include "{ROOT / "tests/fixtures/page_state.h"}"\n#include <limits>\n')
+            harness = root / 'peek_lifecycle.cc'
+            harness.write_text(
+                PEEK_LIFECYCLE_PRELUDE
+                .replace('__CHANNEL_METHODS__', channel_methods)
+                .replace('__HOST_METHODS__', host_methods)
+                + PEEK_LIFECYCLE_TESTS
+            )
+            binary = root / 'peek-lifecycle'
+            subprocess.run(
+                [compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
+                 '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                 '-I', str(root), '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
+                 str(harness),
+                 str(LINUX / 'ac_linux_page_messages.cc'),
+                 str(LINUX / 'ac_linux_link_gesture.cc'),
+                 str(LINUX / 'ac_linux_link_tabs.cc'),
+                 '-o', str(binary)],
+                check=True, text=True, timeout=120,
+            )
+            result = subprocess.run(
+                [str(binary)],
+                text=True, timeout=30, capture_output=True,
+                env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'},
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout, 'ok\n')
+
+    def test_a_tab_a_page_opens_is_offered_with_the_click_behind_it(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        offer = method(host, '  void NoteOpenedTab(')
+        self.assertLess(offer.index('extension_windows_.DescribeOffer('), offer.index('OfferTab(std::move(opened), contents);'))
+        self.assertEqual(host.count('Emit("tab.opened"'), 2)
+
+    def test_a_key_pressed_after_a_click_reaches_the_click_gate(self):
+        channel = (LINUX / 'ac_linux_page_channel.cc').read_text()
+        seen = method(channel, 'void LinuxPageChannel::OnInputEvent(')
+        key = 'Type::kKeyDown))\n    Gate().NoteKey(static_cast<const blink::WebKeyboardEvent&>(event).windows_key_code);'
+        self.assertIn(key, seen)
+        self.assertLess(seen.index(key), seen.index('return;'))
 
     def test_copied_engine_api_header_matches_canonical_crate_header(self):
         canonical = (REPO / 'crates/ardia-engine/include/ardia_engine_api.h').read_bytes()
@@ -638,6 +739,23 @@ int main() {
                             '-x', 'c++', '-', '-o', str(binary)], input=probe, text=True, check=True, timeout=30)
             subprocess.run([str(binary)], check=True, timeout=10)
 
+    def test_a_hosted_location_bar_builds_only_the_keyword_provider(self):
+        patch = (REPO / 'engine/patches/chromium-hosted-omnibox-keyword-provider-only.patch').read_text()
+        self.assertIn('chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win',
+                      (REPO / 'engine/patches/series').read_text().splitlines())
+        self.assertIn('chromium-hosted-omnibox-keyword-provider-only.patch',
+                      (REPO / 'scripts/windows/engine/accepted-patches.txt').read_text().splitlines())
+        added = ''.join(line[1:] for line in patch.splitlines(keepends=True)
+                        if line.startswith('+') and not line.startswith('+++'))
+        self.assertIn('is_popup_mode_ && browser_ &&\n'
+                      '              browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL\n'
+                      '          ? std::optional<int>(\n'
+                      '                static_cast<int>(AutocompleteProvider::Type::kKeyword))\n'
+                      '          : std::nullopt);', added)
+        self.assertIn('.provider_types = provider_types.value_or(\n'
+                      '          AutocompleteClassifier::DefaultOmniboxProviders())', added)
+        self.assertIn('std::optional<int> provider_types = std::nullopt);', added)
+
     def test_a_hosted_page_draws_no_contents_separator_above_its_page(self):
         patch = (REPO / 'engine/patches/chromium-linux-hosted-browser-windows.patch').read_text()
         self.assertNotIn(
@@ -670,6 +788,82 @@ int main() {
             'only app-hosted normal windows watch their multi-contents view',
         )
         self.assertNotIn('DeprecatedLayoutImmediately', added, 'no second layout per pass')
+
+    def test_a_hosted_window_builds_its_content_setting_icons_on_demand(self):
+        name = 'chromium-hosted-location-bar-children-on-demand.patch'
+        patch = (REPO / 'engine/patches' / name).read_text()
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        self.assertIn(name, (REPO / 'scripts/windows/engine/accepted-patches.txt').read_text().splitlines())
+        self.assertEqual(
+            re.findall(r'(?m)^\+\+\+ b/(\S+)', patch),
+            [
+                'chrome/browser/ui/views/location_bar/location_bar_view.h',
+                'chrome/browser/ui/views/location_bar/location_bar_view.cc',
+                'chrome/browser/ui/views/location_bar/content_setting_image_view.h',
+                'chrome/browser/ui/views/location_bar/content_setting_image_view.cc',
+                'chrome/browser/ui/views/location_bar/BUILD.gn',
+            ],
+        )
+        self.assertIn('+      "//chrome/browser/ui/window_feature_controller",', patch)
+        self.assertFalse(
+            [line for line in patch.splitlines() if line[:1] in '+-' and 'page_action_container' in line],
+            'page actions bind to the tab controller and stay built in Init',
+        )
+        after = '\n'.join(
+            line[1:] for line in patch.splitlines() if line[:1] in ('+', ' ') and not line.startswith('+++')
+        )
+        self.assertNotIn('g_ardia_', after, 'Linux and Windows share one rule')
+        self.assertIn(
+            '  if (!browser_ ||\n'
+            '      browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n'
+            '      WindowFeatureController::From(browser_.get())\n'
+            '          ->CanSupportWindowFeature(\n'
+            '              WindowFeatureController::WindowFeature::kFeatureLocationBar)) {\n'
+            '    BuildContentSettingViews();\n'
+            '  }',
+            after,
+            'only a normal window that can never show its location bar waits',
+        )
+        self.assertIn(
+            '      CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);\n'
+            '  size_t index = ',
+            after,
+            'the icons keep the label font Init gave them',
+        )
+        unbuilt = after[after.index('  if (!unbuilt_content_setting_models_.empty()) {'):]
+        unbuilt = unbuilt[: unbuilt.index('    return visibility_changed;\n  }')]
+        self.assertEqual(
+            re.findall(r'->Update\(|->UpdateFromModel\(\)', unbuilt),
+            ['->Update(', '->Update(', '->UpdateFromModel()'],
+            'each model updates once a pass: the icon reads the model the pass already updated',
+        )
+        self.assertIn(
+            '      if (!ContentSettingImageModel::IsLeftHandSideIndicatorEnabled(\n'
+            '              model->image_type())) {\n'
+            '        model->Update(contents);\n'
+            '        any_visible |= model->is_visible();\n',
+            unbuilt,
+            'a model outside the permission dashboard updates with the page being shown',
+        )
+        self.assertIn('    if (any_visible) {\n      BuildContentSettingViews();\n', unbuilt, 'only a visible model builds the icons')
+        self.assertNotIn('v->Update()', unbuilt)
+        self.assertIn(
+            '  content_setting_image_model_->Update(force_hide ? nullptr : web_contents);\n'
+            '  UpdateFromModel();\n'
+            '}\n'
+            '\n'
+            'void ContentSettingImageView::UpdateFromModel() {\n'
+            '  content::WebContents* web_contents =\n'
+            '      delegate_->GetContentSettingWebContents();\n',
+            after,
+        )
+        self.assertIn('GetPermissionDashboardController()->Update(model.get())', unbuilt)
+        self.assertIn('GetIndexOf(selected_keyword_view_.get()).value() + 1', after)
+        self.assertLess(
+            patch.index('unbuilt_content_setting_models_;'),
+            patch.index('permission_dashboard_controller_;'),
+            'the models outlive the dashboard controller that points at one',
+        )
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
@@ -788,6 +982,678 @@ int main() {
         self.assertIn('if (allow_before_unload) {', shared_close)
         self.assertIn('contents->NeedToFireBeforeUnloadOrUnloadEvents()', shared_close)
         self.assertIn('observer->CloseAfterUnloadHandlers(', shared_close)
+
+
+PEEK_LIFECYCLE_PRELUDE = r'''
+#include <cctype>
+#include <cstdlib>
+#include <iomanip>
+#include <set>
+#include <sstream>
+#include "base/values.h"
+#include "ardia/linux/ac_linux_page_messages.h"
+#include "ardia/linux/ac_linux_link_gesture.h"
+#include "ardia/linux/ac_linux_link_tabs.h"
+namespace base {
+enum { JSON_PARSE_RFC = 0 };
+template <class F, class First, class... A> auto RunBound(F& f, First&& first, A&&... a) {
+  if constexpr (std::is_member_function_pointer_v<F>) { if (auto* self = first.get()) (self->*f)(std::forward<A>(a)...); }
+  else return f(std::forward<First>(first), std::forward<A>(a)...);
+}
+template <class F, class... B> auto BindOnce(F f, B... b) { return [f = std::move(f), ...b = std::move(b)](auto&&... a) mutable { return RunBound(f, std::move(b)..., std::forward<decltype(a)>(a)...); }; }
+inline int Milliseconds(int ms) { return ms; }
+inline std::string EncodeJson(const Value& v) {
+  if (v.is_none()) return "null";
+  if (v.is_bool()) return v.GetBool() ? "true" : "false";
+  if (v.is_int()) return std::to_string(static_cast<int>(v.GetDouble()));
+  if (v.is_double()) { std::ostringstream o; o << std::setprecision(17) << v.GetDouble(); return o.str(); }
+  if (v.is_string()) return "\"" + v.GetString() + "\"";
+  std::string o = v.is_dict() ? "{" : "["; bool comma = false;
+  if (v.is_dict()) { for (const auto [k, item] : v.GetDict()) { if (comma) o += ','; comma = true; o += "\"" + k + "\":" + EncodeJson(item); } }
+  else { for (const auto& item : v.GetList()) { if (comma) o += ','; comma = true; o += EncodeJson(item); } }
+  return o + (v.is_dict() ? "}" : "]");
+}
+struct JSONWriter { static bool Write(const Value& v, std::string* o) { *o = EncodeJson(v); return true; } };
+struct JsonParser {
+  std::string_view t; size_t p = 0;
+  void Skip() { while (p < t.size() && std::isspace(static_cast<unsigned char>(t[p]))) ++p; }
+  std::optional<std::string> Str() {
+    if (p >= t.size() || t[p] != '"') return std::nullopt;
+    ++p; std::string o;
+    while (p < t.size() && t[p] != '"') { if (t[p] == '\\' && p + 1 < t.size()) ++p; o += t[p++]; }
+    if (p >= t.size()) return std::nullopt;
+    ++p; return o;
+  }
+  std::optional<Value> Val(int d) {
+    if (d <= 0) return std::nullopt;
+    Skip(); if (p >= t.size()) return std::nullopt;
+    if (t[p] == '"') { auto s = Str(); return s ? std::optional<Value>(Value(std::move(*s))) : std::nullopt; }
+    if (t[p] == '{') {
+      ++p; DictValue m; Skip();
+      if (p < t.size() && t[p] == '}') { ++p; return Value(std::move(m)); }
+      while (true) {
+        Skip(); auto k = Str(); if (!k) return std::nullopt;
+        Skip(); if (p >= t.size() || t[p] != ':') return std::nullopt;
+        ++p; auto v = Val(d - 1); if (!v) return std::nullopt;
+        m.Set(std::move(*k), std::move(*v)); Skip();
+        if (p < t.size() && t[p] == ',') { ++p; continue; }
+        if (p < t.size() && t[p] == '}') { ++p; return Value(std::move(m)); }
+        return std::nullopt;
+      }
+    }
+    if (t.substr(p, 4) == "true") { p += 4; return Value(true); }
+    if (t.substr(p, 5) == "false") { p += 5; return Value(false); }
+    if (t.substr(p, 4) == "null") { p += 4; return Value(); }
+    char* end = nullptr; double n = std::strtod(t.data() + p, &end);
+    if (end == t.data() + p) return std::nullopt;
+    p = static_cast<size_t>(end - t.data()); return Value(n);
+  }
+};
+struct JSONReader {
+  static std::optional<Value> Read(std::string_view j, int, int d) {
+    JsonParser s{j, 0}; auto v = s.Val(d); s.Skip(); return v && s.p == j.size() ? std::move(v) : std::nullopt;
+  }
+};
+}
+namespace gfx { struct PointF { float x_ = 0, y_ = 0; PointF() = default; PointF(float x, float y) : x_(x), y_(y) {} float x() const { return x_; } float y() const { return y_; } }; }
+struct SentTabEvent { std::string key, name; base::DictValue data; };
+struct DesktopTabObserverDelegate { std::function<void(std::string, std::string, base::DictValue)> on_send; };
+namespace ardia::desktop {
+struct DesktopTabThemeSample { std::string color, source; };
+struct DesktopPrivateSessions {
+  bool closed = false;
+  static DesktopPrivateSessions* Get() { static DesktopPrivateSessions s; return &s; }
+  std::optional<std::string> NameForOffer(Profile*, const std::string& name) const { return closed ? std::nullopt : std::optional(name); }
+};
+struct DesktopOpenedTab { base::DictValue payload; std::string opener_key; bool foreground = false, foreign = false, popup = false; };
+class DesktopTabObserver {
+ public:
+  static std::map<content::WebContents*, std::unique_ptr<DesktopTabObserver>>& All() { static std::map<content::WebContents*, std::unique_ptr<DesktopTabObserver>> a; return a; }
+  static DesktopTabObserver* FromWebContents(content::WebContents* c) { auto i = All().find(c); return i == All().end() ? nullptr : i->second.get(); }
+  static DesktopTabObserver* Attach(content::WebContents* c, std::string k, DesktopTabObserverDelegate d) {
+    if (!c) return nullptr;
+    auto o = std::make_unique<DesktopTabObserver>(); o->k_ = std::move(k); o->d_ = std::move(d);
+    auto* r = o.get(); All()[c] = std::move(o); return r;
+  }
+  static int TabIdOf(content::WebContents*) { return 1; }
+  const std::string& key() const { return k_; }
+  bool closed_by_host() const { return false; }
+  void ReleaseKey() { k_.clear(); }
+  void SetSampledTheme(std::optional<DesktopTabThemeSample> sample, content::WeakDocumentPtr document) {
+    assert(document.AsRenderFrameHostIfValid());
+    themes.push_back(sample ? sample->color + " " + sample->source : "none");
+  }
+  std::vector<std::string> themes;
+  void Send(std::string_view n, base::DictValue v) { if (!k_.empty() && d_.on_send) d_.on_send(k_, std::string(n), std::move(v)); }
+ private: std::string k_; DesktopTabObserverDelegate d_;
+};
+}
+using AppTabObserver = ardia::desktop::DesktopTabObserver;
+using Browser = BrowserWindowInterface;
+enum class TabRemovedReason { kDeleted, kInsertedIntoOtherTabStrip };
+struct TabStripModelChange {
+  enum Type { kReplaced, kInserted, kRemoved };
+  struct Replace { content::WebContents* old_contents; content::WebContents* new_contents; };
+  struct InsertedEntry { content::WebContents* contents; int index; };
+  struct Insert { std::vector<InsertedEntry> contents; };
+  struct RemovedEntry { content::WebContents* contents; TabRemovedReason remove_reason; };
+  struct Remove { std::vector<RemovedEntry> contents; };
+  Type kind = kReplaced; Replace replace_data{}; Insert insert_data{}; Remove remove_data{};
+  Type type() const { return kind; }
+  const Replace* GetReplace() const { return &replace_data; }
+  const Insert* GetInsert() const { return &insert_data; }
+  const Remove* GetRemove() const { return &remove_data; }
+};
+struct TabStripSelectionChange { content::WebContents* new_contents = nullptr; };
+struct TabStripModelObserver {
+  virtual ~TabStripModelObserver() = default;
+  virtual void OnTabStripModelChanged(TabStripModel*, const TabStripModelChange&, const TabStripSelectionChange&) {}
+  static void StopObservingAll(TabStripModelObserver*) {}
+};
+namespace ardiacore {
+double g_now = 10.0;
+double Now() { return g_now; }
+struct LinuxTheme { using Sample = std::pair<std::string, std::string>; };
+struct LinuxPageDocumentBudget {
+  LinuxPageMessageBudget budget, now_playing, link_click;
+  static LinuxPageDocumentBudget* GetOrCreateForCurrentDocument(content::RenderFrameHost* f) { static std::map<content::RenderFrameHost*, LinuxPageDocumentBudget> m; return &m[f]; }
+};
+struct LinuxPageChannelHooks {
+  base::RepeatingCallback<bool()> visible;
+  base::RepeatingCallback<bool(std::string, base::Value)> emit;
+  base::RepeatingCallback<bool(std::optional<LinuxTheme::Sample>, content::WeakDocumentPtr)> theme;
+  base::RepeatingCallback<std::optional<gfx::PointF>(gfx::PointF)> shell_point;
+  base::RepeatingCallback<bool()> peeks_other_sites;
+  base::RepeatingCallback<void(base::DictValue)> swipe;
+};
+struct LinuxPageDropTrack { void Remove() {} void Detach() {} };
+LinuxPageOptions& Options() { static base::NoDestructor<LinuxPageOptions> o; return *o; }
+LinuxLinkGestureGate& Gate() { static LinuxLinkGestureGate g; return g; }
+bool Scriptable(content::RenderFrameHost* f) { const GURL& u = f->GetLastCommittedURL(); return u.SchemeIsHTTPOrHTTPS() || u.SchemeIsFile(); }
+std::string Json(const base::Value& v) { std::string j; base::JSONWriter::Write(v, &j); return j; }
+bool LinuxAutoplayBlocked(const GURL&, Profile*) { return false; }
+void FollowLinuxAutoplay(content::WebContents*, base::RepeatingClosure) {}
+class LinuxPageChannel;
+std::set<LinuxPageChannel*>& Channels() { static base::NoDestructor<std::set<LinuxPageChannel*>> c; return *c; }
+class LinuxPageChannel : public content::WebContentsObserver {
+ public:
+  explicit LinuxPageChannel(content::WebContents* c) : content::WebContentsObserver(c), contents_(c), surface_(reinterpret_cast<uintptr_t>(c)) { Channels().insert(this); }
+  ~LinuxPageChannel() override { Channels().erase(this); Gate().Forget(surface_); }
+  static std::map<content::WebContents*, std::unique_ptr<LinuxPageChannel>>& Instances() { static std::map<content::WebContents*, std::unique_ptr<LinuxPageChannel>> i; return i; }
+  static LinuxPageChannel* FromWebContents(content::WebContents* c) { auto it = Instances().find(c); return it == Instances().end() ? nullptr : it->second.get(); }
+  static LinuxPageChannel* GetOrCreate(content::WebContents* c) { auto& s = Instances()[c]; if (!s) s = std::make_unique<LinuxPageChannel>(c); return s.get(); }
+  bool has_hooks() const { return hooks_.has_value(); }
+  void NoteActivatingInput() { activating_input_at_ = Now(); }
+  uintptr_t surface() const { return surface_; }
+  void SetCurrentFrame(content::RenderFrameHost* f) { receivers_.current = f; }
+  void Attach(LinuxPageChannelHooks hooks);
+  void Detach();
+  void PushOptions();
+  void RefreshPageConfig() {}
+  void Post(const std::string& kind, const std::string& json);
+  uint64_t PlainClick() const;
+  static bool TakePlainClick(uint64_t click);
+  LinuxLinkTabMatch MatchLinkTab(std::string_view first_url, std::string_view current_url, bool hidden, int tries, bool in_place);
+  void WebContentsDestroyed() override;
+ private:
+  content::WebContents& GetWebContents() { return *contents_; }
+  const content::WebContents& GetWebContents() const { return *contents_; }
+  void ForgetDocument() { scroll_.reset(); selection_ = base::Value(); message_document_ = {}; }
+  bool CurrentMainDocument(const content::WeakDocumentPtr& d) { auto* f = d.AsRenderFrameHostIfValid(); return f && f == GetWebContents().GetPrimaryMainFrame(); }
+  void Call(content::RenderFrameHost* f, const std::string& k, const std::string& j) { if (f && f->IsRenderFrameLive() && f->IsActive() && Scriptable(f)) f->calls.emplace_back(k, j); }
+  void NoteVideo(content::RenderFrameHost&, const base::Value&) {}
+  bool PeeksOtherSites() const;
+  void Greet(content::RenderFrameHost& frame);
+  void Accept(content::RenderFrameHost& frame, LinuxPageMessage message);
+  void Follow(content::RenderFrameHost& frame, const std::string& url, const std::string& reason);
+  void Peek(content::RenderFrameHost& frame, const base::DictValue& data);
+  void LinkDrop(const std::string& spec);
+  struct ReceiverStub { content::RenderFrameHost* current = nullptr; content::RenderFrameHost& CurrentTargetFrame() { return *current; } };
+  content::WebContents* contents_;
+  uintptr_t surface_;
+  ReceiverStub receivers_;
+  std::optional<LinuxPageChannelHooks> hooks_;
+  LinuxTrustedInputs trusted_inputs_;
+  LinuxNewTabLinks new_tab_links_;
+  double activating_input_at_ = -1;
+  std::optional<std::string> scroll_;
+  base::Value selection_;
+  content::WeakDocumentPtr message_document_;
+  LinuxPageDropTrack* drop_track_ = nullptr;
+  base::WeakPtrFactory<LinuxPageChannel> weak_factory_{this};
+};
+__CHANNEL_METHODS__
+std::map<content::WebContents*, bool>& HostShownMap() { static std::map<content::WebContents*, bool> s; return s; }
+std::optional<bool> ShownByHost(content::WebContents* c) { auto i = HostShownMap().find(c); return i == HostShownMap().end() ? std::nullopt : std::optional<bool>(i->second); }
+void NoteTabShownByHost(content::WebContents* c, bool s) { HostShownMap()[c] = s; }
+void NoteTabInShownSlot(content::WebContents*) {}
+struct ExtensionWindowsStub { void KeyBound(const std::string&) {} };
+struct BrowserObservationStub { void Reset() {} };
+constexpr int FROM_HERE = 0;
+std::string StringArg(const base::DictValue& args, std::string_view key) { const std::string* text = args.FindString(key); return text ? *text : std::string(); }
+struct TaskRunnerStub {
+  std::vector<std::function<void()>> waiting;
+  template <class F> void PostDelayedTask(int, F f, int ms) { assert(ms == kLinuxLinkTabRetryMs); auto held = std::make_shared<F>(std::move(f)); waiting.push_back([held] { (*held)(); }); }
+  int RunAll() { int rounds = 0; while (!waiting.empty()) { ++rounds; g_now += kLinuxLinkTabRetryMs / 1000.0; for (auto& task : std::exchange(waiting, {})) task(); } return rounds; }
+};
+struct DesktopHostCoreStub {
+  content::WebContents* offered = nullptr;
+  int expired = 0;
+  content::WebContents* FindOfferedInOffers(std::string_view) const { return offered; }
+  void ExpireOffer(int) { ++expired; }
+  std::map<std::string, content::WebContents*> tabs;
+  bool fail_rebind_lookup = false;
+  bool creating_tab() const { return false; }
+  bool moving_tab() const { return false; }
+  void ClearBrowsers() {}
+  void ReplaceTabContents(content::WebContents* o, content::WebContents* n, bool shown, DesktopTabObserverDelegate d, base::OnceCallback<void(content::WebContents*, bool)> sync) {
+    if (!o || !n || o == n) return;
+    AppTabObserver* obs = AppTabObserver::FromWebContents(o);
+    if (!obs || obs->key().empty()) return;
+    const std::string key = obs->key();
+    obs->ReleaseKey();
+    if (!fail_rebind_lookup) { tabs[key] = n; AppTabObserver::Attach(n, key, std::move(d)); }
+    else { tabs.erase(key); }
+    if (sync) std::move(sync).Run(n, shown);
+  }
+  void HandleTabRemoved(Browser* b, const TabStripModelChange::Remove& r, base::RepeatingCallback<void(Browser*, const std::string&)> hide) {
+    for (const auto& e : r.contents) {
+      if (e.remove_reason != TabRemovedReason::kDeleted) continue;
+      AppTabObserver* obs = AppTabObserver::FromWebContents(e.contents);
+      if (!obs || obs->key().empty()) continue;
+      const std::string key = obs->key();
+      if (hide) hide.Run(b, key);
+      obs->ReleaseKey();
+      if (auto it = tabs.find(key); it != tabs.end() && it->second == e.contents) tabs.erase(it);
+    }
+  }
+};
+class LinuxAppHost : public TabStripModelObserver {
+ public:
+  struct HostedBrowser { std::string shown; };
+  std::map<Browser*, HostedBrowser> hosted_;
+  DesktopHostCoreStub core_;
+  ExtensionWindowsStub extension_windows_;
+  BrowserObservationStub browser_observation_;
+  LinuxPeekSiteTabs peek_site_tabs_;
+  std::map<int, std::string> extension_tab_wanted_;
+  std::map<uint64_t, std::pair<std::string, base::OnceClosure>> extension_tab_shows_;
+  std::vector<SentTabEvent> sent_events;
+  std::vector<base::DictValue> offers;
+  TaskRunnerStub runner;
+  TaskRunnerStub* ui_task_runner_ = &runner;
+  void Emit(std::string_view topic, base::DictValue payload) { assert(topic == "tab.opened"); offers.push_back(std::move(payload)); }
+  std::function<void(const SentTabEvent&)> on_event_hook;
+  DesktopTabObserverDelegate ObserverDelegate() {
+    return {[this](std::string k, std::string n, base::DictValue v) {
+      sent_events.push_back({std::move(k), std::move(n), std::move(v)});
+      if (on_event_hook) on_event_hook(sent_events.back());
+    }};
+  }
+  content::WebContents* FindTab(const std::string& k) const { auto i = core_.tabs.find(k); return i == core_.tabs.end() ? nullptr : i->second; }
+  Browser* BrowserOf(content::WebContents* c) const { for (const auto& [b, h] : hosted_) for (auto* t : b->strip.tabs) if (t == c) return b; return nullptr; }
+  Browser* OwnerOf(TabStripModel* m) const { for (const auto& [b, h] : hosted_) if (&b->strip == m) return b; return nullptr; }
+  void HidePage(Browser*, HostedBrowser& h, bool) { h.shown.clear(); }
+  void NoteOpenedTab(Browser*, TabStripModel*, content::WebContents*, int, bool) {}
+  void InvalidateWeakPtrsForTest() { weak_factory_.InvalidateWeakPtrs(); }
+  void RegisterTab(Browser* b, content::WebContents* c, const std::string& k, bool shown) {
+    b->strip.tabs.push_back(c); core_.tabs[k] = c; hosted_[b]; AttachTab(c, k);
+    if (shown) { hosted_[b].shown = k; NoteTabShownByHost(c, true); }
+  }
+__HOST_METHODS__
+ private:
+  base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};
+};
+}
+'''
+
+
+PEEK_LIFECYCLE_TESTS = r'''
+using namespace ardiacore;
+static void ClickRelease(content::WebContents& tab, int flags) {
+  auto* ch = LinuxPageChannel::FromWebContents(&tab);
+  assert(ch);
+  g_now += 1.0;
+  Gate().NotePress(ch->surface());
+  Gate().NoteRelease(ch->surface(), flags, g_now, LinuxLinkPoint{42, 84});
+}
+static void SendMsg(content::WebContents& tab, const std::string& kind, const std::string& json) {
+  auto* ch = LinuxPageChannel::FromWebContents(&tab);
+  assert(ch);
+  ch->SetCurrentFrame(&tab.frame);
+  g_now += 0.1;
+  ch->Post(kind, json);
+}
+static std::string LastCall(const content::RenderFrameHost& frame, const std::string& kind) {
+  for (auto it = frame.calls.rbegin(); it != frame.calls.rend(); ++it) {
+    if (it->first == kind) return it->second;
+  }
+  return {};
+}
+static void ResetGlobals() {
+  LinuxPageChannel::Instances().clear();
+  AppTabObserver::All().clear();
+  HostShownMap().clear();
+  ConfigureLinuxPageLinks(base::DictValue().Set("peek", "shift").Set("split", "altShift"));
+  g_now = 10.0;
+}
+static void TestAttachConfigAndOptionalHooks() {
+  ResetGlobals();
+  Profile profile; LinuxAppHost host; Browser b1(&profile), b2(&profile);
+  content::WebContents t1(&profile), t2(&profile);
+  host.RegisterTab(&b1, &t1, "k1", true);
+  host.RegisterTab(&b2, &t2, "k2", true);
+  assert(LastCall(t1.frame, "peekConfig").find("\"modifier\":\"shift\"") != std::string::npos);
+  SendMsg(t1, "hello", "{}");
+  SendMsg(t1, "theme", "{\"color\":\"#112233\",\"source\":\"meta\"}");
+  assert(AppTabObserver::FromWebContents(&t1)->themes == std::vector<std::string>{"#112233 meta"});
+  assert(AppTabObserver::FromWebContents(&t2)->themes.empty());
+  SendMsg(t1, "theme", "null");
+  assert(AppTabObserver::FromWebContents(&t1)->themes.back() == "none");
+  SendMsg(t1, "scroll", "{\"state\":\"down\"}");
+  SendMsg(t1, "selection", "{\"text\":\"hi\"}");
+  assert(host.sent_events.empty());
+  ClickRelease(t1, kLinuxLinkShift);
+  SendMsg(t1, "peek", "{\"url\":\"https://example.com/p1\",\"key\":\"shift\"}");
+  assert(host.sent_events.size() == 1 && host.sent_events[0].key == "k1" && host.sent_events[0].name == "openWindow");
+  assert(*host.sent_events[0].data.FindString("disposition") == "peek" && host.sent_events[0].data.FindBool("userGesture") == true);
+  ClickRelease(t2, kLinuxLinkAlt | kLinuxLinkShift);
+  SendMsg(t2, "peek", "{\"url\":\"https://example.com/s2\",\"key\":\"altShift\"}");
+  assert(host.sent_events.size() == 2 && host.sent_events[1].key == "k2" && *host.sent_events[1].data.FindString("disposition") == "split");
+  auto cfg = ConfigureLinuxPageLinks(base::DictValue().Set("peek", "alt").Set("split", "altShift"));
+  assert(*cfg.FindString("peek") == "alt");
+  assert(LastCall(t1.frame, "peekConfig").find("\"modifier\":\"alt\"") != std::string::npos);
+  assert(LastCall(t2.frame, "peekConfig").find("\"modifier\":\"alt\"") != std::string::npos);
+  ClickRelease(t1, kLinuxLinkAlt);
+  SendMsg(t2, "peek", "{\"url\":\"https://example.com/hijack\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 2);
+  SendMsg(t1, "peek", "{\"url\":\"https://example.com/a1\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 3 && host.sent_events[2].key == "k1" && *host.sent_events[2].data.FindString("disposition") == "peek");
+  host.hosted_[&b1].shown.clear();
+  t1.frame.calls.clear();
+  ClickRelease(t1, kLinuxLinkAlt);
+  SendMsg(t1, "peek", "{\"url\":\"https://example.com/hidden\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 3 && !t1.frame.calls.empty() && t1.frame.calls.back().first == "peekRefused");
+  LinuxPageChannel::Instances().clear();
+}
+static void TestReplaceTabContentsAcrossHookSwap() {
+  ResetGlobals();
+  ConfigureLinuxPageLinks(base::DictValue().Set("peek", "alt").Set("split", "altShift"));
+  Profile profile; LinuxAppHost host; Browser b1(&profile);
+  content::WebContents old_tab(&profile), new_tab(&profile);
+  host.RegisterTab(&b1, &old_tab, "k1", true);
+  ClickRelease(old_tab, kLinuxLinkAlt);
+  b1.strip.tabs[0] = &new_tab;
+  TabStripModelChange change; change.kind = TabStripModelChange::kReplaced; change.replace_data = {&old_tab, &new_tab};
+  host.OnTabStripModelChanged(&b1.strip, change, {});
+  assert(!LinuxPageChannel::FromWebContents(&old_tab)->has_hooks() && LinuxPageChannel::FromWebContents(&new_tab)->has_hooks());
+  assert(LastCall(new_tab.frame, "peekConfig").find("\"modifier\":\"alt\"") != std::string::npos);
+  old_tab.frame.calls.clear();
+  SendMsg(old_tab, "peek", "{\"url\":\"https://example.com/stale\",\"key\":\"alt\"}");
+  assert(host.sent_events.empty() && old_tab.frame.calls.empty());
+  SendMsg(new_tab, "peek", "{\"url\":\"https://example.com/forged\",\"key\":\"alt\"}");
+  assert(host.sent_events.empty());
+  ClickRelease(new_tab, kLinuxLinkAlt);
+  SendMsg(new_tab, "peek", "{\"url\":\"https://example.com/fresh\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 1 && host.sent_events[0].key == "k1" && *host.sent_events[0].data.FindString("disposition") == "peek");
+  content::WebContents dropped_tab(&profile);
+  host.core_.fail_rebind_lookup = true;
+  b1.strip.tabs[0] = &dropped_tab;
+  host.ReplaceTabContents(&b1, &new_tab, &dropped_tab);
+  assert(!LinuxPageChannel::FromWebContents(&new_tab)->has_hooks() && !LinuxPageChannel::FromWebContents(&dropped_tab));
+  LinuxPageChannel::Instances().clear();
+}
+static void TestRemoveMoveDetachReattachAndTeardown() {
+  ResetGlobals();
+  ConfigureLinuxPageLinks(base::DictValue().Set("peek", "alt").Set("split", "altShift"));
+  Profile profile; LinuxAppHost host; Browser b1(&profile), b2(&profile), b3(&profile), b4(&profile);
+  content::WebContents tab(&profile);
+  host.RegisterTab(&b1, &tab, "k1", true);
+  TabStripModelChange move_out; move_out.kind = TabStripModelChange::kRemoved;
+  move_out.remove_data.contents.push_back({&tab, TabRemovedReason::kInsertedIntoOtherTabStrip});
+  host.OnTabStripModelChanged(&b1.strip, move_out, {});
+  assert(LinuxPageChannel::FromWebContents(&tab)->has_hooks());
+  b1.strip.tabs.clear(); host.hosted_[&b1].shown.clear();
+  b2.strip.tabs.push_back(&tab); host.hosted_[&b2].shown = "k1";
+  ClickRelease(tab, kLinuxLinkAlt);
+  SendMsg(tab, "peek", "{\"url\":\"https://example.com/moved\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 1 && host.sent_events[0].key == "k1" && *host.sent_events[0].data.FindString("disposition") == "peek");
+  ClickRelease(tab, kLinuxLinkAlt);
+  tab.frame.calls.clear();
+  TabStripModelChange remove_del; remove_del.kind = TabStripModelChange::kRemoved;
+  remove_del.remove_data.contents.push_back({&tab, TabRemovedReason::kDeleted});
+  host.OnTabStripModelChanged(&b2.strip, remove_del, {});
+  assert(!LinuxPageChannel::FromWebContents(&tab)->has_hooks());
+  SendMsg(tab, "peek", "{\"url\":\"https://example.com/after-delete\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 1 && tab.frame.calls.empty());
+  SendMsg(tab, "theme", "{\"color\":\"#445566\",\"source\":\"header\"}");
+  assert(AppTabObserver::FromWebContents(&tab)->themes.empty());
+  host.AttachPageChannel(&tab);
+  SendMsg(tab, "peek", "{\"url\":\"https://example.com/replayed\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 1);
+  content::WebContents reentrant_tab(&profile);
+  host.RegisterTab(&b3, &reentrant_tab, "k3", true);
+  host.on_event_hook = [&](const SentTabEvent&) { host.DetachPageChannel(&reentrant_tab); reentrant_tab.InvalidateWeakPtrsForTest(); };
+  ClickRelease(reentrant_tab, kLinuxLinkAlt);
+  SendMsg(reentrant_tab, "peek", "{\"url\":\"https://example.com/reentrant\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 2 && !LinuxPageChannel::FromWebContents(&reentrant_tab)->has_hooks());
+  host.on_event_hook = nullptr;
+  auto stopped_tab = std::make_unique<content::WebContents>(&profile);
+  host.RegisterTab(&b4, stopped_tab.get(), "k4", true);
+  ClickRelease(*stopped_tab, kLinuxLinkAlt);
+  stopped_tab->frame.calls.clear();
+  host.StopWatchingBrowsers();
+  host.InvalidateWeakPtrsForTest();
+  assert(!LinuxPageChannel::FromWebContents(stopped_tab.get())->has_hooks());
+  SendMsg(*stopped_tab, "peek", "{\"url\":\"https://example.com/stopped\",\"key\":\"alt\"}");
+  assert(host.sent_events.size() == 2 && stopped_tab->frame.calls.empty());
+  content::WebContents* raw_stopped = stopped_tab.get();
+  stopped_tab.reset();
+  LinuxPageChannel::Instances().erase(raw_stopped);
+  LinuxPageChannel::Instances().clear();
+}
+static void TestDeterministicLifecycleSweep() {
+  ResetGlobals();
+  Profile profile; LinuxAppHost host; Browser browser(&profile);
+  auto current = std::make_unique<content::WebContents>(&profile);
+  std::unique_ptr<content::WebContents> detached_old;
+  host.RegisterTab(&browser, current.get(), "sweep", true);
+  bool shown = true, attached = true, has_fresh_click = false;
+  int click_flags = 0; std::string peek_mode = "shift";
+  uint32_t rng = 0x5eed1234u;
+  auto next = [&]() { rng = rng * 1664525u + 1013904223u; return rng >> 16; };
+  int key_changes = 0, peeks = 0, splits = 0;
+  for (int step = 0; step < 5000; ++step) {
+    const uint32_t op = next() % 8;
+    if (op == 0) {
+      shown = !shown; host.hosted_[&browser].shown = shown ? "sweep" : "";
+    } else if (op == 1) {
+      const char* modes[] = {"shift", "alt", "off"}; peek_mode = modes[next() % 3];
+      ConfigureLinuxPageLinks(base::DictValue().Set("peek", peek_mode).Set("split", "altShift"));
+      ++key_changes;
+    } else if (op == 2) {
+      const int choices[] = {kLinuxLinkShift, kLinuxLinkAlt, kLinuxLinkAlt | kLinuxLinkShift};
+      click_flags = choices[next() % 3]; ClickRelease(*current, click_flags); has_fresh_click = true;
+    } else if (op == 3) {
+      const char* key = click_flags == kLinuxLinkShift ? "shift" : click_flags == kLinuxLinkAlt ? "alt" : "altShift";
+      const size_t before_e = host.sent_events.size(), before_c = current->frame.calls.size();
+      SendMsg(*current, "peek", std::string("{\"url\":\"https://example.com/step\",\"key\":\"") + key + "\"}");
+      const bool should_peek = attached && shown && has_fresh_click &&
+                               ((peek_mode == "shift" && click_flags == kLinuxLinkShift) ||
+                                (peek_mode == "alt" && click_flags == kLinuxLinkAlt));
+      const bool should_split = attached && shown && has_fresh_click && click_flags == (kLinuxLinkAlt | kLinuxLinkShift);
+      if (!attached) {
+        assert(host.sent_events.size() == before_e && current->frame.calls.size() == before_c);
+      } else if (should_peek || should_split) {
+        assert(host.sent_events.size() == before_e + 1 && host.sent_events.back().key == "sweep");
+        assert(*host.sent_events.back().data.FindString("disposition") == (should_peek ? "peek" : "split"));
+        ++(should_peek ? peeks : splits);
+        has_fresh_click = false;
+      } else if (has_fresh_click && click_flags == kLinuxLinkShift) {
+        assert(host.sent_events.size() == before_e + 1 && *host.sent_events.back().data.FindString("disposition") == "window");
+        has_fresh_click = false;
+      } else if (has_fresh_click && click_flags == kLinuxLinkAlt) {
+        assert(host.sent_events.size() == before_e && current->frame.calls.size() == before_c + 1);
+        assert(current->frame.calls.back().first == "peekRefused");
+        has_fresh_click = false;
+      } else {
+        assert(host.sent_events.size() == before_e);
+        if (has_fresh_click && click_flags == (kLinuxLinkAlt | kLinuxLinkShift)) has_fresh_click = false;
+      }
+    } else if (op == 4) {
+      if (detached_old) { content::WebContents* p = detached_old.get(); detached_old.reset(); LinuxPageChannel::Instances().erase(p); AppTabObserver::All().erase(p); }
+      detached_old = std::move(current);
+      current = std::make_unique<content::WebContents>(&profile);
+      browser.strip.tabs[0] = current.get();
+      host.ReplaceTabContents(&browser, detached_old.get(), current.get());
+      attached = true; has_fresh_click = false;
+      assert(!LinuxPageChannel::FromWebContents(detached_old.get())->has_hooks() && LinuxPageChannel::FromWebContents(current.get())->has_hooks());
+    } else if (op == 5 && detached_old) {
+      const size_t before_e = host.sent_events.size(), before_c = detached_old->frame.calls.size();
+      SendMsg(*detached_old, "peek", "{\"url\":\"https://example.com/old\",\"key\":\"shift\"}");
+      assert(host.sent_events.size() == before_e && detached_old->frame.calls.size() == before_c);
+    } else if (op == 6) {
+      host.DetachPageChannel(current.get()); attached = false; has_fresh_click = false;
+    } else if (op == 7 && !attached) {
+      host.AttachPageChannel(current.get()); attached = true;
+    }
+  }
+  assert(key_changes > 0 && peeks > 0 && splits > 0);
+  LinuxPageChannel::Instances().clear();
+  AppTabObserver::All().clear();
+}
+static base::DictValue OtherSitePages(std::initializer_list<const char*> keys) {
+  base::ListValue pages;
+  for (const char* key : keys) pages.Append(base::Value(key));
+  base::DictValue config;
+  config.Set("otherSitePages", std::move(pages));
+  return config;
+}
+static bool ToldOtherSites(const content::WebContents& tab) {
+  return LastCall(tab.frame, "peekConfig").find("\"otherSites\":true") != std::string::npos;
+}
+static void SiteClick(content::WebContents& tab, const std::string& url) {
+  ClickRelease(tab, 0);
+  SendMsg(tab, "peek", "{\"url\":\"" + url + "\",\"key\":\"site\"}");
+}
+static void TestLinksToOtherSitesPeekOnlyFromTheListedPages() {
+  ResetGlobals();
+  Profile profile; LinuxAppHost host; Browser b1(&profile), b2(&profile);
+  content::WebContents pinned(&profile), plain(&profile);
+  host.RegisterTab(&b1, &pinned, "pinned", true);
+  host.RegisterTab(&b2, &plain, "plain", true);
+  assert(!ToldOtherSites(pinned) && !ToldOtherSites(plain));
+  plain.frame.calls.clear();
+  host.ConfigurePageLinks(OtherSitePages({"pinned", "not made yet"}));
+  assert(ToldOtherSites(pinned) && plain.frame.calls.empty());
+  SiteClick(pinned, "https://elsewhere.test/a");
+  assert(host.sent_events.size() == 1 && host.sent_events[0].key == "pinned" && host.sent_events[0].name == "openWindow");
+  assert(*host.sent_events[0].data.FindString("disposition") == "peek" && host.sent_events[0].data.FindBool("site") == true);
+  SiteClick(plain, "https://elsewhere.test/b");
+  assert(host.sent_events.size() == 1 && LastCall(plain.frame, "peekRefused").find("\"follow\":true") != std::string::npos);
+  host.ConfigurePageLinks(base::DictValue().Set("peek", "alt"));
+  assert(ToldOtherSites(pinned) && LastCall(pinned.frame, "peekConfig").find("\"modifier\":\"alt\"") != std::string::npos);
+  content::WebContents late(&profile);
+  host.RegisterTab(&b2, &late, "not made yet", false);
+  assert(ToldOtherSites(late));
+  content::WebContents replaced(&profile);
+  b1.strip.tabs[0] = &replaced;
+  host.ReplaceTabContents(&b1, &pinned, &replaced);
+  assert(ToldOtherSites(replaced));
+  host.ConfigurePageLinks(OtherSitePages({}));
+  assert(!ToldOtherSites(replaced) && !ToldOtherSites(late));
+  SiteClick(replaced, "https://elsewhere.test/c");
+  assert(host.sent_events.size() == 1);
+  LinuxPageChannel::Instances().clear();
+}
+static ardia::desktop::DesktopOpenedTab Opened(const std::string& url, const std::string& opener) {
+  ardia::desktop::DesktopOpenedTab opened;
+  opened.foreground = true;
+  opened.opener_key = opener;
+  opened.payload.Set("url", url);
+  opened.payload.Set("profile", "");
+  opened.payload.Set("fromClick", false);
+  return opened;
+}
+static std::string Told(LinuxAppHost& host) {
+  if (host.offers.empty()) return "nothing";
+  assert(host.offers.size() == 1);
+  const base::DictValue offer = std::move(host.offers.back());
+  host.offers.clear();
+  if (!offer.FindBool("fromClick").value_or(false)) {
+    assert(!offer.FindBool("mouseClick"));
+    return "no click";
+  }
+  return *offer.FindString("url") + (*offer.FindBool("mouseClick") ? " by mouse" : " by keys");
+}
+static void TestAnOpenedTabSaysWhichClickOpenedIt() {
+  ResetGlobals();
+  Profile profile; LinuxAppHost host; Browser b1(&profile), b2(&profile);
+  content::WebContents page(&profile), other(&profile), opened(&profile);
+  host.RegisterTab(&b1, &page, "page", true);
+  host.RegisterTab(&b2, &other, "other", true);
+  host.core_.offered = &opened;
+  const std::string link = "https://a.test/next";
+  auto note = [&] { SendMsg(page, "newTabLink", "{\"url\":\"" + link + "\",\"mouse\":true}"); };
+  auto told = [&](ardia::desktop::DesktopOpenedTab tab) {
+    host.OfferTab(std::move(tab), &opened);
+    host.runner.RunAll();
+    return Told(host);
+  };
+  ClickRelease(page, 0); note();
+  host.OfferTab(Opened(link, "page"), &opened);
+  assert(host.runner.waiting.empty() && Told(host) == link + " by mouse");
+  assert(told(Opened(link, "page")) == "no click");
+  ClickRelease(page, 0); note();
+  assert(told(Opened("", "page")) == link + " by mouse");
+  ClickRelease(page, 0); note();
+  assert(told(Opened("https://a.test/script", "page")) == "no click");
+  assert(told(Opened(link, "other")) == "no click" && told(Opened(link, "")) == "no click");
+  ClickRelease(page, 0); note();
+  auto behind = Opened(link, "page"); behind.foreground = false;
+  auto popup = Opened(link, "page"); popup.popup = true;
+  auto foreign = Opened(link, "page"); foreign.foreign = true;
+  auto placed = Opened(link, "page"); placed.payload.Set("targetWindow", "7");
+  for (auto* tab : {&behind, &popup, &foreign, &placed}) assert(told(std::move(*tab)) == "no click");
+  assert(told(Opened(link, "page")) == link + " by mouse");
+  ClickRelease(page, kLinuxLinkControl); note();
+  assert(told(Opened(link, "page")) == link + " by keys");
+  ClickRelease(page, 0); Gate().NotePress(LinuxPageChannel::FromWebContents(&page)->surface()); note();
+  assert(told(Opened(link, "page")) == link + " by keys");
+  ClickRelease(other, 0); note();
+  assert(told(Opened(link, "page")) == link + " by keys");
+  ClickRelease(page, 0); Gate().NoteKey(0x09); Gate().NoteKey(0x0D); note();
+  assert(told(Opened(link, "page")) == link + " by keys");
+  ClickRelease(page, 0); g_now += 2.1; note();
+  assert(told(Opened(link, "page")) == link + " by keys");
+  ClickRelease(page, 0); note(); g_now += 2.1;
+  assert(told(Opened(link, "page")) == "no click");
+  auto script_opens = [&](const std::string& url) { SendMsg(page, "newTabLink", "{\"url\":\"" + url + "\"}"); };
+  ClickRelease(page, 0); script_opens("https://a.test/one"); script_opens("https://a.test/two");
+  assert(told(Opened("https://a.test/one", "page")) == "https://a.test/one by mouse");
+  assert(told(Opened("https://a.test/two", "page")) == "https://a.test/two by keys");
+  LinuxPageChannel::Instances().clear();
+}
+static void TestAnOpenedTabWaitsBrieflyForThePagesNote() {
+  ResetGlobals();
+  Profile profile; LinuxAppHost host; Browser b1(&profile);
+  content::WebContents page(&profile);
+  auto opened = std::make_unique<content::WebContents>(&profile);
+  host.RegisterTab(&b1, &page, "page", true);
+  host.core_.offered = opened.get();
+  const std::string link = "https://a.test/late";
+  auto open = [&] { ClickRelease(page, 0); LinuxPageChannel::FromWebContents(&page)->NoteActivatingInput(); host.OfferTab(Opened(link, "page"), opened.get()); };
+  auto note = [&] { SendMsg(page, "newTabLink", "{\"url\":\"" + link + "\"}"); };
+  open();
+  assert(Told(host) == "nothing" && host.runner.waiting.size() == 1);
+  note();
+  Gate().NoteKey(0x0D);
+  ClickRelease(page, kLinuxLinkShift);
+  assert(host.runner.RunAll() == 1 && Told(host) == link + " by mouse");
+  open();
+  assert(host.runner.RunAll() == kLinuxLinkTabTries && Told(host) == "no click");
+  const std::string next = "https://a.test/next-click";
+  open();
+  ClickRelease(page, 0); SendMsg(page, "newTabLink", "{\"url\":\"" + next + "\"}");
+  host.OfferTab(Opened(next, "page"), opened.get());
+  assert(Told(host) == next + " by mouse");
+  note();
+  host.runner.RunAll();
+  assert(Told(host) == link + " by mouse");
+  open(); note(); host.core_.offered = nullptr;
+  host.runner.RunAll();
+  assert(Told(host) == "nothing" && host.core_.expired == 0);
+  g_now += 5; host.core_.offered = opened.get();
+  open(); ardia::desktop::DesktopPrivateSessions::Get()->closed = true;
+  host.runner.RunAll();
+  ardia::desktop::DesktopPrivateSessions::Get()->closed = false;
+  assert(Told(host) == "nothing" && host.core_.expired == 1);
+  open(); host.core_.tabs.erase("page");
+  host.runner.RunAll();
+  assert(Told(host) == "no click");
+  host.core_.tabs["page"] = &page;
+  open(); opened.reset();
+  host.runner.RunAll();
+  assert(Told(host) == "nothing");
+  opened = std::make_unique<content::WebContents>(&profile);
+  host.core_.offered = opened.get();
+  open(); host.InvalidateWeakPtrsForTest();
+  host.runner.RunAll();
+  assert(Told(host) == "nothing");
+  LinuxPageChannel::Instances().clear();
+}
+int main() {
+  TestLinksToOtherSitesPeekOnlyFromTheListedPages();
+  TestAnOpenedTabSaysWhichClickOpenedIt();
+  TestAnOpenedTabWaitsBrieflyForThePagesNote();
+  TestAttachConfigAndOptionalHooks();
+  TestReplaceTabContentsAcrossHookSwap();
+  TestRemoveMoveDetachReattachAndTeardown();
+  TestDeterministicLifecycleSweep();
+  std::puts("ok");
+  return 0;
+}
+'''
 
 
 if __name__ == '__main__':

@@ -20,13 +20,21 @@ fn page_view_of(index: usize) -> ardia_engine::NativeViewHandle {
 }
 
 fn pages_with_views(cx: &mut TestAppContext, count: usize) -> (Browser, Vec<TabId>) {
+    pages_with_views_from(cx, 0, count)
+}
+
+fn pages_with_views_from(
+    cx: &mut TestAppContext,
+    first: usize,
+    count: usize,
+) -> (Browser, Vec<TabId>) {
     let browser = Browser::open(cx);
     let tabs: Vec<TabId> = (0..count)
         .map(|i| {
             let tab = browser.new_tab(cx, &format!("https://closed{i}.test/page"));
             browser
                 .host
-                .set_native_views(tab.clone(), Some(page_view_of(i)), None);
+                .set_native_views(tab.clone(), Some(page_view_of(first + i)), None);
             tab
         })
         .collect();
@@ -407,6 +415,134 @@ fn closing_sidebar_editors_returns_the_keyboard_to_the_page(cx: &mut TestAppCont
     assert!(page_holds_focus(&browser, cx, &tabs[0]));
 }
 
+fn addresses_of_every_internal_page() -> Vec<String> {
+    use crate::pages::InternalPage;
+    let next = |page: &InternalPage| match page {
+        InternalPage::NewTab => Some(InternalPage::History {
+            query: String::new(),
+        }),
+        InternalPage::History { .. } => Some(InternalPage::Bookmarks {
+            query: String::new(),
+        }),
+        InternalPage::Bookmarks { .. } => Some(InternalPage::Downloads),
+        InternalPage::Downloads => InternalPage::of("ardia://design-system"),
+        #[cfg(any(debug_assertions, feature = "preview"))]
+        InternalPage::Components { .. } => None,
+        InternalPage::Plugin { .. } => None,
+    };
+    std::iter::successors(Some(InternalPage::NewTab), next)
+        .map(|page| page.url())
+        .collect()
+}
+
+fn keyboard_is_on_screen(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser.update(cx, |view, window, cx| {
+        window
+            .focused(cx)
+            .is_some_and(|focused| focused == view.focus || focused.is_rendered(window))
+    })
+}
+
+fn leave_a_page_with_a_focused_search_field(cx: &mut TestAppContext, address: &str, closes: bool) {
+    let (browser, tabs) = pages_with_views(cx, 2);
+    focused_on(&browser, cx, &tabs[1]);
+    let page = browser.new_tab(cx, address);
+    frames(&browser, cx, retry_frames());
+    browser.click(cx, "page-search");
+    let kept_by_the_system = browser.update(cx, |_, window, cx| window.focused(cx));
+    assert!(kept_by_the_system.is_some());
+    assert_eq!(browser.active(), page);
+    assert!(!any_page_holds_focus(&browser, cx));
+    if closes {
+        browser.keys(cx, "cmd-w");
+        assert!(browser.state().tab(page.as_str()).is_none());
+    } else {
+        browser.activate_tab(cx, &tabs[1]);
+    }
+    frames(&browser, cx, retry_frames());
+    let next = browser.active();
+    assert!(page_holds_focus(&browser, cx, &next));
+    browser.keys(cx, "cmd-shift-a");
+    assert!(search_tabs::is_open(browser.window.as_str()));
+}
+
+#[gpui::test]
+fn closing_history_gives_the_keyboard_to_the_next_page(cx: &mut TestAppContext) {
+    leave_a_page_with_a_focused_search_field(cx, "ardia://history", true);
+}
+
+#[gpui::test]
+fn leaving_history_gives_the_keyboard_to_the_next_page(cx: &mut TestAppContext) {
+    leave_a_page_with_a_focused_search_field(cx, "ardia://history", false);
+}
+
+#[gpui::test]
+fn closing_bookmarks_gives_the_keyboard_to_the_next_page(cx: &mut TestAppContext) {
+    leave_a_page_with_a_focused_search_field(cx, "ardia://bookmarks", true);
+}
+
+#[gpui::test]
+fn leaving_bookmarks_gives_the_keyboard_to_the_next_page(cx: &mut TestAppContext) {
+    leave_a_page_with_a_focused_search_field(cx, "ardia://bookmarks", false);
+}
+
+#[gpui::test]
+fn a_control_that_lets_go_of_the_keyboard_while_on_screen_leaves_it_with_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _) = pages_with_views(cx, 1);
+    browser.new_tab(cx, "ardia://history");
+    frames(&browser, cx, retry_frames());
+    browser.click(cx, "page-search");
+    browser.update(cx, |_, window, cx| window.blur(cx));
+    frames(&browser, cx, retry_frames());
+    assert!(browser.update(cx, |_, window, cx| window.focused(cx).is_none()));
+}
+
+#[gpui::test]
+fn two_windows_each_give_the_keyboard_to_their_own_page(cx: &mut TestAppContext) {
+    let windows = [0, 10].map(|first| pages_with_views_from(cx, first, 1));
+    for (browser, tabs) in &windows {
+        focused_on(browser, cx, &tabs[0]);
+        let page = browser.new_tab(cx, "ardia://history");
+        frames(browser, cx, retry_frames());
+        browser.click(cx, "page-search");
+        browser.close_tabs(cx, vec![page]);
+    }
+    for _ in 0..3 {
+        for (browser, _) in &windows {
+            frames(browser, cx, retry_frames());
+        }
+    }
+    for (browser, tabs) in &windows {
+        assert!(page_holds_focus(browser, cx, &tabs[0]));
+    }
+}
+
+#[gpui::test]
+fn no_control_on_an_internal_page_takes_the_keyboard_with_it(cx: &mut TestAppContext) {
+    let (browser, tabs) = pages_with_views(cx, 1);
+    let mut lost = Vec::new();
+    for address in addresses_of_every_internal_page() {
+        for stops in 0..12 {
+            browser.update(cx, |view, window, cx| view.refocus_page(window, cx));
+            frames(&browser, cx, retry_frames());
+            assert!(page_holds_focus(&browser, cx, &tabs[0]));
+            let page = browser.new_tab(cx, &address);
+            frames(&browser, cx, retry_frames());
+            for _ in 0..stops {
+                browser.keys(cx, "tab");
+            }
+            browser.close_tabs(cx, vec![page]);
+            frames(&browser, cx, retry_frames());
+            if !keyboard_is_on_screen(&browser, cx) {
+                lost.push(format!("{address} after {stops} presses of Tab"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "the keyboard went with the page: {lost:?}");
+}
+
 fn page_beside_a_focused_empty_pane(cx: &mut TestAppContext) -> (Browser, Vec<TabId>, TabId) {
     let (browser, tabs) = pages_with_views(cx, 2);
     focused_on(&browser, cx, &tabs[0]);
@@ -560,4 +696,75 @@ fn closing_a_half_with_a_page_hands_the_keyboard_to_the_page_beside_it(cx: &mut 
     assert_eq!(browser.active(), tabs[0]);
     frames(&browser, cx, retry_frames());
     assert!(page_holds_focus(&browser, cx, &tabs[0]));
+}
+
+fn new_tabs_open(browser: &Browser, cx: &mut TestAppContext, address: &str) {
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("newTabOpens", "page")
+                .set("newTabUrl", address),
+            from_sync: false,
+        },
+    );
+}
+
+fn new_page_after(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    tabs: &[TabId],
+    command: &'static str,
+) -> TabId {
+    send_and_park(browser, cx, crate::msg::Msg::command(command));
+    let opened = browser.active();
+    assert!(!tabs.contains(&opened), "{command} opens a tab");
+    browser
+        .host
+        .set_native_views(opened.clone(), Some(page_view_of(7)), None);
+    browser.redraw(cx);
+    frames(browser, cx, retry_frames());
+    opened
+}
+
+const HOME: &str = "https://home.test/";
+
+#[gpui::test]
+fn a_new_tab_at_a_custom_address_takes_the_keyboard_from_search_tabs(cx: &mut TestAppContext) {
+    for command in ["newTab", "newTabInGroup"] {
+        let (browser, tabs) = pages_with_views(cx, 2);
+        browser.group_tabs(cx, vec![tabs[1].clone()], "Reading", false);
+        new_tabs_open(&browser, cx, HOME);
+        focused_on(&browser, cx, &tabs[1]);
+        let key = browser.window.as_str();
+        browser.keys(cx, "cmd-shift-a");
+        assert!(crate::sidebar::search_tabs::is_open(key));
+        let opened = new_page_after(&browser, cx, &tabs, command);
+        assert!(!crate::sidebar::search_tabs::is_open(key), "{command}");
+        assert!(page_holds_focus(&browser, cx, &opened), "{command}");
+    }
+}
+
+#[gpui::test]
+fn a_new_tab_at_a_custom_address_saves_an_unfinished_rename(cx: &mut TestAppContext) {
+    for address in ["", HOME] {
+        let (browser, tabs) = pages_with_views(cx, 2);
+        new_tabs_open(&browser, cx, address);
+        focused_on(&browser, cx, &tabs[1]);
+        let target = crate::msg::RenameTarget::Tab(tabs[1].clone());
+        send_and_park(&browser, cx, crate::msg::Msg::Rename(Some(target)));
+        browser.typed(cx, "Renamed");
+        let opened = new_page_after(&browser, cx, &tabs, "newTab");
+        assert_eq!(browser.view(cx, |view| view.ui.rename.clone()), None);
+        assert_eq!(
+            browser.state().tabs[&tabs[1]].display_title(),
+            "Renamed",
+            "{address:?}"
+        );
+        assert_eq!(
+            page_holds_focus(&browser, cx, &opened),
+            !address.is_empty(),
+            "{address:?}"
+        );
+    }
 }

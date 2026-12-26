@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { androidRelease, compareAndroidReleases, parseAndroidRelease } from "./androidRelease.ts";
+import { androidRelease, parseAndroidRelease } from "./androidRelease.ts";
 
 const code = (text: string) => androidRelease(text).code;
 
@@ -15,8 +15,6 @@ test("each release's code is higher than the one before, across channels", () =>
   const codes = order.map(code);
   assert.deepEqual([...codes].sort((a, b) => a - b), codes);
   assert.equal(new Set(codes).size, codes.length);
-  const parsed = order.map((text) => parseAndroidRelease(text)!);
-  assert.deepEqual([...parsed].sort(compareAndroidReleases).map((release) => release.text), order);
 });
 
 test("every release is above the lab builds' versionCode 2 and the Compose app's 1", () => {

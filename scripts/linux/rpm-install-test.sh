@@ -54,9 +54,14 @@ The images default to fedora:43, almalinux:9 (the RHEL family, with curl-minimal
 installed as it ships) and opensuse/tumbleweed; tumbleweed also gets
 apparmor-parser and apparmor-abstractions first, so its run
 covers the profile. dnf retries each download 5
-times, zypper each repository refresh 5 times alternating the direct openSUSE
+times, without zchunk metadata (one bad mirror reply to a zchunk request fails
+dnf before it tries another mirror), and an install whose downloads still fail
+is tried up to 4 times, the last try starting within 2 minutes; zypper tries
+each repository refresh 5 times alternating the direct openSUSE
 endpoint and mirrors, and each install 3 times, and each image pull is tried 3 times,
-so one network flake does not fail the test. Images named in
+so one network flake does not fail the test. dnf does not retry a missing
+dependency or a disk with less than 200 MB free, and the failure says whether
+the dependencies, the download or the disk was the cause. Images named in
 ARDIA_PREFETCHED_IMAGES (space-separated, set by CI after it pulls them) are
 not pulled again. It needs openssl on the host.'
 
@@ -206,7 +211,7 @@ OLDER
     echo "== making the older build in $builder"
     "$engine" run --rm -e cpu="$cpu" -v "$rpm_file:/pkg/new.rpm:ro" -v "$here:/scripts:ro" -v "$work:/out" "$builder" bash -c '
       set -euo pipefail
-      echo "retries=5" >> /etc/dnf/dnf.conf
+      printf "%s\n" retries=5 zchunk=False >> /etc/dnf/dnf.conf
       dnf install -y -q rpm-build python3 cpio binutils >/tmp/older-deps.log 2>&1 || { tail -30 /tmp/older-deps.log; exit 1; }
       version=$(rpm -qp --qf "%{VERSION}" /pkg/new.rpm 2>/dev/null)
       version=${version/\~/-}

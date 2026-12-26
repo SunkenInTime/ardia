@@ -110,6 +110,7 @@ export function IssueChip({ number, url, state, watchUntil }: { number: number |
 
 const STATUS_LOOK: Record<string, string> = {
   "no-issue": "border-border bg-muted/50 text-muted-foreground",
+  unknown: "border-border bg-muted/50 text-muted-foreground",
   open: "border-chart-5/35 bg-chart-5/10 text-chart-5",
   "not-planned": "border-border bg-muted/50 text-muted-foreground",
   unreleased: "border-chart-2/30 bg-chart-2/10 text-chart-2",
@@ -120,6 +121,7 @@ const STATUS_LOOK: Record<string, string> = {
 
 export const STATUS_HINT: Record<string, string> = {
   "no-issue": "No GitHub issue was opened for this report.",
+  unknown: "GitHub couldn't be read, so whether this is fixed isn't known.",
   open: "The linked issue is still open.",
   "not-planned": "The issue was closed as not planned.",
   unreleased: "The issue is closed but no release has shipped since.",

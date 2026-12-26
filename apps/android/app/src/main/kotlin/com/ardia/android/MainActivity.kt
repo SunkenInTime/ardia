@@ -30,6 +30,7 @@ import com.ardia.android.telemetry.NativeTelemetry
 import com.ardia.appmodel.SystemLink
 import com.ardia.android.ui.AppRoot
 import com.ardia.android.ui.ElementZapLayer
+import com.ardia.android.ui.KeyboardKeepsItsField
 import com.ardia.android.update.AppUpdates
 import com.ardia.browser.PageMediaFloat
 import com.ardia.browser.PageRequest
@@ -38,6 +39,7 @@ import com.ardia.mobile.validateExternalUrl
 import com.ardia.phone.HostTrips
 import com.ardia.phone.InsetHold
 import com.ardia.phone.NativePictureInPicture
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as ArdiaRustApp
     private var browser: Browser? = null
     private var choosing: PageRequest? = null
+    private val drawn = MutableStateFlow(false)
 
     @Volatile
     private var away = false
@@ -71,11 +74,14 @@ class MainActivity : ComponentActivity() {
         NativePictureInPicture.created(this)
         if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         setContent {
-            Box(Modifier.fillMaxSize()) {
-                AppRoot(app, ::chooseFor)
-                ElementZapLayer(app)
+            KeyboardKeepsItsField {
+                Box(Modifier.fillMaxSize()) {
+                    AppRoot(app, ::chooseFor, onDrawn = { drawn.value = true })
+                    ElementZapLayer(app)
+                }
             }
         }
+        InsetHold.install(this)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val handled = browser?.back() ?: false
@@ -102,7 +108,7 @@ class MainActivity : ComponentActivity() {
                 launch { ready.externalLinks.collect(::openOutside) }
                 app.settled.first { it }
                 AppIcons.markTask(this@MainActivity)
-                if (app.opensSearchOnLaunch(ready)) ready.newTab()
+                if (app.opensSearchOnLaunch(ready, drawn)) ready.newTab()
                 app.pendingIntent.collect { next ->
                     if (next != null) {
                         app.pendingIntent.value = null

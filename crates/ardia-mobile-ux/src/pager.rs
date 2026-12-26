@@ -16,15 +16,6 @@ pub struct PagerConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PagerSample {
-    pub offset: f64,
-    pub nearest: i32,
-    pub visible_low: i32,
-    pub visible_high: i32,
-    pub is_armed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PagerLanding {
     pub steps: i32,
     pub rebased_offset: f64,
@@ -112,41 +103,6 @@ fn f64_to_i32_saturated(value: f64) -> i32 {
 
 fn clamp_steps(steps: i32, before: i32, after: i32) -> i32 {
     steps.clamp(-before.max(0), after.max(0))
-}
-
-#[must_use]
-pub fn pager_sample(
-    offset: f64,
-    stride: f64,
-    before: i32,
-    after: i32,
-    active: bool,
-) -> PagerSample {
-    if !offset.is_finite() || !stride.is_finite() || stride <= 0.0 {
-        return PagerSample {
-            offset: 0.0,
-            nearest: 0,
-            visible_low: 0,
-            visible_high: 0,
-            is_armed: false,
-        };
-    }
-    let position = -offset / stride;
-    let nearest = clamp_steps(f64_to_i32_saturated(position.round()), before, after);
-    let (visible_low, visible_high) = if active && offset != 0.0 {
-        let low = clamp_steps(f64_to_i32_saturated(position.floor()).min(0), before, after);
-        let high = clamp_steps(f64_to_i32_saturated(position.ceil()).max(0), before, after);
-        (low, high)
-    } else {
-        (0, 0)
-    };
-    PagerSample {
-        offset,
-        nearest,
-        visible_low,
-        visible_high,
-        is_armed: nearest != 0,
-    }
 }
 
 #[must_use]
@@ -282,23 +238,6 @@ mod tests {
 
         assert!((pager_drag(f64::NAN, 10.0, 400.0, 1, 1, cfg) - 0.0).abs() < f64::EPSILON);
         assert!((pager_drag(0.0, 10.0, 0.0, 1, 1, cfg) - 0.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn pager_sample_tracks_nearest_and_visible_span() {
-        let idle = pager_sample(-100.0, 400.0, 2, 2, false);
-        assert_eq!(idle.nearest, 0);
-        assert_eq!((idle.visible_low, idle.visible_high), (0, 0));
-        assert!(!idle.is_armed);
-
-        let moving = pager_sample(-250.0, 400.0, 2, 2, true);
-        assert_eq!(moving.nearest, 1);
-        assert_eq!((moving.visible_low, moving.visible_high), (0, 1));
-        assert!(moving.is_armed);
-
-        let bad = pager_sample(f64::NAN, 400.0, 2, 2, true);
-        assert_eq!(bad.nearest, 0);
-        assert!(!bad.is_armed);
     }
 
     #[test]

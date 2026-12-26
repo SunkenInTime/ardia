@@ -513,8 +513,7 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
                              contents, args.FindDouble("seconds").value_or(0.0),
                              hooks.kept_awake
                                  ? hooks.kept_awake.Run(contents)
-                                 : std::vector<int>(),
-                             hooks.short_circuit_kept_awake));
+                                 : std::vector<int>()));
     ReplyDict(reply, std::move(result));
     return true;
   }

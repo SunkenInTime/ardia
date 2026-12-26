@@ -24,25 +24,6 @@ pub(super) trait IpcTransport {
     fn hang_up(&self);
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(super) type PeerHandle = std::convert::Infallible;
-
-#[cfg(not(any(unix, windows)))]
-impl IpcTransport for PeerHandle {
-    const CONNECTION_TOKENS_ONLY: bool = true;
-    const DETACH_ON_STOP: bool = false;
-
-    fn left(&self) -> bool {
-        match *self {}
-    }
-    fn hung_up(&self) -> bool {
-        match *self {}
-    }
-    fn hang_up(&self) {
-        match *self {}
-    }
-}
-
 pub trait PeerSource: Send + Sync {
     #[cfg(unix)]
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)>;

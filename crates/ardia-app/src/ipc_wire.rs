@@ -129,6 +129,40 @@ fn post_under(
     });
 }
 
+fn open_queued(coordinator: &AppCoordinator, params: &Value) -> Result<Value, ControlError> {
+    use crate::control_protocol::OPEN_QUEUED;
+    if let Some(problem) = crate::control_methods::params_problem(OPEN_QUEUED, params, &["record"])
+    {
+        return Err(problem);
+    }
+    let record = match params.get("record") {
+        None => None,
+        Some(Value::String(name)) if crate::instance::is_record_name(name) => Some(name.as_str()),
+        Some(_) => {
+            return Err(ControlError::new(
+                "bad_request",
+                format!("{OPEN_QUEUED}: record must name a launch queue record."),
+            ));
+        }
+    };
+    if coordinator.is_shutting_down() {
+        return Err(ControlError::new(
+            "failed",
+            crate::control_protocol::QUITTING,
+        ));
+    }
+    let opened = coordinator.config.data_dir.as_deref().map_or(0, |dir| {
+        crate::instance::deliver_queued(dir, record, coordinator)
+    });
+    if coordinator.is_shutting_down() {
+        return Err(ControlError::new(
+            "failed",
+            crate::control_protocol::QUITTING,
+        ));
+    }
+    Ok(json!({ "opened": opened }))
+}
+
 fn answer_parsed(
     connection: u64,
     request: u64,
@@ -162,7 +196,7 @@ fn answer_parsed(
     if method == crate::control_protocol::OPEN_QUEUED {
         let answer = coordinator
             .control_admits(connection, &method)
-            .and_then(|()| coordinator.open_queued(&params));
+            .and_then(|()| open_queued(&coordinator, &params));
         note_socket_call(socket_family, &answer);
         return reply(id, answer);
     }

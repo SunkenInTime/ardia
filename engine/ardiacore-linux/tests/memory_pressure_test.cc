@@ -78,9 +78,9 @@ void Levels() {
          LinuxMemoryLevel::kNormal);
   assert(tracker.Observe(*ParseLinuxPsi(Psi(0, 1790000 + 400000, 0, 190000)), 6100000, false) ==
          LinuxMemoryLevel::kNormal);
-  assert(tracker.Observe(*ParseLinuxPsi(Psi(0, 2190000, 0, 190000)), 36100000, true) == LinuxMemoryLevel::kWarning);
+  assert(tracker.Observe(*ParseLinuxPsi(Psi(0, 2190000 + 150000, 0, 190000)), 36100000, true) == LinuxMemoryLevel::kWarning);
   assert(tracker.NextWaitMs(true) == 1000);
-  assert(tracker.Observe(*ParseLinuxPsi(Psi(0, 2190000 + 5000, 0, 190000)), 37100000, false) == LinuxMemoryLevel::kNormal);
+  assert(tracker.Observe(*ParseLinuxPsi(Psi(0, 2340000 + 5000, 0, 190000)), 37100000, false) == LinuxMemoryLevel::kNormal);
   LinuxMemoryPressureTracker first;
   assert(first.Observe(*ParseLinuxPsi(Psi(55.0, 1, 2.0, 1)), 0, false) == LinuxMemoryLevel::kCritical);
   LinuxMemoryPressureTracker averages;
@@ -88,6 +88,72 @@ void Levels() {
   LinuxMemoryPressureTracker restart;
   restart.Observe(*ParseLinuxPsi(Psi(0, 5000000, 0, 0)), 1000000, false);
   assert(restart.Observe(*ParseLinuxPsi(Psi(0, 10, 0, 0)), 2000000, false) == LinuxMemoryLevel::kNormal);
+  struct Step {
+    unsigned long long some;
+    uint64_t now_us;
+    bool triggered;
+    LinuxMemoryLevel level;
+    int wait_ms;
+  };
+  const auto normal = LinuxMemoryLevel::kNormal, warning = LinuxMemoryLevel::kWarning;
+  const Step steps[] = {
+      {1000000, 0, false, normal, 30000},
+      {1000034, 711000, true, normal, 1000},
+      {1000034, 1477000, true, normal, 1000},
+      {1000130, 2477000, false, normal, 30000},
+      {1200130, 32477000, false, normal, 30000},
+      {1200164, 35477000, true, normal, 1000},
+      {1200164, 40000000, true, normal, 1000},
+      {1200164, 41000000, false, normal, 30000},
+      {1290164, 42000000, false, normal, 30000},
+      {1350164, 42300000, true, warning, 1000},
+      {1425164, 43300000, false, warning, 2000},
+      {1500164, 44300000, true, warning, 1000},
+      {1500164, 45300000, false, normal, 30000},
+      {7, 46000000, true, normal, 1000},
+      {7, 47000000, false, normal, 30000},
+      {7, 50000000, false, normal, 30000},
+      {120007, 50400000, false, normal, 30000},
+      {120007, 51400000, false, normal, 30000},
+      {150007, 52401000, true, normal, 1000},
+      {210007, 52801000, true, normal, 1000},
+      {295007, 53801000, false, warning, 2000},
+  };
+  LinuxMemoryPressureTracker triggers;
+  for (const Step& step : steps) {
+    assert(triggers.Observe(*ParseLinuxPsi(Psi(0, step.some, 0, 0)), step.now_us, step.triggered) == step.level);
+    assert(triggers.NextWaitMs(true) == step.wait_ms);
+  }
+  for (const bool other_source_woke : {false, true}) {
+    LinuxMemoryPressureTracker follow_up;
+    assert(follow_up.Observe(*ParseLinuxPsi(Psi(0, 0, 0, 0)), 0, false) == normal);
+    assert(follow_up.Observe(*ParseLinuxPsi(Psi(0, 150000, 0, 0)), 400000, true) == warning);
+    if (other_source_woke) assert(follow_up.Observe(*ParseLinuxPsi(Psi(0, 150000, 0, 0)), 550000, false) == warning);
+    assert(follow_up.NextWaitMs(true) == 1000);
+    assert(follow_up.Observe(*ParseLinuxPsi(Psi(0, 270000, 0, 120000)), 1400000, false) == LinuxMemoryLevel::kCritical);
+    assert(follow_up.NextWaitMs(true) == 2000);
+  }
+  const Step early_wake[] = {
+      {0, 0, false, normal, 30000},
+      {130000, 60000000, false, normal, 30000},
+      {150000, 60300000, true, warning, 1000},
+      {150000, 60500000, false, warning, 1000},
+      {208300, 61300000, false, warning, 2000},
+      {208300, 91300000, false, normal, 30000},
+  };
+  LinuxMemoryPressureTracker measuring;
+  for (const Step& step : early_wake) {
+    assert(measuring.Observe(*ParseLinuxPsi(Psi(0, step.some, 0, 0)), step.now_us, step.triggered) == step.level);
+    assert(measuring.NextWaitMs(true) == step.wait_ms);
+  }
+  LinuxMemoryPressureTracker partial;
+  LinuxPsiTotals reading;
+  uint64_t now_us = 0;
+  for (const std::optional<uint64_t> full : {std::optional<uint64_t>(900), std::optional<uint64_t>(), std::optional<uint64_t>(5)}) {
+    reading.full = full;
+    assert(partial.Observe(reading, now_us, false) == normal);
+    now_us += 400000;
+  }
 }
 
 void Sources(const char* directory) {

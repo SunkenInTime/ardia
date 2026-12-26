@@ -28,7 +28,7 @@ fn live(command: LiveCommand) -> Msg {
     Msg::Live(command)
 }
 
-fn source_groups(kind: LiveFolderKind) -> &'static [LiveSourceId] {
+pub const fn source_groups(kind: LiveFolderKind) -> &'static [LiveSourceId] {
     match kind {
         LiveFolderKind::PullRequests => &[LiveSourceId::Github, LiveSourceId::Bitbucket],
         LiveFolderKind::Documents => &[

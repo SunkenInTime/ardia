@@ -1,12 +1,16 @@
+mod installed;
 mod profiles;
+mod shared_bookmarks;
 
+pub use installed::{ItemEnabled, set_items_enabled};
 pub use profiles::ProfileEntry;
+pub use shared_bookmarks::{MenuBookmarks, SharedBookmarks};
 use std::ffi::c_char;
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{call_json, ensure_bridge_host, ffi};
+use super::{call_json, ffi};
 use crate::error::{EngineError, EngineResult};
 use crate::types::Modifiers;
 
@@ -103,13 +107,6 @@ pub struct MenuBookmark {
     pub children: Option<Vec<MenuBookmark>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct MenuBookmarks {
-    pub recent: Vec<MenuBookmark>,
-    pub bar: Vec<MenuBookmark>,
-    pub other: Vec<MenuBookmark>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MenuContext {
     pub app_name: String,
@@ -118,7 +115,7 @@ pub struct MenuContext {
     pub recently_closed: Vec<MenuEntry>,
     pub recently_closed_groups: Vec<MenuEntry>,
     pub extensions: Vec<MenuEntry>,
-    pub bookmarks: MenuBookmarks,
+    pub bookmarks: SharedBookmarks,
     pub bookmarks_hidden: bool,
     pub show_onboarding: bool,
     pub video_tour: bool,
@@ -1013,17 +1010,6 @@ impl MenuBar {
 
     pub fn to_json(&self) -> EngineResult<Value> {
         serde_json::to_value(self).map_err(|e| EngineError::bad_argument(e.to_string()))
-    }
-
-    pub fn install(&self) -> EngineResult<()> {
-        ensure_bridge_host()?;
-        call_json(
-            |json: *const c_char, _| unsafe { ffi::ardia_bridge_menu_install(json) },
-            self,
-            false,
-            || EngineError::NotStarted,
-        )
-        .map(|_| ())
     }
 
     pub fn build_and_describe(&self) -> EngineResult<Value> {

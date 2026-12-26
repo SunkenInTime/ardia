@@ -706,8 +706,10 @@ fn cancelled_github_device_flow_during_viewer_never_saves_or_overwrites() {
         expires_in: 60,
         interval: 1,
     };
-    let worker =
-        std::thread::spawn(move || hub_t.finish_github_device("Iv1.cid", &start, &cancel_t));
+    let seq = Some(hub.begin_github_connect());
+    let worker = std::thread::spawn(move || {
+        hub_t.finish_github_device_unless("Iv1.cid", &start, &cancel_t, seq)
+    });
     viewer_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("viewer started");

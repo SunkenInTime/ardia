@@ -45,7 +45,7 @@ export const GET: APIRoute = ({ site }) => {
     `- **Measured speed and battery efficiency (${vsDia.date}, ${vsDia.machine}):**`,
     `  - Cold launch to window: ${launchDia?.ardiaText} vs Dia ${launchDia?.rivalText} (${launchDia?.deltaText}) and Helium ${launchHelium?.rivalText} (${launchHelium?.deltaText}).`,
     `  - Cold launch to link painted: ${linkDia?.ardiaText} vs Dia ${linkDia?.rivalText} (${linkDia?.deltaText}).`,
-    `  - 10-tab memory: ${mem10Dia?.ardiaText} vs Dia ${mem10Dia?.rivalText} (${mem10Dia?.deltaText}).`,
+    ...(mem10Dia ? [`  - 10-tab memory: ${mem10Dia.ardiaText} vs Dia ${mem10Dia.rivalText} (${mem10Dia.deltaText}).`] : []),
     `  - Idle visible power (11 tabs): ${powerIdleDia?.ardiaText} vs Dia ${powerIdleDia?.rivalText} (${powerIdleDia?.deltaText}); scrolling power ${scrollHelium?.ardiaText} vs Helium ${scrollHelium?.rivalText} (${scrollHelium?.deltaText}).`,
     ...agent.map(
       (a) => `  - Browser agent benchmark (${a.agent}, 8 real web apps): Ardia ${a.ardia} tokens (100% pass rate) vs Aside ${a.aside} and OpenCode Browse ${a.opencode}.`,

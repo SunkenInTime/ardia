@@ -768,7 +768,7 @@ impl Render for ReportSheetView {
                     ),
                 ),
         )
-        .with_priority(3)
+        .with_priority(crate::window::overlay_layers::MODAL_PRIORITY)
         .into_any_element()
     }
 }

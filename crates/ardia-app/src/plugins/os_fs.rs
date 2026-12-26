@@ -1,6 +1,8 @@
 use std::fs::{File, TryLockError};
 use std::path::Path;
 
+#[cfg(any(windows, test))]
+pub(crate) mod busy;
 #[cfg(unix)]
 pub(crate) mod unix;
 
@@ -65,23 +67,6 @@ pub fn holder_text(pid: u32) -> String {
         Some(token) => format!("{pid} {token}\n"),
         None => format!("{pid}\n"),
     }
-}
-
-pub fn holder_in(path: &Path, pid: u32) -> Option<Option<String>> {
-    let crate::opened_file::Opened::File(file, meta) =
-        crate::opened_file::open(path, crate::opened_file::Links::Refuse)
-    else {
-        return None;
-    };
-    if !meta.is_file() {
-        return None;
-    }
-    let text = String::from_utf8(crate::opened_file::read_limited(file, 128)?).ok()?;
-    if text.trim().is_empty() {
-        return Some(None);
-    }
-    let (named, token) = parse_holder(&text)?;
-    (named == pid).then(|| token.map(str::to_owned))
 }
 
 pub fn parse_holder(text: &str) -> Option<(u32, Option<&str>)> {

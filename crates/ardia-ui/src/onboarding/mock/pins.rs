@@ -75,7 +75,7 @@ impl PinFrame {
         let count = pins.urls().count();
         let placeholders = if top { 1 } else { PLACEHOLDERS };
         let cells = if count == 0 { placeholders } else { count };
-        let gap = sidebar::PINNED_TILE_GAP;
+        let gap = sidebar::pinned_tile_gap();
         let pitch = sidebar::pinned_tile_height() + gap;
         let (columns, width) = pin_grid(cells, ROW_W, pins.balanced);
         frame.space = if top {

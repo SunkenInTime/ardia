@@ -821,3 +821,28 @@ fn a_popup_the_engine_draws_at_a_larger_scale_gets_a_card_that_holds_all_of_it(
         }
     }
 }
+
+#[gpui::test]
+fn a_low_window_tells_the_popup_how_much_room_there_is(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://left.test/");
+    browser
+        .host
+        .set_extension_popup(browser.window.clone(), Some(popup((350.0, 540.0))));
+    for (height, whole) in [(900.0, true), (420.0, false), (900.0, true)] {
+        browser
+            .visual(cx)
+            .simulate_resize(size(px(1000.0), px(height)));
+        settle(&browser, cx);
+        let card = browser.drawn(cx, "extension-popup");
+        let limit = browser.host.popup_height_limit().expect("a limit") as f32;
+        assert!(f32::from(card.bottom()) <= height);
+        if whole {
+            assert_eq!(limit, 600.0);
+            assert_eq!(f32::from(card.size.height), 541.0);
+        } else {
+            assert!((f32::from(card.size.height) - 1.0 - limit).abs() < 1.0);
+        }
+    }
+}

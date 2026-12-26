@@ -22,8 +22,8 @@
     <string name="widget_search_description">Quickly start searching.</string>
     <string name="widget_mac_tabs_name">Your Mac’s Tabs</string>
     <string name="widget_mac_tabs_description">The tabs you have open in Ardia on your Mac.</string>
-    <string name="widget_mac_tabs_sync_title">Sync With Your Mac</string>
-    <string name="widget_mac_tabs_sync_message">See the tabs you have open in Ardia on your Mac.</string>
+    <string name="widget_mac_tabs_sync_title">Sync With Your Computer</string>
+    <string name="widget_mac_tabs_sync_message">See the tabs you have open in Ardia on your computer.</string>
     <string name="widget_mac_tabs_empty_title">No Tabs Open on Your Mac</string>
     <string name="widget_mac_tabs_empty_message">Tabs you open in Ardia on your Mac show up here.</string>
 
@@ -32,7 +32,7 @@
     <string name="share_search_in_ardia">Search in Ardia</string>
     <string name="share_send_to_your_mac">Send to Your Mac</string>
     <string name="share_send_to_your_devices">Send to Your Devices</string>
-    <string name="share_sync_hint">To send pages to your Mac, turn on Sync With Your Mac in Ardia’s Settings.</string>
+    <string name="share_sync_hint">To send pages to your computer, turn on Sync With Computer in Ardia’s Settings.</string>
     <string name="share_nothing">There’s no web page or text to share with Ardia.</string>
     <string name="share_space">Space: %1$s</string>
     <string name="share_close">Close</string>

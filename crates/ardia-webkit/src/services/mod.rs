@@ -97,6 +97,10 @@ pub const OWNED_KINDS: &[&str] = &[
     "field",
     "submit",
     "mediaFault",
+    "scroll",
+    "typed",
+    "status",
+    "selection",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,6 +225,51 @@ mod tests {
         assert_eq!(frame, "f1");
         assert!(parse_body(&serde_json::json!({ "data": 1 })).is_none());
         assert_eq!(js_string("a\"b"), "\"a\\\"b\"");
+    }
+
+    #[test]
+    fn the_notification_script_gives_one_answer_everywhere() {
+        let tests =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/notify_page.test.mjs");
+        let ran = std::process::Command::new("node")
+            .arg("--test")
+            .arg(&tests)
+            .output()
+            .expect("node runs the notification script tests");
+        assert!(
+            ran.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+
+    #[test]
+    fn every_message_a_page_script_sends_has_a_receiver() {
+        const DROPPED_UNTIL_17173: [&str; 7] = [
+            "appBadge",
+            "fieldFocus",
+            "fieldProvider",
+            "fieldProviderHello",
+            "fieldProviderHint",
+            "linkDrop",
+            "verificationCode",
+        ];
+        let mut unheard: Vec<&str> = [
+            WORLD_SCRIPT.as_str(),
+            PAGE_MEDIA_SCRIPT.as_str(),
+            LOGINS_SCRIPT,
+            AUTOFILL_SCRIPT,
+        ]
+        .into_iter()
+        .flat_map(|script| ["post(\"", "send(\""].map(|call| script.split(call).skip(1)))
+        .flatten()
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|kind| !OWNED_KINDS.contains(kind) && !["icons", "theme"].contains(kind))
+        .collect();
+        unheard.sort_unstable();
+        unheard.dedup();
+        assert_eq!(unheard, DROPPED_UNTIL_17173, "the app never hears these");
     }
 
     #[test]

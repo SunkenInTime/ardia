@@ -20,6 +20,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
@@ -189,8 +190,29 @@ void DesktopExtensionView::ShowInactive() {
 }
 
 void DesktopExtensionView::SetMaximumWidth(int width) {
-  const gfx::Size maximum(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
-                          kPopupMaxHeight);
+  SetMaximumSize(gfx::Size(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
+                           maximum_size_.height()));
+}
+
+bool DesktopExtensionView::SetMaximumHeight(int height) {
+  if (height <= 0 || kind_ != DesktopExtensionViewKind::kPopup) {
+    return false;
+  }
+  SetMaximumSize(
+      gfx::Size(maximum_size_.width(),
+                std::clamp(height, kPopupMinHeight, kPopupMaxHeight)));
+  return true;
+}
+
+void DesktopExtensionView::SetCornerRadii(const gfx::RoundedCornersF& radii) {
+  if (!web_view_ || radii == corner_radii_) {
+    return;
+  }
+  corner_radii_ = radii;
+  web_view_->holder()->SetNativeViewCornerRadii(radii);
+}
+
+void DesktopExtensionView::SetMaximumSize(const gfx::Size& maximum) {
   if (maximum == maximum_size_) {
     return;
   }

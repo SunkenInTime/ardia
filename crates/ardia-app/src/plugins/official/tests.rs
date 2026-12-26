@@ -596,7 +596,7 @@ fn http_downloads_report_progress_refuse_plain_redirects_and_cancel() {
 }
 
 #[test]
-fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
+fn an_earlier_check_never_vouches_for_a_replaced_archive() {
     let dir = tempfile::tempdir().unwrap();
     let archive = good_archive("kit");
     let entry = pin_entry("kit", &archive);
@@ -608,11 +608,33 @@ fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
     let mut swapped = std::fs::read(&kept).unwrap();
     swapped.extend_from_slice(b"not the pinned archive");
     std::fs::write(&kept, swapped).unwrap();
-    assert!(store.launch_copy("kit", &entry.sha256).is_ok());
     assert!(
         store.verified_copy("kit", &entry.sha256, false).is_err(),
-        "the stamp a tree-only check saw can't stand in for checking the archive"
+        "the stamp from before the archive was replaced can't stand in for checking it"
     );
+}
+
+#[test]
+fn a_checked_copy_is_only_remembered_once_a_later_change_would_show_in_its_times() {
+    use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+    let dir = tempfile::tempdir().unwrap();
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    fetch_from(dir.path(), &entry, &archive).unwrap();
+    let store = Store::new(dir.path().join("OfficialPlugins"));
+    let copy = store.copy_path("kit", &entry.sha256);
+    let kept = store.archive_path("kit", &entry.sha256);
+    let remembered = |path: &Path, after| {
+        after_the_last_change(path, after, || {
+            assert!(store.verified_copy("kit", &entry.sha256, false).is_ok());
+        });
+        let stamps = VERIFIED_STAMPS.lock();
+        stamps.get(&copy).is_some_and(|known| known.stamp.is_some())
+    };
+    for path in [&kept, &copy, &copy.join("bin/tool")] {
+        assert!(!remembered(path, Duration::ZERO), "{path:?}");
+        assert!(remembered(path, FILE_TIME_STEP * 1_000), "{path:?}");
+    }
 }
 
 #[test]

@@ -3,13 +3,15 @@ use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::NewTabTarget;
 use ardia_state::{Action, TabId};
-use gpui::TestAppContext;
+use gpui::{TestAppContext, WindowHandle};
 
-use super::support::{Browser, apply_settings as settings};
-use crate::host::DevToolsPanel;
+use super::support::{Browser, apply_settings as settings, settings_window};
+use crate::host::{DevToolsPanel, UtilityWindowKind};
+use crate::keybindings::RunCommand;
 use crate::mock::HostCall;
 use crate::msg::RenameTarget;
-use crate::window::command_home::{CommandHome, home};
+use crate::settings::SettingsWindowView;
+use crate::window::command_home::{CommandHome, home, opens_its_own_window};
 
 fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
     browser.update(cx, |view, window, cx| view.run_command(id, window, cx));
@@ -17,9 +19,11 @@ fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
 }
 
 fn app_commands_sent(browser: &Browser) -> Vec<String> {
-    browser
-        .host
-        .take_calls()
+    app_commands_in(browser.host.take_calls())
+}
+
+fn app_commands_in(calls: Vec<HostCall>) -> Vec<String> {
+    calls
         .into_iter()
         .filter_map(|call| match call {
             HostCall::AppCommand { command, .. } => Some(command),
@@ -94,9 +98,19 @@ fn assert_commands_run_where_their_home_says(cx: &mut TestAppContext, shard: usi
         let browser = Browser::open(cx);
         browser.new_tab(cx, "https://routes.example/page");
         browser.host.take_calls();
+        let windows = browser.state().windows.len();
         let id = command.id();
         run(&browser, cx, id);
-        let forwarded = app_commands_sent(&browser).iter().any(|sent| sent == id);
+        let calls = browser.host.take_calls();
+        let opened = browser.state().windows.len() > windows
+            || calls.iter().any(|call| {
+                matches!(call, HostCall::Utility(kind) if *kind != UtilityWindowKind::Settings)
+            });
+        assert!(
+            !opened || opens_its_own_window(command),
+            "{command:?} opens a window, so opens_its_own_window must list it"
+        );
+        let forwarded = app_commands_in(calls).iter().any(|sent| sent == id);
         if forwarded != (home(command) == CommandHome::App) {
             wrong.push((id, home(command), forwarded));
         }
@@ -156,6 +170,54 @@ fn app_commands_from_the_keyboard_reach_the_app(cx: &mut TestAppContext) {
     ] {
         run(&browser, cx, id);
         assert_eq!(app_commands_sent(&browser), vec![id.to_owned()], "{id}");
+    }
+}
+
+fn run_in_settings(
+    settings: WindowHandle<SettingsWindowView>,
+    cx: &mut TestAppContext,
+    id: &'static str,
+) {
+    settings
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            window.dispatch_action(Box::new(RunCommand::new(id)), cx);
+        })
+        .expect("settings are open");
+    cx.run_until_parked();
+}
+
+const COMMANDS_WITH_THEIR_OWN_WINDOW: [Command; 8] = [
+    Command::NewWindow,
+    Command::NewIncognitoWindow,
+    Command::NewLittleArdia,
+    Command::SearchWithLittleArdia,
+    Command::ReopenClosedWindow,
+    Command::ImportBrowserData,
+    Command::ShowOnboarding,
+    Command::PluginInspector,
+];
+
+#[gpui::test]
+fn a_command_with_its_own_window_run_from_settings_leaves_the_browser_window_behind(
+    cx: &mut TestAppContext,
+) {
+    for command in COMMANDS_WITH_THEIR_OWN_WINDOW {
+        let browser = Browser::open(cx);
+        let settings = settings_window(cx, browser.host.clone());
+        cx.run_until_parked();
+        run_in_settings(settings, cx, "reload");
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(browser.handle.into()),
+            "a command for the page still brings its window forward"
+        );
+        run_in_settings(settings, cx, command.id());
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(settings.into()),
+            "{command:?}"
+        );
     }
 }
 
@@ -314,4 +376,93 @@ fn new_tab_in_group_opens_the_new_tab_bar_aimed_at_the_group(cx: &mut TestAppCon
         .window(browser.window.as_str())
         .is_some_and(|w| w.chrome.command_bar.open);
     assert!(!open, "the shortcut toggles the bar closed again");
+}
+
+fn new_tab_enter() -> &'static str {
+    if ardia_state::shortcuts::Platform::current().is_mac() {
+        "cmd-enter"
+    } else {
+        "alt-enter"
+    }
+}
+
+fn folder_with_a_current_tab(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    opens: &str,
+) -> (TabId, ardia_state::GroupId) {
+    settings(
+        browser,
+        cx,
+        SettingsPatch::new()
+            .set("newTabOpens", opens)
+            .set("newTabPosition", "nextToCurrent"),
+    );
+    let a = browser.new_tab(cx, "https://a.example/");
+    let b = browser.new_tab(cx, "https://b.example/");
+    browser.group_tabs(cx, vec![a.clone(), b], "Reading", false);
+    browser.activate_tab(cx, &a);
+    let state = browser.state();
+    let group = state.group_of(a.as_str()).expect("a folder").id.clone();
+    (a, group)
+}
+
+fn sits_below_in_the_folder(browser: &Browser, current: &TabId, group: &ardia_state::GroupId) {
+    let new = browser.active();
+    let state = browser.state();
+    let tabs = &state.windows[&browser.window].tab_ids;
+    let at = tabs.iter().position(|t| t == current).expect("listed");
+    assert_eq!(tabs.get(at + 1), Some(&new));
+    assert_eq!(state.group_of(new.as_str()).map(|g| &g.id), Some(group));
+}
+
+#[gpui::test]
+fn new_tab_below_the_current_tab_opens_inside_its_folder(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (current, group) = folder_with_a_current_tab(&browser, cx, "page");
+    browser.keys(cx, "cmd-t");
+    sits_below_in_the_folder(&browser, &current, &group);
+}
+
+#[gpui::test]
+fn a_new_tab_bar_pick_below_the_current_tab_opens_inside_its_folder(cx: &mut TestAppContext) {
+    for keys in ["enter", new_tab_enter()] {
+        let browser = Browser::open(cx);
+        let (current, group) = folder_with_a_current_tab(&browser, cx, "commandBar");
+        browser.keys(cx, "cmd-t");
+        browser.typed(cx, "https://picked.example/");
+        browser.keys(cx, keys);
+        assert_ne!(browser.active(), current, "{keys}");
+        sits_below_in_the_folder(&browser, &current, &group);
+    }
+}
+
+#[gpui::test]
+fn a_second_tab_from_a_blank_new_tab_opens_inside_the_same_folder(cx: &mut TestAppContext) {
+    for opens in ["page", "commandBar"] {
+        let browser = Browser::open(cx);
+        let (_, group) = folder_with_a_current_tab(&browser, cx, "page");
+        browser.keys(cx, "cmd-t");
+        let blank = browser.active();
+        if opens == "commandBar" {
+            settings(&browser, cx, SettingsPatch::new().set("newTabOpens", opens));
+            browser.keys(cx, "cmd-t");
+        }
+        browser.typed(cx, "https://second.example/");
+        browser.keys(cx, new_tab_enter());
+        assert_ne!(browser.active(), blank, "{opens}");
+        sits_below_in_the_folder(&browser, &blank, &group);
+    }
+}
+
+#[gpui::test]
+fn a_new_tab_asked_for_from_the_address_field_stays_out_of_the_folder(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (current, _) = folder_with_a_current_tab(&browser, cx, "commandBar");
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "https://typed.example/");
+    browser.keys(cx, new_tab_enter());
+    let new = browser.active();
+    assert_ne!(new, current);
+    assert!(browser.state().group_of(new.as_str()).is_none());
 }

@@ -36,6 +36,10 @@ export class SnowSurface {
     return this.map.crosses(0.5 + 0.5 * COVERAGE * u, 0.5 - 0.5 * COVERAGE * v, now);
   }
 
+  strength(now: number) {
+    return this.map?.strength(now) ?? 0;
+  }
+
   lift() {
     this.map?.lift();
   }

@@ -95,6 +95,15 @@ class DeckGeometryTest {
         assertEquals(4, portrait.rowStart(5))
         assertEquals(5, TabGridGeometry.of(width = 914f, height = 411f).columns)
         assertEquals(1, TabGridGeometry.of(width = 300f, height = 640f).columns)
+        val compact = TabGridGeometry.of(width = 360f, height = 800f, statusHeight = 36f)
+        assertEquals(2, compact.columns)
+        assertEquals((360f - 48f - 24f) / 2f, compact.columnWidth, 0.01f)
+        assertEquals((800f - 36f) / 360f, compact.faceHeight / compact.columnWidth, 0.001f)
+        assertEquals(24f, compact.side, 0.01f)
+        val capped = TabGridGeometry.of(width = 340f, height = 800f)
+        assertEquals(1, capped.columns)
+        assertEquals(260f, capped.columnWidth, 0.01f)
+        assertEquals(40f, capped.side, 0.01f)
     }
 
     @Test

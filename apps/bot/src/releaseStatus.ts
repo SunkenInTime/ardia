@@ -344,30 +344,13 @@ class GitHubReleases {
   }
 
   async listStartedAt(workflow: Workflow, second: number): Promise<Run[] | undefined> {
-    if (this.signal.aborted || this.remainingBackoff > 0) return;
-    const headers = this.requestHeaders();
-    this.requestsInPoll++;
     const at = new Date(second * 1_000).toISOString().replace(".000Z", "Z");
     const query = new URLSearchParams({
       event: "workflow_dispatch",
       created: `${at}..${at}`,
       per_page: String(LOOKUP_PAGE_SIZE),
     });
-    try {
-      const response = await this.fetcher(
-        `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?${query}`,
-        {
-          headers,
-          redirect: "error",
-          signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
-        },
-      );
-      if (response.status === 403 || response.status === 429) {
-        this.hadErrorInPoll = true;
-        this.backOff(response.headers);
-        await response.body?.cancel();
-        return;
-      }
+    return this.request(`/actions/workflows/${workflow}/runs?${query}`, undefined, async (response) => {
       if (!response.ok) {
         this.hadErrorInPoll = true;
         await response.body?.cancel();
@@ -376,37 +359,18 @@ class GitHubReleases {
       this.consecutiveLimits = 0;
       this.noteRateLimit(response.headers);
       return workflowRuns.parse(await response.json()).workflow_runs;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   async getRun(id: number): Promise<Run | "not_found" | undefined> {
-    if (this.signal.aborted || this.remainingBackoff > 0) return;
     const cached = this.runById.get(id);
-    const headers = this.requestHeaders(cached?.etag);
-    this.requestsInPoll++;
-    try {
-      const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}/actions/runs/${id}`, {
-        headers,
-        redirect: "error",
-        signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
-      });
+    return this.request<Run | "not_found">(`/actions/runs/${id}`, cached?.etag, async (response) => {
       if (response.status === 404) {
         this.consecutiveLimits = 0;
         this.noteRateLimit(response.headers);
         await response.body?.cancel();
         this.runById.delete(id);
         return "not_found";
-      }
-      if (response.status === 403 || response.status === 429) {
-        this.hadErrorInPoll = true;
-        this.backOff(response.headers);
-        await response.body?.cancel();
-        return;
       }
       if (response.status === 304) {
         this.consecutiveLimits = 0;
@@ -424,12 +388,7 @@ class GitHubReleases {
       const value = workflowRun.parse(await response.json());
       this.runById.set(id, { value, etag: response.headers.get("ETag") });
       return value;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   listJobs(id: number): Promise<Jobs | undefined> {
@@ -464,17 +423,14 @@ class GitHubReleases {
     return headers;
   }
 
-  private async read<K, T>(
-    key: K,
+  private async request<T>(
     path: string,
-    cache: Map<K, CacheEntry<T>>,
-    parse: (body: unknown) => T,
+    etag: string | null | undefined,
+    onResponse: (response: Response) => Promise<T | undefined>,
   ): Promise<T | undefined> {
     if (this.signal.aborted || this.remainingBackoff > 0) return;
-    const cached = cache.get(key);
-    const headers = this.requestHeaders(cached?.etag);
+    const headers = this.requestHeaders(etag);
     this.requestsInPoll++;
-
     try {
       const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
         headers,
@@ -487,6 +443,23 @@ class GitHubReleases {
         await response.body?.cancel();
         return;
       }
+      return await onResponse(response);
+    } catch {
+      if (!this.signal.aborted) {
+        this.hadErrorInPoll = true;
+        console.warn("Could not refresh release status from GitHub");
+      }
+    }
+  }
+
+  private async read<K, T>(
+    key: K,
+    path: string,
+    cache: Map<K, CacheEntry<T>>,
+    parse: (body: unknown) => T,
+  ): Promise<T | undefined> {
+    const cached = cache.get(key);
+    return this.request(path, cached?.etag, async (response) => {
       if (response.status === 304) {
         this.consecutiveLimits = 0;
         this.noteRateLimit(response.headers);
@@ -503,12 +476,7 @@ class GitHubReleases {
       const value = parse(await response.json());
       cache.set(key, { value, etag: response.headers.get("ETag") });
       return value;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   private noteRateLimit(headers: Headers): void {

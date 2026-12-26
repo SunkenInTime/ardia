@@ -482,9 +482,10 @@ fun TabSwipeCard(
     modifier: Modifier = Modifier,
     edgeShadowSide: Int = 0,
     edgeShadowAlpha: () -> Float = { 0f },
+    initialPicture: ImageBitmap? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
-    var picture by remember(tab.id) { mutableStateOf<ImageBitmap?>(browser.pictures.cached(tab.id)) }
+    var picture by remember(tab.id) { mutableStateOf<ImageBitmap?>(initialPicture ?: browser.pictures.cached(tab.id)) }
     LaunchedEffect(tab.id, tab.snapshotFile, pictureRevision) {
         picture = browser.pictures.load(tab.id, tab.snapshotFile) ?: picture
     }

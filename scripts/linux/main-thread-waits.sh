@@ -8,7 +8,8 @@
 # printed, but not compared: another engine waits in other places.
 #
 # Needs libardia_app_host.so.debug beside --app-library, and an earlier smoke run with the same HOME, which leaves the
-# font and shader caches warm. The keyring and runtime folders are fresh. Fails on a new or a missing line, and when the package holds any part of the recorder.
+# font and shader caches warm. Run nothing else beside it: a busy machine makes threads late, and it lists waits for late
+# threads. The keyring and runtime folders are fresh. Fails on a new or a missing line, and when the package holds any part of the recorder.
 set -euo pipefail
 
 if [[ "${1:-}" == -h || "${1:-}" == --help ]]; then

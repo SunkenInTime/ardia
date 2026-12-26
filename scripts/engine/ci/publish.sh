@@ -34,6 +34,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
+ci_dir=$(cd "$(dirname "$0")" && pwd)
 . "$repo/scripts/lib/releases.sh"
 : "${GH_TOKEN:?}"
 [ "${GITHUB_REF:-}" = refs/heads/main ] || { echo "publish: only main publishes" >&2; exit 1; }
@@ -48,20 +49,17 @@ if [ "$check" = 0 ]; then
   mkdir -p "$dest" "$AC_LOCK_ROOT"
 fi
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
+if [ -z "${GH_RETRY_BUDGET_FILE:-}" ]; then
+  GH_RETRY_BUDGET_FILE=$(mktemp)
+  trap 'rm -f "$GH_RETRY_BUDGET_FILE"' EXIT
+  default_budget=600
+  [ "$check" = 0 ] || default_budget=60
+  printf '%s\n' "${GH_RETRY_BUDGET_SECONDS:-$default_budget}" >"$GH_RETRY_BUDGET_FILE"
+  export GH_RETRY_BUDGET_FILE
+fi
 
 release_json() {
-  local tag=$1 attempt raw status=""
-  for attempt in 1 2 3; do
-    raw=$(gh api -i "repos/$gh_repo/releases/tags/$tag" 2>/dev/null) || true
-    status=$(head -1 <<<"$raw" | awk '{ print $2 }')
-    case "$status" in
-      200) awk 'body { print } /^\r?$/ { body = 1 }' <<<"$raw"; return 0 ;;
-      404) return 1 ;;
-    esac
-    [ "$attempt" = 3 ] || sleep $((attempt * 10))
-  done
-  echo "publish: can't read the release $tag (HTTP ${status:-no answer})" >&2
-  return 2
+  python3 -I "${ci_dir:-$repo/scripts/engine/ci}/gh_retry.py" release-json "$gh_repo" "$1"
 }
 
 uploaded() {
@@ -89,7 +87,8 @@ published_row() {
     echo "publish: $tag holds $asset but not ${missing[*]}: the earlier publish didn't finish; check it by hand" >&2
     exit 1
   fi
-  recorded=$(gh release download "$tag" -R "$gh_repo" -p "$asset.published.json" -O - 2>/dev/null | jq -r '.sha256 // ""' 2>/dev/null) || recorded=""
+  recorded=$(python3 -I "${ci_dir:-$repo/scripts/engine/ci}/gh_retry.py" read -- \
+    gh release download "$tag" -R "$gh_repo" -p "$asset.published.json" -O - | jq -r '.sha256 // ""' 2>/dev/null) || recorded=""
   [ "$recorded" = "${digest#sha256:}" ] ||
     { echo "publish: $tag's $asset.published.json doesn't name $asset's digest; check it by hand" >&2; exit 1; }
   echo "publish: $tag already holds a finished publish of $asset; keeping it" >&2
@@ -120,7 +119,8 @@ mark_published() {
   marker=$dest/$asset.published.json
   python3 -I -c 'import json,sys; print(json.dumps({"key": sys.argv[1], "asset": sys.argv[2], "sha256": sys.argv[3], "run": sys.argv[4]}))' \
     "$key" "$asset" "$sha" "${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}" >"$marker"
-  gh release upload "$tag" -R "$gh_repo" "$marker" >&2
+  python3 -I "${ci_dir:-$repo/scripts/engine/ci}/gh_retry.py" write -- \
+    gh release upload "$tag" -R "$gh_repo" "$marker" >&2
 }
 
 case "$platform" in
@@ -176,13 +176,15 @@ case "$platform" in
     [ -f "$zip" ] || { echo "publish: no $zip (tree.sh package first)" >&2; exit 1; }
     sha=$(shasum -a 256 "$zip" | awk '{ print $1 }')
     echo "$sha  $asset" >"$zip.sha256"
-    gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
-      gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$(git -C "$repo" rev-parse HEAD)" \
+    python3 -I "$ci_dir/gh_retry.py" read -- gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1 ||
+      python3 -I "$ci_dir/gh_retry.py" write -- gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$(git -C "$repo" rev-parse HEAD)" \
         --title "Windows engine ${key:0:12}" \
         --notes "Windows x64 and arm64 engines for engine key $key (engine/engine-key.sh --platform win), built by Engine CI from $(git -C "$repo" rev-parse HEAD). scripts/windows/engine/prebuilt.json pins both once both are here. Not an app release." >&2 ||
-      gh release view "$tag" -R "$gh_repo" >/dev/null
+      python3 -I "$ci_dir/gh_retry.py" read -- gh release view "$tag" -R "$gh_repo" >/dev/null
     tag_has_key "$tag" "$key"
-    gh release upload "$tag" -R "$gh_repo" "$zip" "$zip.sha256" >&2
+    for asset_file in "$zip" "$zip.sha256"; do
+      python3 -I "$ci_dir/gh_retry.py" write -- gh release upload "$tag" -R "$gh_repo" "$asset_file" >&2
+    done
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     ;;
 esac

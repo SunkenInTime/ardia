@@ -6,7 +6,11 @@ mod folder_motion;
 pub(crate) mod glyphs;
 pub(crate) mod motion;
 pub(crate) mod panel;
+#[cfg(test)]
+mod shown_blocks;
 mod slots;
+#[cfg(test)]
+pub(crate) use shown_blocks::{take_clipped_blocks, take_shown_blocks};
 
 use std::sync::Arc;
 
@@ -703,9 +707,7 @@ struct GroupPanelBody {
 
 crate::window::forget::window_state! {
     static GROUP_PANELS: Vec<GroupPanelBody> where |body: &GroupPanelBody, window: &str| body.window == window;
-    static SHOWN_BLOCKS: std::collections::HashMap<(String, GroupId), gpui::Bounds<gpui::Pixels>>;
     static FIRST_PAINTS: std::collections::HashMap<(String, GroupId), std::time::Instant>;
-    static CLIPPED_BLOCKS: std::collections::HashSet<(String, GroupId)>;
 }
 
 pub(crate) fn remember_group_panel(
@@ -1235,34 +1237,6 @@ fn newly_shown(window: &str, group: &GroupId) -> bool {
     })
 }
 
-pub fn take_shown_blocks(window: &str) -> Vec<(GroupId, gpui::Bounds<gpui::Pixels>)> {
-    SHOWN_BLOCKS.with(|shown| {
-        let mut out = Vec::new();
-        shown.borrow_mut().retain(|(w, group), bounds| {
-            let here = w == window;
-            if here {
-                out.push((group.clone(), *bounds));
-            }
-            !here
-        });
-        out
-    })
-}
-
-pub fn take_clipped_blocks(window: &str) -> Vec<GroupId> {
-    CLIPPED_BLOCKS.with(|clipped| {
-        let mut out = Vec::new();
-        clipped.borrow_mut().retain(|(w, group)| {
-            let here = w == window;
-            if here {
-                out.push(group.clone());
-            }
-            !here
-        });
-        out
-    })
-}
-
 pub fn pushed_bounds(bounds: gpui::Bounds<gpui::Pixels>, push: f32) -> gpui::Bounds<gpui::Pixels> {
     let height = (f32::from(bounds.size.height) + push.min(0.0)).max(0.0);
     gpui::Bounds::new(
@@ -1334,19 +1308,13 @@ impl gpui::Element for Pushed {
             0.0
         };
         let shown = pushed_bounds(bounds, push);
-        let visible = shown.intersect(&window.content_mask().bounds);
-        if visible.size.height < shown.size.height {
-            CLIPPED_BLOCKS.with(|clipped| {
-                clipped
-                    .borrow_mut()
-                    .insert((self.window.clone(), self.group.clone()))
-            });
-        }
-        SHOWN_BLOCKS.with(|blocks| {
-            blocks
-                .borrow_mut()
-                .insert((self.window.clone(), self.group.clone()), visible)
-        });
+        #[cfg(test)]
+        shown_blocks::record(
+            &self.window,
+            &self.group,
+            shown,
+            shown.intersect(&window.content_mask().bounds),
+        );
         if push < 0.0 {
             window.request_animation_frame();
             let mask = push_mask(shown);

@@ -118,7 +118,9 @@ result to the store, then writes the files that differ (`state/sharedFolders/eng
   base naming a tab the session never saved, and the next launch would read that as a deletion.
 
 The binding and base live in `shared-folders.json` in the data folder (`{ version: 1, folders: { <profile>: { <pin
-key>: { path, base, addedAt } } } }`). The app isn't sandboxed, so a plain path is enough (no security-scoped
+key>: { path, base, addedAt } } } }`), and each save keeps the last good copy beside it as `.bak`. A damaged file
+is read from that copy. One with no good copy, one that can't be read or one a newer version wrote is left as it is,
+and changes report that they weren't saved. The app isn't sandboxed, so a plain path is enough (no security-scoped
 bookmark). Ardia's own sync carries the pinned folder to the owner's other Macs; the binding stays per Mac, so each
 Mac adds the shared folder once.
 

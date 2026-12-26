@@ -38,6 +38,16 @@ struct DialogPolicy {
   bool accept = false;
   std::string prompt_text;
   int timeout_ms = kDefaultDialogTimeoutMs;
+  bool queue_needs_client = false;
+
+  bool Queues(bool client_attached) const {
+    return mode == DialogPolicyMode::kQueue &&
+           (client_attached || !queue_needs_client);
+  }
+  bool AnswersLike(const DialogPolicy& other) const {
+    return mode == other.mode && accept == other.accept &&
+           prompt_text == other.prompt_text && timeout_ms == other.timeout_ms;
+  }
 };
 
 struct FileChooserPolicy {
@@ -196,8 +206,9 @@ inline std::string ClipUtf8Text(std::string_view input, size_t max_bytes) {
 
 inline TabInterceptorPolicy OwnedTabDefaultInterceptorPolicy() {
   TabInterceptorPolicy policy;
-  policy.dialog.mode = DialogPolicyMode::kAuto;
+  policy.dialog.mode = DialogPolicyMode::kQueue;
   policy.dialog.accept = false;
+  policy.dialog.queue_needs_client = true;
   policy.file_chooser.mode = FileChooserPolicyMode::kCancel;
   policy.download.mode = DownloadPolicyMode::kRecord;
   policy.permission.mode = PermissionPolicyMode::kDeny;
@@ -237,6 +248,7 @@ inline bool ParseInterceptorPolicyPatch(const base::DictValue& args,
         if (error) *error = "dialogs.mode must be off, auto, or queue";
         return false;
       }
+      next.dialog.queue_needs_client = false;
     }
     if (std::optional<bool> accept = dict->FindBool("accept")) {
       next.dialog.accept = *accept;

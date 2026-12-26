@@ -40,6 +40,7 @@ public final class DeckModel {
   public private(set) var settlingSpace: (id: String, scroll: SpringAnimator)?
   public let liftOffset: SpringAnimator
   public let gapClosing: SpringAnimator
+  public let centring: SpringAnimator
   public private(set) var gapOffsets: [String: CGFloat] = [:]
   public private(set) var pressedID: String?
   public private(set) var menuID: String?
@@ -75,11 +76,13 @@ public final class DeckModel {
     spaceShift = SpringAnimator(scale: SpringAnimator.pointScale, now: now)
     liftOffset = SpringAnimator(0, scale: SpringAnimator.pointScale, now: now)
     gapClosing = SpringAnimator(0, scale: 1, now: now)
+    centring = SpringAnimator(0, scale: 1, now: now)
     snapshot = source.snapshot
     startStackOrder()
     snapshot = shownSnapshot()
     app.swipesByUse = layout == .stack
     tabs = filtered()
+    centre(animated: false)
     publishScope()
     reloadClosedAndDuplicates()
     app.refreshSpaceScope = { [weak self] in self?.refresh() }
@@ -124,7 +127,7 @@ public final class DeckModel {
     reload(holding: true)
   }
 
-  private func reload(holding: Bool) {
+  private func reload(holding: Bool, settling: Bool = false) {
     let wasIDs = tabs.map(\.id)
     let drawn = holding && layout == .stack ? drawnRelatives() : [:]
     snapshot = shownSnapshot()
@@ -140,11 +143,26 @@ public final class DeckModel {
       }
     }
     if wasIDs != nextIDs, !drawn.isEmpty { hold(drawn) }
+    if wasIDs != nextIDs || !holding { centre(animated: settling || !drawn.isEmpty) }
     if let liftedID, !nextIDs.contains(liftedID) {
       self.liftedID = nil
       liftOffset.set(0)
     }
     for id in lowering.keys where !nextIDs.contains(id) { lowering[id] = nil }
+  }
+
+  private func centre(animated: Bool) {
+    guard !tabs.isEmpty else { return }
+    let target = Double(DeckGeometry.centring(count: tabs.count))
+    guard animated else {
+      centring.set(target)
+      return
+    }
+    if centring.target != target { centring.animate(to: target, token: Motion.layout) }
+  }
+
+  public func placed(_ geometry: DeckGeometry) -> DeckGeometry {
+    geometry.centred(CGFloat(centring.value))
   }
 
   private func drawnRelatives() -> [String: CGFloat] {
@@ -179,7 +197,7 @@ public final class DeckModel {
       let contentTop = gridScrollReady ? gridContentTop : grid.restingContentTop(for: index, count: tabs.count, height: geometry.height)
       return grid.faceFrame(at: index, contentTop: contentTop, width: geometry.width)
     }
-    return geometry.cardFrame(CGFloat(index) - CGFloat(scroll.value) + gapOffset(for: id), lift: lift(of: id))
+    return placed(geometry).cardFrame(CGFloat(index) - CGFloat(scroll.value) + gapOffset(for: id), lift: lift(of: id))
   }
 
   public func currentCard(geometry: DeckGeometry) -> (tab: DeckTab, frame: CGRect)? {
@@ -297,6 +315,7 @@ public final class DeckModel {
     guard text != query else { return }
     query = text
     tabs = filtered()
+    centre(animated: false)
     scroll.set(Double(max(tabs.count - 1, 0)))
   }
 
@@ -308,6 +327,7 @@ public final class DeckModel {
     query = ""
     snapshot = shownSnapshot()
     tabs = filtered()
+    centre(animated: false)
     let restored = savedScroll[target] ?? DeckGeometry.initialScroll(count: tabs.count)
     scroll.set(Double(min(max(restored, 0), CGFloat(max(tabs.count - 1, 0)))))
   }
@@ -415,11 +435,13 @@ public final class DeckModel {
       gapOffsets = held
       gapClosing.set(held.isEmpty ? 0 : 1)
     }
+    centring.stop()
     for lowered in lowering.values { lowered.stop() }
     if liftOffset.isAnimating { liftOffset.stop() }
   }
 
   public func resumeMotion() {
+    centre(animated: true)
     if !gapOffsets.isEmpty, !gapClosing.isAnimating {
       gapClosing.animate(to: 0, velocity: 0, token: Motion.layout) { [weak self] in self?.gapOffsets = [:] }
     }
@@ -509,7 +531,7 @@ public final class DeckModel {
     }
     let offset = SpringAnimator(Double(lift), scale: 100, now: now)
     let relative = CGFloat(index) - CGFloat(scroll.value) + gapOffset(for: id)
-    flights.append(DeckFlying(tab: tabs[index], relative: relative, isLast: index == tabs.count - 1, zIndex: Double(index) - 0.5, offset: offset))
+    flights.append(DeckFlying(tab: tabs[index], relative: relative, isLast: index == tabs.count - 1, zIndex: Double(index) - 0.5, centring: CGFloat(centring.value), offset: offset))
     close(id, settling: true)
     let launch = min(velocity, DeckGeometry.throwLaunch)
     let gone = Double(geometry.flyAway)
@@ -605,7 +627,7 @@ public final class DeckModel {
     let wasScroll = scroll.value
     let scrollVelocity = scroll.velocity
     guard source.perform(closing(id)) else { return }
-    reload(holding: holding && !settling)
+    reload(holding: holding && !settling, settling: settling)
     if settling, let removed { closeGap(at: removed, wasScroll: wasScroll, scrollVelocity: scrollVelocity) }
   }
 
@@ -738,6 +760,7 @@ public final class DeckModel {
     app.syncedLook = space.look
     snapshot = shownSnapshot()
     tabs = filtered()
+    centre(animated: false)
     let restored = spaceScroll[space.id] ?? DeckGeometry.initialScroll(count: tabs.count)
     scroll.set(Double(min(max(restored, 0), CGFloat(max(tabs.count - 1, 0)))))
   }
@@ -851,6 +874,7 @@ public final class DeckModel {
       tabs: tabs,
       scroll: CGFloat(scroll.value),
       offsets: offsets,
+      centring: CGFloat(centring.value),
       gridContentTop: gridContentTop,
       look: snapshot.currentSpace?.look,
       hasGroups: !groups.isEmpty,

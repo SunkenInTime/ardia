@@ -340,7 +340,10 @@ struct DesktopDc(HDC);
 impl DesktopDc {
     fn new() -> Option<Self> {
         let dc = unsafe { GetDC(null_mut()) };
-        (!dc.is_null()).then_some(Self(dc))
+        if dc.is_null() {
+            return None;
+        }
+        Some(Self(dc))
     }
 }
 

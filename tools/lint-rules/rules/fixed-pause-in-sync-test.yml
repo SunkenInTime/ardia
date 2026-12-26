@@ -1,0 +1,23 @@
+id: fixed-pause-in-sync-test
+language: rust
+severity: error
+message: "a sync test puts two steps in order with a fixed pause, so a busy machine can swap them"
+note: "Wait for the step itself: a test hook that says when it is reached, or a loop that looks at the engine's state until a generous deadline (wait_until). A pause that only gives a mistake time to show, and can't fail the test when the machine is slow, belongs in tools/lint-rules/allow.txt."
+files:
+  - crates/ardia-sync/src/**/tests.rs
+  - crates/ardia-sync/src/**/*_tests.rs
+rule:
+  all:
+    - any:
+        - pattern: std::thread::sleep($$$)
+        - pattern: thread::sleep($$$)
+        - pattern: sleep($$$)
+    - not:
+        inside:
+          stopBy:
+            any:
+              - kind: closure_expression
+              - kind: function_item
+          any:
+            - kind: while_expression
+            - kind: loop_expression

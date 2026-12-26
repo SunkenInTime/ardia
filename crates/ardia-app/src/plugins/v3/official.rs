@@ -13,7 +13,7 @@ use crate::plugins::official::{
     self as legacy, CANCELLED, Download, Limits, Pinned, discard, snapshot, tree_pinned,
     unpack_pinned,
 };
-pub use crate::plugins::official::{TreeStamp, tree_stamp};
+pub use crate::plugins::official::{TreeStamp, settled_tree_stamp, tree_stamp};
 
 #[path = "official_interrupted.rs"]
 pub mod interrupted;
@@ -298,7 +298,8 @@ fn install_with_scratch(
             package.go_on()?;
             Ok((parsed, found.pinned))
         });
-    let placed = staged.and_then(|(parsed, pinned)| {
+    let (parsed, pinned) = staged.inspect_err(|_| discard(&stage))?;
+    let place = || {
         let parked = if recovering {
             if tree_pinned(&target).as_ref() != Some(&pinned) {
                 return Err(FOLDER_TAKEN.into());
@@ -312,9 +313,9 @@ fn install_with_scratch(
             step(|| place_first(&stage, &target))?;
             None
         };
-        Ok((parsed, pinned, parked))
-    });
-    let (parsed, pinned, parked) = placed.inspect_err(|_| discard(&stage))?;
+        Ok(parked)
+    };
+    let parked = place().inspect_err(|_: &String| discard(&stage))?;
     receipts.insert(
         entry.name.clone(),
         Receipt {

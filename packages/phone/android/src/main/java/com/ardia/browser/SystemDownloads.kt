@@ -45,6 +45,8 @@ sealed interface DownloadStart {
 
 data class IdentifiedOutcome(val id: Long, val outcome: DownloadOutcome)
 
+data class CancelledDownload(val id: Long, val isPrivate: Boolean)
+
 data class DownloadProgress(val id: Long, val fileName: String, val bytes: Long, val total: Long?, val isQueued: Boolean = false) {
     val fraction: Float? get() = total?.takeIf { it > 0 }?.let { (bytes.toDouble() / it).coerceIn(0.0, 1.0).toFloat() }
 }
@@ -72,6 +74,7 @@ class SystemDownloads(
     private val nextId = AtomicLong()
     private val mutableActive = MutableStateFlow<List<DownloadProgress>>(emptyList())
     private val finished = Channel<IdentifiedOutcome>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val cancelled = Channel<CancelledDownload>(capacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val downloadsFolderSpace: () -> Long = freeSpace ?: {
         (context.applicationContext.getExternalFilesDir(null) ?: Environment.getDataDirectory()).usableSpace
     }
@@ -105,6 +108,8 @@ class SystemDownloads(
     val active: StateFlow<List<DownloadProgress>> = mutableActive.asStateFlow()
 
     val identifiedOutcomes: Flow<IdentifiedOutcome> = finished.receiveAsFlow()
+
+    val cancellations: Flow<CancelledDownload> = cancelled.receiveAsFlow()
 
     val outcomes: Flow<DownloadOutcome> = identifiedOutcomes.map { it.outcome }
 
@@ -147,7 +152,10 @@ class SystemDownloads(
             if (outcome != null) announce(entry, outcome)
         }
         entry.job = job
-        job.invokeOnCompletion { download.source?.release() }
+        job.invokeOnCompletion {
+            download.source?.release()
+            if (entry.announced.compareAndSet(false, true)) cancelled.trySend(CancelledDownload(id, download.isPrivate))
+        }
         return DownloadStart.Started(id)
     }
 
@@ -182,8 +190,8 @@ class SystemDownloads(
                 entry.endedWithSession = true
                 entry.call.cancel()
                 if (!entry.started) {
-                    entry.job?.cancel()
                     announce(entry, DownloadOutcome.Failed(DownloadRules.safeFileName(entry.download.fileName), DownloadFailure.PrivateSessionEnded))
+                    entry.job?.cancel()
                 }
             }
         }
@@ -233,7 +241,7 @@ class SystemDownloads(
                 }
             }
             publishWhileLive(entry, target!!, isLive)
-            return DownloadOutcome.Finished(name, target)
+            return DownloadOutcome.Finished(storedName(target!!) ?: name, target)
         } catch (error: DownloadRefused) {
             target?.let(::discard)
             return DownloadOutcome.Failed(name, error.failure)
@@ -294,13 +302,14 @@ class SystemDownloads(
             mimeType?.let { put(MediaStore.MediaColumns.MIME_TYPE, it) }
         }
         val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return null
-        val stored = runCatching {
-            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
-        return uri to (stored ?: name)
+        return uri to (storedName(uri) ?: name)
     }
+
+    private fun storedName(uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
 
     private fun visibleNames(collection: Uri, requestedName: String): Set<String> {
         val base = requestedName.substringBeforeLast('.')

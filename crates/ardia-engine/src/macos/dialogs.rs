@@ -372,9 +372,9 @@ fn show_share(
     if items.is_empty() {
         return Err(EngineError::bad_argument("there's nothing to share"));
     }
-    let view = anchor.live_object().ok_or_else(|| {
-        EngineError::bad_argument("sharing needs a view from the engine or retain_view")
-    })?;
+    let view = anchor
+        .live_object()
+        .ok_or_else(|| EngineError::bad_argument("sharing needs a view from the engine"))?;
     if !rect.is_valid() {
         return Err(EngineError::bad_argument(
             "sharing needs a finite rectangle",

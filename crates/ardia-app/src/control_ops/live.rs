@@ -24,17 +24,6 @@ fn hub() -> Result<&'static Arc<LiveHub>, ControlError> {
         .ok_or_else(|| failed("Live folders haven't started yet; try again in a moment."))
 }
 
-fn sources_of(kind: LiveFolderKind) -> &'static [LiveSourceId] {
-    match kind {
-        LiveFolderKind::PullRequests => &[LiveSourceId::Github, LiveSourceId::Bitbucket],
-        LiveFolderKind::Documents => &[
-            LiveSourceId::Notion,
-            LiveSourceId::Confluence,
-            LiveSourceId::Gdrive,
-        ],
-    }
-}
-
 fn keys(sources: &[LiveSourceId]) -> Vec<&'static str> {
     sources.iter().map(|s| s.key()).collect()
 }
@@ -192,7 +181,7 @@ fn sources_for(
     kind: LiveFolderKind,
     given: Option<&Value>,
 ) -> Result<Vec<LiveSourceId>, ControlError> {
-    let allowed = sources_of(kind);
+    let allowed = ardia_ui::live::menus::source_groups(kind);
     let Some(given) = given else {
         let connected = l.connected_sources(kind);
         if connected.is_empty() {

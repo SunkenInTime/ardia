@@ -272,24 +272,18 @@ pub fn feed_read(
     if !looks_like_feed(xml) {
         return Err(NotAFeed);
     }
-    Ok(latest_eligible(xml, allowed, os, Some(current)))
+    Ok(latest_eligible(xml, allowed, os, current))
 }
 
-pub fn deferred_by_updater(item: &str, current: Option<&str>) -> bool {
+pub fn deferred_by_updater(item: &str, current: &str) -> bool {
     let informational = item.contains("<sparkle:informationalUpdate");
-    let needs_newer_base = current.is_some_and(|current| {
-        tag(item, "sparkle:minimumAutoupdateVersion")
-            .is_some_and(|minimum| newer_build(minimum, current))
-    });
+    let needs_newer_base = tag(item, "sparkle:minimumAutoupdateVersion")
+        .is_some_and(|minimum| newer_build(minimum, current));
     informational || needs_newer_base
 }
 
 pub fn phased(item: &str) -> bool {
     item.contains("sparkle:phasedRolloutInterval")
-}
-
-pub fn feed_latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
-    latest_eligible(xml, allowed, os, None)
 }
 
 pub fn feed_complete(xml: &str) -> bool {
@@ -318,7 +312,7 @@ pub fn feed_versions(xml: &str, allowed: &[&str]) -> Vec<String> {
         .collect()
 }
 
-fn latest_eligible(xml: &str, allowed: &[&str], os: &str, current: Option<&str>) -> Option<String> {
+fn latest_eligible(xml: &str, allowed: &[&str], os: &str, current: &str) -> Option<String> {
     if xml.len() > FEED_LIMIT {
         return None;
     }
@@ -617,21 +611,22 @@ mod tests {
         <item><title>old form</title><enclosure url="x" sparkle:version="139"/></item>
     </channel></rss>"#;
 
+    fn latest(xml: &str, allowed: &[&str], os: &str) -> Option<String> {
+        feed_read(xml, allowed, os, "1").expect("a feed")
+    }
+
     #[test]
-    fn the_feed_latest_follows_the_channels_this_copy_may_take() {
+    fn the_latest_in_the_feed_follows_the_channels_this_copy_may_take() {
+        assert_eq!(latest(FEED, &["nightly"], "26.1").as_deref(), Some("143"));
+        assert_eq!(latest(FEED, &[], "26.1").as_deref(), Some("140"));
+        assert_eq!(latest("<rss></rss>", &["nightly"], "26.1"), None);
         assert_eq!(
-            feed_latest(FEED, &["nightly"], "26.1").as_deref(),
-            Some("143")
-        );
-        assert_eq!(feed_latest(FEED, &[], "26.1").as_deref(), Some("140"));
-        assert_eq!(feed_latest("<rss></rss>", &["nightly"], "26.1"), None);
-        assert_eq!(
-            feed_latest("<item><title>x</title></item>", &[], "26.1"),
+            latest("<rss><item><title>x</title></item></rss>", &[], "26.1"),
             None
         );
         assert_eq!(
-            feed_latest(
-                r#"<item><enclosure sparkle:version="139"/></item>"#,
+            latest(
+                r#"<rss><item><enclosure sparkle:version="139"/></item></rss>"#,
                 &[],
                 "26.1"
             )
@@ -675,11 +670,11 @@ mod tests {
             <item><sparkle:version>152-2</sparkle:version></item>
             <item><sparkle:version>abc</sparkle:version></item>
         </rss>"#;
-        assert_eq!(feed_latest(feed, &[], "26.1").as_deref(), Some("150"));
-        assert_eq!(feed_latest(feed, &[], "27.0.1").as_deref(), Some("151"));
+        assert_eq!(latest(feed, &[], "26.1").as_deref(), Some("150"));
+        assert_eq!(latest(feed, &[], "27.0.1").as_deref(), Some("151"));
         assert_eq!(
-            feed_latest(
-                r#"<item xml:lang="en"><sparkle:version>7</sparkle:version></item>"#,
+            latest(
+                r#"<rss><item xml:lang="en"><sparkle:version>7</sparkle:version></item></rss>"#,
                 &[],
                 "26"
             )
@@ -687,12 +682,12 @@ mod tests {
             Some("7")
         );
         assert_eq!(
-            feed_latest("<item><sparkle:version>8</sparkle:version>", &[], "26"),
+            latest("<rss><item><sparkle:version>8</sparkle:version>", &[], "26"),
             None
         );
-        assert_eq!(feed_latest("<!-- <item>", &[], "26"), None);
-        let huge = "x".repeat(FEED_LIMIT + 1);
-        assert_eq!(feed_latest(&huge, &[], "26"), None);
+        assert_eq!(latest("<rss><!-- <item>", &[], "26"), None);
+        let huge = format!("{FEED}{}", " ".repeat(FEED_LIMIT));
+        assert_eq!(feed_read(&huge, &[], "26", "1"), Err(NotAFeed));
         assert!(numeric_build("142") && numeric_build("0.2.50"));
         assert!(!numeric_build("150-2") && !numeric_build("") && !numeric_build("1a"));
         assert_eq!(

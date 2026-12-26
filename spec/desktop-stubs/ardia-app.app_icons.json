@@ -1,7 +1,7 @@
 {
   "source": "crates/ardia-app/src/app_icons/platform.rs",
   "stubs": {
-    "app_path": "tracked:#5077",
-    "running_icon": "tracked:#5077"
+    "app_path": "tracked:#13549",
+    "running_icon": "tracked:#13549"
   }
 }

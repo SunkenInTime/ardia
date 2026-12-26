@@ -178,6 +178,14 @@ pub fn set_handoff(
     })
 }
 
+impl crate::ClipboardText for super::MacEngine {
+    fn read_clipboard_text(&self, _only_private: bool) -> Reply<String> {
+        Reply::err(EngineError::Unsupported("read the clipboard"))
+    }
+
+    fn write_private_clipboard_text(&self, _text: &str) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

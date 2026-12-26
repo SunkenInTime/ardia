@@ -19,6 +19,7 @@ use ardia_state::persistence::documents;
 
 use crate::bookmark_merge::{ImportedFolder, ImportedFolders, import_into_tree};
 use crate::coordinator::AppCoordinator;
+use crate::import_run::read::patience::{NO_ANSWER, PROFILES, Patience};
 
 mod browsers;
 mod discovery;
@@ -310,7 +311,11 @@ pub fn start(coordinator: &AppCoordinator, source: String, profile: ProfileId) {
         .name("ardia-import-plan".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let plan = plan_for_browser(request, profile, user_home().as_deref());
+            let plan = Patience::unheard(&dropped)
+                .part(&PROFILES, move |_| {
+                    plan_for_browser(request, profile, user_home().as_deref())
+                })
+                .unwrap_or_else(|| Err(NO_ANSWER.to_owned()));
             if let Some(coordinator) = me.upgrade() {
                 coordinator.post(move |coordinator| {
                     start_if_still_asked(coordinator, &dropped, &asked, plan);

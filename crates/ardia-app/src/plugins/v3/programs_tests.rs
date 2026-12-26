@@ -7,7 +7,7 @@ use serde_json::json;
 use super::manager::{Manager, ManagerConfig};
 use super::manifest::parse;
 use super::official::receipts_path;
-use super::programs::{LinkState, Linker, Request, SPOOFED_OFFICIAL, v3_places};
+use super::programs::{LinkState, Linker, Request, SPOOFED_OFFICIAL, UNREVIEWED, v3_places};
 use super::test_support::{NoBrowser, Quiet};
 use crate::plugins::folders::{PinEntry, folder_id};
 use crate::plugins::official::tree_pinned;
@@ -36,8 +36,8 @@ pub fn bench() -> Bench {
     let scratch = scratch();
     let data = scratch.root.join("data");
     let config = scratch.root.join("config");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&config).unwrap();
+    crate::test_folders::create_dir_all(&data).unwrap();
+    crate::test_folders::create_dir_all(&config).unwrap();
     super::manager::upgrade::write_marker(
         &data,
         &super::manager::upgrade::UpgradeMarker {
@@ -66,7 +66,7 @@ pub fn programs_manifest(id: &str, version: &str, programs: &str, extra: &str) -
 }
 
 pub fn write_plugin(dir: &Path, text: &str, programs: &[&str]) {
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    crate::test_folders::create_dir_all(dir.join("bin")).unwrap();
     std::fs::write(dir.join("plugin.json"), text).unwrap();
     for program in programs {
         write_script(&dir.join("bin").join(program_file(program)), program);
@@ -78,7 +78,7 @@ pub fn trust(bench: &Bench, id: &str, dir: &Path) {
     let digest = tree_pinned(dir).unwrap().payload().to_owned();
     let receipts = json!({ "version": 1, "plugins": { id: { "sha256": sha, "version": "", "digest": digest } } });
     let path = receipts_path(&bench.data);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, receipts.to_string()).unwrap();
     bench.manager.set_official_catalog(vec![PinEntry {
         name: id.into(),
@@ -277,6 +277,113 @@ fn enabling_links_disabling_unlinks_and_uninstalling_removes_the_copy() {
 }
 
 #[test]
+fn linking_again_never_makes_the_caller_wait() {
+    let bench = bench();
+    for id in ["alpha", "beta"] {
+        let dir = bench.data.join("Plugins").join(id);
+        write_plugin(&dir, &programs_manifest(id, "1.0.0", &tool(id), ""), &[id]);
+        enable(&bench.manager, id);
+        std::fs::remove_file(launcher(&bench.scratch, id)).unwrap();
+    }
+    let places = v3_places(bench.scratch.places.clone());
+    let manager = Arc::clone(&bench.manager);
+    let (tell, pressed) = std::sync::mpsc::channel();
+    let replies = programs::with_plugin_lock(&places, "alpha", || {
+        std::thread::spawn(move || {
+            for id in ["alpha", "beta"] {
+                let _ = tell.send(manager.relink_programs_in_background(id));
+            }
+        });
+        let replies = [(), ()].map(|()| {
+            pressed
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the press returns while another Ardia holds the plugin's lock")
+        });
+        assert_eq!(
+            bench.manager.programs().state("alpha"),
+            Some(LinkState::Linking)
+        );
+        assert!(
+            bench
+                .manager
+                .relink_programs_in_background("alpha")
+                .is_none(),
+            "a second press does nothing"
+        );
+        replies
+    })
+    .unwrap();
+    for reply in replies {
+        assert_eq!(futures::executor::block_on(reply.unwrap()), Ok(Ok(())));
+    }
+    for id in ["alpha", "beta"] {
+        assert!(std::fs::symlink_metadata(launcher(&bench.scratch, id)).is_ok());
+    }
+}
+
+#[test]
+fn linking_again_says_why_it_failed_and_needs_a_plugin_that_is_on() {
+    let bench = bench();
+    let dir = bench.data.join("Plugins").join("tool");
+    let written = |programs: &str| {
+        write_plugin(
+            &dir,
+            &programs_manifest("tool", "1.0.0", programs, ""),
+            &["tool"],
+        );
+    };
+    written(&tool("tool"));
+    enable(&bench.manager, "tool");
+    let linker = bench.manager.programs();
+    let linked = linker.state("tool");
+    let relink = linker.begin_relink("tool").unwrap();
+    assert_eq!(linker.state("tool"), Some(LinkState::Linking));
+    drop(relink);
+    assert_eq!(linker.state("tool"), linked);
+    written(&format!("{},{}", tool("tool"), tool("extra")));
+    let reply = bench.manager.relink_programs_in_background("tool").unwrap();
+    assert_eq!(
+        futures::executor::block_on(reply),
+        Ok(Err(UNREVIEWED.into()))
+    );
+    bench.manager.disable("tool");
+    assert!(
+        bench
+            .manager
+            .relink_programs_in_background("tool")
+            .is_none()
+    );
+    assert_eq!(linker.state("tool"), None);
+}
+
+#[test]
+fn linking_again_changes_nothing_once_ardia_is_closing() {
+    let bench = bench();
+    let dir = bench.data.join("Plugins").join("tool");
+    write_plugin(
+        &dir,
+        &programs_manifest("tool", "1.0.0", &tool("tool"), ""),
+        &["tool"],
+    );
+    enable(&bench.manager, "tool");
+    let entry = launcher(&bench.scratch, "tool");
+    std::fs::remove_file(&entry).unwrap();
+    let linked = bench.manager.programs().state("tool");
+    let manager = Arc::clone(&bench.manager);
+    let pressed = bench.manager.while_a_plugin_starts(|| {
+        let reply = manager.relink_programs_in_background("tool").unwrap();
+        manager.start_closing();
+        futures::executor::block_on(reply)
+    });
+    assert_eq!(pressed, Ok(Err(super::manager::CLOSING.into())));
+    assert_eq!(bench.manager.programs().state("tool"), linked);
+    assert!(
+        std::fs::symlink_metadata(&entry).is_err(),
+        "nothing was put back on PATH"
+    );
+}
+
+#[test]
 fn the_programs_module_sees_and_relinks_only_its_own_programs() {
     let bench = bench();
     for id in ["alpha", "beta"] {
@@ -304,7 +411,7 @@ fn the_programs_module_sees_and_relinks_only_its_own_programs() {
     assert!(bench.manager.programs().relink("alpha").is_err());
     let plain = r#"{"manifest":3,"id":"plain","name":"Plain","main":"m.js"}"#;
     let dir = bench.data.join("Plugins").join("plain");
-    std::fs::create_dir_all(&dir).unwrap();
+    crate::test_folders::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("plugin.json"), plain).unwrap();
     std::fs::write(dir.join("m.js"), "").unwrap();
     enable(&bench.manager, "plain");
@@ -324,7 +431,7 @@ pub fn marking_plugin(dir: &Path, version: &str, marks: &Path) -> String {
         serde_json::to_string(&marks.display().to_string()).unwrap()
     );
     let text = programs_manifest("kit", version, &step, "");
-    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    crate::test_folders::create_dir_all(dir.join("bin")).unwrap();
     std::fs::write(dir.join("plugin.json"), &text).unwrap();
     let script = dir.join("bin").join(program_file("kit"));
     #[cfg(unix)]
@@ -401,9 +508,9 @@ fn an_official_plugin_takes_over_its_v2_launcher_without_a_gap() {
         .join("current")
         .join("bin")
         .join(program_file("ardia"));
-    std::fs::create_dir_all(old_target.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(old_target.parent().unwrap()).unwrap();
     write_script(&old_target, "old");
-    std::fs::create_dir_all(&legacy.bin_dir).unwrap();
+    crate::test_folders::create_dir_all(&legacy.bin_dir).unwrap();
     let entry = launcher(&bench.scratch, "ardia");
     std::os::unix::fs::symlink(&old_target, &entry).unwrap();
     let dir = bench.config.join("plugins").join("cli");

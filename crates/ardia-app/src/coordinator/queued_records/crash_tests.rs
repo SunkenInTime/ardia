@@ -34,6 +34,47 @@ fn opened(app: &AppCoordinator, links: &[String]) -> Vec<bool> {
 }
 
 #[test]
+fn a_start_never_waits_for_the_links_another_launch_left() {
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Duration = Duration::from_secs(20);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let folder = tempfile::tempdir().unwrap();
+    let queue = folder.path().canonicalize().unwrap().join("queue");
+    let links = ["https://queued-0.test/", "https://queued-1.test/"].map(str::to_owned);
+    enqueue(&queue, &links).unwrap();
+    let app = app("worker");
+    app.start();
+    let busy = app.queued_records.one_delivery();
+    let (returned, came_back) = std::sync::mpsc::channel();
+    let deliver = {
+        let queue = queue.clone();
+        move |app: &AppCoordinator| {
+            deliver_queued_in(&queue, None, app);
+        }
+    };
+    let starting = {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            crate::instance::on_a_worker(&app, deliver);
+            returned.send(()).unwrap();
+        })
+    };
+    let returned = came_back.recv_timeout(LIMIT);
+    assert_eq!(opened(&app, &links), [false, false]);
+    drop(busy);
+    starting.join().unwrap();
+    returned.expect("the start waited for the queue");
+    let deadline = Instant::now() + LIMIT;
+    while files(&queue) > 0 {
+        assert!(Instant::now() < deadline, "the links never opened");
+        settle(&app);
+        std::thread::yield_now();
+    }
+    assert_eq!(opened(&app, &links), [true, true]);
+}
+
+#[test]
 fn a_crash_at_any_step_of_a_launch_never_loses_a_queued_link() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let start: fn(&Arc<AppCoordinator>, &Path) = |app, _| app.start();

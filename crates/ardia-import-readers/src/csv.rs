@@ -71,7 +71,7 @@ pub fn rows(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
+pub fn passwords(text: &str) -> Result<(Vec<Credential>, usize), String> {
     let all = rows(text);
     let header: Vec<String> = all
         .first()
@@ -90,7 +90,12 @@ pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
             .filter(|v| !v.is_empty())
             .cloned()
     };
-    Ok(all
+    let filled = all
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|v| !v.is_empty()))
+        .count();
+    let credentials: Vec<Credential> = all
         .iter()
         .skip(1)
         .filter_map(|row| {
@@ -103,7 +108,10 @@ pub fn passwords(text: &str) -> Result<Vec<Credential>, String> {
                 realm: field(row, realm),
             })
         })
-        .collect())
+        .collect();
+    let left_out = filled - credentials.len();
+
+    Ok((credentials, left_out))
 }
 
 #[cfg(test)]
@@ -126,11 +134,23 @@ mod tests {
     fn safari_passwords_export_reads() {
         let text =
             std::fs::read_to_string(crate::fixture("safari/Safari Export/Passwords.csv")).unwrap();
-        let creds = passwords(&text).unwrap();
+        let (creds, left_out) = passwords(&text).unwrap();
         assert_eq!(creds[0].url, "https://apple.example/");
         assert_eq!(creds[0].username, "me@example.com");
         assert_eq!(creds[0].password.as_str(), "pa,ss\"word");
+        assert_eq!(left_out, 1);
         assert!(passwords("name,note\nx,y").is_err());
         assert!(passwords("").is_err());
+    }
+
+    #[test]
+    fn rows_without_a_url_or_password_are_counted_but_blank_ones_are_not() {
+        let (creds, left_out) = passwords(
+            "url,username,password\nhttps://a.example/,me,pw\nhttps://b.example/,me,\n,me,pw\n,,\n",
+        )
+        .unwrap();
+        assert_eq!(creds.len(), 1);
+        assert_eq!(creds[0].url, "https://a.example/");
+        assert_eq!(left_out, 2);
     }
 }

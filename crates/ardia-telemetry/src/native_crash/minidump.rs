@@ -536,7 +536,11 @@ pub fn parse(bytes: &[u8], file_time: f64) -> Option<Report> {
             .collect()
     };
     let mut report = Report {
-        time: f64::from(written) * 1000.0,
+        time: if written == 0 {
+            file_time
+        } else {
+            f64::from(written) * 1000.0
+        },
         file_time,
         process: process.to_owned(),
         images: modules

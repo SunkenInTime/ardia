@@ -1,0 +1,24 @@
+id: unsafe-value-before-its-check
+language: rust
+severity: error
+message: "then_some makes its value before the check decides, so this unsafe code also runs when the check says no: a missing pointer is read or released anyway."
+note: "Use then(|| unsafe { ... }), which runs only when the check passes, or return None first (#16332). Unsafe code around the whole expression isn't seen."
+files:
+  - crates/**/*.rs
+  - third_party/gpui/**/*.rs
+rule:
+  kind: unsafe_block
+  inside:
+    stopBy:
+      any:
+        - kind: closure_expression
+        - kind: function_item
+    kind: arguments
+    inside:
+      kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          regex: '^then_some$'

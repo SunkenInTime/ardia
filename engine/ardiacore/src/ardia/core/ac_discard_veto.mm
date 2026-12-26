@@ -1,6 +1,7 @@
 #include "ardia/core/ac_discard_veto.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "ardia/core/ac_engine_counts.h"
@@ -11,6 +12,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "components/download/public/common/download_item.h"
+#include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
 #include "content/public/browser/browser_context.h"
@@ -43,6 +45,26 @@ class PostedDocument : public content::DocumentUserData<PostedDocument> {
 };
 
 DOCUMENT_USER_DATA_KEY_IMPL(PostedDocument);
+
+class AgentUsedDocument : public content::DocumentUserData<AgentUsedDocument> {
+ private:
+  explicit AgentUsedDocument(content::RenderFrameHost* frame)
+      : content::DocumentUserData<AgentUsedDocument>(frame) {}
+  friend class content::DocumentUserData<AgentUsedDocument>;
+  DOCUMENT_USER_DATA_KEY_DECL();
+};
+
+DOCUMENT_USER_DATA_KEY_IMPL(AgentUsedDocument);
+
+void NoteAgentUsed(content::WebContents* contents) {
+  AgentUsedDocument::GetOrCreateForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
+
+bool AgentUsed(content::WebContents* contents) {
+  return AgentUsedDocument::GetForCurrentDocument(
+      contents->GetPrimaryMainFrame());
+}
 
 class CliHeldTab : public content::WebContentsUserData<CliHeldTab> {
  public:
@@ -125,6 +147,44 @@ bool HasBeforeUnloadHandler(content::WebContents* contents) {
   return found;
 }
 
+bool FrameTreeHadUserActivation(const performance_manager::FrameNode* frame) {
+  if (frame->HadUserActivation()) {
+    return true;
+  }
+  for (const performance_manager::FrameNode* child :
+       frame->GetChildFrameNodes()) {
+    if (FrameTreeHadUserActivation(child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::optional<bool> PageHadUserActivation(content::WebContents* contents) {
+  if (!performance_manager::PerformanceManager::IsAvailable()) {
+    return std::nullopt;
+  }
+  base::WeakPtr<performance_manager::PageNode> page =
+      performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
+          contents);
+  if (!page) {
+    return std::nullopt;
+  }
+  for (const performance_manager::FrameNode* main :
+       page->GetMainFrameNodes()) {
+    if (FrameTreeHadUserActivation(main)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool BeforeUnloadKeepsPage(content::WebContents* contents) {
+  return HasBeforeUnloadHandler(contents) &&
+         (AgentUsed(contents) ||
+          PageHadUserActivation(contents).value_or(true));
+}
+
 bool UsesLiveWebRTC(content::WebContents* contents) {
   if (!performance_manager::PerformanceManager::IsAvailable()) {
     return false;
@@ -168,7 +228,7 @@ std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents) {
   if (PostedDocument::GetForCurrentDocument(contents->GetPrimaryMainFrame())) {
     vetoes.push_back(DiscardVeto::kPostedDocument);
   }
-  if (HasBeforeUnloadHandler(contents)) {
+  if (BeforeUnloadKeepsPage(contents)) {
     vetoes.push_back(DiscardVeto::kBeforeUnload);
   }
   if (RunsDownload(contents)) {
@@ -206,6 +266,9 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
   for (const base::WeakPtr<content::WebContents>& contents : marked) {
     if (contents && std::ranges::find(kept, contents.get(), &Kept::contents) ==
                         kept.end()) {
+      if (!contents->IsBeingDestroyed()) {
+        NoteAgentUsed(contents.get());
+      }
       contents->RemoveUserData(CliHeldTab::UserDataKey());
     }
   }
@@ -219,6 +282,7 @@ std::vector<bool> SetCliHeldTabs(const std::vector<CliHold>& held) {
     }
     mark->until = now + hold.lasts;
     mark->KeepLive(hold.live, hold.lasts);
+    NoteAgentUsed(hold.contents);
     marked.push_back(hold.contents->GetWeakPtr());
   }
   return placed;

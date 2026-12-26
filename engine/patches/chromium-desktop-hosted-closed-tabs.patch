@@ -1,0 +1,51 @@
+Linux and Windows show every normal Browser inside the Ardia app (g_ardia_linux_hosts_normal_windows,
+g_ardia_win_hosts_normal_windows), so WindowFeatureController reports no tab strip for it, and the tabbed-window check
+in BrowserTabStripModelDelegate::CreateHistoricalTab dropped every tab the app closed, alone or as one of a closing
+window's tabs, before TabRestoreService saw it. A normal Browser the app hosts now keeps its closed tabs the way a Mac
+one does, so ac_tab_restore_take finds their Back and Forward history for Reopen Closed Tab, a reopened window and the
+next launch. Popup, app, DevTools and private Browsers still keep none, and a companion Browser closing with its
+window still keeps none (chromium-linux-companion-browsers.patch).
+
+--- a/chrome/browser/ui/browser_tab_strip_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_strip_model_delegate.cc
+@@ -93,6 +93,28 @@ void TabGroupsDialogTimingToSource(
+ 
+ extern bool (*g_ardia_linux_is_companion)(const BrowserWindowInterface*);
+ 
++#if BUILDFLAG(IS_LINUX)
++extern bool g_ardia_linux_hosts_normal_windows;
++#elif BUILDFLAG(IS_WIN)
++extern bool g_ardia_win_hosts_normal_windows;
++#endif
++
++namespace {
++
++bool ArdiaHostedTabbedBrowser(const BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_LINUX)
++  const bool hosts_normal_windows = g_ardia_linux_hosts_normal_windows;
++#elif BUILDFLAG(IS_WIN)
++  const bool hosts_normal_windows = g_ardia_win_hosts_normal_windows;
++#else
++  const bool hosts_normal_windows = false;
++#endif
++  return hosts_normal_windows &&
++         browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL;
++}
++
++}
++
+ namespace chrome {
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -241,8 +263,9 @@ std::optional<SessionID> BrowserTabStripModelDelegate::CreateHistoricalTab(
+ 
+   // We only create historical tab entries for tabbed browser windows.
+   if (service &&
+-      WindowFeatureController::From(browser_)->CanSupportWindowFeature(
+-          WindowFeatureController::WindowFeature::kFeatureTabStrip)) {
++      (WindowFeatureController::From(browser_)->CanSupportWindowFeature(
++           WindowFeatureController::WindowFeature::kFeatureTabStrip) ||
++       ArdiaHostedTabbedBrowser(browser_))) {
+     return service->CreateHistoricalTab(
+         sessions::ContentLiveTab::GetOrCreateForWebContents(contents),
+         browser_->GetTabStripModel()->GetIndexOfWebContents(contents));

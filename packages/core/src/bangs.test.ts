@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BANG_LIST, BANG_LIST_UNICODE } from "./bangList.ts";
-import { bangDocument, bangTable, checkedBangTable, escapeSearchTerms, fillBangTemplate, findBang, joinBangTables, parseLooseJson, readBangDocument, slimBangs, staysOnSite } from "./bangs.ts";
+import bundled from "./bangList.json" with { type: "json" };
+import { bangTable, parseLooseJson, slimBangs } from "./bangs.ts";
 
 const filler = Array.from({ length: 1000 }, (_, i) => ({ s: `Site ${i}`, ts: [`site${i}`], u: `https://site${i}.example/?q={searchTerms}` }));
 
@@ -31,111 +31,29 @@ const fixture = slimBangs(
   ]),
 )!;
 const table = bangTable(fixture);
-const url = (text: string) => {
-  const match = findBang(text, table);
-  return match && match.url;
-};
 
-test("a bang at the start or the end of the text picks the site, any case", () => {
-  assert.equal(url("!gh react"), "https://github.com/search?q=react");
-  assert.equal(url("react !w"), "https://wikipedia.org/w/index.php?search=react");
-  assert.equal(url("!GH react hooks"), "https://github.com/search?q=react+hooks");
-  assert.equal(url("  react   hooks   !Wiki "), "https://wikipedia.org/w/index.php?search=react+hooks");
-  assert.equal(url("!ют cats"), "https://www.youtube.com/results?search_query=cats");
-  assert.deepEqual(
-    findBang("!gh react", table)?.bang,
-    { trigger: "gh", name: "GitHub", template: "https://github.com/search?q={searchTerms}", home: "https://github.com/" },
-  );
-});
-
-test("a bare bang opens the site's home", () => {
-  assert.equal(url("!yt"), "https://www.youtube.com/");
-  assert.equal(url("  !W  "), "https://wikipedia.org/");
-});
-
-test("an unknown bang, a lone '!' or a '!' inside a word is no bang", () => {
-  for (const text of ["!nope react", "react !nope", "hello!", "wow ! nice", "!", "! gh react", "hi!gh", "say !gh in the middle", "example.com/!gh", "?!gh react", "a!w"]) {
-    assert.equal(findBang(text, table), null, text);
-  }
-  assert.equal(findBang("!gh react", null), null);
-});
-
-test("the first matching end wins, and the other bang stays in the query", () => {
-  assert.equal(url("!gh react !w"), "https://github.com/search?q=react+!w");
-  assert.equal(url("!nope react !w"), "https://wikipedia.org/w/index.php?search=!nope+react");
-});
-
-test("terms after '?' are escaped as a query parameter, with '+' for spaces, like Chrome's search engines", () => {
-  assert.equal(url("!gh a+b & c/d #x 100%"), "https://github.com/search?q=a%2Bb+%26+c%2Fd+%23x+100%25");
-  assert.equal(url("!gh 日本 語"), "https://github.com/search?q=%E6%97%A5%E6%9C%AC+%E8%AA%9E");
-  assert.equal(url("!gh it's (ok)*!~"), "https://github.com/search?q=it's+(ok)*!~");
-  assert.equal(url("!zig std.mem a b"), "https://ziglang.org/documentation/master/std/#?std.mem+a+b");
-});
-
-test("terms in the path keep '/' and escape what would end the path, spaces as %20", () => {
-  assert.equal(url("!ghr facebook/react"), "https://github.com/facebook/react");
-  assert.equal(url("!ghr a b?c#d%e"), "https://github.com/a%20b%3Fc%23d%25e");
-  assert.equal(url("!gmail from:me"), "https://mail.google.com/mail/u/0/#search/from%3Ame");
-  assert.equal(escapeSearchTerms("é ü", false), "%C3%A9%20%C3%BC");
-  assert.equal(escapeSearchTerms("a\ud800b", true), "a%EF%BF%BDb");
-  assert.equal(fillBangTemplate("https://a.example/{searchTerms}/x?q={searchTerms}", "p q"), "https://a.example/p%20q/x?q=p%20q");
+test("a trigger finds its site in any case", () => {
+  assert.deepEqual(table.get("GH"), { trigger: "gh", name: "GitHub", template: "https://github.com/search?q={searchTerms}", home: "https://github.com/" });
+  assert.equal(table.get("ют")?.home, "https://www.youtube.com/");
+  assert.equal(table.get("nope"), undefined);
 });
 
 test("a template with the terms in its scheme, host, port or user is left out, so the query can't pick the host", () => {
   for (const t of ["rtfd", "hypestat", "noslash", "port", "user"]) assert.equal(table.get(t), undefined, t);
-  for (const text of ["!rtfd evil.example/", "!hypestat @evil.example/", "!rtfd evil.example#", "!rtfd evil.example\\", "!hypestat //evil.example", "!rtfd evil.example%2F", "!rtfd", "!noslash @evil.example"]) {
-    assert.equal(findBang(text, table), null, text);
-  }
   const stored = bangTable("rtfd\tRead the Docs\t{s}.rtfd.io/\nhs\thypestat\twww.{s}.hypestat.com/\nus\tUser\t{s}@example.com/");
   for (const t of ["rtfd", "hs", "us"]) assert.equal(stored.get(t), undefined, t);
-});
-
-test("the resolved URL must keep the template's scheme, host and port", () => {
-  assert.ok(staysOnSite("https://github.com/search?q=a", "https://github.com/search?q={searchTerms}"));
-  assert.ok(staysOnSite("https://GitHub.com/a", "https://github.com/{searchTerms}"));
-  assert.ok(staysOnSite("https://github.com\\@evil.example/", "https://github.com/{searchTerms}"));
-  for (const url of ["https://github.com@evil.example/", "https://evil.example/github.com/", "http://github.com/a", "https://github.com:444/a", "https://github.com.evil.example/", "https://github.com/a\tb", "https://github.com/a\nb"]) {
-    assert.ok(!staysOnSite(url, "https://github.com/{searchTerms}"), url);
-  }
-  const sneaky = { size: 1, get: () => ({ trigger: "x", name: "X", template: "https://x.example{searchTerms}", home: "https://x.example/" }) };
-  assert.equal(findBang("!x @evil.example", sneaky), null);
-  assert.equal(findBang("!x", sneaky), null);
-});
-
-test("'?' forces a plain search even with a bang at either end", () => {
-  for (const text of ["?!gh react", "?!gh react !w", "? react !w", "  ?react !w"]) assert.equal(findBang(text, table), null, text);
 });
 
 test("templates that aren't web pages are left out; every other bang stays, and a trigger keeps its first site", () => {
   assert.equal(table.get("ftp"), undefined);
   assert.equal(table.get("t3")?.name, "T3 Chat");
-  assert.equal(url("!copilot hi"), "https://copilot.microsoft.com/?q=hi");
+  assert.equal(table.get("copilot")?.template, "https://copilot.microsoft.com/?q={searchTerms}");
   assert.equal(table.get("gh")?.name, "GitHub");
 });
 
 test("Helium's file format: comments, trailing commas and '//' inside strings", () => {
   assert.deepEqual(parseLooseJson('// head\n[\n {"u": "https://a//b", /* c */ "ts": ["x",],},\n // tail\n]\n'), [{ u: "https://a//b", ts: ["x"] }]);
   assert.deepEqual(parseLooseJson('["a\\\\", "b,]", "c\\"//"]'), ["a\\", "b,]", 'c"//']);
-});
-
-test("a stored list is checked whole: every line valid, enough of them, the common triggers there, and not too big", () => {
-  assert.ok(checkedBangTable(fixture));
-  const broken = Array.from({ length: 1200 }, (_, i) => `bad${i}\tBroken\thttps://bad host/`).join("\n");
-  assert.equal(checkedBangTable(broken), null);
-  assert.equal(checkedBangTable(`${fixture}\nbad\tBroken\thttps://bad host/`), null);
-  assert.equal(checkedBangTable(`${fixture}\nbad\tBroken`), null);
-  assert.equal(checkedBangTable(`${fixture}\nbad\tBroken\tx.example/{s}\textra`), null);
-  assert.equal(checkedBangTable(fixture.split("\n").filter((l) => !l.startsWith("yt ")).join("\n")), null);
-  assert.equal(checkedBangTable(fixture.split("\n").slice(0, 900).join("\n")), null);
-  assert.equal(checkedBangTable(`${fixture}\n${"x".repeat(4_000_000)}\tBig\tbig.example/{s}`), null);
-});
-
-test("the stored document carries its ETag with the list it belongs to", () => {
-  const doc = bangDocument('"v2"', fixture);
-  assert.equal(readBangDocument(doc)?.etag, '"v2"');
-  assert.equal(readBangDocument(doc)?.table.get("gh")?.name, "GitHub");
-  assert.equal(readBangDocument(bangDocument(null, fixture))?.etag, null);
-  for (const bad of [null, "", fixture, doc.slice(0, 2000), `ardia-bangs 2\t"v2"\n${fixture}`, `ardia-bangs 1\t"v2"\tx\n${fixture}`]) assert.equal(readBangDocument(bad), null);
 });
 
 test("a broken, empty or tiny response is not a bang list", () => {
@@ -145,12 +63,12 @@ test("a broken, empty or tiny response is not a bang list", () => {
 });
 
 test("the bundled list has the common bangs", () => {
-  assert.match(BANG_LIST, /^[\x00-\x7f]*$/);
-  const bundled = joinBangTables([bangTable(BANG_LIST), bangTable(BANG_LIST_UNICODE)]);
-  assert.ok(bundled.size > 13000, String(bundled.size));
-  assert.equal(findBang("!ют cats", bundled)!.url, "https://www.youtube.com/results?search_query=cats");
-  assert.equal(findBang("!gh react", bundled)!.url, "https://github.com/search?q=react");
-  assert.equal(findBang("react !w", bundled)!.url, "https://wikipedia.org/w/index.php?search=react");
-  assert.equal(findBang("!yt", bundled)!.url, "https://www.youtube.com/");
-  assert.equal(bundled.get("t3")?.name, "T3 Chat");
+  assert.match(bundled.ascii, /^[\x00-\x7f]*$/);
+  const [ascii, unicode] = [bangTable(bundled.ascii), bangTable(bundled.unicode)];
+  assert.ok(ascii.size + unicode.size > 13000, String(ascii.size + unicode.size));
+  assert.equal(unicode.get("ют")?.template, "https://www.youtube.com/results?search_query={searchTerms}");
+  assert.equal(ascii.get("gh")?.template, "https://github.com/search?q={searchTerms}");
+  assert.equal(ascii.get("w")?.template, "https://wikipedia.org/w/index.php?search={searchTerms}");
+  assert.equal(unicode.get("yt")?.home, "https://www.youtube.com/");
+  assert.equal(ascii.get("t3")?.name, "T3 Chat");
 });

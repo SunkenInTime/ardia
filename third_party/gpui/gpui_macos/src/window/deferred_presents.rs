@@ -283,6 +283,7 @@ fn present_ready(window_state: &Rc<Mutex<MacWindowState>>) {
     let presented_with_transaction = lock.renderer.presents_with_transaction();
     lock.renderer.set_presents_with_transaction(true);
     drop(lock);
+    let renewed = super::show_renewed_layer(window_state);
     super::liquid_glass::with_disabled_actions(|| {
         present.present();
         native_views::apply_layout(window_state, layout);
@@ -299,6 +300,9 @@ fn present_ready(window_state: &Rc<Mutex<MacWindowState>>) {
         let keep_transactional = presented_with_transaction || in_gesture;
         lock.renderer
             .set_presents_with_transaction(keep_transactional);
+        if renewed && !in_gesture && lock.frame_demand.pending() {
+            lock.start_display_link(window_state);
+        }
         let wake_non_gesture = !in_gesture
             && lock.unpresented_frames > 0
             && !lock.closed.load(std::sync::atomic::Ordering::Acquire)

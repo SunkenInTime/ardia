@@ -42,8 +42,14 @@ pub enum DevtoolsOp {
     },
 }
 
+const SETTING_SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
+
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.state()
+    }
 
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
@@ -82,6 +88,10 @@ pub trait V3Env: Send + Sync {
 
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        Ok(())
     }
 
     fn theme_stale(&self) {}
@@ -239,6 +249,14 @@ fn control_failure(error: crate::ipc::ControlError) -> String {
 
 fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
     use crate::control_ops::table::{self, Run};
+    if method == crate::control_protocol::OPEN_WINDOW && (params.is_null() || params.is_object()) {
+        return match c.control_admits(0, method) {
+            Ok(()) => {
+                c.open_launch_window_then(&params, |answer| done(answer.map_err(control_failure)))
+            }
+            Err(problem) => done(Err(control_failure(problem))),
+        };
+    }
     let Some((entry, later)) = table::find(method).and_then(|entry| match &entry.run {
         Run::Later(later) => Some((entry, *later)),
         Run::Now(_) => None,
@@ -270,6 +288,10 @@ fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
 impl V3Env for CoordinatorV3Env {
     fn state(&self) -> Option<Arc<BrowserState>> {
         self.with(|c| c.store().snapshot())
+    }
+
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.with(|c| c.shown_state())
     }
 
     fn watch(&self, changed: Watcher) -> Option<Guard> {
@@ -440,6 +462,25 @@ impl V3Env for CoordinatorV3Env {
                 )
                 .map_err(|problem| problem.to_string())?;
             c.restore_migrated_control()
+        })
+        .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        self.with(|c| {
+            let off = ardia_state::settings::SettingsPatch::new()
+                .set(crate::program_control::CONTROL_KEY, false);
+            c.store()
+                .dispatch(Action::UpdateSettings {
+                    patch: off,
+                    from_sync: false,
+                })
+                .map_err(|problem| problem.to_string())?;
+            c.sync_control_server();
+            let saved = c.store().flush(SETTING_SAVE_DEADLINE);
+            saved
+                .then_some(())
+                .ok_or_else(|| "the setting wasn't saved".into())
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
     }

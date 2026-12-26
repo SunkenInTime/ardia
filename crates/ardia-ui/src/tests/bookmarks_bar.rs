@@ -234,30 +234,38 @@ fn the_tinted_bookmarks_bar_rounds_only_exposed_card_corners(cx: &mut TestAppCon
             SettingsPatch::new()
                 .set("tabLayout", tabs)
                 .set("addressBar", address)
-                .set("pageFrame", 6),
+                .set("pageFrame", 1),
         );
         browser.redraw(cx);
         let bar = browser.drawn(cx, "bookmarks-bar");
         let card = browser.drawn(cx, "content-card");
         assert_eq!(bar.top() == card.top(), exposed);
-        let radius = browser.view(cx, |view| view.layout.unwrap().frame.radius);
+        let radius = browser.view(cx, |view| view.layout.unwrap().page_corner_radius());
         assert!(radius > 0.0);
         cx.in_window(browser.handle.into(), |_, window, _| {
             let scale = window.scale_factor();
             let bounds = bar.scale(scale);
             let scene = window.rendered_scene().flatten_groups();
-            let fill = scene
-                .quads
-                .iter()
-                .find(|quad| {
-                    quad.bounds == bounds
-                        && quad.content_mask.bounds.contains(&bounds.origin)
-                        && quad.background.as_solid()
-                            == Some(crate::primitives::theme_bridge::hsla(tint))
-                })
+            let pieces = scene.quads.iter().filter(|quad| {
+                quad.bounds.origin == bounds.origin
+                    && quad.bounds.size.width == bounds.size.width
+                    && quad.background.as_solid()
+                        == Some(crate::primitives::theme_bridge::hsla(tint))
+            });
+            let fill = pieces
+                .clone()
+                .find(|quad| quad.content_mask.bounds.contains(&bounds.origin))
                 .expect("site tint covering the bookmarks bar");
+            let visible = pieces
+                .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+                .reduce(|a, b| a.union(&b));
+            assert_eq!(visible, Some(bounds));
             let corners = fill.corner_radii;
-            let top = if exposed { radius * scale } else { 0.0 };
+            let top = if exposed {
+                radius * gpui::BorderStyle::CONTINUOUS_EXTENT * scale
+            } else {
+                0.0
+            };
             assert_eq!(corners.top_left.0, top);
             assert_eq!(corners.top_right.0, top);
             assert_eq!(corners.bottom_left.0, 0.0);

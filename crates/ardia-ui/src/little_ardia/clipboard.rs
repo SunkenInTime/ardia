@@ -24,14 +24,16 @@ impl LittleArdiaWindowView {
         }
     }
 
-    pub(super) fn copy_url(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn copy_url(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.state.active_tab(self.window_id.as_str()).cloned() else {
-            return;
+            return false;
         };
         let Some(text) = crate::popovers::menu_items::link_text(&[tab.as_ref()], false) else {
-            return;
+            return false;
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        if !cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)) {
+            return false;
+        }
         ardia_telemetry::counts::count("url_copies");
         ardia_telemetry::counts::count("little_ardia_url_copies");
         if ardia_state::omnibox::url::clean_url(&tab.url) != tab.url {
@@ -50,6 +52,7 @@ impl LittleArdiaWindowView {
                 ),
             });
         }
+        true
     }
 
     pub(super) fn copy_link(&mut self, cx: &mut Context<Self>) {
@@ -57,10 +60,9 @@ impl LittleArdiaWindowView {
             .state
             .active_tab(self.window_id.as_str())
             .is_some_and(|t| !t.url.is_empty());
-        if !has_url {
+        if !has_url || !self.copy_url(cx) {
             return;
         }
-        self.copy_url(cx);
         self.copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED_TIMEOUT).await;
             let _ = this.update(cx, |view, cx| {

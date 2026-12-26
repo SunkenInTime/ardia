@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use ardia_state::actions::PageUpdate;
 use ardia_state::engines::{
@@ -7,12 +7,28 @@ use ardia_state::engines::{
 };
 use ardia_state::history::same_entry;
 use ardia_state::model::PageEngine;
-use ardia_state::{Action, ProfileId, TabId};
+use ardia_state::{Action, BrowserState, ProfileId, TabId};
 
 use crate::coordinator::AppCoordinator;
-use crate::webkit::page::{self, OpeningHistory};
+use crate::webkit::page::{self, OpeningHistory, PageSpec};
 
 pub type KeptPages = HashMap<TabId, Vec<((PageEngine, String), bool)>>;
+
+pub(super) type MoveKey = Arc<()>;
+
+pub(super) struct LeftPages {
+    key: Weak<()>,
+    pub(super) tab: TabId,
+    pages: Vec<(PageEngine, String)>,
+    webkit_lists_them: bool,
+    history_deleted: bool,
+}
+
+impl LeftPages {
+    fn under_way(&self) -> bool {
+        self.key.strong_count() > 0
+    }
+}
 
 fn last_from_webkit(kept: &KeptPages, tab: &TabId) -> usize {
     kept.get(tab).map_or(0, |pages| {
@@ -27,6 +43,17 @@ fn reopens(url: &str) -> bool {
     can_switch_engine(url) || needs_chromium(url)
 }
 
+pub(super) fn open_with_closed_tab_history(state: &BrowserState, spec: PageSpec) -> bool {
+    let closed = state
+        .tab(spec.tab.as_str())
+        .filter(|_| !spec.private)
+        .and_then(|listed| listed.page.pending_restore());
+    if let Some(closed) = closed {
+        page::copy_history(&spec.tab, &TabId::new(closed), &spec.profile);
+    }
+    page::open(spec).is_some()
+}
+
 impl AppCoordinator {
     fn show_back(&self, tab: &TabId, on: bool) {
         self.dispatch_quietly(Action::UpdatePage {
@@ -38,16 +65,35 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn pages_before(&self, tab: &TabId, from: PageEngine) -> Vec<(PageEngine, String)> {
-        if from == PageEngine::Chromium {
-            return self.chromium_pages_before(tab);
+    pub(super) fn hold_pages_before(&self, tab: &TabId, to: PageEngine) -> MoveKey {
+        if to == PageEngine::Webkit {
+            return self.hold_pages_left(tab, self.chromium_pages_before(tab), false);
         }
         let urls = page::pages_before(tab);
         self.webkit_restored(tab, &urls);
-        urls.into_iter()
-            .filter(|url| reopens(url))
-            .map(|url| (from, url))
-            .collect()
+        let pages = urls.into_iter().map(|url| (PageEngine::Webkit, url));
+        self.hold_pages_left(tab, pages.collect(), true)
+    }
+
+    pub(super) fn hold_pages_left(
+        &self,
+        tab: &TabId,
+        mut pages: Vec<(PageEngine, String)>,
+        webkit_lists_them: bool,
+    ) -> MoveKey {
+        pages.retain(|(_, url)| reopens(url));
+        let key = MoveKey::new(());
+        let mut bridge = self.bridge.lock();
+        let left = &mut bridge.webkit.left_pages;
+        left.retain(LeftPages::under_way);
+        left.push(LeftPages {
+            key: Arc::downgrade(&key),
+            tab: tab.clone(),
+            pages,
+            webkit_lists_them,
+            history_deleted: false,
+        });
+        key
     }
 
     pub(crate) fn opening_history(&self, tab: &TabId) -> OpeningHistory {
@@ -65,8 +111,19 @@ impl AppCoordinator {
         let restored: Vec<&String> = urls.iter().filter(|url| reopens(url)).collect();
         let mut bridge = self.bridge.lock();
         let book = &mut bridge.webkit;
+        let waiting = book.left_pages.iter_mut().find(|left| {
+            left.tab == *tab && left.webkit_lists_them && left.pages.is_empty() && left.under_way()
+        });
+        if !book.webkit_listed.contains_key(tab) {
+            if let Some(left) = waiting.filter(|left| !left.history_deleted) {
+                let pages = restored.into_iter().cloned();
+                left.pages
+                    .extend(pages.map(|url| (PageEngine::Webkit, url)));
+            }
+            return;
+        }
         let copies = last_from_webkit(&book.engine_back, tab);
-        if !book.webkit_listed.contains_key(tab) || !(1..=copies).contains(&restored.len()) {
+        if !(1..=copies).contains(&restored.len()) {
             return;
         }
         if let Some(pages) = book.engine_back.get_mut(tab) {
@@ -74,7 +131,11 @@ impl AppCoordinator {
             if !pages[older..].iter().map(|((_, url), _)| url).eq(restored) {
                 return;
             }
-            pages.truncate(older);
+            let restored = pages.split_off(older);
+            if let Some(left) = waiting {
+                left.pages
+                    .extend(restored.into_iter().map(|(page, _)| page));
+            }
             if older == 0 {
                 book.engine_back.remove(tab);
             }
@@ -102,34 +163,53 @@ impl AppCoordinator {
         entries
             .into_iter()
             .take(shown)
-            .filter(|entry| reopens(&entry.url))
             .map(|entry| (PageEngine::Chromium, entry.url))
             .collect()
     }
 
+    pub(super) fn keep_left_pages(&self, tab: &TabId, key: Option<&MoveKey>) {
+        let Some(key) = key else {
+            return;
+        };
+        let shows_back = {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.webkit;
+            let mut under_way = book.left_pages.iter();
+            let Some(at) = under_way.position(|left| left.key.as_ptr() == Arc::as_ptr(key)) else {
+                return;
+            };
+            let left = book.left_pages.swap_remove(at);
+            if left.pages.is_empty() && !left.history_deleted {
+                return;
+            }
+            book.real_can_go_back.remove(tab);
+            if !left.pages.is_empty() {
+                let listed = left.webkit_lists_them;
+                book.engine_back
+                    .entry(tab.clone())
+                    .or_default()
+                    .extend(left.pages.into_iter().map(|page| (page, listed)));
+            }
+            if left.webkit_lists_them {
+                let listed = last_from_webkit(&book.engine_back, tab);
+                let saved = (!left.history_deleted).then_some(listed);
+                book.webkit_listed
+                    .insert(tab.clone(), saved.unwrap_or(usize::MAX));
+            }
+            book.engine_back.contains_key(tab)
+        };
+        self.show_back(tab, shows_back);
+    }
+
+    #[cfg(test)]
     pub(crate) fn keep_pages_before(
         &self,
         tab: &TabId,
         before: Vec<(PageEngine, String)>,
         webkit_lists_them: bool,
     ) {
-        if before.is_empty() {
-            return;
-        }
-        {
-            let mut bridge = self.bridge.lock();
-            let book = &mut bridge.webkit;
-            book.real_can_go_back.remove(tab);
-            book.engine_back
-                .entry(tab.clone())
-                .or_default()
-                .extend(before.into_iter().map(|page| (page, webkit_lists_them)));
-            if webkit_lists_them {
-                let listed = last_from_webkit(&book.engine_back, tab);
-                book.webkit_listed.insert(tab.clone(), listed);
-            }
-        }
-        self.show_back(tab, true);
+        let key = self.hold_pages_left(tab, before, webkit_lists_them);
+        self.keep_left_pages(tab, Some(&key));
     }
 
     pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
@@ -179,11 +259,19 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.webkit;
-            book.engine_back.retain(|tab, pages| {
-                let same_history = state
+            let same_history = |tab: &TabId| {
+                state
                     .tab(tab.as_str())
-                    .is_some_and(|listed| state.engine_profile(&listed.profile_id) == cleared);
-                if !same_history {
+                    .is_some_and(|listed| state.engine_profile(&listed.profile_id) == cleared)
+            };
+            for left in &mut book.left_pages {
+                if same_history(&left.tab) {
+                    left.pages.retain(|(_, url)| !deleted(url));
+                    left.history_deleted = true;
+                }
+            }
+            book.engine_back.retain(|tab, pages| {
+                if !same_history(tab) {
                     return true;
                 }
                 pages.retain(|((_, url), _)| !deleted(url));

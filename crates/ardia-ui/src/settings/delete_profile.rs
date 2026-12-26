@@ -16,14 +16,7 @@ pub enum DeletedData {
 pub type DeletedReply = futures::channel::oneshot::Receiver<DeletedData>;
 
 impl DeletedData {
-    pub fn decide(
-        platform: Platform,
-        default_folder: bool,
-        shared: bool,
-        has_containers: bool,
-    ) -> Self {
-        let capabilities = PlatformProfile::for_os(platform).capabilities;
-        let has_containers = has_containers && capabilities.tab_containers();
+    pub fn decide(default_folder: bool, shared: bool, has_containers: bool) -> Self {
         match (shared, has_containers) {
             (true, true) => Self::OnlyContainers,
             (true, false) => Self::Nothing,
@@ -71,23 +64,16 @@ mod tests {
 
     #[test]
     fn a_shared_profile_loses_only_containers_and_only_where_there_are_any() {
-        for (platform, containers) in [
-            (Platform::Mac, DeletedData::OnlyContainers),
-            (Platform::Linux, DeletedData::OnlyContainers),
-            (Platform::Windows, DeletedData::Nothing),
-        ] {
-            for default_folder in [false, true] {
-                let decide =
-                    |shared, own| DeletedData::decide(platform, default_folder, shared, own);
-                assert_eq!(decide(true, true), containers);
-                assert_eq!(decide(true, false), DeletedData::Nothing);
-                let unshared = if default_folder {
-                    DeletedData::Nothing
-                } else {
-                    DeletedData::Everything
-                };
-                assert_eq!([decide(false, true), decide(false, false)], [unshared; 2]);
-            }
+        for default_folder in [false, true] {
+            let decide = |shared, own| DeletedData::decide(default_folder, shared, own);
+            assert_eq!(decide(true, true), DeletedData::OnlyContainers);
+            assert_eq!(decide(true, false), DeletedData::Nothing);
+            let unshared = if default_folder {
+                DeletedData::Nothing
+            } else {
+                DeletedData::Everything
+            };
+            assert_eq!([decide(false, true), decide(false, false)], [unshared; 2]);
         }
     }
 }

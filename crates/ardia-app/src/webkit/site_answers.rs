@@ -123,6 +123,30 @@ impl AppCoordinator {
         });
     }
 
+    pub(crate) fn refresh_webkit_answers(
+        &self,
+        dir: &str,
+        origin: &str,
+        saved: Option<(&str, &str)>,
+    ) {
+        let Some(origin) = site_settings::origin_of(origin).filter(|_| self.offers_webkit()) else {
+            return;
+        };
+        let state = self.store().snapshot();
+        let profiles = state
+            .profiles
+            .keys()
+            .filter(|id| self.service_profile_dir(id).as_deref() == Some(dir))
+            .map(|id| state.engine_profile(id));
+        for profile in profiles {
+            note_saved(&profile, &origin, saved);
+            let (name, site) = (profile.clone(), origin.clone());
+            self.load_webkit_answers(&profile, &origin, move |c| {
+                c.webkit_answers_changed(&name, &site)
+            });
+        }
+    }
+
     pub(crate) fn note_webkit_answers_for(&self, profile: &str, origin: &str, rules: &Value) {
         note_rules(profile, origin, rules);
         self.webkit_answers_changed(profile, origin);
@@ -130,5 +154,138 @@ impl AppCoordinator {
 
     pub(crate) fn webkit_answers_changed(&self, profile: &str, origin: &str) {
         super::notification_workers::announce_policy(profile, origin);
+        self.tell_webkit_pages_their_notification_permission(profile, origin);
+    }
+
+    fn tell_webkit_pages_their_notification_permission(&self, profile: &str, origin: &str) {
+        let value = match answer(profile, origin, NOTIFICATIONS) {
+            Some(true) => "granted",
+            Some(false) => "denied",
+            None => "default",
+        };
+        for tab in self.webkit_tabs_on(profile, origin) {
+            log::debug!("{tab} hears notification permission {value} for {origin}");
+            self.webkit_notify_reply(
+                &tab,
+                serde_json::json!({ "type": "permission", "origin": origin, "value": value }),
+            );
+        }
+    }
+
+    pub(crate) fn webkit_tabs_on(&self, profile: &str, origin: &str) -> Vec<ardia_state::TabId> {
+        let state = self.store().snapshot();
+        state
+            .tabs
+            .values()
+            .filter(|tab| state.engine_profile(&tab.profile_id) == profile)
+            .map(|tab| tab.id.clone())
+            .filter(|tab| self.webkit_page_site(tab).as_deref() == Some(origin))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ardia_ui::settings::data::SettingsCall;
+    use parking_lot::Mutex;
+    use serde_json::json;
+
+    use super::*;
+
+    const SITE: &str = "https://permission.example";
+
+    #[test]
+    fn webkit_pages_hear_a_site_permission_saved_in_settings() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _offering = crate::race_lab::offer_webkit();
+        let world = crate::tab_lifecycle::tests::World::new(3);
+        let there = world.hidden[..2].to_vec();
+        for tab in &there {
+            crate::race_lab::set_webkit_page_url(tab, Some(&format!("{SITE}/inbox")));
+        }
+        crate::race_lab::set_webkit_page_url(&world.hidden[2], Some("https://other.example/"));
+        let state = world.app.store().snapshot();
+        let profile = state.profile_order[0].clone();
+        let engine_profile = state.engine_profile(&profile);
+        let saved = Arc::new(Mutex::new("ask".to_owned()));
+        let kept = saved.clone();
+        let reads_fail = Arc::new(AtomicBool::new(false));
+        let failing = reads_fail.clone();
+        world
+            .engine
+            .set_service_handler("ac_site_settings_get", move |_, _| {
+                if failing.load(Ordering::SeqCst) {
+                    return Err(ardia_engine::EngineError::failed("the read failed"));
+                }
+                let value = kept.lock().clone();
+                Ok(json!({ NOTIFICATIONS: { "value": value, "isDefault": value == "ask" } }))
+            });
+        let written = saved.clone();
+        world
+            .engine
+            .set_service_handler("ac_site_settings_set", move |_, args| {
+                *written.lock() = match args["value"].as_str().unwrap_or_default() {
+                    "default" => "ask".to_owned(),
+                    value => value.to_owned(),
+                };
+                Ok(json!({ "ok": true }))
+            });
+        world
+            .engine
+            .set_service_handler("ac_site_settings_reset", move |_, _| {
+                *saved.lock() = "ask".to_owned();
+                Ok(json!({ "ok": true }))
+            });
+        let hears = |step: &str, expected: Option<bool>, told: &str| {
+            for _ in 0..4 {
+                world.pump();
+                world.app.poll_parked();
+            }
+            assert_eq!(
+                answer(&engine_profile, SITE, NOTIFICATIONS),
+                expected,
+                "{step}"
+            );
+            let mut heard = crate::race_lab::take_webkit_permissions(SITE);
+            heard.sort();
+            heard.dedup();
+            let mut all: Vec<_> = there
+                .iter()
+                .map(|tab| (tab.clone(), told.to_owned()))
+                .collect();
+            all.sort();
+            assert_eq!(
+                heard, all,
+                "{step}: every open page of the site hears it, no other"
+            );
+        };
+        for failed in [false, true] {
+            reads_fail.store(failed, Ordering::SeqCst);
+            for (value, expected, told) in [
+                ("allow", Some(true), "granted"),
+                ("block", Some(false), "denied"),
+                ("default", None, "default"),
+                ("allow", Some(true), "granted"),
+            ] {
+                let _saving = world.app.run_settings_call(SettingsCall::SetSiteSetting {
+                    profile: profile.clone(),
+                    origin: SITE.into(),
+                    kind: NOTIFICATIONS.into(),
+                    value: value.into(),
+                });
+                hears(&format!("{value}, read failed: {failed}"), expected, told);
+            }
+            let _resetting = world.app.run_settings_call(SettingsCall::ResetSite {
+                profile: profile.clone(),
+                origin: SITE.into(),
+            });
+            hears(&format!("reset, read failed: {failed}"), None, "default");
+        }
+        for tab in &world.hidden {
+            crate::race_lab::set_webkit_page_url(tab, None);
+        }
     }
 }

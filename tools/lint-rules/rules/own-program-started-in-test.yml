@@ -1,0 +1,11 @@
+id: own-program-started-in-test
+language: rust
+severity: error
+message: "Start a program a test made with crate::spawn::spawn, not with Command directly."
+note: "On Linux a program file that is open for writing anywhere can't start: exec fails with \"Text file busy\". Tests share one process, and a child another test forks at that moment keeps a copy of every open handle until it execs, so a test that writes a program and starts it right away fails now and then (#12306). Start it with crate::spawn::spawn, which waits that out, and write it with control_peer::linux_tests::programs, so this process never has it open."
+files:
+  - crates/ardia-app/src/**/*.rs
+rule:
+  all:
+    - matches: starts-own-program
+    - matches: in-test-code

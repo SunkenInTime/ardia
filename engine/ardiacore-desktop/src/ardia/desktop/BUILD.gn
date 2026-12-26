@@ -30,6 +30,7 @@ source_set("policies") {
     "ac_desktop_window_state.h",
     "generated/ac_desktop_routes.h",
   ]
+  public_deps = [ "//chrome/browser/ardia:quiet_time" ]
 }
 
 source_set("cores") {
@@ -74,8 +75,12 @@ source_set("host") {
     "ac_desktop_extension_view.h",
     "ac_desktop_host_core.cc",
     "ac_desktop_host_core.h",
+    "ac_desktop_page_in_use.cc",
+    "ac_desktop_page_in_use.h",
     "ac_desktop_link_to_copy.cc",
     "ac_desktop_link_to_copy.h",
+    "ac_desktop_swipe_back.cc",
+    "ac_desktop_swipe_back.h",
     "ac_desktop_pip.h",
     "ac_desktop_profile_ops.cc",
     "ac_desktop_profile_ops.h",

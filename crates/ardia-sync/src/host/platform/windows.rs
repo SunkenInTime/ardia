@@ -1,3 +1,6 @@
+use std::path::{Path, PathBuf};
+
+use crate::cloud_folders::{is_inside, known_folder, validated_cloud_root};
 use crate::host::format_windows_os_version;
 
 pub(crate) fn os_label() -> Option<String> {
@@ -17,6 +20,22 @@ pub(crate) fn os_label() -> Option<String> {
 
 pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {
     crate::cloud_folders::default_windows_sync_folder()
+}
+
+pub(crate) fn icloud_drive_from_registry() -> Option<PathBuf> {
+    let key = windows_registry::CURRENT_USER
+        .open(r"Software\Apple Inc.\Internet Services\iCloudDrive")
+        .ok()?;
+    key.get_string("Path").ok().map(PathBuf::from)
+}
+
+pub(crate) fn removing_fills_the_trash(folder: &Path) -> bool {
+    let profile = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile);
+    let usual = profile.map(|profile| profile.join("iCloudDrive"));
+    let found = icloud_drive_from_registry().into_iter().chain(usual);
+    found
+        .filter_map(|root| validated_cloud_root(&root.to_string_lossy()))
+        .any(|root| is_inside(folder, &root))
 }
 
 pub(crate) fn computer_name() -> Option<String> {

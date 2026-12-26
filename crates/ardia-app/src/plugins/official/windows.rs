@@ -31,16 +31,22 @@ pub(super) enum TreeEntryKind {
         len: u64,
         modified: Option<std::time::SystemTime>,
         executable: bool,
+        id: Option<ardia_fs::file_id::FileId>,
         windows: (u64, u64, u32),
     },
 }
 
-pub(super) fn file_stamp_kind(meta: &std::fs::Metadata, executable: bool) -> TreeEntryKind {
+pub(super) fn file_stamp_kind(
+    meta: &std::fs::Metadata,
+    id: Option<ardia_fs::file_id::FileId>,
+    executable: bool,
+) -> TreeEntryKind {
     use std::os::windows::fs::MetadataExt;
     TreeEntryKind::File {
         len: meta.len(),
         modified: meta.modified().ok(),
         executable,
+        id,
         windows: (
             meta.creation_time(),
             meta.last_write_time(),

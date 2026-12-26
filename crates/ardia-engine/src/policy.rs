@@ -145,6 +145,11 @@ pub trait HostPolicy: Send + Sync {
         tab.is_some()
     }
 
+    fn swipe_back(&self, tab: EngineTabId, go: bool) -> bool {
+        let _ = (tab, go);
+        false
+    }
+
     fn context_menu_items(
         &self,
         tab: EngineTabId,
@@ -255,6 +260,7 @@ pub fn decide(
         "handleKey" => policy.handle_key(window?, &key_event(question)?),
         "extensionActionPopup" => listening() && policy.takes_extension_popup(tab, &payload),
         "extensionActionShortcut" => listening() && policy.takes_extension_shortcut(tab, &payload),
+        "swipeBack" => policy.swipe_back(tab?, question.get("go")?.as_bool()?),
         "holdsTerminate" => policy.holds_terminate(),
         "validateMenuItem" => policy.menu_item_enabled(
             question.get("command")?.as_str()?,
@@ -319,6 +325,38 @@ pub fn answer(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_back_swipe_is_offered_and_run_only_for_a_tab_the_app_takes_it_for() {
+        struct Swipes(std::sync::Mutex<Vec<(u64, bool)>>);
+        impl HostPolicy for Swipes {
+            fn swipe_back(&self, tab: EngineTabId, go: bool) -> bool {
+                self.0.lock().unwrap().push((tab.get(), go));
+                tab.get() == 3
+            }
+        }
+        let policy = Swipes(std::sync::Mutex::new(Vec::new()));
+        let ask = |question: Value| answer(&policy, &|| true, &question);
+        assert_eq!(
+            ask(json!({"question": "swipeBack", "tab": 3, "go": false})),
+            Some(json!(true))
+        );
+        assert_eq!(
+            ask(json!({"question": "swipeBack", "tab": 4, "go": true})),
+            Some(json!(false))
+        );
+        assert_eq!(ask(json!({"question": "swipeBack", "go": true})), None);
+        assert_eq!(ask(json!({"question": "swipeBack", "tab": 3})), None);
+        assert_eq!(*policy.0.lock().unwrap(), [(3, false), (4, true)]);
+        assert_eq!(
+            answer(
+                &DefaultPolicy::new(),
+                &|| true,
+                &json!({"question": "swipeBack", "tab": 3, "go": true})
+            ),
+            Some(json!(false))
+        );
+    }
 
     #[test]
     fn default_policy_creates_normal_and_popup_windows_only() {

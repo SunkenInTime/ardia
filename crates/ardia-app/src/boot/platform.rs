@@ -8,6 +8,8 @@ pub mod held_keys;
 
 pub fn enter_pty_if_requested() {}
 
+pub fn enter_content_rules_if_requested() {}
+
 pub(crate) fn configure_prewarm() {}
 
 pub(crate) fn start_gpu_access(_: &Arc<AppCoordinator>) {}

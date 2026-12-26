@@ -138,7 +138,7 @@ impl SyncSession {
         let engine = Arc::new(Mutex::new(engine));
         inner.desk.attach(&engine);
         if let CachedSnapshot::Read(snapshot) = &cached {
-            inner.spaces.learn(&snapshot.view, &inner.hub);
+            inner.spaces.learn(&snapshot.view, &inner.store, &inner.hub);
         }
         let lane = Lane::new("ardia-sync")?;
         let session = Arc::new(Self {
@@ -172,7 +172,9 @@ impl SyncSession {
         });
         if let Some(snapshot) = &outcome.snapshot {
             hub.send(CoreEvent::SyncViewChanged);
-            self.inner.spaces.learn(&snapshot.view, hub);
+            self.inner
+                .spaces
+                .learn(&snapshot.view, &self.inner.store, hub);
         }
         if outcome.status == ChainStatus::Missing && outcome.chain_seen {
             hub.send(CoreEvent::SyncNeedsAttention {

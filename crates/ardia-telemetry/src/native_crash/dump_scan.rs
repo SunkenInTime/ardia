@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use super::sending::Outgoing;
+use super::window::Window;
 use super::{Client, Consent, PER_PROCESS_KIND, Report, minidump};
 
 const MAX_DUMPS: usize = 512;
@@ -154,7 +155,7 @@ fn dump_at(dump: &Waiting, disk: &Disk) -> io::Result<Option<Report>> {
 
 fn read_after(
     database: &Path,
-    cutoff_ms: i64,
+    window: Window,
     after: &Progress,
     tries: &Tries,
     disk: &Disk,
@@ -166,7 +167,7 @@ fn read_after(
     };
     let mut read_bytes = 0_u64;
     let (mut browser, mut helpers) = (VecDeque::new(), VecDeque::new());
-    for dump in waiting(database, cutoff_ms, after, &mut failures, disk)
+    for dump in waiting(database, window.written_after, after, &mut failures, disk)
         .unwrap_or_default()
         .into_iter()
         .take(MAX_DUMPS)
@@ -183,7 +184,7 @@ fn read_after(
                 Err(_) if failures.stop_at(&dump.at.name) => break,
                 Err(_) => None,
             };
-            if let Some(report) = report {
+            if let Some(report) = report.filter(|report| window.takes(report)) {
                 let kept = if report.process == "browser" {
                     &mut browser
                 } else {
@@ -320,12 +321,12 @@ pub fn report_new_dumps(
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
     let trusted_since = trusted_folders(client).get(&folder_key(database)).copied();
-    let Some(sharing_since) = super::sending::sharing_since(client) else {
+    let Some(window) = super::sending::sending_window(client) else {
         return 0;
     };
-    let cutoff = sharing_since.max(trusted_since.unwrap_or(0));
+    let window = window.starting_at(trusted_since.unwrap_or(0));
     let (before, tries) = progress_in(client, database);
-    let scan = read_after(database, cutoff, &before, &tries, &DISK);
+    let scan = read_after(database, window, &before, &tries, &DISK);
     let running = client.info().app_version;
     let running_since = client.saved_number("versionSince");
     let epoch = consent.map(Consent::epoch).unwrap_or_default();

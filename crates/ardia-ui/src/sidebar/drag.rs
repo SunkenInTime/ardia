@@ -88,6 +88,10 @@ impl FoldedHead {
     }
 }
 
+#[cfg(test)]
+mod build_counts;
+#[cfg(test)]
+pub(crate) use build_counts::{drop_context_builds, selection_copies};
 mod cross_window;
 mod drop_hooks;
 mod edge_glow;
@@ -2354,8 +2358,6 @@ const OTHER_PAGES_KEPT: usize = 4;
 
 thread_local! {
     static TABLE_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static CONTEXT_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static SELECTION_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static SHARED_SELECTION: RefCell<Option<SharedSelection>> = const { RefCell::new(None) };
 }
 
@@ -2365,21 +2367,14 @@ pub fn drop_table_builds() -> u64 {
     TABLE_BUILDS.with(std::cell::Cell::get)
 }
 
-pub fn drop_context_builds() -> u64 {
-    CONTEXT_BUILDS.with(std::cell::Cell::get)
-}
-
-pub fn selection_copies() -> u64 {
-    SELECTION_COPIES.with(std::cell::Cell::get)
-}
-
 fn shared_selection(window: &Arc<ardia_state::windows::BrowserWindow>) -> Rc<Vec<TabId>> {
     SHARED_SELECTION.with(|cell| {
         let mut cell = cell.borrow_mut();
         if let Some((_, selection)) = cell.as_ref().filter(|(held, _)| Arc::ptr_eq(held, window)) {
             return Rc::clone(selection);
         }
-        SELECTION_COPIES.with(|copies| copies.set(copies.get() + 1));
+        #[cfg(test)]
+        build_counts::selection_copied();
         let selection = Rc::new(window.chrome.selection.clone());
         *cell = Some((Arc::clone(window), Rc::clone(&selection)));
         selection
@@ -2425,7 +2420,8 @@ impl DropContext {
     }
 
     fn build(c: &Chrome) -> Self {
-        CONTEXT_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        #[cfg(test)]
+        build_counts::context_built();
         let window = c.window.id.as_str();
         let structure = StructuralKey::of(c);
         let (profile, current) = page_of(c.sections.profile.as_ref(), &c.window.profile_id);
@@ -3640,7 +3636,7 @@ pub enum GridPlace {
 impl GridPlace {
     pub fn floor(self) -> f32 {
         match self {
-            GridPlace::Fixed => crate::sidebar::TILES_TO_LIST,
+            GridPlace::Fixed => sidebar::pinned_to_list(),
             GridPlace::Scrolling => 0.0,
         }
     }
@@ -4742,7 +4738,7 @@ fn pin_zone_moved(
 }
 
 pub fn pin_slot_pitch() -> f32 {
-    sidebar::pinned_tile_height() + sidebar::PINNED_TILE_GAP
+    sidebar::pinned_tile_height() + sidebar::pinned_tile_gap()
 }
 
 fn pin_slot_shown(c: &Chrome) -> bool {
@@ -5968,8 +5964,7 @@ pub(super) mod tests {
         assert!(short < tall, "the wider grid needs fewer rows");
         let pointer = at(fit.width * 0.25, 40.0 + tall - fit.height / 2.0);
         assert!(
-            f32::from(pointer.y)
-                > 40.0 + short + crate::sidebar::TILES_TO_LIST + PIN_ZONE_HYSTERESIS
+            f32::from(pointer.y) > 40.0 + short + sidebar::PINNED_TO_LIST + PIN_ZONE_HYSTERESIS
         );
 
         let scroll = gpui::ScrollHandle::new();

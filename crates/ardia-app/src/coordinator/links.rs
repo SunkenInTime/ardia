@@ -160,17 +160,25 @@ impl AppCoordinator {
         batch: Batch,
         activation: LinkActivation,
     ) -> bool {
-        let front_incognito = crate::links::front_incognito(&self.store.snapshot());
-        self.open_url_seen(url, batch, front_incognito, activation)
+        let arrival = crate::links::LinkArrival {
+            front_incognito: crate::links::front_incognito(&self.store.snapshot()),
+            activation,
+            pointer: None,
+        };
+        self.open_url_seen(url, batch, arrival)
     }
 
     pub(crate) fn open_url_seen(
         &self,
         url: &str,
         batch: Batch,
-        front_incognito: Option<crate::links::FrontIncognito>,
-        activation: LinkActivation,
+        arrival: crate::links::LinkArrival,
     ) -> bool {
+        let crate::links::LinkArrival {
+            front_incognito,
+            activation,
+            pointer,
+        } = arrival;
         self.link_batches.lock().arrived();
         let state = self.store.snapshot();
         let scripted =
@@ -191,6 +199,7 @@ impl AppCoordinator {
         let origin = LinkOrigin {
             return_to: crate::little_handoff::app_for_link(source.bundle_id.as_deref()),
             activation,
+            pointer,
         };
         drop(state);
         let ask = crate::control_decide::OpeningAsk {
@@ -200,7 +209,7 @@ impl AppCoordinator {
             tab: None,
             profile: None,
         };
-        self.decide_opening_then(ask, move |me, verdict| {
+        self.decide_outside_opening_then(ask, move |me, verdict| {
             let rewritten = matches!(&verdict, Some(crate::control_decide::Opening::Url(target)) if target != &url);
             let url = match verdict {
                 Some(crate::control_decide::Opening::Cancel) => return me.settle_link(batch, None),
@@ -223,7 +232,7 @@ impl AppCoordinator {
                         ardia_telemetry::counts::count("incoming_links_settings");
                         me.effect(ShellEffect::OpenSettings {
                             destination,
-                            activate: origin.activation != LinkActivation::Background,
+                            activate: origin.activation.takes_focus(),
                         });
                     })),
                 );
@@ -518,7 +527,11 @@ impl AppCoordinator {
                     }
                     if let Some(window) = outcome.window {
                         if kind == WindowKind::LittleArdia {
-                            crate::little_handoff::link_opened(&window, origin.return_to);
+                            crate::little_handoff::link_opened(
+                                &window,
+                                origin.return_to,
+                                origin.pointer,
+                            );
                         }
                         self.focus_link_window(window, origin.activation, true);
                     }
@@ -588,6 +601,7 @@ impl AppCoordinator {
                 url: Some(String::new()),
                 title: Some(String::new()),
                 favicon: Some(None),
+                opened_by_page: Some(false),
                 ..PageUpdate::default()
             },
         });

@@ -1,8 +1,8 @@
 {
   "source": "crates/ardia-app/src/shell/platform.rs",
   "stubs": {
-    "MenuState::invalidate": "tracked:#5077",
-    "Shell::sync_menu": "tracked:#5077",
-    "install_shift_layer": "tracked:#5077"
+    "MenuState::invalidate": "desktop-only:macos-menu-bar",
+    "Shell::sync_menu": "desktop-only:macos-menu-bar",
+    "install_shift_layer": "desktop-only:appkit-event-path"
   }
 }

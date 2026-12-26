@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -25,6 +26,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class SuggestionListTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     private var results by mutableStateOf(SearchRows("hell", listOf("hell", "page 1", "page 2")))
     private val tops = mutableMapOf<String, Float>()
 

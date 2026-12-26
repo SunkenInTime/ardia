@@ -67,7 +67,7 @@ data class SyncStatusWords(val phase: SyncPhase, val statusText: String, val isE
             else -> Attention.NONE
         }
 
-    val rowTitle: String get() = "Sync With Mac"
+    val rowTitle: String get() = "Sync With Computer"
 
     val rowSubtitle: SyncStatusLine
         get() = when (attention) {
@@ -80,7 +80,7 @@ data class SyncStatusWords(val phase: SyncPhase, val statusText: String, val isE
 
     val heroSubtitle: SyncStatusLine
         get() = when {
-            isOff -> SyncStatusLine("Your Mac’s tabs here, and this phone’s on your Mac.", false)
+            isOff -> SyncStatusLine("Your computer’s tabs here, and this phone’s on your computer.", false)
             attention == Attention.NONE -> SyncStatusLine(statusText, hasOversized)
             else -> SyncStatusLine(statusText, true)
         }

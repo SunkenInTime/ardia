@@ -1,11 +1,46 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use ardia_engine::Services;
+use ardia_engine::{EngineProfileId, Services};
 use serde_json::Value;
 
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, Bridge};
+use crate::reconcile::chromium_profile_folder;
 
-pub(crate) struct SiteChange(std::sync::Weak<AppCoordinator>);
+pub(crate) struct SiteChange(Weak<AppCoordinator>, #[expect(dead_code)] Option<Arc<()>>);
+
+#[derive(Debug, Default)]
+pub(crate) struct RunningClears(Vec<(String, Weak<()>)>);
+
+impl RunningClears {
+    fn begin(&mut self, folder: &str) -> Arc<()> {
+        let running = Arc::new(());
+        self.0.retain(|(_, clear)| clear.strong_count() > 0);
+        self.0
+            .push((chromium_profile_folder(folder), Arc::downgrade(&running)));
+        running
+    }
+
+    fn any_in(&self, folder: &str) -> bool {
+        let folder = chromium_profile_folder(folder);
+        let mut clears = self.0.iter();
+        clears.any(|(of, clear)| *of == folder && clear.strong_count() > 0)
+    }
+}
+
+impl Bridge {
+    pub(crate) fn unfinished_work(
+        &self,
+        engine_profile: EngineProfileId,
+        folder: &str,
+    ) -> Option<&'static str> {
+        if self.blocker.is_busy(engine_profile) {
+            Some("blocker")
+        } else {
+            let clearing = self.lifecycle.profiles.clears.any_in(folder);
+            clearing.then_some("clearing")
+        }
+    }
+}
 
 impl Drop for SiteChange {
     fn drop(&mut self) {
@@ -32,7 +67,13 @@ impl SiteChange {
 impl AppCoordinator {
     pub(crate) fn begin_site_change(&self) -> SiteChange {
         self.invalidate_autoplay();
-        SiteChange(self.weak())
+        SiteChange(self.weak(), None)
+    }
+
+    pub(crate) fn begin_clear_in(&self, folder: &str) -> SiteChange {
+        self.invalidate_autoplay();
+        let running = self.bridge.lock().lifecycle.profiles.clears.begin(folder);
+        SiteChange(self.weak(), Some(running))
     }
 
     pub(crate) fn write_site_setting(
@@ -46,9 +87,18 @@ impl AppCoordinator {
             Some((kind, value)) => services.sites().set_setting(origin, kind, value),
             None => services.sites().reset(origin),
         };
+        let saved = setting.map(|(kind, value)| (kind.to_owned(), value.to_owned()));
+        let me = self.weak();
+        let (dir, origin) = (services.profile_dir().to_owned(), origin.to_owned());
         async move {
             let result = reply.await;
             drop(change);
+            if result.is_ok()
+                && let Some(me) = me.upgrade()
+            {
+                let saved = saved.as_ref().map(|(kind, value)| (&**kind, &**value));
+                me.refresh_webkit_answers(&dir, &origin, saved);
+            }
             result
         }
     }
@@ -65,7 +115,7 @@ impl AppCoordinator {
         let cleared = match container {
             Some(container) => {
                 let engine_profile = self.engine_profile(profile)?;
-                let change = self.begin_site_change();
+                let change = self.begin_clear_in(&carry_profile);
                 let cleared = engine
                     .clear_container(
                         engine_profile,

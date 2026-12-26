@@ -37,6 +37,7 @@ struct Script {
 #[derive(Default)]
 pub struct ScriptBook {
     scripts: Vec<(String, Script)>,
+    held: HashSet<String>,
     frames: HashSet<String>,
     frame_contexts: HashMap<String, f64>,
     map_bytes: usize,
@@ -122,6 +123,9 @@ pub fn logpoint_condition(id: &str, expression: &str, condition: Option<&str>) -
 
 impl ScriptBook {
     fn forget(&mut self, id: &str) {
+        if !self.held.remove(id) {
+            return;
+        }
         if let Some(at) = self.scripts.iter().position(|(known, _)| known == id) {
             let (_, script) = self.scripts.remove(at);
             let bytes = script.source_map_url.map_or(0, |u| u.len());
@@ -132,10 +136,7 @@ impl ScriptBook {
 
     fn discard(&mut self) {
         RETAINED_MAP_BYTES.fetch_sub(self.map_bytes, Ordering::AcqRel);
-        self.map_bytes = 0;
-        self.scripts.clear();
-        self.frames.clear();
-        self.frame_contexts.clear();
+        *self = ScriptBook::default();
     }
 
     pub fn record(&mut self, params: &Value) {
@@ -192,6 +193,7 @@ impl ScriptBook {
         let bytes = kept.map_or(0, str::len);
         self.map_bytes += bytes;
         RETAINED_MAP_BYTES.fetch_add(bytes, Ordering::AcqRel);
+        self.held.insert(id.clone());
         self.scripts.push((
             id,
             Script {
@@ -725,6 +727,24 @@ mod tests {
     }
 
     const SCRIPT: &str = "https://x.test/app.js";
+
+    #[test]
+    fn a_script_parsed_again_moves_to_the_end_once() {
+        let mut book = ScriptBook::default();
+        let script = |id: &str, url: &str| json!({ "scriptId": id, "url": url });
+        for (id, url) in [("1", "a.js"), ("2", "b.js"), ("1", "c.js"), ("3", "d.js")] {
+            book.record(&script(id, url));
+        }
+        let kept: Vec<(&str, &str)> = book
+            .scripts
+            .iter()
+            .map(|(id, s)| (id.as_str(), s.url.as_str()))
+            .collect();
+        assert_eq!(kept, [("2", "b.js"), ("1", "c.js"), ("3", "d.js")]);
+        assert_eq!(book.held.len(), book.scripts.len());
+        book.discard();
+        assert!(book.held.is_empty());
+    }
 
     fn held_with_a_script_to_read() -> Rc<Held> {
         crate::control_ops::devtools::watch_inspection(1, "", "o");

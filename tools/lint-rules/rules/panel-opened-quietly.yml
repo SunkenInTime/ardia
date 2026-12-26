@@ -1,0 +1,61 @@
+id: panel-opened-quietly
+language: rust
+severity: error
+message: "opens a panel or the address bar without closing an open extension popup"
+note: "dispatch_action closes the extension's popup before it opens a panel; dispatch_quietly and the store don't, so both stay on screen (#17309). Use dispatch_action. List a panel that opens by itself in allow.txt, since closing the popup then can interrupt someone who is using it."
+files:
+  - crates/ardia-app/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/conformance.rs"
+  - "**/regressions/**"
+rule:
+  all:
+    - kind: struct_expression
+      any:
+        - all:
+            - has:
+                field: name
+                regex: (^|::)Action::SetPopover$
+            - not:
+                has:
+                  field: body
+                  has:
+                    kind: field_initializer
+                    all:
+                      - has:
+                          field: field
+                          regex: ^popover$
+                      - has:
+                          field: value
+                          regex: ^None$
+        - all:
+            - has:
+                field: name
+                regex: (^|::)Action::SetCommandBar$
+            - not:
+                has:
+                  field: body
+                  has:
+                    kind: field_initializer
+                    all:
+                      - has:
+                          field: field
+                          regex: ^state$
+                      - has:
+                          field: value
+                          regex: (^|::)CommandBarState::default\(\)$
+    - inside:
+        kind: arguments
+        inside:
+          kind: call_expression
+          has:
+            field: function
+            kind: field_expression
+            has:
+              field: field
+              regex: ^(dispatch_quietly|dispatch_quietly_if|dispatch_to_store|dispatch)$
+    - not:
+        matches: in-test-code

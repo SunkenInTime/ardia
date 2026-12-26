@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/shared_folders/sharing.rs",
+  "stubs": {
+    "binary_plist_as_xml": "tracked:#13555"
+  }
+}

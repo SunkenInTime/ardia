@@ -60,24 +60,12 @@ nonisolated public enum AppLinks: String, SettingsChoice {
 }
 
 nonisolated public enum BarTint: String, SettingsChoice {
-  case bar, plus, none
+  case none, bar
 
   public var title: String {
     switch self {
-    case .bar: String(localized: "Whole Bar")
-    case .plus: String(localized: "New Tab Button")
     case .none: String(localized: "None")
-    }
-  }
-}
-
-nonisolated public enum InterfaceStyle: String, SettingsChoice {
-  case glass, classic
-
-  public var title: String {
-    switch self {
-    case .glass: String(localized: "Glass")
-    case .classic: String(localized: "Classic")
+    case .bar: String(localized: "Whole Bar")
     }
   }
 }

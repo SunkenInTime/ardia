@@ -22,8 +22,8 @@ use crate::WgpuAtlas;
 use crate::fast::frame::{FrameHost, FrameState, FrameTarget};
 use crate::fast::layers::TileCache;
 use crate::wgpu_renderer::{
-    GammaParams, GlobalParams, RenderingParameters, WgpuBindGroupLayouts, WgpuPipelines,
-    WgpuRendererCore,
+    GammaParams, GlobalParams, INITIAL_INSTANCE_DATA_SIZE, RenderingParameters,
+    WgpuBindGroupLayouts, WgpuPipelines, WgpuRendererCore,
 };
 
 /// Reuse a target and wait for GPU completion, excluding pixel readback.
@@ -114,6 +114,53 @@ fn harness_renders_a_quad_at_the_right_pixels() {
     let pixels = harness.render(&scene, device_size(32, 32), rgba(0xffffffff));
     assert_eq!(pixel(&pixels, 32, 8, 8), [255, 0, 0, 255]);
     assert_eq!(pixel(&pixels, 32, 1, 1), [255, 255, 255, 255]);
+}
+
+#[test]
+fn scaled_image_samples_stay_inside_the_tile() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let add = |id, width, height, color: [u8; 4]| {
+        let key = AtlasKey::Image(RenderImageParams {
+            image_id: ImageId(id),
+            frame_index: 0,
+            half_float: false,
+        });
+        harness
+            .atlas
+            .get_or_insert_with(key, &mut || {
+                let bytes = color.repeat((width * height) as usize);
+                Ok(Some((device_size(width, height), Cow::Owned(bytes))))
+            })
+            .expect("image uploaded")
+            .expect("image tile")
+    };
+    let red = add(9091, 130, 256, [0, 0, 255, 255]);
+    let blue = add(9092, 64, 40, [255, 0, 0, 255]);
+    let mut scene = Scene::default();
+    for (tile, bounds) in [
+        (red, sp(0., 0., 260., 512.)),
+        (blue, sp(260., 0., 128., 80.)),
+    ] {
+        scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            pad: 0,
+            grayscale: false.into(),
+            opacity: 1.,
+            bounds,
+            content_mask: no_mask(),
+            corner_radii: Corners::all(ScaledPixels(0.)),
+            tile,
+        });
+    }
+    scene.finish();
+    let pixels = harness.render(&scene, device_size(388, 512), rgba(0x000000ff));
+    assert_eq!(pixel(&pixels, 388, 258, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 388, 259, 20), [255, 0, 0, 255]);
+    assert_eq!(pixel(&pixels, 388, 260, 20), [0, 0, 255, 255]);
+    assert_eq!(pixel(&pixels, 388, 300, 79), [0, 0, 255, 255]);
 }
 
 fn knocked_out_shadow_scene(shadowed: bool, knocked_out: bool) -> Scene {
@@ -927,8 +974,6 @@ pub(super) fn pixel(pixels: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] 
     [pixels[at], pixels[at + 1], pixels[at + 2], pixels[at + 3]]
 }
 
-const INITIAL_INSTANCE_CAPACITY: u64 = 2 * 1024 * 1024;
-
 /// Draws scenes into textures without a surface, through the renderer's
 /// pipelines and frame recording.
 pub(super) struct Harness {
@@ -1014,7 +1059,7 @@ impl Harness {
             mapped_at_creation: false,
         });
         let instance_alignment = device.limits().min_storage_buffer_offset_alignment as u64;
-        let instance_buffer = create_instance_buffer(&device, INITIAL_INSTANCE_CAPACITY);
+        let instance_buffer = create_instance_buffer(&device, INITIAL_INSTANCE_DATA_SIZE);
         let atlas = WgpuAtlas::new(device.clone(), queue.clone(), color_texture_format);
 
         Some(Harness {
@@ -1029,7 +1074,7 @@ impl Harness {
             globals_buffer,
             gamma_offset,
             instance_buffer,
-            instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            instance_capacity: INITIAL_INSTANCE_DATA_SIZE,
             instance_alignment,
             state: FrameState::default(),
             dynamic_textures: crate::fast::dynamic_textures::TextureStore::default(),

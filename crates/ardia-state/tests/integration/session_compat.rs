@@ -2,18 +2,15 @@ use crate::common;
 use crate::common::{World, assert_same_document, check_invariants, data_dir_with};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::SplitId;
-use ardia_state::persistence::DataDir;
 use ardia_state::persistence::migrations::WRITTEN_SESSION_VERSION;
 use ardia_state::persistence::session::{LoadOptions, SESSION, SessionSource};
 use ardia_state::settings::{RETIRED_DEFAULTS, Settings, SettingsMeta};
 use ardia_state::store::load_state;
 use serde_json::{Value, json};
-use std::path::Path;
 
 const FIXTURE: &str = include_str!("../fixtures/session-v12.json");
 const FIXTURE_V11: &str = include_str!("../fixtures/session-v11.json");
 const NOW: i64 = 1_795_660_000_000;
-const REAL_PROFILE: &str = "/tmp/webui-real-profile-copy";
 
 fn fixture() -> Value {
     serde_json::from_str(FIXTURE).expect("the fixture is JSON")
@@ -371,87 +368,6 @@ fn sessions_survive_actions_and_a_reload() {
     );
 }
 
-fn without_settings_added_since(copy: &Value, mut saved: Value) -> Value {
-    let known: Vec<String> = copy["settings"]
-        .as_object()
-        .map(|settings| settings.keys().cloned().collect())
-        .unwrap_or_default();
-    if let Some(settings) = saved["settings"].as_object_mut() {
-        settings.retain(|key, _| known.contains(key));
-    }
-    saved
-}
-
-#[test]
-fn settings_added_after_a_profile_copy_dont_count_as_a_change() {
-    let copy = serde_json::json!({ "settings": { "kept": 1 }, "tabs": [] });
-    let saved = serde_json::json!({ "settings": { "kept": 1, "newer": true }, "tabs": [] });
-    assert_eq!(without_settings_added_since(&copy, saved), copy);
-    let changed = serde_json::json!({ "settings": { "kept": 2, "newer": true }, "tabs": [] });
-    assert_ne!(without_settings_added_since(&copy, changed), copy);
-}
-
-fn copy_real_profile(names: &[&str]) -> Option<(tempfile::TempDir, DataDir)> {
-    let source = Path::new(REAL_PROFILE);
-    if !source.join(SESSION).exists() {
-        eprintln!("skipping: no real profile copy at {REAL_PROFILE}");
-        return None;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    for name in names {
-        if source.join(name).exists() {
-            std::fs::copy(source.join(name), dir.path().join(name)).unwrap();
-        }
-    }
-    let data = DataDir::new(dir.path());
-    Some((dir, data))
-}
-
-#[test]
-fn the_owners_real_profile_round_trips_when_present() {
-    let Some((_dir, data)) = copy_real_profile(&[
-        SESSION,
-        "downloads.json",
-        "bookmarks-cache.json",
-        "air-traffic.json",
-    ]) else {
-        return;
-    };
-    let original: Value =
-        serde_json::from_slice(&std::fs::read(data.root().join(SESSION)).unwrap()).unwrap();
-    let (state, report, _) = load_state(&data, LoadOptions::default(), NOW);
-    assert_eq!(report.source, SessionSource::Primary);
-    assert_eq!(report.dropped_rows, 0);
-    check_invariants(&state);
-    let expected = launch_stamped(&original, &state);
-    assert_same_document(
-        &expected,
-        &without_settings_added_since(&expected, state.to_session_value()),
-    );
-    let downloads: Value =
-        serde_json::from_slice(&std::fs::read(data.root().join("downloads.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        state.downloads.len(),
-        downloads["downloads"].as_array().map_or(0, Vec::len)
-    );
-    let mut w = World::from_state(state);
-    let win = w.state.window_order[0].clone();
-    for _ in 0..20 {
-        w.act(Action::CycleTab {
-            window: win.clone(),
-            delta: 1,
-        });
-    }
-    w.act(Action::ClearUnpinned {
-        window: win.clone(),
-    });
-    if w.state.cleared.contains_key(&win) {
-        w.act(Action::UndoClear { window: win });
-    }
-    check_invariants(&w.state);
-}
-
 #[test]
 fn a_clear_that_closes_nothing_leaves_nothing_to_undo() {
     let mut w = World::new();
@@ -462,31 +378,6 @@ fn a_clear_that_closes_nothing_leaves_nothing_to_undo() {
     assert!(!w.state.cleared.contains_key(&win));
     assert!(w.try_act(Action::UndoClear { window: win }).is_err());
     check_invariants(&w.state);
-}
-
-#[test]
-fn the_owners_backup_restores_a_broken_session_when_present() {
-    let Some((_dir, data)) = copy_real_profile(&["session-backup-1.json"]) else {
-        return;
-    };
-    std::fs::write(data.root().join(SESSION), b"{\"version\": 11, \"tabs\": [").unwrap();
-    let backup: Value =
-        serde_json::from_slice(&std::fs::read(data.root().join("session-backup-1.json")).unwrap())
-            .unwrap();
-    let (state, report, _) = load_state(&data, LoadOptions::default(), NOW);
-    assert!(
-        matches!(report.source, SessionSource::Backup { .. }),
-        "{report:?}"
-    );
-    assert_eq!(report.problem, Some("invalid"));
-    assert_eq!(
-        state.tabs.len(),
-        backup["session"]["tabs"].as_array().map_or_else(
-            || backup["session"]["tabs"].as_object().map_or(0, |o| o.len()),
-            Vec::len
-        )
-    );
-    check_invariants(&state);
 }
 
 #[test]

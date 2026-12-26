@@ -2092,11 +2092,26 @@ pub fn fold_cost(cx: &mut Cx, name: &str) -> FoldCost {
     cost
 }
 
+const FOLD_EXTRA_PERCENT: u64 = 5;
+
 #[gpui::test]
 fn folding_with_the_active_tab_inside_costs_what_folding_without_it_does(cx: &mut TestAppContext) {
     let inside = fold_cost(cx, "fold a group holding the active tab at the top");
     let outside = fold_cost(cx, "fold a group with the active tab outside");
-    eprintln!("FOLDCOST inside {inside:?}\nFOLDCOST outside {outside:?}");
+    assert_eq!(inside.frames, outside.frames);
+    assert!(
+        outside.painted > 0,
+        "the paint log saw no fold: {outside:?}"
+    );
+    for (what, inside_count, outside_count) in [
+        ("rows built", inside.built, outside.built),
+        ("row paints", inside.painted as u64, outside.painted as u64),
+    ] {
+        assert!(
+            inside_count * 100 <= outside_count * (100 + FOLD_EXTRA_PERCENT),
+            "{what}: {inside_count} with the active tab inside, {outside_count} without: {inside:?} against {outside:?}"
+        );
+    }
 }
 
 #[gpui::test]

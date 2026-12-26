@@ -34,7 +34,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - on X11, a right-click on the sidebar opens its context menu over the page and a click on the page closes it
        again (x11-menu.png, x11-menu-page-click.png; scripts/linux/x11_click.py clicks through XTEST), then with
        New Tab set to the command bar Ctrl+T over the page shows the bar over it and a click on the page closes it
-       (x11-command-bar.png, x11-command-bar-page-click.png; x11_click.py --keys types the chord)
+       (x11-command-bar.png, x11-command-bar-page-click.png; x11_click.py --keys types the chord), and the same once
+       more with X focus on no window (x11-command-bar-keys-free*.png); a key typed in the bar never reaches the page
      - with --wayland, keep a virtual keyboard attached, wait for sway focus and GPUI's initial modifiers,
        then type Ctrl+T once and check the tab count grows before opening the smoke page
      - with --wayland, the page on screen: grim finds the smoke page's colour pattern filling its viewport
@@ -498,6 +499,7 @@ const field = document.getElementById("field");
 const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++), t: String(Math.round(performance.now())) }), { cache: "no-store" }).catch(() => {});
 document.addEventListener("click", () => report({ type: "click", count: String(++clicks) }));
 document.addEventListener("wheel", () => report({ type: "wheel" }), { passive: true });
+document.addEventListener("mousemove", () => report({ type: "pointer" }), { once: true });
 field.addEventListener("focus", () => report({ type: "focus" }));
 field.addEventListener("input", () => report({ type: "input", value: field.value }));
 field.addEventListener("keydown", (event) => {
@@ -975,13 +977,13 @@ export function encodePng({ width, height, pixels }) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0))]);
 }
 
-function colourBox({ width, height, pixels }, [r, g, b], tolerance = 8) {
+function colourBox({ width, height, pixels }, [r, g, b], tolerance = 8, from = 0) {
   let count = 0;
   let left = width;
   let top = height;
   let right = -1;
   let bottom = -1;
-  for (let y = 0; y < height; y += 1) {
+  for (let y = from; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const at = (y * width + x) * 3;
       if (Math.abs(pixels[at] - r) > tolerance || Math.abs(pixels[at + 1] - g) > tolerance || Math.abs(pixels[at + 2] - b) > tolerance) continue;
@@ -995,11 +997,21 @@ function colourBox({ width, height, pixels }, [r, g, b], tolerance = 8) {
   return count ? { count, x: left, y: top, width: right - left + 1, height: bottom - top + 1 } : { count: 0 };
 }
 
+const TOOLBAR_AT_MOST = 64;
+
+function pageBelowToolbar(image, field, scale) {
+  const painted = colourBox(image, PAGE_COLOR);
+  if (!painted.count || !field.count) return painted;
+  const top = field.y - Math.round(FIELD_BOX.y * scale);
+  const toolbar = top - painted.y;
+  return toolbar > 2 && toolbar <= TOOLBAR_AT_MOST * scale ? colourBox(image, PAGE_COLOR, 8, top) : painted;
+}
+
 export function findPage(image, viewport) {
   const scale = viewport.scale > 0 ? viewport.scale : 1;
   const want = { width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale) };
-  const page = colourBox(image, PAGE_COLOR);
   const field = colourBox(image, FIELD_COLOR);
+  const page = pageBelowToolbar(image, field, scale);
   const fail = (why) => ({ ok: false, why, page, field });
   if (!page.count) return fail(`the ${image.width}x${image.height} output shows none of the page's colour, so the page frame is blank`);
   const close = (a, b) => Math.abs(a - b) <= 2;
@@ -1382,11 +1394,17 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
   const viewport = latestViewport(server.events("ready"));
   results.push(`PASS  grim: the page's colour pattern fills its ${page.width}x${page.height} viewport at (${page.x},${page.y}) on the ${image.width}x${image.height} output, ${(frame.solid * 100).toFixed(1)}% solid (wayland-page.png)`);
 
-  const pointer = await holdVirtualPointer(sway);
-  try {
+  {
     const x = field.x + Math.floor(field.width / 2);
     const y = field.y + Math.floor(field.height / 2);
     await swaymsg("seat", "-", "cursor", "set", String(x), String(y));
+    const pointerSeen = () => server.events("pointer").length > 0;
+    const nudgeUntil = clock() + (tools.stageTimeoutMs ?? 10_000);
+    for (let nudge = 1; !pointerSeen() && !exited() && clock() < nudgeUntil; nudge = -nudge) {
+      await swaymsg("--", "seat", "-", "cursor", "move", String(nudge), "0");
+      await waitTick(100);
+    }
+    await waitUntil(pointerSeen, 1_000, "the page to see the seat's new pointer move, before which a press can reach nobody", exited, clock);
     await waitTick(150);
     await swaymsg("seat", "-", "cursor", "press", "button1");
     await waitTick(50);
@@ -1541,8 +1559,6 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     if (flat >= GRAIN_MIN_TEXTURE) throw new Error(`grain: a theme with grain 0 left ${where} at ${flat.toFixed(2)} levels between neighbouring pixels, not under the ${GRAIN_MIN_TEXTURE} of a smooth fill (wayland-sidebar-flat.png)`);
     if (grainy - flat < GRAIN_MIN_TEXTURE) throw new Error(`grain: a theme with grain 1 left ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0, under the ${GRAIN_MIN_TEXTURE} more the grain draws (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
     results.push(`PASS  grain: a theme with grain 1 textures ${where} at ${grainy.toFixed(2)} levels between neighbouring pixels, against ${flat.toFixed(2)} at grain 0 (wayland-sidebar-flat.png, wayland-sidebar-grain.png)`);
-  } finally {
-    pointer.close();
   }
 
   const library = join(runtime, SHARED_WAYLAND_LIBRARY);
@@ -1845,7 +1861,7 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
     const seen = marks(marker);
     const adopt = (row, vouched = false) => {
       if (!row || row.pid === process.pid || members.has(row.pid)) return false;
-      if (!vouched && seen.unmarked.has(row.pid)) return false;
+      if (!vouched && !groups.has(row.pgid) && seen.unmarked.has(row.pid)) return false;
       members.set(row.pid, row.started);
       if (row.pgid !== mine && row.pgid > 1) groups.add(row.pgid);
       return true;
@@ -2115,6 +2131,10 @@ export function keysX11(display, chord) {
   runX11Helper(X11_CLICK, ["--keys", chord], display);
 }
 
+export function freeKeysX11(display) {
+  runX11Helper(X11_CLICK, ["--free-keys"], display);
+}
+
 export const X11_MENU_SHOTS = { page: "x11-menu-page.png", open: "x11-menu.png", pageClick: "x11-menu-page-click.png" };
 
 export async function verifyX11Menu({ display, server, outRoot, exited, results, tools = {} }) {
@@ -2175,12 +2195,13 @@ export async function verifyX11Menu({ display, server, outRoot, exited, results,
   }
 }
 
-export const X11_COMMAND_BAR_SHOTS = { open: "x11-command-bar.png", pageClick: "x11-command-bar-page-click.png" };
+export const X11_COMMAND_BAR_SHOTS = { open: "x11-command-bar.png", pageClick: "x11-command-bar-page-click.png", openKeysFree: "x11-command-bar-keys-free.png", pageClickKeysFree: "x11-command-bar-keys-free-page-click.png" };
 
 export async function verifyX11CommandBar({ display, server, outRoot, page, scale, results, setSettings, tools = {} }) {
   const shoot = tools.capture ?? ((path) => captureX11Frame(display, path));
   const click = tools.click ?? ((point, button) => clickX11(display, point, button));
   const keys = tools.keys ?? ((chord) => keysX11(display, chord));
+  const freeKeys = tools.freeKeys ?? (() => freeKeysX11(display));
   const stageMs = tools.stageTimeoutMs ?? 15_000;
   const framePath = join(outRoot, "x11-frame.ppm");
   const covered = async (name) => {
@@ -2188,25 +2209,26 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
     writeFileSync(join(outRoot, name), encodePng(shot));
     return coveredPagePixels(shot, page);
   };
-  try {
-    await setSettings({ newTabOpens: "commandBar" });
+  const openTypeAndClose = async ({ keysFree, openShot, closeShot }) => {
+    const when = keysFree ? " while no window held the keyboard" : "";
     await click(fieldPress(page, scale), 1);
     await waitTick(300);
     const inputsBefore = server.events("input").length;
+    if (keysFree) await freeKeys();
     await keys("ctrl+t");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * scale * scale);
     let barPixels = 0;
     const openDeadline = Date.now() + stageMs;
     while (Date.now() < openDeadline) {
-      barPixels = await covered(X11_COMMAND_BAR_SHOTS.open);
+      barPixels = await covered(openShot);
       if (barPixels >= barMinimum) break;
       await waitTick(200);
     }
-    if (barPixels < barMinimum) throw new Error(`command bar: Ctrl+T over the page with New Tab set to the command bar left only ${barPixels} of the page's pixels covered on X11, under the ${barMinimum} the bar draws (${X11_COMMAND_BAR_SHOTS.open})`);
-    results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it on X11, covering ${barPixels} of the page's pixels (${X11_COMMAND_BAR_SHOTS.open})`);
+    if (barPixels < barMinimum) throw new Error(`command bar: Ctrl+T over the page with New Tab set to the command bar left only ${barPixels} of the page's pixels covered on X11, under the ${barMinimum} the bar draws (${openShot})`);
+    results.push(`PASS  command bar: Ctrl+T over the page${when} opened the command bar over it on X11, covering ${barPixels} of the page's pixels (${openShot})`);
     await keys("z");
     await waitTick(300);
-    if (server.events("input").length !== inputsBefore) throw new Error(`command bar: a key typed in the open command bar with the pointer over the page's field reached that field (#13230)`);
+    if (server.events("input").length !== inputsBefore) throw new Error(`command bar: a key typed in the open command bar with the pointer over the page's field reached that field${keysFree ? ", after Ctrl+T while no window held the keyboard (#16482)" : " (#13230)"}`);
     const clicksBefore = server.events("click").length;
     const press = pagePressAway(page);
     await click(press, 1);
@@ -2214,11 +2236,11 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
     let left = barPixels;
     const closeDeadline = Date.now() + stageMs;
     while (Date.now() < closeDeadline) {
-      left = await covered(X11_COMMAND_BAR_SHOTS.pageClick);
+      left = await covered(closeShot);
       if (left <= whole) break;
       await waitTick(200);
     }
-    if (left > whole) throw new Error(`command bar: a click on the page at (${press.x},${press.y}) left the command bar open: ${left} of the page's pixels are still covered (${X11_COMMAND_BAR_SHOTS.pageClick}, #8942)`);
+    if (left > whole) throw new Error(`command bar: a click on the page at (${press.x},${press.y}) left the command bar open: ${left} of the page's pixels are still covered (${closeShot}, #8942)`);
     const reachedPage = () => server.events("click").length - clicksBefore;
     const receiptDeadline = Date.now() + stageMs;
     while (reachedPage() < 1 && Date.now() < receiptDeadline) await waitTick(100);
@@ -2226,7 +2248,12 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
     const reached = reachedPage();
     if (reached !== 1) throw new Error(`command bar: a click on the page at (${press.x},${press.y}) closed the command bar but reached the page ${reached} times, not once`);
     if (server.events("input").length !== inputsBefore) throw new Error(`command bar: Ctrl+T and the click reached the page's field`);
-    results.push(`PASS  command bar: a click on the page at (${press.x},${press.y}) closed it and the page shows whole again, and the page took that click once (${X11_COMMAND_BAR_SHOTS.pageClick})`);
+    results.push(`PASS  command bar: a click on the page at (${press.x},${press.y}) closed it and the page shows whole again, and the page took that click once (${closeShot})`);
+  };
+  try {
+    await setSettings({ newTabOpens: "commandBar" });
+    await openTypeAndClose({ keysFree: false, openShot: X11_COMMAND_BAR_SHOTS.open, closeShot: X11_COMMAND_BAR_SHOTS.pageClick });
+    await openTypeAndClose({ keysFree: true, openShot: X11_COMMAND_BAR_SHOTS.openKeysFree, closeShot: X11_COMMAND_BAR_SHOTS.pageClickKeysFree });
   } finally {
     rmSync(framePath, { force: true });
   }
@@ -2384,6 +2411,7 @@ export async function runSmoke(options) {
   let exited = null;
   let sway = null;
   let keyboard = null;
+  let pointer = null;
   let swayStarting = null;
   let swayRuntime = null;
   let probeDir = null;
@@ -2414,6 +2442,7 @@ export async function runSmoke(options) {
     (tornDown ??= (async () => {
       try {
         await settleRecording(false);
+        pointer?.close();
         if (keyboard) await keyboard.close();
         if (client) client.close();
         if (family) await family.stop();
@@ -2739,26 +2768,22 @@ export async function runSmoke(options) {
         return set;
       };
       keyboard.check();
+      pointer = await holdVirtualPointer(sway);
       await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, setSettings, setLook, tools });
       keyboard.check();
       if (probeDir) {
         const env = clientEnv(sway);
         const seat = (...args) => runTool(options.swaymsg ?? "swaymsg", ["-s", sway.ipc, "seat", "-", "cursor", ...args], env, "swaymsg");
         const frame = join(sway.runtimeDir, "extension.ppm");
-        const pointer = await holdVirtualPointer(sway);
-        try {
-          await verifyExtensionPopup({ ...extensionStage, setSettings, where: "on Wayland", prefix: "wayland", tools,
-            capture: async (name) => {
-              rmSync(frame, { force: true });
-              await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
-              return keepShot(name, parsePpm(readFileSync(frame)));
-            },
-            click: async ({ x, y }) => {
-              for (const [args, pause] of [[["set", String(x), String(y)], 150], [["press", "button1"], 50], [["release", "button1"], 0]]) await seat(...args).then(() => waitTick(pause));
-            } });
-        } finally {
-          pointer.close();
-        }
+        await verifyExtensionPopup({ ...extensionStage, setSettings, where: "on Wayland", prefix: "wayland", tools,
+          capture: async (name) => {
+            rmSync(frame, { force: true });
+            await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
+            return keepShot(name, parsePpm(readFileSync(frame)));
+          },
+          click: async ({ x, y }) => {
+            for (const [args, pause] of [[["set", String(x), String(y)], 150], [["press", "button1"], 50], [["release", "button1"], 0]]) await seat(...args).then(() => waitTick(pause));
+          } });
         keyboard.check();
       }
       if (options.leavePage === false) results.push("SKIP  leave page: --no-leave-page");
@@ -2769,22 +2794,17 @@ export async function runSmoke(options) {
           for (const args of [["set", String(x), String(y)], ["press", button], ["release", button]]) await cursor(...args).then(() => waitTick(100));
         };
         const frame = join(sway.runtimeDir, "leave.ppm");
-        const pointer = await holdVirtualPointer(sway);
-        try {
-          await verifyPagesAfterLeavePage({ server, control: extensionStage.control, exited: () => exitInfo, results, stageTimeoutMs: options.stageTimeoutMs, clock: options.stageClock,
-            locate: async () => {
-              rmSync(frame, { force: true });
-              await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
-              const found = findPage(parsePpm(readFileSync(frame)), latestViewport(server.events("ready")));
-              if (!found.ok) throw new Error(`leave page: ${found.why}`);
-              return { x: found.field.x + Math.floor(found.field.width / 2), y: found.field.y + Math.floor(found.field.height / 2) };
-            },
-            click: (point) => press(point, "button1"),
-            wheel: (point) => press(point, "button5"),
-            keys: (args) => runTool(options.wtype ?? "wtype", args, env, "wtype") });
-        } finally {
-          pointer.close();
-        }
+        await verifyPagesAfterLeavePage({ server, control: extensionStage.control, exited: () => exitInfo, results, stageTimeoutMs: options.stageTimeoutMs, clock: options.stageClock,
+          locate: async () => {
+            rmSync(frame, { force: true });
+            await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
+            const found = findPage(parsePpm(readFileSync(frame)), latestViewport(server.events("ready")));
+            if (!found.ok) throw new Error(`leave page: ${found.why}`);
+            return { x: found.field.x + Math.floor(found.field.width / 2), y: found.field.y + Math.floor(found.field.height / 2) };
+          },
+          click: (point) => press(point, "button1"),
+          wheel: (point) => press(point, "button5"),
+          keys: (args) => runTool(options.wtype ?? "wtype", args, env, "wtype") });
         keyboard.check();
       }
     } else {
@@ -2794,7 +2814,7 @@ export async function runSmoke(options) {
       results.push(paintVerdict(paint, options.allowUnpainted));
       if (options.menu && !paint.painted) results.push("SKIP  menu: the page never reached the screen, so there is no page to open the sidebar's menu over");
       else if (options.menu) {
-        const tools = { capture: options.captureX11, click: options.clickX11, keys: options.keysX11, stageTimeoutMs: options.stageTimeoutMs, frameTimeoutMs: options.frameTimeoutMs };
+        const tools = { capture: options.captureX11, click: options.clickX11, keys: options.keysX11, freeKeys: options.freeKeysX11, stageTimeoutMs: options.stageTimeoutMs, frameTimeoutMs: options.frameTimeoutMs };
         const shown = await verifyX11Menu({ display, server, outRoot, exited: () => exitInfo, results, tools });
         const setSettings = async (values) => {
           const set = await client.request(reqId, "settings.set", { values });

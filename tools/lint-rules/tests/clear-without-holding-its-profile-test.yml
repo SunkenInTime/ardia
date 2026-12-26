@@ -1,0 +1,15 @@
+id: clear-without-holding-its-profile
+valid:
+  - "fn clear(&self) { let change = self.begin_clear_in(&folder); self.spawn(async move { engine.clear_container(profile, id, kinds, None, None).await; drop(change); }); }"
+  - "fn clear(&self) { let change = self.begin_clear_in(&folder); self.spawn(async move { let _change = change; let done = engine.delete_container(profile, id).await; answer.send(done); }); }"
+  - "fn clear(&self) { let change = self.begin_clear_in(&folder); drop(other); engine.clear_container(profile, id, kinds, None, None); }"
+  - "fn ask(&self) { self.clear_browsing_data(profile, request); }"
+invalid:
+  - "fn clear(&self) { self.spawn(async move { engine.clear_container(profile, id, kinds, None, None).await; }); }"
+  - "fn clear(&self) { let change = self.begin_site_change(); services.sites().clear_data_in(&origin, false, true); }"
+  - "fn clear(&self) { let _ = self.begin_clear_in(&folder); engine.clear_container(profile, id, kinds, None, None); }"
+  - "fn clear(&self) { self.begin_clear_in(&folder); engine.delete_container(profile, id); }"
+  - "fn clear(&self) { drop(self.begin_clear_in(&folder)); engine.delete_container(profile, id); }"
+  - "fn clear(&self) { let change = self.begin_clear_in(&folder); drop(change); engine.clear_browsing_data(profile, kinds, None); }"
+  - "fn clear(&self) { let change = self.begin_clear_in(&folder); self.spawn(async move { drop(change); let done = engine.delete_container(profile, id).await; }); }"
+  - "fn clear(&self) { let done = engine.delete_container(profile, id); let change = self.begin_clear_in(&folder); }"

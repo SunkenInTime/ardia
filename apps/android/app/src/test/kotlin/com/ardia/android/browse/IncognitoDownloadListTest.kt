@@ -11,21 +11,21 @@ import android.os.ParcelFileDescriptor
 import com.ardia.browser.DownloadResponse
 import com.ardia.browser.DownloadSource
 import com.ardia.browser.PageDownload
+import com.ardia.browser.SystemDownloads
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -61,14 +61,13 @@ class IncognitoDownloadListTest {
     }
 
     private val job = SupervisorJob()
-    private val saved = CopyOnWriteArrayList<DownloadRecord>()
+    private val saved = MutableStateFlow(emptyList<DownloadRecord>())
     private val downloads: DownloadCenter
-    private val listeners: Set<Job>
 
     init {
         Robolectric.buildContentProvider(Media::class.java).create("media")
-        downloads = DownloadCenter(RuntimeEnvironment.getApplication(), { record -> saved += record }, { null }, CoroutineScope(job + Dispatchers.IO))
-        listeners = job.children.toSet()
+        val system = SystemDownloads(RuntimeEnvironment.getApplication(), { null })
+        downloads = DownloadCenter(CoroutineScope(job + Dispatchers.IO), system) { record -> saved.update { it + record } }
     }
 
     private fun download(name: String, isPrivate: Boolean) = runBlocking {
@@ -81,10 +80,7 @@ class IncognitoDownloadListTest {
         val finished = async(start = CoroutineStart.UNDISPATCHED) { downloads.finished.first() }
         assertTrue(downloads.start(PageDownload("blob:https://shop.example/$name", name, "text/plain", 5, null, null, null, isPrivate, source = source)))
         started.countDown()
-        withTimeout(30_000) {
-            assertEquals(name, finished.await())
-            job.children.filter { it !in listeners }.toList().joinAll()
-        }
+        withTimeout(30_000) { assertEquals(name, finished.await()) }
     }
 
     @After
@@ -93,8 +89,8 @@ class IncognitoDownloadListTest {
     @Test
     fun anIncognitoDownloadNeverReachesTheList() {
         download("secret.txt", isPrivate = true)
-        assertEquals(emptyList<DownloadRecord>(), saved.toList())
         download("open.txt", isPrivate = false)
-        assertEquals(setOf("open.txt" to DownloadState.RUNNING, "open.txt" to DownloadState.FINISHED), saved.map { it.fileName to it.state }.toSet())
+        val written = runBlocking { withTimeout(30_000) { saved.first { records -> records.any { it.state == DownloadState.FINISHED } } } }
+        assertEquals(listOf("open.txt" to DownloadState.RUNNING, "open.txt" to DownloadState.FINISHED), written.map { it.fileName to it.state })
     }
 }

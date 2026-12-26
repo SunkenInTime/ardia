@@ -1,4 +1,5 @@
 use super::*;
+use crate::import::chromium_reads;
 
 pub(crate) fn decrypted<T>(
     outcome: crate::import_readers::chromium_secrets::Outcome<T>,
@@ -31,50 +32,58 @@ pub(crate) fn decrypted<T>(
 pub(super) fn read_secrets(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
-    key: &Result<crate::import_readers::chromium_secrets::Key, String>,
-    cancel: &AtomicBool,
+    key: &Arc<Result<crate::import_readers::chromium_secrets::Key, String>>,
     read: &mut ReadProfile,
+    patience: &Patience<'_>,
 ) {
     use crate::import_readers::chromium_secrets;
     let path = Path::new(&profile.path);
     let now = ardia_state::store::now_ms() as f64;
-    let browser = plan.source_name.clone();
-    let has = |kind: &str| crate::import::chromium_reads(path, kind);
-    if wants(plan, "passwords") && !cancel.load(Ordering::Acquire) {
-        let found = if_present(
-            || has("passwords"),
-            || match key {
-                Ok(key) => chromium_secrets::logins(path, key, cancel)
-                    .and_then(|outcome| decrypted(outcome, "password", &browser, read)),
+    let browser = plan.source_name.as_str();
+    if wants(plan, "passwords") {
+        let key = Arc::clone(key);
+        let found = patience.if_there(
+            &patience::PASSWORDS,
+            path,
+            chromium_reads,
+            move |path, stop| match &*key {
+                Ok(key) => chromium_secrets::logins(path, key, stop),
                 Err(problem) => Err(problem.clone()),
             },
         );
-        read.passwords = found;
+        read.passwords =
+            found.map(|found| found.and_then(|found| decrypted(found, "password", browser, read)));
     }
-    if wants(plan, "cookies") && !cancel.load(Ordering::Acquire) {
-        let found = if_present(
-            || has("cookies"),
-            || match key {
-                Ok(key) => chromium_secrets::cookies(path, key, now, cancel)
-                    .and_then(|outcome| decrypted(outcome, "cookie", &browser, read)),
+    if wants(plan, "cookies") {
+        let key = Arc::clone(key);
+        let found = patience.if_there(
+            &patience::COOKIES,
+            path,
+            chromium_reads,
+            move |path, stop| match &*key {
+                Ok(key) => chromium_secrets::cookies(path, key, now, stop),
                 Err(problem) => Err(problem.clone()),
             },
         );
-        read.cookies = found;
+        read.cookies =
+            found.map(|found| found.and_then(|found| decrypted(found, "cookie", browser, read)));
     }
 }
 
 pub(super) fn read_autofill(
     plan: &ImportPlan,
     profile: &Path,
-    key: Option<&crate::import_readers::chromium_secrets::Key>,
-    cancel: &AtomicBool,
+    key: &HeldKey,
     read: &mut ReadProfile,
+    patience: &Patience<'_>,
 ) {
     use crate::import_readers::chromium_autofill;
-    let Some(found) = if_present(
-        || crate::import::chromium_reads(profile, "autofill"),
-        || chromium_autofill::load(profile, key, cancel),
+    let key = key.clone();
+    let Some(found) = patience.if_there(
+        &patience::AUTOFILL,
+        profile,
+        chromium_reads,
+        move |profile, stop| chromium_autofill::load(profile, opened(&key), stop),
     ) else {
         return;
     };
@@ -115,12 +124,11 @@ pub(super) fn read_autofill(
 pub(super) fn read_chromium(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
-    cancel: &AtomicBool,
-    tabs_key: Option<&crate::import_readers::chromium_sessions::SessionKey>,
+    key: &HeldKey,
     asks: bool,
+    patience: &Patience<'_>,
 ) -> ReadProfile {
-    let path = PathBuf::from(&profile.path);
-    let has = |kind: &str| crate::import::chromium_reads(&path, kind);
+    let path = Path::new(&profile.path);
     let mut read = ReadProfile {
         name: profile.name.clone(),
         default_profile: profile.is_default,
@@ -135,15 +143,16 @@ pub(super) fn read_chromium(
         && !app_kinds.contains(&"tabs")
         && !locked_tabs
     {
-        read.tabs = if_present(
-            || has("tabs"),
-            || {
-                crate::import_readers::chromium_sessions::load(&path, tabs_key).map(|session| {
-                    read.tab_groups = session.groups;
-                    session.tabs
-                })
-            },
-        );
+        let key = key.clone();
+        let found = patience.if_there(&patience::TABS, path, chromium_reads, move |path, _| {
+            crate::import_readers::chromium_sessions::load(path, opened(&key))
+        });
+        read.tabs = found.map(|found| {
+            found.map(|session| {
+                read.tab_groups = session.groups;
+                session.tabs
+            })
+        });
     }
     if dia_source(plan, asks) {
         read.dia.source = true;
@@ -153,34 +162,30 @@ pub(super) fn read_chromium(
         }
     }
     if reads_file {
-        platform::read_dia_sidebar(plan, profile, tabs_key, asks, &app_kinds, &mut read);
+        platform::read_dia_sidebar(plan, profile, key, asks, &app_kinds, &mut read, patience);
     }
     read.dia.apple_script = !app_kinds.is_empty() && (!reads_file || read.dia.unreadable);
     if wants(plan, "bookmarks") {
-        read.bookmarks = if_present(
-            || has("bookmarks"),
-            || {
+        let label = plan.source_name.clone();
+        read.bookmarks =
+            patience.if_there(&patience::BOOKMARKS, path, chromium_reads, |path, _| {
                 read_source(&ImportSource::ChromiumProfile {
-                    label: plan.source_name.clone(),
-                    path: path.clone(),
+                    label,
+                    path: path.to_path_buf(),
                 })
-            },
-        );
-    }
-    if cancel.load(Ordering::Acquire) {
-        return read;
+            });
     }
     if wants(plan, "history") {
-        read.history = if_present(
-            || has("history"),
-            || crate::import_readers::chromium_history::read_cancellable(&path, cancel),
+        read.history = patience.if_there(
+            &patience::HISTORY,
+            path,
+            chromium_reads,
+            crate::import_readers::chromium_history::read_cancellable,
         );
     }
-    if cancel.load(Ordering::Acquire) {
-        return read;
-    }
     if wants(plan, "extensions") {
-        read.extensions = Some(extensions::list(&path));
+        let path = path.to_path_buf();
+        read.extensions = patience.part(&patience::EXTENSIONS, move |_| extensions::list(&path));
     }
     read
 }

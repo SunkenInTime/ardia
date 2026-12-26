@@ -1,5 +1,6 @@
 #include "ardia/win/kept_pages.h"
 
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/win/host.h"
 #include "ardia/win/tab_calls.h"
 #include "base/functional/function_ref.h"
@@ -95,6 +96,12 @@ std::vector<int> KeptBy(const PageNode* page) {
     });
   }
   base::WeakPtr<content::WebContents> contents = page->GetWebContents();
+  if (contents && ardia::desktop::PageAnswersForm(contents.get())) {
+    codes.push_back(kAnswersForm);
+  }
+  if (contents && ardia::desktop::PageRunsDownload(contents.get())) {
+    codes.push_back(kRunsDownload);
+  }
   if (contents && Host::Get()->OpensLivePage(contents.get())) {
     codes.push_back(kOpensLivePage);
   }

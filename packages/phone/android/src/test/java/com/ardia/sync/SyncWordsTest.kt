@@ -52,7 +52,7 @@ class SyncWordsTest {
     fun statusWordsPickTheAttentionAndTheRowsWords() {
         fun words(phase: SyncPhase, enabled: Boolean = true) = SyncStatusWords(phase, SyncStatusText.of(phase, now - 60_000, 0, now), enabled)
         assertEquals("Every tab, anywhere.", words(SyncPhase.Off, enabled = false).rowSubtitle.text)
-        assertEquals("Your Mac’s tabs here, and this phone’s on your Mac.", words(SyncPhase.Off, enabled = false).heroSubtitle.text)
+        assertEquals("Your computer’s tabs here, and this phone’s on your computer.", words(SyncPhase.Off, enabled = false).heroSubtitle.text)
         assertEquals(SyncStatusLine("Choose Your Sync Folder Again", true), words(SyncPhase.NeedsFolderAccess).rowSubtitle)
         assertEquals(SyncStatusLine("Enter Your Recovery Phrase", true), words(SyncPhase.Locked).rowSubtitle)
         assertEquals(SyncStatusLine("Out of Sync", true), words(SyncPhase.Reset, enabled = false).rowSubtitle)
@@ -61,7 +61,7 @@ class SyncWordsTest {
         assertEquals(SyncStatusLine("Offline", false), words(SyncPhase.Offline).heroSubtitle)
         assertEquals(SyncStatusLine("Choose your sync folder again to keep syncing.", true), words(SyncPhase.NeedsFolderAccess).heroSubtitle)
         assertEquals(SyncStatusWords.Attention.STALLED, words(SyncPhase.Stalled("x")).attention)
-        assertEquals("Sync With Mac", words(SyncPhase.Updated).rowTitle)
+        assertEquals("Sync With Computer", words(SyncPhase.Updated).rowTitle)
     }
 
     @Test

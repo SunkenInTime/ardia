@@ -2,6 +2,8 @@ package com.ardia.browser
 
 import android.content.Context
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.webkit.WebView
 
 class PageMediaWebView(context: Context) : WebView(context) {
@@ -11,8 +13,18 @@ class PageMediaWebView(context: Context) : WebView(context) {
         get() = window.holding
         set(value) = window.hold(value)
 
+    var noPersonalizedLearning: Boolean = false
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         window.changed(visibility)
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        val connection = super.onCreateInputConnection(outAttrs)
+        if (noPersonalizedLearning) {
+            outAttrs.imeOptions = outAttrs.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        return connection
     }
 }
 

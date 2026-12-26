@@ -150,7 +150,7 @@ async function holdCargoSlot({ root, env, cleanup }, name, args = []) {
 }
 
 function cargoEnv(env) {
-  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", AC_OWNER_MAC_MARKER: join(tmpdir(), "no-owner-mac-marker-here"), AC_CARGO_CAP_FILE: join(tmpdir(), "no-cargo-cap-here") };
+  const out = { ...env, AC_CARGO_BUILD_SLOTS: "2", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", ARDIA_TIDY_TARGET: "0", AC_OWNER_MAC_MARKER: join(tmpdir(), "no-owner-mac-marker-here"), AC_CARGO_CAP_FILE: join(tmpdir(), "no-cargo-cap-here") };
   for (const name of ["AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "AC_CARGO_FLOOR_GB", "ARDIA_DISK_GUARDED", "CI"]) delete out[name];
   return out;
 }

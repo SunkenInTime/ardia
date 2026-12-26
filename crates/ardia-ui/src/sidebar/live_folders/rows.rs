@@ -188,7 +188,6 @@ pub struct FolderData {
     pub show_all: HashSet<(String, Section)>,
     pub collapsed_stacks: HashSet<String>,
     pub completing: HashMap<String, Completion>,
-    pub completed_shown: usize,
     pub completed: Vec<crate::sidebar::completed_footer::CompletedRow>,
     pub status: Option<Status>,
 }
@@ -512,15 +511,18 @@ fn live_of<'a>(tab: &'a Tab, folder: &str) -> Option<&'a TabLiveItem> {
     tab.live_item.as_ref().filter(|l| l.folder_id == folder)
 }
 
-pub fn item_tab(view: &[&Tab], folder: &str, item: &str) -> Option<TabId> {
-    view.iter()
-        .find(|t| live_of(t, folder).is_some_and(|l| l.item_id == item))
-        .map(|t| t.id.clone())
-}
-
-pub fn stack_tab_open(view: &[&Tab], folder: &str, items: &[Item]) -> bool {
-    view.iter()
-        .any(|t| live_of(t, folder).is_some_and(|l| items.iter().any(|i| i.id == l.item_id)))
+pub fn folder_item_tabs<'a>(
+    view: &[&'a Tab],
+    folder: &str,
+) -> std::collections::HashMap<&'a str, TabId> {
+    let mut tabs = std::collections::HashMap::new();
+    for t in view {
+        if let Some(live) = live_of(t, folder) {
+            tabs.entry(live.item_id.as_str())
+                .or_insert_with(|| t.id.clone());
+        }
+    }
+    tabs
 }
 
 pub fn strays(

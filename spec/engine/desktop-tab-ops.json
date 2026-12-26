@@ -1078,6 +1078,29 @@
         "windows": "macOS-only"
       }
     },
+    "setPopupMaxHeight": {
+      "rustSource": "TabCommand::SetPopupMaxHeight",
+      "wireOp": "setPopupMaxHeight",
+      "desktop": {
+        "verb": "tab.op",
+        "wireOp": "setPopupMaxHeight",
+        "payloadKeys": [
+          "height"
+        ]
+      },
+      "macos": {
+        "dispatch": "TabOps",
+        "wireOp": "setPopupMaxHeight",
+        "payloadKeys": [
+          "height"
+        ]
+      },
+      "platforms": {
+        "macos": "supported",
+        "linux": "supported",
+        "windows": "supported"
+      }
+    },
     "setTemporary": {
       "rustSource": "TabCommand::SetTemporary",
       "wireOp": "setTemporary",

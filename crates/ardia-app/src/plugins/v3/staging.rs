@@ -95,6 +95,7 @@ fn copy_dir(from: &Path, to: &Path, budget: &mut Budget, depth: usize) -> Result
     Ok(())
 }
 
+#[cfg(test)]
 pub fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let mut budget = Budget {
         bytes: MAX_STAGE_BYTES,

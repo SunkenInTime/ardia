@@ -144,10 +144,7 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     let arc = c.layout.sidebar_field;
     let index = paging_index(c);
     let window_key = c.window.id.as_str().to_owned();
-    let (position, pager_moving) = with_pager(&window_key, |pager| {
-        let position = pager.sync(&c.window.profile_id, index, now);
-        (position, pager.animating())
-    });
+    let (position, pager_moving) = super::library::sync(c, index, now);
     let field = if arc {
         ARC_FIELD_ROW + ARC_FIELD_GAP
     } else {
@@ -162,7 +159,8 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     let surface = c;
     let ink = c.ink();
     let c = &ink;
-    mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
+    div()
+        .id("sidebar-body")
         .size_full()
         .flex()
         .flex_col()
@@ -182,6 +180,7 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
                 drops.drop(dropped, window, cx)
             }
         })
+        .children(mouse_buttons::profile_step_area(c))
         .child(list_motion::pass_probe(&window_key))
         .child(stray_gestures(window_key, swipe))
         .map(|this| {

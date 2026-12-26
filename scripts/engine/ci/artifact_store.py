@@ -27,6 +27,9 @@ GH_TOKEN (actions: read) and GITHUB_REPOSITORY come from the job. Downloads foll
 import argparse
 import atexit
 import concurrent.futures
+import contextlib
+import datetime
+import email.utils
 import errno
 import hashlib
 import http.client
@@ -36,6 +39,7 @@ import os
 import pathlib
 import random
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -71,10 +75,14 @@ RANGE_ATTEMPTS = 8
 UNRANGED_ATTEMPTS = 6
 BACKOFF_BASE = 0.5
 BACKOFF_CAP = 30.0
+RATE_LIMIT_CAP = 1200.0
+RATE_LIMIT_BUDGET = 1200.0
+RATE_LIMIT_RESET_MARGIN = 1.0
 URL_REFRESH_AFTER_ERRORS = 2
 RETRYABLE_HTTP_CODES = {408, 429}
 LOCAL_FS_ERRNOS = {errno.ENOSPC, errno.EBADF, errno.EROFS, errno.EACCES, errno.EPERM, errno.EFBIG}
 TRANSIENT_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError)
+SIGNAL_CHECK_SECONDS = 0.2
 SLEEP = time.sleep
 NOW = time.time
 UNIFORM = random.uniform
@@ -250,6 +258,38 @@ def open_blob(location, headers=None, timeout=120):
     return _BLOB_POOL.open(location, headers=headers, timeout=timeout)
 
 
+def completed(futures):
+    pending = set(futures)
+    while pending:
+        done, pending = concurrent.futures.wait(pending, timeout=SIGNAL_CHECK_SECONDS, return_when="FIRST_COMPLETED")
+        yield from done
+
+
+def result_of(future):
+    while not future.done():
+        concurrent.futures.wait([future], timeout=SIGNAL_CHECK_SECONDS)
+    return future.result(timeout=0)
+
+
+def join_all(threads):
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(timeout=SIGNAL_CHECK_SECONDS)
+
+
+@contextlib.contextmanager
+def worker_pool(workers):
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    interrupted = False
+    try:
+        yield pool
+    except KeyboardInterrupt:
+        interrupted = True
+        raise
+    finally:
+        pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
+
+
 class LocalFilesystemError(OSError):
     def __init__(self, error):
         super().__init__(getattr(error, "errno", None), str(error))
@@ -296,12 +336,31 @@ def api_error_body(error):
     return error.github_body
 
 
+def header_value(headers, name):
+    if not headers:
+        return None
+    value = headers.get(name)
+    if value is not None:
+        return value
+    target = name.lower()
+    if hasattr(headers, "items"):
+        for key, val in headers.items():
+            if str(key).lower() == target:
+                return val
+    return None
+
+
 def is_github_rate_limit(error):
     headers = error.headers or {}
     return error.code == 403 and (
-        headers.get("X-RateLimit-Remaining") == "0" or headers.get("Retry-After") is not None
+        header_value(headers, "X-RateLimit-Remaining") == "0"
+        or header_value(headers, "Retry-After") is not None
         or "rate limit" in api_error_body(error).lower()
     )
+
+
+def is_rate_limit_http(error):
+    return error.code == 429 or is_github_rate_limit(error)
 
 
 def is_github_api_auth_error(error):
@@ -330,25 +389,32 @@ def close_quietly(response):
             pass
 
 
-def retry_after_seconds(headers):
-    if not headers:
-        return None
-    raw = headers.get("Retry-After")
+def retry_after_seconds(headers, cap=BACKOFF_CAP, now=None):
+    raw = header_value(headers, "Retry-After")
     if raw is None:
         return None
     try:
         value = float(raw)
     except (TypeError, ValueError):
+        try:
+            parsed = email.utils.parsedate_to_datetime(str(raw))
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        current = NOW() if now is None else now
+        value = max(0.0, parsed.timestamp() - current)
+    if value < 0:
         return None
-    return min(value, BACKOFF_CAP) if value >= 0 else None
+    return value if cap is None else min(value, cap)
 
 
-def backoff_delay(attempt, retry_after=None, uniform=None):
+def backoff_delay(attempt, retry_after=None, uniform=None, cap=BACKOFF_CAP):
     capped = min(BACKOFF_CAP, BACKOFF_BASE * (2 ** attempt))
     sampler = UNIFORM if uniform is None else uniform
     jittered = sampler(capped * 0.5, capped)
     if retry_after is not None:
-        return max(jittered, min(retry_after, BACKOFF_CAP))
+        return max(jittered, min(retry_after, cap))
     return jittered
 
 
@@ -357,7 +423,7 @@ def log_retry(label, attempt, max_attempts, reason, delay):
           file=sys.stderr)
 
 
-def log_api_failure(path, error):
+def log_api_failure(path, error, detail=None):
     headers = error.headers or {}
     body = api_error_body(error)
     try:
@@ -370,35 +436,53 @@ def log_api_failure(path, error):
     if secret:
         snippet = snippet.replace(secret, "[redacted]")
     fields = ("X-RateLimit-Remaining", "X-RateLimit-Reset", "Retry-After")
-    limits = " ".join(f"{key}={headers.get(key, '-')}" for key in fields)
-    print(f"artifact_store: HTTP {error.code} for {path} {limits} message={json.dumps(snippet[:240])}",
+    limits = " ".join(f"{key}={'-' if (v := header_value(headers, key)) is None else v}" for key in fields)
+    extra = f" {detail}" if detail else ""
+    print(f"artifact_store: HTTP {error.code} for {path} {limits}{extra} message={json.dumps(snippet[:240])}",
           file=sys.stderr)
 
 
-def api_retry_delay(error):
+def api_retry_delay(error, now=None):
     headers = error.headers or {}
-    delay = retry_after_seconds(headers)
-    if delay is not None or error.code != 403 or headers.get("X-RateLimit-Remaining") != "0":
-        return delay
+    delay = retry_after_seconds(headers, cap=None, now=now)
+    if delay is not None:
+        return delay, "Retry-After"
+    if error.code not in (403, 429) or header_value(headers, "X-RateLimit-Remaining") != "0":
+        return None, None
     try:
-        reset = float(headers.get("X-RateLimit-Reset"))
+        reset = float(header_value(headers, "X-RateLimit-Reset"))
     except (TypeError, ValueError):
-        return None
-    return min(BACKOFF_CAP, max(0, reset - NOW()))
+        return None, None
+    current = NOW() if now is None else now
+    return max(0.0, reset - current) + RATE_LIMIT_RESET_MARGIN, "X-RateLimit-Reset"
 
 
-def classify_api_error(error, attempt, max_attempts, path):
+def classify_api_error(error, attempt, max_attempts, path, uniform=None, now=None, remaining_rate_budget=None):
     if isinstance(error, urllib.error.HTTPError):
         try:
-            if attempt == max_attempts - 1 or not (is_retryable_http(error.code) or is_github_rate_limit(error)):
+            rate_limited = is_rate_limit_http(error)
+            if attempt == max_attempts - 1 or not (is_retryable_http(error.code) or rate_limited):
                 log_api_failure(path, error)
                 return None
-            return f"HTTP {error.code}", api_retry_delay(error)
+            retry_after, source = api_retry_delay(error, now=now)
+            if rate_limited:
+                budget = RATE_LIMIT_BUDGET if remaining_rate_budget is None else remaining_rate_budget
+                cap = min(budget, RATE_LIMIT_CAP)
+                if retry_after is not None and retry_after > cap:
+                    log_api_failure(path, error, detail=f"wait={retry_after:.0f}s exceeds budget={cap:.0f}s")
+                    return None
+                delay = backoff_delay(attempt, retry_after=retry_after, uniform=uniform, cap=RATE_LIMIT_CAP)
+                if delay > cap:
+                    log_api_failure(path, error, detail=f"wait={delay:.0f}s exceeds budget={cap:.0f}s")
+                    return None
+                reason = f"HTTP {error.code} ({source}, wait {retry_after:.0f}s)" if source else f"HTTP {error.code} (rate limit)"
+                return reason, delay, True
+            return f"HTTP {error.code}", backoff_delay(attempt, retry_after=retry_after, uniform=uniform), False
         finally:
             close_quietly(error)
     if is_local_fs_error(error) or attempt == max_attempts - 1:
         return None
-    return type(error).__name__, None
+    return type(error).__name__, backoff_delay(attempt, uniform=uniform), False
 
 
 def classify_signed_url_error(url, generation, error, attempt, max_attempts):
@@ -433,25 +517,29 @@ def token():
     return value
 
 
-def api_request(path):
+def api_request(path, accept="application/vnd.github+json"):
     return urllib.request.Request(f"{API}{path}", headers={
-        "Authorization": f"Bearer {token()}", "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token()}", "Accept": accept,
         "User-Agent": f"ardia-engine-ci ({REPO})", "X-GitHub-Api-Version": "2022-11-28"})
 
 
-def api(path, sleep=None, uniform=None):
+def api(path, sleep=None, uniform=None, now=None):
     wait = SLEEP if sleep is None else sleep
     request = api_request(path)
+    rate_budget = RATE_LIMIT_BUDGET
     for attempt in range(API_ATTEMPTS):
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 return json.load(response)
         except TRANSIENT_ERRORS as error:
-            outcome = classify_api_error(error, attempt, API_ATTEMPTS, path)
+            outcome = classify_api_error(
+                error, attempt, API_ATTEMPTS, path, uniform=uniform, now=now, remaining_rate_budget=rate_budget
+            )
             if outcome is None:
                 raise
-            reason, retry_after = outcome
-        delay = backoff_delay(attempt, retry_after=retry_after, uniform=uniform)
+            reason, delay, rate_limited = outcome
+            if rate_limited:
+                rate_budget -= delay
         log_retry(f"api {path}", attempt, API_ATTEMPTS, reason, delay)
         wait(delay)
 
@@ -530,11 +618,12 @@ class SignedUrl:
             return False
 
 
-def redirect_location(artifact, sleep=None, uniform=None):
+def redirect_location(artifact, sleep=None, uniform=None, now=None):
     wait = SLEEP if sleep is None else sleep
     opener = urllib.request.build_opener(NoRedirect)
-    path = f"/repos/{REPO}/actions/artifacts/{artifact['id']}/zip"
-    request = api_request(path)
+    path = artifact.get("path") or f"/repos/{REPO}/actions/artifacts/{artifact['id']}/zip"
+    request = api_request(path, "application/octet-stream" if "/releases/assets/" in path else "application/vnd.github+json")
+    rate_budget = RATE_LIMIT_BUDGET
     for attempt in range(API_ATTEMPTS):
         try:
             response = opener.open(request, timeout=60)
@@ -547,11 +636,14 @@ def redirect_location(artifact, sleep=None, uniform=None):
                 if not location:
                     sys.exit(f"artifact_store: {artifact['name']} redirected without a Location header")
                 return location
-            outcome = classify_api_error(error, attempt, API_ATTEMPTS, path)
+            outcome = classify_api_error(
+                error, attempt, API_ATTEMPTS, path, uniform=uniform, now=now, remaining_rate_budget=rate_budget
+            )
             if outcome is None:
                 raise
-            reason, retry_after = outcome
-        delay = backoff_delay(attempt, retry_after=retry_after, uniform=uniform)
+            reason, delay, rate_limited = outcome
+            if rate_limited:
+                rate_budget -= delay
         log_retry(f"redirect {artifact['name']}", attempt, API_ATTEMPTS, reason, delay)
         wait(delay)
 
@@ -677,9 +769,9 @@ def ranged_download(url, tmp, sleep=None, uniform=None):
     except OSError as error:
         raise LocalFilesystemError(error) from error
     spans = [(start, min(start + CHUNK, size) - 1) for start in range(0, size, CHUNK)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=STREAMS_PER_FILE) as pool:
+    with worker_pool(STREAMS_PER_FILE) as pool:
         for future in [pool.submit(fetch_range, url, tmp.fileno(), a, b, sleep, uniform) for a, b in spans]:
-            future.result()
+            result_of(future)
 
 
 class RangeReader(io.RawIOBase):
@@ -717,7 +809,7 @@ class RangeReader(io.RawIOBase):
             if block not in self.blocks:
                 end = min(block + self.block_size, self.size) - 1
                 self.blocks[block] = self.pool.submit(fetch_range, self.url, None, block, end)
-        data = memoryview(self.blocks[start].result())
+        data = memoryview(result_of(self.blocks[start]))
         chunk = data[self.offset - start:self.offset - start + len(buffer)]
         buffer[:len(chunk)] = chunk
         self.offset += len(chunk)
@@ -773,7 +865,7 @@ def download(artifact, dest):
         with io.BufferedReader(RangeReader(url, size, shared_pool)) as source:
             extract(source, artifact, dest, digests=digests)
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=STREAMS_PER_FILE) as pool:
+        with worker_pool(STREAMS_PER_FILE) as pool:
             with io.BufferedReader(RangeReader(url, size, pool)) as source:
                 extract(source, artifact, dest, digests=digests)
     run_id = (artifact.get("workflow_run") or {}).get("id", "unknown")
@@ -1163,8 +1255,7 @@ class StreamUnpacker:
     def finish(self):
         with self.lock:
             threads = list(self.threads)
-        for thread in threads:
-            thread.join()
+        join_all(threads)
         with self.lock:
             if self.error is not None:
                 raise self.error
@@ -1176,8 +1267,7 @@ class StreamUnpacker:
         self._terminate_procs()
         with self.lock:
             threads = list(self.threads)
-        for thread in threads:
-            thread.join()
+        join_all(threads)
         clear_unpack_root(self.root, self.parts)
 
 
@@ -1264,18 +1354,19 @@ def fetch_snapshot_parts(index, parts, branch, reusable=None, digests_by_folder=
     fatal_error = None
     recoverable_errors = []
     part_workers = PARALLEL_PARTS_STREAMING if unpacker is not None else PARALLEL_PARTS
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_STREAMS) as stream_pool, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=part_workers) as pool:
+    with worker_pool(MAX_CONCURRENT_STREAMS) as stream_pool, worker_pool(part_workers) as pool:
         futures = {
             pool.submit(fetch_part_with_pool, fetch_artifact, key, dest, branch, stream_pool): (folder, key, dest)
             for folder, key, dest in to_fetch
         }
-        for future in concurrent.futures.as_completed(futures):
+        for future in completed(futures):
             folder, key, dest = futures[future]
             try:
-                part_digests = future.result()
+                part_digests = future.result(timeout=0)
             except concurrent.futures.CancelledError:
                 continue
+            except KeyboardInterrupt:
+                raise
             except BaseException as error:
                 shutil.rmtree(dest, ignore_errors=True)
                 if reusable is not None:
@@ -1296,6 +1387,8 @@ def fetch_snapshot_parts(index, parts, branch, reusable=None, digests_by_folder=
                 if unpacker is not None and fatal_error is None and not recoverable_errors:
                     try:
                         unpacker.on_part_ready(folder, dest, part_digests)
+                    except KeyboardInterrupt:
+                        raise
                     except BaseException as error:
                         for pending in futures:
                             pending.cancel()
@@ -1314,8 +1407,7 @@ def fetch_parts(index_file, parts, branch):
     jobs = [(f"base-{i}", key, parts / f"base-{i}") for i, key in enumerate(index["base"]["keys"], 1)]
     jobs += [(PART_DIRS[part], index[part]["key"], parts / PART_DIRS[part]) for part in ("overlay", "out", "listing")]
     digests_by_folder = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_STREAMS) as stream_pool, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
+    with worker_pool(MAX_CONCURRENT_STREAMS) as stream_pool, worker_pool(PARALLEL_PARTS) as pool:
         futures = [
             (folder, pool.submit(fetch_part_with_pool, fetch, key, dest, branch, stream_pool))
             for folder, key, dest in jobs
@@ -1323,7 +1415,9 @@ def fetch_parts(index_file, parts, branch):
         first_error = None
         for folder, future in futures:
             try:
-                digests_by_folder[folder] = future.result()
+                digests_by_folder[folder] = result_of(future)
+            except KeyboardInterrupt:
+                raise
             except BaseException as error:
                 if first_error is None:
                     first_error = error
@@ -1504,4 +1598,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGINT)

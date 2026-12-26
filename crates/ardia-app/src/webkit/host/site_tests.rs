@@ -63,3 +63,49 @@ fn webkit_external_app_answer_after_native_commit_before_queued_cleanup_neither_
             .is_none()
     );
 }
+
+#[test]
+fn every_open_webkit_page_of_the_site_is_told() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _offering = crate::race_lab::offer_webkit();
+    let world = crate::tab_lifecycle::tests::World::new(3);
+    let state = world.app.store().snapshot();
+    let profile = state.engine_profile(&state.profile_order[0]);
+    let mut there = world.hidden[..2].to_vec();
+    for tab in &there {
+        crate::race_lab::set_webkit_page_url(tab, Some("https://permission.example/inbox"));
+    }
+    crate::race_lab::set_webkit_page_url(&world.hidden[2], Some("https://other.example/"));
+    let mut told = world
+        .app
+        .webkit_tabs_on(&profile, "https://permission.example");
+    told.sort();
+    there.sort();
+    assert_eq!(told, there);
+    assert!(
+        world
+            .app
+            .webkit_tabs_on("Another", "https://permission.example")
+            .is_empty()
+    );
+    let _ = crate::race_lab::take_webkit_permissions("https://permission.example");
+    ardia_webkit::site_answers::note(
+        &profile,
+        "https://permission.example",
+        ardia_webkit::site_answers::NOTIFICATIONS,
+        Some(true),
+    );
+    world
+        .app
+        .webkit_answers_changed(&profile, "https://permission.example");
+    let mut heard = crate::race_lab::take_webkit_permissions("https://permission.example");
+    heard.sort();
+    let all: Vec<_> = there
+        .iter()
+        .map(|tab| (tab.clone(), "granted".to_owned()))
+        .collect();
+    assert_eq!(heard, all);
+    for tab in &world.hidden {
+        crate::race_lab::set_webkit_page_url(tab, None);
+    }
+}

@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{EngineProfileId, EngineTabId, ExtensionInstallPrompt, ServiceEvent};
+use ardia_state::platform::PlatformProfile;
 use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, BrowserState, ProfileId, WindowId};
 use ardia_ui::host_data::ExtensionItem;
-use ardia_ui::platform_copy::{PLATFORM, Platform};
 use ardia_ui::popovers::toast::{
     PASSWORD_APP_COPY, PASSWORD_APP_DISMISS, PASSWORD_APP_OPEN, is_password_app_action,
     next_toast_id,
@@ -146,20 +146,21 @@ pub fn pairs_with_password_app(extension_id: &str) -> bool {
 }
 
 pub fn pairing_toast(now: i64, in_applications: bool) -> Toast {
-    pairing_toast_on(PLATFORM, now, in_applications)
+    pairing_toast_on(PlatformProfile::current(), now, in_applications)
 }
 
-pub fn pairing_toast_on(platform: Platform, now: i64, in_applications: bool) -> Toast {
-    let action = match platform {
-        Platform::Linux => PASSWORD_APP_COPY.to_owned(),
-        _ => format!("{PASSWORD_APP_OPEN}{ONE_PASSWORD_APP}"),
+pub fn pairing_toast_on(profile: PlatformProfile, now: i64, in_applications: bool) -> Toast {
+    let action = if profile.capabilities.password_app_pairs_by_command() {
+        PASSWORD_APP_COPY.to_owned()
+    } else {
+        format!("{PASSWORD_APP_OPEN}{ONE_PASSWORD_APP}")
     };
     Toast {
         id: next_toast_id(),
         kind: ToastKind::Info,
         message: format!(
             "{PAIRING_TITLE}\n{}",
-            pairing_steps_on(platform, in_applications)
+            pairing_steps_on(profile.platform, in_applications)
         ),
         action: Some(action),
         icon: Some(ICON.to_owned()),
@@ -457,8 +458,8 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::platform::Platform;
     use ardia_ui::popovers::toast::{title_lines, toast_buttons};
-    use ardia_ui::settings::extras::LINUX_ALLOWED_BROWSERS;
     use serde_json::json;
 
     const ONE_PASSWORD: &str = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
@@ -522,7 +523,7 @@ mod tests {
 
     #[test]
     fn the_toast_reads_and_acts_like_the_old_one() {
-        let toast = pairing_toast_on(Platform::Mac, 5, true);
+        let toast = pairing_toast_on(PlatformProfile::for_os(Platform::Mac), 5, true);
         let action = toast.action.clone().expect("an action");
         assert_eq!(
             toast_buttons(&action),
@@ -540,16 +541,24 @@ mod tests {
             toast.message,
             "Connect to the 1Password app\nThe 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
         );
-        assert!(
-            pairing_toast_on(Platform::Mac, 5, false)
-                .message
-                .contains("Move Ardia to your Applications folder")
+        assert_eq!(
+            pairing_toast_on(PlatformProfile::for_os(Platform::Mac), 5, false).message,
+            "Connect to the 1Password app\nThe 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia."
         );
+        for in_applications in [true, false] {
+            let mac = pairing_toast_on(PlatformProfile::for_os(Platform::Mac), 5, in_applications);
+            let windows = pairing_toast_on(
+                PlatformProfile::for_os(Platform::Windows),
+                5,
+                in_applications,
+            );
+            assert_eq!((windows.message, windows.action), (mac.message, mac.action));
+        }
     }
 
     #[test]
     fn on_linux_the_toast_copies_the_allowed_browsers_command() {
-        let toast = pairing_toast_on(Platform::Linux, 5, false);
+        let toast = pairing_toast_on(PlatformProfile::for_os(Platform::Linux), 5, false);
         let action = toast.action.clone().expect("an action");
         assert_eq!(
             toast_buttons(&action),
@@ -560,9 +569,10 @@ mod tests {
         );
         assert_eq!(title_lines(&toast), Some(1));
         assert_eq!(toast.expires_at, None, "sticky");
-        assert!(toast.message.starts_with(PAIRING_TITLE));
-        assert!(toast.message.contains(LINUX_ALLOWED_BROWSERS));
-        assert!(!toast.message.contains("Applications folder"));
+        assert_eq!(
+            toast.message,
+            "Connect to the 1Password app\nThe 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer. On Linux, 1Password trusts a browser once its name, ardia, is in /etc/1password/custom_allowed_browsers. Copy the command, run it in a terminal, then quit and reopen 1Password."
+        );
     }
 
     #[test]

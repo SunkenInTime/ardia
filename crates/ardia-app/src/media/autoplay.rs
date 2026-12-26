@@ -38,10 +38,6 @@ fn autoplay_decision(settings: &Value, everywhere: bool) -> AutoplayDecision {
     }
 }
 
-pub fn autoplay_blocked(settings: &Value, everywhere: bool) -> bool {
-    autoplay_decision(settings, everywhere).blocked
-}
-
 const AUTOPLAY_CAPACITY: usize = 64;
 type AutoplayLookup = Shared<BoxFuture<'static, AutoplayDecision>>;
 type AutoplaySlot = Arc<OnceLock<AutoplayLookup>>;
@@ -229,6 +225,21 @@ mod tests {
             from_sync: true,
         });
         world.pump();
+    }
+
+    #[test]
+    fn a_blocked_site_blocks_autoplay_like_the_old_hello_answer() {
+        let blocks = |settings: &Value, everywhere| autoplay_decision(settings, everywhere).blocked;
+        let blocked =
+            json!({ "settings": { "autoplay": { "value": "block", "isDefault": false } } });
+        assert!(blocks(&blocked, false));
+        let allowed = json!({ "autoplay": { "value": "allow", "isDefault": false } });
+        assert!(!blocks(&allowed, true));
+        let default = json!({ "autoplay": { "value": "allow", "isDefault": true } });
+        assert!(blocks(&default, true));
+        assert!(!blocks(&default, false));
+        assert!(blocks(&json!(null), true));
+        assert!(!blocks(&json!(null), false));
     }
 
     #[test]

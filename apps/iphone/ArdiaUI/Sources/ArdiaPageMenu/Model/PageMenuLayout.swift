@@ -45,7 +45,7 @@ nonisolated public enum PageMenuLayout {
     guard facts.isWebPage else { return [] }
     var rows: [PageMenuRow] = [.copyLinkAsMarkdown]
     if facts.offersPasswords { rows.append(.fillPassword) }
-    if facts.hasApp { rows.append(.openInApp) }
+    rows.append(.openInApp)
     if facts.offersDefaultBrowser { rows.append(.openInDefaultBrowser) }
     if facts.summarizeOffered, !facts.isLoading { rows.append(.summarize) }
     if !facts.isPrivate, case .paired(let devices, _) = facts.sync {

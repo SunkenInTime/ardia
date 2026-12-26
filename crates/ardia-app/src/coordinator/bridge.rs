@@ -55,6 +55,13 @@ pub enum LeaveState {
     Asking,
     Prompting,
     Confirmed,
+    Agreed { document: i32 },
+}
+
+impl LeaveState {
+    pub(crate) fn may_close(self) -> bool {
+        matches!(self, Self::Confirmed | Self::Agreed { .. })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -127,7 +134,7 @@ pub(crate) struct EngineTabState {
     pub devtools_open: bool,
     pub devtools_tool: Option<ardia_ui::DevToolsTool>,
     pub new_tab: bool,
-    pub theme_stale: bool,
+    pub theme: crate::page_theme::PageTheme,
     pub home: super::TabHomeState,
     pub first_page: FirstPage,
     pub opened_here: Option<crate::stopped_loads::OpenedHere>,
@@ -216,7 +223,14 @@ impl Bridge {
     pub(crate) fn take_theme_stale(&mut self, tab: &TabId) -> bool {
         self.tab_runtime
             .get_mut(tab)
-            .is_some_and(|runtime| std::mem::take(&mut runtime.engine.theme_stale))
+            .is_some_and(|runtime| std::mem::take(&mut runtime.engine.theme.stale))
+    }
+
+    pub(crate) fn leave_page_theme(&mut self, tab: &TabId) {
+        if let Some(runtime) = self.tab_runtime.get_mut(tab) {
+            runtime.engine.theme.stale = false;
+            runtime.engine.theme.drop_picture();
+        }
     }
 }
 
@@ -229,6 +243,34 @@ pub(crate) struct EscapeFacts {
 }
 
 impl Bridge {
+    pub(crate) fn frames_page(&self, window: &WindowId, page: EngineTabId) -> bool {
+        let listed = self.tabs.by_right(&page);
+        let mut frames = self.page_slots.get(window).into_iter().flatten();
+        frames.any(|(tab, _)| Some(tab) == listed)
+    }
+
+    pub(crate) fn page_holes_closed(&self, window: &WindowId) -> bool {
+        let wanted = self.page_holes.get(window);
+        let mut placed = self.placed_slots.get(window).into_iter().flatten();
+        placed.all(|(page, slot)| {
+            let slot = match slot {
+                crate::reconcile::SlotPlacement::Hidden => return true,
+                crate::reconcile::SlotPlacement::Pending { attempts, .. } => return *attempts == 0,
+                crate::reconcile::SlotPlacement::Placed(slot) => slot,
+            };
+            let tab = self.tabs.by_right(page);
+            slot.holes.iter().all(|open| {
+                let mut holes = wanted.into_iter().flatten();
+                holes.any(|(cut, hole)| Some(cut) == tab && hole == open)
+            })
+        })
+    }
+
+    pub(crate) fn asks_in(&self, frames: &[(TabId, Rect)]) -> bool {
+        let asking = self.asking_tab.as_ref();
+        frames.iter().any(|(tab, _)| Some(tab) == asking)
+    }
+
     pub(crate) fn mark_chrome_recoverable(&mut self, window: WindowId, recoverable: bool) {
         if recoverable {
             self.chrome_recoverable.insert(window.clone());
@@ -283,6 +325,7 @@ pub struct Bridge {
     pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
+    pub(crate) offered_plain_clicks: HashSet<EngineTabId>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) little_downloads:
         HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
@@ -292,6 +335,7 @@ pub struct Bridge {
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
+    pub(crate) open_link_pages: crate::peek_links::open_pages::OpenPages,
     pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
@@ -309,6 +353,7 @@ pub struct Bridge {
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub(crate) busy_adoption_retry: bool,
+    pub(crate) asking_tab: Option<TabId>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub(crate) relaunch: Option<crate::relaunch::RelaunchTarget>,
     pub(crate) gpu_access: crate::gpu_access::GpuAccess,
@@ -340,6 +385,7 @@ pub struct Bridge {
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
     pub(crate) downloads_shown: HashSet<(String, bool)>,
+    pub(crate) downloads_panel_batches: HashMap<(WindowId, ProfileId), f64>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
@@ -364,13 +410,16 @@ pub struct Bridge {
     pub(crate) focused_link_frames: crate::maps::SharedMap<TabId, String>,
     pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
+    pub(crate) leaving_pages: crate::leaving_pages::LeavingPages,
     pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
+    pub open_questions: HashMap<EngineTabId, super::leaving::OpenQuestion>,
     pub strays: HashMap<WindowId, EngineTabId>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
     pub gpui_requested: HashSet<WindowId>,
+    pub(crate) placed_windows: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,
@@ -384,6 +433,7 @@ pub struct Bridge {
     pub toolbar_snapshots: HashMap<WindowId, (Option<TabId>, ExtensionList)>,
     pub snapshots_pending: HashSet<WindowId>,
     pub popups: HashMap<WindowId, crate::extensions::PopupEntry>,
+    pub(crate) popup_heights: HashMap<WindowId, crate::extensions::popup_height::PopupHeight>,
     pub popup_tabs: HashMap<EngineTabId, WindowId>,
     pub engine_made_unshown: HashSet<WindowId>,
     pub strip_tabs: HashMap<EngineTabId, EngineWindowId>,
@@ -417,9 +467,9 @@ pub struct Bridge {
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
     pub window_failures: HashMap<WindowId, u32>,
     pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
-    pub menu_signature: Option<u64>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub(crate) pin_links: HashMap<u64, (crate::links::LinkTab, Vec<crate::links::Batch>)>,
+    pub(crate) pin_splits: HashMap<u64, ardia_state::splits::SplitSide>,
     pub pin_moves: Vec<futures::channel::oneshot::Sender<()>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,

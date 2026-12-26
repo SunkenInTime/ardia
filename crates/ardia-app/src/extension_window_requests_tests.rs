@@ -6,7 +6,9 @@ use crate::extension_windows::tests::{
     act, engine_tab, extension_calls, new_tab, new_window, settle, sidebar_engine_tabs, world_on,
 };
 use ardia_engine::mock::MockCall;
-use ardia_engine::{EngineBackend, EngineEvent, MockBrowserEngine, TabOffer, WindowCommand};
+use ardia_engine::{
+    BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, TabOffer, WindowCommand,
+};
 use ardia_state::model::TabPin;
 
 fn world(presents: bool) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
@@ -764,6 +766,95 @@ fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
         Some(WindowKind::Incognito)
     );
     assert!(failures_since(&engine, since).is_empty());
+}
+
+fn create_private(request: &str, profile: EngineProfileId) -> ExtensionWindowRequest {
+    ExtensionWindowRequest::CreateWindow {
+        request: request.into(),
+        tabs: Vec::new(),
+        urls: Vec::new(),
+        focused: true,
+        state: ExtensionWindowState::Normal,
+        popup: false,
+        profile: Some(profile),
+        incognito: true,
+    }
+}
+
+fn add_profile(app: &AppCoordinator, name: &str) -> ProfileId {
+    app.dispatch_action(Action::CreateProfile {
+        name: name.into(),
+        color: None,
+        icon: None,
+    })
+    .unwrap()
+    .profile
+    .expect("a profile")
+}
+
+fn private_profile_in(engine: &MockBrowserEngine, folder: &str) -> EngineProfileId {
+    let original = engine.load_profile(folder).block().unwrap();
+    engine.off_the_record_profile(original).block().unwrap()
+}
+
+fn private_profile_of(
+    app: &AppCoordinator,
+    engine: &MockBrowserEngine,
+    profile: &ProfileId,
+) -> EngineProfileId {
+    let folder = app.store().snapshot().engine_profile(profile);
+    private_profile_in(engine, &crate::reconcile::chromium_profile_folder(&folder))
+}
+
+#[test]
+fn no_private_window_opens_without_a_known_profile() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, _) = world(true);
+    let gone = add_profile(&app, "Gone");
+    let deleted = private_profile_of(&app, &engine, &gone);
+    act(&app, Action::DeleteProfile { profile: gone });
+    let unlisted = private_profile_in(&engine, "Elsewhere");
+    let silent = EngineProfileId::from_raw(987_654).unwrap();
+    let before = windows(&app);
+    let since = engine.calls().len();
+    for (request, profile) in [("c1", deleted), ("c2", unlisted), ("c3", silent)] {
+        ask(&app, &engine, create_private(request, profile));
+    }
+    assert_eq!(windows(&app), before);
+    assert_eq!(
+        failures_since(&engine, since),
+        ["c1", "c2", "c3"].map(|request| (request.to_owned(), UNKNOWN_PROFILE.to_owned()))
+    );
+}
+
+#[test]
+fn a_private_window_stays_with_the_profiles_that_share_its_data() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, _) = world(true);
+    let work = add_profile(&app, "Work");
+    let home = add_profile(&app, "Home");
+    act(
+        &app,
+        Action::ShareProfileData {
+            profile: home.clone(),
+            with: work.clone(),
+        },
+    );
+    let shared = private_profile_of(&app, &engine, &home);
+    let last_active = app.store().snapshot().last_active_profile();
+    assert!(![&work, &home].contains(&&last_active));
+    let before = windows(&app);
+    let since = engine.calls().len();
+    ask(&app, &engine, create_private("c1", shared));
+    assert!(failures_since(&engine, since).is_empty());
+    let state = app.store().snapshot();
+    let opened: Vec<_> = windows(&app)
+        .into_iter()
+        .filter(|window| !before.contains(window))
+        .filter_map(|window| state.window(window.as_str()).cloned())
+        .map(|window| (window.kind, window.profile_id.incognito_original()))
+        .collect();
+    assert_eq!(opened, [(WindowKind::Incognito, work)]);
 }
 
 #[test]

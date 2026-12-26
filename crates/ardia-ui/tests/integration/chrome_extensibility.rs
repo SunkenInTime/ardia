@@ -3493,4 +3493,636 @@ fn a_footer_view_cannot_paint_outside_the_footer_while_the_profile_name_still_ca
     opened.settle(cx);
 }
 
+#[gpui::test]
+fn plugin_dock_panel_clips_square_children_paints_border_above_and_follows_liquid_glass(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let second = opened.new_tab(cx, "https://example.com/embedded");
+    opened
+        .host
+        .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    let source = MemorySource::new();
+    source.insert(
+        "panel.tsx",
+        r##"
+import { LiquidGlass, TabViewport } from "ardia/widgets";
+export default function Panel(props: { tabId: string }) {
+  return (
+    <div class="relative size-full bg-[#ff00ff]">
+      <LiquidGlass radius={10} />
+      <TabViewport tabId={props.tabId} class="size-full" />
+    </div>
+  );
+}
+"##,
+    );
+    let runtime = ShellRuntime::spawn(RuntimeConfig::memory(source).widgets(Arc::new(
+        ardia_ui::shell_widgets::plugin_widgets(&ardia_ui::shell_widgets::WidgetPolicy {
+            tab_viewport: true,
+            webview_origins: Vec::new(),
+        }),
+    )))
+    .expect("plugin runtime starts");
+    let view = cx.update(|cx| {
+        cx.new(|cx| {
+            ShellView::manual(
+                runtime.clone(),
+                MountSpec::new("panel.tsx").props(json!({ "tabId": second.as_str() })),
+                cx,
+            )
+        })
+    });
+    let handle = cx.update(|cx| {
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "clip-test".into(),
+                title: "Clip Test".into(),
+                owner: "plugin:clip-test".into(),
+                view: view.clone().into(),
+            },
+            cx,
+        )
+    });
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        let live = cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.flush(SHELL_TIMEOUT, cx);
+                view.snapshot().is_some() || view.failure().is_some()
+            })
+        });
+        opened.settle(cx);
+        if live {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the plugin dock view never rendered"
+        );
+    }
+    let failure = cx.read(|cx| view.read(cx).failure().map(|f| f.error.message.clone()));
+    assert_eq!(failure, None);
+    let previous_glass = ardia_ui::look::liquid_glass_available();
+    opened.visual(cx).set_composites_liquid_glass(true);
+    opened.visual(cx).set_composites_visual_effects(true);
+    cx.update_window(opened.handle.into(), |_, window, _| {
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
+    })
+    .expect("window updates");
+    ardia_ui::look::note_liquid_glass_available(true);
+    opened.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    opened.settle(cx);
+
+    let dock_bounds = opened.drawn(cx, "dock-rail-right");
+    let (has_clip_on_glass, border_above_clip, glass_in_dock_when_on, debug_info) = cx
+        .update_window(opened.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let dock_scaled = dock_bounds.scale(scale);
+            let scene = window.rendered_scene();
+            let clip = scene
+                .polychrome_sprites
+                .iter()
+                .find(|sprite| {
+                    sprite.tile.texture_id.index >= 0xF100_0000
+                        && sprite.bounds.origin.x >= dock_scaled.origin.x
+                        && sprite.bounds.right() <= dock_scaled.right()
+                })
+                .copied();
+            let border = scene.quads.iter().find(|quad| {
+                quad.bounds == dock_scaled
+                    && quad.border_widths.top.0 > 0.0
+                    && quad.corner_radii.bottom_left.0 > 0.0
+            });
+            let dock_glass = scene
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| {
+                    region.bounds.origin.x >= dock_scaled.origin.x
+                        && region.bounds.right() <= dock_scaled.right()
+                })
+                .count();
+            let info = format!(
+                "dock={dock_scaled:?} clip={:?} border={:?} sprites={} glass={}",
+                clip.map(|s| (s.order, s.bounds, s.corner_radii)),
+                border.map(|b| (b.order, b.bounds)),
+                scene.polychrome_sprites.len(),
+                dock_glass
+            );
+            (
+                clip.is_some_and(|sprite| {
+                    sprite.corner_radii.bottom_left.0 > 0.0
+                        && sprite.corner_radii.bottom_right.0 > 0.0
+                }),
+                clip.zip(border).is_some_and(|(c, b)| b.order > c.order),
+                dock_glass,
+                info,
+            )
+        })
+        .expect("window updates");
+    assert!(
+        has_clip_on_glass,
+        "dock plugin body must emit a GPU rounded clip group with bottom corners even when Liquid Glass is on ({debug_info})"
+    );
+    assert!(
+        border_above_clip,
+        "dock host border must paint at a higher draw order than clipped plugin children ({debug_info})"
+    );
+    assert!(
+        glass_in_dock_when_on >= 1,
+        "dock surface and LiquidGlass widget render native glass when Liquid Glass is enabled ({debug_info})"
+    );
+
+    opened.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "classic"),
+            from_sync: false,
+        },
+    );
+    opened.settle(cx);
+
+    let (has_clip_off_glass, glass_in_dock_when_off) = cx
+        .update_window(opened.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let dock_scaled = dock_bounds.scale(scale);
+            let scene = window.rendered_scene();
+            let has_clip = scene.polychrome_sprites.iter().any(|sprite| {
+                sprite.tile.texture_id.index >= 0xF100_0000
+                    && sprite.bounds.origin.x >= dock_scaled.origin.x
+                    && sprite.bounds.right() <= dock_scaled.right()
+                    && sprite.corner_radii.bottom_left.0 > 0.0
+            });
+            let dock_glass = scene
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| {
+                    region.bounds.origin.x >= dock_scaled.origin.x
+                        && region.bounds.right() <= dock_scaled.right()
+                })
+                .count();
+            (has_clip, dock_glass)
+        })
+        .expect("window updates");
+    assert!(
+        has_clip_off_glass,
+        "dock plugin body keeps GPU rounded clip when Liquid Glass is off"
+    );
+    assert_eq!(
+        glass_in_dock_when_off, 0,
+        "dock surface and LiquidGlass widget emit zero native glass regions when Liquid Glass is off"
+    );
+
+    ardia_ui::look::note_liquid_glass_available(previous_glass);
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    runtime.shutdown(Duration::from_secs(2));
+}
+
+struct DockBlank;
+
+impl Render for DockBlank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+#[gpui::test]
+fn plugin_dock_panel_can_be_closed_reopened_and_toggled_from_ui_and_command(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let right_handle = cx.update(|cx| {
+        let panel_view = cx.new(|_| DockBlank);
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "assistant".into(),
+                title: "Assistant".into(),
+                owner: "plugin:assistant".into(),
+                view: panel_view.into(),
+            },
+            cx,
+        )
+    });
+    let left_handle = cx.update(|cx| {
+        let panel_view = cx.new(|_| DockBlank);
+        chrome_slots::register_dock_panel(
+            DockEdge::Left,
+            DockPanel {
+                id: "notes".into(),
+                title: "Notes".into(),
+                owner: "plugin:notes".into(),
+                view: panel_view.into(),
+            },
+            cx,
+        )
+    });
+    opened.settle(cx);
+
+    assert!(opened.bounds(cx, "dock-rail-right").is_some());
+    assert!(opened.bounds(cx, "dock-rail-left").is_some());
+
+    let close_left = opened.drawn(cx, "dock-close-left");
+    opened
+        .visual(cx)
+        .simulate_click(close_left.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-left").is_none(),
+        "clicking dock-close-left collapses the left dock rail"
+    );
+    let toggle_left = opened.drawn(cx, "toolbar-dock-panel-left");
+    opened
+        .visual(cx)
+        .simulate_click(toggle_left.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-left").is_some(),
+        "clicking toolbar-dock-panel-left reopens a collapsed secondary dock rail"
+    );
+
+    let close_right = opened.drawn(cx, "dock-close-right");
+    opened
+        .visual(cx)
+        .simulate_click(close_right.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none(),
+        "clicking dock-close-right collapses the right dock rail"
+    );
+    let toggle_right = opened.drawn(cx, "toolbar-dock-panel-right");
+    opened
+        .visual(cx)
+        .simulate_click(toggle_right.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_some(),
+        "clicking toolbar-dock-panel-right reopens a collapsed right dock rail"
+    );
+
+    let run_toggle = |cx: &mut TestAppContext| {
+        cx.update_window(opened.handle.into(), |_, window, cx| {
+            window.dispatch_action(
+                Box::new(ardia_ui::keybindings::RunCommand {
+                    id: "toggleSidePanel".into(),
+                    shortcut_modifiers: None,
+                }),
+                cx,
+            );
+        })
+        .expect("window updates");
+        opened.settle(cx);
+    };
+    run_toggle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none()
+            && opened.bounds(cx, "dock-rail-left").is_none(),
+        "toggleSidePanel command closes all open dock rails"
+    );
+    run_toggle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_some()
+            && opened.bounds(cx, "dock-rail-left").is_some(),
+        "toggleSidePanel command reopens all collapsed dock rails"
+    );
+    cx.update(|cx| {
+        assert!(right_handle.dispose(cx));
+        assert!(left_handle.dispose(cx));
+    });
+}
+
+struct EscapingPluginView {
+    plugin_clicks: Arc<std::sync::atomic::AtomicUsize>,
+    cover: ardia_ui::window::layout::Rect,
+    local_glass: Option<ardia_ui::window::layout::Rect>,
+    direct_color: u32,
+    nested_color: u32,
+    tag: &'static str,
+}
+
+impl Render for EscapingPluginView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let direct_clicks = Arc::clone(&self.plugin_clicks);
+        let nested_clicks = Arc::clone(&self.plugin_clicks);
+        let rect = self.cover;
+        let direct_color = self.direct_color;
+        let nested_color = self.nested_color;
+        let glass_id = gpui::SharedString::from(format!("plugin-glass-{}", self.tag));
+        let glass_surface = if let Some(local) = self.local_glass {
+            ardia_ui::primitives::glass::glass_surface_styled(
+                div()
+                    .id(glass_id)
+                    .absolute()
+                    .left(px(local.x))
+                    .top(px(local.y))
+                    .w(px(local.w))
+                    .h(px(local.h))
+                    .rounded(px(12.0)),
+                gpui::GlassSurfaceStyle {
+                    tint: Some(gpui::hsla(0.0, 0.0, 0.2, 0.4)),
+                    style: gpui::LiquidGlassStyle::Regular,
+                },
+            )
+            .child(div().size_full().bg(gpui::rgb(0x445566)))
+            .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .relative()
+                .child(
+                    gpui::liquid_glass()
+                        .id(glass_id)
+                        .absolute()
+                        .inset_0()
+                        .corner_radius(px(12.0))
+                        .style(gpui::LiquidGlassStyle::Regular),
+                )
+                .into_any_element()
+        };
+        let high_deferred = gpui::deferred(
+            gpui::anchored()
+                .position(point(px(rect.x), px(rect.y)))
+                .child(
+                    div()
+                        .w(px(rect.w))
+                        .h(px(rect.h))
+                        .bg(gpui::rgb(direct_color))
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                            direct_clicks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        })
+                        .child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .position(point(px(rect.x), px(rect.y)))
+                                    .child(
+                                        div()
+                                            .w(px(rect.w))
+                                            .h(px(rect.h))
+                                            .bg(gpui::rgb(nested_color))
+                                            .occlude()
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                move |_, _, _| {
+                                                    nested_clicks.fetch_add(
+                                                        1,
+                                                        std::sync::atomic::Ordering::SeqCst,
+                                                    );
+                                                },
+                                            ),
+                                    ),
+                            )
+                            .with_priority(999),
+                        ),
+                ),
+        )
+        .with_priority(999);
+        div()
+            .size_full()
+            .relative()
+            .child(glass_surface)
+            .child(high_deferred)
+    }
+}
+
+#[gpui::test]
+fn plugin_glass_and_high_priority_deferred_stay_below_omnibox_across_slots(
+    cx: &mut TestAppContext,
+) {
+    let _clock = crate::common::SteppedClock::start();
+    let previous_glass = ardia_ui::look::liquid_glass_available();
+
+    let opened = Opened::open(cx, |_| {});
+    ardia_ui::look::note_liquid_glass_available(true);
+    opened.visual(cx).set_composites_liquid_glass(true);
+    opened.visual(cx).set_composites_visual_effects(true);
+    cx.update_window(opened.handle.into(), |_, window, _| {
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
+    })
+    .expect("window updates");
+    opened.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    opened.settle(cx);
+
+    let page_bounds = opened.drawn(cx, "page");
+    opened
+        .visual(cx)
+        .simulate_keystrokes(crate::common::primary_keys::FOCUS_URL);
+    opened.settle(cx);
+    opened.visual(cx).simulate_input("example.com");
+    opened.settle(cx);
+    let omni_bounds = opened.drawn(cx, "command-panel");
+    opened.visual(cx).simulate_keystrokes("escape");
+    opened.settle(cx);
+
+    let overlap = omni_bounds.intersect(&page_bounds);
+    let overlap_w = f32::from(overlap.size.width);
+    let overlap_h = f32::from(overlap.size.height);
+    assert!(
+        overlap_w > 40.0 && overlap_h > 16.0,
+        "omnibox must overlap content page: omni={omni_bounds:?} page={page_bounds:?}"
+    );
+    let inset_y = (overlap_h * 0.2).min(8.0);
+    let plugin_pill = ardia_ui::window::layout::Rect {
+        x: f32::from(overlap.origin.x) + 16.0,
+        y: f32::from(overlap.origin.y) + inset_y,
+        w: (overlap_w - 32.0).clamp(24.0, 260.0),
+        h: (overlap_h - 2.0 * inset_y).clamp(8.0, 48.0),
+    };
+    let local_pill = ardia_ui::window::layout::Rect {
+        x: plugin_pill.x - f32::from(page_bounds.origin.x),
+        y: plugin_pill.y - f32::from(page_bounds.origin.y),
+        w: plugin_pill.w,
+        h: plugin_pill.h,
+    };
+    let clicks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let content_view = cx.update(|cx| {
+        cx.new(|_| EscapingPluginView {
+            plugin_clicks: Arc::clone(&clicks),
+            cover: plugin_pill,
+            local_glass: Some(local_pill),
+            direct_color: 0xaa2244,
+            nested_color: 0xbb3355,
+            tag: "content",
+        })
+    });
+    let dock_view = cx.update(|cx| {
+        cx.new(|_| EscapingPluginView {
+            plugin_clicks: Arc::clone(&clicks),
+            cover: plugin_pill,
+            local_glass: None,
+            direct_color: 0xcc4466,
+            nested_color: 0xdd5577,
+            tag: "dock",
+        })
+    });
+    let toolbar_view = cx.update(|cx| {
+        cx.new(|_| EscapingPluginView {
+            plugin_clicks: Arc::clone(&clicks),
+            cover: plugin_pill,
+            local_glass: None,
+            direct_color: 0xee6688,
+            nested_color: 0xff7799,
+            tag: "toolbar",
+        })
+    });
+
+    let content_handle = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "plugin:pdf",
+                SlotId::ContentRoot,
+                Composition::Replace,
+                content_view.into(),
+            ),
+            cx,
+        )
+    });
+    let dock_handle = cx.update(|cx| {
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "pdf-outline".into(),
+                title: "Outline".into(),
+                owner: "plugin:pdf".into(),
+                view: dock_view.into(),
+            },
+            cx,
+        )
+    });
+    let toolbar_handle = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "plugin:pdf",
+                SlotId::ToolbarTrailing,
+                Composition::Append,
+                toolbar_view.into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+
+    let pill_center = point(
+        px(plugin_pill.x + plugin_pill.w * 0.5),
+        px(plugin_pill.y + plugin_pill.h * 0.5),
+    );
+    opened.visual(cx).update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scene = window.rendered_scene();
+        let scale = window.scale_factor();
+        let probe = Bounds {
+            origin: point(
+                gpui::ScaledPixels(f32::from(pill_center.x) * scale),
+                gpui::ScaledPixels(f32::from(pill_center.y) * scale),
+            ),
+            size: gpui::size(gpui::ScaledPixels(1.0), gpui::ScaledPixels(1.0)),
+        };
+        assert!(
+            scene
+                .composited_groups()
+                .iter()
+                .any(|group| group.glass.is_some() && group.bounds.intersects(&probe)),
+            "plugin NativeGlassSurface must be composited when no chrome overlay covers it"
+        );
+    });
+
+    opened
+        .visual(cx)
+        .simulate_keystrokes(crate::common::primary_keys::FOCUS_URL);
+    opened.settle(cx);
+    opened.visual(cx).simulate_input("example.com");
+    opened.settle(cx);
+    let omni = opened.drawn(cx, "command-panel");
+    assert!(omni.contains(&pill_center));
+
+    opened.visual(cx).update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scene = window.rendered_scene();
+        let scale = window.scale_factor();
+        let probe = Bounds {
+            origin: point(
+                gpui::ScaledPixels(f32::from(pill_center.x) * scale),
+                gpui::ScaledPixels(f32::from(pill_center.y) * scale),
+            ),
+            size: gpui::size(gpui::ScaledPixels(1.0), gpui::ScaledPixels(1.0)),
+        };
+        let omnibox_glass_order = scene
+            .liquid_glass_regions
+            .iter()
+            .filter(|region| region.visible_bounds().intersects(&probe))
+            .map(|region| region.order)
+            .max()
+            .expect("omnibox renders a liquid glass region");
+        let markers = [
+            ("content-direct", 0xaa2244),
+            ("content-nested", 0xbb3355),
+            ("dock-direct", 0xcc4466),
+            ("dock-nested", 0xdd5577),
+            ("toolbar-direct", 0xee6688),
+            ("toolbar-nested", 0xff7799),
+        ];
+        for (name, hex) in markers {
+            let color = gpui::Background::from(gpui::rgb(hex));
+            let matching: Vec<_> = scene
+                .quads
+                .iter()
+                .filter(|quad| quad.background == color && quad.bounds.intersects(&probe))
+                .collect();
+            assert!(
+                !matching.is_empty(),
+                "{name} deferred quad must be painted at the overlap so order and click isolation are actually exercised"
+            );
+            for quad in matching {
+                assert!(
+                    quad.order < omnibox_glass_order,
+                    "{name} deferred quad must paint below the omnibox"
+                );
+            }
+        }
+        assert!(
+            scene
+                .composited_groups()
+                .iter()
+                .all(|group| !(group.glass.is_some() && group.bounds.intersects(&probe))),
+            "plugin NativeGlassSurface covered by the omnibox must be fully occluded"
+        );
+    });
+
+    opened
+        .visual(cx)
+        .simulate_click(pill_center, Modifiers::none());
+    opened.settle(cx);
+    assert_eq!(
+        clicks.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "clicking inside the omnibox over plugin deferred overlays must never reach the plugin"
+    );
+
+    cx.update(|cx| {
+        assert!(content_handle.dispose(cx));
+        assert!(dock_handle.dispose(cx));
+        assert!(toolbar_handle.dispose(cx));
+    });
+    ardia_ui::look::note_liquid_glass_available(previous_glass);
+}
+
 mod customization;

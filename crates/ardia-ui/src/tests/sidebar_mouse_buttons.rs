@@ -158,6 +158,39 @@ fn presses_away_from_the_sidebar_or_with_the_setting_off_leave_the_profile_alone
 }
 
 #[gpui::test]
+fn the_side_buttons_go_through_an_open_command_bar_like_a_swipe(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    browser.patch(cx, SettingsPatch::new().set("newTabOpens", "commandBar"));
+    let bar_open = |browser: &Browser, cx: &mut TestAppContext| {
+        browser.view(cx, |view| view.panel().is_open())
+    };
+    for (button, expected) in [
+        (FORWARD, &order[1]),
+        (FORWARD, &order[2]),
+        (BACK, &order[1]),
+    ] {
+        browser.keys(cx, "cmd-t");
+        browser.redraw(cx);
+        assert!(bar_open(&browser, cx), "the command bar is open");
+        press(&browser, cx, button);
+        assert_eq!(&profile_of(&browser), expected, "{button:?}");
+        assert!(!bar_open(&browser, cx), "the switch closed the bar");
+    }
+}
+
+#[gpui::test]
+fn the_side_buttons_leave_the_command_bar_itself_alone(cx: &mut TestAppContext) {
+    let (browser, order) = three_profiles(cx);
+    browser.patch(cx, SettingsPatch::new().set("newTabOpens", "commandBar"));
+    browser.keys(cx, "cmd-t");
+    browser.redraw(cx);
+    let at = browser.drawn(cx, "command-panel").center();
+    press_over(&browser, cx, FORWARD, at, Modifiers::none());
+    assert_eq!(profile_of(&browser), order[0]);
+    assert!(browser.view(cx, |view| view.panel().is_open()));
+}
+
+#[gpui::test]
 fn presses_faster_than_a_frame_each_take_one_step(cx: &mut TestAppContext) {
     let sharing = sharing_on("mouse-button-burst");
     let (browser, order) = three_profiles(cx);

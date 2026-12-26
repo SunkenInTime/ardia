@@ -34,14 +34,14 @@ import Testing
       $0.translateOffered = true
       $0.translateLanguage = "English"
     }
-    #expect(PageMenuLayout.groups(for: page) == [[.copyLinkAsMarkdown, .siteSettings]])
+    #expect(PageMenuLayout.groups(for: page) == [[.copyLinkAsMarkdown, .openInApp, .siteSettings]])
     #expect(PageMenuLayout.closesMenu(.translate))
     #expect(facts().translateAsks)
   }
 
   @Test func siteSettingsRequireAWebHost() {
-    #expect(PageMenuLayout.groups(for: facts()) == [[.copyLinkAsMarkdown, .siteSettings]])
-    #expect(PageMenuLayout.groups(for: facts { $0.site.host = "" }) == [[.copyLinkAsMarkdown]])
+    #expect(PageMenuLayout.groups(for: facts()) == [[.copyLinkAsMarkdown, .openInApp, .siteSettings]])
+    #expect(PageMenuLayout.groups(for: facts { $0.site.host = "" }) == [[.copyLinkAsMarkdown, .openInApp]])
   }
 
   @Test func siteSettingsStayWithTheOriginalTabHostAndPrivacyMode() throws {
@@ -155,12 +155,14 @@ import Testing
     #expect(PageMenuLayout.runsAfterDismissal(.addToHomeScreen))
   }
 
-  @Test func openInAppPrecedesDefaultBrowserWhenThePageHasAnApp() {
-    #expect(!rows(facts()).contains(.openInApp))
-    let groups = PageMenuLayout.groups(for: facts { $0.hasApp = true; $0.offersDefaultBrowser = true })
+  @Test func openInAppShowsForAllWebPagesAndPrecedesDefaultBrowser() {
+    #expect(rows(facts()).contains(.openInApp))
+    #expect(rows(facts { $0.hasApp = false }).contains(.openInApp))
+    let groups = PageMenuLayout.groups(for: facts { $0.hasApp = false; $0.offersDefaultBrowser = true })
     #expect(groups == [[.copyLinkAsMarkdown, .openInApp, .openInDefaultBrowser, .siteSettings]])
-    #expect(rows(facts { $0.hasApp = true; $0.isPrivate = true }).contains(.openInApp))
+    #expect(rows(facts { $0.hasApp = false; $0.isPrivate = true }).contains(.openInApp))
     #expect(!rows(facts { $0.hasApp = true; $0.isWebPage = false }).contains(.openInApp))
+    #expect(!rows(facts { $0.hasApp = false; $0.isWebPage = false }).contains(.openInApp))
     #expect(PageMenuLayout.closesMenu(.openInApp))
   }
 
@@ -193,7 +195,7 @@ import Testing
   @Test func readingListRowFollowsWhetherThePageIsSaved() {
     #expect(!PageMenuLayout.groups(for: facts()).flatMap(\.self).contains(.readingList(isSaved: false)))
     let add = PageMenuLayout.groups(for: facts { $0.readingList = .offered(isSaved: false) }).flatMap(\.self)
-    #expect(add == [.copyLinkAsMarkdown, .readingList(isSaved: false), .siteSettings])
+    #expect(add == [.copyLinkAsMarkdown, .openInApp, .readingList(isSaved: false), .siteSettings])
     #expect(PageMenuRow.readingList(isSaved: false).title == "Add to Reading List")
     let remove = PageMenuLayout.groups(for: facts { $0.readingList = .offered(isSaved: true) }).flatMap(\.self)
     #expect(remove.contains(.readingList(isSaved: true)))
@@ -229,6 +231,7 @@ import Testing
     }
     #expect(PageMenuLayout.groups(for: page) == [[
       .copyLinkAsMarkdown,
+      .openInApp,
       .readingList(isSaved: false),
       .hideDistractingItems,
       .siteSettings,

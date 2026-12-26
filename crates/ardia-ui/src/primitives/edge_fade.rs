@@ -8,14 +8,12 @@ use crate::scale::px;
 pub const EDGE_FADE_WIDTH: f32 = 88.0;
 pub const EDGE_FADE_FLOOR: f32 = 0.25;
 pub const EDGE_FADE_LEAD_FLOOR: f32 = 0.0;
-pub const EDGE_FADE_ONSET: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeFadeLook {
     pub width: f32,
     pub floor: f32,
     pub lead_floor: f32,
-    pub onset: f32,
 }
 
 impl Default for EdgeFadeLook {
@@ -24,7 +22,6 @@ impl Default for EdgeFadeLook {
             width: EDGE_FADE_WIDTH,
             floor: EDGE_FADE_FLOOR,
             lead_floor: EDGE_FADE_LEAD_FLOOR,
-            onset: EDGE_FADE_ONSET,
         }
     }
 }
@@ -211,7 +208,6 @@ impl Element for ScrollEdges {
 
 pub struct EdgeFade {
     child: AnyElement,
-    look: EdgeFadeLook,
     vertical: bool,
     start: f32,
     end: f32,
@@ -221,7 +217,6 @@ pub struct EdgeFade {
 pub fn edge_fade(child: impl IntoElement, start: f32, end: f32, clipped_lead: f32) -> EdgeFade {
     EdgeFade {
         child: child.into_any_element(),
-        look: EdgeFadeLook::default(),
         vertical: false,
         start,
         end,
@@ -230,11 +225,6 @@ pub fn edge_fade(child: impl IntoElement, start: f32, end: f32, clipped_lead: f3
 }
 
 impl EdgeFade {
-    pub fn look(mut self, look: EdgeFadeLook) -> Self {
-        self.look = look;
-        self
-    }
-
     pub fn vertical(mut self) -> Self {
         self.vertical = true;
         self
@@ -307,8 +297,9 @@ impl Element for EdgeFade {
         cx: &mut App,
     ) {
         let (lead, trail) = self.edges();
-        let lead = self.look.mask(self.shown(bounds), lead, self.start);
-        let trail = self.look.mask(bounds, trail, self.end);
+        let look = EdgeFadeLook::default();
+        let lead = look.mask(self.shown(bounds), lead, self.start);
+        let trail = look.mask(bounds, trail, self.end);
         let child = &mut self.child;
         let mut paint_trail = |window: &mut Window, cx: &mut App| match trail {
             Some(mask) => window.with_fade_mask(mask, |window| child.paint(window, cx)),

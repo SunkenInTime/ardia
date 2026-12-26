@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GATE_ROWS, fmt, gateVerdict, roundProblems, roundsProblems, rowVerdict, signed, verdictTable } from "./gate-verdict.mjs";
+import { GATE_ROWS, fmt, gateVerdict, missingWindowMarks, roundProblems, roundsProblems, rowVerdict, signed, verdictTable } from "./gate-verdict.mjs";
 
 const side = (values) => ({ values });
 const round = (control, candidate) => ({ control: side(control), candidate: side(candidate) });
@@ -76,6 +76,35 @@ test("a row with one surviving sample makes the round invalid, it doesn't pass",
   const r = complete();
   r.session[0].tabSwitch = r.session[0].tabSwitch.map((x, i) => (i ? NaN : x));
   assert.deepEqual(roundProblems(r), ["session 0: 1 of 16 tab switches"]);
+});
+
+test("a launch without a mark says what the bench kept about it", () => {
+  const r = complete();
+  r.launch[2] = { ...r.launch[2], withContent: NaN, missing: "frames its windows drew: 203; app.log in /out/missing/launch-2" };
+  r.launch[3] = { ...r.launch[3], withContent: null };
+  assert.deepEqual(roundProblems(r), ["launch 2 is missing a time (frames its windows drew: 203; app.log in /out/missing/launch-2)", "launch 3 is missing a time"]);
+});
+
+test("a new window without a mark is named beside the verdict and doesn't make its round invalid", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-verdict-"));
+  try {
+    const bad = complete();
+    const missing = "frames its windows drew: 203; app.log in /out/missing/windows-1-w3";
+    bad.windows[1].newWindow[3] = { ...win, missing };
+    bad.session[0].newWindow[2] = { ...win, missing };
+    const notes = ["round 1, candidate: session 0, new window 2 never marked its interface", "round 1, candidate: windows 1, new window 3 never marked its interface"].map((note) => `${note} (${missing})`);
+    assert.deepEqual(roundProblems(bad), []);
+    assert.deepEqual(missingWindowMarks([{ control: complete(), candidate: bad }]), notes);
+    assert.deepEqual(missingWindowMarks([{ control: null, candidate: { windows: "x", session: [null], quick: [{ newWindow: [null, { missing }] }] } }]), [`round 1, candidate: quick 0, new window 1 never marked its interface (${missing})`]);
+    for (const [label, results] of [["old", complete()], ["rc", bad]]) {
+      mkdirSync(join(dir, "r1", label), { recursive: true });
+      writeFileSync(join(dir, "r1", label, "results.json"), JSON.stringify(results));
+    }
+    const cli = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "gate-verdict.mjs"), "--control", "old", "--candidate", "rc", join(dir, "r1")], { encoding: "utf8" });
+    assert.deepEqual(cli.stdout.split("\n").filter((line) => line.startsWith("note: ")), notes.map((note) => `note: ${note}`), cli.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a missing phase, run or idle window, a part-only session, or too few launches makes the round invalid", () => {

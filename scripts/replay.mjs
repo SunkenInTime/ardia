@@ -32,7 +32,7 @@ const env = telemetryEnv();
 const auth = { Authorization: `Bearer ${env.REPLAYS_TOKEN}` };
 
 const [[first, last] = []] = await clickhouse(
-  `SELECT toString(min(toDate(timestamp))), toString(max(toDate(timestamp))) FROM telemetry.events WHERE session_id = '${session}'`,
+  `SELECT toString(min(toDate(timestamp))), toString(max(toDate(timestamp))) FROM telemetry.events WHERE event = '$replay_chunk' AND session_id = '${session}'`,
 );
 const days = new Set();
 const start = new Date(`${first && first !== "1970-01-01" ? first : new Date().toISOString().slice(0, 10)}T00:00:00Z`);

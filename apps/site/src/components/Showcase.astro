@@ -6,7 +6,9 @@ import Plate from "./Plate.astro";
 import DemoNotes from "./DemoNotes.astro";
 import windowShot from "../assets/shots/window.webp";
 import sidebarTop from "../assets/demo/story-sidebar-top.webp";
+import sidebarTopPlain from "../assets/demo/story-sidebar-top-1x.webp";
 import sidebarBottom from "../assets/demo/story-sidebar-bottom.webp";
+import sidebarBottomPlain from "../assets/demo/story-sidebar-bottom-1x.webp";
 
 const fullPage = /\/try\/?$/.test(Astro.url.pathname);
 const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`;
@@ -25,8 +27,8 @@ const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`
             />
             {!fullPage && (
               <div class="sidebar-still" aria-hidden="true">
-                <img src={sidebarTop.src} alt="" width={sidebarTop.width} height={sidebarTop.height} decoding="async" />
-                <img src={sidebarBottom.src} alt="" width={sidebarBottom.width} height={sidebarBottom.height} decoding="async" />
+                <img src={sidebarTop.src} srcset={`${sidebarTopPlain.src} 1x, ${sidebarTop.src} 2x`} alt="" width={sidebarTop.width} height={sidebarTop.height} decoding="async" />
+                <img src={sidebarBottom.src} srcset={`${sidebarBottomPlain.src} 1x, ${sidebarBottom.src} 2x`} alt="" width={sidebarBottom.width} height={sidebarBottom.height} decoding="async" />
               </div>
             )}
           </div>

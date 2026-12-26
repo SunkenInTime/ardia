@@ -22,18 +22,6 @@ nonisolated public enum SearchInput {
     clamp(text.trimmingCharacters(in: .whitespacesAndNewlines), toUTF8: longestQuery)
   }
 
-  public static func pasted(_ text: String) -> String {
-    let capped = clamp(text, toUTF8: longestPaste)
-    let lines = capped.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    let joined: String
-    if lines.count > 1, lines.allSatisfy({ !$0.contains(" ") }), lines.first.map(looksLikeAddress) == true {
-      joined = lines.joined()
-    } else {
-      joined = lines.joined(separator: " ")
-    }
-    return clamp(joined, toUTF8: longestQuery)
-  }
-
   public static func isBlocked(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
     let cleaned = String(trimmed.unicodeScalars.filter { !$0.properties.isWhitespace && $0.properties.generalCategory != .format })
@@ -49,10 +37,11 @@ nonisolated public enum SearchInput {
 
   public static func suggestable(_ text: String, isAddress: Bool) -> String? {
     var query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if query.hasPrefix("?") { query = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
+    let isSearch = query.hasPrefix("?")
+    if isSearch { query = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
     guard !query.isEmpty, query.count <= longestSuggestQuery, !isBlocked(query), !namesBang(query) else { return nil }
     if isAddress, !isPublicAddress(query) { return nil }
-    return query
+    return isSearch ? "?" + query : query
   }
 
   static func namesBang(_ text: String) -> Bool {

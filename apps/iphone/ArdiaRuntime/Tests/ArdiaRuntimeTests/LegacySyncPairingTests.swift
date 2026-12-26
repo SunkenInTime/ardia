@@ -127,6 +127,10 @@ struct LegacySyncPairingTests {
     #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     LegacySyncPairing.clearRetiring(directory: sync)
     #expect(try LegacySyncPairing.retiring(directory: sync).isEmpty)
+    let full = (0..<SyncStopping.mostGhosts).map { "old\($0)" }
+    try JSONEncoder().encode(LegacySyncPairing.RetireList(deviceIds: full)).write(to: sync.appending(path: LegacySyncPairing.retireFile))
+    try writeExpo(try expoMeta(retiring: Self.retiringId, outOfSync: true))
+    #expect(try migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId, Self.retiringId] + full.suffix(14).reversed()))
   }
 
   @Test("A key of the wrong size or an unknown subfolder cannot be trusted")

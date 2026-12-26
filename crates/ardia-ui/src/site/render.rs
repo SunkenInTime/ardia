@@ -370,7 +370,11 @@ pub fn popover_layer(
     };
     let owner = gpui::SharedString::from(format!("site-panel-owner:{}", tab.id.as_str()));
     let element = div().id(owner).absolute().inset_0().child(element);
-    Some(deferred(element).with_priority(2).into_any_element())
+    Some(
+        deferred(element)
+            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY)
+            .into_any_element(),
+    )
 }
 
 pub fn fades_when_closed(popover: &Popover) -> bool {

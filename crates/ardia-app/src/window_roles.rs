@@ -59,14 +59,6 @@ pub fn utility_layer(floating_window_open: bool) -> WindowLayer {
     }
 }
 
-pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {
-    crate::host_window::keep_above_other_apps(window)
-}
-
-pub fn toggle_keep_on_top(window: &mut gpui::Window) -> Option<bool> {
-    crate::host_window::toggle_keep_on_top(window)
-}
-
 pub fn utility_keeps_on_top(
     kind: UtilityWindowKind,
     kept_on_top: bool,
@@ -91,12 +83,8 @@ pub fn utility_level(
     (current != wanted).then_some(wanted)
 }
 
-fn floats_above_other_apps(window: &mut gpui::Window) -> bool {
-    crate::host_window::floats_above_other_apps(window)
-}
-
 fn settle_utility_level(window: &mut gpui::Window, kind: UtilityWindowKind, floating: bool) {
-    crate::popup_host::with_bridge(|host| host.settle_utility(window, kind, floating));
+    crate::host_window::settle_utility_level(window, kind, floating);
 }
 
 thread_local! {
@@ -131,7 +119,8 @@ pub fn mark_browser_window(
             if let Some(native) = crate::window_frames::utility_native(native_window) {
                 describe_browser_window(native, kind);
             }
-            layer == WindowLayer::AboveOtherApps && keep_above_other_apps(native_window)
+            layer == WindowLayer::AboveOtherApps
+                && crate::host_window::keep_above_other_apps(native_window)
         })
         .unwrap_or(false);
     if kept {
@@ -164,7 +153,9 @@ fn browser_windows(coordinator: &AppCoordinator) -> Vec<gpui::AnyWindowHandle> {
 pub fn floating_browser_open(coordinator: &AppCoordinator, cx: &mut gpui::App) -> bool {
     browser_windows(coordinator).into_iter().any(|handle| {
         handle
-            .update(cx, |_, window, _| floats_above_other_apps(window))
+            .update(cx, |_, window, _| {
+                crate::host_window::floats_above_other_apps(window)
+            })
             .unwrap_or(false)
     })
 }

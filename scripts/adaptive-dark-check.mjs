@@ -68,7 +68,7 @@ let instance, control, page;
 try {
   writeGpuiAccess(data);
   const session = gpuiSeedSession(url, { appearance: "dark", adaptiveDarkMode: false, warnBeforeQuitting: false });
-  instance = await launch(app, { data, port: await freePort(), js: "none", ready: false, onboarded: true, session });
+  instance = await launch(app, { data, port: await freePort(), onboarded: true, session });
   control = await GpuiControl.open(data, { timeoutMs: 60000 });
   page = await instance.page(t => t.url === url && t.title === "Chat reactions", { timeout: 30000 });
   const bounds = await page.eval(`(async () => {

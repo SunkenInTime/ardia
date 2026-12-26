@@ -366,6 +366,75 @@ mod tests {
     }
 
     #[test]
+    fn the_viewed_space_follows_the_selected_tab_and_a_close_stays_in_its_space() {
+        let known = ["home", "work"].map(str::to_owned);
+        for current in [None, Some("home"), Some("work")] {
+            for steps in 0..8usize.pow(4) {
+                let mut lc = TabLifecycle::new(LifecyclePolicy::mobile());
+                lc.apply(TabCommand::SetSpaceFilter {
+                    filter: SpaceFilter {
+                        current: current.map(str::to_owned),
+                        default_id: Some("home".into()),
+                        known: known.to_vec(),
+                    },
+                    now: 0,
+                });
+                for (at, (id, space)) in [("h1", 0), ("w1", 1), ("h2", 0), ("w2", 1)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    lc.apply(TabCommand::Open(OpenTab {
+                        id: id.into(),
+                        scope: TabScope::Regular,
+                        after: None,
+                        space_id: Some(known[space].clone()),
+                        selecting: at % 2 == 1,
+                        now: 1,
+                    }));
+                }
+                for at in 0..4u32 {
+                    let now = i64::from(at) + 10;
+                    let selected = lc.selected_id.clone();
+                    let command = match steps / 8usize.pow(at) % 8 {
+                        op @ 0..4 => TabCommand::Select {
+                            id: Some(["h1", "w1", "h2", "w2"][op].into()),
+                            now,
+                        },
+                        4 => TabCommand::Close {
+                            ids: selected.iter().cloned().collect(),
+                            scope: TabScope::Regular,
+                            undoable: true,
+                            now,
+                        },
+                        5 => TabCommand::ReopenLast { now },
+                        op => TabCommand::SetSpaceFilter {
+                            filter: SpaceFilter {
+                                current: current.map(|_| known[op - 6].clone()),
+                                ..lc.space_filter.clone()
+                            },
+                            now,
+                        },
+                    };
+                    let closes = matches!(command, TabCommand::Close { .. });
+                    let before = selected.and_then(|id| lc.find(&id).cloned());
+                    lc.apply(command);
+                    assert_invariants(&lc);
+                    let shown = lc.selected_id.as_deref().and_then(|id| lc.find(id));
+                    if let Some(shown) = shown {
+                        assert!(lc.space_filter.belongs(shown.space_id.as_ref()));
+                    }
+                    if closes
+                        && let Some(before) = before
+                        && lc.open.iter().any(|tab| tab.space_id == before.space_id)
+                    {
+                        assert_eq!(shown.unwrap().space_id, before.space_id);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn batch_close_with_earlier_tabs_removed_uses_surviving_gap() {
         for (policy, expected) in [
             (LifecyclePolicy::desktop(), "b"),

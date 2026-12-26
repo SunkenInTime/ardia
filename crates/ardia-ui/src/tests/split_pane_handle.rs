@@ -1568,6 +1568,19 @@ fn a_stacked_pane_gives_the_empty_toolbar_row_back_to_the_page(cx: &mut TestAppC
                 .bounds(cx, selector("toolbar-pane-split", &lower))
                 .unwrap();
             assert!(inset >= f64::from(f32::from(menu.bottom() - pane.top()) * scale) - 1.0);
+            if gpui::BorderStyle::CONTINUOUS_EXTENT > 1.0 {
+                with_win(&b, cx, |window, _| {
+                    let scene = window.rendered_scene();
+                    assert!(
+                        !scene.polychrome_sprites.iter().any(|sprite| {
+                            sprite.bounds == pane.scale(scale)
+                                && sprite.corner_radii.top_right.0 > 0.0
+                                && gpui::rounded_clip_group(scene, sprite.tile.texture_id).is_some()
+                        }),
+                        "a circular pane clip cuts into the lower toolbar curve"
+                    );
+                });
+            }
         }
     }
 }
@@ -1625,6 +1638,95 @@ fn the_handle_opens_the_split_menu_and_closes_its_pane(cx: &mut TestAppContext) 
     let counts = sharing.taken();
     assert_eq!(Sharing::count_of(&counts, "split_pane_closes"), 1);
     assert_eq!(Sharing::count_of(&counts, USES), 0);
+}
+
+#[gpui::test]
+fn a_handle_fades_only_where_the_page_shows_through_it(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (browser, first, second) = toolbarless_split(cx, "addressBar", "sidebar");
+    for (platform, fades) in [
+        (Platform::Mac, true),
+        (Platform::Windows, false),
+        (Platform::Linux, false),
+    ] {
+        cx.update(|cx| crate::platform::set(platform, cx));
+        hover_pane(&browser, cx, 0);
+        assert!(on_screen(&browser, cx, "pane-handle", &first));
+        let other = pane_centre(&browser, cx, 1);
+        move_to(&browser, cx, other, None);
+        browser.redraw(cx);
+        assert_eq!(
+            on_screen(&browser, cx, "pane-handle", &first),
+            fades,
+            "{platform:?}: a hole cut in the page shows blank behind a fading handle"
+        );
+        assert!(on_screen(&browser, cx, "pane-handle", &second));
+        browser.settle_split_motion(cx);
+    }
+}
+
+#[gpui::test]
+fn a_page_that_takes_the_pointer_itself_still_shows_its_panes_handle(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (browser, first, second) = toolbarless_split(cx, "addressBar", "sidebar");
+    for (index, tab) in [&first, &second].into_iter().enumerate() {
+        let view = handle_of(0x1000 * (index + 1));
+        browser.host.set_native_views(tab.clone(), Some(view), None);
+    }
+    browser.redraw(cx);
+    let window = browser.handle.into();
+    let [left, right] = [0, 1].map(|index| {
+        let at = pane_centre(&browser, cx, index);
+        cx.hit_test_native_view(window, at)
+            .expect("a page takes the pointer")
+    });
+    assert_ne!(left, right);
+    let crosses = |cx: &mut TestAppContext, view: Option<gpui::NativeViewId>| {
+        browser
+            .visual(cx)
+            .simulate_event(gpui::NativeViewPointerEvent {
+                page: view.map(gpui::HoveredPage::View),
+            });
+        browser.settle_split_motion(cx);
+    };
+    let leaves_the_window = |cx: &mut TestAppContext| {
+        browser
+            .visual(cx)
+            .simulate_event(gpui::MouseExitEvent::default());
+        browser.settle_split_motion(cx);
+    };
+    let shown = |cx: &mut TestAppContext| {
+        [&first, &second].map(|tab| on_screen(&browser, cx, "pane-handle", tab))
+    };
+
+    assert_eq!(shown(cx), [false, false]);
+    crosses(cx, Some(left));
+    assert_eq!(shown(cx), [true, false]);
+    leaves_the_window(cx);
+    assert_eq!(
+        shown(cx),
+        [true, false],
+        "a late exit keeps the page's handle"
+    );
+    crosses(cx, Some(right));
+    assert_eq!(shown(cx), [false, true]);
+
+    let handle = browser.drawn(cx, selector("pane-handle", &second));
+    assert_eq!(cx.hit_test_native_view(window, handle.center()), None);
+    crosses(cx, None);
+    move_to(&browser, cx, handle.center(), None);
+    browser.settle_split_motion(cx);
+    assert_eq!(
+        shown(cx),
+        [false, true],
+        "the pointer on the handle keeps it"
+    );
+
+    leaves_the_window(cx);
+    assert_eq!(shown(cx), [false, false]);
+    crosses(cx, Some(left));
+    crosses(cx, None);
+    assert_eq!(shown(cx), [false, false]);
 }
 
 #[gpui::test]

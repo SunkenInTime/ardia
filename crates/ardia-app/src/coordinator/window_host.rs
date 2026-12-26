@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use ardia_engine::desktop::{private_original, wire_profile_name};
 use ardia_engine::{
     BrowserEngine, CastRoute, EngineBackend, EngineProfileId, EngineTabId, EngineWindowId,
     NativeView, NativeViewHandle, NativeWindow,
@@ -10,6 +11,11 @@ use ardia_ui::HostTabView;
 
 use super::{AppCoordinator, HostedWindow, Owner, Presentation, platform};
 use crate::maps::ProfileOwner;
+
+fn is_private_name_of(name: &str, folder: &str) -> bool {
+    let folder = crate::reconcile::chromium_profile_folder(folder);
+    private_original(name) == Some(wire_profile_name(&folder))
+}
 
 impl AppCoordinator {
     pub fn follow_platform_focus(&self, window: Option<&WindowId>) {
@@ -114,6 +120,7 @@ impl AppCoordinator {
             return Some(Owner {
                 owner,
                 certain: true,
+                matched: true,
             });
         }
         let info = self.engine()?.profile_info(engine_profile).ok()?;
@@ -121,25 +128,33 @@ impl AppCoordinator {
             return None;
         }
         let state = self.store.snapshot();
-        let Some(original) = self.private_original(&state, &info.path) else {
+        let Some((original, certain)) = self.private_original(&state, &info.path) else {
             log::info!("{engine_profile} is private, but its own profile isn't known yet");
             return Some(Owner {
                 owner: ProfileOwner::Private(state.last_active_profile()),
                 certain: false,
+                matched: false,
             });
         };
         let owner = ProfileOwner::Private(original);
-        self.bridge
-            .lock()
-            .profiles
-            .note_owner(engine_profile, owner.clone());
+        if certain {
+            self.bridge
+                .lock()
+                .profiles
+                .note_owner(engine_profile, owner.clone());
+        }
         Some(Owner {
             owner,
-            certain: true,
+            certain,
+            matched: true,
         })
     }
 
-    fn private_original(&self, state: &ardia_state::BrowserState, path: &str) -> Option<ProfileId> {
+    fn private_original(
+        &self,
+        state: &ardia_state::BrowserState,
+        path: &str,
+    ) -> Option<(ProfileId, bool)> {
         if path.is_empty() {
             return None;
         }
@@ -153,7 +168,7 @@ impl AppCoordinator {
                 (!own.is_empty() && private.starts_with(&own)).then(|| (own.len(), profile.clone()))
             })
             .max_by_key(|(length, _)| *length)
-            .map(|(_, profile)| profile);
+            .map(|(_, profile)| (profile, true));
         by_path.or_else(|| {
             let names: Vec<&std::ffi::OsStr> = [
                 private.file_name(),
@@ -162,19 +177,28 @@ impl AppCoordinator {
             .into_iter()
             .flatten()
             .collect();
-            state
+            let matches: Vec<&ProfileId> = state
                 .profile_order
                 .iter()
                 .filter(|profile| !profile.is_incognito())
-                .find(|profile| {
+                .filter(|profile| {
                     let folder = state.engine_profile(profile);
                     let chromium = crate::reconcile::chromium_profile_folder(&folder);
-                    names.iter().any(|name| {
-                        *name == std::ffi::OsStr::new(&folder)
-                            || *name == std::ffi::OsStr::new(&chromium)
-                    })
+                    is_private_name_of(path, &folder)
+                        || names.iter().any(|name| {
+                            *name == std::ffi::OsStr::new(&folder)
+                                || *name == std::ffi::OsStr::new(&chromium)
+                        })
                 })
-                .cloned()
+                .collect();
+            let first = *matches.first()?;
+            let last_active = state.last_active_profile();
+            let chosen = if matches.contains(&&last_active) {
+                last_active
+            } else {
+                first.clone()
+            };
+            Some((chosen, matches.len() == 1))
         })
     }
 
@@ -271,14 +295,6 @@ impl AppCoordinator {
 
     pub fn should_focus_browser_window(&self, window: &WindowId) -> bool {
         self.window_presentation(window) == Presentation::Activate
-    }
-
-    pub fn present_window(&self, window: &WindowId) -> Presentation {
-        let presentation = self.window_presentation(window);
-        if presentation == Presentation::ShowInactive {
-            self.show_window_inactive(window);
-        }
-        presentation
     }
 
     pub fn host_alive(&self, window: &WindowId, host: HostedWindow) -> bool {
@@ -405,5 +421,42 @@ impl AppCoordinator {
             devtools_view,
             ..empty
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_private_name_belongs_to_the_profile_after_its_first_at_sign() {
+        for (name, folder) in [
+            ("private-1@", ""),
+            ("private-1@", "Default"),
+            ("private-1@Work", "Work"),
+            ("private-1@Work", "Profile Work"),
+            ("private-12@me@home", "me@home"),
+            ("private-3@@", "@"),
+        ] {
+            assert!(is_private_name_of(name, folder), "{name} {folder:?}");
+        }
+        for (name, folder) in [
+            ("private-1@Work", ""),
+            ("private-1@Work", "Workshop"),
+            ("private-1@me@home", "home"),
+            ("private-1@", "Work"),
+            ("me@Work", "Work"),
+            ("@Work", "Work"),
+            ("private-@Work", "Work"),
+            ("private-1a@Work", "Work"),
+            ("private-1", "Work"),
+            ("Work", "Work"),
+            ("", ""),
+            ("/Users/me@", ""),
+            ("/Users/me@home/Profile 1", "home/Profile 1"),
+            ("C:\\Users\\me@Work", "Work"),
+        ] {
+            assert!(!is_private_name_of(name, folder), "{name} {folder:?}");
+        }
     }
 }

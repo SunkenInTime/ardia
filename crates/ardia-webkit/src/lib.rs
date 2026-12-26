@@ -90,6 +90,7 @@ pub enum WebKitEvent {
         held: String,
         url: String,
         background: bool,
+        click: Option<u8>,
     },
     OpenUrl {
         url: String,

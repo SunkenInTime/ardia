@@ -195,7 +195,7 @@ const isCrash = (hours) => `event = '$exception' AND properties['source'] IN ('n
 const crashedOn = (versions, hours, builds) => `${isCrash(hours)}
   AND ${crashedVersionSql(CRASHED_LABEL, builds)} IN (${quoted(versions)})`;
 
-export const releasedSql = `SELECT DISTINCT app_version FROM telemetry.events WHERE timestamp >= now() - INTERVAL 60 DAY AND app_version != ''`;
+export const releasedSql = `SELECT DISTINCT app_version FROM telemetry.events WHERE event IN ('app_launched', '$exception') AND timestamp >= now() - INTERVAL 60 DAY AND app_version != ''`;
 
 export const relabelledSql = (versions, hours, builds) => `SELECT ${CRASHED_LABEL} AS label, ${crashedVersionSql(CRASHED_LABEL, builds)} AS ran, count(), uniqExact(distinct_id)
 FROM telemetry.events

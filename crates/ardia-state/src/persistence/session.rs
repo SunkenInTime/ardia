@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 mod unchanged;
+pub(crate) mod unlisted;
 
 pub const SESSION: &str = "session.json";
 const RECOVERY_SESSION: &str = "session-recovery.json";
@@ -65,6 +66,7 @@ pub struct SessionData {
     pub profile_order: Vec<ProfileId>,
     pub orphaned_profile_data: Vec<String>,
     pub data_to_delete: Vec<ProfileDataToDelete>,
+    pub deletions_wait: bool,
     pub settings: Settings,
     pub settings_meta: SettingsMeta,
     pub windows: IndexMap<WindowId, BrowserWindow>,
@@ -200,19 +202,19 @@ fn read_session(dir: &DataDir, name: &str) -> Result<Option<ReadSession>, &'stat
     upgraded(value).map(|(doc, from)| Some((doc, from, bytes)))
 }
 
-fn rows<T: DeserializeOwned>(
+fn rows<T: DeserializeOwned, C: FromIterator<T> + Default>(
     doc: &mut Map<String, Value>,
     key: &str,
     valid: fn(&Value) -> bool,
     dropped: &mut usize,
-) -> Vec<T> {
+) -> C {
     let list = match doc.shift_remove(key) {
         Some(Value::Array(list)) => list,
         Some(_) => {
             *dropped += 1;
-            return Vec::new();
+            return C::default();
         }
-        None => return Vec::new(),
+        None => return C::default(),
     };
     let total = list.len();
     let parsed: Vec<T> = list
@@ -221,7 +223,7 @@ fn rows<T: DeserializeOwned>(
         .filter_map(|row| serde_json::from_value(row).ok())
         .collect();
     *dropped += total - parsed.len();
-    parsed
+    parsed.into_iter().collect()
 }
 
 fn ids<T: From<String>>(doc: &mut Map<String, Value>, key: &str) -> Vec<T> {
@@ -301,26 +303,9 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     let profiles_raw = object(&mut doc, "profiles");
     let mut profiles = IndexMap::new();
     for (key, row) in profiles_raw {
-        let valid = crate::ids::is_own_id(&key)
-            && !ProfileId::new(&key).is_incognito()
-            && row
-                .get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| id == key && crate::ids::is_own_id(id))
-            && row.get("name").is_some_and(Value::is_string);
-        let cleared = row.get("theme").is_some_and(Value::is_null);
-        match serde_json::from_value::<Profile>(row)
-            .ok()
-            .filter(|_| valid)
-        {
-            Some(mut profile) => {
-                profile.theme_cleared = cleared;
-                profiles.insert(
-                    ProfileId::new(&key),
-                    profile
-                        .with_legacy_dots(legacy_icons)
-                        .with_own_looks_seeded(),
-                );
+        match Profile::from_saved(&key, row, legacy_icons) {
+            Some(profile) => {
+                profiles.insert(ProfileId::new(&key), profile);
             }
             None => dropped += 1,
         }
@@ -412,6 +397,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             doc.shift_remove("orphanedProfileData").as_ref(),
         ),
         data_to_delete: ProfileDataToDelete::rows(doc.shift_remove("profileDataToDelete")),
+        deletions_wait: false,
         settings,
         settings_meta,
         windows,
@@ -573,8 +559,12 @@ pub fn load<T>(
         newer_build: false,
         windows_realigned_to_auto_hide_tabs: 0,
     };
-    let prepared = |doc: Map<String, Value>| {
+    let prepared = |doc: Map<String, Value>, noted: Result<Option<Fields>, PersistError>| {
         let (mut data, dropped) = session_from_doc(doc, options);
+        data.deletions_wait = noted.is_err();
+        if let Ok(Some(noted)) = noted {
+            data.list_used_again(noted, dir);
+        }
         options.apply_launch_choice(&mut data);
         let realigned = if data.settings.restore_session {
             data.windows_against_auto_hide_tabs
@@ -613,7 +603,12 @@ pub fn load<T>(
         }
     }
     if let Some((source, doc, from, bytes)) = candidate {
-        let (value, lost, realigned) = prepared(doc);
+        let noted = match source {
+            SessionSource::Primary => unlisted::noted(dir),
+            _ => Ok(None),
+        };
+        files.unlisted.on_disk = matches!(noted, Ok(Some(_)));
+        let (value, lost, realigned) = prepared(doc, noted);
         report.source = source;
         report.from_version = Some(from);
         report.dropped_rows = lost;
@@ -633,7 +628,7 @@ pub fn load<T>(
         if (files.target_unusable || (!report.newer_build && report.problem.is_none()))
             && let Found::Usable(doc, _, _) = find(dir, RECOVERY_SESSION)
         {
-            let (value, lost, realigned) = prepared(doc);
+            let (value, lost, realigned) = prepared(doc, Ok(None));
             let source = SessionSource::Backup {
                 name: RECOVERY_SESSION.to_owned(),
                 age_days: 0,
@@ -654,7 +649,7 @@ pub fn load<T>(
         }
         if report.problem.is_some() || report.newer_build {
             for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
-                let (value, lost, realigned) = prepared(backup.doc);
+                let (value, lost, realigned) = prepared(backup.doc, Ok(None));
                 let source = SessionSource::Backup {
                     name: backup.name,
                     age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
@@ -706,6 +701,7 @@ pub struct SessionFiles {
     premigration: Option<String>,
     next_daily_check: Millis,
     written: crate::persistence::written::Written,
+    unlisted: unlisted::Unlisted,
 }
 
 impl SessionFiles {
@@ -722,6 +718,7 @@ impl SessionFiles {
             premigration: None,
             next_daily_check: 0,
             written: Default::default(),
+            unlisted: Default::default(),
         }
     }
 

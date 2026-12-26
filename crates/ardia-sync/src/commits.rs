@@ -12,6 +12,8 @@ use super::store::{
     CommitError, Effect, Entry, Head, HeadId, OpenError, Owed, Scopes, StoreHandle, Txn, new_sgen,
 };
 
+mod past_oversized;
+
 pub const SCOPE_GEN: &str = "scopeGen";
 const DOC_IDLE_MS: i64 = 5 * 60_000;
 pub const STALE_COMMITS: &str = "sync_stale_commits";
@@ -293,10 +295,6 @@ impl Writer {
 
     pub fn outside(&self) -> &Arc<EngineOutside> {
         &self.outside
-    }
-
-    pub fn problem(&self) -> Option<String> {
-        self.problem.as_ref().map(ToString::to_string)
     }
 
     pub fn at(&self) -> HeadId {
@@ -628,6 +626,7 @@ impl Writer {
             Err(CommitError::Unsynced(_)) => self.head().map(|head| head.id),
             Err(_) => None,
         };
+        self.settle_past_oversized(moved.is_some());
         if let Some(id) = moved {
             self.at = id;
             self.doc_saved_at = now_ms();

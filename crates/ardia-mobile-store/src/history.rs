@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, Row, Transaction, params};
 
 use crate::error::{StoreError, StoreResult};
+use crate::gone_pages::{Deleted, GonePages};
 use crate::rows::{ID_CHUNK, like_pattern};
 
 pub use ardia_browsing_core::history::{
@@ -223,8 +224,7 @@ pub fn page(
     let mut clauses: Vec<&str> = Vec::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
     if let Some(cursor) = before {
-        clauses.push("(visited_ms < ? OR (visited_ms = ? AND id < ?))");
-        values.push(cursor.visited_ms.into());
+        clauses.push("(visited_ms, id) < (?, ?)");
         values.push(cursor.visited_ms.into());
         values.push(cursor.id.into());
     }
@@ -249,54 +249,98 @@ pub fn delete_urls(
     tx: &Transaction<'_>,
     urls: &[String],
     space: Option<Option<&str>>,
-) -> StoreResult<u64> {
+) -> StoreResult<(u64, GonePages)> {
     let mut removed = 0u64;
+    let mut deleted = Deleted::default();
     for chunk in urls.chunks(ID_CHUNK) {
         let marks = vec!["?"; chunk.len()].join(",");
         let mut values: Vec<rusqlite::types::Value> =
             chunk.iter().map(|url| url.clone().into()).collect();
         let filter = match space {
-            None => String::new(),
-            Some(None) => " AND space_id IS NULL".to_owned(),
+            None => "",
+            Some(None) => " AND space_id IS NULL",
             Some(Some(space)) => {
                 values.push(space.to_owned().into());
-                " AND space_id = ?".to_owned()
+                " AND space_id = ?"
             }
         };
-        let changed = tx.execute(
-            &format!("DELETE FROM visits WHERE url IN ({marks}){filter}"),
+        removed = removed.saturating_add(deleted.delete(
+            tx,
+            &format!("url IN ({marks}){filter}"),
             rusqlite::params_from_iter(values),
-        )?;
-        removed = removed.saturating_add(u64::try_from(changed).unwrap_or(0));
+        )?);
     }
-    Ok(removed)
+    for url in urls {
+        deleted.asked(url, space.map(|space| space.map(str::to_owned)));
+    }
+    Ok((removed, deleted.without_visits_left(tx)?))
 }
 
-pub fn delete_visits(tx: &Transaction<'_>, ids: &[i64]) -> StoreResult<Vec<i64>> {
+fn site_of(url: &str) -> String {
+    if !keeps_url(url) {
+        return String::new();
+    }
+    let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
+    let authority = after_scheme.split(['/', '?', '#', '\\']).next();
+    let authority = authority.unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = if host.starts_with('[') {
+        host.split_inclusive(']').next()
+    } else {
+        host.split(':').next()
+    };
+    let host = host.unwrap_or_default().to_lowercase();
+    let host = host.trim_end_matches('.');
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
+}
+
+pub fn urls_of_site(conn: &Connection, url: &str) -> StoreResult<Vec<String>> {
+    let site = site_of(url);
+    let mut urls = vec![url.to_owned()];
+    if site.is_empty() {
+        return Ok(urls);
+    }
+    let mut statement = conn.prepare_cached("SELECT DISTINCT url FROM visits")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let visited: String = row.get(0)?;
+        if visited != url && site_of(&visited) == site {
+            urls.push(visited);
+        }
+    }
+    Ok(urls)
+}
+
+pub fn delete_visits(tx: &Transaction<'_>, ids: &[i64]) -> StoreResult<(Vec<i64>, GonePages)> {
     if ids.len() > MOST_DELETED_IDS {
         return Err(StoreError::Invalid("visit ids"));
     }
     let mut removed = Vec::new();
+    let mut deleted = Deleted::default();
     for id in ids {
-        let changed = tx
-            .prepare_cached("DELETE FROM visits WHERE id = ?1")?
-            .execute(params![id])?;
-        if changed > 0 {
+        if deleted.delete(tx, "id = ?1", params![id])? > 0 {
             removed.push(*id);
         }
     }
-    Ok(removed)
+    Ok((removed, deleted.without_visits_left(tx)?))
 }
 
-pub fn delete_range(tx: &Transaction<'_>, from_ms: i64, to_ms: i64) -> StoreResult<u64> {
+pub fn delete_range(
+    tx: &Transaction<'_>,
+    from_ms: i64,
+    to_ms: i64,
+) -> StoreResult<(u64, GonePages)> {
     if from_ms > to_ms {
         return Err(StoreError::Invalid("range"));
     }
-    let changed = tx.execute(
-        "DELETE FROM visits WHERE visited_ms >= ?1 AND visited_ms < ?2",
+    let mut deleted = Deleted::default();
+    let removed = deleted.delete(
+        tx,
+        "visited_ms >= ?1 AND visited_ms < ?2",
         params![from_ms, to_ms],
     )?;
-    Ok(u64::try_from(changed).unwrap_or(0))
+    Ok((removed, deleted.without_visits_left(tx)?))
 }
 
 pub fn delete_all(tx: &Transaction<'_>) -> StoreResult<u64> {

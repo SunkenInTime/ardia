@@ -1,0 +1,25 @@
+--- a/ui/ozone/platform/wayland/host/wayland_event_source.cc
++++ b/ui/ozone/platform/wayland/host/wayland_event_source.cc
+@@ -338,6 +338,11 @@
+     base::TimeTicks timestamp,
+     wl::EventDispatchPolicy dispatch_policy) {
+   bool focused = !!window;
++  if (pointer_scroll_data_ && !focused) {
++    OnPointerFrameEvent();
++  }
++  pointer_scroll_data_.reset();
++  pointer_scroll_data_set_.clear();
+   // Only wl_pointer.enter/leave reach here, so this tracks where the mouse
+   // really is even while a tablet tool has borrowed pointer focus.
+   wl_pointer_focused_window_ = focused ? window->AsWeakPtr() : nullptr;
+@@ -1186,6 +1191,10 @@
+ // arrive.
+ void WaylandEventSource::ProcessPointerScrollData() {
+   CHECK(pointer_scroll_data_, base::NotFatalUntil::M163);
++  if (!window_manager_->GetCurrentPointerFocusedWindow()) {
++    pointer_scroll_data_.reset();
++    return;
++  }
+   // While it does not make sense for a server to send axis source only,
+   // the protocol does not explicitly specify it's illegal. Just skip if
+   // that happens.

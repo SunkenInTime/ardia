@@ -6,6 +6,8 @@ use std::path::Path;
 #[path = "windows.rs"]
 mod windows;
 #[cfg(windows)]
+use windows::open_unlinked;
+#[cfg(windows)]
 pub use windows::opened_path;
 
 #[cfg(not(any(unix, windows)))]
@@ -18,9 +20,15 @@ pub fn is_link_error(error: &std::io::Error) -> bool {
 }
 
 pub(super) fn open(path: &Path, links: Links) -> std::io::Result<File> {
-    if links == Links::Refuse
-        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
+    match links {
+        Links::Follow => File::open(path),
+        Links::Refuse => open_unlinked(path),
+    }
+}
+
+#[cfg(not(windows))]
+fn open_unlinked(path: &Path) -> std::io::Result<File> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(std::io::Error::other("the path is a link"));
     }
     File::open(path)

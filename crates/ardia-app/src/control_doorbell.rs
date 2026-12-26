@@ -540,6 +540,8 @@ pub struct ControlGate {
     served_programs: AtomicBool,
     approvals_seen_ms: AtomicU64,
     approvals_changing: Mutex<()>,
+    #[cfg(test)]
+    refuses_threads: AtomicBool,
 }
 
 impl Default for ControlGate {
@@ -552,6 +554,8 @@ impl Default for ControlGate {
             served_programs: AtomicBool::new(false),
             approvals_seen_ms: AtomicU64::new(0),
             approvals_changing: Mutex::new(()),
+            #[cfg(test)]
+            refuses_threads: AtomicBool::new(false),
         }
     }
 }

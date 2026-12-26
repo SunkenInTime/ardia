@@ -33,10 +33,6 @@ pub fn read_manifest_text(dir: &Path) -> Option<String> {
     crate::plugins::folders::read_regular_capped(&dir.join(MANIFEST_FILE), MAX_MANIFEST_BYTES).ok()
 }
 
-pub fn is_v3_folder(dir: &Path) -> bool {
-    read_manifest_text(dir).is_some_and(|text| declares_v3(&text))
-}
-
 fn listed(root: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(root)
         .map(|dir| {
@@ -167,8 +163,7 @@ mod tests {
         assert_eq!(found[0].source, Source::Installed);
         assert_eq!(found[0].manifest.as_ref().unwrap().name, "Chat");
         assert!(found[1].manifest.as_ref().unwrap_err()[0].contains("folder's name"));
-        assert!(is_v3_folder(&roots[0].0.join("chat")));
-        assert!(!is_v3_folder(&roots[1].0.join("notes")));
+        assert!(load(&roots[1].0.join("notes"), "notes").is_none());
     }
 
     #[test]

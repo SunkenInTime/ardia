@@ -7,7 +7,7 @@ use crate::global_hotkey::{
 use ardia_state::{
     BrowserState, ProfileId,
     settings::Settings,
-    shortcuts::{Key, Platform, Shortcut},
+    shortcuts::{Key, Shortcut},
 };
 
 pub fn search_chord_in(shortcut: &Shortcut, codes: &mut impl KeyCodes) -> Option<Chord> {
@@ -34,7 +34,7 @@ pub fn wanted_search_in(
     if app_active {
         return None;
     }
-    let map = state.shortcut_map(Platform::current());
+    let map = state.current_shortcut_map();
     let shortcut = map.primary(SEARCH_COMMAND)?;
     search_chord_in(shortcut, codes)
 }

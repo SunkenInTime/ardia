@@ -135,7 +135,6 @@ export const bucket = (w: Pick<Window, "step" | "zone">) =>
 export const otelBucket = (w: Pick<Window, "step" | "zone">) =>
   `toUnixTimestamp(${w.step === "hour" ? "toStartOfHour" : "toStartOfDay"}(Timestamp, '${w.zone}')) * 1000`;
 
-export const dayBucket = "toUnixTimestamp(toStartOfDay(timestamp)) * 1000";
 export const otelDayBucket = "toUnixTimestamp(toStartOfDay(Timestamp, 'UTC')) * 1000";
 
 export const DAILY = `(event = 'daily_active' AND source = '${APP_SOURCES[0]}' AND ${prop("$lib")} = '${DAILY_LIB}' AND properties['$environment'] = 'production')`;

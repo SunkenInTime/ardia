@@ -97,8 +97,22 @@ impl Shell {
         );
     }
 
-    pub(super) fn note_app_active(coordinator: &AppCoordinator, active: bool) {
+    pub(super) fn ask_without_a_window(
+        _: &AppCoordinator,
+        _: DownloadsQuestion,
+        unanswerable: bool,
+        answer: impl FnOnce(DownloadsChoice) + 'static,
+    ) {
+        log::warn!("there's no window to ask about the downloads in");
+        answer(DownloadsChoice::unchosen(unanswerable));
+    }
+
+    pub(super) fn answer_dock_click(app: &AppCoordinator, cx: &mut App) {
+        app.answer_dock_click(cx, |_| true, || false);
+    }
+
+    pub(super) fn note_app_active(coordinator: &AppCoordinator, active: bool, in_front: bool) {
         crate::calendar::note_app_active(coordinator, active);
-        crate::global_hotkey::note_app_active(coordinator, active);
+        crate::global_hotkey::note_app_active(coordinator, in_front);
     }
 }

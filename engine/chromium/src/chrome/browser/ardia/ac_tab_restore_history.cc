@@ -243,6 +243,7 @@ class TabKeyBinding : public content::WebContentsObserver,
   Profile* profile() const {
     return Profile::FromBrowserContext(web_contents()->GetBrowserContext());
   }
+  const std::string& key() const { return key_; }
 
   void Resave() { SaveSoon(); }
 
@@ -498,6 +499,26 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
   base::ScopedObservation<ProfileManager, ProfileManagerObserver> profiles_{
       this};
 };
+
+}
+
+namespace tab_restore_internal {
+
+void ForgetTabHistories(Profile* profile,
+                        const base::flat_set<std::string>& keys) {
+  for (const std::string& key : keys) {
+    const bool open = std::ranges::any_of(
+        LiveBindings(), [&](const TabKeyBinding* binding) {
+          return binding->key() == key && binding->profile() == profile;
+        });
+    if (!open) {
+      TabHistoryFiles()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&DeleteTabHistory, TabHistoryDir(profile).AppendASCII(
+                                                base::HexEncode(key))));
+    }
+  }
+}
 
 }
 

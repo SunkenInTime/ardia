@@ -21,7 +21,7 @@ let fixtures = 0;
 
 function quietEnv(extra = {}) {
   const env = { ...process.env, ARDIA_AGENT_GUARDS: "1", ...extra };
-  for (const name of ["ARDIA_ALLOW_PUSH_TO_MAIN", "GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]) if (!(name in extra)) delete env[name];
+  if (!("ARDIA_ALLOW_PUSH_TO_MAIN" in extra)) delete env.ARDIA_ALLOW_PUSH_TO_MAIN;
   for (const [name, value] of Object.entries(extra)) if (value === undefined) delete env[name];
   return env;
 }

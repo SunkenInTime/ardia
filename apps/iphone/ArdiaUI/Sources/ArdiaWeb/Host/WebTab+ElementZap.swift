@@ -7,7 +7,7 @@ import WebKit
 
 extension WebTab {
   var zapHost: String? {
-    guard state.failure == nil, let url = webView?.url, NavigationPolicy.isWebPage(url) else { return nil }
+    guard state.failure == nil, let url = pageURL, NavigationPolicy.isWebPage(url) else { return nil }
     return url.host(percentEncoded: false)?.lowercased()
   }
 

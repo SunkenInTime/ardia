@@ -8,15 +8,56 @@ fn base_value(base: &[BaseEntry]) -> Value {
     serde_json::to_value(base).unwrap_or(Value::Array(Vec::new()))
 }
 
-pub fn load_folders(data_dir: &Path) -> HashMap<(String, String), Folder> {
-    let text = std::fs::read_to_string(data_dir.join(DOC)).unwrap_or_default();
-    let doc: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+fn valid_doc(bytes: &[u8]) -> bool {
+    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    obj.get("version")
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v > DOC_VERSION)
+        || obj.get("folders").is_some_and(Value::is_object)
+}
+
+pub fn load_folders(data_dir: &Path) -> std::io::Result<HashMap<(String, String), Folder>> {
+    use std::io::{Error, ErrorKind};
+    let path = data_dir.join(DOC);
+    match std::fs::File::open(&path) {
+        Ok(file) => {
+            if file.metadata()?.len() > MAX_DOC_BYTES {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "shared folders list exceeds size limit",
+                ));
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => return Err(error),
+        Err(_) => {}
+    }
+    let recovered = crate::state_files::read_recovering(
+        &path,
+        MAX_DOC_BYTES,
+        valid_doc,
+        crate::state_files::Restore::NowUnderCallersLock,
+    )?;
+    let doc: Value = match recovered.bytes {
+        Some(bytes) => serde_json::from_slice(&bytes)?,
+        None if recovered.primary_broken => {
+            return Err(Error::new(ErrorKind::InvalidData, "it is damaged"));
+        }
+        None => return Ok(HashMap::new()),
+    };
     if doc
         .get("version")
         .and_then(Value::as_u64)
         .is_some_and(|v| v > DOC_VERSION)
     {
-        return HashMap::new();
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "a newer version of Ardia wrote it",
+        ));
     }
     let mut out = HashMap::new();
     for (profile, by_key) in doc
@@ -53,7 +94,7 @@ pub fn load_folders(data_dir: &Path) -> HashMap<(String, String), Folder> {
             );
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn save_folders(
@@ -81,9 +122,20 @@ pub fn save_folders(
         .map(|(k, v)| (k, Value::Object(v)))
         .collect();
     let text = json!({"folders": folders, "version": DOC_VERSION}).to_string();
+    if text.len() as u64 > MAX_DOC_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "shared folders list exceeds size limit",
+        ));
+    }
     let target = data_dir.join(DOC);
-    let replace =
-        || ardia_fs::durable::replace(&target, text.as_bytes(), ardia_fs::durable::Options::PLAIN);
+    let replace = || {
+        ardia_fs::durable::replace(
+            &target,
+            text.as_bytes(),
+            ardia_fs::durable::Options::keeping_backup(valid_doc),
+        )
+    };
     match store {
         Some(store) => store.write_fenced(replace),
         None => replace(),

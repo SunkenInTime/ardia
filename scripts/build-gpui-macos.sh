@@ -59,7 +59,7 @@ Options:
   --require-ubo-seed   Fail unless the bundled uBlock Origin carries a precompiled filter seed the loader in
                        js/start.js takes (scripts/ubo/seed.mjs --check), so a new profile's first page
                        never waits for every default list to compile; ARDIA_REQUIRE_UBO_SEED=1 does the
-                       same. Release CI restores the seed Linux CI makes (.github/actions/ubo-seed-restore)
+                       same. Release CI restores the seed Linux CI makes (.github/actions/ubo-seed)
   --test-build         Build with the test-build feature, so a scratch copy honours test answers
                        such as ARDIA_TEST_REFUSAL_ANSWER; never for a copy anyone installs
   --out <dir>          Put Ardia.app in <dir> (default: target/gpui-app)
@@ -572,6 +572,13 @@ wait_or_prepare() {
   fi
 }
 
+seed_before_resource_jobs() (
+  [[ -z "${CI:-}" && -f "$repo/scripts/lib/warm-seed.sh" ]] || return 0
+  cd "$repo"
+  . scripts/lib/warm-seed.sh
+  ARDIA_WARM_PROFILE="${ARDIA_WARM_PROFILE:-$1}" ardia_warm_seed "$target_dir"
+)
+
 cargo_pid=""
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile${rust_target:+, $rust_target})"
@@ -607,6 +614,10 @@ if [[ $skip_build -eq 0 ]]; then
   deployment_target="${MACOSX_DEPLOYMENT_TARGET:-$(app_version_setting ARDIA_MIN_MACOS)}"
   [[ -n "$deployment_target" ]] || fail "version.env has no ARDIA_MIN_MACOS for the binaries to link for"
   if [[ $dry -eq 0 ]]; then
+    case "${rust_target:-native} $profile" in
+      "native debug") seed_before_resource_jobs test ;;
+      "native release") seed_before_resource_jobs release ;;
+    esac
     "${ubol_command[@]}" &
     ubol_pid=$!
     "${hsts_command[@]}" &
@@ -828,7 +839,7 @@ embed_ublock() {
   if [[ "$require_ubo_seed" == 1 ]]; then
     command -v node >/dev/null || fail "--require-ubo-seed checks the seed with node, and node is not on PATH"
     node "$repo/scripts/ubo/seed.mjs" --check --blocker "$extensions/ublock" >/dev/null \
-      || fail "the bundled uBlock Origin has no seed for this build; restore the seeded directory Linux CI saves (.github/actions/ubo-seed-restore) or seed it with scripts/ubo/seed.mjs"
+      || fail "the bundled uBlock Origin has no seed for this build; restore the seeded directory Linux CI saves (.github/actions/ubo-seed) or seed it with scripts/ubo/seed.mjs"
   fi
   (cd "$extensions/ublock" && find . -type f ! -path './_metadata/*' -print0 | LC_ALL=C sort -z \
     | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1) >"$extensions/ublock.fingerprint"

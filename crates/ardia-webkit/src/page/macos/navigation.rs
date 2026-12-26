@@ -1,6 +1,19 @@
 use super::*;
+use crate::permissions::{PERMISSION_DENY, PERMISSION_GRANT, PERMISSION_PROMPT};
 
 impl PageDelegate {
+    pub(super) fn finish_site_data_navigation(&self, navigation: Option<&WKNavigation>) -> bool {
+        let mut current = self.ivars().site_data_navigation.borrow_mut();
+        let matches = current
+            .as_deref()
+            .zip(navigation)
+            .is_some_and(|(current, finished)| std::ptr::eq(current, finished));
+        if matches {
+            current.take();
+        }
+        matches
+    }
+
     pub(super) fn open_window(
         &self,
         _web: &WKWebView,
@@ -25,7 +38,7 @@ impl PageDelegate {
             block_popup(self, _web, url, chosen == Disposition::Background);
             return None;
         }
-        self.spawn_popup(configuration, url, chosen)
+        self.spawn_popup(configuration, url, chosen, click_of(action, chosen))
     }
 
     fn spawn_popup(
@@ -33,6 +46,7 @@ impl PageDelegate {
         configuration: &WKWebViewConfiguration,
         url: String,
         chosen: Disposition,
+        click: Option<u8>,
     ) -> Option<Retained<WKWebView>> {
         let mtm = MainThreadMarker::new()?;
         let profile = self.ivars().profile.borrow().clone();
@@ -41,6 +55,7 @@ impl PageDelegate {
             held,
             url,
             background: chosen == Disposition::Background,
+            click,
         });
         Some(web)
     }
@@ -73,7 +88,8 @@ impl PageDelegate {
             .map(|s| s.to_string())
             .unwrap_or_default();
         if !popup_blocked(chosen, user_initiated(action)) {
-            return reply.give(self.spawn_popup(configuration, url, chosen));
+            let click = click_of(action, chosen);
+            return reply.give(self.spawn_popup(configuration, url, chosen, click));
         }
         let Some(origin) = popup_origin(web) else {
             block_popup(self, web, url, chosen == Disposition::Background);
@@ -81,7 +97,7 @@ impl PageDelegate {
         };
         let Some(coordinator) = crate::host::coordinator() else {
             if popups_allowed(self, web) {
-                return reply.give(self.spawn_popup(configuration, url, chosen));
+                return reply.give(self.spawn_popup(configuration, url, chosen, None));
             }
             block_popup(self, web, url, chosen == Disposition::Background);
             return reply.give(None);
@@ -148,7 +164,7 @@ fn finish_popup_decision(id: u64, profile: &str, origin: &str) {
     {
         decision
             .delegate
-            .spawn_popup(&decision.configuration, decision.url, decision.chosen)
+            .spawn_popup(&decision.configuration, decision.url, decision.chosen, None)
     } else {
         block_popup(
             &decision.delegate,
@@ -178,6 +194,7 @@ pub(super) fn decide_navigation(
         }
         return;
     }
+    note_history_step(delegate, action);
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
@@ -301,8 +318,25 @@ fn note_page_decision(outcome: FirstLoadOutcome) {
     }
 }
 
-const PERMISSION_GRANT: isize = 1;
-pub(super) const PERMISSION_DENY: isize = 2;
+pub(super) fn answer_permission_query(
+    delegate: &PageDelegate,
+    name: &NSString,
+    origin: &AnyObject,
+    handler: RcBlock<dyn Fn(isize)>,
+) {
+    let (Some(site), Some(coordinator)) = (security_site(origin), crate::host::coordinator())
+    else {
+        return handler.call((PERMISSION_PROMPT,));
+    };
+    let profile = delegate.ivars().profile.borrow().clone();
+    crate::permissions::answer_query(
+        &profile,
+        &site,
+        &name.to_string(),
+        move |decision| handler.call((decision,)),
+        |done| coordinator.load_answers(profile.clone(), site.clone(), done),
+    );
+}
 
 fn security_site(origin: &AnyObject) -> Option<String> {
     unsafe {
@@ -391,6 +425,42 @@ pub(super) fn background() -> bool {
     std::env::var("ARDIA_BACKGROUND").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
+pub(super) fn held_keys(action: &WKNavigationAction) -> u8 {
+    let flags = unsafe { action.modifierFlags() };
+    [
+        NSEventModifierFlags::Shift,
+        NSEventModifierFlags::Option,
+        NSEventModifierFlags::Command,
+        NSEventModifierFlags::Control,
+    ]
+    .iter()
+    .enumerate()
+    .fold(0, |keys, (bit, flag)| {
+        keys | (u8::from(flags.contains(*flag)) << bit)
+    })
+}
+
+fn click_of(action: &WKNavigationAction, chosen: Disposition) -> Option<u8> {
+    if chosen == Disposition::Popup || !user_initiated(action) {
+        return None;
+    }
+    crate::host::coordinator()?.new_tab_click(held_keys(action))
+}
+
+pub(super) fn opens_beside(
+    delegate: &PageDelegate,
+    action: &WKNavigationAction,
+    url: &str,
+) -> bool {
+    let Some(tab) = delegate.ivars().tab.borrow().clone() else {
+        return false;
+    };
+    let main_frame = unsafe { action.sourceFrame() }.is_some_and(|f| unsafe { f.isMainFrame() });
+    user_initiated(action)
+        && crate::host::coordinator()
+            .is_some_and(|app| app.open_link_beside(&tab, url, held_keys(action), main_frame))
+}
+
 pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     let spi: bool = unsafe { msg_send![action, respondsToSelector: sel!(_isUserInitiated)] };
     if spi {
@@ -400,10 +470,18 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-fn load_dropped(web: &WKWebView) -> bool {
+fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
     unsafe { web.navigationDelegate() }
         .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
-        .is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+}
+
+fn load_dropped(web: &WKWebView) -> bool {
+    page_delegate(web).is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+}
+
+fn list_lags(web: &WKWebView) -> bool {
+    page_delegate(web)
+        .is_some_and(|delegate| delegate.ivars().history_step.borrow().missed().is_some())
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
@@ -415,7 +493,7 @@ fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
 }
 
 fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    if !load_dropped(web) {
+    if !load_dropped(web) && !list_lags(web) {
         return listed_address(web);
     }
     if !responds(web, sel!(_committedURL)) {

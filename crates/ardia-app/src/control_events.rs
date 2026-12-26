@@ -1215,9 +1215,16 @@ pub fn diff(
             send("window.opened", window_data(next, id.as_str()));
         }
     }
-    for id in next.tabs.keys() {
-        if eligible_tab(next, id.as_str()) && !eligible_tab(prev, id.as_str()) {
-            send("tab.opened", tab_data(next, id.as_str()));
+    let same_tabs = Arc::ptr_eq(&prev.tabs, &next.tabs);
+    let same_windows = Arc::ptr_eq(&prev.windows, &next.windows);
+    if !same_tabs || !same_windows {
+        for (id, t) in next.tabs.iter() {
+            if same_windows && prev.tabs.get(id).is_some_and(|b| Arc::ptr_eq(b, t)) {
+                continue;
+            }
+            if eligible_tab(next, id.as_str()) && !eligible_tab(prev, id.as_str()) {
+                send("tab.opened", tab_data(next, id.as_str()));
+            }
         }
     }
     for id in next.windows.keys() {
@@ -1238,50 +1245,60 @@ pub fn diff(
     {
         send("window.focused", window_data(next, focused.as_str()));
     }
-    for (id, t) in next.tabs.iter() {
-        let Some(before) = prev.tabs.get(id) else {
-            continue;
-        };
-        if !eligible_tab(next, id.as_str()) || !eligible_tab(prev, id.as_str()) {
-            continue;
-        }
-        if before.window_id != t.window_id {
-            send(
-                "tab.moved",
-                merged(
+    if !same_tabs {
+        for (id, t) in next.tabs.iter() {
+            let Some(before) = prev.tabs.get(id) else {
+                continue;
+            };
+            if Arc::ptr_eq(before, t) {
+                continue;
+            }
+            if !eligible_tab(next, id.as_str()) || !eligible_tab(prev, id.as_str()) {
+                continue;
+            }
+            if before.window_id != t.window_id {
+                send(
+                    "tab.moved",
+                    merged(
+                        tab_data(next, id.as_str()),
+                        json!({ "fromWindowId": before.window_id.as_str() }),
+                    ),
+                );
+            }
+            if before.pin.is_none()
+                && let Some(pin) = &t.pin
+            {
+                send(
+                    "pin.added",
+                    merged(
+                        tab_data(next, id.as_str()),
+                        json!({ "as": if pin.is_row() { "row" } else { "tile" } }),
+                    ),
+                );
+            }
+            if before.pin.is_some() && t.pin.is_none() {
+                send("pin.removed", tab_data(next, id.as_str()));
+            }
+            if before.live.audible != t.live.audible {
+                send(
+                    if t.live.audible {
+                        "media.started"
+                    } else {
+                        "media.stopped"
+                    },
                     tab_data(next, id.as_str()),
-                    json!({ "fromWindowId": before.window_id.as_str() }),
-                ),
-            );
-        }
-        if before.pin.is_none()
-            && let Some(pin) = &t.pin
-        {
-            send(
-                "pin.added",
-                merged(
-                    tab_data(next, id.as_str()),
-                    json!({ "as": if pin.is_row() { "row" } else { "tile" } }),
-                ),
-            );
-        }
-        if before.pin.is_some() && t.pin.is_none() {
-            send("pin.removed", tab_data(next, id.as_str()));
-        }
-        if before.live.audible != t.live.audible {
-            send(
-                if t.live.audible {
-                    "media.started"
-                } else {
-                    "media.stopped"
-                },
-                tab_data(next, id.as_str()),
-            );
+                );
+            }
         }
     }
-    for id in prev.tabs.keys() {
-        if eligible_tab(prev, id.as_str()) && !eligible_tab(next, id.as_str()) {
-            send("tab.closed", tab_data(prev, id.as_str()));
+    if !same_tabs || !same_windows {
+        for (id, before) in prev.tabs.iter() {
+            if same_windows && next.tabs.get(id).is_some_and(|t| Arc::ptr_eq(before, t)) {
+                continue;
+            }
+            if eligible_tab(prev, id.as_str()) && !eligible_tab(next, id.as_str()) {
+                send("tab.closed", tab_data(prev, id.as_str()));
+            }
         }
     }
     for id in prev.windows.keys() {
@@ -1588,22 +1605,21 @@ fn on_update(state: &Arc<BrowserState>) {
 
 fn start_idle_thread(coordinator: &AppCoordinator) {
     let weak = coordinator.weak();
-    let started = with_book(|book| std::mem::replace(&mut book.idle_thread, true));
-    if started {
+    if with_book(|book| std::mem::replace(&mut book.idle_thread, true)) {
         return;
     }
+    let ends = || with_book(|book| book.idle_thread = false);
     let scope = ControlScope::current();
     let spawned = std::thread::Builder::new()
         .name("ardia-control-idle".into())
         .spawn(move || {
             let _scope = scope.enter();
+            let _claim = crate::if_it_crashes::IfItCrashes(ends);
             loop {
                 std::thread::sleep(IDLE_SCAN);
-                let Some(coordinator) = weak.upgrade() else {
+                let Some(state) = weak.upgrade().map(|app| app.store().snapshot()) else {
                     break;
                 };
-                let state = coordinator.store().snapshot();
-                drop(coordinator);
                 let keep = with_book(|book| {
                     if book.idle.is_empty() {
                         book.idle_thread = false;
@@ -1619,7 +1635,7 @@ fn start_idle_thread(coordinator: &AppCoordinator) {
             }
         });
     if spawned.is_err() {
-        with_book(|book| book.idle_thread = false);
+        ends();
     }
 }
 

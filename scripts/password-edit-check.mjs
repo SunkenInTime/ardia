@@ -115,7 +115,7 @@ async function openOnMac(app, url) {
     const allowed = spawnSync(probe, ["ax", String(process.pid)], { encoding: "utf8", timeout: 20_000 });
     if (allowed.status !== 0) unreadable = allowed.stderr.trim().split("\n").at(-1);
     writeGpuiAccess(data);
-    instance = await launch(app, { data, js: "none", ready: false, onboarded: true, session: sessionFor(url), test: { reauth: "granted" }, env: { ARDIA_BACKGROUND: "1", ARDIA_TEST_INPUT: "1" }, args: ["--use-mock-keychain"] });
+    instance = await launch(app, { data, onboarded: true, session: sessionFor(url), test: { reauth: "granted" }, env: { ARDIA_BACKGROUND: "1", ARDIA_TEST_INPUT: "1" }, args: ["--use-mock-keychain"] });
     control = await GpuiControl.open(data);
   } catch (error) {
     await close();

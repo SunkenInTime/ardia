@@ -14,8 +14,9 @@ from PIL import Image, ImageChops, ImageColor, ImageFilter, ImageOps, ImageStat
 
 ROOT = Path(__file__).resolve().parents[3]
 MAC = ROOT / "crates/ardia-app/resources"
-PHONE = ROOT / "apps/phone"
-IOS = PHONE / "ios/App/Assets.xcassets"
+IOS = ROOT / "apps/iphone/App/Assets.xcassets"
+IOS_ONBOARDING = ROOT / "apps/iphone/ArdiaUI/Sources/ArdiaOnboarding/Resources/Onboarding.xcassets"
+ANDROID_APP = ROOT / "apps/android/app/src/main/res"
 RES = ROOT / "packages/phone/android/res-launcher"
 SOURCE = Path(__file__).parent / "source"
 ICTOOL = Path("/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool")
@@ -247,6 +248,10 @@ def android(name, plate, foreground):
 ''')
 
 
+def preview_path(name):
+    return IOS / f"AppIconPreview-{name}.imageset/AppIconPreview-{name}.png"
+
+
 def write_choice(name, palette):
     plate, *colors = palette
     parts = [layer(part, color) for part, color in zip(PARTS, colors)]
@@ -263,22 +268,21 @@ def write_choice(name, palette):
     foreground = square.convert("RGBA")
     foreground.putalpha(mask)
     android(name, plate, foreground)
-    preview = square.resize((240, 240), LZ)
-    preview.save(PHONE / f"assets/appIcons/{name}.png")
     if name == "default":
         picture = square.resize((360, 360), LZ)
-        picture.save(PHONE / "assets/appIconPreview.png")
-        picture.save(IOS / "AppIconPreview.imageset/AppIconPreview.png")
+        picture.save(preview_path(name))
+        picture.save(IOS_ONBOARDING / "AppIconPreview.imageset/AppIconPreview.png")
+        picture.save(ANDROID_APP / "drawable-nodpi/start_app_icon.png")
         return
     mac_512.save(MAC / f"app-icons/{name}.png")
     square.save(IOS / f"AppIcon-{name}.appiconset/icon.png")
-    preview.save(IOS / f"AppIconPreview-{name}.imageset/AppIconPreview-{name}.png")
+    square.resize((240, 240), LZ).save(preview_path(name))
 
 
 def report(name):
     path = MAC / ("AppIcon.appiconset/icon_512x512_1x.png" if name == "default" else f"app-icons/{name}.png")
     tile = Image.open(path).convert("RGB").crop((50, 50, 462, 462)).resize((240, 240), LZ)
-    preview = Image.open(PHONE / f"assets/appIcons/{name}.png")
+    preview = Image.open(preview_path(name)).convert("RGB").resize((240, 240), LZ)
     diff = ImageChops.difference(tile, preview).crop((24, 24, 216, 216))
     print(f"{name:14s} maximum channel RMS {max(ImageStat.Stat(diff).rms):.2f} / 255")
 

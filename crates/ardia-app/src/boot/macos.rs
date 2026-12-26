@@ -26,6 +26,10 @@ pub mod hosted_input;
 #[path = "../note_center.rs"]
 pub mod note_center;
 
+pub fn enter_content_rules_if_requested() {
+    crate::webkit::content_rules::enter_if_requested(crate::platform::ending::end_process);
+}
+
 pub(crate) fn configure_prewarm() {
     crate::update_prewarm::configure(cli::prewarm_env_at_launch());
 }
@@ -42,6 +46,7 @@ pub(crate) fn install_background_guard(config: &LaunchConfig) -> anyhow::Result<
 }
 
 pub(crate) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+    crate::platform::drag_sessions::end_each_drag_once();
     crate::telemetry_events::note_this_run(&config.data_dir);
     if config.engine == EngineChoice::Auto {
         match load() {

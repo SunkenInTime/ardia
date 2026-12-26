@@ -511,6 +511,28 @@ fn in_place_script_and_manifest_edits_and_repairs_reload_the_extension() {
 }
 
 #[test]
+fn a_replaced_file_of_the_same_length_and_times_changes_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    write_generation(dir.path(), 1, "three");
+    let ext = scripts_dir(dir.path()).join(EXTENSION_DIR);
+    let other = dir.path().join("other");
+    for name in ["script.js", MANIFEST_FILE, GENERATION_FILE] {
+        let file = ext.join(name);
+        std::fs::copy(&file, &other).unwrap();
+        ardia_fs::file_id::give_the_same_times([&file, &other]);
+        let before = read_folder(dir.path()).token;
+        assert_eq!(read_folder(dir.path()).token, before, "{name}: unchanged");
+        std::fs::rename(&other, &file).unwrap();
+        let unreplaced = |token: &str| {
+            let named = token.split('|').filter(|part| !part.starts_with("ext="));
+            named.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let after = read_folder(dir.path()).token;
+        assert_ne!(unreplaced(&after), unreplaced(&before), "{name}: replaced");
+    }
+}
+
+#[test]
 fn saved_status_is_checked_against_the_live_engine_and_its_profile_identity() {
     let dir = tempfile::tempdir().unwrap();
     let rig = rig(dir.path(), true);

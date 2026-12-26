@@ -20,6 +20,12 @@ pub struct Started {
     _scope: Option<crate::scope::Entered>,
 }
 
+impl Started {
+    pub fn folder(&self) -> &std::path::Path {
+        self._dir.path()
+    }
+}
+
 impl Drop for Started {
     fn drop(&mut self) {
         crate::client::stop();

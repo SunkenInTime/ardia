@@ -226,6 +226,28 @@ pub(crate) fn wait_until(
     true
 }
 
+pub(crate) fn only() -> Option<String> {
+    std::env::args().find_map(|arg| Some(arg.strip_prefix("--only=")?.to_owned()))
+}
+
+pub(crate) fn named<'a, T>(
+    groups: &'a [(&'static str, T)],
+    wanted: &str,
+) -> Result<Vec<&'a (&'static str, T)>, String> {
+    let chosen: Vec<_> = groups
+        .iter()
+        .filter(|(name, _)| !wanted.is_empty() && name.contains(wanted))
+        .collect();
+    if chosen.is_empty() {
+        let names: Vec<_> = groups.iter().map(|(name, _)| *name).collect();
+        return Err(format!(
+            "no check group is named like {wanted:?}. These can run on their own:\n  {}",
+            names.join("\n  ")
+        ));
+    }
+    Ok(chosen)
+}
+
 pub(crate) fn poll_until(done: impl FnMut() -> bool) -> bool {
     wait_until(Duration::from_secs(5), std::thread::sleep, done)
 }

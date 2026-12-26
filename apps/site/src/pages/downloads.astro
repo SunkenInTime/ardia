@@ -533,13 +533,20 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
     color: var(--sun);
   }
 
-  :global(:root[data-os="windows"]:not([data-arch="arm"])) .win-arm-btn,
-  :global(:root[data-os="windows"][data-arch="arm"]) .win-x64-btn {
+  :global(:root[data-os="windows"]:not([data-arch="arm"])) .platform-actions .win-arm-btn,
+  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-x64-btn {
     --btn-bg: transparent;
     --btn-fg: var(--download-fill);
     --btn-wipe: color-mix(in srgb, var(--download-fill) 14%, transparent);
     background-image: none;
     box-shadow: var(--control-outline);
+  }
+  :global(:root[data-os="windows"]:not([data-arch="arm"])) .platform-actions .win-x64-btn,
+  :global(:root[data-os="windows"][data-arch="arm"]) .platform-actions .win-arm-btn {
+    --btn-bg: var(--download-fill);
+    --btn-fg: var(--download-ink);
+    --btn-wipe: var(--download-hover);
+    box-shadow: none;
   }
 
   @media (min-width: 960px) {

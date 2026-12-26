@@ -1,7 +1,7 @@
 {
   "source": "crates/ardia-app/src/content_blocker/menu_pick/platform.rs",
   "stubs": {
-    "pointer_in_view": "tracked:#5077",
-    "watch_menu_picks": "tracked:#5077"
+    "pointer_in_view": "tracked:#13546",
+    "watch_menu_picks": "tracked:#13546"
   }
 }

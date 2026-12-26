@@ -403,6 +403,10 @@ fn stamp_of(info: &libc::stat) -> EntryStamp {
             info.st_ctime_nsec as u64,
             u64::from(info.st_mode),
         ],
+        changed_at: crate::settled_times::newest_of(
+            (info.st_mtime as i64, info.st_mtime_nsec as i64),
+            (info.st_ctime as i64, info.st_ctime_nsec as i64),
+        ),
     }
 }
 

@@ -29,7 +29,7 @@ class SharedDesktopOpsWiringTests(unittest.TestCase):
             '&LinuxAppHost::ExistingBrowserIn',
             '&LinuxAppHost::NewPage',
             '&LinuxAppHost::CloseNewPage',
-            'AppTabObserver::Attach(',
+            '&LinuxAppHost::AttachTab',
             'extension_views_.contains(key)',
         ):
             self.assertIn(expected, window_hooks)

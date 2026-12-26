@@ -1,0 +1,17 @@
+id: readdir-without-errno-check
+valid:
+  - "fn f(d: *mut libc::DIR) -> io::Result<()> { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { let problem = io::Error::last_os_error(); return if problem.raw_os_error() == Some(0) { Ok(()) } else { Err(problem) }; } } }"
+  - "fn f(d: *mut libc::DIR) -> bool { loop { clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { return std::io::Error::last_os_error().raw_os_error() == Some(0); } } }"
+  - "fn f(dir: &OwnedFd) -> io::Result<Vec<OsString>> { ardia_fs::atomic::read_dir_names(dir) }"
+  - "#[cfg(test)] mod tests { fn f(d: *mut libc::DIR) { let entry = unsafe { libc::readdir(d) }; } }"
+invalid:
+  - "fn f(d: *mut libc::DIR) { loop { let entry = unsafe { libc::readdir(d) }; if entry.is_null() { break; } } }"
+  - "fn f(d: *mut libc::DIR) { while !unsafe { libc::readdir(d) }.is_null() {} }"
+  - "fn f(d: *mut libc::DIR) { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { break; } } }"
+  - "fn f(d: *mut libc::DIR) { posix::clear_errno(); loop { let entry = unsafe { libc::readdir(d) }; if entry.is_null() { let _ = io::Error::last_os_error(); break; } } }"
+  - "fn f(d: *mut libc::DIR) -> io::Result<()> { if d.is_null() { return Err(io::Error::last_os_error()); } loop { posix::clear_errno(); let entry = unsafe { ::libc::readdir(d) }; if entry.is_null() { return Ok(()); } } }"
+  - "fn f(d: *mut libc::DIR) { posix::clear_errno(); let result = loop { let entry = unsafe { libc::readdir(d) }; if entry.is_null() { let error = io::Error::last_os_error(); break error; } work(); }; }"
+  - "fn f(d: *mut libc::DIR) { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { break; } let _error = io::Error::last_os_error(); } }"
+  - "fn f(d: *mut libc::DIR) { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { break; } else { let _error = io::Error::last_os_error(); } } }"
+  - "fn f(d: *mut libc::DIR) { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if other.is_null() { let _error = io::Error::last_os_error(); } if entry.is_null() { break; } } }"
+  - "fn f(d: *mut libc::DIR) -> io::Error { loop { posix::clear_errno(); let entry = unsafe { libc::readdir(d) }; if entry.is_null() { unsafe { libc::closedir(d) }; return io::Error::last_os_error(); } } }"

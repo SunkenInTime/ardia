@@ -161,8 +161,25 @@ class PageMessageTests(unittest.TestCase):
         self.assertIn('if (site && !sent && weak', peek)
         self.assertIn('.Set("url", url).Set("reason", reason).Set("follow", true)', channel)
         detach = channel[channel.index('void LinuxPageChannel::Detach() {'):channel.index('bool LinuxPageChannel::PeeksOtherSites() const')]
+        self.assertIn('Gate().Forget(surface_);', detach)
         self.assertIn('Call(main, "peekConfig", Json(base::Value(Options().PeekConfig())));', detach)
         self.assertIn('*type == LinuxPageMessageKind::kPeek ? budget->link_click : budget->budget', channel)
+
+    def test_peek_config_updates_link_keys_and_channel_guards_optional_hooks(self):
+        self.run_case('link-keys-config')
+        channel = (SOURCE / 'ardia/linux/ac_linux_page_channel.cc').read_text()
+        configure = channel[channel.index('base::DictValue ConfigureLinuxPageLinks('):]
+        configure = configure[:configure.index('\n}\n')]
+        self.assertIn('if (Options().ApplyLinkKeys(args)) PushOptionsToChannels();', configure)
+        self.assertIn('return Options().LinkKeysConfig();', configure)
+        theme = channel[channel.index('case LinuxPageMessageKind::kTheme:'):channel.index('void LinuxPageChannel::Follow(')]
+        self.assertIn('if (!hooks_->theme) return;', theme)
+        scroll = channel[channel.index('case LinuxPageMessageKind::kScroll:'):channel.index('case LinuxPageMessageKind::kLinkDrop:')]
+        self.assertIn('if (auto emit = hooks_->emit) {', scroll)
+        drop = channel[channel.index('void LinuxPageChannel::LinkDrop('):channel.index('void LinuxPageChannel::Watch(')]
+        self.assertIn('if (auto emit = hooks_->emit) {', drop)
+        peek = channel[channel.index('void LinuxPageChannel::Peek('):channel.index('base::CallbackListSubscription LinuxPageChannel::AddPageVideoListener')]
+        self.assertIn('const bool sent = emit && emit.Run("openWindow", base::Value(std::move(open)));', peek)
 
 
 if __name__ == '__main__':

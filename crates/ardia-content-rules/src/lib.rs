@@ -1,6 +1,9 @@
 pub mod compile_guard;
+pub mod filter_files;
 pub mod packer;
 pub mod phone;
+pub mod saves;
+pub mod turns;
 pub mod user_filters;
 
 use std::collections::BTreeSet;
@@ -288,16 +291,8 @@ pub fn read_settings(base: &Path) -> Settings {
         .unwrap_or_default()
 }
 
-pub fn write_settings(base: &Path, settings: &Settings) {
-    let Ok(data) = serde_json::to_vec(settings) else {
-        return;
-    };
-    let _ = std::fs::create_dir_all(base);
-    let path = base.join("settings.json");
-    let partial = base.join(".settings.json.partial");
-    if std::fs::write(&partial, data).is_ok() && std::fs::rename(&partial, &path).is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
+pub fn write_settings(base: &Path, settings: &Settings) -> std::io::Result<()> {
+    turns::replace_file(base, "settings.json", Some(serde_json::to_vec(settings)?))
 }
 
 pub fn host_of(url: &str) -> String {
@@ -324,41 +319,6 @@ mod tests {
         };
         assert!(trusted(&settings, "www.news.com"));
         assert!(!trusted(&settings, ""));
-    }
-
-    #[test]
-    fn key_matches_the_old_apps_compiled_store() {
-        let bundled_path = Path::new("/Applications/Ardia.app/Contents/Resources/ContentRules");
-        let Some(bundled) = Bundled::read(bundled_path) else {
-            return;
-        };
-        if bundled.digest.as_deref() != Some("543d8556d0c35b22") {
-            return;
-        }
-        let settings = Settings {
-            lists: Some(
-                [
-                    "easylist",
-                    "easyprivacy",
-                    "plowe-0",
-                    "ublock-badware",
-                    "ublock-filters",
-                    "ublock-privacy",
-                    "ublock-quick-fixes",
-                    "ublock-unbreak",
-                    "urlhaus-1",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-            ),
-            ..Settings::default()
-        };
-        let wanted = wanted_rulesets(Some(&bundled), &settings);
-        assert_eq!(
-            key(Some(&bundled), &wanted, None),
-            "543d8556d0c35b22-f6-7a4c9d1bdef1"
-        );
-        assert_eq!(assemble(&wanted, bundled_path, &[]).len(), 18);
     }
 
     #[test]
@@ -484,7 +444,7 @@ mod tests {
         assert_eq!(next.lists, Some(vec!["a".into(), "z".into()]));
         assert!(next.allowed_hosts.is_empty());
         let dir = tempfile::tempdir().unwrap();
-        write_settings(dir.path(), &next);
+        write_settings(dir.path(), &next).expect("settings saved");
         assert_eq!(read_settings(dir.path()), next);
         assert_eq!(
             read_settings(&dir.path().join("missing")),

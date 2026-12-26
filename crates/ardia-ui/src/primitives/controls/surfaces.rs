@@ -443,7 +443,6 @@ pub fn tooltip_above_plate_raw(text: impl Into<SharedString>, p: &Palette) -> gp
 pub enum CardTone {
     Page,
     Neutral,
-    Theme,
     Artwork,
     Paper,
 }
@@ -468,7 +467,6 @@ pub fn card_surface<E: Styled>(element: E, tone: CardTone, p: &Palette) -> E {
         }
         CardTone::Neutral => p.panel,
         CardTone::Page => p.card,
-        CardTone::Theme => p.theme_panel,
     };
     element
         .bg(fill)

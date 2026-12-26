@@ -1,7 +1,8 @@
 use crate::common::{World, check_invariants};
-use ardia_state::actions::{Action, NewTab, PageUpdate};
-use ardia_state::ids::{TabId, WindowId};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
+use ardia_state::ids::{GroupId, TabId, WindowId};
 use ardia_state::model::TabPin;
+use ardia_state::settings::NewTabPosition;
 
 fn blank_tab(w: &mut World, window: &WindowId) -> TabId {
     w.act(Action::NewTab {
@@ -203,4 +204,118 @@ fn a_peek_is_never_the_tab_to_go_back_to() {
     assert!(w.state.tab(blank.as_str()).is_some());
     assert!(w.state.tab(peek.as_str()).is_some());
     check_invariants(&w.state);
+}
+
+fn page_then_blank_in_folder() -> (World, WindowId, TabId, TabId, GroupId) {
+    let mut w = World::new();
+    let window = w.open();
+    let page = w.open_tab(&window, "https://page.test/");
+    let below = w.open_tab(&window, "https://below.test/");
+    let folder = w
+        .act(Action::GroupTabs {
+            tabs: vec![page.clone(), below],
+            name: "Folder".into(),
+            pinned: false,
+        })
+        .group
+        .expect("a folder");
+    w.act(Action::ActivateTab { tab: page.clone() });
+    w.set_setting("newTabPosition", NewTabPosition::NextToCurrent);
+    let blank = w
+        .act(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab::by_command(),
+        })
+        .tab
+        .expect("a blank tab");
+    assert_eq!(
+        w.state.group_of(blank.as_str()).map(|g| &g.id),
+        Some(&folder)
+    );
+    (w, window, page, blank, folder)
+}
+
+#[test]
+fn cancelling_a_tab_that_opened_in_a_folder_goes_back_and_leaves_the_folder() {
+    let (mut w, window, page, blank, folder) = page_then_blank_in_folder();
+    let members = w.state.groups[&folder].tab_ids.clone();
+    assert!(cancel(&mut w, &blank, &page));
+    assert!(w.state.tab(blank.as_str()).is_none());
+    assert_eq!(w.active(&window), page);
+    assert_eq!(
+        w.state.groups[&folder].tab_ids,
+        members
+            .into_iter()
+            .filter(|t| *t != blank)
+            .collect::<Vec<_>>()
+    );
+    check_invariants(&w.state);
+}
+
+#[test]
+fn a_tab_that_opened_in_a_folder_is_kept_once_it_was_moved_by_hand() {
+    type Move = fn(&mut World, &TabId, &GroupId);
+    let leave: Move = |w, blank, _| {
+        w.act(Action::RemoveFromGroups {
+            tabs: vec![blank.clone()],
+        });
+    };
+    let moves: [(&str, Move); 6] = [
+        ("moved out", leave),
+        ("moved out and back in", |w, blank, folder| {
+            w.act(Action::RemoveFromGroups {
+                tabs: vec![blank.clone()],
+            });
+            w.act(Action::DropIntoGroup {
+                group: folder.clone(),
+                tabs: vec![blank.clone()],
+            });
+        }),
+        ("put in another folder", |w, blank, _| {
+            w.act(Action::GroupTabs {
+                tabs: vec![blank.clone()],
+                name: "Other".into(),
+                pinned: false,
+            });
+        }),
+        ("folder taken apart", |w, _, folder| {
+            w.act(Action::Ungroup {
+                group: folder.clone(),
+            });
+        }),
+        ("folder pinned", |w, _, folder| {
+            w.act(Action::UpdateGroup {
+                group: folder.clone(),
+                patch: GroupPatch {
+                    pinned: Some(true),
+                    ..GroupPatch::default()
+                },
+            });
+        }),
+        ("pinned", |w, blank, _| {
+            w.set_pin(blank, Some(TabPin::Row));
+        }),
+    ];
+    for (name, act) in moves {
+        let (mut w, window, page, blank, folder) = page_then_blank_in_folder();
+        act(&mut w, &blank, &folder);
+        assert_eq!(w.active(&window), blank, "{name}");
+        assert!(!cancel(&mut w, &blank, &page), "{name}");
+        assert!(w.state.tab(blank.as_str()).is_some(), "{name}");
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn changing_the_folder_itself_does_not_touch_the_tab_that_opened_in_it() {
+    let (mut w, window, page, blank, folder) = page_then_blank_in_folder();
+    w.act(Action::UpdateGroup {
+        group: folder,
+        patch: GroupPatch {
+            name: Some("Renamed".into()),
+            ..GroupPatch::default()
+        },
+    });
+    assert!(cancel(&mut w, &blank, &page));
+    assert_eq!(w.active(&window), page);
 }

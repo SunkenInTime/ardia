@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::firefox::{decompress_mozlz4, session_file};
+use super::firefox::{decompress_mozlz4, session_file, session_problem};
 use super::sqlite::Snapshot;
 use super::{ImportedTab, PinNode, SpaceSuggestion, hex};
 
@@ -13,6 +13,7 @@ pub struct ZenSidebar {
     pub essentials: Vec<ImportedTab>,
     pub separate_essentials: bool,
     pub favicons: Vec<super::favicons::ImportedFavicon>,
+    pub newer_session_failure: Option<String>,
 }
 
 impl Default for ZenSidebar {
@@ -22,6 +23,7 @@ impl Default for ZenSidebar {
             essentials: Vec::new(),
             separate_essentials: true,
             favicons: Vec::new(),
+            newer_session_failure: None,
         }
     }
 }
@@ -39,6 +41,7 @@ pub fn session_files(profile: &Path) -> Vec<PathBuf> {
     let mut files = vec![
         profile.join("zen-sessions.jsonlz4"),
         backups.join("clean.jsonlz4"),
+        backups.join("recovery.baklz4"),
     ];
     files.extend(dated.iter().map(|n| backups.join(n)));
     files.extend(session_file(profile));
@@ -53,7 +56,7 @@ pub const NO_SESSION: &str = "No Zen session in this profile";
 pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
     let files = session_files(profile);
     if files.is_empty() {
-        return Err(NO_SESSION.into());
+        return Err(session_problem(profile).unwrap_or_else(|| NO_SESSION.into()));
     }
     let separate = separate_essentials(profile);
     let mut failure = None;
@@ -70,11 +73,15 @@ pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
                     parsed = true;
                     sidebar.separate_essentials = separate;
                     if !sidebar.spaces.is_empty() {
+                        sidebar.newer_session_failure = failure;
                         return Ok(sidebar);
                     }
                 }
                 Err(problem) => {
-                    failure.get_or_insert(problem);
+                    let vanished = profile.is_dir() && super::confirmed_absent(file);
+                    if !parsed && !vanished {
+                        failure.get_or_insert(problem);
+                    }
                 }
             }
         }
@@ -86,7 +93,7 @@ pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
             break;
         }
     }
-    if !parsed && let Some(failure) = failure {
+    if let Some(failure) = failure {
         return Err(failure);
     }
     Ok(ZenSidebar {
@@ -645,6 +652,44 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("the read gives up")
         );
+    }
+
+    #[test]
+    fn a_corrupt_session_fails_only_when_no_newer_one_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("zen-sessions.jsonlz4");
+        let backup = dir.path().join("zen-sessions-backup/clean.jsonlz4");
+        std::fs::create_dir(backup.parent().unwrap()).unwrap();
+        let empty = crate::firefox::mozlz4(br#"{"spaces": [], "tabs": []}"#);
+        std::fs::write(&main, b"not a session").unwrap();
+        std::fs::write(&backup, &empty).unwrap();
+        assert!(load(dir.path(), "zen").is_err());
+        std::fs::write(&main, &empty).unwrap();
+        std::fs::write(&backup, b"not a session").unwrap();
+        assert_eq!(load(dir.path(), "zen"), Ok(ZenSidebar::default()));
+    }
+
+    #[test]
+    fn a_broken_session_is_recovered_in_the_order_zen_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("zen-sessions-backup");
+        std::fs::create_dir(&backups).unwrap();
+        let session = |name: &str| {
+            crate::firefox::mozlz4(
+                format!(r#"{{"spaces": [{{"uuid": "a", "name": "{name}"}}], "tabs": []}}"#)
+                    .as_bytes(),
+            )
+        };
+        let found = || load(dir.path(), "zen").unwrap().spaces[0].name.clone();
+        std::fs::write(dir.path().join("zen-sessions.jsonlz4"), b"cut short").unwrap();
+        for file in [
+            "zen-sessions-2026-12-24.jsonlz4",
+            "recovery.baklz4",
+            "clean.jsonlz4",
+        ] {
+            std::fs::write(backups.join(file), session(file)).unwrap();
+            assert_eq!(found(), file);
+        }
     }
 
     #[test]

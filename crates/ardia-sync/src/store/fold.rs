@@ -2,13 +2,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::sync::SyncDoc;
-use ardia_state::sync_engine::scope::ScopeState;
+use ardia_state::sync_engine::scope::{ScopeState, drop_keys};
 use ardia_state::sync_engine::{Clock, apply_batches, restore_journal};
 use serde_json::{Value, json};
 
 use super::codec::{FrameBody, FrameHeader, SnapshotBody, SnapshotHeader, StoredScope, doc_of};
 use super::model::Scopes;
 use super::model::{Entry, Head, HeadId, Listed, SetupId, Sgen};
+
+fn removed_keys<V>(changes: &BTreeMap<String, Option<V>>) -> Vec<&String> {
+    changes
+        .iter()
+        .filter(|(_, change)| change.is_none())
+        .map(|(key, _)| key)
+        .collect()
+}
 
 pub struct Folding {
     pub generation: u64,
@@ -178,25 +186,17 @@ impl Folding {
                 };
                 let mut kept_records = std::mem::take(&mut before.records);
                 let mut kept_base = std::mem::take(&mut before.base);
+                drop_keys(&mut kept_records, &removed_keys(records));
+                drop_keys(&mut kept_base, &removed_keys(base));
                 for (key, record) in records {
-                    match record {
-                        Some(record) => {
-                            self.clock.observe(&record.h);
-                            kept_records.insert(key.clone(), record.clone());
-                        }
-                        None => {
-                            kept_records.shift_remove(key);
-                        }
+                    if let Some(record) = record {
+                        self.clock.observe(&record.h);
+                        kept_records.insert(key.clone(), record.clone());
                     }
                 }
                 for (key, json) in base {
-                    match json {
-                        Some(json) => {
-                            kept_base.insert(key.clone(), json.clone());
-                        }
-                        None => {
-                            kept_base.shift_remove(key);
-                        }
+                    if let Some(json) = json {
+                        kept_base.insert(key.clone(), json.clone());
                     }
                 }
                 let mut rest = rest.as_object().cloned().unwrap_or_default();

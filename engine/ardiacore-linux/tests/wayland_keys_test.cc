@@ -13,6 +13,8 @@ using ardiacore::linux_app::PagePlacement;
 using ardiacore::linux_app::PlanKeyboardRequest;
 using ardiacore::linux_app::PlacementClips;
 using ardiacore::linux_app::PopupAnchorOffset;
+using ardiacore::linux_app::PageCorners;
+using ardiacore::linux_app::ValidPageCorners;
 using ardiacore::linux_app::ValidPagePlacement;
 using ardiacore::linux_app::WantedKeyboardPages;
 
@@ -177,6 +179,16 @@ void TestPlacementsClampTheClipIntoTheFrame() {
          800);
 }
 
+void TestCornersAreFiniteAndFitThePage() {
+  const PagePlacement popup = *ValidPagePlacement({10, 20, 340, 40, 0, 0, 340, 40});
+  const PageCorners round = ValidPageCorners({12, 11.5, 10, 9}, popup);
+  assert(round.upper_left == 12 && round.upper_right == 11.5f);
+  assert(round.lower_right == 10 && round.lower_left == 9);
+  const PageCorners odd = ValidPageCorners({900, -3, NAN, INFINITY}, popup);
+  assert(odd.upper_left == 20 && odd.upper_right == 0);
+  assert(odd.lower_right == 0 && odd.lower_left == 0);
+}
+
 void TestPopupsAnchorOnTheFullFrameOfAPageClippedAtTheLeftAndTop() {
   std::optional<PagePlacement> clipped =
       ValidPagePlacement({120, 80, 800, 600, 200, 150, 600, 450});
@@ -244,6 +256,24 @@ void TestFocusMovingToAPendingPageTakesTheKeyboardFromTheShownOne() {
   assert(!wanted.Wants(window, pending_page));
 }
 
+void TestPointerLockNoticesCoalescePerPageAndSerialize() {
+  PageNotices notices;
+  notices.PushPointerLock(0, true);
+  assert(!notices.Pop().has_value());
+  notices.PushPointerLock(11, true);
+  notices.PushPointerLock(11, false);
+  notices.PushPointerLock(12, true);
+  std::optional<PageNotice> first = notices.Pop();
+  assert(first.has_value());
+  assert(PageNoticeJson(*first) ==
+         "{\"page\":\"11\",\"event\":\"pointer_unlocked\"}");
+  std::optional<PageNotice> second = notices.Pop();
+  assert(second.has_value());
+  assert(PageNoticeJson(*second) ==
+         "{\"page\":\"12\",\"event\":\"pointer_locked\"}");
+  assert(!notices.Pop().has_value());
+}
+
 int main() {
   TestClaimedKeysAreTakenOnce();
   TestLiveClaimsAreNeverEvictedByCount();
@@ -254,9 +284,11 @@ int main() {
   TestACommitNoticeNeverSwallowsTheFocusNoticeAfterIt();
   TestCommitNoticesNeverEvictAQueuedFocusNotice();
   TestPlacementsClampTheClipIntoTheFrame();
+  TestCornersAreFiniteAndFitThePage();
   TestPopupsAnchorOnTheFullFrameOfAPageClippedAtTheLeftAndTop();
   TestANewPageGetsTheKeyboardItWasPromisedOnceShown();
   TestFocusMovingToAPendingPageTakesTheKeyboardFromTheShownOne();
+  TestPointerLockNoticesCoalescePerPageAndSerialize();
   std::puts("ok");
   return 0;
 }

@@ -252,4 +252,161 @@ class InsetHoldTest {
         assertEquals(typing, seen!!.getInsets(WindowInsetsCompat.Type.ime()))
         InsetHold.window.configurationChanged(Configuration(activity.resources.configuration).apply { orientation = Configuration.ORIENTATION_LANDSCAPE; screenWidthDp = 2000 })
     }
+
+    @Test
+    fun fullscreenHoldsStatusBarsAcrossEnterRotationAndExitButLightDarkDoesNot() {
+        val status = Insets.of(0, 120, 0, 0)
+        val landscapeStatus = Insets.of(0, 80, 0, 0)
+        settled()
+        assertEquals(status, hold.statusBars(status))
+        hold.configurationChanged(config(night = true))
+        assertEquals(gone, hold.statusBars(gone))
+        now += InsetHold.HOLD_MILLIS
+        assertEquals(status, hold.statusBars(status))
+        hold.fullscreenStarts()
+        assertEquals(status, hold.statusBars(gone, status))
+        hold.configurationChanged(config(landscape = true, width = 844, height = 392))
+        assertEquals(landscapeStatus, hold.statusBars(gone, landscapeStatus))
+        hold.configurationChanged(config())
+        hold.fullscreenEnds()
+        assertEquals(status, hold.statusBars(gone, status))
+        now += InsetHold.RETURN_MILLIS
+        assertEquals(gone, hold.statusBars(gone))
+    }
+
+    @Test
+    fun fullscreenHoldsStatusBarsEvenWhenNavigationBarIsNone() {
+        val status = Insets.of(0, 96, 0, 0)
+        hold.configurationChanged(config())
+        assertEquals(gone, hold.navigationBars(gone))
+        assertEquals(status, hold.statusBars(status))
+        hold.fullscreenStarts()
+        assertEquals(status, hold.statusBars(gone, status))
+        hold.fullscreenEnds()
+        assertEquals(status, hold.statusBars(gone, status))
+        now += InsetHold.RETURN_MILLIS
+        assertEquals(gone, hold.statusBars(gone))
+    }
+
+    @Test
+    fun uiModeChangeDuringFullscreenKeepsBothHoldsAndFollowsRotation() {
+        val status = Insets.of(0, 120, 0, 0)
+        val landscapeStatus = Insets.of(0, 80, 0, 0)
+        settled()
+        assertEquals(status, hold.statusBars(status))
+        hold.fullscreenStarts()
+        hold.configurationChanged(config(night = true))
+        assertEquals(threeButton, hold.navigationBars(gone, threeButton))
+        assertEquals(status, hold.statusBars(gone, status))
+        hold.configurationChanged(config(night = true, landscape = true, width = 844, height = 392))
+        assertEquals(sideBar, hold.navigationBars(gone, sideBar))
+        assertEquals(landscapeStatus, hold.statusBars(gone, landscapeStatus))
+        hold.configurationChanged(config(night = true))
+        hold.fullscreenEnds()
+        assertEquals(threeButton, hold.navigationBars(gone, threeButton))
+        assertEquals(status, hold.statusBars(gone, status))
+        now += InsetHold.RETURN_MILLIS
+        assertEquals(gone, hold.navigationBars(gone))
+        assertEquals(gone, hold.statusBars(gone))
+    }
+
+    @Test
+    fun exhaustiveFullscreenAndUiModeSequencesPreserveHoldInvariants() {
+        val status = Insets.of(0, 120, 0, 0)
+        val events = listOf("enter", "exit", "uiMode", "rotate", "resize", "tickReturn")
+        var totalSequences = 0
+        fun explore(depth: Int, trace: List<String>) {
+            totalSequences += 1
+            var t = 10_000L
+            val h = InsetHold { t }
+            var night = false
+            var landscape = false
+            var height = 796
+            h.configurationChanged(config(night = night, landscape = landscape, width = 392, height = height))
+            h.navigationBars(threeButton, threeButton)
+            h.statusBars(status, status)
+            var inFullscreen = false
+            var exitAt = Long.MIN_VALUE
+            var navHeldFromFs = false
+            var statusHeldFromFs = false
+            for (event in trace) {
+                when (event) {
+                    "enter" -> {
+                        if (!inFullscreen && t >= exitAt) {
+                            h.navigationBars(threeButton, threeButton)
+                            h.statusBars(status, status)
+                        }
+                        h.fullscreenStarts()
+                        inFullscreen = true
+                        exitAt = Long.MIN_VALUE
+                        navHeldFromFs = true
+                        statusHeldFromFs = true
+                    }
+                    "exit" -> {
+                        h.fullscreenEnds()
+                        if (inFullscreen) {
+                            inFullscreen = false
+                            exitAt = t + InsetHold.RETURN_MILLIS
+                        }
+                    }
+                    "uiMode" -> {
+                        night = !night
+                        val w = if (landscape) 844 else 392
+                        val hh = height
+                        h.configurationChanged(config(night = night, landscape = landscape, width = w, height = hh))
+                        if (!inFullscreen) {
+                            statusHeldFromFs = false
+                            exitAt = Long.MIN_VALUE
+                        }
+                    }
+                    "rotate" -> {
+                        landscape = !landscape
+                        val w = if (landscape) 844 else 392
+                        height = if (landscape) 392 else 796
+                        h.configurationChanged(config(night = night, landscape = landscape, width = w, height = height))
+                        if (!inFullscreen) {
+                            navHeldFromFs = false
+                            statusHeldFromFs = false
+                            exitAt = Long.MIN_VALUE
+                        }
+                    }
+                    "resize" -> {
+                        val w = if (landscape) 844 else 392
+                        height = if (landscape) {
+                            if (height == 392) 260 else 392
+                        } else {
+                            if (height == 796) 420 else 796
+                        }
+                        h.configurationChanged(config(night = night, landscape = landscape, width = w, height = height))
+                        if (!inFullscreen) {
+                            navHeldFromFs = false
+                            statusHeldFromFs = false
+                            exitAt = Long.MIN_VALUE
+                        }
+                    }
+                    "tickReturn" -> {
+                        t += InsetHold.RETURN_MILLIS
+                        if (!inFullscreen && t >= exitAt) {
+                            navHeldFromFs = false
+                            statusHeldFromFs = false
+                        }
+                    }
+                }
+                val expectedNav = if (inFullscreen) threeButton else if (navHeldFromFs && t < exitAt) threeButton else null
+                val expectedStatus = if (inFullscreen) status else if (statusHeldFromFs && t < exitAt) status else null
+                if (expectedNav != null) {
+                    assertEquals("trace=$trace nav", expectedNav, h.navigationBars(gone, threeButton))
+                }
+                if (expectedStatus != null) {
+                    assertEquals("trace=$trace status", expectedStatus, h.statusBars(gone, status))
+                } else if (!inFullscreen && t >= exitAt) {
+                    assertEquals("trace=$trace status leaked", gone, h.statusBars(gone))
+                }
+            }
+            if (depth == 4) return
+            for (next in events) explore(depth + 1, trace + next)
+        }
+        explore(0, emptyList())
+        assertTrue(totalSequences > 1000)
+    }
 }

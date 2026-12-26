@@ -57,6 +57,16 @@ pub fn shared(data_dir: &Path, fs: Arc<dyn Durable>) -> Result<StoreHandle, Open
     Ok(store)
 }
 
+pub fn share_recovered(data_dir: &Path, store: &StoreHandle) {
+    let key = registry_key(data_dir);
+    let closed = store.lock().closed_flag();
+    let mut open = OPEN.lock();
+    if !closed.load(std::sync::atomic::Ordering::Acquire) {
+        open.get_or_insert_with(HashMap::new)
+            .insert(key, (Arc::downgrade(store), closed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,5 +86,17 @@ mod tests {
             second.lock().commit(base, Txn::default()),
             Err(CommitError::Closed)
         );
+    }
+
+    #[test]
+    fn a_recovered_store_closed_before_it_was_shared_never_replaces_the_one_open_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let recovered = SyncStore::open_past_oversized(dir.path(), Arc::new(RealFs)).unwrap();
+        let recovered = Arc::new(parking_lot::Mutex::new(recovered));
+        recovered.lock().close();
+        let open_now = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        share_recovered(dir.path(), &recovered);
+        let joined = shared(dir.path(), Arc::new(RealFs)).unwrap();
+        assert!(Arc::ptr_eq(&joined, &open_now));
     }
 }

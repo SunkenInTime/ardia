@@ -49,6 +49,6 @@ rule:
           not:
             has:
               field: value
-              regex: ^cx\s*\.write_to_clipboard\(
+              regex: '^(\{\s*(let image = [^;]*;\s*)?)?cx\s*\.write_to_clipboard\('
     - not:
         matches: in-test-code

@@ -17,7 +17,7 @@ use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
 pub use crate::linux_update_kind::manifest_name;
 use crate::linux_update_kind::{
     self as kind, CPU, HELPER_NAME, InstallKind, MARKER_NAME, MAX_MARKER_BYTES, PackageManager,
-    RpmRepositories,
+    RpmRepositories, folder_name, is_folder_name,
 };
 use crate::net::Transport;
 use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
@@ -197,6 +197,9 @@ pub fn check(
         .filter(|xml| crate::update_cadence::feed_complete(xml))
         .ok_or(Failure::Refused(UpdateError::Manifest))?;
     let listed = listed_versions(xml, channel);
+    if listed.is_empty() {
+        return Ok(Checked::OtherFeed);
+    }
     let newer_than_latest = listed
         .first()
         .is_some_and(|(latest, _)| *latest < installed);
@@ -239,10 +242,11 @@ pub fn check(
             package,
         }));
     }
-    if newer.len() > VERSIONS_TRIED {
-        return Err(Failure::Refused(UpdateError::Manifest));
+    match newer.len() {
+        0 => Ok(Checked::UpToDate { newer_than_latest }),
+        1..=VERSIONS_TRIED => Ok(Checked::Missing),
+        _ => Err(Failure::Refused(UpdateError::Manifest)),
     }
-    Ok(Checked::UpToDate { newer_than_latest })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,10 +292,10 @@ fn write_whole(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-fn version_folder(root: &Path, version: &str) -> std::io::Result<PathBuf> {
+fn release_folder(root: &Path, offer: &Offer) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::create_dir_all(root)?;
-    let folder = root.join(version);
+    let folder = root.join(folder_name(&offer.version, &offer.manifest));
     match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
         Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => return Err(error),
         _ => {}
@@ -334,7 +338,7 @@ pub fn download_with_progress(
 ) -> Result<Ready, Failure> {
     let io = |error: std::io::Error| Failure::Download(error.to_string());
     let package = offer.package.ok_or(Failure::Refused(UpdateError::Kind))?;
-    let folder = version_folder(root, &offer.version).map_err(io)?;
+    let folder = release_folder(root, offer).map_err(io)?;
     write_whole(&folder, &manifest_name(&offer.version), &offer.manifest).map_err(io)?;
     write_whole(&folder, &signature_name(&offer.version), &offer.signature).map_err(io)?;
     let name = package.kind.package_name_for(&offer.version, CPU);
@@ -348,9 +352,7 @@ pub fn download_with_progress(
         let asset = SignedAsset::new(&url, package.size, &package.sha256, feed.follows_redirects);
         download_signed(transport, &asset, &partial, &path, progress)?;
     }
-    prune_entries(root, Some(&folder), true, |name| {
-        Version::parse(name).is_ok()
-    });
+    prune_entries(root, Some(&folder), true, is_folder_name);
     Ok(Ready {
         offer: offer.clone(),
         kind: package.kind,
@@ -678,10 +680,6 @@ impl UpdateInstaller for LinuxInstaller {
     fn staged_offer(ready: &Ready) -> &Offer {
         &ready.offer
     }
-
-    fn same_release(staged: &Offer, offered: &Offer) -> bool {
-        staged.version == offered.version
-    }
 }
 
 impl DesktopBackend<LinuxInstaller> {
@@ -739,4 +737,4 @@ impl DesktopBackend<LinuxInstaller> {
 
 #[cfg(test)]
 #[path = "linux_updates_tests.rs"]
-mod tests;
+pub(crate) mod tests;

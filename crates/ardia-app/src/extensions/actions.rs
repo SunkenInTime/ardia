@@ -1,4 +1,4 @@
-use ardia_engine::EngineTabId;
+use ardia_engine::{EngineTabId, Modifiers, PressedKey};
 use ardia_state::{TabId, WindowId};
 use ardia_ui::window::layout::Rect;
 
@@ -11,6 +11,18 @@ pub(crate) enum PendingExtension {
     SidePanel(String),
 }
 
+fn engine_modifiers(held: gpui::Modifiers) -> Modifiers {
+    [
+        (held.shift, Modifiers::SHIFT),
+        (held.control, Modifiers::CONTROL),
+        (held.alt, Modifiers::OPTION),
+        (held.platform, Modifiers::COMMAND),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(Modifiers::NONE, |all, (_, one)| all | one)
+}
+
 impl AppCoordinator {
     pub(crate) fn run_extension_action(
         &self,
@@ -20,6 +32,11 @@ impl AppCoordinator {
     ) {
         let Some(window) = self.window_of(tab) else {
             return;
+        };
+        let state = self.store.snapshot();
+        let tab = match state.shown_peek(window.as_str()) {
+            Some(peek) if state.tab_is_active_or_peek(window.as_str(), tab) => &peek.tab_id,
+            _ => tab,
         };
         let same = self
             .bridge
@@ -120,8 +137,26 @@ impl AppCoordinator {
         self.run_extension_action(source, extension_id, None);
     }
 
+    pub(crate) fn offer_key_to_extensions(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
+            return false;
+        };
+        let pressed = PressedKey {
+            code: key.code,
+            modifiers: engine_modifiers(key.modifiers),
+            layout: key.layout,
+            is_repeat: key.repeat,
+        };
+        engine
+            .run_extension_shortcut(engine_tab, pressed)
+            .unwrap_or_else(|problem| {
+                log::warn!("{tab} couldn't offer a key to its extensions: {problem}");
+                false
+            })
+    }
+
     pub(crate) fn flip_side_panel(&self, window: &WindowId, extension_id: &str) {
-        let page = self.panel_page(window);
+        let page = self.shown_tab(window);
         if let Some(tab) = &page
             && self
                 .extension_action_tab(tab, || PendingExtension::SidePanel(extension_id.to_owned()))

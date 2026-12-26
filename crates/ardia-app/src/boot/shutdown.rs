@@ -12,6 +12,7 @@ pub const SESSION_END_DRAIN_FINISHED: &str = "gpui_session_end_drains_finished";
 pub const DRAIN_WRITES_FAILED: &str = "gpui_shutdown_writes_failed";
 pub const SESSION_END_WRITES_FAILED: &str = "gpui_session_end_writes_failed";
 pub const TELEMETRY_SNAPSHOT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+pub const USAGE_COUNTS_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainBudget {
@@ -104,13 +105,14 @@ pub fn drain_profile_writers_by(
     coordinator.hold_for_quit();
     let (done, finished) = std::sync::mpsc::sync_channel(1);
     let writer = coordinator.clone();
+    let blocker_rules = crate::webkit::content_rules::unfinished_saves();
     let carried = crate::counted::carried();
     let scope = crate::control_scope::ControlScope::current();
     let spawned = std::thread::Builder::new()
         .name("ardia-drain".into())
         .spawn(move || {
             let _counting = carried.enter();
-            scope.run(|| persist_and_stop_by(&writer, budget, deadline, &done));
+            scope.run(|| persist_and_stop_by(&writer, budget, deadline, blocker_rules, &done));
         });
     let drained = spawned.is_ok()
         && finished
@@ -179,6 +181,7 @@ fn persist_and_stop_by(
     coordinator: &Arc<AppCoordinator>,
     budget: DrainBudget,
     deadline: std::time::Instant,
+    blocker_rules_saved_by: impl FnOnce(std::time::Instant) -> ardia_state::settled::Settled,
     done: &std::sync::mpsc::SyncSender<bool>,
 ) {
     let left = || deadline.saturating_duration_since(std::time::Instant::now());
@@ -220,6 +223,7 @@ fn persist_and_stop_by(
     let fenced = during(Step::CloseFolder, || {
         coordinator.store().close_files_by(deadline)
     });
+    let blocker_rules = during(Step::BlockerRules, || blocker_rules_saved_by(deadline));
     let required = services
         .and(history)
         .and(app_icon)
@@ -227,14 +231,15 @@ fn persist_and_stop_by(
         .and(link_senders)
         .and(state_files)
         .and(returned_choices)
-        .and(Settled::of(fenced, true));
+        .and(Settled::of(fenced, true))
+        .and(blocker_rules);
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, link senders {link_senders:?}, state files {state_files:?}, sync choices tried again {returned_choices:?}, folder closed {fenced})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, link senders {link_senders:?}, state files {state_files:?}, sync choices tried again {returned_choices:?}, folder closed {fenced}, blocker rules {blocker_rules:?})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, link senders {link_senders:?}, state files {state_files:?}, sync choices tried again {returned_choices:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, link senders {link_senders:?}, state files {state_files:?}, sync choices tried again {returned_choices:?}, blocker rules {blocker_rules:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
@@ -243,56 +248,41 @@ fn persist_and_stop_by(
         let _ = done.send(false);
         return;
     }
-    let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
-    let telemetry_deadline = deadline - seal_reserve;
-    let sealed = during(Step::UsageCounts, || {
-        let ending = telemetry.and_then(|ended| {
-            ended
-                .recv_timeout(
-                    telemetry_deadline.saturating_duration_since(std::time::Instant::now()),
-                )
-                .ok()
-                .flatten()
-        });
-        if let Some((end, snapshot_saved)) = ending {
-            let finished_saved =
-                finish_telemetry_by(end, budget.finished_counter, telemetry_deadline);
-            if !(snapshot_saved && finished_saved) {
-                log::warn!(
-                    "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
-                );
-            }
-        }
-        let sealed = ardia_telemetry::seal_writes_by(deadline);
-        if !sealed {
-            log::warn!("a telemetry write was still running at the deadline");
-        }
-        sealed
+    during(Step::UsageCounts, || {
+        save_usage_counts(telemetry, budget.finished_counter, deadline);
     });
     crate::profiling::stop();
-    let _ = done.send(sealed && crate::shutdown_watchdog::finished_by(deadline));
+    let _ = done.send(crate::shutdown_watchdog::finished_by(deadline));
     coordinator.stop_extras();
 }
 
-fn finish_telemetry_by(
-    end: ardia_telemetry::SessionEnd,
+fn save_usage_counts(
+    telemetry: Option<std::sync::mpsc::Receiver<SessionEnding>>,
     counter: &'static str,
     deadline: std::time::Instant,
-) -> bool {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+) {
+    let (saved, finished) = std::sync::mpsc::sync_channel(1);
     let carried = crate::counted::carried();
-    let spawned = std::thread::Builder::new()
+    let saving = std::thread::Builder::new()
         .name("ardia-drain-telemetry-end".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let _ = tx.send(end.finish_by(counter, deadline));
-        })
-        .is_ok();
-    if !spawned {
-        return false;
+            let ending = telemetry.and_then(|ended| ended.recv().ok().flatten());
+            if let Some((end, snapshot_saved)) = ending {
+                let finished_saved = end.finish_by(counter, deadline);
+                if !(snapshot_saved && finished_saved) {
+                    log::warn!(
+                        "telemetry's quit counts weren't saved in time (started {snapshot_saved}, finished {finished_saved})"
+                    );
+                }
+            }
+            ardia_telemetry::seal_writes_by(deadline);
+            let _ = saved.send(());
+        });
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if saving.is_err() || finished.recv_timeout(USAGE_COUNTS_WAIT.min(left)).is_err() {
+        log::info!("the quit goes on while the usage counts are still being saved");
     }
-    rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-        .unwrap_or(false)
 }
 
 pub fn end_if_undrained(drained: bool, end: impl FnOnce(i32)) {

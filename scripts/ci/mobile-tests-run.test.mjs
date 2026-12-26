@@ -7,10 +7,10 @@ const LOGIN_TEST = `${SHARED_TESTS}com/ardia/logins/LoginStoreTest.kt`;
 const POLICY_TEST = `${SHARED_TESTS}com/ardia/research/ResearchAddressPolicyTest.kt`;
 const DEBUG_ONLY_TEST = "apps/android/app/src/testDebug/kotlin/com/ardia/android/MainThreadPolicyKeepsAndroidsOwnTest.kt";
 const NOT_RUN = {
-  "packages/phone/android/src/androidTest/": { files: 28, why: "needs a device, #13260" },
+  "packages/phone/android/src/androidTest/": { files: 26, why: "needs a device, #13260" },
   "packages/sync/tests/": { files: 12, why: "tests the Swift sync core no app links, #13153" },
 };
-const MOST_UNCOMPILED = 162;
+const MOST_UNCOMPILED = 70;
 
 const repo = repository();
 const uncompiled = JSON.parse(repo.read(MANIFEST)).uncompiled;

@@ -547,7 +547,6 @@ pub struct SourceLayout {
     pub stage: f32,
     pub top: f32,
     pub ardia_y: f32,
-    pub rest_caption_top: f32,
 }
 
 pub fn source_layout(
@@ -588,7 +587,6 @@ pub fn source_layout(
         stage,
         top,
         ardia_y,
-        rest_caption_top: (stage - chosen(Shape::Idle)) / 2.0 + CAPTION_TOP,
     }
 }
 

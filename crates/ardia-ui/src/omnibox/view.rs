@@ -917,7 +917,7 @@ fn add_menu(c: &Chrome, at: gpui::Point<gpui::Pixels>) -> AnyElement {
                         emit.send(Msg::Panel(PanelMsg::AddMenu(None)), window, cx);
                     }),
             )
-            .with_priority(2),
+            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
         )
         .child(entries_menu(
             c,

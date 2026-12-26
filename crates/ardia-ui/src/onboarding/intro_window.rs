@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyWindowHandle, App, AppContext, Context, FocusHandle, Focusable, Image, ImageFormat,
     IntoElement, KeyDownEvent, NativeView, ParentElement, Render, Styled, Task, TitlebarOptions,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img,
-    prelude::*,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    div, img, prelude::*,
 };
 
 use ardia_theme::layout::{CARD_INSET, DEFAULT_WINDOW_CORNER_RADIUS};
@@ -546,6 +546,7 @@ pub fn intro_options(cx: &App) -> WindowOptions {
             traffic_light_position: Some(gpui::point(gpui::px(-200.), gpui::px(-200.))),
         }),
         window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(WindowDecorations::Client),
         focus: true,
         show: true,
         kind: WindowKind::PopUp,

@@ -31,7 +31,7 @@ use gpui::{
 use self::drag_aim::{clear_covered_spot, track_bar};
 pub use self::fit::bar_height;
 use self::fit::{Spot, ZoneItem};
-use crate::content::toolbar::{ToolbarInk, ink};
+use crate::content::toolbar::{ToolbarInk, ink, top_band};
 use crate::host::{HostCommand, NativeMenuItem, UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
@@ -478,7 +478,7 @@ pub fn open_links_checked(
 ) {
     let urls: Vec<String> = urls
         .into_iter()
-        .filter(|url| !is_bookmarklet(url))
+        .filter(|url| !crate::omnibox::is_bookmarklet(url))
         .collect();
     if urls.is_empty() {
         return;
@@ -504,14 +504,8 @@ pub fn open_links_checked(
     .detach();
 }
 
-pub fn is_bookmarklet(url: &str) -> bool {
-    url.trim_start()
-        .get(..11)
-        .is_some_and(|head| head.eq_ignore_ascii_case("javascript:"))
-}
-
 pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, mode: OpenMode) {
-    if is_bookmarklet(url) {
+    if crate::omnibox::is_bookmarklet(url) {
         let active = host
             .store()
             .snapshot()
@@ -1334,8 +1328,9 @@ impl RenderOnce for BarView {
             .relative()
             .w_full()
             .h(px(fit::HEIGHT))
-            .rounded_t(px(self.top_radius))
-            .when_some(ink.fill, |this, fill| this.bg(fill))
+            .when_some(ink.fill, |this, fill| {
+                top_band(this, fit::HEIGHT, self.top_radius, fill)
+            })
             .flex()
             .items_center()
             .px(px(fit::PADDING))
@@ -2086,7 +2081,7 @@ pub fn run_command(
             });
             let active = state.active_tab(ctx.window.as_str()).map(|t| t.id.clone());
             if let (Some(url), Some(tab)) = (url, active) {
-                if is_bookmarklet(&url) {
+                if crate::omnibox::is_bookmarklet(&url) {
                     ctx.host.send(HostCommand::RunBookmarklet(tab, url));
                 } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
                     open_beside_pinned_tab(&ctx.host, &ctx.window, &url);

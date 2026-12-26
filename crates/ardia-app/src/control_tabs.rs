@@ -831,8 +831,7 @@ impl AppCoordinator {
                 if method == "tabs.forward" {
                     shared_link_refusal(self, &state, &tab, "going forward")?;
                 }
-                let has_page =
-                    self.engine_tab(&tab).is_some() || self.internal_page_of(&tab).is_some();
+                let has_page = self.has_loaded_page(&tab) || self.internal_page_of(&tab).is_some();
                 let can = match method {
                     "tabs.back" => t.live.can_go_back || self.internal_page_of(&tab).is_some(),
                     "tabs.forward" => t.live.can_go_forward,

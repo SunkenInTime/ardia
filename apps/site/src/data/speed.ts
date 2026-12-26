@@ -1,9 +1,10 @@
 import raw from "./bench.json";
 import { loadColor } from "./loadColor";
+import { isOutdatedByTabProcesses, isStillAhead } from "./tabProcesses";
 
 export type Browser = "ardia" | "helium" | "dia";
 export type Reading = { browser: Browser; name: string; value: number; ratio: number };
-export type Part = { id: "memory" | "cpu" | "screen" | "power"; readings: Record<Browser, Reading> };
+export type Part = { id: "memory" | "cpu" | "screen" | "power"; readings: Record<Browser, Reading>; holds: boolean };
 
 export const browsers: { id: Browser; name: string }[] = [
   { id: "ardia", name: "Ardia" },
@@ -11,7 +12,7 @@ export const browsers: { id: Browser; name: string }[] = [
   { id: "dia", name: "Dia" },
 ];
 
-const rows = raw.rows as { id: string; browsers: Record<string, { median: number | null }> }[];
+const rows = raw.rows as { id: string; browsers: Record<string, { median: number | null; version?: string | null }> }[];
 
 function part(id: Part["id"], row: string): Part {
   const found = rows.find((candidate) => candidate.id === row);
@@ -24,7 +25,8 @@ function part(id: Part["id"], row: string): Part {
   const readings = Object.fromEntries(
     browsers.map(({ id: browser, name }) => [browser, { browser, name, value: value(browser), ratio: value(browser) / ours }]),
   ) as Part["readings"];
-  return { id, readings };
+  const rivals = browsers.filter(({ id: browser }) => browser !== "ardia").map(({ id: browser }) => readings[browser].ratio);
+  return { id, readings, holds: !isOutdatedByTabProcesses(row, found?.browsers.ardia?.version ?? raw.browsers.ardia.version) && isStillAhead(rivals) };
 }
 
 export const memory = part("memory", "memory-20");

@@ -114,8 +114,9 @@ function sandbox(t, { script } = {}) {
       let stderr = "";
       child.stdout.on("data", (chunk) => (stdout += chunk));
       child.stderr.on("data", (chunk) => (stderr += chunk));
-      const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal, stdout, stderr })));
-      const handle = { label, child, exited, stderr: () => stderr };
+      const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+      const closed = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr })));
+      const handle = { label, child, exited, closed, stderr: () => stderr };
       builds.push(handle);
       return handle;
     },
@@ -141,7 +142,7 @@ function sandbox(t, { script } = {}) {
 async function finishes(handle, ms = 15000) {
   let timer;
   const result = await Promise.race([
-    handle.exited,
+    handle.closed,
     new Promise((resolve) => (timer = setTimeout(() => resolve(null), ms))),
   ]);
   clearTimeout(timer);
@@ -205,7 +206,7 @@ test("a symlink at the lock path is refused and its target is never created or t
   const precious = join(box.work, "precious.txt");
   writeFileSync(precious, "keep me\n");
   symlinkSync(precious, box.lock);
-  const refused = await box.build("a").exited;
+  const refused = await box.build("a").closed;
   assert.equal(refused.code, 1, refused.stderr);
   assert.match(refused.stderr, /refusing the Android core build lock .*\.core\.lockf: it isn't a regular file/);
   assert.equal(readFileSync(precious, "utf8"), "keep me\n");
@@ -214,14 +215,14 @@ test("a symlink at the lock path is refused and its target is never created or t
   rmSync(box.lock);
   const missing = join(box.work, "planted.txt");
   symlinkSync(missing, box.lock);
-  const dangling = await box.build("b").exited;
+  const dangling = await box.build("b").closed;
   assert.equal(dangling.code, 1, dangling.stderr);
   assert.ok(!existsSync(missing), "a dangling symlink's target is never created");
   assert.ok(lstatSync(box.lock).isSymbolicLink());
 
   rmSync(box.lock);
   mkdirSync(box.lock);
-  const folder = await box.build("c").exited;
+  const folder = await box.build("c").closed;
   assert.equal(folder.code, 1, folder.stderr);
   assert.match(folder.stderr, /it isn't a regular file/);
 });

@@ -70,20 +70,6 @@ pub fn decode(bytes: &[u8]) -> Option<DecodedIcon> {
     })
 }
 
-pub fn decode_rgba(width: usize, height: usize, rgba: &[u8]) -> Option<DecodedIcon> {
-    let wanted = width.checked_mul(height)?.checked_mul(4)?;
-    let fits = width > 0
-        && height > 0
-        && width <= MAX_ICON_SIDE as usize
-        && height <= MAX_ICON_SIDE as usize
-        && rgba.len() == wanted;
-    fits.then(|| DecodedIcon {
-        width,
-        height,
-        rgba: rgba.to_vec(),
-    })
-}
-
 pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
     let rest = url.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
@@ -736,10 +722,6 @@ pub fn theme_for_bytes(bytes: &[u8]) -> IconTheme {
     decode(bytes).map_or(IconTheme::Default, |icon| icon.theme())
 }
 
-pub fn theme_for_data_url(url: &str) -> IconTheme {
-    data_url_bytes(url).map_or(IconTheme::Default, |bytes| theme_for_bytes(&bytes))
-}
-
 #[derive(Default)]
 pub struct DataIconThemes {
     themes: HashMap<u64, IconTheme>,
@@ -844,18 +826,16 @@ pub(crate) mod tests {
     #[test]
     fn data_icon_themes_are_remembered_by_url_and_stay_bounded() {
         let mut themes = DataIconThemes::default();
-        let red = data_url(&png(16, 16, |_, _| [220, 20, 20, 255]));
+        let red_png = png(16, 16, |_, _| [220, 20, 20, 255]);
+        let red = data_url(&red_png);
         let key = DataIconThemes::key(&red);
         assert_eq!(key, DataIconThemes::key(&red));
         assert_eq!(themes.get(key), None);
-        let theme = theme_for_data_url(&red);
+        let theme = theme_for_bytes(&red_png);
         assert!(matches!(theme, IconTheme::Template { .. }));
         themes.remember(key, theme);
         assert_eq!(themes.get(key), Some(theme));
-        assert_eq!(
-            theme_for_data_url("data:image/png;base64,@@@"),
-            IconTheme::Default
-        );
+        assert_eq!(data_url_bytes("data:image/png;base64,@@@"), None);
         for n in 0..MAX_DATA_ICON_THEMES * 3 {
             themes.remember(
                 DataIconThemes::key(&format!("data:{n}")),
@@ -906,10 +886,6 @@ pub(crate) mod tests {
             decode(bmp.get_ref()).map(|icon| (icon.width, icon.height)),
             Some((16, 16))
         );
-        let raw = decode_rgba(2, 1, &[1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
-        assert_eq!(raw.width, 2);
-        assert!(decode_rgba(2, 2, &[0; 4]).is_none());
-        assert!(decode_rgba(0, 0, &[]).is_none());
     }
 
     #[test]
@@ -1501,20 +1477,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn svg_data_urls_classify_from_their_raster() {
+    fn svgs_classify_from_their_raster() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="16" height="32" fill="#ff0000"/><rect x="16" width="16" height="32" fill="#0000ff"/></svg>"##;
-        let url = format!(
-            "data:image/svg+xml;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
-        );
-        assert!(matches!(theme_for_data_url(&url), IconTheme::Blur { .. }));
-        let flat = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#dc1414"/></svg>"##;
-        let flat_url = format!(
-            "data:image/svg+xml;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(flat.as_bytes())
-        );
         assert!(matches!(
-            theme_for_data_url(&flat_url),
+            theme_for_bytes(svg.as_bytes()),
+            IconTheme::Blur { .. }
+        ));
+        let flat = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#dc1414"/></svg>"##;
+        assert!(matches!(
+            theme_for_bytes(flat.as_bytes()),
             IconTheme::Template { .. }
         ));
     }

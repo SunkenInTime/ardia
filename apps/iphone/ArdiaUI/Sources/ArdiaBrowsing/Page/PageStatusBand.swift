@@ -14,7 +14,7 @@ struct PageStatusBand: View {
       failed: page.failure != nil,
       painted: page.hasPainted,
       fullscreen: page.isFullscreen,
-      nightShade: page.isNightShadeActive
+      nightShade: page.nightShadeSurface
     )
     Rectangle()
       .fill(color.map { Color(rgb: $0) } ?? .clear)

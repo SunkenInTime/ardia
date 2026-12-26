@@ -43,8 +43,8 @@ pub use glyphs::{
 };
 use rows::{
     Completion, Folder, FolderData, Item, Note, Row, Section, active_live_tab, entry_anchor,
-    folder_note, folder_rows, item_tab, keep_key, place_live, pr_badge, service_icon,
-    stack_tab_open, status_text, strays, updating,
+    folder_item_tabs, folder_note, folder_rows, keep_key, place_live, pr_badge, service_icon,
+    status_text, strays, updating,
 };
 
 pub const PAD: f32 = ardia_theme::tokens::space::XXS;
@@ -279,7 +279,7 @@ struct Ctx<'a> {
     data: &'a FolderData,
     sink: &'a LiveSink,
     colors: LiveColors,
-    view: Vec<&'a Tab>,
+    item_tabs: HashMap<&'a str, TabId>,
     hidden_and_items: (HashSet<String>, HashSet<String>),
 }
 
@@ -387,7 +387,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
     let p = *c.p;
     let indent = if in_stack { STACK_INDENT } else { 0.0 };
     let folder = x.folder.id.clone();
-    let tab = item_tab(&x.view, &folder, &item.id);
+    let tab = x.item_tabs.get(item.id.as_str()).cloned();
     let active = tab.as_ref().is_some_and(|t| c.is_active(t));
     let away = tab
         .as_ref()
@@ -764,7 +764,9 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
     let c = x.c;
     let p = *c.p;
     let collapsed = x.data.collapsed_stacks.contains(id);
-    let tab_open = stack_tab_open(&x.view, &x.folder.id, items);
+    let tab_open = items
+        .iter()
+        .any(|i| x.item_tabs.contains_key(i.id.as_str()));
     let short = repo.split('/').nth(1).unwrap_or(repo).to_owned();
     let key = GroupId::new(format!("stack:{}:{id}", x.folder.id));
     let hide = (!tab_open).then(|| {
@@ -1102,16 +1104,18 @@ pub fn live_folder_block(
         .map(|t| t.as_ref())
         .collect();
     let item_ids: HashSet<String> = data.items.iter().map(|i| i.id.clone()).collect();
+    let stray_ids = strays(&view, &folder.id, &item_ids, &data.hidden);
+    let item_tabs = folder_item_tabs(&view, &folder.id);
     let x = Ctx {
         c,
         folder,
         data,
         sink,
         colors: live_colors(c),
-        view,
+        item_tabs,
         hidden_and_items: (data.hidden.clone(), item_ids),
     };
-    let (hidden, items) = &x.hidden_and_items;
+    let (hidden, _) = &x.hidden_and_items;
     let show_all: HashSet<Section> = data
         .show_all
         .iter()
@@ -1119,7 +1123,6 @@ pub fn live_folder_block(
         .map(|(_, section)| *section)
         .collect();
     let rows = folder_rows(folder, &data.items, &show_all);
-    let stray_ids = strays(&x.view, &folder.id, items, hidden);
     let active = active_live_tab(c.active.map(|t| t.as_ref()), &folder.id, hidden);
     let keep = folder
         .collapsed

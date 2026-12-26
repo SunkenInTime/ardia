@@ -70,6 +70,19 @@ class AppExtensionViewTests(unittest.TestCase):
         reply = reply[:reply.index('\n}\n')]
         self.assertLess(reply.index('if (handle == 0) {\n    return base::Value();'), reply.index('result.Set("handle"'))
 
+    def test_every_host_holds_a_popup_to_the_room_the_app_reports(self):
+        windows = (DESKTOP.parents[4] / 'scripts/windows/engine/src/ardia/win/host.cc').read_text()
+        mac = (DESKTOP.parents[4] / 'engine/ardiacore/src/ardia/core/ac_extension_view.mm').read_text()
+        for host in (body(self.host, 'void DispatchExtensionViewOp('),
+                     windows[windows.index('void Host::DispatchExtensionViewOp('):]):
+            self.assertLess(host.index('op == "setPopupMaxHeight"'), host.index('hosted.view->SetMaximumHeight(height)'))
+        for source in (self.view, mac):
+            self.assertEqual(source.count('->EnableAutoResize('), 1)
+            self.assertIn('->EnableAutoResize(kPopupMinimum, maximum_size_);', source)
+            self.assertIn('if (maximum == maximum_size_) {\n', source)
+        width = self.view[self.view.index('void DesktopExtensionView::SetMaximumWidth('):]
+        self.assertIn('maximum_size_.height()', width[:width.index('\n}\n')])
+
     def test_the_view_is_a_normal_window_wayland_hosts_like_a_page(self):
         self.assertIn('views::Widget::InitParams::TYPE_WINDOW)', self.view)
         self.assertNotIn('TYPE_WINDOW_FRAMELESS', self.view)
@@ -85,7 +98,13 @@ class AppExtensionViewTests(unittest.TestCase):
         self.assertLess(finish.index('ParkX11PageWindow('), finish.index('view->ShowInactive()'))
         place = body(self.host, 'base::DictValue PlaceNativePage(')
         self.assertLess(place.index('ExtensionViewWithSurface('), place.index('HostedBrowserWithSurface('))
+        self.assertRegex(finish, r'\[\]\(views::Widget::InitParams\* params\) \{\s*params->wayland_app_id = kHostedPageWindowClass;\s*'
+                                 r'params->opacity =\s*views::Widget::InitParams::WindowOpacity::kTranslucent;\s*\}\);')
+        self.assertIn('PageCornersArg(args, *placement)', place)
+        corners = top_body(self.view, 'void DesktopExtensionView::SetCornerRadii(')
+        self.assertIn('web_view_->holder()->SetNativeViewCornerRadii(radii);', corners)
         placed = body(self.host, 'base::DictValue PlaceExtensionView(')
+        self.assertLess(placed.index('SetCornerRadii('), placed.index('hosted.view->ShowInactive()'))
         self.assertLess(placed.index('PlaceWaylandNative('), placed.index('hosted.view->ShowInactive()'))
 
     def test_a_view_closes_with_its_window_and_tells_the_app_when_chrome_closes_it(self):

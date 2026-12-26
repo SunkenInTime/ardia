@@ -1,8 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use ardia_engine::{EngineError, EngineProfileId};
+use ardia_engine::{BrowserEngine, EngineError, EngineProfileId};
 use ardia_state::actions::{Action, ActionError, Outcome};
-use ardia_state::platform::Platform;
 use ardia_state::profiles::ProfileDataToDelete;
 use ardia_state::windows::ToastKind;
 use ardia_state::{BrowserState, ProfileId};
@@ -12,8 +11,7 @@ use futures::channel::oneshot::Receiver;
 use futures::future::{LocalBoxFuture, join_all};
 use futures::{FutureExt as _, StreamExt as _};
 
-use super::folders::{data_folder, same_folder_in};
-use super::same_folder;
+use super::folders::{container_folder, data_folder, is_linked_folder, same_folder_in};
 use crate::coordinator::{AppCoordinator, ContainerData};
 use crate::reconcile::{canonical_profile_folder, chromium_profile_folder};
 
@@ -28,6 +26,7 @@ pub(crate) struct DeletedProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum DataLeft {
     Nothing,
+    StillOnDisk,
     UntilRestart,
     Unanswered,
     Refused,
@@ -48,7 +47,7 @@ impl DataLeft {
 
     fn message(self, name: &str) -> Option<(ToastKind, String)> {
         match self {
-            Self::Nothing => None,
+            Self::Nothing | Self::StillOnDisk => None,
             Self::UntilRestart | Self::Unanswered => Some((
                 ToastKind::Info,
                 format!("Some data of “{name}” will be deleted when you restart Ardia"),
@@ -63,7 +62,7 @@ impl DataLeft {
 
 pub(crate) struct ProfileFolder {
     pub name: String,
-    pub current_engine: Option<EngineProfileId>,
+    pub engines: Vec<(String, EngineProfileId)>,
     pub shared: bool,
     pub deletes: DeletedData,
 }
@@ -81,28 +80,26 @@ struct FolderUse {
 impl FolderUse {
     fn compare_on_disk(self) -> ProfileFolder {
         let same = |a: &str, b: &str| same_folder_in(self.data.as_deref(), a, b);
-        let owner = match self.current_engine {
-            Some(id) => Some((self.name.clone(), id)),
-            None => self
-                .orphaned
-                .iter()
-                .find(|(folder, _)| same(folder, &self.name))
-                .cloned(),
-        };
+        let current = self.current_engine.map(|id| (self.name.clone(), id));
+        let mut engines = Vec::from_iter(current);
+        for (folder, id) in self.orphaned {
+            if same(&folder, &self.name) && engines.iter().all(|(_, known)| *known != id) {
+                engines.push((folder, id));
+            }
+        }
         let shared = self.others.iter().any(|(folder, engine)| {
             same(folder, &self.name)
-                || owner
-                    .as_ref()
-                    .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
+                || engines
+                    .iter()
+                    .any(|(opened, id)| *engine == Some(*id) || same(folder, opened))
         });
         ProfileFolder {
             deletes: DeletedData::decide(
-                Platform::current(),
                 self.name == "Default",
                 shared || self.said_to_stay,
                 self.has_containers,
             ),
-            current_engine: owner.map(|(_, id)| id),
+            engines,
             name: self.name,
             shared,
         }
@@ -208,6 +205,12 @@ impl AppCoordinator {
 
     pub(crate) fn finish_profile_deletions(&self) {
         let state = self.store().snapshot();
+        if state.persisted.deletions_wait {
+            log::warn!(
+                "the profiles used in a locked run can't be read, so no deletion is finished"
+            );
+            return;
+        }
         let notes = state.persisted.data_to_delete.iter();
         for note in notes.filter(|note| !note.chromium_done) {
             let folder = chromium_profile_folder(&note.data);
@@ -274,19 +277,23 @@ impl AppCoordinator {
         );
         folder.said_to_stay = !note.whole_folder;
         let folder = folder.compare_on_disk();
-        let whole = folder.deletes == DeletedData::Everything;
+        let deletes = folder.deletes;
+        let whole = deletes == DeletedData::Everything;
         let mut removals = Vec::new();
-        match folder.current_engine {
-            engine if whole => removals.push(self.remove_folder(engine, &folder.name)),
-            Some(engine) if folder.shared => self.leave_to_idle_sweep(folder.name, engine),
-            Some(engine) => {
-                self.close_blocker_for_profile(engine);
-                self.release_hidden_of_profile(engine);
-                self.leave_to_idle_sweep(folder.name, engine);
+        if whole {
+            removals = self.remove_folder(folder);
+        } else {
+            for (name, engine) in folder.engines {
+                if !folder.shared {
+                    self.close_blocker_for_profile(engine);
+                    self.release_hidden_of_profile(engine);
+                }
+                self.leave_to_idle_sweep(name, engine);
             }
-            None => {}
         }
-        if folder.deletes == DeletedData::OnlyContainers {
+        let asks_for_containers =
+            deletes == DeletedData::OnlyContainers || state.profiles.contains_key(&note.profile);
+        if !whole && asks_for_containers {
             let kept = |container: &ContainerData| {
                 let mut profiles = state.profiles.values();
                 profiles.any(|profile| profile.container(&container.container).is_some())
@@ -313,9 +320,12 @@ impl AppCoordinator {
             if let Some((kind, message)) = worst.message(&note.name) {
                 me.notify(kind, message);
             }
-            if !left.contains(&DataLeft::Unanswered)
-                && let Err(problem) = me.store().profile_data_deleted(&note)
-            {
+            let asks_again = left.iter().any(|left| match left {
+                DataLeft::StillOnDisk | DataLeft::Unanswered => true,
+                DataLeft::Refused => !whole,
+                DataLeft::Nothing | DataLeft::UntilRestart => false,
+            });
+            if !asks_again && let Err(problem) = me.store().profile_data_deleted(&note) {
                 log::warn!("a finished profile deletion is asked for again at launch: {problem}");
             }
         });
@@ -326,36 +336,81 @@ impl AppCoordinator {
             self.engine()
                 .is_some_and(|engine| engine.profile_info(*id).is_ok())
         });
+        let on_disk = self.engine().and_then(|engine| {
+            let data = data_folder(engine.as_ref())?;
+            let folder = ardia_engine::desktop::profile_folder_on_disk(
+                &container.folder,
+                engine.backend() == ardia_engine::EngineBackend::Windows,
+            );
+            Some(
+                data.join(folder)
+                    .join(container_folder(container.container.as_str())),
+            )
+        });
         let deleted = self.delete_container_data(container);
         async move {
-            match deleted.await.unwrap_or(Err(EngineError::Cancelled)) {
-                Ok(()) | Err(EngineError::Unsupported(_)) => DataLeft::Nothing,
-                Err(problem) => DataLeft::after(&problem),
+            let answer = deleted.await.unwrap_or(Err(EngineError::Cancelled));
+            let gone = on_disk.map(|folder| matches!(folder.try_exists(), Ok(false)));
+            match (answer, gone) {
+                (Err(EngineError::Unsupported(_)), None) | (_, Some(true)) => DataLeft::Nothing,
+                (Ok(()), _) => DataLeft::StillOnDisk,
+                (Err(problem), _) => DataLeft::after(&problem),
             }
         }
         .boxed_local()
     }
 
-    fn remove_folder(&self, engine_profile: Option<EngineProfileId>, folder: &str) -> Removal {
+    fn remove_folder(&self, folder: ProfileFolder) -> Vec<Removal> {
+        self.bridge
+            .lock()
+            .lifecycle
+            .profiles
+            .orphaned
+            .retain(|_, current| folder.engines.iter().all(|(_, id)| id != current));
+        let Some(engine) = self.engine() else {
+            return vec![futures::future::ready(DataLeft::Unanswered).boxed_local()];
+        };
+        let engine = engine.as_ref();
+        let data = data_folder(engine);
+        let mut asked = Vec::new();
+        for (name, id) in folder.engines {
+            let path = match engine.profile_info(id) {
+                Ok(info) if !info.destroyed => info.path,
+                Err(problem) if !problem.is_gone() => String::new(),
+                _ => {
+                    self.close_blocker_for_profile(id);
+                    continue;
+                }
+            };
+            let recorded = Path::new(&path)
+                .file_name()
+                .and_then(|recorded| recorded.to_str())
+                .filter(|recorded| same_folder_in(data.as_deref(), recorded, &name))
+                .unwrap_or(&name);
+            if !is_linked_folder(data.as_deref(), recorded) {
+                asked.push((Some(id), recorded.to_owned()));
+            } else if !self.close_orphaned_engine_profile(id, engine) {
+                self.leave_to_idle_sweep(name, id);
+            }
+        }
+        if asked.is_empty() {
+            asked.push((None, folder.name));
+        }
+        let asked = asked.into_iter();
+        asked
+            .map(|(id, name)| self.remove_data(engine, id, &name))
+            .collect()
+    }
+
+    fn remove_data(
+        &self,
+        engine: &dyn BrowserEngine,
+        engine_profile: Option<EngineProfileId>,
+        folder: &str,
+    ) -> Removal {
         if let Some(profile) = engine_profile {
-            self.bridge
-                .lock()
-                .lifecycle
-                .profiles
-                .orphaned
-                .retain(|_, current| *current != profile);
             self.close_blocker_for_profile(profile);
         }
-        let Some(engine) = self.engine() else {
-            return futures::future::ready(DataLeft::Unanswered).boxed_local();
-        };
-        let recorded = engine_profile
-            .and_then(|profile| engine.profile_info(profile).ok())
-            .and_then(|info| {
-                let name = std::path::Path::new(&info.path).file_name()?.to_str()?;
-                same_folder(name, folder, Some(engine.as_ref())).then(|| name.to_owned())
-            });
-        let folder = recorded.as_deref().unwrap_or(folder);
         let args = serde_json::json!({ "folder": folder }).to_string();
         let reply = engine.call_service(DELETE_PROFILE_DATA, "", &args);
         if let Some(profile) = engine_profile {

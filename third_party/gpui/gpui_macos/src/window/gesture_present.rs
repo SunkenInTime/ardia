@@ -124,6 +124,43 @@ pub(super) fn present_if_due(
     schedule_tick(window_state, metal_frames);
 }
 
+pub(super) fn answer_key<R>(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    dispatch: impl FnOnce() -> R,
+) -> R {
+    let wakes = window_state.lock().frame_wakes;
+    let result = dispatch();
+    let asked_for_a_frame = window_state.lock().frame_wakes != wakes;
+    if asked_for_a_frame {
+        present_key(window_state);
+    }
+    result
+}
+
+fn present_key(window_state: &Rc<Mutex<MacWindowState>>) {
+    let mut lock = window_state.lock();
+    let Some(frames) = metal_frames(&lock).filter(|frames| frames.supports_gesture_present())
+    else {
+        return;
+    };
+    if lock.closed.load(Ordering::Acquire)
+        || lock.in_frame_callback
+        || lock.in_commit_frame
+        || lock.keeps_drawables_parked()
+        || !(frames.is_attached() || frames.is_in_gesture_mode())
+    {
+        return;
+    }
+    if frames.is_attached() {
+        lock.stop_display_link();
+    }
+    let interval = refresh_interval(&lock);
+    frames.enter_key_mode(&mut lock.renderer, interval);
+    drop(lock);
+    frames.mark_gesture_wanted();
+    present_if_due(window_state, &frames);
+}
+
 pub(super) fn schedule_immediate(
     window_state: &Rc<Mutex<MacWindowState>>,
     metal_frames: &Rc<MetalFrames>,

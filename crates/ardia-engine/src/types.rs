@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 mod container_id;
 mod tab_offer;
 pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
-pub use tab_offer::TabOffer;
+pub use tab_offer::{OfferClick, TabOffer};
 
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {

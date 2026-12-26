@@ -1,6 +1,7 @@
 #[path = "macos.rs"]
 mod backend;
 mod paths;
+pub(crate) mod start_later;
 mod stopping;
 #[cfg(test)]
 mod streams;

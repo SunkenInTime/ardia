@@ -1,7 +1,7 @@
 use ardia_state::shortcuts::{Key, Modifiers, Platform, Shortcut};
 use ardia_ui::content::toolbar::{
-    band_corners, items_fitting, items_width, page_host_label, sidebar_field_row, split_url,
-    trailing_items,
+    band_corners, items_fitting, items_width, page_host_label, sidebar_field_row, trailing_items,
+    url_trail,
 };
 use ardia_ui::keybindings::{default_shift_layer, keystroke_on, typed_keystroke_on};
 use ardia_ui::sidebar::dock_drag::{dock_drop_index, drag_range, shift_of};
@@ -96,13 +96,13 @@ proptest! {
     }
 
     #[test]
-    fn toolbar_url_splitting_and_host_label_never_panic_on_arbitrary_unicode(
+    fn toolbar_url_trail_and_host_label_never_panic_on_arbitrary_unicode(
         url in "(https?://)?[a-zA-Z0-9é中😀._:/?#%&=-]{0,80}",
     ) {
-        let (head, tail) = split_url(&url);
-        let expected = ardia_state::omnibox::url::display_url(&url);
-        prop_assert_eq!(format!("{}{}", head, tail), expected);
         let _ = page_host_label(&url);
+        for (hovered, full) in [(false, false), (false, true), (true, false), (true, true)] {
+            let _ = url_trail(&url, "", hovered, full);
+        }
     }
 
     #[test]

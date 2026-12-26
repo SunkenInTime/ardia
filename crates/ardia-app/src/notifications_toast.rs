@@ -2,12 +2,12 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{DateTime, IReference, PropertyValue, TypedEventHandler};
 use windows::UI::Notifications::{
     ToastDismissalReason, ToastDismissedEventArgs, ToastFailedEventArgs, ToastNotification,
     ToastNotificationManager, ToastNotifier,
@@ -39,6 +39,7 @@ use windows::core::{
 };
 
 use crate::counted;
+use crate::notifications::toast_wait::{expiry_ticks, next_job};
 
 use super::has_pending_capacity;
 use super::{
@@ -328,6 +329,12 @@ fn show(
     let toast = ToastNotification::CreateToastNotification(&document)?;
     toast.SetTag(&tag(&note.id))?;
     toast.SetGroup(GROUP)?;
+    let expiry = DateTime {
+        UniversalTime: expiry_ticks(SystemTime::now(), ICON_LIFETIME),
+    };
+    toast.SetExpirationTime(
+        &PropertyValue::CreateDateTime(expiry)?.cast::<IReference<DateTime>>()?,
+    )?;
     let finished = {
         let jobs = jobs.clone();
         let id = note.id.clone();
@@ -434,15 +441,16 @@ fn worker(
     let mut active = VecDeque::<Active>::new();
     let mut generation = 0u64;
     loop {
-        while active
-            .front()
-            .is_some_and(|item| item.posted.elapsed() >= ICON_LIFETIME)
-        {
-            if let Some(oldest) = active.pop_front() {
-                let _ = withdraw(&oldest.id);
-            }
-        }
-        let job = match inbox.recv_timeout(Duration::from_secs(60)) {
+        let next = next_job(
+            &inbox,
+            &mut active,
+            ICON_LIFETIME,
+            |item| item.posted.elapsed(),
+            |expired| {
+                let _ = withdraw(&expired.id);
+            },
+        );
+        let job = match next {
             Ok(job) => job,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,

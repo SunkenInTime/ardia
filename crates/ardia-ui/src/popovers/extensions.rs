@@ -18,6 +18,7 @@ use ardia_theme::tokens::radius;
 pub const POPUP_SLOT: &str = "extension-popup";
 pub const POPUP_MIN: (f32, f32) = (25.0, 25.0);
 pub const POPUP_MAX: (f32, f32) = (800.0, 600.0);
+pub const POPUP_LEAST_ROOM: f32 = 120.0;
 pub const POPUP_EDGE: f32 = 8.0;
 pub const POPUP_GAP: f32 = ardia_theme::tokens::space::S;
 pub const WEB_STORE_URL: &str = "https://chromewebstore.google.com/category/extensions";
@@ -146,19 +147,48 @@ pub fn fitted_width(width: f32, window_width: f32) -> f32 {
     }
 }
 
+fn room_below(top: f32, window_height: f32) -> f32 {
+    window_height - top - POPUP_EDGE
+}
+
+pub fn popup_room(top: f32, window_height: f32) -> f32 {
+    if window_height <= 0.0 {
+        return f32::MAX;
+    }
+    let below = room_below(top.max(POPUP_EDGE), window_height);
+    if below >= POPUP_LEAST_ROOM {
+        below
+    } else {
+        (window_height - 2.0 * POPUP_EDGE).max(POPUP_MIN.1)
+    }
+}
+
 pub fn fitted_top(top: f32, height: f32, window_height: f32) -> f32 {
     let top = top.max(POPUP_EDGE);
-    if window_height <= 0.0 || top + POPUP_MIN.1 + POPUP_EDGE <= window_height {
+    let below = room_below(top, window_height);
+    if window_height <= 0.0 || height <= below || below >= POPUP_LEAST_ROOM {
         return top;
     }
-    let fitted = height.min((window_height - 2.0 * POPUP_EDGE).max(POPUP_MIN.1));
+    let fitted = height.min(popup_room(top, window_height));
     (window_height - fitted - POPUP_EDGE).max(POPUP_EDGE)
 }
 
 pub fn fitted_height(height: f32, top: f32, window_height: f32) -> f32 {
-    height
-        .min(window_height - top - POPUP_EDGE)
-        .max(POPUP_MIN.1)
+    height.min(room_below(top, window_height)).max(POPUP_MIN.1)
+}
+
+pub fn page_height_limit(
+    top: f32,
+    window_height: f32,
+    content_scale: Option<f32>,
+    window_scale: f32,
+) -> u32 {
+    let window = usable_scale(window_scale).unwrap_or(1.0);
+    let content = content_scale.and_then(usable_scale).unwrap_or(window);
+    let room = popup_room(top, window_height).min(4.0 * POPUP_MAX.1);
+    let device = ((room - 1.0) * crate::scale::current() * window + 1e-3).floor();
+    let dips = ((device + 1e-3) / content).floor();
+    dips.clamp(POPUP_MIN.1, POPUP_MAX.1) as u32
 }
 
 pub(crate) fn popup_body(
@@ -211,6 +241,11 @@ pub fn extension_popup(
     let anchor =
         clicked.unwrap_or_else(|| fallback_anchor(c.layout, column.page, width, window_width));
     let (left, top) = popup_origin(anchor, width, window_width);
+    c.host
+        .extension_command(crate::host::ExtensionCommand::LimitPopupHeight {
+            window: c.window.id.clone(),
+            height: page_height_limit(top, c.layout.height, popup.content_scale, window_scale),
+        });
     let top = fitted_top(top, height, c.layout.height);
     let height = fitted_height(height, top, c.layout.height);
     let sized = popup.sized;
@@ -356,6 +391,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_page_held_to_its_limit_fits_the_card_at_every_scale() {
+        crate::scale::for_each_test_scale(|interface| {
+            for window_scale in [1.0, 1.25, 1.5, 2.0] {
+                for content_scale in [None, Some(1.0), Some(1.25), Some(1.65), Some(2.0)] {
+                    for window_height in (1..=1200).step_by(7) {
+                        for top in [0.0, 54.0, 91.5, 300.0] {
+                            let window_height = window_height as f32;
+                            let limit =
+                                page_height_limit(top, window_height, content_scale, window_scale);
+                            assert!((25..=600).contains(&limit));
+                            let (_, wanted) = popup_size(
+                                &scaled((320.0, limit as f32), content_scale),
+                                window_scale,
+                            );
+                            let at = fitted_top(top, wanted, window_height);
+                            let shown = fitted_height(wanted, at, window_height);
+                            assert!(
+                                limit == 25 || shown + 0.01 >= wanted,
+                                "{shown} of {wanted} shown at {at} in {window_height}, interface {interface}, window {window_scale}, page {content_scale:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_popup_that_fits_keeps_its_place_and_size() {
+        for (top, height, window_height) in [(54.0, 541.0, 700.0), (54.0, 40.0, 110.0)] {
+            assert_eq!(fitted_top(top, height, window_height), top);
+            assert_eq!(fitted_height(height, top, window_height), height);
+        }
+        assert_eq!(page_height_limit(54.0, 700.0, None, 1.0), 600);
+    }
+
+    #[test]
+    fn a_popup_moves_up_only_when_too_little_room_is_left_below() {
+        assert_eq!(fitted_top(54.0, 541.0, 182.0), 54.0);
+        assert_eq!(page_height_limit(54.0, 182.0, None, 1.0), 119);
+        assert_eq!(fitted_top(54.0, 541.0, 181.0), 8.0);
+        assert_eq!(fitted_height(541.0, 8.0, 181.0), 165.0);
+        assert_eq!(page_height_limit(54.0, 181.0, None, 1.0), 164);
+        assert_eq!(page_height_limit(54.0, 1.0, None, 1.0), 25);
+    }
+
+    #[test]
+    fn the_limit_counts_the_pages_own_pixels() {
+        assert_eq!(page_height_limit(54.0, 463.0, None, 1.5), 400);
+        assert_eq!(page_height_limit(54.0, 463.0, Some(1.0), 2.0), 600);
+        assert_eq!(page_height_limit(54.0, 463.0, Some(1.25), 1.0), 320);
+        assert_eq!(page_height_limit(54.0, 463.0, Some(2.0), 1.0), 200);
     }
 
     #[test]

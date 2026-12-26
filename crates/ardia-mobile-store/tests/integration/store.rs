@@ -837,3 +837,56 @@ fn a_snapshot_never_pairs_new_spaces_with_the_revision_before_them() {
     });
     assert_eq!(store.revision(), start + 20_000);
 }
+
+#[test]
+fn spaces_learned_from_sync_keep_a_close_in_its_space_and_never_replace_the_viewed_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
+    let open_in = |space: Option<&str>| {
+        let request = OpenRequest {
+            space_id: space.map(str::to_owned),
+            ..OpenRequest::new("https://a.example/", TabOrigin::Typed)
+        };
+        let outcome = store.apply(TabAction::Open { request }, 1).unwrap();
+        outcome.opened.unwrap().id
+    };
+    let close = |id: &str| {
+        let select = TabAction::Select {
+            id: Some(id.to_owned()),
+        };
+        store.apply(select, 2).unwrap();
+        let outcome = store
+            .apply(TabAction::Close { id: id.to_owned() }, 3)
+            .unwrap();
+        outcome.selected_id
+    };
+    let home = open_in(None);
+    let work = open_in(Some("work"));
+    let second_home = open_in(Some("home"));
+    let second_work = open_in(Some("work"));
+    let known = || vec!["home".to_owned(), "work".to_owned()];
+    store
+        .learn_spaces(Some("home".to_owned()), known())
+        .unwrap();
+    assert_eq!(close(&second_home), Some(home));
+    assert_eq!(close(&work), Some(second_work));
+
+    let viewed = |known: Vec<String>| TabSpaces {
+        current: Some("work".to_owned()),
+        default_id: Some("home".to_owned()),
+        known,
+    };
+    store.set_spaces(viewed(known()), 4).unwrap();
+    store.learn_spaces(None, Vec::new()).unwrap();
+    assert_eq!(store.spaces(), viewed(known()));
+
+    let with_play = [known(), vec!["play".to_owned()]].concat();
+    let selected = store.snapshot().selected_id;
+    store
+        .learn_spaces(Some("home".to_owned()), with_play.clone())
+        .unwrap();
+    assert_eq!(store.spaces(), viewed(with_play));
+    assert_eq!(store.snapshot().selected_id, selected);
+    open_in(Some("play"));
+    assert_eq!(store.spaces().current.as_deref(), Some("play"));
+}

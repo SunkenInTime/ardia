@@ -35,22 +35,6 @@ pub const CONTROL_METHODS: &[&str] = &[
     "bookmarks.tree",
     "history.search",
 ];
-pub const PAGE_METHODS: &[&str] = &[
-    "tabs.snapshot",
-    "tabs.pageDelta",
-    "tabs.networkDelta",
-    "tabs.act",
-    "tabs.waitSettled",
-    "tabs.hitTest",
-    "tabs.click",
-    "tabs.screenshot",
-    "tabs.diagnostics",
-    "tabs.input",
-    "tabs.setInterceptors",
-    "tabs.getInterceptors",
-    "tabs.answerDialog",
-    "offscreen",
-];
 
 pub fn call_refusal(method: &str) -> Option<String> {
     if crate::control_ops::debug::socket_only(method) {
@@ -467,10 +451,6 @@ pub fn plugin_openable_url(url: &str) -> Result<String, String> {
     }
 }
 
-pub fn plugin_may_open(url: &str) -> bool {
-    plugin_openable_url(url).is_ok()
-}
-
 #[cfg(test)]
 fn checked_url(args: &[Value]) -> Result<String, String> {
     let url = text_arg(args, 0, "url")?;
@@ -598,10 +578,7 @@ fn restore_layout(
     }))
 }
 
-pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
-    if watch {
-        watch_tabs(ctx);
-    }
+pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
     let save_ctx = Arc::clone(ctx);
     let type_ctx = Arc::clone(ctx);
     let active_ctx = Arc::clone(ctx);
@@ -613,6 +590,7 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
     let restore_ctx = Arc::clone(ctx);
     let layout_ctx = Arc::clone(ctx);
     HostModule::new(TABS)
+        .on_first_load(super::when_loaded(ctx, watch_tabs))
         .doc("The active tab, full tab layout metadata, and live tab events.")
         .sync_fn(
             "active",
@@ -993,6 +971,23 @@ mod tests {
     use super::*;
     use ardia_state::windows::WindowKind;
 
+    const PAGE_METHODS: &[&str] = &[
+        "tabs.snapshot",
+        "tabs.pageDelta",
+        "tabs.networkDelta",
+        "tabs.act",
+        "tabs.waitSettled",
+        "tabs.hitTest",
+        "tabs.click",
+        "tabs.screenshot",
+        "tabs.diagnostics",
+        "tabs.input",
+        "tabs.setInterceptors",
+        "tabs.getInterceptors",
+        "tabs.answerDialog",
+        "offscreen",
+    ];
+
     #[test]
     fn browser_call_allows_known_control_methods_and_rejects_unknown_ones() {
         for method in [
@@ -1089,7 +1084,7 @@ mod tests {
             "search words",
         ] {
             assert!(
-                !plugin_may_open(fixed_up),
+                plugin_openable_url(fixed_up).is_err(),
                 "{fixed_up} resolves to a local, privileged or non-web destination"
             );
             assert!(checked_url(&[json!(fixed_up)]).is_err(), "{fixed_up}");
@@ -1103,7 +1098,11 @@ mod tests {
             ("example.com", "https://example.com"),
             ("example.com/path?q=1", "https://example.com/path?q=1"),
         ] {
-            assert!(plugin_may_open(allowed), "{allowed} should be allowed");
+            assert_eq!(
+                plugin_openable_url(allowed).as_deref(),
+                Ok(expected),
+                "{allowed}"
+            );
             assert!(!disallowed_url(allowed), "{allowed} should be allowed");
             assert_eq!(
                 checked_url(&[json!(allowed)]).as_deref(),

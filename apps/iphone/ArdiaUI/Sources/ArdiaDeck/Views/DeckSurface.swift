@@ -70,7 +70,7 @@ struct DeckSurface: View {
           tabs: deck.tabs(inSpaceAt: neighbour),
           scroll: deck.restingScroll(inSpaceAt: neighbour),
           snapshot: deck.snapshot,
-          geometry: geometry,
+          geometry: geometry.centred(DeckGeometry.centring(count: deck.tabs(inSpaceAt: neighbour).count)),
           thumbnails: thumbnails,
           offsets: deck.restingOffsets(inSpaceAt: neighbour)
         )
@@ -106,9 +106,9 @@ struct DeckSurface: View {
           .gesture(
             DeckPanGesture(
               shouldBegin: { point in driver.shouldBegin(at: unshifted(point), deck: deck, geometry: geometry) },
-              onTouch: { point in driver.press(at: point.map(unshifted), deck: deck, geometry: geometry) },
+              onTouch: { point in driver.press(at: point.map(unshifted), deck: deck, geometry: deck.placed(geometry)) },
               onTap: { point in tap(at: unshifted(point)) },
-              onEvent: { event in driver.handle(unshifted(event), deck: deck, geometry: geometry, reduceMotion: reduceMotion) }
+              onEvent: { event in driver.handle(unshifted(event), deck: deck, geometry: deck.placed(geometry), reduceMotion: reduceMotion) }
             )
           )
         case .grid:
@@ -150,6 +150,7 @@ struct DeckSurface: View {
     deck.press(nil)
     deck.disarmDrag()
     guard !driver.swallowsTap else { return }
+    let geometry = deck.placed(geometry)
     let scroll = CGFloat(deck.scroll.value)
     let tabs = deck.tabs
     if let index = geometry.closeIndex(at: location, count: tabs.count, scroll: scroll, offset: deck.gapOffset(at:)) {
@@ -348,7 +349,7 @@ struct DeckLeavingPeek: View {
     switch layout {
     case .stack:
       DeckNeighbourPeek(
-        tabs: page.tabs, scroll: page.scroll, snapshot: snapshot, geometry: geometry, thumbnails: thumbnails,
+        tabs: page.tabs, scroll: page.scroll, snapshot: snapshot, geometry: geometry.centred(page.centring), thumbnails: thumbnails,
         side: page.key.side, hasGroups: page.hasGroups, offsets: page.offsets
       )
     case .grid:

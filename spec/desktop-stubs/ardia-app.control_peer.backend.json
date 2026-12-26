@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/control_peer/backend.rs",
+  "stubs": {
+    "alive": "tracked:#8065",
+    "own_executable": "tracked:#8065",
+    "signed_for_distribution": "tracked:#8065"
+  }
+}

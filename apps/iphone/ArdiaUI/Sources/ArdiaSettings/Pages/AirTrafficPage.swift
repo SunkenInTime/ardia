@@ -55,7 +55,7 @@ struct AirTrafficPage: View {
         .disabled(!store.canAdd)
       } footer: {
         if spaces.isEmpty {
-          Text("Sync with your Mac to send links to its Spaces.")
+          Text("Sync with your computer to send links to its Spaces.")
             .textRole(.tiny)
         }
       }

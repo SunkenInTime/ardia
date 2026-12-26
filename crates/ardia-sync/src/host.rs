@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use serde_json::Value;
 
 use super::COMPUTER_TITLE;
 
+mod open_writes;
 mod platform;
 pub(crate) use platform::*;
 
@@ -57,6 +59,7 @@ pub struct SyncHost {
     store: Arc<BrowserStore>,
     main: Option<Weak<dyn MainThread>>,
     quitting: Arc<AtomicBool>,
+    open_writes: Arc<open_writes::OpenWrites>,
     #[cfg(any(test, feature = "test-hooks"))]
     pub before_install: BeforeInstall,
     #[cfg(test)]
@@ -77,6 +80,7 @@ impl SyncHost {
             store,
             main,
             quitting,
+            open_writes: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             before_install: BeforeInstall::default(),
             #[cfg(test)]
@@ -93,6 +97,7 @@ impl SyncHost {
             store,
             main: None,
             quitting: Arc::new(AtomicBool::new(false)),
+            open_writes: Arc::default(),
             #[cfg(any(test, feature = "test-hooks"))]
             before_install: BeforeInstall::default(),
             #[cfg(test)]
@@ -342,16 +347,10 @@ impl SyncHost {
         args: Value,
         timeout: Duration,
     ) -> Option<Value> {
-        let profile = profile.clone();
-        let name = name.to_owned();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let started = self.on_main(MAIN_TIMEOUT, move |coordinator| {
-            coordinator.call(&profile, &name, args, sender)
-        })?;
-        if !started {
-            return None;
-        }
-        self.answer_unless_quitting(&receiver, timeout).flatten()
+        let call = (profile.clone(), name.to_owned());
+        self.engine_answer(profile, name, timeout, move |coordinator, sender| {
+            coordinator.call(&call.0, &call.1, args, sender)
+        })
     }
 
     pub fn engine_call_secret(
@@ -361,15 +360,36 @@ impl SyncHost {
         args: Value,
         timeout: Duration,
     ) -> Option<SecretValue> {
-        let profile = profile.clone();
-        let name = name.to_owned();
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let started = self.on_main(MAIN_TIMEOUT, move |coordinator| {
-            coordinator.call_secret(&profile, &name, args, sender)
-        })?;
-        if !started {
+        let call = (profile.clone(), name.to_owned());
+        self.engine_answer(profile, name, timeout, move |coordinator, sender| {
+            coordinator.call_secret(&call.0, &call.1, args, sender)
+        })
+    }
+
+    fn engine_answer<T: Send + 'static>(
+        &self,
+        profile: &ProfileId,
+        name: &str,
+        timeout: Duration,
+        start: impl FnOnce(&dyn MainThread, SyncSender<Option<T>>) -> bool + Send + 'static,
+    ) -> Option<T> {
+        if self.open_writes.holds_back(profile, name) {
             return None;
         }
-        self.answer_unless_quitting(&receiver, timeout).flatten()
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let started = self.on_main(MAIN_TIMEOUT, move |coordinator| start(coordinator, sender));
+        let answer = match started {
+            Some(false) => return None,
+            Some(true) => self.answer_unless_quitting(&receiver, timeout),
+            None => None,
+        };
+        if answer.is_none() {
+            self.open_writes.note(profile, name, receiver);
+        }
+        answer.flatten()
+    }
+
+    pub fn owed_a_write(&self, profile: &ProfileId, kind: &str) -> bool {
+        self.open_writes.any(profile, kind)
     }
 }

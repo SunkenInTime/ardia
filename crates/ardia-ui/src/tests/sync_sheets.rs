@@ -996,7 +996,8 @@ fn an_icloud_folder_never_offers_icloud_settings_off_the_mac(cx: &mut TestAppCon
 #[test]
 fn send_tab_and_your_devices_menus_read_like_the_old_ones() {
     use crate::popovers::context_menu::{MenuEntry, titles};
-    use crate::popovers::menu_items::{send_tab_entry, tab_or_selection_with};
+    use crate::popovers::menu_items::{send_tab_entry, tab_or_selection_full};
+    use crate::popovers::tab_menu_extras::TabExtras;
     use crate::sidebar::overflow_menu::overflow_menu_with;
     use crate::sync_api::{RemoteTab, RemoteTabs, SendTarget};
     let host = MockUiHost::fresh();
@@ -1031,9 +1032,15 @@ fn send_tab_and_your_devices_menus_read_like_the_old_ones() {
         matches!(&both, MenuEntry::Submenu(sub) if sub.title.as_ref() == "Send to Device" && sub.children.len() == 2)
     );
     assert!(
-        titles(&tab_or_selection_with(&state, &window, &tab.id, &[phone]))
-            .iter()
-            .any(|t| t == "Send to Mantra’s iPhone")
+        titles(&tab_or_selection_full(
+            &state,
+            &window,
+            &tab.id,
+            &[phone],
+            &TabExtras::default()
+        ))
+        .iter()
+        .any(|t| t == "Send to Mantra’s iPhone")
     );
     let devices = vec![RemoteTabs {
         device_id: "M".into(),

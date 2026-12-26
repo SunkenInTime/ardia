@@ -293,6 +293,7 @@ pub(crate) struct Sig {
     plain: bool,
     /// Shows something new whatever its bytes say.
     fresh: bool,
+    samples: Option<Area>,
 }
 
 struct Key(std::collections::hash_map::DefaultHasher);
@@ -430,6 +431,7 @@ fn sig(
         reach: bounds.grown(grow).and(&mask),
         plain: false,
         fresh: false,
+        samples: None,
     }
 }
 
@@ -474,6 +476,7 @@ pub(crate) fn signatures(
             && w.right.is_zero()
             && w.bottom.is_zero()
             && w.left.is_zero();
+        s.samples = crate::fast::frame_blur::is_blur(q).then_some(s.bounds);
         out.push(s);
     }
     for s in &scene.shadows {
@@ -558,6 +561,10 @@ pub(crate) fn signatures(
             }
             let mut s = sig(key.done(), p.order, &p.bounds, &p.content_mask, 1.0);
             s.fresh = fresh_inside;
+            s.samples = inner
+                .iter()
+                .filter_map(|s| s.samples)
+                .reduce(|a, b| a.union(&b));
             out.push(s);
             continue;
         }
@@ -680,6 +687,25 @@ fn tidy(rects: Vec<Area>, view: &Area) -> Vec<Area> {
     rects
 }
 
+fn with_sampled(damage: Vec<Area>, new: &[Sig], view: &Area) -> Vec<Area> {
+    let mut damage = tidy(damage, view);
+    loop {
+        let sampled = new.iter().filter_map(|s| s.samples);
+        let missing: Vec<Area> = sampled
+            .map(|area| area.pixels().and(view))
+            .filter(|area| {
+                damage.iter().any(|d| !d.and(area).is_empty())
+                    && !damage.iter().any(|d| area.within(d))
+            })
+            .collect();
+        if missing.is_empty() {
+            return damage;
+        }
+        damage.extend(missing);
+        damage = tidy(damage, view);
+    }
+}
+
 /// How to make the frame of `new` from the frame of `old` in a window of
 /// `view`, or `None` to draw it whole.
 pub(crate) fn plan(old: &[Sig], new: &[Sig], view: Area) -> Option<Plan> {
@@ -745,12 +771,13 @@ pub(crate) fn plan(old: &[Sig], new: &[Sig], view: Area) -> Option<Plan> {
         if !orders_agree(&mut orders) {
             return None;
         }
-        let damage = tidy(
+        let damage = with_sampled(
             changed_old
                 .iter()
                 .map(|&j| old[j].reach)
                 .chain(changed_new.iter().map(|&i| new[i].reach))
                 .collect(),
+            new,
             &view,
         );
         let total: f32 = damage.iter().map(Area::area).sum();
@@ -796,7 +823,7 @@ pub(crate) fn plan(old: &[Sig], new: &[Sig], view: Area) -> Option<Plan> {
     let mut moved_old = vec![false; old.len()];
     for &i in &changed_new {
         let s = &new[i];
-        if s.fresh || !s.reach.within(&region) {
+        if s.fresh || s.samples.is_some() || !s.reach.within(&region) {
             continue;
         }
         let Some(candidates) = pool.get_mut(&(shape(s), coarse(s.bounds.y0))) else {
@@ -876,7 +903,9 @@ pub(crate) fn plan(old: &[Sig], new: &[Sig], view: Area) -> Option<Plan> {
             damage.push(copied(&over));
         }
     }
-    let damage = tidy(damage, &view);
+    let sampled = new.iter().filter_map(|s| s.samples);
+    damage.extend(sampled.filter(|area| area.touches(&region)));
+    let damage = with_sampled(damage, new, &view);
     let total: f32 = damage.iter().map(Area::area).sum();
     (total <= MAX_DAMAGE * view.area()).then_some(Plan {
         shift: Some((from, to)),
@@ -1314,6 +1343,7 @@ mod tests {
             reach: bounds.and(&mask),
             plain: false,
             fresh: false,
+            samples: None,
         }
     }
 
@@ -1404,6 +1434,46 @@ mod tests {
             }
             .moved(0.0)
         ));
+    }
+
+    #[test]
+    fn damage_under_a_frame_blur_grows_to_all_it_samples() {
+        let edge = Sig {
+            samples: Some(Area {
+                x0: 100.0,
+                y0: 40.0,
+                x1: 1000.0,
+                y1: 70.0,
+            }),
+            ..at(50, 9, 100.0, 40.0, 900.0, 30.0, CLIP)
+        };
+        let blurred = |mut sigs: Vec<Sig>| {
+            sigs.push(edge);
+            sigs
+        };
+        let mut new = blurred(frame(0.0));
+        new[2].key = 99;
+        let plan = plan(&blurred(frame(0.0)), &new, VIEW).unwrap();
+        assert_eq!(plan.damage, vec![edge.reach.union(&new[2].reach)]);
+
+        let mut new = blurred(frame(0.0));
+        new[5].key = 99;
+        let plan = super::plan(&blurred(frame(0.0)), &new, VIEW).unwrap();
+        assert_eq!(plan.damage, vec![new[5].reach]);
+
+        let lower = |dy: f32| Sig {
+            bounds: edge.bounds.moved(dy),
+            reach: edge.reach.moved(dy),
+            samples: edge.samples.map(|area| area.moved(dy)),
+            ..edge
+        };
+        let mut old = frame(0.0);
+        old.push(lower(200.0));
+        let mut new = frame(-48.0);
+        new.push(lower(152.0));
+        let plan = super::plan(&old, &new, VIEW).unwrap();
+        let area = edge.reach.moved(152.0);
+        assert!(plan.damage.iter().any(|d| area.within(d)));
     }
 
     #[test]

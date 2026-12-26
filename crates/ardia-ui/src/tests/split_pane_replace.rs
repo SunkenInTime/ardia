@@ -246,9 +246,10 @@ fn assert_whole_pane_preview(
         [layout.width, layout.height],
         layout.window_edge_radius,
         layout.frame.inset > 0.,
-        layout.frame.radius,
+        layout.page_corner_radius(),
         0.,
-    );
+    )
+    .map(|radius| radius * gpui::BorderStyle::CONTINUOUS_EXTENT);
     cx.in_window(browser.handle.into(), |_, window, _| {
         let scale = window.scale_factor();
         let scene = window.rendered_scene().flatten_groups();

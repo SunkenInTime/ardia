@@ -75,7 +75,7 @@ impl BrowserState {
         tx.run_with_split_origins(action)?;
         let out = std::mem::take(&mut tx.out);
         if activation && out.changes.tabs.len() == 1 && out.changes.cosmetic_only {
-            let out = next.finish_settling(self, now, out, true);
+            let out = next.finish_settling(self, now, out, None);
             return Ok((next, out));
         }
         let moved = std::mem::take(&mut tx.sidebar_moves);

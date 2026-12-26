@@ -144,7 +144,7 @@ async function trial(app, sample, tabs, recorder) {
   const tap = join(data, "tap");
   mkdirSync(tap);
   const instance = await launch(app, {
-    data, cast: true, ready: false, js: "none", onboarded: true,
+    data, cast: true, onboarded: true,
     files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
     session: session({
       profiles: [{ name: "Personal", theme: {

@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/import_run/platform/browser.rs",
+  "stubs": {
+    "dia_tabs_from_dia": "desktop-only:apple-events-exist-only-on-macos",
+    "read_dia_sidebar": "tracked:#13834"
+  }
+}

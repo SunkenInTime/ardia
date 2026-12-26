@@ -1,15 +1,23 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak, mpsc};
+use std::time::Instant;
 
 use ardia_ui::host::UpdateChannel;
+use ardia_update_core::Version;
+use parking_lot::Mutex;
 
 use crate::desktop_update_worker::{UpdateWorker, WorkerActivity};
 use crate::net::Transport;
 use crate::windows_updates::Failure;
 
+type Answer<O> = Option<Result<Checked<O>, Failure>>;
+type Reading<O> = Weak<mpsc::Sender<Answer<O>>>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checked<O> {
     UpToDate { newer_than_latest: bool },
+    Missing,
+    OtherFeed,
     Offer(O),
 }
 
@@ -54,7 +62,10 @@ pub trait UpdateInstaller: Clone + Send + Sync + 'static {
 
     fn staged_offer(ready: &Self::Ready) -> &Self::Offer;
 
-    fn same_release(staged: &Self::Offer, offered: &Self::Offer) -> bool;
+    fn replaces(offered: &Self::Offer, staged: &Self::Offer) -> bool {
+        let version = |offer| Version::parse(Self::version(offer)).ok();
+        version(offered) >= version(staged)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,24 +105,39 @@ pub(crate) fn plan(fetch_package: bool, package_bytes: Option<u64>) -> Plan {
 pub(crate) fn run_session<A: UpdateInstaller>(
     installer: &A,
     transport: &dyn Transport,
-    install: &A::Install,
+    checked: Result<Checked<A::Offer>, Failure>,
+    staged: Option<&A::Ready>,
     downloads: &Path,
-    channel: UpdateChannel,
     fetch_package: bool,
     progress: &mut dyn FnMut(&A::Offer, u64, u64),
 ) -> Session<A::Offer, A::Ready> {
-    let offer = match installer.check(transport, install, channel) {
+    let offer = match checked {
         Err(failure) => return Session::Failed(failure),
         Ok(Checked::UpToDate { newer_than_latest }) => {
             return Session::UpToDate { newer_than_latest };
+        }
+        Ok(Checked::Missing) if staged.is_some() => return Session::Failed(Failure::Status(404)),
+        Ok(Checked::Missing | Checked::OtherFeed) => {
+            return staged.map_or(
+                Session::UpToDate {
+                    newer_than_latest: false,
+                },
+                |staged| Session::Found(A::staged_offer(staged).clone()),
+            );
         }
         Ok(Checked::Offer(offer)) => offer,
     };
     let Plan::Stage(total) = plan(fetch_package, A::package_bytes(&offer)) else {
         return Session::Found(offer);
     };
+    let staged = staged.map(A::staged_offer);
+    if staged.is_some_and(|staged| !A::replaces(&offer, staged)) {
+        return Session::Found(offer);
+    }
     let mut meter = ProgressMeter::start(total);
-    progress(&offer, 0, total);
+    if staged.map(A::version) != Some(A::version(&offer)) {
+        progress(&offer, 0, total);
+    }
     let staged = installer.stage(transport, &offer, downloads, &mut |received, _| {
         if let Some((received, total)) = meter.advance(received) {
             progress(&offer, received, total);
@@ -127,15 +153,11 @@ pub(crate) fn settle_staged<O, R: Clone>(
     slot: &mut Option<(UpdateChannel, R)>,
     channel: UpdateChannel,
     session: &Session<O, R>,
-    same_release: impl FnOnce(&R, &O) -> bool,
 ) {
     match session {
         Session::Ready(ready) => *slot = Some((channel, ready.clone())),
-        Session::UpToDate { .. } => *slot = None,
-        Session::Found(offer) => {
-            slot.take_if(|(from, ready)| *from != channel || !same_release(ready, offer));
-        }
-        Session::Failed(_) => {}
+        Session::UpToDate { .. } => drop(slot.take_if(|(from, _)| *from == channel)),
+        Session::Found(_) | Session::Failed(_) => {}
     }
 }
 
@@ -193,6 +215,7 @@ pub struct DesktopBackend<A: UpdateInstaller> {
     downloads: PathBuf,
     transport: Arc<dyn Transport>,
     pub(crate) worker: UpdateWorker<A::Ready>,
+    reading: Arc<Mutex<Reading<A::Offer>>>,
 }
 
 impl<A: UpdateInstaller> Clone for DesktopBackend<A> {
@@ -202,6 +225,7 @@ impl<A: UpdateInstaller> Clone for DesktopBackend<A> {
             downloads: self.downloads.clone(),
             transport: self.transport.clone(),
             worker: self.worker.clone(),
+            reading: self.reading.clone(),
         }
     }
 }
@@ -212,6 +236,8 @@ pub trait SessionBackend: Clone + Send + 'static {
     type Ready: Clone + Send + 'static;
 
     fn busy(&self) -> bool;
+
+    fn undelivered(&self) -> bool;
 
     fn active_session(&self) -> Option<u64>;
 
@@ -225,7 +251,13 @@ pub trait SessionBackend: Clone + Send + 'static {
 
     fn ready_offer(ready: &Self::Ready) -> &Self::Offer;
 
-    fn same_release(staged: &Self::Offer, offered: &Self::Offer) -> bool;
+    fn join_click(&self, read_until: Option<Instant>) -> Option<u64>;
+
+    fn delivers(&self, session: u64) -> bool;
+
+    fn loses(&self, session: u64);
+
+    fn lost(&self) -> bool;
 
     fn begin_with_progress(
         &self,
@@ -258,10 +290,42 @@ impl<A: UpdateInstaller> DesktopBackend<A> {
             downloads,
             transport,
             worker: UpdateWorker::default(),
+            reading: Arc::default(),
         }
     }
 
-    pub fn forget_ready_where(&self, channel: UpdateChannel, staged: impl FnOnce(&A::Offer) -> bool) {
+    fn read_feed(
+        &self,
+        install: &A::Install,
+        channel: UpdateChannel,
+    ) -> Result<Checked<A::Offer>, Failure> {
+        let (answer, answers) = mpsc::channel();
+        let answer = Arc::new(answer);
+        *self.reading.lock() = Arc::downgrade(&answer);
+        let (me, install) = (self.clone(), install.clone());
+        crate::counted::utility_under(A::THREAD, crate::counted::token(), move || {
+            let checked = me.installer.check(&*me.transport, &install, channel);
+            answer.send(Some(checked)).ok();
+        })
+        .map_err(|problem| Failure::Unreachable(problem.to_string()))?;
+        loop {
+            let answered = match self.worker.read_until() {
+                Some(at) => answers.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => answers.recv().map_err(Into::into),
+            };
+            match answered {
+                Ok(Some(checked)) => return checked,
+                Ok(None) => {}
+                Err(_) => return Err(Failure::Unreachable("no answer in time".to_owned())),
+            }
+        }
+    }
+
+    pub fn forget_ready_where(
+        &self,
+        channel: UpdateChannel,
+        staged: impl FnOnce(&A::Offer) -> bool,
+    ) {
         self.worker
             .forget_ready(|from, ready| from == channel && staged(A::staged_offer(ready)));
     }
@@ -274,6 +338,10 @@ impl<A: UpdateInstaller> SessionBackend for DesktopBackend<A> {
 
     fn busy(&self) -> bool {
         self.worker.busy()
+    }
+
+    fn undelivered(&self) -> bool {
+        self.worker.undelivered()
     }
 
     fn active_session(&self) -> Option<u64> {
@@ -300,8 +368,24 @@ impl<A: UpdateInstaller> SessionBackend for DesktopBackend<A> {
         A::staged_offer(ready)
     }
 
-    fn same_release(staged: &A::Offer, offered: &A::Offer) -> bool {
-        A::same_release(staged, offered)
+    fn join_click(&self, read_until: Option<Instant>) -> Option<u64> {
+        let session = self.worker.join(read_until)?;
+        if let Some(answer) = self.reading.lock().upgrade() {
+            answer.send(None).ok();
+        }
+        Some(session)
+    }
+
+    fn delivers(&self, session: u64) -> bool {
+        self.worker.delivers(session)
+    }
+
+    fn loses(&self, session: u64) {
+        self.worker.loses(session);
+    }
+
+    fn lost(&self) -> bool {
+        self.worker.lost()
     }
 
     fn begin_with_progress(
@@ -312,27 +396,29 @@ impl<A: UpdateInstaller> SessionBackend for DesktopBackend<A> {
         finish: impl FnOnce(u64, A::Install, Session<A::Offer, A::Ready>) + Send + 'static,
     ) -> Option<u64> {
         let me = self.clone();
+        let mut read = None;
         self.worker.begin(
             A::THREAD,
             A::START_FAILURE,
-            move || {
-                let install = me.installer.install();
+            fetch_package,
+            move |fetch| {
+                let (install, checked) = read.get_or_insert_with(|| {
+                    let install = me.installer.install();
+                    let checked = me.read_feed(&install, channel);
+                    (install, checked)
+                });
                 let session = run_session(
                     &me.installer,
                     &*me.transport,
-                    &install,
+                    checked.clone(),
+                    me.worker.ready(channel).as_ref(),
                     &me.downloads,
-                    channel,
-                    fetch_package,
+                    fetch,
                     &mut progress,
                 );
-                (install, session)
+                (install.clone(), session)
             },
-            move |(_, session), slot| {
-                settle_staged(slot, channel, session, |ready, offer| {
-                    A::same_release(A::staged_offer(ready), offer)
-                })
-            },
+            move |(_, session), slot| settle_staged(slot, channel, session),
             move |id, (install, session)| finish(id, install, session),
         )
     }
@@ -361,12 +447,11 @@ fn channel_of(pick: bool) -> UpdateChannel {
 
 #[cfg(any(test, kani))]
 fn check_staged_step(before: Option<(bool, u8)>, channel: bool, pick: u8, offer: u8, ready: u8) {
-    let mut slot = before.map(|(from, staged)| (channel_of(from), staged));
+    let before = before.map(|(from, staged)| (channel_of(from), staged));
+    let mut slot = before;
     let session = session_of(pick, offer, ready);
     let channel = channel_of(channel);
-    settle_staged(&mut slot, channel, &session, |staged, offered| {
-        staged == offered
-    });
+    settle_staged(&mut slot, channel, &session);
     for asked in [UpdateChannel::Stable, UpdateChannel::Nightly] {
         if let Some(seen) = staged_for(&slot, asked) {
             assert!(slot == Some((asked, seen)));
@@ -374,16 +459,8 @@ fn check_staged_step(before: Option<(bool, u8)>, channel: bool, pick: u8, offer:
     }
     match session {
         Session::Ready(staged) => assert!(slot == Some((channel, staged))),
-        Session::UpToDate { .. } => assert!(slot.is_none()),
-        Session::Found(offered) => {
-            let kept = before
-                .map(|(from, staged)| (channel_of(from), staged))
-                .filter(|(from, staged)| *from == channel && *staged == offered);
-            assert!(slot == kept);
-        }
-        Session::Failed(_) => {
-            assert!(slot == before.map(|(from, staged)| (channel_of(from), staged)));
-        }
+        Session::UpToDate { .. } => assert!(slot == before.filter(|(from, _)| *from != channel)),
+        _ => assert!(slot == before),
     }
 }
 

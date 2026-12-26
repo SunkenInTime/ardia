@@ -11,8 +11,8 @@ mod mac {
     use objc2::{MainThreadMarker, MainThreadOnly, Message as _, msg_send};
     use objc2_foundation::{NSNumber, NSString};
     use objc2_web_kit::{
-        WKContentRuleList, WKContentRuleListStore, WKUserContentController, WKUserScript,
-        WKUserScriptInjectionTime, WKWebView, WKWebpagePreferences,
+        WKContentRuleList, WKContentRuleListStore, WKContentWorld, WKUserContentController,
+        WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebpagePreferences,
     };
 
     use super::*;
@@ -110,23 +110,20 @@ mod mac {
         });
     }
 
-    fn set_clipboard_guard(controller: &WKUserContentController, on: bool) {
-        let guard = NSString::from_str(CLIPBOARD_GUARD);
+    fn set_guard(
+        controller: &WKUserContentController,
+        source: &str,
+        on: bool,
+        make: impl FnOnce(MainThreadMarker, &NSString) -> Retained<WKUserScript>,
+    ) {
+        let guard = NSString::from_str(source);
         let is_guard = |script: &WKUserScript| unsafe { script.source() }.isEqualToString(&guard);
         let scripts = unsafe { controller.userScripts() };
         if scripts.iter().any(|script| is_guard(&script)) == on {
             return;
         }
         if on {
-            let mtm = MainThreadMarker::from(controller);
-            let script = unsafe {
-                WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                    WKUserScript::alloc(mtm),
-                    &guard,
-                    WKUserScriptInjectionTime::AtDocumentStart,
-                    false,
-                )
-            };
+            let script = make(MainThreadMarker::from(controller), &guard);
             unsafe { controller.addUserScript(&script) };
             return;
         }
@@ -136,6 +133,37 @@ mod mac {
         for script in kept {
             unsafe { controller.addUserScript(&script) };
         }
+    }
+
+    fn set_clipboard_guard(controller: &WKUserContentController, on: bool) {
+        set_guard(controller, CLIPBOARD_GUARD, on, |mtm, guard| unsafe {
+            WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                guard,
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            )
+        });
+    }
+
+    fn set_autoplay_guard(controller: &WKUserContentController, on: bool) {
+        let guard = |world: fn(MainThreadMarker) -> Retained<WKContentWorld>| {
+            move |mtm: MainThreadMarker, guard: &NSString| unsafe {
+                WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    guard,
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                    &world(mtm),
+                )
+            }
+        };
+        let page = |mtm| unsafe { WKContentWorld::pageWorld(mtm) };
+        let ardia =
+            |mtm| unsafe { WKContentWorld::worldWithName(&NSString::from_str("ardia"), mtm) };
+        set_guard(controller, PUSHED_ADDRESSES, on, guard(page));
+        set_guard(controller, SHADOW_ROOTS, on, guard(page));
+        set_guard(controller, AUTOPLAY_GUARD, on, guard(ardia));
     }
 
     fn with_cookie_list(
@@ -297,6 +325,7 @@ mod mac {
         set_bool(&page, "DOMPasteAllowed", "_setDOMPasteAllowed:", pastes);
         let controller = unsafe { web.configuration().userContentController() };
         set_clipboard_guard(&controller, policy.clipboard == "block");
+        set_autoplay_guard(&controller, policy.autoplay == Some(Autoplay::Deny));
         if !policy.is_default() {
             crate::telemetry::note_webkit_count("siteSettingApplied");
         }

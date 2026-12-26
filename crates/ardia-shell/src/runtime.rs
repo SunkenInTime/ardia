@@ -10,12 +10,11 @@ use serde_json::Value as JsonValue;
 
 use crate::diagnostics::Diagnostics;
 use crate::engine::{
-    CallId, EngineEnv, EngineFactory, EngineLimits, Epoch, ErrorKind, HandlerId, ScriptEngine,
-    ScriptError, ViewId,
+    CallId, EngineEnv, EngineLimits, Epoch, ErrorKind, HandlerId, ScriptError, ViewId,
 };
 use crate::host_module::{HostEmitter, HostExportKind, HostModule, HostRegistry};
 use crate::loader::{MemorySource, ModuleSource, with_revision};
-use crate::quickjs::QuickJsFactory;
+use crate::quickjs::QuickJsEngine;
 use crate::snapshot::Snapshot;
 use crate::style::{StyleCache, ThemePalette};
 use crate::widgets::NativeWidgetRegistry;
@@ -619,13 +618,6 @@ pub struct ShellRuntime {
 
 impl ShellRuntime {
     pub fn spawn(config: RuntimeConfig) -> Result<Self, ScriptError> {
-        Self::spawn_with(config, Arc::new(QuickJsFactory))
-    }
-
-    pub fn spawn_with(
-        config: RuntimeConfig,
-        factory: Arc<dyn EngineFactory>,
-    ) -> Result<Self, ScriptError> {
         let host = Arc::new(HostRegistry::new(config.host_modules)?);
         let (tx, rx) = channel();
         let queue = Queue::new(
@@ -669,7 +661,6 @@ impl ShellRuntime {
                     env,
                     carry,
                     budget: worker_budget,
-                    factory,
                     engine: None,
                     loaded: HashSet::new(),
                     views: HashMap::new(),
@@ -876,8 +867,7 @@ struct Worker {
     env: EngineEnv,
     carry: Option<Carry>,
     budget: Arc<EmitBudget>,
-    factory: Arc<dyn EngineFactory>,
-    engine: Option<Box<dyn ScriptEngine>>,
+    engine: Option<QuickJsEngine>,
     loaded: HashSet<String>,
     views: HashMap<ViewId, ViewRecord>,
     cache: StyleCache,
@@ -1149,12 +1139,12 @@ impl Worker {
         }
     }
 
-    fn engine(&mut self) -> Result<&mut Box<dyn ScriptEngine>, ScriptError> {
+    fn engine(&mut self) -> Result<&mut QuickJsEngine, ScriptError> {
         if self.engine.is_none() {
             self.epoch += 1;
             let mut env = self.env.clone();
             env.epoch = self.epoch;
-            let engine = self.factory.create(env)?;
+            let engine = QuickJsEngine::new(env)?;
             self.stats.engine_starts.fetch_add(1, Ordering::Relaxed);
             self.loaded.clear();
             self.timers.clear();

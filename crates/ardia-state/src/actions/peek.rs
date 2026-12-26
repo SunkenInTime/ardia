@@ -164,6 +164,13 @@ impl Tx<'_> {
             let at = index.min(w.tab_ids.len());
             w.tab_ids.insert(at, peek.tab_id.clone());
         }
+        if let Some(source) = peek
+            .source_tab_id
+            .as_ref()
+            .filter(|s| !self.s.in_pinned_container(s.as_str()))
+        {
+            self.group_with_opener(&peek.tab_id, source, false);
+        }
         self.reorder_window(window);
         if !behind {
             self.activate(&peek.tab_id);

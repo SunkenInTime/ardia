@@ -36,7 +36,6 @@ pub enum SiteMsg {
     ZoomHover(bool),
     ZoomChanged(TabId),
     ZoomCommand(TabId),
-    SelectionChanged,
     OpenIn(TabId, Option<ardia_state::model::PageEngine>),
     TogglePageEngine(TabId),
     ToggleAdaptiveDarkMode(TabId),
@@ -268,8 +267,7 @@ impl SiteUi {
             SiteMsg::ToggleAdaptiveDarkMode(_)
             | SiteMsg::ZoomHover(_)
             | SiteMsg::ZoomChanged(_)
-            | SiteMsg::ZoomCommand(_)
-            | SiteMsg::SelectionChanged => return SiteStep::Window(msg),
+            | SiteMsg::ZoomCommand(_) => return SiteStep::Window(msg),
         }
         SiteStep::Done
     }
@@ -317,7 +315,6 @@ impl BrowserWindowView {
             SiteMsg::ZoomCommand(tab) => {
                 self.zoom_changed_by_user(tab, SitePanelAnimation::InstantEntry, window, cx);
             }
-            SiteMsg::SelectionChanged => self.selection_changed(cx),
             _ => {}
         }
     }

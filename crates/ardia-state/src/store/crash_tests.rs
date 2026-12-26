@@ -3,7 +3,7 @@ use crate::model::TabPin;
 use crate::persistence::pin_guard::pin_census;
 use crate::persistence::session::{SESSION, SessionData, SessionSource, older_build_document};
 use crate::persistence::test_support::{
-    Folder, PowerCut, Refused, crash_folders, read_folder, record, show,
+    Flush, Folder, PowerCut, Refused, crash_folders, folders_once_saved, read_folder, record, show,
 };
 use crate::windows::WindowKind;
 use serde_json::{Value, json};
@@ -265,6 +265,12 @@ fn holds(folder: &Folder, original: &[u8]) -> bool {
 }
 
 fn every_crash_opens_a_whole_session(refused: Refused) {
+    for flush in [Flush::Folder, Flush::File] {
+        every_crash_with(refused, flush);
+    }
+}
+
+fn every_crash_with(refused: Refused, flush: Flush) {
     let mut checked = 0;
     let mut broken = Vec::new();
     for start in starts() {
@@ -284,7 +290,7 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
             ..Dirty::default()
         };
         let data = files.dir().clone();
-        let (saved, trace) = record(dir.path(), refused, || {
+        let (saved, trace) = record(dir.path(), refused, flush, || {
             save_dirty(&data, &mut files, &mut guard, None, &next, dirty, NOW)
         });
         let mut shown = read_folder(dir.path());
@@ -314,11 +320,20 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
             old.json.contains(".example/"),
             old.source != SessionSource::Fresh
         );
+        for folder in folders_once_saved(&start.files, &trace, flush) {
+            show(dir.path(), &mut shown, &folder);
+            assert_eq!(
+                launch(dir.path()).json,
+                expected,
+                "{}: a finished save survives a power cut, {refused:?}, {flush:?}",
+                start.name
+            );
+        }
         for cut in [
             PowerCut::LosesAnyUnsyncedChange,
             PowerCut::LosesTheLatestChangesWithoutFolderSyncs,
         ] {
-            for (when, folder) in crash_folders(&start.files, &trace, cut) {
+            for (when, folder) in crash_folders(&start.files, &trace, cut, flush) {
                 show(dir.path(), &mut shown, &folder);
                 let opened = launch(dir.path());
                 let whole = opened.json == old.json || opened.json == new.json;
@@ -339,7 +354,7 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
             }
         }
     }
-    println!("{refused:?}: {checked} crash folders opened");
+    println!("{refused:?}, {flush:?}: {checked} crash folders opened");
     let few: Vec<_> = broken.iter().take(12).collect();
     assert!(broken.is_empty(), "{} of {checked}: {few:#?}", broken.len());
 }

@@ -18,6 +18,10 @@ pub(super) mod freeze {
     include!("../freeze/mod.rs");
 }
 
+#[cfg_attr(windows, path = "../raw_lock/windows.rs")]
+#[cfg_attr(not(windows), path = "../raw_lock/linux.rs")]
+pub(super) mod raw_lock;
+
 #[path = "../record"]
 pub(super) mod record {
     mod cadence;

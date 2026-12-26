@@ -14,7 +14,7 @@ import {
   validateDesktopStubs,
 } from "./desktop-stubs.mjs";
 
-import { closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
+import { checkOpenIssues, closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
 
 import {
   ALLOWED_DESKTOP_ONLY_REASONS,
@@ -238,6 +238,55 @@ test("an issue the pull request closes counts as closed, even when it leaves the
   const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
   assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
   await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
+
+  const calls = [];
+  const spyRequest = (closingNumbers, stateMap = { 1: "OPEN", 2: "CLOSED", 3: "OPEN" }) => async (_url, init) => {
+    const query = JSON.parse(init.body).query;
+    calls.push(query);
+    if (query.includes("closingIssuesReferences")) {
+      return { status: 200, json: async () => ({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: closingNumbers.map((number) => ({ number, repository: { nameWithOwner: "o/n" } })) } } } } }) };
+    }
+    const repository = {};
+    for (const [, num] of query.matchAll(/i(\d+): issue\(number: \d+\)/g)) {
+      repository[`i${num}`] = stateMap[Number(num)] ? { state: stateMap[Number(num)] } : null;
+    }
+    return { status: 200, json: async () => ({ data: { repository } }) };
+  };
+
+  calls.length = 0;
+  assert.deepEqual(await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, request: spyRequest([99]) }), []);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /closingIssuesReferences/);
+
+  calls.length = 0;
+  const overlapping = await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, request: spyRequest([1, 99]) });
+  assert.equal(overlapping.length, 1);
+  assert.match(overlapping[0], /^#1 is closed/);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /i1: issue\(number: 1\)/);
+  assert.doesNotMatch(calls[1], /i2: issue/);
+
+  calls.length = 0;
+  const changed = await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: true, request: spyRequest([1]) });
+  assert.deepEqual(changed.map((error) => error.split(" ")[0]), ["#1", "#2"]);
+  assert.equal(calls.length, 2);
+});
+
+test("a used-up GitHub limit is waited out instead of failing the pull request, and any other refusal still fails", async () => {
+  const refs = new Map([[1, ["a.json x"]]]);
+  let at = Date.UTC(2026, 11, 25, 14, 43);
+  const waits = [];
+  const clock = { now: () => at, sleep: async (ms) => { waits.push(ms); at += ms; }, random: () => 0, log: () => {} };
+  const headers = new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(at / 1000 + 900) });
+  const limited = { status: 200, headers, json: async () => ({ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit already exceeded for site ID installation." }] }) };
+  const closesNothing = { status: 200, json: async () => ({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } }) };
+  const answers = [limited, closesNothing];
+  const asked = { refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, clock };
+  assert.deepEqual(await checkOpenIssues({ ...asked, request: async () => answers.shift() }), []);
+  assert.deepEqual(waits, [900_000]);
+  const denied = { status: 401, headers: new Headers(), json: async () => ({ message: "Bad credentials" }) };
+  await assert.rejects(checkOpenIssues({ ...asked, request: async () => denied }), /HTTP 401.*Bad credentials/);
+  assert.equal(waits.length, 1);
 });
 
 test("an iPhone setting that nothing reads can't be claimed as working", () => {
@@ -1007,5 +1056,63 @@ test("the shared feature catalog names the same settings, phone keys and desktop
     assert.equal(mobile, row.mobileKey, `${desktop} has one phone key`);
     const desktopOnly = [row.iphone, row.android].every((status) => status.startsWith("desktop-only:"));
     assert.equal(support === "DesktopOnly", desktopOnly, `${desktop} is desktop-only in both or neither`);
+  }
+});
+
+test("a number that says why a tab stays awake means the same to every engine and to the app (#15795)", () => {
+  const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const pairs = (text, pattern) => [...text.matchAll(pattern)].map((match) => [match[1], match[2]]);
+  const shared = pairs(source("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_sleep_core.h"), /\bkDesktopKeptBy(\w+)\s*=\s*(\d+);/g);
+  const number = new Map(shared.map(([reason, code]) => [reason, Number(code)]));
+  assert.ok(number.size >= 10, "the shared list of reasons moved: point this test at it");
+  assert.equal(new Set(number.values()).size, shared.length, "two reasons share a number");
+
+  const mac = /enum class DiscardVeto \{([^}]*)\}/.exec(source("engine/ardiacore/src/ardia/core/ac_discard_veto.h"))?.[1] ?? "";
+  const macReasons = pairs(mac, /\bk(\w+)\s*=\s*(\d+)/g);
+  assert.ok(macReasons.length >= 5, "the Mac's reasons moved: point this test at them");
+  for (const [reason, code] of macReasons) assert.equal(Number(code), number.get(reason), `the Mac's ${reason}`);
+
+  const hosts = {
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_tab_sleep.h": {
+      kLinuxKeptByPostedDocument: "PostedDocument",
+      kLinuxKeptByBeforeUnload: "BeforeUnload",
+      kLinuxKeptByDownload: "Download",
+      kLinuxKeptByLiveConnection: "LiveConnection",
+      kLinuxKeptByWebLock: "WebLock",
+      kLinuxKeptByIndexedDBLock: "IndexedDBLock",
+    },
+    "scripts/windows/engine/src/ardia/win/kept_pages.h": {
+      kAnswersForm: "PostedDocument",
+      kRunsDownload: "Download",
+      kOpensLivePage: "OpenedPage",
+      kUnsavedAfterUse: "BeforeUnload",
+      kHoldsWebLock: "WebLock",
+      kHoldsBlockingIndexedDBLock: "IndexedDBLock",
+      kLiveConnection: "LiveWebRTC",
+      kInspectedByAnotherClient: "DevToolsClient",
+    },
+  };
+  for (const [path, reasons] of Object.entries(hosts)) {
+    const own = pairs(source(path), /\binline constexpr int (k\w+)\s*=\s*([^;]+);/g)
+      .filter(([name]) => !/SleepUnavailable$|SleptPastSoftKeeps$/.test(name));
+    const taken = own.map(([name, value]) => [name, /^ardia::desktop::kDesktopKeptBy(\w+)$/.exec(value)?.[1] ?? value]);
+    assert.deepEqual(Object.fromEntries(taken), reasons, `${path}: take each reason from ac_desktop_sleep_core.h, never a number of its own`);
+    assert.doesNotMatch(source(path.replace(/\.h$/, ".cc")), /\bcodes\.push_back\(\s*\d/, `${path}: name the reason`);
+  }
+
+  const app = source("crates/ardia-app/src/tab_lifecycle/engine_codes.rs");
+  const arms = /fn engine_code_veto\(code: i32\) -> SleepVeto \{([\s\S]*?)\n\}/.exec(app)?.[1] ?? "";
+  const understood = new Map(pairs(arms, /^\s*([\d |]+) => SleepVeto::(\w+),/gm)
+    .flatMap(([codes, veto]) => codes.split("|").map((code) => [Number(code), veto])));
+  const meaning = {
+    PostedDocument: "PostedDocument",
+    BeforeUnload: "BeforeUnload",
+    Download: "Download",
+    CliHold: "CliSession",
+    LiveWebRTC: "LiveConnection",
+    LiveConnection: "LiveConnection",
+  };
+  for (const [reason, code] of number) {
+    assert.equal(understood.get(code) ?? "Other", meaning[reason] ?? "Other", `the app takes ${code} (${reason}) for something else`);
   }
 });

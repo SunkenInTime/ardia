@@ -527,7 +527,7 @@ pub const EDGE_BAND_MIN: f32 = 48.0;
 pub const EDGE_BAND_MAX: f32 = 180.0;
 pub const HELD_SLACK: f32 = 16.0;
 pub const DROP_PREVIEW_INSET: f32 = ardia_theme::tokens::space::S;
-pub(super) const DROP_PREVIEW_PRIORITY: usize = 3;
+pub(super) const DROP_PREVIEW_PRIORITY: usize = crate::window::overlay_layers::MODAL_PRIORITY;
 pub const DROP_PREVIEW_RADIUS: f32 = ardia_theme::tokens::radius::PANEL;
 
 fn edge_band(length: f32) -> f32 {
@@ -1179,7 +1179,8 @@ pub(super) fn drop_preview(
     (rect, side, stacked): Landing,
     appear: f32,
 ) -> impl IntoElement {
-    let corners = if side.fills_pane() {
+    let whole_pane = side.fills_pane();
+    let corners = if whole_pane {
         frame.corners(area, rect, 0.0)
     } else {
         gpui::Corners::all(DROP_PREVIEW_RADIUS)
@@ -1196,6 +1197,7 @@ pub(super) fn drop_preview(
         .rounded_tr(px(corners.top_right))
         .rounded_bl(px(corners.bottom_left))
         .rounded_br(px(corners.bottom_right))
+        .when(whole_pane, |this| this.continuous_corners())
         .bg(gpui::Rgba {
             r: 18.0 / 255.0,
             g: 20.0 / 255.0,
@@ -1326,6 +1328,7 @@ fn focus_ring(c: &Chrome, frame: PaneFrame, area: Rect, pane: Rect) -> AnyElemen
         .rounded_tr(px(corners.top_right))
         .rounded_bl(px(corners.bottom_left))
         .rounded_br(px(corners.bottom_right))
+        .continuous_corners()
         .border(px(ring_width))
         .border_color(ring)
         .into_any_element()
@@ -1350,9 +1353,9 @@ pub fn card_fill(
 ) -> gpui::Stateful<gpui::Div> {
     let split = c.active.and_then(|tab| c.state.split_of(tab.id.as_str()));
     let Some(split) = split else {
-        return card.bg(fill);
+        return card.continuous_corners().bg(fill);
     };
-    let radius = c.layout.frame.radius;
+    let radius = c.layout.page_corner_radius();
     let toolbar = c.layout.toolbar.max(0.0);
     let page_h = (rect.h - toolbar).max(0.0);
     let panes = card_panes(
@@ -1372,6 +1375,7 @@ pub fn card_fill(
             .w(px(pane.w))
             .h(px(pane.h))
             .rounded(px(radius))
+            .continuous_corners()
             .bg(fill)
     }))
 }
@@ -1517,10 +1521,7 @@ pub fn split_view(
 ) -> AnyElement {
     let p = c.p;
     let frame = PaneFrame::new(c.layout);
-    let toolbar = frame.toolbar;
-    let framed = frame.framed;
     let rects: Vec<(TabId, Rect)> = panes.iter().map(|(t, r, _)| (t.clone(), *r)).collect();
-    let mark = p.mark;
     div()
         .id("split-view")
         .debug_selector(|| "split-view".into())
@@ -1532,12 +1533,12 @@ pub fn split_view(
         .children(panes.into_iter().map(|(tab, rect, content)| {
             let emit = c.emit.clone();
             let focus = tab.clone();
+            let (content, paints_top_curve) =
+                crate::content::toolbar::lower_pane(c, &tab, rect, content);
+            let clip_top = frame.toolbar <= 0.0 || (rect.y > 0.5 && !paints_top_curve);
             div()
                 .id(SharedString::from(format!("pane:{tab}")))
-                .debug_selector({
-                    let tab = tab.clone();
-                    move || format!("pane:{tab}")
-                })
+                .debug_selector(move || format!("pane:{tab}"))
                 .group(PANE_GROUP)
                 .absolute()
                 .left(px(rect.x))
@@ -1545,9 +1546,7 @@ pub fn split_view(
                 .w(px(rect.w))
                 .h(px(rect.h))
                 .rounded_b(px(radius))
-                .when(rect.y > 0.5 || toolbar <= 0.0, |this| {
-                    this.rounded_t(px(radius))
-                })
+                .when(clip_top, |this| this.rounded_t(px(radius)))
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     emit.send(
@@ -1556,17 +1555,17 @@ pub fn split_view(
                         cx,
                     );
                 })
-                .child(crate::content::toolbar::lower_pane(c, &tab, rect, content))
+                .child(content)
         }))
         .children(
-            separator_rects(&rects, &dividers, framed, Raster::of(c))
+            separator_rects(&rects, &dividers, frame.framed, Raster::of(c))
                 .into_iter()
                 .map(|(kind, rect)| pane_separator(kind, rect, p.hairline)),
         )
         .children(
             dividers
                 .into_iter()
-                .map(|divider| divider_handle(c, split, divider, page, mark)),
+                .map(|divider| divider_handle(c, split, divider, page, p.mark)),
         )
         .children(crate::content::pane_handle::pane_handles(
             c, &rects, page, hovered,

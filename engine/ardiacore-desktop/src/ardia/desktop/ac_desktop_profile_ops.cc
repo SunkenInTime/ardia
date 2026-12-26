@@ -1242,7 +1242,12 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
         std::move(done).Run(ErrorDict("profile not loaded"));
         return;
       }
-      HoldDesktopNavigationsForRulesets(target, extension_id);
+      base::DictValue answer = OkDict();
+      answer.Set("held", HoldDesktopNavigationsForRulesets(
+                             target, extension_id,
+                             args.FindBool("renew").value_or(false)));
+      std::move(done).Run(std::move(answer));
+      return;
     } else if (op == "releaseNavigationHold") {
       ReleaseDesktopNavigationHold(target, StringArg(args, "reason"));
     } else {

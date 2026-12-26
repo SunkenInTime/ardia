@@ -1,0 +1,66 @@
+use super::{LeaveAsker, MockBrowserEngine, MockState};
+use crate::BrowserEngine as _;
+use crate::commands::WindowCommand;
+use crate::events::EngineEvent;
+use crate::reply::Responder;
+use crate::types::EngineTabId;
+
+pub(super) struct AskedTab {
+    responder: Responder<bool>,
+    close_waits: bool,
+}
+
+impl LeaveAsker {
+    pub(super) fn tab(responder: Responder<bool>) -> Self {
+        Self::Tab(AskedTab {
+            responder,
+            close_waits: false,
+        })
+    }
+}
+
+impl MockState {
+    pub(super) fn closes_after_answer(&mut self, tab: EngineTabId) -> bool {
+        let Some(LeaveAsker::Tab(asked)) = self.leave_prompts.get_mut(&tab) else {
+            return false;
+        };
+        asked.close_waits = true;
+        true
+    }
+}
+
+impl MockBrowserEngine {
+    pub fn agreed_closes(&self) -> Vec<(EngineTabId, i32)> {
+        self.state.lock().agreed_closes.clone()
+    }
+
+    pub fn leave_prompts(&self) -> Vec<EngineTabId> {
+        self.state.lock().leave_prompts.keys().copied().collect()
+    }
+
+    pub fn answer_leave_prompt(&self, tab: EngineTabId, leave: bool) -> bool {
+        let asker = self.state.lock().leave_prompts.remove(&tab);
+        match asker {
+            None => false,
+            Some(LeaveAsker::Tab(asked)) => {
+                asked.responder.send(Ok(leave));
+                if asked.close_waits && leave {
+                    let _ = self.close_now(tab);
+                }
+                true
+            }
+            Some(LeaveAsker::Window(window)) if leave => {
+                if let Ok(entry) = self.state.lock().tab(tab) {
+                    entry.info.asks_before_leaving = false;
+                }
+                let _ = self.window_command(window, WindowCommand::Close);
+                true
+            }
+            Some(LeaveAsker::Window(window)) => {
+                self.bus
+                    .publish(EngineEvent::WindowCloseCancelled { window });
+                true
+            }
+        }
+    }
+}

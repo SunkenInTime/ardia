@@ -283,11 +283,18 @@ fn draw(
     }
 
     renderer.present().context("presenting base swap chain")?;
+    let mut whole = true;
     for resources in renderer.fast_composition.overlays.values() {
-        unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
+        whole &= unsafe { resources.swap_chain.Present(0, DXGI_PRESENT(0)) }
             .ok()
             .context("presenting GPUI composition swap chain")
-            .log_err();
+            .log_err()
+            .is_some();
+    }
+    if whole {
+        renderer.note_presented();
+    } else {
+        renderer.fast_presented.presented_in_part();
     }
     Ok(true)
 }

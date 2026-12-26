@@ -45,7 +45,7 @@ Work top-down from the audit's Pareto table:
 7. **Cache budget hygiene**: GitHub's repository cache (30 GB limit; pruned to at most 7.5 GB by `.github/workflows/caches.yml`, with room for the largest observed save under the free 10 GB tier) turns read-only when full, causing cold builds across all GitHub-hosted jobs. Keep Blacksmith Linux/Windows cache prefixes dropped from GitHub (`--drop-prefix` in `.github/workflows/caches.yml`) and save large Gradle/SDK caches only on `main`.
 
 ### Latency levers (wall-clock speed)
-1. **Overlap serial setup**: Start independent downloads (`scripts/ci/metal-toolchain.sh`, `brew install`, `sdkmanager`, `rustup`, `docker pull`) in the background before `actions/cache/restore` and join before first use.
+1. **Overlap serial setup**: Start independent downloads (`scripts/ci/metal-toolchain.sh`, `brew install`, `sdkmanager`, `rustup`, `docker pull`) in the background before `actions/cache/restore` and join before first use. A `uses` step can overlap too: give it `background: true` and join it with a `- wait: [id]` step before anything reads its files or outputs (`mobile-core.yml` `xcframework`). actionlint 1.7.12 doesn't know either keyword, hence the ignores in step 4.
 2. **Parallelize independent verification**: Run smoke tests, distro install tests (`deb`, `rpm`, `flatpak`, `flathub-lint`), and DMG packaging/notarization concurrently instead of serially.
 3. **Shard long suites**: Split multi-minute CPU-bound suites across `blacksmith-4vcpu-ubuntu-2404` runners (`--shard i/N`) with a verification aggregator. Measure queue time plus run time.
 4. **Windows Defender exclusions**: Start GPUI exclusions before checkout on both GitHub-hosted and Blacksmith Windows. Check the WinDefend service at runtime and keep unavailable exclusions non-fatal.
@@ -76,7 +76,7 @@ Every CI change must preserve these guarantees:
      scripts/ci/metal-toolchain.test.mjs \
      scripts/ci/prune-caches.test.mjs \
      .github/land/gate.test.cjs
-   actionlint -ignore 'runner-label' .github/workflows/*.yml
+   actionlint -ignore 'runner-label' -ignore 'unexpected key "background"' -ignore 'step must run script with' .github/workflows/*.yml
    ```
 3. Push with an explicit refspec (`git push -u origin HEAD:refs/heads/<branch>`) and open a PR with `Closes #<issue>` and no attribution lines.
 4. Measure the live PR run's step timings with `audit.py --steps <workflow.yml> --sha "$(git rev-parse HEAD)"` (or `--run-id <id>`) to confirm expected latency and cache hits before merging.

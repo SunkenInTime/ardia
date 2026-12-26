@@ -9,7 +9,7 @@ use windows::{
         Graphics::Gdi::*,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::USER_DEFAULT_SCREEN_DPI,
+            WindowsAndMessaging::{GetCursorPos, USER_DEFAULT_SCREEN_DPI},
         },
     },
     core::*,
@@ -17,7 +17,8 @@ use windows::{
 
 use crate::logical_point;
 use gpui::{
-    Bounds, DevicePixels, DisplayId, Pixels, PlatformDisplay, point, refresh_interval_from_hz, size,
+    Bounds, DevicePixels, DisplayId, Pixels, PlatformDisplay, Point, point,
+    refresh_interval_from_hz, size,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +93,15 @@ impl WindowsDisplay {
             return None;
         }
         WindowsDisplay::new(Self::display_id_for_monitor(monitor))
+    }
+
+    pub fn under_pointer() -> Option<(DisplayId, Point<Pixels>)> {
+        let mut pointer = POINT::default();
+        unsafe { GetCursorPos(&mut pointer) }.log_err()?;
+        let monitor = unsafe { MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST) };
+        let display = Self::new(Self::display_id_for_monitor(monitor))?;
+        let position = logical_point(pointer.x as f32, pointer.y as f32, display.scale_factor);
+        Some((display.display_id, position))
     }
 
     /// The DPI scale factor of this monitor, independent of whatever monitor

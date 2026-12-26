@@ -16,7 +16,6 @@ struct SearchScopeTests {
       core: PreviewCoreServices(),
       omnibox: omnibox,
       fetcher: FakeFetcher(),
-      pasteboard: FakePasteboard(offer: nil, content: nil),
       incognito: incognito,
       sleep: { try await sleeper.sleep($0) },
       nowMs: { 1_000 }
@@ -243,7 +242,7 @@ struct SearchScopeTests {
   }
 
   @Test func `omniboxes without site searches never scope and refuse saves`() throws {
-    let query = SearchQuery(core: PreviewCoreServices(), fetcher: FakeFetcher(), pasteboard: FakePasteboard(offer: nil, content: nil), sleep: { _ in }, nowMs: { 1 })
+    let query = SearchQuery(core: PreviewCoreServices(), fetcher: FakeFetcher(), sleep: { _ in }, nowMs: { 1 })
     query.update("yt")
     query.update("yt ")
     #expect(query.scope == nil)

@@ -237,7 +237,7 @@ jobs:
           raw_runs=$(cat "$pf/checks")
           [ "$(cat "$pf/checks.rc")" = 0 ] || fail "couldn't read the checks of the port commit $GPUI_REF: $raw_runs"
           filter_runs() {
-            awk -F'\t' -v self_id="${GITHUB_RUN_ID:-}" -v rel="$1 $(tr '\n' ' ' <<<"$2") $(tr '\n' ' ' <<<"$3") $(tr '\n' ' ' <<<"$4")" 'BEGIN { n = split(rel, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1; if (self_id != "") skip[self_id] = 1 } NF >= 4 { id = $1 + 0; name = $4; url = $5; if (name == "evaluate" || name == "Land gate" || name == "Command" || name == "labels" || name == "Delete the scratch branch") next; if (match(url, /\/actions\/runs\/[0-9]+/)) { rid = substr(url, RSTART + 14, RLENGTH - 14); if (rid in skip) next } if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$5"
+            awk -F'\t' -v self_id="${GITHUB_RUN_ID:-}" -v rel="$1 $(tr '\n' ' ' <<<"$2") $(tr '\n' ' ' <<<"$3") $(tr '\n' ' ' <<<"$4")" 'BEGIN { n = split(rel, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1; if (self_id != "") skip[self_id] = 1 } NF >= 4 { id = $1 + 0; name = $4; url = $5; if (name == "evaluate" || name == "sweep" || name == "Land gate" || name == "Command" || name == "labels" || name == "Delete the scratch branch") next; if (match(url, /\/actions\/runs\/[0-9]+/)) { rid = substr(url, RSTART + 14, RLENGTH - 14); if (rid in skip) next } if (!(name in best_id) || id > best_id[name]) { best_id[name] = id; best_line[name] = $2 " " $3 " " name } } END { for (name in best_line) print best_line[name] }' <<<"$5"
           }
           runs=$(filter_runs "$release_runs" "$scheduled_runs" "$shepherd_runs" "$non_commit_runs" "$raw_runs")
           failed=$(awk '/^completed / && !/^completed (success|skipped|neutral) /' <<<"$runs")
@@ -397,7 +397,7 @@ jobs:
             [ -z "$ps" ] || wait "$ps" || true
             [ -z "$pc" ] || wait "$pc" || true
             all_shards=true
-            for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
+            for name in "repository, vouch and stale tests ("{1..10}"/10)"; do
               grep -Fxq "$name" "$tmp/jobs" 2>/dev/null || { all_shards=false; break; }
             done
             if [ "$all_shards" = true ] && [ -s "$tmp/sync_ok" ] && [ -s "$tmp/core_ok" ]; then
@@ -424,7 +424,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') || exit 0
           [ -n "$run" ] || exit 0
           jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | "\(.name)\t\(.conclusion)"') || exit 0
-          for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
+          for name in "repository, vouch and stale tests ("{1..10}"/10)"; do
             grep -Fxq "$name"$'\t'"success" <<<"$jobs" || exit 0
           done
           if grep -Fxq $'typecheck and tests\tsuccess' <<<"$jobs"; then
@@ -508,9 +508,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [sync, smoke, release, tools, desktop]
+        include:
+          - { suite: sync, runner: blacksmith-6vcpu-macos-27 }
+          - { suite: smoke, runner: blacksmith-6vcpu-macos-27 }
+          - { suite: release, runner: blacksmith-6vcpu-macos-27 }
+          - { suite: tools, runner: blacksmith-6vcpu-macos-27 }
+          - { suite: desktop, runner: blacksmith-6vcpu-macos-27 }
+          - { suite: signed, runner: macos-26 }
     name: macos-tests (${{ matrix.suite }})
-    runs-on: macos-26
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - name: Parallel checkout
@@ -551,15 +557,16 @@ jobs:
           shopt -s extglob
           case "$SUITE" in
             smoke) set -- scripts/release/{appcast,gpui-smoke,preflight,publish}.test.mjs ;;
-            release) set -- scripts/release/!(appcast|gpui-smoke|preflight|publish).test.mjs ;;
+            release) set -- scripts/release/!(appcast|gpui-smoke|preflight|publish|signed-carryover).test.mjs ;;
+            signed) set -- scripts/release/signed-carryover.test.mjs ;;
             tools)
-              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid},symbols/symbols,test-lab/test-lab}.test.mjs \
-                scripts/benchmarks/desktop/{pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
+              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid,worktree-deps},symbols/symbols,test-lab/test-lab}.test.mjs \
+                scripts/benchmarks/desktop/{acmark,pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
             desktop)
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
                 scripts/{build-gpui-macos,dev-hot,gpui-ux-invariants,native-popover,symbolicate-crash,verify-packaged-features}.test.mjs \
                 engine/engine-key.test.mjs \
-                packages/ardiacore/tests/{engine-match,invisible-window-pin,video-upscaling}.test.mjs ;;
+                packages/ardiacore/tests/{engine-match,invisible-window-pin,mac-frame-adjustment-space-query,mac-known-screens-off-main,mac-mouse-move-cursor,mac-window-order-only-when-used,mac-page-menu-without-spelling-wait,video-upscaling}.test.mjs ;;
             *) exit 1 ;;
           esac
           node --no-warnings --test --test-concurrency=4 "$@"
@@ -624,6 +631,7 @@ jobs:
             /crates/*/src/lib.rs
             /crates/*/src/main.rs
             /crates/*/src/bin/*.rs
+            /crates/ardia-test-features/examples/unify.rs
             /crates/ardia-ui/preview.rs
             /crates/*/tests/*.rs
             /crates/*/tests/*/main.rs
@@ -2196,6 +2204,7 @@ jobs:
     needs: preflight
     if: ${{ inputs.linux && needs.preflight.outputs.promoted != 'true' }}
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/linux.yml
@@ -2206,6 +2215,7 @@ jobs:
     needs: preflight
     if: ${{ inputs.linux && needs.preflight.outputs.promoted != 'true' }}
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/linux.yml
@@ -2418,6 +2428,8 @@ jobs:
     needs: preflight
     if: ${{ inputs.windows && needs.preflight.outputs.promoted != 'true' }}
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/windows.yml
@@ -2835,7 +2847,12 @@ jobs:
           set -euo pipefail
           git cat-file -e "$TAG_SHA^{commit}" 2>/dev/null || git fetch --no-tags --filter=blob:none --depth 1 origin "$TAG_SHA"
           git tag "v$VERSION" "$TAG_SHA"
-          git push origin "refs/tags/v$VERSION"
+          for attempt in 1 2 3 4; do
+            if git push origin "refs/tags/v$VERSION"; then break; fi
+            [ "$attempt" -lt 4 ] || exit 1
+            echo "::notice::pushing v$VERSION failed (attempt $attempt of 4), trying again"
+            sleep $((attempt * 3))
+          done
       - id: publish-arm64
         name: Publish
         env:

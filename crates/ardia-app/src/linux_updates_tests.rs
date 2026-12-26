@@ -11,7 +11,7 @@ fn signer() -> SigningKey {
     SigningKey::from_bytes(&SEED)
 }
 
-fn feed() -> Feed {
+pub(crate) fn feed() -> Feed {
     Feed::release().signed_by(signer().verifying_key().to_bytes())
 }
 
@@ -64,7 +64,7 @@ fn appcast(items: &[(&str, bool)]) -> Vec<u8> {
     format!("<rss><channel>{items}</channel></rss>").into_bytes()
 }
 
-fn release(version: &str, packages: &[(PackageKind, &[u8])]) -> Vec<(String, Reply)> {
+pub(crate) fn release(version: &str, packages: &[(PackageKind, &[u8])]) -> Vec<(String, Reply)> {
     let feed = feed();
     let manifest = manifest(version, packages);
     let mut files = vec![
@@ -97,7 +97,10 @@ fn serving(files: Vec<(String, Reply)>) -> Arc<StubTransport> {
     }))
 }
 
-fn with_appcast(items: &[(&str, bool)], mut files: Vec<(String, Reply)>) -> Arc<StubTransport> {
+pub(crate) fn with_appcast(
+    items: &[(&str, bool)],
+    mut files: Vec<(String, Reply)>,
+) -> Arc<StubTransport> {
     files.push((
         feed().appcast_url().to_owned(),
         moved(&format!("{ASSET_HOST}appcast")),
@@ -248,9 +251,7 @@ fn more_unsigned_versions_than_the_scan_tries_fail_the_check_instead_of_reading_
     let transport = with_appcast(&fewer, Vec::new());
     assert_eq!(
         check(&*transport, &feed(), "0.2.49", UpdateChannel::Stable, None),
-        Ok(Checked::UpToDate {
-            newer_than_latest: false
-        })
+        Ok(Checked::Missing)
     );
 }
 
@@ -322,12 +323,20 @@ fn a_manifest_that_fails_its_signature_or_names_another_version_is_refused() {
         feed().appcast_url().to_owned(),
         reply(200, b"<rss><channel></channel></rss>\n"),
     )]);
-    assert_eq!(
-        check(&*empty, &feed(), "0.2.49", UpdateChannel::Stable, None),
-        Ok(Checked::UpToDate {
-            newer_than_latest: false
-        })
-    );
+    let nightlies_only = with_appcast(&[("0.2.51-nightly.4", true)], Vec::new());
+    for nothing_listed in [empty, nightlies_only] {
+        assert_eq!(
+            check(
+                &*nothing_listed,
+                &feed(),
+                "0.2.49",
+                UpdateChannel::Stable,
+                None
+            ),
+            Ok(Checked::OtherFeed),
+            "a feed that lists nothing for the channel never takes back an update"
+        );
+    }
     let missing = serving(Vec::new());
     assert_eq!(
         check(&*missing, &feed(), "0.2.49", UpdateChannel::Stable, None),
@@ -367,14 +376,25 @@ fn found_offer(version: &str, deb: &[u8]) -> Offer {
 #[test]
 fn the_download_folder_holds_exactly_what_the_helper_installs() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("0.2.40")).unwrap();
-    std::fs::create_dir(root.path().join("keep-me")).unwrap();
+    let older = ["0.2.40", "0.2.41+0011223344556677"].map(|name| root.path().join(name));
+    let others = [
+        "keep-me",
+        "keep+0011223344556677",
+        "0.2.41+",
+        "0.2.41+backup",
+        "0.2.41+00112233445566778",
+        "0.2.41+001122334455667A",
+        "0.2.41+0011223344556677+1",
+    ]
+    .map(|name| root.path().join(name));
+    for folder in older.iter().chain(&others) {
+        std::fs::create_dir(folder).unwrap();
+    }
     let deb: &[u8] = b"the deb";
     let offer = found_offer("0.2.50", deb);
     let transport = serving(release("0.2.50", &[(PackageKind::Deb, deb)]));
     let ready = download(&*transport, &feed(), &offer, root.path()).expect("downloaded");
     assert_eq!(ready.kind, PackageKind::Deb);
-    assert_eq!(ready.folder, root.path().join("0.2.50"));
     let mut names: Vec<String> = std::fs::read_dir(&ready.folder)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -401,11 +421,11 @@ fn the_download_folder_holds_exactly_what_the_helper_installs() {
     );
     assert_eq!(std::fs::read(ready.folder.join(package)).unwrap(), deb);
     assert!(
-        !root.path().join("0.2.40").exists(),
+        !older.iter().any(|folder| folder.exists()),
         "an older update is pruned"
     );
     assert!(
-        root.path().join("keep-me").exists(),
+        others.iter().all(|folder| folder.exists()),
         "only version folders are pruned"
     );
     let fetched_before = transport.calls.lock().len();
@@ -426,7 +446,8 @@ fn a_package_that_doesnt_match_its_manifest_is_thrown_away() {
         download(&*transport, &feed(), &offer, root.path()),
         Err(Failure::Checksum)
     );
-    let left: Vec<String> = std::fs::read_dir(root.path().join("0.2.50"))
+    let folder = folder_name(&offer.version, &offer.manifest);
+    let left: Vec<String> = std::fs::read_dir(root.path().join(folder))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.ends_with(".deb") || name.ends_with(PARTIAL_SUFFIX))
@@ -434,7 +455,7 @@ fn a_package_that_doesnt_match_its_manifest_is_thrown_away() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-fn helper_script(dir: &Path, body: &str) -> PathBuf {
+pub(crate) fn helper_script(dir: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(HELPER_NAME);
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -702,5 +723,50 @@ fn a_failed_newer_download_keeps_the_update_already_downloaded() {
     assert!(
         !ready.folder.exists(),
         "the older one goes once the newer is ready"
+    );
+}
+
+#[test]
+fn a_republished_version_never_touches_the_package_already_downloaded() {
+    let files = |folder: &Path| -> Vec<_> {
+        let mut files: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    let root = tempfile::tempdir().unwrap();
+    let first: &[u8] = b"the 0.2.50 deb";
+    let served = serving(release("0.2.50", &[(PackageKind::Deb, first)]));
+    let offer = found_offer("0.2.50", first);
+    let ready = download(&*served, &feed(), &offer, root.path()).expect("downloaded");
+    let kept = files(&ready.folder);
+    assert_eq!(kept.len(), 3, "a package, its manifest and its signature");
+    let republished: &[u8] = b"the 0.2.50 deb, republished";
+    let offer = found_offer("0.2.50", republished);
+    let broken = serving(release("0.2.50", &[(PackageKind::Deb, b"a different deb")]));
+    assert_eq!(
+        download(&*broken, &feed(), &offer, root.path()),
+        Err(Failure::Checksum)
+    );
+    assert_eq!(files(&ready.folder), kept);
+    let assets = release("0.2.50", &[(PackageKind::Deb, republished)]);
+    let old_folder = ready.folder.clone();
+    let whole = StubTransport::new(Box::new(move |_, url, _| {
+        assert_eq!(files(&old_folder), kept, "still whole during the download");
+        let (_, reply) = assets.iter().find(|(path, _)| path == url).unwrap();
+        reply.clone()
+    }));
+    let newer = download(&*whole, &feed(), &offer, root.path()).expect("downloaded");
+    let package = PackageKind::Deb.package_name_for("0.2.50", CPU);
+    assert_eq!(
+        std::fs::read(newer.folder.join(package)).unwrap(),
+        republished
+    );
+    assert!(
+        !ready.folder.exists(),
+        "the older one goes once the republished one is ready"
     );
 }

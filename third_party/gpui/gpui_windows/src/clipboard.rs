@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::{sync::LazyLock, thread, time::Duration};
 
 use anyhow::Result;
 use collections::FxHashMap;
@@ -23,6 +23,8 @@ use gpui::{
 };
 
 const DRAGDROP_GET_FILES_COUNT: u32 = 0xFFFFFFFF;
+const OPEN_ATTEMPTS: u32 = 10;
+const OPEN_RETRY_DELAY: Duration = Duration::from_millis(10);
 
 static CLIPBOARD_HASH_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal text hash")));
@@ -67,26 +69,31 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
     LockedGlobal::lock(global)
 }
 
-pub(crate) fn write_to_clipboard(item: ClipboardItem) {
+pub(crate) fn write_to_clipboard(item: ClipboardItem) -> bool {
     let Some(_clip) = ClipboardGuard::open() else {
-        return;
+        return false;
     };
 
-    let result: Result<()> = (|| {
+    let result: Result<bool> = (|| {
         unsafe { EmptyClipboard()? };
+        let mut written = false;
         for entry in item.entries() {
             match entry {
-                ClipboardEntry::String(string) => write_string(string)?,
-                ClipboardEntry::Image(image) => write_image(image)?,
+                ClipboardEntry::String(string) => {
+                    write_string(string)?;
+                    written = true;
+                }
+                ClipboardEntry::Image(image) => written |= write_image(image)?,
                 ClipboardEntry::ExternalPaths(_) => {}
             }
         }
-        Ok(())
+        Ok(written)
     })();
 
-    if let Err(e) = result {
+    result.unwrap_or_else(|e| {
         log::error!("Failed to write to clipboard: {e}");
-    }
+        false
+    })
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
@@ -188,17 +195,24 @@ fn write_string(item: &ClipboardString) -> Result<()> {
         .collect_vec();
     set_clipboard_bytes(&wide, CF_UNICODETEXT.0 as u32)?;
 
-    if let Some(metadata) = item.metadata.as_ref() {
-        let hash_bytes = ClipboardString::text_hash(&text).to_ne_bytes();
-        set_clipboard_bytes(&hash_bytes, *CLIPBOARD_HASH_FORMAT)?;
-
-        let wide: Vec<u16> = metadata.encode_utf16().chain(Some(0)).collect_vec();
-        set_clipboard_bytes(&wide, *CLIPBOARD_METADATA_FORMAT)?;
+    if let Some(metadata) = item.metadata.as_ref()
+        && let Err(e) = write_metadata(&text, metadata)
+    {
+        log::warn!("Copied the text without its metadata: {e}");
     }
     Ok(())
 }
 
-fn write_image(item: &Image) -> Result<()> {
+fn write_metadata(text: &str, metadata: &str) -> Result<()> {
+    let hash_bytes = ClipboardString::text_hash(text).to_ne_bytes();
+    set_clipboard_bytes(&hash_bytes, *CLIPBOARD_HASH_FORMAT)?;
+
+    let wide: Vec<u16> = metadata.encode_utf16().chain(Some(0)).collect_vec();
+    set_clipboard_bytes(&wide, *CLIPBOARD_METADATA_FORMAT)
+}
+
+fn write_image(item: &Image) -> Result<bool> {
+    let mut written = false;
     let native_format = match item.format {
         ImageFormat::Svg => Some(*CLIPBOARD_SVG_FORMAT),
         ImageFormat::Gif => Some(*CLIPBOARD_GIF_FORMAT),
@@ -208,16 +222,21 @@ fn write_image(item: &Image) -> Result<()> {
     };
     if let Some(format) = native_format {
         set_clipboard_bytes(item.bytes(), format)?;
+        written = true;
     }
 
     // Also provide a PNG copy for broad compatibility.
     // SVG can't be rasterized by the image crate, so skip it.
     if item.format != ImageFormat::Svg && native_format != Some(*CLIPBOARD_PNG_FORMAT) {
         if let Some(png_bytes) = convert_to_png(item.bytes(), item.format) {
-            set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
+            match set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT) {
+                Ok(()) => written = true,
+                Err(e) if written => log::warn!("Copied the image without a PNG version: {e}"),
+                Err(e) => return Err(e),
+            }
         }
     }
-    Ok(())
+    Ok(written)
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
@@ -345,11 +364,25 @@ fn gpui_to_image_format(value: ImageFormat) -> Option<image::ImageFormat> {
     }
 }
 
+fn attempt<E>(mut open: impl FnMut() -> Result<(), E>, mut wait: impl FnMut()) -> Result<(), E> {
+    for _ in 1..OPEN_ATTEMPTS {
+        if open().is_ok() {
+            return Ok(());
+        }
+        wait();
+    }
+    open()
+}
+
 struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
+        let opened = attempt(
+            || unsafe { OpenClipboard(None) },
+            || thread::sleep(OPEN_RETRY_DELAY),
+        );
+        match opened {
             Ok(()) => Some(Self),
             Err(e) => {
                 log::error!("Failed to open clipboard: {e}");
@@ -399,14 +432,26 @@ impl Drop for LockedGlobal {
 }
 
 #[cfg(test)]
-pub(crate) fn read_raw_clipboard_text() -> Option<String> {
-    let _clip = ClipboardGuard::open()?;
-    get_clipboard_string(CF_UNICODETEXT.0 as u32)
-}
-
-#[cfg(test)]
 mod tests {
-    use super::convert_dib_to_bmp;
+    use super::{OPEN_ATTEMPTS, attempt, convert_dib_to_bmp};
+
+    #[test]
+    fn a_busy_clipboard_is_tried_until_it_opens_or_the_attempts_run_out() {
+        for busy_for in 0..OPEN_ATTEMPTS + 2 {
+            let (mut tries, mut waits) = (0, 0);
+            let opened = attempt(
+                || {
+                    tries += 1;
+                    if tries > busy_for { Ok(()) } else { Err(tries) }
+                },
+                || waits += 1,
+            );
+            let opens = busy_for < OPEN_ATTEMPTS;
+            assert_eq!(opened.is_ok(), opens, "busy for {busy_for} tries");
+            assert_eq!(tries, (busy_for + 1).min(OPEN_ATTEMPTS));
+            assert_eq!(waits, tries - 1, "no wait after the last try");
+        }
+    }
 
     fn paletted_dib(header_size: u32, colors_used: u32) -> [u8; 40] {
         let mut dib = [0u8; 40];
@@ -429,5 +474,151 @@ mod tests {
         assert_eq!(&bmp[0..2], b"BM");
         assert_eq!(bmp[2..6], 54u32.to_le_bytes());
         assert_eq!(bmp[10..14], 62u32.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use std::sync::mpsc::{Sender, channel};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+
+    struct OtherApp {
+        let_go: Sender<()>,
+        holding: thread::JoinHandle<()>,
+    }
+
+    impl OtherApp {
+        fn holding_the_clipboard() -> Self {
+            let (let_go, told) = channel::<()>();
+            let (opened, is_open) = channel();
+            let holding = thread::spawn(move || {
+                let window = unsafe {
+                    CreateWindowExW(
+                        WINDOW_EX_STYLE(0),
+                        windows::core::w!("STATIC"),
+                        None,
+                        WINDOW_STYLE(0),
+                        0,
+                        0,
+                        0,
+                        0,
+                        Some(HWND_MESSAGE),
+                        None,
+                        None,
+                        None,
+                    )
+                }
+                .expect("a window of its own");
+                unsafe { OpenClipboard(Some(window)) }.expect("nobody else holds the clipboard");
+                opened.send(()).expect("the test waits");
+                told.recv().ok();
+                unsafe {
+                    CloseClipboard().expect("it still held the clipboard");
+                    DestroyWindow(window).expect("its window");
+                }
+            });
+            is_open.recv().expect("the other app opened the clipboard");
+            Self { let_go, holding }
+        }
+
+        fn lets_go(self) {
+            drop(self.let_go);
+            self.holding.join().expect("the other app closes it");
+        }
+    }
+
+    fn text(text: &str) -> ClipboardItem {
+        ClipboardItem::new_string(text.to_owned())
+    }
+
+    #[test]
+    #[ignore = "writes the real clipboard, so only CI runs it"]
+    fn a_clipboard_another_app_holds_briefly_is_waited_for() {
+        let mut other = Some(OtherApp::holding_the_clipboard());
+        let opened = attempt(
+            || unsafe { OpenClipboard(None) },
+            || {
+                if let Some(other) = other.take() {
+                    other.lets_go();
+                }
+            },
+        );
+        assert!(opened.is_ok() && other.is_none(), "it was held at first");
+        drop(ClipboardGuard);
+    }
+
+    #[test]
+    #[ignore = "writes the real clipboard, so only CI runs it"]
+    fn a_write_says_so_when_another_app_keeps_the_clipboard() {
+        assert!(write_to_clipboard(text("kept")));
+        let other = OtherApp::holding_the_clipboard();
+        assert!(!write_to_clipboard(text("lost")));
+        other.lets_go();
+        assert_eq!(read_from_clipboard(), Some(text("kept")));
+        assert!(write_to_clipboard(text("copied")));
+        assert_eq!(read_from_clipboard(), Some(text("copied")));
+    }
+
+    #[test]
+    #[ignore = "writes the real clipboard, so only CI runs it"]
+    fn an_image_windows_has_no_format_for_is_not_reported_as_written() {
+        let image = |format| ClipboardItem::new_image(&Image::from_bytes(format, vec![1, 2, 3]));
+        assert!(!write_to_clipboard(image(ImageFormat::Ico)));
+        assert!(!write_to_clipboard(image(ImageFormat::Bmp)));
+        for format in [ImageFormat::Png, ImageFormat::Svg, ImageFormat::Gif] {
+            assert!(write_to_clipboard(image(format)), "{format:?}");
+        }
+    }
+
+    fn read_raw_clipboard_text() -> Option<String> {
+        let _clip = ClipboardGuard::open()?;
+        get_clipboard_string(CF_UNICODETEXT.0 as u32)
+    }
+
+    #[test]
+    #[ignore = "writes the real clipboard, so only CI runs it"]
+    fn test_clipboard() {
+        let item = ClipboardItem::new_string("你好，我是张小白".to_string());
+        write_to_clipboard(item.clone());
+        assert_eq!(read_from_clipboard(), Some(item));
+
+        let item = ClipboardItem::new_string("12345".to_string());
+        write_to_clipboard(item.clone());
+        assert_eq!(read_from_clipboard(), Some(item));
+
+        let item = ClipboardItem::new_string_with_json_metadata("abcdef".to_string(), vec![3, 4]);
+        write_to_clipboard(item.clone());
+        assert_eq!(read_from_clipboard(), Some(item));
+
+        let item =
+            ClipboardItem::new_string_with_json_metadata("before\0after".to_string(), vec![12]);
+        write_to_clipboard(item);
+        assert_eq!(
+            read_from_clipboard(),
+            Some(ClipboardItem::new_string_with_json_metadata(
+                "before after".to_string(),
+                vec![12],
+            )),
+        );
+
+        let item = ClipboardItem::new_string_with_json_metadata("a\nb\nc".to_string(), vec![5]);
+        write_to_clipboard(item.clone());
+        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc"));
+        assert_eq!(read_from_clipboard(), Some(item));
+
+        let item =
+            ClipboardItem::new_string_with_json_metadata("a\r\nb\nc\rd".to_string(), vec![6]);
+        write_to_clipboard(item);
+        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc\rd"));
+        assert_eq!(
+            read_from_clipboard(),
+            Some(ClipboardItem::new_string_with_json_metadata(
+                "a\nb\nc\rd".to_string(),
+                vec![6],
+            )),
+        );
     }
 }

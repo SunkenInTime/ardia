@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedHistory {
-    pub state: Vec<u8>,
+    pub state: std::sync::Arc<[u8]>,
     pub generation: u64,
 }
 
@@ -39,6 +39,7 @@ pub enum Step {
     Reload { from_origin: bool },
     LeaveError,
     ProceedThroughError,
+    ReachMissedEntry,
 }
 
 pub trait StepTarget: FirstLoadTarget {
@@ -517,7 +518,7 @@ mod proofs {
         let plan = FirstLoad {
             url: String::new(),
             history: with_history.then(|| SavedHistory {
-                state: Vec::new(),
+                state: std::sync::Arc::default(),
                 generation: 0,
             }),
         };
@@ -577,13 +578,13 @@ mod proofs {
             saved: Saved::Cleared,
             effects: Cell::new(0),
         };
-        let step = match kani::any::<u8>() % 5 {
+        let from_origin = kani::any();
+        let step = match kani::any::<u8>() % 6 {
             0 => Step::Back,
             1 => Step::Forward,
-            2 => Step::Reload {
-                from_origin: kani::any(),
-            },
+            2 => Step::Reload { from_origin },
             3 => Step::LeaveError,
+            4 => Step::ReachMissedEntry,
             _ => Step::ProceedThroughError,
         };
         let outcome = finish_step(&model, 1, step);

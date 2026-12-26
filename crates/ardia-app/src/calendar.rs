@@ -813,7 +813,7 @@ mod tests {
         notifier: Arc<dyn crate::notifications::Notifier>,
     ) -> Arc<CalendarHub> {
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures_calendar.json");
-        let _ = std::fs::copy(fixture, dir.join(FIXTURE_DOC));
+        std::fs::copy(fixture, dir.join(FIXTURE_DOC)).expect("the calendar fixture");
         let live = LiveHub::new(
             Some(dir.to_path_buf()),
             SecretStore::isolated(dir.to_path_buf()),
@@ -834,9 +834,6 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let notifier = Arc::new(crate::notifications::mock::MockNotifier::default());
         let hub = fixture_hub_with(dir.path(), notifier.clone());
-        if !dir.path().join(FIXTURE_DOC).exists() {
-            return;
-        }
         hub.live
             .update(false, |s| s.calendar.alert_lead = "5".into());
         hub.note_app_active(true);
@@ -984,9 +981,6 @@ mod tests {
     fn fixture_events_load_hidden_calendars_drop_and_alerts_fire() {
         let dir = tempfile::tempdir().expect("dir");
         let hub = fixture_hub(dir.path());
-        if !dir.path().join(FIXTURE_DOC).exists() {
-            return;
-        }
         hub.live
             .update(false, |s| s.calendar.alert_lead = "5".into());
         hub.refresh();

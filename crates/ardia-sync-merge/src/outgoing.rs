@@ -51,16 +51,18 @@ fn append_outgoing(
 }
 
 fn discard_unsent(state: &mut ScopeState, ops: &[Op]) {
-    for op in ops {
-        if state
-            .records
-            .get(&op.k)
-            .is_some_and(|record| record.h == op.h)
-        {
-            state.drop_record(&op.k);
-            state.drop_base(&op.k);
-        }
-    }
+    let unsent: Vec<&String> = ops
+        .iter()
+        .filter(|op| {
+            state
+                .records
+                .get(&op.k)
+                .is_some_and(|record| record.h == op.h)
+        })
+        .map(|op| &op.k)
+        .collect();
+    state.drop_records(&unsent);
+    state.drop_bases(&unsent);
 }
 
 fn queue_outgoing(

@@ -3,9 +3,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { compareVersions } from "../apps/site/src/data/versions.ts";
+import { NO_BUILD_IDS, crashedVersion } from "./agent/release-baseline.mjs";
+import { publishedBuilds } from "./agent/release-health.mjs";
 import { github, readCache } from "./stats/github.mjs";
 import { RELEASE_VERSION } from "./stats/queries.mjs";
 import { parseSince } from "./stats/since.mjs";
+import { buildVersions } from "./symbols/build-versions.mjs";
 import { clickhouse, hasTelemetryEnv } from "./telemetry-env.mjs";
 import {
   APP_LIBS, APP_SOURCES, AUTO_EVENTS, DAILY_LIB, HISTORY_SOURCE, PRODUCTION_HOSTS, SITE_EVENTS, SITE_LIBS, SITE_SOURCES, classifyNoise, visitorOnSql,
@@ -23,6 +26,7 @@ ending now, plus what changed since the last run. Writes the visual as an SVG an
 
 const STATE = join(homedir(), ".local/state/ardia/stats-last.json");
 const SVG_DIR = "/tmp/ardia-stats";
+const BUILD_IDS_MS = 20_000;
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const args = process.argv.slice(2);
@@ -91,15 +95,33 @@ const attempt = async (name, fn) => {
   }
 };
 
-const windowRows = () =>
-  clickhouse(`SELECT event, distinct_id, toUnixTimestamp(timestamp), properties['$referring_domain'], properties['$device_type'],
+const crashBuilds = async () => {
+  let failed = 0;
+  const log = (line) => {
+    failed++;
+    process.stderr.write(`${line}\n`);
+  };
+  const read = (options) => {
+    const deadline = AbortSignal.timeout(BUILD_IDS_MS);
+    return buildVersions({ ...options, fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.any([init.signal, deadline]) }) });
+  };
+  const builds = await attempt("published build IDs", () => publishedBuilds({ runner: (queries) => Promise.all(queries.map(clickhouse)), read, log }));
+  if (!builds?.size) problems.push(NO_BUILD_IDS);
+  else if (failed) problems.push(`${failed} published build ID ${failed === 1 ? "list" : "lists"} couldn't be read, so some Mac crashes may count under the version their report names, which can be a newer one`);
+  return builds ?? new Map();
+};
+
+const windowRows = async () => {
+  const builds = await crashBuilds();
+  return clickhouse(`SELECT event, distinct_id, toUnixTimestamp(timestamp), properties['$referring_domain'], properties['$device_type'],
       properties['$os'], properties['$geoip_country_code'], properties['outcome'],
-      if(${APP}, 'app', 'site'), if(event = '$exception' AND properties['crashed_version'] != '', properties['crashed_version'], properties['$app_version']),
+      if(${APP}, 'app', 'site'), if(event = '$exception', ${crashedVersion(builds)}, properties['$app_version']),
       if(event = '$exception', properties['$exception_values'], ''), if(event = '$exception', substring(properties['$exception_list'], 1, 4000), ''),
       if(event = '$exception', properties['$raw_user_agent'], ''), ${MAC_DEVICE.replaceAll("{p}", "properties")}
     FROM telemetry.events
     WHERE event IN (${WINDOW_EVENTS}) AND timestamp >= toDateTime(${sinceSec}, 'UTC')
       AND (${SITE} OR (event = '$exception' AND ${APP}))`);
+};
 
 const headline = () =>
   clickhouse(`SELECT

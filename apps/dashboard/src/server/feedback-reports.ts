@@ -13,6 +13,7 @@ const REPO = "ardia-browser/ardia";
 const REPO_ISSUE_URL = /^https:\/\/github\.com\/ardia-browser\/ardia\/issues\/(\d+)\/?$/;
 const ISSUE_TTL_MS = 10 * 60_000;
 const LIST_LIMIT = 500;
+const GITHUB_PROBLEM = "GitHub couldn't be read, so whether some reports are fixed is unknown.";
 const REPORT_CACHE = { freshMs: 60_000, keepMs: 10 * 60_000 };
 
 export const REPORT_ID = /^(FB-[A-Z0-9]{3,16}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
@@ -180,12 +181,12 @@ export function issue(number: number): Promise<Issue | null> {
 
 const EXCEPTION_TYPE = `coalesce(nullIf(JSONExtractString(LogAttributes['$exception_types'], 1), ''), nullIf(JSONExtractString(LogAttributes['$exception_list'], 1, 'type'), ''), 'Error')`;
 
-async function histories(people: string[], since: number, signal?: AbortSignal): Promise<Map<string, InstallHistory>> {
+async function histories(people: string[], since: number, signal?: AbortSignal): Promise<{ history: Map<string, InstallHistory>; buildsProblem: string }> {
   const out = new Map<string, InstallHistory>();
   const ids = people.filter((p) => /^[\w-]{6,64}$/.test(p));
-  if (!ids.length) return out;
+  if (!ids.length) return { history: out, buildsProblem: "" };
   const params = { ids: ids.join(",") };
-  const { builds } = await buildVersions();
+  const { builds, problem: buildsProblem } = await buildVersions();
   const [versions, exceptions] = await Promise.all([
     query(
       `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}
@@ -213,22 +214,23 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   };
   for (const r of versions) entry(str(r[0])).versions = ((r[1] as string[]) ?? []).map(str);
   for (const r of exceptions) entry(str(r[0])).exceptions.push({ at: num(r[1]), version: str(r[2]), type: str(r[3]) });
-  return out;
+  return { history: out, buildsProblem };
 }
 
-export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<ReportWithStatus[]> {
-  if (!reports.length) return [];
+export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<{ reports: ReportWithStatus[]; buildsProblem: string; githubProblem: string }> {
+  if (!reports.length) return { reports: [], buildsProblem: "", githubProblem: "" };
   const numbers = [...new Set(reports.map((r) => r.issueNumber).filter((n): n is number => n !== null))];
-  const [found, gitHub, history] = await Promise.all([
+  const [found, gitHub, { history, buildsProblem }] = await Promise.all([
     Promise.all(numbers.map(async (n) => [n, await issue(n)] as const)).then((pairs) => new Map(pairs)),
     github().catch(() => null),
     histories([...new Set(reports.map((r) => r.person))], Math.min(...reports.map((r) => r.at)), signal),
   ]);
-  const releases = gitHub?.releases ?? [];
-  return reports.map((r) => {
+  const releases = gitHub && !gitHub.error ? gitHub.releases : null;
+  const withIssues = reports.map((r) => {
     const i = r.issueNumber ? found.get(r.issueNumber) ?? null : null;
     return { ...r, issue: i, status: fixStatus(r, i, releases, history.get(r.person)) };
   });
+  return { reports: withIssues, buildsProblem, githubProblem: withIssues.some((r) => r.status.state === "unknown") ? GITHUB_PROBLEM : "" };
 }
 
 export async function listFeedback(signal?: AbortSignal) {
@@ -240,8 +242,8 @@ export async function listFeedback(signal?: AbortSignal) {
 export async function getFeedbackReport(id: string, signal?: AbortSignal) {
   const fixture = fixtureReports().find((r) => r.id.toLowerCase() === id.toLowerCase() || r.uuid === id.toLowerCase());
   const rows = fixture ? [fixture] : await loadReports(`(${RID} = {id:String} OR Uuid = {id:String})`, { id }, true, signal);
-  const [report] = await withStatus(rows.slice(0, 1), signal);
-  return report ?? null;
+  const { reports: [report], buildsProblem, githubProblem } = await withStatus(rows.slice(0, 1), signal);
+  return report ? { report, buildsProblem, githubProblem } : null;
 }
 
 export function feedbackFilesBases(): string[] {

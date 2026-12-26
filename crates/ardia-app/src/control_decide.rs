@@ -13,6 +13,7 @@ use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use futures::channel::oneshot;
 use serde_json::{Map, Value, json};
 
+use crate::automation_rules::DecideRules;
 use crate::clock::Clock;
 use crate::control_methods::{eligible_kind, eligible_tab};
 use crate::control_scope::{ControlScope, PerScope};
@@ -22,6 +23,7 @@ use crate::links::LinkPlan;
 
 mod home_window;
 mod new_tab;
+mod outside_links;
 mod pending_opening;
 
 pub const MAX_PENDING_DECISIONS: usize = 64;
@@ -416,6 +418,15 @@ pub fn cancel(id: &str) {
 
 pub fn cancel_all() {
     cancel_where(|_| true);
+}
+
+pub fn cancel_unapproved(hooks: &[HookSpec], approvals: &Approvals) {
+    cancel_where(|asked| {
+        hooks
+            .iter()
+            .filter(|hook| hook.name == asked.hook && hook.revision == asked.revision)
+            .any(|hook| !hook_active(approvals, hook))
+    });
 }
 
 pub fn drop_responder(connection: u64) {
@@ -1069,6 +1080,15 @@ impl AppCoordinator {
         ask: OpeningAsk,
         then: impl FnOnce(&AppCoordinator, Option<Opening>) + 'static,
     ) {
+        self.decide_opening_by(Self::active_decide_hooks, ask, then);
+    }
+
+    fn decide_opening_by(
+        &self,
+        rules: impl FnOnce(&Self) -> DecideRules,
+        ask: OpeningAsk,
+        then: impl FnOnce(&AppCoordinator, Option<Opening>) + 'static,
+    ) {
         let key = ask.tab.clone().filter(|_| ask.via == "typed");
         if let Some(key) = &key {
             hold_opening(key, None);
@@ -1080,7 +1100,7 @@ impl AppCoordinator {
         if !opening_eligible(&state, ask.window.as_ref(), ask.profile.as_ref()) {
             return then(self, None);
         }
-        let (hooks, approvals) = self.active_decide_hooks();
+        let (hooks, approvals) = rules(self);
         let active = |hook: &HookSpec| hook_active(&approvals, hook);
         let url = ask.url.clone();
         let found = deciding(
@@ -1131,46 +1151,6 @@ impl AppCoordinator {
             let verdict = answer
                 .filter(|a| !a.is_null())
                 .and_then(|a| opening_answer(&a, &url));
-            then(&me, verdict);
-        });
-    }
-
-    pub(crate) fn decide_link_then(
-        &self,
-        url: String,
-        source: LinkSource,
-        then: impl FnOnce(&AppCoordinator, Option<LinkVerdict>) + 'static,
-    ) {
-        let state = self.store().snapshot();
-        let (hooks, approvals) = self.active_decide_hooks();
-        let active = |hook: &HookSpec| hook_active(&approvals, hook);
-        let found = deciding(
-            &hooks,
-            &active,
-            "link.opening",
-            |h| link_applies(h, &url, &source),
-            |h| link_rule(&state, h),
-        );
-        let shown = link_data(&url, &source);
-        let hook = match found {
-            None | Some(Found::Verdict(None)) => return then(self, None),
-            Some(Found::Verdict(verdict)) => return then(self, verdict),
-            Some(Found::Program(hook)) => hook,
-        };
-        let data = program_data(&hook, shown);
-        let Some(asked) = request(&self.clock(), &hook, "link.opening", data) else {
-            return then(self, None);
-        };
-        let me = self.weak();
-        self.spawn(async move {
-            let answer = asked.answer.await.ok().flatten();
-            let Some(me) = me.upgrade() else {
-                return;
-            };
-            let state = me.store().snapshot();
-            let verdict = answer
-                .filter(|a| !a.is_null())
-                .and_then(|a| link_answer(&state, &a));
             then(&me, verdict);
         });
     }

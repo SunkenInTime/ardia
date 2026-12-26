@@ -1,3 +1,4 @@
+pub mod page_keyboard;
 pub mod plugins;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -1163,6 +1164,7 @@ mod tests {
             ("ctrl-,", "openSettings"),
             ("ctrl-w", "closeTab"),
             ("ctrl-l", "focusCommandBar"),
+            ("ctrl-shift-q", "std:quit:"),
         ] {
             assert_eq!(in_little(keys).as_deref(), Some(id), "{keys}");
             let command = Command::parse_id(id).map(|(command, _)| command).unwrap();

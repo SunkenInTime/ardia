@@ -1,0 +1,162 @@
+id: folder-read-error-dropped
+language: rust
+severity: error
+message: "drops the entries of a folder that couldn't be read, so a short list passes for the whole folder"
+note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). List a place where a missing entry does no harm in allow.txt."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/build.rs
+utils:
+  answers-from-a-folder:
+    kind: function_item
+    all:
+      - regex: read_dir\(|DirEntry>
+      - has:
+          field: return_type
+          regex: ^(bool|(\w+::)*Result\b)
+  drops-errors:
+    kind: call_expression
+    any:
+      - regex: \.flatten\(\)$
+      - regex: \.(filter_map|flat_map|map_while)\((\w+::)*Result::ok\)$
+      - regex: \.(filter_map|flat_map|map_while)\(\s*\|\s*\w+\s*\|[^|]*\b\w+\s*\.ok\(\)
+  skips-an-error:
+    kind: let_declaration
+    all:
+      - has:
+          field: pattern
+          regex: ^Ok\(\w+\)$
+      - has:
+          field: alternative
+          regex: ^\{\s*continue;?\s*\}$
+  from-the-folder:
+    all:
+      - has:
+          field: value
+          regex: read_dir\(
+      - not:
+          has:
+            field: value
+            regex: \.collect::<(\w+::)*Result<
+  names-the-list:
+    has:
+      field: pattern
+      any:
+        - pattern: $LIST
+        - has:
+            stopBy: end
+            pattern: $LIST
+  names-the-listing:
+    has:
+      field: pattern
+      any:
+        - pattern: $LISTING
+        - has:
+            stopBy: end
+            pattern: $LISTING
+  the-list-is-the-folders:
+    inside:
+      stopBy: end
+      any:
+        - kind: block
+          has:
+            stopBy: end
+            any:
+              - kind: let_declaration
+              - kind: let_condition
+            all:
+              - matches: names-the-list
+              - any:
+                  - matches: from-the-folder
+                  - all:
+                      - has:
+                          field: value
+                          any:
+                            - pattern: $LISTING
+                              kind: identifier
+                            - pattern: $LISTING?
+                      - inside:
+                          stopBy: end
+                          kind: block
+                          has:
+                            stopBy: end
+                            kind: let_declaration
+                            all:
+                              - matches: names-the-listing
+                              - matches: from-the-folder
+        - kind: function_item
+          has:
+            field: parameters
+            has:
+              kind: parameter
+              all:
+                - regex: DirEntry>
+                - matches: names-the-list
+        - kind: closure_expression
+          all:
+            - has:
+                field: parameters
+                has:
+                  stopBy: end
+                  pattern: $LIST
+            - inside:
+                kind: arguments
+                inside:
+                  kind: call_expression
+                  has:
+                    field: function
+                    regex: read_dir\(
+rule:
+  all:
+    - any:
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  regex: read_dir\([^;]*$
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  any:
+                    - pattern: $LIST
+                      kind: identifier
+                    - pattern: $LIST.into_iter()
+            - matches: the-list-is-the-folders
+        - all:
+            - matches: skips-an-error
+            - has:
+                field: value
+                pattern: $ENTRY
+                kind: identifier
+            - inside:
+                stopBy: end
+                kind: for_expression
+                all:
+                  - has:
+                      field: pattern
+                      pattern: $ENTRY
+                  - any:
+                      - has:
+                          field: value
+                          regex: read_dir\(
+                      - all:
+                          - has:
+                              field: value
+                              pattern: $LIST
+                              kind: identifier
+                          - matches: the-list-is-the-folders
+    - inside:
+        stopBy:
+          kind: function_item
+        matches: answers-from-a-folder
+    - not:
+        matches: in-test-code

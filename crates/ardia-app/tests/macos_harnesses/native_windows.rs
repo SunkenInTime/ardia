@@ -61,7 +61,181 @@ mod macos {
             display: None,
             little_size: [900.0, 640.0],
             pointer: None,
+            first_opening: false,
         }
+    }
+
+    static FRAMES_SET: std::sync::Mutex<Vec<NSRect>> = std::sync::Mutex::new(Vec::new());
+
+    fn window_that_notes_its_frames() -> *mut AnyObject {
+        use objc2::runtime::NSObjectProtocol;
+        use objc2::{ClassType, MainThreadOnly, define_class};
+        use objc2_app_kit::NSWindow;
+
+        define_class!(
+            #[unsafe(super(NSWindow))]
+            #[thread_kind = MainThreadOnly]
+            #[name = "ArdiaNativeTestFrameNotingWindow"]
+            struct FrameNotingWindow;
+
+            impl FrameNotingWindow {
+                #[unsafe(method(setFrame:display:))]
+                fn set_frame(&self, frame: NSRect, display: bool) {
+                    FRAMES_SET.lock().unwrap().push(frame);
+                    let _: () = unsafe { msg_send![super(self), setFrame: frame, display: display] };
+                }
+            }
+
+            unsafe impl NSObjectProtocol for FrameNotingWindow {}
+        );
+
+        unsafe {
+            let alloc: *mut AnyObject = msg_send![FrameNotingWindow::class(), alloc];
+            let made: *mut AnyObject = msg_send![
+                alloc,
+                initWithContentRect: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(400.0, 300.0)),
+                styleMask: TITLED,
+                backing: 2usize,
+                defer: false
+            ];
+            let _: () = msg_send![made, setReleasedWhenClosed: false];
+            let _: () = msg_send![made, setAlphaValue: 0.0f64];
+            made
+        }
+    }
+
+    fn new_windows_stay_with_their_source(run: &mut Run) {
+        let visible: NSRect = unsafe {
+            let screen: *mut AnyObject = msg_send![class!(NSScreen), mainScreen];
+            msg_send![screen, visibleFrame]
+        };
+        let roomy = NSRect::new(
+            NSPoint::new(visible.origin.x + 120.0, visible.origin.y + 160.0),
+            NSSize::new(600.0, 420.0),
+        );
+        for (name, wanted, shift) in [("roomy", roomy, true), ("full", visible, false)] {
+            let source = window(0.0, 0.0, 400.0, 300.0, TITLED);
+            let placement = ardia_app::window_frames::Placement {
+                frame: Some(Frame::new(
+                    wanted.origin.x,
+                    wanted.origin.y,
+                    wanted.size.width,
+                    wanted.size.height,
+                )),
+                ..main_placement()
+            };
+            ardia_app::window_frames::place(handle(source), &placement);
+            let id = WindowId::new(format!("stays-{name}"));
+            let sink = quiet_sink();
+            ardia_app::window_frames::watch(handle(source), id, WindowKind::Main, None, sink);
+            let from = frame(source);
+            let made = window_that_notes_its_frames();
+            FRAMES_SET.lock().unwrap().clear();
+            ardia_app::window_frames::place(handle(made), &main_placement());
+            let set = std::mem::take(&mut *FRAMES_SET.lock().unwrap());
+            let near = |at: &NSRect| {
+                same_size(*at, from)
+                    && (at.origin.x - from.origin.x).abs() <= 40.0
+                    && (at.origin.y - from.origin.y).abs() <= 40.0
+            };
+            run.check(
+                &format!(
+                    "a new window ({name}) is only ever placed beside its source at full size"
+                ),
+                !set.is_empty() && set.iter().all(near),
+            );
+            let at = frame(made);
+            run.check(
+                &format!(
+                    "a new window ({name}) ends at full size, shifted only where there is room"
+                ),
+                same_size(at, from) && (at.origin != from.origin) == shift,
+            );
+            close(made);
+            close(source);
+            drain_main_queue();
+        }
+    }
+
+    fn reopened_windows_step_aside(run: &mut Run) {
+        let saved = |window: *mut AnyObject| {
+            let at = frame(window);
+            Frame::new(at.origin.x, at.origin.y, at.size.width, at.size.height)
+        };
+        let open = |at: Option<Frame>, first_opening: bool, name: &str| {
+            let made = window(0.0, 0.0, 400.0, 300.0, TITLED);
+            let placement = ardia_app::window_frames::Placement {
+                frame: at,
+                first_opening,
+                ..main_placement()
+            };
+            ardia_app::window_frames::place(handle(made), &placement);
+            let id = WindowId::new(name);
+            ardia_app::window_frames::watch(handle(made), id, WindowKind::Main, None, quiet_sink());
+            made
+        };
+        let wanted = Frame::new(200.0, 200.0, 640.0, 420.0);
+        let first = open(Some(wanted), true, "aside-first");
+        let at = frame(first);
+        let restored = open(Some(saved(first)), false, "aside-restored");
+        run.check(
+            "a window the app puts back lies exactly where it was",
+            saved(restored) == saved(first),
+        );
+        close(restored);
+        drain_main_queue();
+        let reopened = open(Some(saved(first)), true, "aside-reopened");
+        let aside = frame(reopened);
+        run.check(
+            "a reopened window opens further down and to the right of the one it would cover",
+            same_size(aside, at)
+                && aside.origin.x == at.origin.x + 28.0
+                && aside.origin.y == at.origin.y - 28.0,
+        );
+        let place = saved(reopened);
+        let mut last = reopened;
+        let mut stays = true;
+        for round in 0..10 {
+            close(last);
+            drain_main_queue();
+            last = open(Some(place), true, &format!("aside-{round}"));
+            stays &= saved(last) == place;
+        }
+        run.check("a window reopened ten times stays in its place", stays);
+        close(last);
+        drain_main_queue();
+        let back_to_first = || {
+            let placement = ardia_app::window_frames::Placement {
+                frame: Some(saved(first)),
+                ..main_placement()
+            };
+            ardia_app::window_frames::place(handle(first), &placement);
+        };
+        back_to_first();
+        let second = open(None, true, "aside-second");
+        back_to_first();
+        let covering = open(None, false, "aside-covering");
+        let covers = saved(covering) == saved(second);
+        close(covering);
+        drain_main_queue();
+        back_to_first();
+        let third = open(None, true, "aside-third");
+        let places = [first, second, third].map(saved);
+        run.check(
+            "the shift of macOS alone puts a third window exactly on the second",
+            covers,
+        );
+        run.check(
+            "a third window opened from the first one covers neither the first nor the second",
+            places[0] == wanted
+                && places[0] != places[1]
+                && places[0] != places[2]
+                && places[1] != places[2],
+        );
+        for made in [first, second, third] {
+            close(made);
+        }
+        drain_main_queue();
     }
 
     fn quiet_sink() -> ardia_app::window_frames::FrameSink {
@@ -998,6 +1172,9 @@ mod macos {
         close(second);
         close(first);
         drain_main_queue();
+
+        reopened_windows_step_aside(&mut run);
+        new_windows_stay_with_their_source(&mut run);
 
         let acted = window(200.0, 200.0, 640.0, 480.0, TITLED);
         let before = frame(acted);

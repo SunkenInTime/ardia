@@ -332,7 +332,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tungstenite",
  "url",
@@ -372,7 +371,6 @@ version = "0.3.0"
 dependencies = [
  "ardia-omnibox",
  "ardia-theme",
- "icu_normalizer",
  "icu_properties",
  "serde_json",
  "url",
@@ -623,7 +621,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
@@ -685,7 +682,6 @@ dependencies = [
 name = "ardia-shell"
 version = "0.3.0"
 dependencies = [
- "anyhow",
  "ardia-theme",
  "futures",
  "gpui",
@@ -718,6 +714,7 @@ version = "0.3.0"
 dependencies = [
  "arc-swap",
  "ardia-browsing-core",
+ "ardia-fs",
  "ardia-import-core",
  "ardia-mobile-store",
  "ardia-omnibox",
@@ -730,7 +727,6 @@ dependencies = [
  "ardia-update-core",
  "foldhash",
  "hashbrown 0.17.2",
- "idna",
  "indexmap",
  "libc",
  "memchr",
@@ -745,11 +741,9 @@ dependencies = [
  "stateright",
  "tempfile",
  "thiserror 2.0.21",
- "unicode-script",
  "unicode-segmentation",
  "url",
  "winapi-util",
- "zeroize",
 ]
 
 [[package]]
@@ -822,11 +816,10 @@ version = "0.3.0"
 dependencies = [
  "ardia-sync-core",
  "indexmap",
+ "libc",
  "parking_lot",
- "proptest",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "vstd",
 ]
@@ -910,6 +903,7 @@ name = "ardia-ui"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "ardia-browsing-core",
  "ardia-dev-dylib",
  "ardia-engine",
  "ardia-profile",
@@ -4122,12 +4116,14 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "wasm-bindgen",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4149,6 +4145,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]

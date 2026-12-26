@@ -7,6 +7,7 @@ bwfront
 ckexr
 dancorreia-swe
 deevee47
+developing-gamer
 fedyalight
 filipjaskovic
 gheetdufa

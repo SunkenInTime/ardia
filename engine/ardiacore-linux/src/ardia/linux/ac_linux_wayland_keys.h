@@ -2,6 +2,8 @@
 #define ARDIA_LINUX_AC_LINUX_WAYLAND_KEYS_H_
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -105,6 +107,7 @@ struct PageNotice {
   uint64_t page = 0;
   bool gone = false;
   uint64_t committed = 0;
+  std::optional<bool> pointer_locked = std::nullopt;
 };
 
 class PageNotices {
@@ -116,7 +119,7 @@ class PageNotices {
       return;
     }
     if (!gone && !notices_.empty() && notices_.back().page == page &&
-        !notices_.back().gone && notices_.back().committed == 0) {
+        IsFocus(notices_.back())) {
       return;
     }
     notices_.push_back(PageNotice{page, gone, 0});
@@ -137,6 +140,20 @@ class PageNotices {
     Trim();
   }
 
+  void PushPointerLock(uint64_t page, bool locked) {
+    if (page == 0) {
+      return;
+    }
+    for (PageNotice& notice : notices_) {
+      if (notice.page == page && notice.pointer_locked.has_value()) {
+        notice.pointer_locked = locked;
+        return;
+      }
+    }
+    notices_.push_back(PageNotice{page, false, 0, locked});
+    Trim();
+  }
+
   std::optional<PageNotice> Pop() {
     if (notices_.empty()) {
       return std::nullopt;
@@ -151,7 +168,8 @@ class PageNotices {
 
  private:
   static bool IsFocus(const PageNotice& notice) {
-    return !notice.gone && notice.committed == 0;
+    return !notice.gone && notice.committed == 0 &&
+           !notice.pointer_locked.has_value();
   }
 
   bool EraseFirst(bool (*evictable)(const std::deque<PageNotice>&, size_t)) {
@@ -203,6 +221,12 @@ inline std::string PageNoticeJson(const PageNotice& notice) {
            "\",\"event\":\"committed\",\"seq\":\"" +
            std::to_string(notice.committed) + "\"}";
   }
+  if (notice.pointer_locked.has_value()) {
+    return std::string("{\"page\":\"") + std::to_string(notice.page) +
+           "\",\"event\":\"" +
+           (*notice.pointer_locked ? "pointer_locked" : "pointer_unlocked") +
+           "\"}";
+  }
   return std::string("{\"page\":\"") + std::to_string(notice.page) +
          "\",\"event\":\"" + (notice.gone ? "gone" : "focused") + "\"}";
 }
@@ -241,6 +265,28 @@ inline std::optional<PagePlacement> ValidPagePlacement(PagePlacement placement) 
   placement.clip_width = right - left;
   placement.clip_height = bottom - top;
   return placement;
+}
+
+inline constexpr char kRoundPageCornersCapability[] =
+    "ArdiaShell.roundPageCorners";
+
+struct PageCorners {
+  float upper_left = 0;
+  float upper_right = 0;
+  float lower_right = 0;
+  float lower_left = 0;
+};
+
+inline PageCorners ValidPageCorners(const std::array<double, 4>& radii,
+                                    const PagePlacement& placement) {
+  const double most = std::min(placement.width, placement.height) / 2.0;
+  const auto corner = [most](double radius) {
+    return std::isfinite(radius)
+               ? static_cast<float>(std::clamp(radius, 0.0, most))
+               : 0.0f;
+  };
+  return {corner(radii[0]), corner(radii[1]), corner(radii[2]),
+          corner(radii[3])};
 }
 
 inline std::pair<int, int> PopupAnchorOffset(const PagePlacement& placement) {

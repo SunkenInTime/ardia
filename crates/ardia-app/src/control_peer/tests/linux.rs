@@ -94,8 +94,9 @@ fn linux_names_its_own_executable_by_path_without_reading_it() {
 }
 
 pub(crate) mod programs {
+    use std::io::Write;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
     use sha2::{Digest, Sha256};
@@ -153,16 +154,35 @@ pub(crate) mod programs {
         shell(r#"printf '\n' >> "$2""#, system_sleep(), path);
     }
 
+    fn write_in_a_child(script: &str, path: &Path, input: &[u8]) {
+        let mut child = Command::new("sh")
+            .args(["-c", script, "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("sh");
+        let mut stdin = child.stdin.take().expect("its input");
+        stdin.write_all(input).expect("write");
+        drop(stdin);
+        assert!(child.wait().expect("wait").success(), "{script}");
+    }
+
+    pub(crate) fn write(path: &Path, body: &str) {
+        write_in_a_child(r#"cat > "$1" && chmod 755 "$1""#, path, body.as_bytes());
+    }
+
+    pub(crate) fn append(path: &Path, bytes: &[u8]) {
+        write_in_a_child(r#"cat >> "$1""#, path, bytes);
+    }
+
     pub(crate) fn hash_of(path: &Path) -> String {
         format!("{:x}", Sha256::digest(std::fs::read(path).expect("read")))
     }
 
     pub(crate) fn run_script(interpreter: &Path, script: &Path) -> Program {
-        let child = Command::new(interpreter)
-            .arg(script)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn");
+        let child =
+            crate::spawn::spawn(Command::new(interpreter).arg(script).stdin(Stdio::piped()))
+                .expect("spawn");
         program(child)
     }
 
@@ -195,11 +215,7 @@ pub(crate) mod programs {
 
     pub(crate) fn run(path: &Path) -> Program {
         use std::os::unix::process::CommandExt;
-        let child = Command::new(path)
-            .arg0("sleep")
-            .arg("60")
-            .spawn()
-            .expect("spawn");
+        let child = crate::spawn::spawn(Command::new(path).arg0("sleep").arg("60")).expect("spawn");
         program(child)
     }
 }
@@ -384,14 +400,14 @@ fn a_debugger_run_directly_or_as_a_renamed_copy_is_never_remembered() {
     let running = programs::run(&agent);
     let folders = vec![runners.path().canonicalize().expect("canonical")];
     let renamed = linux::resolve_checking(&running.token, &move |meta, digest| {
-        Some(linux::copies_a_runner(&folders, meta, digest))
+        linux::copies_a_runner(&folders, meta, digest).ok()
     });
     assert_eq!(renamed.path.as_deref(), Some(shown.as_str()));
     assert_eq!(renamed.cdhash, None);
     assert_eq!(renamed.approval_key(), None);
     let unrelated = vec![dir.path().canonicalize().expect("canonical")];
     let keyed = linux::resolve_checking(&running.token, &move |meta, digest| {
-        Some(linux::copies_a_runner(&unrelated, meta, digest))
+        linux::copies_a_runner(&unrelated, meta, digest).ok()
     });
     assert_eq!(
         keyed.cdhash.as_deref(),
@@ -412,6 +428,66 @@ fn a_runner_scan_answers_whether_a_program_is_keyed() {
     let copied = linux::resolve_checking(&running.token, &|_, _| Some(true));
     assert_eq!(copied.cdhash, None);
     assert_eq!(copied.path, hashed.path);
+}
+
+#[test]
+fn a_program_is_never_keyed_when_the_runners_cant_all_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    let root = unsafe { libc::geteuid() } == 0;
+    let dir = tempfile::tempdir().expect("dir");
+    let agent = programs::install_as(dir.path(), "agent");
+    let running = programs::run(&agent);
+    let runners = tempfile::tempdir().expect("runners");
+    let gdb = programs::install_as(runners.path(), "gdb");
+    let folders = [runners.path().canonicalize().expect("canonical")];
+    let keyed = || {
+        let folders = folders.clone();
+        linux::resolve_checking(&running.token, &move |meta, digest| {
+            linux::copies_a_runner(&folders, meta, digest).ok()
+        })
+        .cdhash
+        .is_some()
+    };
+    assert!(!keyed(), "a copy of a runner");
+    mode(&gdb, 0o111);
+    assert!(!keyed(), "a runner of the same size that can't be read");
+    mode(&gdb, 0o755);
+    mode(runners.path(), 0o311);
+    assert!(
+        !keyed(),
+        "a folder that runs its programs but can't be listed"
+    );
+    mode(runners.path(), 0o600);
+    assert_eq!(keyed(), !root, "nothing in this folder can be run");
+    mode(runners.path(), 0o700);
+
+    let meta = std::fs::metadata(&agent).expect("agent");
+    let digest = programs::hash_of(&agent);
+    let empty = tempfile::tempdir().expect("empty");
+    let failed = [Err(std::io::Error::other("read failed"))];
+    let cut_short = std::fs::read_dir(empty.path())
+        .expect("empty")
+        .chain(failed);
+    assert!(linux::any_is_the_same_runner(cut_short, &meta, &digest).is_err());
+}
+
+#[test]
+fn a_folder_without_programs_never_stops_a_program_from_being_keyed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let agent = programs::install_as(dir.path(), "agent");
+    let meta = std::fs::metadata(&agent).expect("agent");
+    let digest = programs::hash_of(&agent);
+    let odd = tempfile::tempdir().expect("odd");
+    let at = |name: &str| odd.path().join(name);
+    std::fs::write(at("file"), "").expect("file");
+    std::fs::create_dir(at("links")).expect("links");
+    std::os::unix::fs::symlink("missing", at("links/python3")).expect("dangling");
+    std::os::unix::fs::symlink("bash", at("links/bash")).expect("loop");
+    let folders = ["gone", "file", "links"].map(at);
+    assert!(!linux::copies_a_runner(&folders, &meta, &digest).expect("nothing to run there"));
 }
 
 #[test]
@@ -523,36 +599,53 @@ fn hashing_refuses_special_unlinked_and_oversized_files() {
 
 #[test]
 fn repeated_linux_peer_resolution_hits_digest_cache() {
-    use std::io::Write;
     use std::time::Instant;
 
     let dir = tempfile::tempdir().expect("dir");
     let path = programs::install(dir.path());
-    let mut padded = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .expect("open");
-    let block = vec![0x90u8; 1024 * 1024];
-    for _ in 0..32 {
-        padded.write_all(&block).expect("pad");
-    }
-    drop(padded);
+    programs::append(&path, &vec![0x90u8; 32 << 20]);
 
     let running = programs::run(&path);
-    let cold_start = Instant::now();
-    let first = linux::resolve_checking(&running.token, &|_, _| Some(false));
-    let cold_us = cold_start.elapsed().as_micros();
+    use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+    after_the_last_change(&path, FILE_TIME_STEP, || {
+        let cold_start = Instant::now();
+        let first = linux::resolve_checking(&running.token, &|_, _| Some(false));
+        let cold_us = cold_start.elapsed().as_micros();
 
-    let warm_start = Instant::now();
-    let iters = 200u128;
-    for _ in 0..iters {
-        let again = linux::resolve_checking(&running.token, &|_, _| Some(false));
-        assert_eq!(again, first);
+        let warm_start = Instant::now();
+        let iters = 200u128;
+        for _ in 0..iters {
+            let again = linux::resolve_checking(&running.token, &|_, _| Some(false));
+            assert_eq!(again, first);
+        }
+        let warm_us = warm_start.elapsed().as_micros() as f64 / iters as f64;
+        assert!(first.cdhash.is_some());
+        assert!(
+            warm_us < cold_us as f64 / 10.0,
+            "expected warm resolve ({warm_us:.1}us) to be >10x faster than cold ({cold_us}us)"
+        );
+    });
+}
+
+#[test]
+fn a_program_file_is_read_again_until_its_times_settle() {
+    use std::io::{Seek, Write};
+
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("program");
+    let digest = || {
+        let mut file = std::fs::File::open(&path).expect("open");
+        linux::executable_digest(&mut file, 1 << 20).expect("a digest")
+    };
+    std::fs::write(&path, vec![0u8; 4096]).expect("write");
+    let mut file = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .expect("open");
+    let mut digests = std::collections::HashSet::new();
+    for round in 0u16..500 {
+        file.rewind().expect("rewind");
+        file.write_all(&round.to_le_bytes()).expect("write");
+        assert!(digests.insert(digest()), "round {round} wasn't read");
     }
-    let warm_us = warm_start.elapsed().as_micros() as f64 / iters as f64;
-    assert!(first.cdhash.is_some());
-    assert!(
-        warm_us < cold_us as f64 / 10.0,
-        "expected warm resolve ({warm_us:.1}us) to be >10x faster than cold ({cold_us}us)"
-    );
 }

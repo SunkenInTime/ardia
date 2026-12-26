@@ -85,7 +85,16 @@ pub fn settle_omega() -> f32 {
 }
 
 pub fn critically_damped(from: f32, to: f32, velocity: f32, elapsed: f32) -> (f32, f32) {
-    let omega = settle_omega();
+    follow_critically_damped(from, to, velocity, elapsed, settle_omega())
+}
+
+pub fn follow_critically_damped(
+    from: f32,
+    to: f32,
+    velocity: f32,
+    elapsed: f32,
+    omega: f32,
+) -> (f32, f32) {
     let limit = omega * (to - from);
     let velocity = velocity.clamp(limit.min(0.0), limit.max(0.0));
     spring_sample(from, to, velocity, elapsed, omega)

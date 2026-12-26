@@ -13,9 +13,8 @@ use crate::look::Look;
 use crate::primitives::glass::{
     DARK_GLASS_LIFT, DARK_GLASS_LIFT_TINT, GlassLook, GlassState, SURFACE_GLASS_RIM,
     SURFACE_GLASS_RIM_DARK, SURFACE_GLASS_RIM_LIGHT, SURFACE_GLASS_SHEEN_DARK,
-    SURFACE_GLASS_SHEEN_END, SURFACE_GLASS_SHEEN_LIGHT, control_glass, control_glass_on_surface,
-    control_glass_shadow, control_glass_strength, control_glass_tint, painted_control_glass_fill,
-    surface_edge_glow,
+    SURFACE_GLASS_SHEEN_END, SURFACE_GLASS_SHEEN_LIGHT, control_glass, control_glass_shadow,
+    control_glass_strength, control_glass_tint, surface_edge_glow,
 };
 use crate::primitives::theme_bridge::rgba;
 use crate::scale::px;
@@ -28,7 +27,6 @@ const PRESSED_MARKER: f32 = 2.0;
 pub enum GlassBacking {
     Native,
     Grouped(u64),
-    Surface,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +75,6 @@ pub fn glass_layer(look: &Look, radius: f32, state: GlassState, backing: GlassBa
         GlassBacking::Grouped(group) => {
             crate::primitives::glass::grouped_control_glass(look, radius, state, group)
         }
-        GlassBacking::Surface => control_glass_on_surface(look, radius, state),
     }
 }
 
@@ -104,14 +101,9 @@ pub fn stateful_glass(look: &Look, radius: f32, states: GlassStates, backing: Gl
     )
 }
 
-fn state_color(look: &Look, state: GlassState, backing: GlassBacking) -> Rgba {
+fn state_color(look: &Look, state: GlassState) -> Rgba {
     let tint = GlassLook::of_look(look).tint;
-    match backing {
-        GlassBacking::Native | GlassBacking::Grouped(_) => {
-            rgba(control_glass_tint(&look.theme, state, tint))
-        }
-        GlassBacking::Surface => rgba(painted_control_glass_fill(&look.theme, state, tint)),
-    }
+    rgba(control_glass_tint(&look.theme, state, tint))
 }
 
 fn paint_gradient_rim(
@@ -242,39 +234,32 @@ pub(super) fn paint_glass(
     window: &mut Window,
 ) {
     let corner_radii = Corners::all(radius).clamp_radii_for_quad_size(bounds.size);
-    match backing {
-        GlassBacking::Native | GlassBacking::Grouped(_) => {
-            window.paint_drop_shadows_outside(bounds, corner_radii, &control_glass_shadow(dark));
-            if window.composites_liquid_glass() {
-                window.paint_liquid_glass(PaintLiquidGlass {
-                    id: glass_id(global_id),
-                    bounds,
-                    corner_radius: corner_radii.top_left,
-                    tint: Some(color),
-                    style: LiquidGlassStyle::InteractiveClear,
-                    group_id: match backing {
-                        GlassBacking::Grouped(group) => Some(group),
-                        _ => None,
-                    },
-                    alpha: control_glass_strength(),
-                    triangle: None,
-                });
-            } else {
-                paint_surface_glass(
-                    bounds,
-                    radius,
-                    Rgba {
-                        a: color.a * control_glass_strength(),
-                        ..color
-                    },
-                    dark,
-                    window,
-                );
-            }
-        }
-        GlassBacking::Surface => {
-            paint_surface_glass(bounds, radius, color, dark, window);
-        }
+    window.paint_drop_shadows_outside(bounds, corner_radii, &control_glass_shadow(dark));
+    if window.composites_liquid_glass() {
+        window.paint_liquid_glass(PaintLiquidGlass {
+            id: glass_id(global_id),
+            bounds,
+            corner_radius: corner_radii.top_left,
+            tint: Some(color),
+            style: LiquidGlassStyle::InteractiveClear,
+            group_id: match backing {
+                GlassBacking::Grouped(group) => Some(group),
+                GlassBacking::Native => None,
+            },
+            alpha: control_glass_strength(),
+            triangle: None,
+        });
+    } else {
+        paint_surface_glass(
+            bounds,
+            radius,
+            Rgba {
+                a: color.a * control_glass_strength(),
+                ..color
+            },
+            dark,
+            window,
+        );
     }
 }
 
@@ -406,11 +391,9 @@ pub fn stateful_glass_in(
         radius: px(radius),
         backing,
         dark: look.dark,
-        rest: states.rest.map(|state| state_color(look, state, backing)),
-        lit: state_color(look, states.lit, backing),
-        pressed: states
-            .pressed
-            .map(|state| state_color(look, state, backing)),
+        rest: states.rest.map(|state| state_color(look, state)),
+        lit: state_color(look, states.lit),
+        pressed: states.pressed.map(|state| state_color(look, state)),
     };
     element.interactivity.element_id = Some(layer_id(crate::primitives::glass::CONTROL_GLASS_ID));
     let element = element
@@ -513,9 +496,9 @@ mod tests {
     ) {
         use crate::tests::support::MacGlass;
         let look = test_look();
-        let rest_tint = state_color(&look, GlassState::Rest, GlassBacking::Native);
-        let lit_tint = state_color(&look, GlassState::Lit, GlassBacking::Native);
-        let pressed_tint = state_color(&look, GlassState::Pressed, GlassBacking::Native);
+        let rest_tint = state_color(&look, GlassState::Rest);
+        let lit_tint = state_color(&look, GlassState::Lit);
+        let pressed_tint = state_color(&look, GlassState::Pressed);
         let clicks = std::rc::Rc::new(std::cell::Cell::new(0));
         let handle = cx.add_window(|_, _| StatefulGlassFixture {
             look,
@@ -594,7 +577,7 @@ mod tests {
         let handle = cx.add_window(|_, _| StatefulGlassFixture {
             look,
             states: GlassStates::ROW,
-            backing: GlassBacking::Surface,
+            backing: GlassBacking::Native,
             clicks: std::rc::Rc::clone(&clicks),
         });
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
@@ -616,7 +599,7 @@ mod tests {
         let (quads, paths, shadows) = counts(&mut visual);
         assert!(quads > 0);
         assert_eq!(paths, 2);
-        assert_eq!(shadows, 2);
+        assert_eq!(shadows, 4);
 
         visual.simulate_mouse_down(inside, gpui::MouseButton::Left, gpui::Modifiers::none());
         visual.simulate_mouse_up(inside, gpui::MouseButton::Left, gpui::Modifiers::none());

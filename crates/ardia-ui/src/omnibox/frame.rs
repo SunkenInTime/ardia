@@ -56,10 +56,6 @@ fn room(window_width: f32, left: f32, fallback: f32) -> f32 {
     }
 }
 
-pub fn field_frame(anchor: UrlAnchor, insecure: bool, window_width: f32) -> Frame {
-    field_frame_for(anchor, insecure, false, window_width)
-}
-
 pub fn field_frame_for(
     anchor: UrlAnchor,
     insecure: bool,
@@ -146,21 +142,22 @@ mod tests {
             top: 6.0,
             width: 800.0,
         };
-        let frame = field_frame(anchor, false, 1512.0);
+        let frame = field_frame_for(anchor, false, false, 1512.0);
         assert_eq!(frame.left, 445.0 + 8.0 - 48.0);
         assert_eq!(frame.top, 0.5);
         assert_eq!(frame.width, 445.0 + 800.0 + 40.0 - 405.0);
-        let insecure = field_frame(anchor, true, 1512.0);
+        let insecure = field_frame_for(anchor, true, false, 1512.0);
         assert_eq!(insecure.left, 445.0 + 29.0 - 48.0);
         let private_secure = field_frame_for(anchor, false, true, 1512.0);
         assert_eq!(private_secure.left, 445.0 + 29.0 - 48.0);
         let private_insecure = field_frame_for(anchor, true, true, 1512.0);
         assert_eq!(private_insecure.left, 445.0 + 47.0 - 48.0);
-        let low = field_frame(
+        let low = field_frame_for(
             UrlAnchor {
                 top: 50.0,
                 ..anchor
             },
+            false,
             false,
             1512.0,
         );
@@ -174,15 +171,16 @@ mod tests {
             top: 6.0,
             width: 120.0,
         };
-        assert_eq!(field_frame(anchor, false, 1400.0).width, 420.0);
-        let narrow = field_frame(anchor, false, 400.0);
+        assert_eq!(field_frame_for(anchor, false, false, 1400.0).width, 420.0);
+        let narrow = field_frame_for(anchor, false, false, 400.0);
         assert_eq!(narrow.width, 400.0 - narrow.left - 12.0);
         assert_eq!(
-            field_frame(
+            field_frame_for(
                 UrlAnchor {
                     left: 0.0,
                     ..anchor
                 },
+                false,
                 false,
                 1400.0
             )

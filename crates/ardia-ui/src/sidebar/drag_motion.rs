@@ -778,7 +778,7 @@ pub fn landing_ghost(window: &str) -> Option<AnyElement> {
                         .child(crate::sidebar::tab_row::frame_pump()),
                 ),
         )
-        .with_priority(2)
+        .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY)
         .into_any_element(),
     )
 }

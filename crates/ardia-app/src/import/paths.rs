@@ -23,7 +23,7 @@ pub struct BrowserDefinition {
     pub bundle_ids: &'static [&'static str],
     pub data_path: Option<&'static str>,
     pub linux_path: Option<&'static str>,
-    pub linux_moved_to: Option<&'static str>,
+    pub linux_also: &'static [&'static str],
     pub keychain: Option<(&'static str, &'static str)>,
     pub root_is_profile: bool,
     pub sidebar: ImportSidebar,
@@ -84,8 +84,8 @@ impl BrowserDefinition {
             },
             Platform::Linux => {
                 let mut folders = places.linux_folders(self.linux_path?);
-                if let Some(moved_to) = self.linux_moved_to {
-                    folders.extend(places.linux_folders(moved_to));
+                for path in self.linux_also {
+                    folders.extend(places.linux_folders(path));
                 }
                 folder_in_use(&folders, |folder| self.last_used(folder))
             }

@@ -11,7 +11,7 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
 - **Safe place.** The server starts only if the data dir is a real directory (not a symlink) owned by the user, not
   writable by group or others, not on a volume that ignores ownership, and with no macOS access list that allows
   anyone but the user anything (an inherited `everyone allow read` would otherwise reach every file made in it, 0600
-  or not; `ControlPeerCore/PrivateFolder.swift`, as the engine's `UnsafeControlFolder`), and only if no folder above
+  or not; `folder_problem` in `crates/ardia-app/src/ipc/unix/folder.rs`, as the engine's `UnsafeControlFolder`), and only if no folder above
   it (its real path, `F_GETPATH`) could be swapped by someone else: each is owned by root or the user, not writable by
   others unless sticky, with no access list that lets anyone else write, delete or take ownership; otherwise it logs
   one line and reports an error status. The checked folder stays open while the socket serves: the lock file, the old
@@ -30,7 +30,7 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   code identity on top (next point).
 - **Who the program is (macOS).** After the uid check the server reads the peer's audit token (`LOCAL_PEERTOKEN`, so
   a reused pid can't stand in for it: a token whose process has gone resolves to nothing) and resolves its code with
-  Security.framework off the socket queue (`ControlPeerCore/ControlPeer.swift`): Team ID, signing identifier, path,
+  Security.framework off the socket queue (`crates/ardia-app/src/control_peer/macos.rs`): Team ID, signing identifier, path,
   cdhash, hardened runtime, and whether the signature is valid against an Apple anchor. A hardened program signed with
   Ardia's own Team ID (the bundled `ardia` and its runtime, and any other code Ardia ships, all signed by the release's
   `sign` job) is the owner, as before. Any other program waits, unread, while Ardia rings a **doorbell**: a sheet on
@@ -167,7 +167,7 @@ window or Little Ardia, and not private; a tab is eligible when its window is el
 incognito. A tab shown in Peek is not part of its window's tabs and sends no events until it lands in one. Events for
 something that closed are built from the previous snapshot, and only if it was eligible there.
 
-Internal pages (`state/pages/urls.ts`) report their URL without the query or fragment (they can hold history and
+Internal pages (`shown_page` in `crates/ardia-app/src/control_methods.rs`) report their URL without the query or fragment (they can hold history and
 bookmark searches) and their fixed page title.
 
 ### Methods
@@ -257,7 +257,7 @@ Activity Monitor show it), `"cpu"` (percent of one core, one decimal) and `"memo
 no process (asleep, or a page that isn't loaded). The numbers are Chrome's Task Manager's (`engine.tasks`,
 `ac_tasks_list`), per process, so tabs sharing a renderer show the same ones, and a frame in another process isn't
 counted. The task manager measures CPU between two of its 2 s refreshes and stops 15 s after the last read, so the
-first read in a while waits 2.2 s and reads again (`state/automation/workspaceUsage.ts`); later ones answer at once.
+first read in a while waits 2.2 s and reads again (`read_workspace_usage` in `crates/ardia-app/src/control_workspace.rs`); later ones answer at once.
 `pid` is null on an engine whose `ac_tasks_list` has no `pid` field. Without `usage` the nodes have none of the three,
 and nothing is sampled.
 
@@ -329,11 +329,11 @@ profile goes where the store puts moved tabs.
   or deleting a child that holds all its tabs (the store closes the outermost group with the same tabs), moving,
   pinning or regrouping all its members, or moving a child group out with them; Little Ardia tabs aren't organized (it holds one tab); a Top Apps tile
   doesn't change profile.
-- **URLs** go through the omnibox's own fix-up (`fixupUrl`, so `example.com` works) and then must be http or https
-  with a host and no user info (`lib/urlParts.ts`'s strict reading), `file://`, `about:blank`, or `ardia://history`,
+- **URLs** (`openable_url` in `crates/ardia-app/src/control_ops.rs`) go through the omnibox's own fix-up (so `example.com` works) and then must be http or https
+  with a host and no user info, `file://`, `about:blank`, or `ardia://history`,
   `bookmarks`, `downloads` or `newtab`. Never `javascript:`, `data:`, `blob:`, `view-source:`, `chrome:`, other
   `ardia://` pages (settings, flags, extensions…) or schemes that open other apps.
-- **Icons** are what the icon picker offers: an emoji from its list (`lib/emojiData.ts`), `symbol:<name>` (an SF
+- **Icons** are what the icon picker offers: an emoji from its list (`crates/ardia-ui/src/icon_picker`), `symbol:<name>` (an SF
   Symbol name, lowercase with dots), `"none"` (No Icon: pinned rows, which then show their title alone; a group draws its folder) or null. Names are trimmed text of at most 200
   characters without control characters.
 - **Telemetry:** `usage_counts` carries `cli_tab_edits`, `cli_group_edits` (operations applied),
@@ -344,8 +344,8 @@ profile goes where the store puts moved tabs.
 
 ### Which commands
 
-Every catalog command (`state/commands/commandCatalog.ts`) carries an explicit automation decision, and a test fails
-on a command without one, so a new command is never automatable by accident. Only catalog ids are accepted, never
+Every catalog command carries an explicit automation decision (`AUTOMATION` in `crates/ardia-app/src/control_methods.rs`). One
+without a decision is refused, so a new command is never automatable by accident. Only catalog ids are accepted, never
 native selectors. Refused (`refused`), and left out of `commands`:
 
 - anything that ends the app (`quit` and the like);
@@ -389,7 +389,7 @@ clipboard writes, internal pages). That is the point of it, and it is opt-in beh
 | `user.idle`, `user.active` * | `idle` (threshold, s) |
 | `page.error` | `windowId`, `tabId`, `profile`, `url`, `status` |
 | `bookmarks.changed` | `profile`, `added`, `changed`, `removed` (bookmark ids, at most 1000 each), `count` |
-| `history.removed` | `profiles` (every profile sharing that history), `all`, `urls` (at most 1000 and 256 KB, minimized without `fullUrls`), `count`, `truncated` |
+| `history.removed` | accepted by `subscribe`, not currently sent |
 | `download.changed` | `id`, `change` (`added`/`updated`/`removed`), `state`, `paused`, `dangerous`, `awaitsKeep`, `filename`, `profile` |
 | `profile.changed` | `profile`, `change` (`created`/`updated`/`removed`), `name`, `keys` (what changed, `default` when it became the default); or `change: "reordered"`, `order` |
 | `permission.prompted` | `windowId`, `tabId`, `id`, `origin`, `permissions`, `queued` |
@@ -411,8 +411,7 @@ environment (no `ARDIA_TITLE`, no `ARDIA_URL`) and the runner never logs it.
   time of the last document commit (`committedAt`) and the main frame's HTTP status (`httpStatus`); a new
   `committedAt` is a document navigation, a new URL alone is same-document.
 - `bookmarks.changed` is one event per profile per change, for a title, address, folder or order change, never for
-  a favicon or a profile's bookmarks loading. `history.removed` comes from the engine's history, so it covers
-  every way history goes (the History page, Clear Browsing Data, `history.*`, sync, Chrome's own expiry).
+  a favicon or a profile's bookmarks loading. `history.removed` is accepted by `subscribe` but not currently sent.
   `download.changed` skips progress: it's sent when a download starts, finishes, fails, pauses, resumes or is
   removed, or when it turns dangerous or waits to be kept.
 - `page.error` is sent once per committed main-frame document whose status is 400 to 599: never for subframes,
@@ -432,7 +431,7 @@ environment (no `ARDIA_TITLE`, no `ARDIA_URL`) and the runner never logs it.
   for `tab.idle` at a threshold is sent the tabs already idle at it once, just after the `subscribe` reply; other
   connections coming and going never send them again.
 - `system.sleep`, `system.wake`, `user.idle` and `user.active` come from the native system signals
-  (`platform/systemSignals.ts`); an older build without them just sends none.
+  (`crates/ardia-app/src/control_signals.rs`).
 
 Events are built from store and page subscriptions only while some connection subscribes to them, one family at a
 time (the core diff, the extra store diffs, crashes, tab idle, lifecycle, notifications, user idle), so a browser
@@ -461,8 +460,8 @@ Hooks that answer before something happens, with a deadline after which Ardia do
   mean the default. One deadline per decision, from the moment Ardia intercepted it, on a monotonic timer; nothing
   waits synchronously on the main thread.
 - **URLs Ardia can't read unambiguously fail closed.** Rules and program answers work on a strict reading of the
-  URL (`lib/urlParts.ts`), not React Native's `URL`. Hosts are lowercased, Unicode hosts become punycode (with the
-  omnibox's `punycodeEncode`, so `https://bücher.de/` matches `https://xn--bcher-kva.de/*` and the other way
+  URL (`url_parts` in `crates/ardia-app/src/control_decide.rs`). Hosts are lowercased, Unicode hosts become punycode (`host_idn::ascii_host`,
+  so `https://bücher.de/` matches `https://xn--bcher-kva.de/*` and the other way
   round) and an explicit default port (`:443`, `:80`) is dropped. A URL with a backslash, user info (`@` in the
   authority), percent-encoding in the host, a Unicode host that can't be converted unambiguously (IDNA deviation
   characters like `ß`, ideographic or fullwidth dots, compatibility characters NFKC would change, a lookalike the
@@ -487,14 +486,10 @@ Hooks that answer before something happens, with a deadline after which Ardia do
   once answered (closed again on cancel).
 - **What a program sees.** Decide data has the URL without its query and fragment unless the hook says
   `"fullUrls": true`; a program that rewrites query parameters needs it. The runner trims again on its side.
-- **link.opening** decides before any tab exists. At every launch native holds incoming links (no early Little Ardia
-  tab, no parked link tabs) until JS reports its link policy with `setHoldIncomingLinks(hold, hooksStamp)`: the app reports it
-  once its hooks are loaded and again on every change, `true` while an active `tab.opening` or `link.opening` hook,
-  an enabled Air Traffic Control rule or an Everything Else choice exists. `hooksStamp` is the stamp (device, inode, size, mtime, ctime) native returned with the hooks.json read the
-  rules came from, so a decision is never filed under a newer file; native keeps the fast-path fingerprint only when
-  that stamp is the file's current one. The fingerprint also covers config.json, `automation-approvals.json` and
-  `air-traffic.json`, so native takes its fast path before JS loads only when the last report said no hold and none of
-  the four changed since. A routed or rewritten link never adopts contents loaded for it
+- **link.opening** decides before any tab exists. Each link from another app first rereads hooks.json and the approvals
+  (`with_link_rules` in `crates/ardia-app/src/automation_rules/link_rules.rs`), so a rule changed a moment ago already counts.
+  Links that wait for a slow disk open once it answers, in the order they came, and if the read fails the rules read
+  last decide. A routed or rewritten link never adopts contents loaded for it
   under another profile.
 - **Permissions.** A hook can deny or leave the normal prompt; `allow` means "show the prompt", never an unattended
   grant. A deny is answered on the engine's own request id and never remembered. A request dismissed or replaced
@@ -504,11 +499,11 @@ Hooks that answer before something happens, with a deadline after which Ardia do
   in-progress report before it has a path) and then finished. Finished history the engine replays at launch or
   when another profile's list loads is never decided. Never for private profiles, off-the-record or dangerous
   downloads. The answer moves the finished file. A `folder` rule or a program answer may only pick `~/Downloads`, its subfolders, or a folder the user
-  approved (a `folder` rule outside Downloads, after approval); `.` and `..` parts are refused. The app asks the
-  native side (`moveCompletedDownload(path, folder)` in `platform/systemSignals.ts`) to move it; a missing folder
+  approved (a `folder` rule outside Downloads, after approval); `.` and `..` parts are refused. The download
+  mover moves it (`move_download` in `crates/ardia-app/src/download_mover.rs`); a missing folder
   is created only from an allowed root down, and a name already taken gets ` (1)`, ` (2)`… before the extension. That side only
   moves a file the app itself just downloaded, only into `~/Downloads` or the folders the app passed in
-  `setApprovedDownloadFolders` (sent at startup and on every change, approvals included, from the approved rules). It resolves through
+  `set_approved_folders` (sent at startup and on every change, approvals included, from the approved rules). It resolves through
   descriptors, never overwrites and keeps the quarantine attribute. Native checks the engine's SHA-256 of the
   bytes after claiming the file into a private staging folder; a download without an engine hash can't be moved
   (`noIdentity`): Save Page (including MHTML) and WebKit downloads have none, so `download.deciding` hooks leave
@@ -526,7 +521,7 @@ Hooks that answer before something happens, with a deadline after which Ardia do
   stop a process running as the same user that already holds a writable descriptor or a hard link to the file from
   rewriting it after the check. Such a process is outside what Ardia defends against: it can already read
   `ArdiaControl.json` and drive the browser.
-  Code: `state/automation/downloadHooks.ts`.
+  Code: `crates/ardia-app/src/download_hooks.rs` and `download_mover.rs`.
 - **Floods.** At most 64 pending decisions (16 per runner connection), 200 hooks and 50 rewrite rules per hook; the
   runner runs at most 16 decide programs at once (4 per hook) and gives up at the deadline. Command hooks run at
   most 10 commands per 10 s each, so a hook that triggers itself stops.
@@ -564,22 +559,22 @@ the data dir (`air-traffic.json`, version 2: an ordered `rules` list and a `fall
   plain tab.
 - **No approval.** The user makes these rules in Settings, so they count as approved. hooks.json route hooks still need
   approval in Advanced › Automation; the pane lists them read-only with their state.
-- **The hold.** An enabled rule or an Everything Else choice turns the incoming-link hold on, reported again on every
-  change, so the native fast path never opens a link before the rules have seen it. `air-traffic.json` is in native's
-  fast-path fingerprint, so a file changed while Ardia was closed holds the first link of the next launch too. A
-  change is saved before the store takes it, so a save that fails changes neither the rules nor the hold.
+- **When they count.** Rules and the Everything Else choice are part of the workspace state, so a link from another app
+  is always decided with the ones Settings shows.
 - **Versions.** Version 2 added `groupKey`; a version 1 file reads unchanged, its rules naming no group. A build from
   before a version reads a newer file as no rules, since downgrades aren't supported.
 - **Source apps.** The app (bundle id, name) of the last 20 distinct apps that sent a link is kept in
   `link-sources.json` for the app picker, on this Mac only and never sent.
-- **Try a Link** runs the same `traceOpening` and `traceLink` the real decision runs (`state/automation/decisions.ts`),
-  so it can't drift: a `tab.opening` rule that cancels or rewrites the link comes first, then it names the rule, hook,
-  Everything Else or usual routing that would take the link and where it would open, tab group included. A program
-  hook can't be asked without sending the link, so it shows what happens if the program doesn't answer.
-- Code: `state/airTraffic/rules.ts` (the pure matching and the saved document), `store.ts`, `sourceApps.ts`,
-  `preview.ts`, `groups.ts` (a profile's groups by key, their names and where they are) and `openAt.ts` (opening a
-  link in a group); `state/littleArdia/actions.ts` opens links from other apps; the pane is
-  `components/settings/panes/AirTraffic.tsx` with its sheet `AirTrafficSheet.tsx`.
+- **Try a Link** (`preview` in `crates/ardia-ui/src/settings/automations/landing.rs`) routes the link with the same
+  `route_link` the real decision uses, then checks the `link.opening` hooks from hooks.json: it names the rule, hook,
+  Everything Else or usual routing that would take the link and where it would open, tab group included. A
+  `tab.opening` rule isn't tried. A program hook can't be asked without sending the link, so it shows what happens if
+  the program doesn't answer.
+- Code: `crates/ardia-state/src/air_traffic.rs` (the saved document and which rule takes a link),
+  `crates/ardia-browsing-core/src/air_traffic.rs` (the pure matching), `crates/ardia-state/src/link_routing.rs` (labels,
+  a profile's groups by key and the preview), `crates/ardia-app/src/link_sources.rs` (the last apps that sent a link) and
+  `coordinator/links.rs` there (opening a link from another app, in a group too); the pane is
+  `crates/ardia-ui/src/settings/automations`.
 - Telemetry: `usage_counts.air_traffic_rule_links` and `air_traffic_fallback_links` (links from other apps) and
   `air_traffic_group_links` (those that joined a tab group), and `settings_snapshot`'s `air_traffic_rules` (enabled
   rules), `air_traffic_wildcard_rules` (enabled rules with a wildcard pattern), `air_traffic_group_rules` (enabled rules
@@ -596,13 +591,14 @@ something new waits.
 
 - Privileged: rewrites to another origin, link routing, `folder` outside `~/Downloads`, every program decide hook,
   every omnibox hook, address bar providers from config.json that send what you type somewhere
-  (`state/omnibox/providerApproval.ts`, backed by this store), and `launchActions` outside the safe list.
+  (`provider_rule` in `crates/ardia-state/src/automation_rules.rs`), and `launchActions` outside the safe list.
 - Not privileged: `cancel`, `drop`, permission rules, rewrites whose template only drops the query
   (`{origin}{path}`, `{origin}{path}{hash}`), folders inside `~/Downloads`, and launch actions from the safe list
   (`newTab`, `newWindow`, `newLittleArdia`, `focusCommandBar`, `toggleSidebar`, `nextTab`, `previousTab`,
   `selectTab`, `selectLastTab`: nothing that closes, clears, writes the clipboard or opens a dialog).
-- Code: `state/automation/approvals.ts` (`isApproved`, `approveRule`, `removeRule`, `offerRules`),
-  `hookPolicy.ts` (what needs approval), `omniboxApprovals.ts` (the adapter for address bar providers).
+- Code: `crates/ardia-state/src/automation_rules.rs` (`approval_for` and `launch_action_approval` say what needs
+  approval, `Approvals` is the saved file) and `crates/ardia-app/src/automation_rules.rs` (reading the files, offering and approving
+  rules).
 
 ## Omnibox providers from hooks
 
@@ -666,7 +662,7 @@ checks the server's uid, and exits 2 with one line when Ardia isn't running, con
   should escape control characters first, as the CLI's own output does; the runner leaves PROGRAM's output alone.
 - PROGRAM runs from argv, never through a shell unless PROGRAM is one; event values are never put into the command
   line. A leading `~` in PROGRAM is expanded, nothing else is.
-- `--match`/`match` take userscript match patterns (`urlmatch.py`); several match if any does; an event without a URL
+- `--match`/`match` take userscript match patterns; several match if any does; an event without a URL
   never matches a hook that has patterns.
 - One run at a time per hook, at most 100 waiting (the oldest dropped, with a warning). A run is stopped after its
   timeout (default 60 s): SIGTERM, then SIGKILL 5 s later. Each run starts in its own session and process group and
@@ -712,7 +708,7 @@ checks the server's uid, and exits 2 with one line when Ardia isn't running, con
   window), or a decide answer: `rewrite` (1 to 50 `{"match", "to"}`) or `cancel: true` for `tab.opening`; `route`
   (`{"profile"?, "open"?}`) or `drop: true` for `link.opening`; `folder` (`~/…`) for `download.deciding`;
   `permission` (`deny`, `ask` or `allow`) for `permission.requested`.
-- Filters: `match` (userscript match patterns, `urlmatch.py` in the CLI and `lib/matchPattern.ts` in the app; for
+- Filters: `match` (userscript match patterns, `parse_match_pattern` in `crates/ardia-browsing-core/src/air_traffic.rs` in the app; for
   permissions the origin is matched as `origin/`), `from` (bundle ids or app names, `link.opening`), `kinds`
   (permission kinds, `permission.requested`), `idle` (`"30m"`, at least `1m`, required for and only with the idle
   events), `fullUrls`.
@@ -759,14 +755,9 @@ The runner fires them and passes a `schedule.fired` event (it never comes from A
 
 ## Tests
 
-The app side: node tests for the handlers (the command classification, refusals, `no_window` without fallback, the
-eligibility rule including closes and Peek, internal-page redaction, event shapes, subscribe replacement, the
-generation check; `workspace.test.mjs` for the tab and group operations, URL and icon checks, batch stops, `$N`
-references, private windows and the shown tab never changing; `automationHooks.test.mjs` for launch replay, named-only events, URL minimization, tab targets,
-the new events, decide rules with control off, approvals, program decisions bound to their runner with duplicate,
-foreign and late answers refused, permissions, link routing and omnibox hooks; `hookFile.test.mjs` for the file
-checks, approval classes and rewrite safety) and a hidden-instance check over the real socket. The CLI side: unit tests against a fake socket
-server speaking the protocol (`test_hooks_more.py` covers validation, subscription options, launch dedupe across
-restarts, command hooks and their rate limit, decide programs, cancels and timeouts, and the scheduler on fake
-clocks; `test_workspace.py` for the tabs, groups and apply commands), and one end-to-end run against a hidden
-instance.
+The app side is Rust tests beside the code and in `crates/ardia-app/tests/integration`: `control_events.rs`,
+`control_decide.rs` and `control_events/regressions.rs` for events, subscriptions, decide rules, program answers bound to
+their runner and hooks with control off; `control_methods.rs` for `run` and which commands it refuses;
+`automation_rules.rs` (in `ardia-state` and `ardia-app`) for hooks.json, approvals and links that wait for them;
+`apply_moves.rs`, `apply_closes.rs` and `socket_methods.rs` for the tab and group operations over the socket. The CLI's
+own tests are with it, in github.com/ardia-browser/plugins.

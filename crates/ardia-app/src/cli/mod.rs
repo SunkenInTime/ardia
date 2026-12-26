@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 use ardia_engine::LaunchOptions;
 use ardia_platform::OsKind;
 
-use crate::cli_args::{
-    is_cocoa_default, is_single_dash_launch_window, is_single_dash_user_data_dir,
-};
+use crate::cli_args::{is_single_dash_launch_window, is_single_dash_user_data_dir};
 use crate::platform::cli as platform;
 
 mod folders;
@@ -317,7 +315,7 @@ pub fn parse(
                 }
                 switches.push(arg)
             }
-            _ if is_cocoa_default(&arg) => {
+            _ if ardia_engine::launch::is_cocoa_default(&arg) => {
                 args.next();
             }
             _ if arg.is_empty() => {}

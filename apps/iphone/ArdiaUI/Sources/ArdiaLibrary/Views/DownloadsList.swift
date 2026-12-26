@@ -117,8 +117,13 @@ struct DownloadsList: View {
   private func retry(_ item: DownloadItem) {
     let source = store.source
     Task {
-      try? await source.retryDownload(id: item.id)
-      await load()
+      do {
+        try await source.retryDownload(id: item.id)
+        await load()
+      } catch {
+        guard let index = items?.firstIndex(where: { $0.id == item.id }) else { return }
+        items?[index].failure = DownloadText.cannotRetry
+      }
     }
   }
 

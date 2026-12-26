@@ -14,6 +14,8 @@ struct DuoToolbar: View {
   @Environment(AppModel.self) private var model
   @Environment(\.glassClarity) private var clarity
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+  @Environment(\.barPreferences) private var barPreferences
+  @Environment(\.colorScheme) private var appScheme
 
   var body: some View {
     let tab = core.map { session.tab(for: $0) }
@@ -30,7 +32,7 @@ struct DuoToolbar: View {
         }
         Spacer(minLength: DuoMetrics.toolbarGap)
         if showsAddress {
-          DuoAddressField(page: page, incognito: incognito, leading: sidebarToggle, layout: .toolbar, edit: editAddress)
+          DuoAddressField(page: page, incognito: incognito, leading: sidebarToggle, layout: .toolbar, tint: tint(incognito: incognito), edit: editAddress)
             .frame(maxWidth: DuoMetrics.toolbarLayout(width: width).addressMaxWidth)
             .opacity(sidebarShown ? 0 : 1)
             .allowsHitTesting(!sidebarShown)
@@ -49,7 +51,7 @@ struct DuoToolbar: View {
       .padding(.horizontal, DuoMetrics.toolbarInset)
       .frame(maxHeight: .infinity)
     }
-    .incognitoGlassScheme(incognito)
+    .environment(\.colorScheme, BarScheme.scheme(isPrivate: incognito, tone: page?.barTone, matchesPage: barPreferences.matchesPage, app: appScheme))
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
   }
 
@@ -71,6 +73,10 @@ struct DuoToolbar: View {
     model.send(.openSearch(SearchSession(anchor: .address, query: url, incognito: core.isPrivate)))
   }
 
+  private func tint(incognito: Bool) -> RGBA? {
+    barPreferences.glassTint(for: model.spaceLook, incognito: incognito)
+  }
+
   private func round(_ label: String, symbol: String, enabled: Bool, incognito: Bool, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: symbol)
@@ -81,7 +87,7 @@ struct DuoToolbar: View {
     }
     .buttonStyle(.ardiaGlyphOnGlass)
     .disabled(!enabled)
-    .clarityGlass(GlassTokens.glass(clarity: clarity, interactive: enabled, tint: nil, incognito: incognito), clarity: clarity, in: .circle)
+    .clarityGlass(GlassTokens.glass(clarity: clarity, interactive: enabled, tint: tint(incognito: incognito), incognito: incognito), clarity: clarity, in: .circle)
     .accessibilityLabel(label)
   }
 }
@@ -96,6 +102,7 @@ struct DuoAddressField<Leading: View>: View {
   let incognito: Bool
   let leading: Leading
   let layout: Layout
+  var tint: RGBA?
   let edit: () -> Void
   @Environment(\.glassClarity) private var clarity
 
@@ -145,7 +152,7 @@ struct DuoAddressField<Leading: View>: View {
   }
 
   private var glass: Glass {
-    GlassTokens.glass(clarity: clarity, interactive: true, tint: nil, incognito: incognito)
+    GlassTokens.glass(clarity: clarity, interactive: true, tint: tint, incognito: incognito)
   }
 }
 #endif

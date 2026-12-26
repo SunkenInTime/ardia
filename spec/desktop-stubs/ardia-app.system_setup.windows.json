@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/system_setup/windows.rs",
+  "stubs": {
+    "desktop::DesktopSystem::add_to_dock": "desktop-only:macos-dock-tile",
+    "desktop::DesktopSystem::in_dock": "desktop-only:macos-dock-tile"
+  }
+}

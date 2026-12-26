@@ -1,0 +1,13 @@
+id: removal-dispatched-per-item
+valid:
+  - "fn f(c: &App, ids: Vec<DownloadId>) { let _ = c.dispatch_action(Action::RemoveDownloads { ids }); }"
+  - "fn f(c: &App, id: String) { c.dispatch_quietly(Action::RemoveDownload { id }); }"
+  - "fn f(c: &App, groups: Vec<G>) { for (profile, urls) in groups { c.dispatch_quietly(Action::RemoveHistoryPages { profile, urls }); } }"
+  - "fn f(c: App, ids: Vec<String>) { for id in ids { buttons.push(button.on_click(move |_, _, _| c.dispatch(Action::RemoveDownload { id }))); } }"
+  - "fn f(ids: Vec<String>) { for id in ids { buttons.push(button.on_click(cx.listener(move |v, _, _, _| v.dispatch(Action::RemoveDownload { id })))); } }"
+invalid:
+  - "fn f(c: &App, rows: &[Download]) { for d in rows { let _ = c.dispatch_action(Action::RemoveDownload { id: d.id.to_string() }); } }"
+  - "fn f(c: &App, rows: &[Download]) { rows.iter().for_each(|d| c.dispatch(ardia_state::Action::RemoveDownload { id: d.id.to_string() })); }"
+  - "fn f(c: &App, mut ids: Vec<BookmarkId>) { while let Some(id) = ids.pop() { c.dispatch(Action::RemoveBookmark { id }); } }"
+  - "fn f(app: &App, ids: Vec<String>) { for id in ids { app.update(|c| c.dispatch(Action::RemoveDownload { id })); } }"
+  - "fn f(button: Button, ids: Vec<String>) { button.on_click(move |_, _, _| for id in &ids { c.dispatch(Action::RemoveDownload { id: id.clone() }); }); }"

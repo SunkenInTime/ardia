@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ardia_ui::plugins::model::{PluginRemoval, RemovalIdentity};
+use ardia_ui::plugins::model::{PluginRemoval, RemovalIdentity, SecretsLeft};
 
 use super::super::manifest::ManifestV3;
 use super::super::migrate::{self, Migration};
@@ -14,6 +14,11 @@ use crate::plugins::official::{CANCELLED, Download, Limits};
 
 #[path = "manager_restore.rs"]
 mod restore;
+
+struct Uninstalled {
+    reason: Option<String>,
+    secrets: Option<SecretsLeft>,
+}
 
 impl Manager {
     fn package<'a>(
@@ -62,10 +67,18 @@ impl Manager {
         true
     }
 
+    #[cfg(all(test, unix))]
+    pub fn official_install_cancelled(&self, name: &str) -> bool {
+        let installs = self.official_installs.lock();
+        let cancel = installs.get(name).expect("an install is running");
+        cancel.load(Ordering::Acquire)
+    }
+
     pub fn installing_official(&self, name: &str) -> bool {
         self.official_installs.lock().contains_key(name)
     }
 
+    #[cfg(test)]
     pub fn install_official_archive(
         self: &Arc<Self>,
         name: &str,
@@ -87,8 +100,13 @@ impl Manager {
         let catalog = self.official_catalog();
         let entry = official::entry(&catalog, name).ok_or(NOT_IN_CATALOG)?;
         let root = self.official_root();
+        let turn = self.folders().replace();
         let serial = self.lifecycle.lock();
         if cancel.load(Ordering::Acquire) {
+            ardia_telemetry::counts::count("plugin_v3_official_cancelled");
+            return Err(CANCELLED.to_owned());
+        }
+        if self.closing() {
             return Err(CANCELLED.to_owned());
         }
         if let Some(seen) = replacing
@@ -104,6 +122,7 @@ impl Manager {
         self.stop_locked(name, false);
         self.invalidate_intact(name);
         let installed = official::install_archive(&self.package(entry, &root, cancel), archive);
+        drop(turn);
         if installed.as_ref().err().map(String::as_str) == Some(CANCELLED) {
             ardia_telemetry::counts::count("plugin_v3_official_cancelled");
         }
@@ -131,12 +150,13 @@ impl Manager {
         {
             self.restore_approved_control(&ctx.manifest, true);
         }
+        self.show_placed(name, installed.is_ok());
         drop(serial);
-        self.look_at_officials();
         self.env.changed();
         installed
     }
 
+    #[cfg(test)]
     pub fn install_official(
         self: &Arc<Self>,
         name: &str,
@@ -168,6 +188,7 @@ impl Manager {
         self.install_archive_cancellable(name, &downloaded.archive, cancel, replacing)
     }
 
+    #[cfg(test)]
     pub fn update_official(
         self: &Arc<Self>,
         name: &str,
@@ -330,39 +351,58 @@ impl Manager {
         name: &str,
         confirmed: &RemovalIdentity,
     ) -> PluginRemoval {
-        let _serial = self.lifecycle.lock();
+        if self.removal_identity(name).as_ref() == Some(confirmed) {
+            self.cancel_official_install(name);
+        }
+        let turn = self.folders().replace();
+        let _serial = self.removal_turn();
         if self.removal_identity(name).as_ref() != Some(confirmed) {
             return PluginRemoval {
                 removed: false,
                 reason: Some("It changed while you were deciding. Try again.".into()),
+                secrets: None,
             };
         }
-        match self.uninstall_official_locked(name) {
-            Ok(reason) => PluginRemoval {
-                removed: true,
-                reason,
-            },
+        match self.uninstall_official_locked(name, turn) {
+            Ok(Uninstalled { reason, secrets }) => {
+                let _ = self.turn_control_off_for(name);
+                PluginRemoval {
+                    removed: true,
+                    reason,
+                    secrets,
+                }
+            }
             Err(problem) => PluginRemoval {
                 removed: false,
                 reason: Some(problem),
+                secrets: None,
             },
         }
     }
 
+    #[cfg(test)]
     pub fn uninstall_official(self: &Arc<Self>, name: &str) -> Result<(), String> {
+        let turn = self.folders().replace();
         let _serial = self.lifecycle.lock();
-        self.uninstall_official_locked(name).map(|_| ())
+        self.uninstall_official_locked(name, turn).map(|_| ())
     }
 
-    fn uninstall_official_locked(self: &Arc<Self>, name: &str) -> Result<Option<String>, String> {
+    fn uninstall_official_locked(
+        self: &Arc<Self>,
+        name: &str,
+        turn: parking_lot::MutexGuard<'_, ()>,
+    ) -> Result<Uninstalled, String> {
         self.cancel_official_install(name);
         if !official::read_receipts(&self.config.data_dir).contains_key(name) {
             return Err(format!("{name} {NOT_OURS}"));
         }
+        self.turn_control_off_for(name)?;
         self.disable_locked(name);
         self.invalidate_intact(name);
         let folder = self.official_root().join(name);
-        if let Err(problem) = std::fs::remove_dir_all(&folder)
+        let removed = std::fs::remove_dir_all(&folder);
+        drop(turn);
+        if let Err(problem) = removed
             && problem.kind() != std::io::ErrorKind::NotFound
         {
             self.recheck_officials();
@@ -391,19 +431,14 @@ impl Manager {
         if let Err(problem) = crate::plugins::records::forget_record(&self.config.data_dir, name) {
             warnings.push(problem);
         }
-        if let Some(secrets) = self.plugin_secrets() {
-            if let Err(problem) = secrets.clear(&super::host::secrets::SecretStore::namespace(name))
-            {
-                warnings.push(problem);
-            }
-            if let Err(problem) = secrets.clear(name) {
-                warnings.push(problem);
-            }
-        }
+        let secrets = self.clear_secrets_later(name);
         self.plugins.lock().remove(name);
         self.discover_locked();
         self.shown.forget(name);
         self.env.changed();
-        Ok((!warnings.is_empty()).then(|| warnings.join(" ")))
+        Ok(Uninstalled {
+            reason: (!warnings.is_empty()).then(|| warnings.join(" ")),
+            secrets,
+        })
     }
 }

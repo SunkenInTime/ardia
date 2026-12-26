@@ -17,6 +17,9 @@ pub(super) mod freeze {
     include!("../freeze/mod.rs");
 }
 
+#[path = "../raw_lock/macos.rs"]
+pub(super) mod raw_lock;
+
 #[path = "../record"]
 pub(super) mod record {
     mod cadence;

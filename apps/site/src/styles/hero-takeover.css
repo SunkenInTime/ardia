@@ -164,7 +164,7 @@
     transition: opacity 0s 320ms;
   }
   & [data-demo] .demo-poster {
-    background: linear-gradient(#d3dee6, #e9eef2);
+    background: linear-gradient(#d0dee7, #e7eef2);
     transition: visibility 0s 340ms;
     & .shot { display: none; }
   }
@@ -172,15 +172,16 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    width: calc(256 * var(--unit));
+    width: calc(256.13 * var(--unit));
     height: 100%;
     & img {
       width: 100%;
       height: auto;
+      @media (resolution <= 1dppx) { image-rendering: pixelated; }
     }
   }
 
-  & .scene-stage[data-interactive]:has([data-demo][data-engaged]:not([data-host-hero])) .site-window {
+  & .scene-stage[data-interactive][data-elsewhere] .site-window {
     visibility: hidden;
     pointer-events: none;
   }

@@ -356,12 +356,12 @@ pub const METHODS: &[SocketMethod] = &[
         schema::optional_profile()
     },
     method! {
-        "sites.get", false, Later(get), "{type: {value, isDefault}}",
-        "An origin's settings and permissions: camera, location, notifications, pop-ups, JavaScript, sound, …",
+        "sites.get", false, Later(get), "{type: {value, isDefault, autoBlocked?}}",
+        "An origin's settings and permissions: camera, location, notifications, pop-ups, JavaScript, sound, …; autoBlocked is true while the engine refuses one by itself after several unanswered or dismissed questions",
         origin_params()
     },
     method! {
-        "sites.set", true, Later(set), "{type: {value, isDefault}}",
+        "sites.set", true, Later(set), "{type: {value, isDefault, autoBlocked?}}",
         "Allow, block or ask for one permission on an origin, or put it back to the default",
         schema::obj(json!({
             "profile": schema::profile(),
@@ -413,3 +413,15 @@ pub const METHODS: &[SocketMethod] = &[
         }), &["host", "zoom"])
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automatic_block_reaches_the_answer_beside_the_saved_value() {
+        let microphone = json!({ "value": "ask", "isDefault": true, "autoBlocked": true });
+        let engine = json!({ "settings": { "microphone": microphone } });
+        assert_eq!(settings_of(engine), json!({ "microphone": microphone }));
+    }
+}

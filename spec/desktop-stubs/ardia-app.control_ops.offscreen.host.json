@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/control_ops/offscreen/host.rs",
+  "stubs": {
+    "host_page": "desktop-only:only-runs-where-the-app-hosts-native-windows"
+  }
+}

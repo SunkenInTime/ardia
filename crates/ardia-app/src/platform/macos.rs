@@ -68,6 +68,8 @@ pub(crate) mod dialogs;
 pub(crate) mod doorbell_admission;
 #[path = "../control_doorbell/macos.rs"]
 pub(crate) mod doorbell_prompt;
+#[path = "../drag_sessions/macos.rs"]
+pub(crate) mod drag_sessions;
 #[path = "../ending/unix.rs"]
 pub(crate) mod ending;
 #[path = "../library_actions/unix/macos.rs"]

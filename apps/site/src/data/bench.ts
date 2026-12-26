@@ -1,5 +1,6 @@
 import { measuredLine, olderThanHeadline, type DatedBrowser } from "./benchDates";
 import { REPO } from "./release";
+import { isOutdatedByTabProcesses } from "./tabProcesses";
 type RawBrowser = {
   name: string;
   version?: string | null;
@@ -60,6 +61,7 @@ export type Row = {
   call: Call;
   bars: Bar[];
   lead: number;
+  outdatedSince: string | null;
 };
 export type Group = { id: string; label: string; rows: Row[] };
 export type Bench = {
@@ -161,6 +163,7 @@ function callFor(row: Measured, entries: MeasuredBrowser[], kind: Kind): Call {
 function shapeRow(row: Measured): Omit<Row, "sub"> | null {
   const entries = row.measured;
   if (entries.length < 2 || !entries.some((b) => isArdia(b.name))) return null;
+  const ardia = entries.find((b) => isArdia(b.name))!;
   const kind = kindOf(row);
   const sorted = [...entries].sort((x, y) =>
     row.lowerIsBetter ? x.median - y.median : y.median - x.median,
@@ -197,6 +200,7 @@ function shapeRow(row: Measured): Omit<Row, "sub"> | null {
     call: callFor(row, entries, kind),
     bars,
     lead: leadOverDia(row, entries),
+    outdatedSince: isOutdatedByTabProcesses(row.id, ardia.version) ? (ardia.version ?? null) : null,
   };
 }
 

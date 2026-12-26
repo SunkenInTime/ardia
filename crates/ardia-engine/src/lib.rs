@@ -1,6 +1,7 @@
 pub mod abi;
 pub mod bridge_event;
 pub mod capture;
+mod clipboard;
 pub mod commands;
 pub mod desktop;
 pub mod engine_api;
@@ -30,8 +31,10 @@ use zeroize::Zeroizing;
 
 pub use bridge_event::LinkActivation;
 pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
+pub use clipboard::ClipboardText;
 pub use commands::{
-    EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
+    EngineQuery, GlobalCommand, KEPT_ALREADY_ASLEEP, KEPT_SLEPT_PAST_SOFT_KEEPS, PressedKey,
+    ProfileCommand, TabAction, TabCommand, WindowCommand,
 };
 pub use error::{EngineError, EngineResult};
 pub use events::{
@@ -48,15 +51,15 @@ pub use reply::{Reply, Responder};
 pub use services::{DownloadCommand, SecretValue, ServiceName, Services};
 pub use types::*;
 
-pub const KEPT_ALREADY_ASLEEP: i32 = -1;
-pub const KEPT_SLEPT_PAST_SOFT_KEEPS: i32 = 200;
-
 pub const fn engine_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-pub trait BrowserEngine {
+pub trait BrowserEngine: ClipboardText {
     fn backend(&self) -> EngineBackend;
+    fn reopens_profiles_unasked(&self) -> bool {
+        false
+    }
     fn events(&self) -> &EventBus;
     fn set_policy(&self, policy: Arc<dyn HostPolicy>);
 
@@ -86,10 +89,6 @@ pub trait BrowserEngine {
     fn pick_native_display_source(&self, window: bool) -> Reply<Option<String>> {
         let _ = window;
         Reply::err(EngineError::Unsupported("pick in macOS's share picker"))
-    }
-
-    fn read_clipboard_text(&self) -> Reply<String> {
-        Reply::err(EngineError::Unsupported("read the clipboard"))
     }
 
     fn default_profile(&self) -> EngineResult<EngineProfileId>;
@@ -199,11 +198,6 @@ pub trait BrowserEngine {
         window: EngineWindowId,
         profile: EngineProfileId,
     ) -> EngineResult<Vec<EngineTabId>>;
-    fn chrome_window_id(
-        &self,
-        window: EngineWindowId,
-        profile: EngineProfileId,
-    ) -> EngineResult<i32>;
     fn execute_chrome_command(
         &self,
         window: EngineWindowId,
@@ -242,6 +236,7 @@ pub trait BrowserEngine {
         extension_ids: &[String],
     ) -> EngineResult<ExtensionActionStates>;
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>>;
+    fn run_extension_shortcut(&self, tab: EngineTabId, key: PressedKey) -> EngineResult<bool>;
     fn page_window_drag_document_current(&self, _tab: EngineTabId, _press: f64) -> bool {
         false
     }
@@ -546,6 +541,8 @@ pub trait BrowserEngine {
     fn close_now(&self, tab: EngineTabId) -> EngineResult<()> {
         self.tab_command(tab, TabCommand::CloseNow)
     }
+
+    fn close_agreed(&self, tab: EngineTabId, document: i32) -> EngineResult<()>;
 
     fn find(&self, tab: EngineTabId, text: &str, forward: bool) -> EngineResult<()> {
         self.tab_command(

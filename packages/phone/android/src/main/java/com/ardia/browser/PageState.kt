@@ -81,7 +81,12 @@ interface FullscreenPlayback {
     fun setRate(rate: Double): Boolean = false
 }
 
-class FullscreenVideo internal constructor(val view: View, val playback: FullscreenPlayback? = null, private val onExit: () -> Unit) {
+class FullscreenVideo internal constructor(
+    val view: View,
+    val playback: FullscreenPlayback? = null,
+    val endsWhenTyping: Boolean = false,
+    private val onExit: () -> Unit,
+) {
     private var watcher: ((Boolean) -> Unit)? = null
 
     var held = false

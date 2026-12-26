@@ -26,7 +26,7 @@ struct BookmarksList: View {
             ContentUnavailableView {
               Label("No Bookmarks", systemImage: "book")
             } description: {
-              Text("Sync with your Mac to see its bookmarks here.")
+              Text("Sync with your computer to see its bookmarks here.")
             } actions: {
               Button("Set Up Sync") { app.send(.present(.settings(page: "sync"))) }
                 .buttonStyle(.glassProminent)

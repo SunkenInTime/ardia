@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -69,16 +70,21 @@ pub fn choice_marks(prev: &BrowserState, next: &BrowserState) -> Vec<(ProfileId,
             marks.push((profile.clone(), key));
         }
     };
-    let before = pinned_members(prev);
-    let after = pinned_members(next);
+    let before = LazyCell::new(|| pinned_members(prev));
+    let after = LazyCell::new(|| pinned_members(next));
+    let same_groups = Arc::ptr_eq(&prev.groups, &next.groups);
     if !Arc::ptr_eq(&prev.tabs, &next.tabs) || !Arc::ptr_eq(&prev.groups, &next.groups) {
         for tab in next.tabs.values() {
+            let was = prev.tabs.get(&tab.id);
+            if same_groups && was.is_some_and(|was| Arc::ptr_eq(was, tab)) {
+                continue;
+            }
             let now = spot(tab, &after);
             if now == Spot::Loose {
                 continue;
             }
             let key = tab_key(tab);
-            match prev.tabs.get(&tab.id) {
+            match was {
                 Some(was) if was.profile_id == tab.profile_id => {
                     let then = spot(was, &before);
                     let group_changed = before.get(&tab.id) != after.get(&tab.id);

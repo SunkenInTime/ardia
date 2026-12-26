@@ -22,6 +22,7 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "ardia/core/ac_browser.h"
 #include "ardia/core/ac_hooks.h"
+#include "ardia/core/ac_permission_tab_shown.h"
 #include "ardia/core/ac_picture_in_picture.h"
 #include "ardia/core/ac_video_upscaling.h"
 
@@ -151,8 +152,9 @@ class ShownSlot : public content::WebContentsUserData<ShownSlot> {
 WEB_CONTENTS_USER_DATA_KEY_IMPL(ShownSlot);
 
 int Answer(content::WebContents* contents) {
-  std::optional<bool> shown = ShownByHost(contents);
-  return shown ? *shown : -1;
+  return PermissionTabShown(
+      ShownByHost(contents),
+      contents && contents->GetVisibility() == content::Visibility::VISIBLE);
 }
 
 int ShownUntilPageHidden(content::WebContents* contents) {

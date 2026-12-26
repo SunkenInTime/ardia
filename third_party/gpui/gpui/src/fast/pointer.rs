@@ -57,7 +57,8 @@ pub(crate) fn note_painted_hover(
         } else {
             (&mut state.element, &mut state.element_flips)
         };
-        let flipped = std::mem::replace(laid_out, hovered) != hovered;
+        let changed = std::mem::replace(laid_out, hovered) != hovered;
+        let flipped = changed && !window.last_input_was_keyboard();
         flips.note(flipped, window.retained_state.hover_correction_sequence)
     };
 

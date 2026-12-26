@@ -1,0 +1,203 @@
+use std::collections::{HashMap, HashSet};
+
+use ardia_state::sync_engine::IndexMap;
+use ardia_state::{BrowserState, ProfileId};
+use serde_json::Value;
+
+use super::{PIN_TAB, home_window, pinned_members, windows_home_first};
+use crate::adapters::CycleContext;
+
+const TITLE_REST_MS: i64 = 10 * 60_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Page {
+    url: String,
+    title: String,
+}
+
+type Sent = (String, Page);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Told {
+    copy: String,
+    page: Page,
+    titled_at: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Agreed,
+    Held,
+    Rests,
+    Goes,
+}
+
+impl Told {
+    fn next(told: Option<&Told>, (copy, here): &Sent, shared: &Page, now: i64) -> Next {
+        if here == shared {
+            return Next::Agreed;
+        }
+        let Some(told) = told.filter(|told| {
+            told.page.url == here.url && (told.copy == *copy || here.url == shared.url)
+        }) else {
+            return Next::Goes;
+        };
+        let rests = |at: i64| (at..at.saturating_add(TITLE_REST_MS)).contains(&now);
+        let answered = told.page == *here || here.url != shared.url;
+        if answered {
+            Next::Held
+        } else if told.titled_at.is_some_and(rests) {
+            Next::Rests
+        } else {
+            Next::Goes
+        }
+    }
+
+    fn look(told: Option<&mut Told>, here: &Sent, shared: &Page, now: i64) -> Next {
+        let next = Told::next(told.as_deref(), here, shared, now);
+        if let (Next::Held | Next::Rests, Some(told)) = (next, told) {
+            told.copy.clone_from(&here.0);
+        }
+        next
+    }
+
+    fn after(before: Option<&Told>, (copy, page): Sent, sent_at: Option<i64>) -> Told {
+        let same_page = before.filter(|told| told.page.url == page.url);
+        Told {
+            titled_at: same_page.and_then(|told| sent_at.or(told.titled_at)),
+            page,
+            copy,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ToldPages(HashMap<String, Told>);
+
+fn with_told<T>(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    prefix: &str,
+    f: impl FnOnce(&mut HashMap<String, Told>) -> T,
+) -> T {
+    let slot = format!("told-pages:{prefix}{}", profile.as_str());
+    f(&mut cx.memory.lock().slot::<ToldPages>(&slot).0)
+}
+
+pub(super) struct Outgoing {
+    prefix: &'static str,
+    now: i64,
+    pages: HashMap<String, Sent>,
+}
+
+fn same_but_for(field: &str, value: &Value, was: &Value) -> bool {
+    value.as_object().is_some_and(|fields| {
+        fields
+            .iter()
+            .all(|(k, v)| k == field || was.get(k).unwrap_or(&Value::Null) == v)
+    })
+}
+
+pub(super) fn hold_told_pages(
+    cx: &CycleContext,
+    (s, profile): (&BrowserState, &ProfileId),
+    (prefix, title): (&'static str, &str),
+    values: &mut IndexMap<String, Value>,
+    base: &dyn Fn(&str) -> Option<Value>,
+    now: i64,
+) -> Outgoing {
+    let page_of = |v: &Value| {
+        let text = |field: &str| v.get(field).and_then(Value::as_str).unwrap_or_default();
+        Page {
+            url: text("u").to_owned(),
+            title: text(title).to_owned(),
+        }
+    };
+    let copies = sent_pages(s, profile, prefix);
+    let mut pages = HashMap::new();
+    with_told(cx, profile, prefix, |told| {
+        told.retain(|key, _| values.contains_key(key));
+        for (key, value) in values.iter_mut().filter(|(k, _)| k.starts_with(prefix)) {
+            let copy = copies.get(key).map(|(copy, _)| copy.clone());
+            let here = (copy.unwrap_or_default(), page_of(value));
+            let Some(was) = base(key) else {
+                pages.insert(key.clone(), here);
+                continue;
+            };
+            let shared = page_of(&was);
+            let group = value.get("g").filter(|g| !g.is_null());
+            let moved = group != was.get("g").filter(|g| !g.is_null());
+            let home_set = prefix == PIN_TAB && group.is_none() && here.1.url != shared.url;
+            match Told::look(told.get_mut(key), &here, &shared, now) {
+                Next::Agreed => {
+                    let agreed = Told::after(told.get(key), here, None);
+                    told.insert(key.clone(), agreed);
+                }
+                Next::Held if !moved && !home_set => {
+                    value["u"] = Value::String(shared.url);
+                    value[title] = Value::String(shared.title);
+                }
+                Next::Rests if same_but_for(title, value, &was) => {
+                    value[title] = Value::String(shared.title);
+                }
+                Next::Held | Next::Rests | Next::Goes => {
+                    pages.insert(key.clone(), here);
+                }
+            }
+        }
+    });
+    Outgoing { prefix, now, pages }
+}
+
+fn sent_pages(s: &BrowserState, profile: &ProfileId, prefix: &str) -> HashMap<String, Sent> {
+    let pins = prefix == PIN_TAB;
+    let members = pinned_members(s);
+    let home = pins.then(|| home_window(s, profile)).flatten();
+    let mut pages = HashMap::new();
+    for w in windows_home_first(s, home.as_ref()) {
+        for t in w.tab_ids.iter().filter_map(|id| s.tabs.get(id)) {
+            let pinned = t.pin.is_some() || members.contains(&t.id);
+            if t.profile_id == *profile && pinned == pins {
+                let key = format!("{prefix}{}", t.pin_key());
+                pages.entry(key).or_insert_with(|| {
+                    let (url, title) = (t.url.clone(), t.title.clone());
+                    (t.id.to_string(), Page { url, title })
+                });
+            }
+        }
+    }
+    pages
+}
+
+pub(super) fn forget_pages_sync_wrote(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    prefix: &str,
+    wrote: Option<(BrowserState, BrowserState)>,
+) {
+    let Some((before, after)) = wrote else {
+        return;
+    };
+    let before = sent_pages(&before, profile, prefix);
+    let after = sent_pages(&after, profile, prefix);
+    with_told(cx, profile, prefix, |told| {
+        told.retain(|key, _| before.get(key) == after.get(key));
+    });
+}
+
+impl Outgoing {
+    pub(super) fn sent(mut self, cx: &CycleContext, profile: &ProfileId, keys: &HashSet<String>) {
+        with_told(cx, profile, self.prefix, |told| {
+            for key in keys {
+                if let Some(page) = self.pages.remove(key) {
+                    let next = Told::after(told.get(key), page, Some(self.now));
+                    told.insert(key.clone(), next);
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "told_pages_tests.rs"]
+mod tests;

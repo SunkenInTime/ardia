@@ -26,6 +26,49 @@ test("public /demo/ serves the GPUI WASM demo with Subresource Integrity and no 
   assert.equal(existsSync(new URL(`public/demo/${wasmName}`, site)), false);
 });
 
+async function compileApart(answer: (worker: { onmessage: (event: { data: unknown }) => void; onerror: (event: unknown) => void }) => void) {
+  const source = readDemoSpec().html.match(/async function compileApart\(\) \{.*?\n {6}\}/s)?.[0];
+  assert.ok(source, "index.html must compile the demo in a worker");
+  let ended = 0;
+  class FakeWorker {
+    onmessage = () => {};
+    onerror = () => {};
+    terminate() { ended++; }
+    postMessage() { queueMicrotask(() => answer(this)); }
+  }
+  const compile = runInNewContext(`(${source})`, {
+    Blob, Promise, Error, clearTimeout, WORKER_START_MS: 5, WASM_PATH: "./demo.wasm", WASM_INTEGRITY: "",
+    setTimeout, URL: Object.assign(function (path: string) { return { href: path }; }, { createObjectURL: () => "blob:", revokeObjectURL() {} }),
+    Worker: FakeWorker, location: { href: "https://ardia.dev/demo/" },
+  });
+  const module = await compile().catch(() => "falls back");
+  return { module, ended };
+}
+
+test("the demo compiles in a worker and gives up on one that breaks or never starts", async () => {
+  const compiled = await compileApart((worker) => {
+    worker.onmessage({ data: "started" });
+    setTimeout(() => worker.onmessage({ data: "module" }), 20);
+  });
+  assert.deepEqual([compiled.module, compiled.ended], ["module", 1]);
+  let prevented = false;
+  const broken = await compileApart((worker) => worker.onerror({ preventDefault: () => (prevented = true) }));
+  assert.deepEqual([broken.module, broken.ended, prevented], ["falls back", 1, true]);
+  const refused = await compileApart((worker) => worker.onmessage({ data: null }));
+  assert.deepEqual([refused.module, refused.ended], ["falls back", 1]);
+  const silent = await compileApart(() => {});
+  assert.deepEqual([silent.module, silent.ended], ["falls back", 1]);
+  assert.match(readDemoSpec().html, /compileApart\(\)\.catch\(\(\) => fetch\(WASM_PATH/);
+});
+
+test("a click waiting on the demo outlasts the demo's own time limit", () => {
+  const gaveUp = readDemoSpec().html.match(/Timed out initializing.*?\}, (\d+)\)/s)?.[1];
+  const script = readFileSync(new URL("src/scripts/demo.ts", site), "utf8");
+  const stillLimit = script.match(/STILL_LIMIT_MS = (\d+)/)?.[1];
+  assert.ok(Number(stillLimit) > Number(gaveUp));
+  assert.match(script, /addEventListener\("load", \(\) => \{\s*onLoad\(\);\s*setTimeout\([^;]*STILL_LIMIT_MS\);/);
+});
+
 function clickLight(light: string, { embedded = false, canGoBack = false, navigationApi = true } = {}) {
   const handler = readDemoSpec().html.match(/lights\.addEventListener\("click", (event => \{.*?\n {6}\})\);/s)?.[1];
   assert.ok(handler, "index.html must handle clicks on the traffic lights");

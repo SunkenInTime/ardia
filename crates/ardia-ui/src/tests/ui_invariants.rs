@@ -358,6 +358,8 @@ fn incognito_profile_indicator_does_not_leak_right_click_to_sidebar_header(
                     window_id: incognito,
                     host_window: None,
                     background: false,
+                    first_opening: false,
+                    from_link: false,
                 },
                 cx,
             )

@@ -606,15 +606,10 @@ fn settings_opened_from_incognito_light_stays_light_and_confirms_without_main_wi
         "Settings popovers pin their NSVisualEffectView appearance to light: {popover_appearances:?}"
     );
     use crate::settings::DeletedData;
-    let shared = if crate::popovers::tab_menu_extras::TAB_CONTAINERS {
-        DeletedData::OnlyContainers
-    } else {
-        DeletedData::Nothing
-    };
     for (profile, shares, deleted) in [
         ("default", false, DeletedData::Nothing),
         ("work", false, DeletedData::Everything),
-        ("work", true, shared),
+        ("work", true, DeletedData::OnlyContainers),
     ] {
         if shares {
             let work = host.store().snapshot().profile_order[1].clone();

@@ -1,5 +1,6 @@
 #include <bit>
 #include <cstdio>
+#include <random>
 #include <vector>
 
 #include "prelude.h"
@@ -31,6 +32,8 @@ struct Tally {
   long float_extended = 0;
   long float_extended_noised = 0;
   long alpha_draws_skipped = 0;
+  long byte_reads = 0;
+  long byte_reads_noised = 0;
 };
 
 Tally tally;
@@ -197,10 +200,130 @@ void CheckFloatPixels() {
   }
 }
 
+constexpr int kPictures = 7;
+
+std::vector<uint32_t> Picture(int kind, int width, int height, std::mt19937& random) {
+  const uint32_t base = random();
+  std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
+  for (uint32_t& pixel : pixels) {
+    if (kind == 0) {
+      pixel = random();
+      continue;
+    }
+    if (kind == 1) {
+      pixel = base;
+      continue;
+    }
+    if (kind == 2) {
+      pixel = random() % 3 ? 0u : random();
+      continue;
+    }
+    pixel = 0;
+    for (int shift = 0; shift < 32; shift += 8) {
+      const int value = static_cast<int>((base >> shift) & 0xffu);
+      const int near = value + static_cast<int>(random() % 3);
+      constexpr std::array<int, 10> kLimits = {0, 0, 1, 2, 3, 252, 253, 254, 255, 255};
+      const int channel = kind == 3   ? near
+                          : kind == 4 ? near + static_cast<int>(random() % 2)
+                          : kind == 5 ? kLimits[random() % kLimits.size()]
+                          : shift < 24 ? value
+                                       : static_cast<int>(random() % 256);
+      pixel |= static_cast<uint32_t>(std::clamp(channel, 0, 255)) << shift;
+    }
+  }
+  return pixels;
+}
+
+struct ByteRead {
+  gfx::Rect canvas;
+  gfx::Rect rect;
+  int kind;
+  uint64_t token;
+};
+
+void CheckByteRead(const ByteRead& read, std::mt19937& random) {
+  const gfx::Rect outset(read.rect.x() - 1, read.rect.y() - 1, read.rect.width() + 2, read.rect.height() + 2);
+  const gfx::Rect noised = gfx::IntersectRects(read.rect, read.canvas);
+  const gfx::Rect source_rect = gfx::IntersectRects(outset, read.canvas);
+  const std::vector<uint32_t> picture = Picture(read.kind, source_rect.width(), source_rect.height(), random);
+  std::vector<uint8_t> source_bytes(picture.size() * 4);
+  if (!source_bytes.empty()) {
+    std::memcpy(source_bytes.data(), picture.data(), source_bytes.size());
+  }
+  const SkColorType color_type = tally.byte_reads % 2 ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
+  const std::vector<uint32_t> plain_quantized = helium_before::QuantizePixels(color_type, source_bytes);
+  const std::vector<uint32_t> fast_quantized = ardia_after::QuantizePixels(color_type, source_bytes);
+  Expect(plain_quantized == fast_quantized, "QuantizePixels matches for 8-bit formats", -1,
+         static_cast<double>(color_type), static_cast<double>(plain_quantized.size()),
+         static_cast<double>(fast_quantized.size()));
+  const ardia_after::NoiseSource plain_source{source_rect, read.canvas, plain_quantized};
+  const ardia_after::NoiseSource fast_source{source_rect, read.canvas, fast_quantized};
+  std::vector<uint8_t> pixels(static_cast<size_t>(read.rect.width()) * read.rect.height() * 4, 77);
+  for (int y = noised.y(); y < noised.bottom(); ++y) {
+    for (int x = noised.x(); x < noised.right(); ++x) {
+      const uint32_t pixel = plain_source.At(x, y);
+      std::memcpy(&pixels[size_t{ardia_after::PixelIndex(read.rect, x, y)} * 4], &pixel, sizeof(pixel));
+    }
+  }
+  std::vector<uint8_t> plain = pixels;
+  std::vector<uint8_t> fast = pixels;
+  const HeliumNoiseToken token(read.token);
+  ardia_after::HeliumNoisePixels(HeliumNoiseHash(token), plain_source, read.rect,
+                                 [&plain](size_t index, HeliumNoiseHash& hash, const std::array<int, 3>& rgb_noise) {
+                                   ardia_after::HeliumNoisePixel(
+                                       base::span(plain).subspan(index * 4).first<4>(), hash, rgb_noise);
+                                 });
+  ardia_after::HeliumNoisePixelBuffer(token, fast_source, color_type, fast, read.rect);
+  ++tally.byte_reads;
+  tally.byte_reads_noised += plain != pixels;
+  size_t i = 0;
+  while (i < plain.size() && plain[i] == fast[i]) {
+    ++i;
+  }
+  const bool same = i == plain.size();
+  Expect(same, "a block read gives the bytes of the plain loop", static_cast<int>(i % 4), same ? 0 : pixels[i],
+         same ? 0 : plain[i], same ? 0 : fast[i]);
+}
+
+void CheckByteReads() {
+  std::mt19937 random(0xca55e77e);
+  const auto token = [&random] { return (static_cast<uint64_t>(random()) << 32) | random(); };
+  for (int width = 1; width <= 11; ++width) {
+    for (int height = 1; height <= 3; ++height) {
+      const gfx::Rect canvas(0, 0, width, height);
+      for (int x = -1; x < width; ++x) {
+        for (int read_width = 1; read_width <= width + 2; ++read_width) {
+          for (int kind = 0; kind < kPictures; ++kind) {
+            CheckByteRead({canvas, gfx::Rect(x, -1, read_width, height + 2), kind, token()}, random);
+            CheckByteRead({canvas, gfx::Rect(x, height - 1, read_width, 1), kind, token()}, random);
+          }
+        }
+      }
+    }
+  }
+  for (int i = 0; i < 1400; ++i) {
+    const gfx::Rect canvas(0, 0, 70000, 70000);
+    const gfx::Rect rect(static_cast<int>(random() % 69000), static_cast<int>(random() % 69000),
+                         1 + static_cast<int>(random() % 90), 1 + static_cast<int>(random() % 20));
+    CheckByteRead({canvas, rect, i % kPictures, token()}, random);
+  }
+  for (int origin : {-17, -1, 5}) {
+    for (int width : {1, 4, 5, 6, 7, 8, 9, 13}) {
+      const gfx::Rect canvas(origin, origin + 2, width, 5);
+      for (int kind = 0; kind < kPictures; ++kind) {
+        CheckByteRead({canvas, canvas, kind, token()}, random);
+        CheckByteRead({canvas, gfx::Rect(origin - 1, origin + 1, width + 2, 7), kind, token()}, random);
+      }
+    }
+  }
+  Expect(tally.byte_reads_noised > tally.byte_reads / 2, "most reads get noise", -1, 0, 0, 0);
+}
+
 }
 
 int main() {
   CheckBytePixels();
+  CheckByteReads();
   CheckFloatPixels();
   Expect(tally.byte_limits_helium_moved > 0, "Helium's own code moves byte channels at 0 or 255", -1, 0,
          tally.byte_limits_helium_moved, 0);
@@ -213,10 +336,11 @@ int main() {
   std::printf(
       "byte channels at 0 or 255: %ld (Helium moved %ld); noised: %ld\n"
       "float channels reading back as 0 or 255: %ld (Helium moved %ld, near-limit %ld); noised: %ld; extended-range: "
-      "%ld (noised %ld)\n",
+      "%ld (noised %ld)\n"
+      "reads compared with the plain loop: %ld (noised %ld)\n",
       tally.byte_limits, tally.byte_limits_helium_moved, tally.byte_noised, tally.float_limits,
       tally.float_limits_helium_moved, tally.float_near_limits, tally.float_noised, tally.float_extended,
-      tally.float_extended_noised);
+      tally.float_extended_noised, tally.byte_reads, tally.byte_reads_noised);
   if (tally.failures) {
     std::printf("%ld of %ld checks failed\n", tally.failures, tally.checks);
     return 1;

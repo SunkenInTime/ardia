@@ -647,9 +647,18 @@ fn serve_connection(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use windows_sys::Win32::System::Pipes::{DisconnectNamedPipe, PeekNamedPipe};
+
+    pub(crate) fn connected_pair() -> (Pipe, Pipe) {
+        let sid = identity::sid_string(&identity::current_user().unwrap()).unwrap();
+        let name = pipe_slot_name(r"\\.\pipe\ardia-test", Uuid::new_v4());
+        let ours = create_instance(&name, true, &owner_only(&sid).unwrap()).unwrap();
+        let theirs = Pipe::open(&name).unwrap();
+        assert!(wait_for_client(&ours));
+        (ours, theirs)
+    }
 
     #[test]
     fn the_pipe_is_named_for_this_user_and_data_folder_and_refuses_odd_identities() {
@@ -899,8 +908,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!app.control_connection_live(connection));
-        app.pump();
-        assert_eq!(revocations.recv_timeout(wait).unwrap(), id);
+        let deadline = Instant::now() + wait;
+        let revoked = loop {
+            app.pump();
+            match revocations.recv_timeout(Duration::from_millis(5)) {
+                Ok(revoked) => break revoked,
+                Err(_) => assert!(Instant::now() < deadline, "the grant is still live"),
+            }
+        };
+        assert_eq!(revoked, id);
     }
 
     const PATIENT: Duration = Duration::from_secs(30);

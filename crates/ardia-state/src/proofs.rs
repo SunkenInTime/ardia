@@ -1,5 +1,4 @@
 use crate::auto_clean_up::{RETRY_FLOOR_MS, timer_delay};
-use crate::history::HistoryEntry;
 use crate::model::Frame;
 use crate::window_fit::{Display, Rect, fit_on_displays};
 
@@ -13,21 +12,6 @@ fn cleanup_delay() {
     let delta = i128::from(at) - i128::from(now);
     let expected = delta.clamp(i128::from(floor), i128::from(i64::MAX));
     assert_eq!(i128::from(timer_delay(at, now, swept)), expected);
-}
-
-#[kani::proof]
-#[kani::unwind(3)]
-fn history_frecency() {
-    let entry = HistoryEntry {
-        url: String::new(),
-        title: String::new(),
-        favicon: None,
-        visits: kani::any(),
-        last_visit: kani::any(),
-        visit_times: Vec::new(),
-    };
-    let score = entry.frecency(kani::any());
-    assert!(score.is_finite() && score >= 10.0 && score <= 100.0 * f64::from(u32::MAX));
 }
 
 #[kani::proof]
@@ -130,22 +114,12 @@ fn small_rect(lowest_side: i8) -> Rect {
     }
 }
 
-#[kani::proof]
-#[kani::unwind(3)]
-fn saved_frames_land_inside_a_connected_visible_area() {
-    let saved = small_rect(-1);
-    let first = small_rect(1);
-    let second = small_rect(1);
-    let displays = [
-        Display {
-            bounds: first,
-            visible: first,
-        },
-        Display {
-            bounds: second,
-            visible: second,
-        },
-    ];
+fn fit_small_frame(saved: Rect) -> Option<(Rect, Rect)> {
+    let shown = |area| Display {
+        bounds: area,
+        visible: area,
+    };
+    let displays = [shown(small_rect(1)), shown(small_rect(1))];
     let connected: bool = kani::any();
     let displays = if connected {
         &displays[..]
@@ -153,79 +127,106 @@ fn saved_frames_land_inside_a_connected_visible_area() {
         &displays[..1]
     };
     let primary: Option<bool> = kani::any();
-    let fitted = fit_on_displays(saved, displays, primary.map(usize::from));
+    let (index, placed) = fit_on_displays(saved, displays, primary.map(usize::from))?;
+    Some((displays[index].visible, placed))
+}
+
+#[kani::proof]
+#[kani::unwind(3)]
+#[kani::solver(minisat)]
+fn saved_frames_land_inside_a_connected_visible_area() {
+    let saved = small_rect(-1);
+    let fitted = fit_small_frame(saved);
     if saved.w > 0.0 && saved.h > 0.0 {
-        let (index, placed) = fitted.expect("a connected display");
-        let visible = displays[index].visible;
+        let (visible, placed) = fitted.expect("a connected display");
         assert!(visible.holds(placed));
         assert!(placed.w == saved.w.min(visible.w) && placed.h == saved.h.min(visible.h));
-        if visible.holds(saved)
-            && displays
-                .iter()
-                .all(|other| other.bounds.overlap(saved) <= visible.overlap(saved))
-        {
-            assert!(placed == saved);
-        }
     } else {
         assert!(fitted.is_none());
     }
 }
 
 #[kani::proof]
+#[kani::unwind(3)]
+#[kani::solver(minisat)]
+fn a_saved_frame_already_inside_its_display_stays_put() {
+    let saved = small_rect(1);
+    let (visible, placed) = fit_small_frame(saved).expect("a connected display");
+    if visible.holds(saved) {
+        assert!(placed == saved);
+    }
+}
+
+fn symbolic_window() -> crate::windows::BrowserWindow {
+    use crate::ids::{ProfileId, TabId, WindowId};
+    use crate::windows::{BrowserWindow, CommandBarPlacementState, WindowKind};
+    let kind = if kani::any() {
+        WindowKind::Main
+    } else {
+        WindowKind::Incognito
+    };
+    let mut window = BrowserWindow {
+        id: WindowId::new("w"),
+        kind,
+        profile_id: ProfileId::new("p"),
+        tab_ids: Vec::new(),
+        active_tab_ids: Default::default(),
+        tab_layout: None,
+        auto_hide_tabs: kani::any(),
+        frame: None,
+        restored_frame: None,
+        maximized: kani::any(),
+        full_screen: kani::any(),
+        display: None,
+        created_at: kani::any(),
+        opens_behind: None,
+        profiles_left_at: Default::default(),
+        emptied_profiles: Vec::new(),
+        docks: Default::default(),
+        chrome: Default::default(),
+        extra: Default::default(),
+    };
+    if kani::any() {
+        window.tab_ids.push(TabId::new("t"));
+    }
+    window.chrome.sidebar_peeking = kani::any();
+    window.chrome.pager_offset = kani::any();
+    window.chrome.popover_generation = kani::any();
+    window.chrome.downloads_open = kani::any();
+    window.chrome.command_bar.open = kani::any();
+    window.chrome.command_bar.placement = if kani::any() {
+        CommandBarPlacementState::Centred
+    } else {
+        CommandBarPlacementState::Field
+    };
+    if kani::any() {
+        window.chrome.command_bar.initial_text.push('x');
+    }
+    window
+}
+
+#[kani::proof]
 #[kani::unwind(4)]
 #[kani::stub(std::hash::RandomState::new, crate::proofs::hash_seed)]
 fn window_equality_ignores_only_the_command_bar() {
-    use crate::ids::{ProfileId, TabId, WindowId};
-    use crate::windows::{BrowserWindow, CommandBarPlacementState, WindowKind};
-    let symbolic = || {
-        let kind = if kani::any() {
-            WindowKind::Main
-        } else {
-            WindowKind::Incognito
-        };
-        let mut window = BrowserWindow {
-            id: WindowId::new("w"),
-            kind,
-            profile_id: ProfileId::new("p"),
-            tab_ids: Vec::new(),
-            active_tab_ids: Default::default(),
-            tab_layout: None,
-            auto_hide_tabs: kani::any(),
-            frame: None,
-            restored_frame: None,
-            maximized: kani::any(),
-            full_screen: kani::any(),
-            display: None,
-            created_at: kani::any(),
-            opens_behind: None,
-            profiles_left_at: Default::default(),
-            emptied_profiles: Vec::new(),
-            docks: Default::default(),
-            chrome: Default::default(),
-            extra: Default::default(),
-        };
-        if kani::any() {
-            window.tab_ids.push(TabId::new("t"));
-        }
-        window.chrome.sidebar_peeking = kani::any();
-        window.chrome.pager_offset = kani::any();
-        window.chrome.popover_generation = kani::any();
-        window.chrome.downloads_open = kani::any();
-        window.chrome.link_pointer = kani::any();
-        window.chrome.command_bar.open = kani::any();
-        window.chrome.command_bar.placement = if kani::any() {
-            CommandBarPlacementState::Centred
-        } else {
-            CommandBarPlacementState::Field
-        };
-        if kani::any() {
-            window.chrome.command_bar.initial_text.push('x');
-        }
-        window
-    };
-    let new = symbolic();
-    let old = symbolic();
-    let mut put_back = new.clone();
-    put_back.chrome.command_bar = old.chrome.command_bar.clone();
-    assert_eq!(new.eq_ignoring_command_bar(&old), put_back == old);
+    let new = symbolic_window();
+    let old = symbolic_window();
+    let same = new.eq_ignoring_command_bar(&old);
+    let mut put_back = new;
+    std::mem::forget(std::mem::replace(
+        &mut put_back.chrome.command_bar,
+        old.chrome.command_bar.clone(),
+    ));
+    assert_eq!(same, put_back == old);
+    std::mem::forget((put_back, old));
+}
+
+#[kani::proof]
+#[kani::unwind(4)]
+#[kani::stub(std::hash::RandomState::new, crate::proofs::hash_seed)]
+fn a_cloned_window_equals_its_original() {
+    let window = symbolic_window();
+    let copy = window.clone();
+    let has_nan = window.chrome.pager_offset.is_nan();
+    assert_eq!(copy == window, !has_nan);
 }

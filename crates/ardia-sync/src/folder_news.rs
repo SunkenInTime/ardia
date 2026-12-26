@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::SyncEngine;
-use crate::vault::held;
+use crate::vault::{Held, held};
 use crate::vault_parallel::{Changed, MOST_CHANGED, NextStep, Schedule};
 
 #[derive(PartialEq, Eq)]
@@ -14,7 +14,7 @@ struct Look {
     folder: bool,
     length: u64,
     modified: Option<SystemTime>,
-    held: (u64, u64),
+    held: Held,
 }
 
 impl Look {
@@ -24,7 +24,7 @@ impl Look {
             folder: found.is_dir(),
             length: found.len(),
             modified: found.modified().ok(),
-            held: held(&found),
+            held: held(path, &found),
         })
     }
 }
@@ -73,6 +73,72 @@ fn next(schedule: &mut MutexGuard<'_, Schedule>, news: &mut FolderNews, now: Ins
     }
 }
 
+fn rest(schedule: &mut MutexGuard<'_, Schedule>, wake: &Condvar, until: Option<Instant>) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if schedule.watched.clock.is_some() {
+        schedule.watched.rests_until = Some(until);
+        wake.notify_all();
+        wake.wait(schedule);
+        schedule.watched.rests_until = None;
+        return;
+    }
+    match until {
+        Some(until) => {
+            wake.wait_until(schedule, until);
+        }
+        None => wake.wait(schedule),
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Default)]
+pub(crate) struct Watched {
+    pub(crate) clock: Option<Instant>,
+    pub(crate) cycles: u64,
+    rests_until: Option<Option<Instant>>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resting {
+    pub cycles: u64,
+    pub wakes_in: Option<std::time::Duration>,
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl SyncEngine {
+    pub fn hold_the_clock(&self) {
+        self.schedule.lock().watched.clock = Some(Instant::now());
+        self.wake.notify_all();
+    }
+
+    pub fn move_the_clock(&self, by: std::time::Duration) {
+        let mut schedule = self.schedule.lock();
+        let held = schedule.watched.clock.expect("the clock is held");
+        schedule.watched.clock = Some(held + by);
+        schedule.watched.rests_until = None;
+        self.wake.notify_all();
+    }
+
+    pub fn once_the_loop_rests(&self) -> Resting {
+        let give_up = Instant::now() + std::time::Duration::from_secs(60);
+        let mut schedule = self.schedule.lock();
+        let held = schedule.watched.clock.expect("the clock is held");
+        schedule.watched.rests_until = None;
+        self.wake.notify_all();
+        loop {
+            if let Some(until) = schedule.watched.rests_until {
+                return Resting {
+                    cycles: schedule.watched.cycles,
+                    wakes_in: until.map(|until| until.saturating_duration_since(held)),
+                };
+            }
+            let late = self.wake.wait_until(&mut schedule, give_up).timed_out();
+            assert!(!late, "the sync loop never rests");
+        }
+    }
+}
+
 pub(crate) fn run_loop(
     engine: Weak<SyncEngine>,
     schedule_lock: Arc<Mutex<Schedule>>,
@@ -94,13 +160,11 @@ pub(crate) fn run_loop(
                     wake.wait(&mut schedule);
                     continue;
                 }
-                match next(&mut schedule, &mut news, Instant::now()) {
+                let now = schedule.now();
+                match next(&mut schedule, &mut news, now) {
                     Next::Cycle => break,
                     Next::LookAgain => {}
-                    Next::Wait(Some(until)) => {
-                        wake.wait_until(&mut schedule, until);
-                    }
-                    Next::Wait(None) => wake.wait(&mut schedule),
+                    Next::Wait(until) => rest(&mut schedule, &wake, until),
                 }
             }
             let Some(me) = engine.upgrade() else {
@@ -113,7 +177,8 @@ pub(crate) fn run_loop(
         ardia_platform::scheduling::drained(|| me.cycle(false, job));
         let mut schedule = schedule_lock.lock();
         let enabled = me.inner.try_lock().is_none_or(|i| i.doc.lock().enabled);
-        schedule.finish_run(enabled, Instant::now(), true);
+        let now = schedule.now();
+        schedule.finish_run(enabled, now, true);
         wake.notify_all();
         drop(schedule);
         drop(me);
@@ -140,6 +205,17 @@ mod tests {
         if let Ok(open) = fs::File::options().write(true).open(file) {
             open.set_times(fs::FileTimes::new().set_accessed(at))
                 .unwrap();
+        }
+    }
+
+    fn at_the_same_moment(files: [&Path; 2]) {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let times = fs::FileTimes::new().set_modified(at);
+        #[cfg(windows)]
+        let times = std::os::windows::fs::FileTimesExt::set_created(times, at);
+        for file in files {
+            let open = fs::File::options().write(true).open(file).unwrap();
+            open.set_times(times).unwrap();
         }
     }
 
@@ -179,10 +255,11 @@ mod tests {
         assert_eq!(mac.cycles_after_a_report(&file), 1, "a new file");
         use_without_changing(&file, SystemTime::now() + Duration::from_secs(500));
         assert_eq!(mac.cycles_after_a_report(&file), 0, "a metadata touch");
-        fs::write(&file, b"three").unwrap();
-        assert_eq!(mac.cycles_after_a_report(&file), 1, "new content");
         let other = folder.path().join("other");
+        fs::write(&file, b"three").unwrap();
         fs::write(&other, b"seven").unwrap();
+        at_the_same_moment([&file, &other]);
+        assert_eq!(mac.cycles_after_a_report(&file), 1, "new content");
         fs::rename(&other, &file).unwrap();
         assert_eq!(mac.cycles_after_a_report(&file), 1, "a replaced file");
         fs::remove_file(&file).unwrap();

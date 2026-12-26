@@ -18,6 +18,10 @@ pub fn is_frozen(tab: &Tab) -> bool {
     matches!(tab.page.kind, PageKind::Frozen { .. })
 }
 
+pub fn drawn_by_ardia(tab: &Tab) -> bool {
+    is_frozen(tab) || crate::pages::InternalPage::of(&tab.url).is_some()
+}
+
 fn still(picture: Option<Arc<Image>>) -> Option<AnyElement> {
     picture.map(|image| {
         let id = image.id;

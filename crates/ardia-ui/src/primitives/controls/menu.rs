@@ -46,7 +46,6 @@ pub struct MenuRow {
     detail: Option<SharedString>,
     p: Palette,
     on_click: Option<ClickHandler>,
-    glass_fill: Option<gpui::Div>,
 }
 
 pub const MENU_ROW_DISABLED_OPACITY: f32 = 0.45;
@@ -92,7 +91,6 @@ impl MenuRow {
             detail: None,
             p: *p,
             on_click: None,
-            glass_fill: None,
         }
     }
 
@@ -111,11 +109,6 @@ impl MenuRow {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.middle_down = Some(Box::new(handler));
-        self
-    }
-
-    pub fn glass_fill(mut self, glass: gpui::Div) -> Self {
-        self.glass_fill = Some(glass);
         self
     }
 
@@ -256,16 +249,10 @@ impl RenderOnce for MenuRow {
                         .when(highlighted, |this| this.bg(p.form_accent))
                         .cursor_pointer()
                 })
-                .when(!compact && !self.disabled, |this| match self.glass_fill {
-                    Some(glass) => this
-                        .relative()
-                        .group(crate::primitives::glass_states::GLASS_CONTROL_GROUP)
-                        .child(glass)
-                        .cursor_pointer(),
-                    None => this
-                        .hover(move |style| style.bg(p.menu_hover))
+                .when(!compact && !self.disabled, |this| {
+                    this.hover(move |style| style.bg(p.menu_hover))
                         .active(move |style| style.bg(p.popover_row_pressed))
-                        .cursor_pointer(),
+                        .cursor_pointer()
                 })
                 .when_some(self.tooltip, |row, text| {
                     row.tooltip(super::tooltip(text, &p))

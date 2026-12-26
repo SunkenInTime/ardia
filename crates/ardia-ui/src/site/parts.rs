@@ -339,7 +339,6 @@ pub struct PanelRow {
     pub id: SharedString,
     pub icon: Option<&'static str>,
     pub leading: Option<AnyElement>,
-    pub icon_color: Option<Hsla>,
     pub title: SharedString,
     pub accessible_name: Option<SharedString>,
     pub detail: Option<SharedString>,
@@ -358,7 +357,6 @@ impl PanelRow {
             id: id.into(),
             icon: None,
             leading: None,
-            icon_color: None,
             title: title.into(),
             accessible_name: None,
             detail: None,
@@ -374,11 +372,6 @@ impl PanelRow {
 
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
-        self
-    }
-
-    pub fn icon_color(mut self, color: Hsla) -> Self {
-        self.icon_color = Some(color);
         self
     }
 
@@ -452,8 +445,7 @@ impl PanelRow {
                 icon,
                 panel::ICON_SIZE,
                 panel::ICON_SLOT,
-                self.icon_color
-                    .unwrap_or(if self.destructive { tint } else { p.icon }),
+                if self.destructive { tint } else { p.icon },
             )),
             (None, None) => None,
         };

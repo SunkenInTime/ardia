@@ -261,7 +261,7 @@ fn malformed_snapshots_and_panicking_widgets_materialize_totally(app: &mut TestA
                 &[],
             ),
             node(NodeKind::Slot("nowhere".into()), &[]),
-            node(NodeKind::Image("".into()), &[]),
+            node(NodeKind::Image(Arc::default()), &[]),
             node(NodeKind::Svg("missing.svg".into()), &[]),
             Node {
                 style: Some(77),

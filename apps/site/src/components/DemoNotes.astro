@@ -113,8 +113,13 @@ const notes = Object.entries(NOTES).map(([key, lines]) => {
     opacity: 0;
     transition: opacity 140ms ease, visibility 0s 140ms;
   }
+  .words {
+    display: none;
+    transition: opacity 140ms ease, visibility 0s 140ms, display 0s 140ms allow-discrete;
+  }
   .words[data-on],
   .mark[data-on] {
+    display: inline;
     visibility: visible;
     opacity: 1;
     transition: none;

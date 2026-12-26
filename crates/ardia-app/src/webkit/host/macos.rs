@@ -31,6 +31,15 @@ impl PageHost for AppCoordinator {
             .is_some_and(|t| t.live.can_go_back)
     }
 
+    fn new_tab_click(&self, held: u8) -> Option<u8> {
+        crate::webkit::links::new_tab_click(held, self.clock_now())
+    }
+
+    fn open_link_beside(&self, tab: &TabId, url: &str, keys: u8, main_frame: bool) -> bool {
+        let click = crate::webkit::links::LinkClick { keys, main_frame };
+        self.open_webkit_link(tab, url, click)
+    }
+
     fn search_engine(&self) -> (String, String) {
         let engine = self.store().snapshot().default_search_engine();
         (engine.name, engine.id)

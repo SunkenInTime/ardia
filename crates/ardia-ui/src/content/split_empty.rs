@@ -737,7 +737,6 @@ pub fn split_empty_state(
                     crate::primitives::tokens::HAIRLINE,
                     p.dark,
                     None,
-                    Default::default(),
                 ))
             })
             .py(px(if p.glass {

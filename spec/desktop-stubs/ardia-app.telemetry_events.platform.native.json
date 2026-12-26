@@ -1,0 +1,12 @@
+{
+  "source": "crates/ardia-app/src/telemetry_events/platform/native.rs",
+  "stubs": {
+    "chip": "tracked:#12383",
+    "graphics": "tracked:#12383",
+    "pressure_level": "tracked:#12383",
+    "running_image_uuid": "tracked:#12383",
+    "thermal_state": "tracked:#12383",
+    "update_prewarm": "desktop-only:sparkle-is-the-macos-updater",
+    "wakeups": "tracked:#12383"
+  }
+}

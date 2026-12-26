@@ -1,0 +1,10 @@
+id: shared-counts-in-sync-test
+language: rust
+severity: error
+message: "a sync test counts in the period every parallel test shares"
+note: "A setting refused in another test at the same moment lands in this test's count (#16925). Use test_client::start_isolated, and start threads that count with ardia_telemetry::counted::utility_under or inside ardia_telemetry::scope::Carried::here()."
+files:
+  - crates/ardia-sync/**/*.rs
+rule:
+  kind: identifier
+  regex: ^start_shared$

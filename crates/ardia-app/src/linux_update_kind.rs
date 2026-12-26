@@ -1,5 +1,6 @@
 use ardia_ui::host::{PendingUpdate, UpdateChannel};
-use ardia_update_core::UpdateCpu;
+use ardia_update_core::{UpdateCpu, Version};
+use sha2::{Digest, Sha256};
 
 pub const MARKER_NAME: &str = "package-manager";
 pub const DNF_REPOSITORY_FILE: &str = "/etc/yum.repos.d/ardia.repo";
@@ -22,6 +23,16 @@ pub(crate) const CPU: UpdateCpu = if cfg!(target_arch = "aarch64") {
 } else {
     UpdateCpu::X64
 };
+
+pub(crate) fn folder_name(version: &str, manifest: &[u8]) -> String {
+    format!("{version}+{:.16x}", Sha256::digest(manifest))
+}
+
+pub(crate) fn is_folder_name(name: &str) -> bool {
+    let (version, release) = name.split_once('+').unwrap_or((name, ""));
+    let hashed = release.len() == 16 && !release.contains(|c| !matches!(c, '0'..='9' | 'a'..='f'));
+    Version::parse(version).is_ok() && (hashed || version == name)
+}
 
 pub fn manifest_name(version: &str) -> String {
     match CPU {
@@ -376,7 +387,8 @@ pub(crate) fn install_ready(
 ) {
     let after = backend.clone();
     let shown = ready.clone();
-    backend.install_ready(ready, move |installed| {
+    let version = ready.offer.version.clone();
+    let started = backend.install_ready(ready, move |installed| {
         let released = after.clone();
         if !crate::updater::platform::later_on(&coordinator, std::time::Duration::ZERO, move || {
             finish_install(&after, shown, channel, installed)
@@ -384,6 +396,15 @@ pub(crate) fn install_ready(
             released.install_handled();
         }
     });
+    if !started {
+        ardia_telemetry::counts::count("linux_update_install_failures");
+        log::warn!("[updater] the install of Ardia {version} didn't start");
+        show(install_failed(
+            &version,
+            &crate::updater::display_version(&version),
+            "install",
+        ));
+    }
 }
 
 pub(crate) fn show(notice: UpdateNotice) {
@@ -479,7 +500,9 @@ pub(crate) fn finish_install(
                         crate::updater::set_pending(Some(PendingUpdate::available(
                             crate::updater::display_version(&version),
                         )));
-                        crate::updater::platform::progress::retire_desktop_ready();
+                        crate::updater::note_later(crate::updater::SwitchEvent::RetireReady);
+                        crate::updater::settle_now();
+                        crate::updater::notify_updates();
                     }
                 }
             }

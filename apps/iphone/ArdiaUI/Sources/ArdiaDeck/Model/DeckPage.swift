@@ -16,19 +16,21 @@ nonisolated public struct DeckLeavingPage: Hashable, Sendable {
   public let tabs: [DeckTab]
   public let scroll: CGFloat
   public let offsets: [String: CGFloat]
+  public let centring: CGFloat
   public let gridContentTop: CGFloat
   public let look: SpaceLook?
   public let hasGroups: Bool
   public let placement: CGFloat
 
   public init(
-    key: DeckPageKey, tabs: [DeckTab], scroll: CGFloat, offsets: [String: CGFloat] = [:], gridContentTop: CGFloat, look: SpaceLook?,
-    hasGroups: Bool, placement: CGFloat
+    key: DeckPageKey, tabs: [DeckTab], scroll: CGFloat, offsets: [String: CGFloat] = [:], centring: CGFloat = 0, gridContentTop: CGFloat,
+    look: SpaceLook?, hasGroups: Bool, placement: CGFloat
   ) {
     self.key = key
     self.tabs = tabs
     self.scroll = scroll
     self.offsets = offsets
+    self.centring = centring
     self.gridContentTop = gridContentTop
     self.look = look
     self.hasGroups = hasGroups

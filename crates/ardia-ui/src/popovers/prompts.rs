@@ -15,17 +15,21 @@ pub fn request_id(tab: &Tab, index: usize) -> String {
     format!("{}#{index}", tab.id)
 }
 
+pub fn downloads_running(count: usize) -> SharedString {
+    if count == 1 {
+        SharedString::new_static("A download is still in progress")
+    } else {
+        format!("{count} downloads are still in progress").into()
+    }
+}
+
 pub fn close_with_downloads(c: &Chrome, page: Rect, count: usize) -> AnyElement {
     let body = prompt_body(
         c,
         PromptBody {
             icons: vec!["arrow.down.circle"],
             image: None,
-            title: if count == 1 {
-                SharedString::new_static("A download is still in progress")
-            } else {
-                format!("{count} downloads are still in progress").into()
-            },
+            title: downloads_running(count),
             message: Some("Closing this window cancels them.".into()),
             detail: Vec::new(),
             buttons: vec![

@@ -706,6 +706,72 @@ test("placing a signature puts it where the page was clicked and can save it", a
   assert.equal(doc.tool, "select");
 });
 
+test("a signature that can't be saved or removed is put back and reported", async () => {
+  let full = false;
+  const stored = new Map<string, unknown>();
+  const { env, registry, doc } = await opened(undefined, {}, {
+    writePref: async (key, value) => {
+      if (full) throw new Error("plugin storage is limited to 5 MB");
+      stored.set(key, value);
+    },
+  });
+  view(doc);
+  await env.flush();
+  const kept = buildSignature("kept", [], "Ada");
+  const lost = buildSignature("lost", [], "Grace");
+  assert.ok(kept && lost);
+  await registry.saveSignature(kept);
+  full = true;
+  doc.setTool("signature");
+  doc.pointerDown({ page: 1, point: { x: 100, y: 500 }, clickCount: 1, shift: false, pressed: true });
+  await doc.placeSignature(lost, true);
+  assert.deepEqual(registry.signatures.map((entry) => entry.id), ["kept"]);
+  assert.deepEqual(doc.problem, { kind: "signature", title: "Couldn't save your signature", message: "plugin storage is limited to 5 MB", retry: false });
+  assert.equal(doc.tool, "select", "the signature is still placed");
+  doc.dismissProblem();
+  await doc.removeSignature("kept");
+  assert.deepEqual(registry.signatures.map((entry) => entry.id), ["kept"]);
+  assert.equal(doc.problem?.title, "Couldn't remove the signature");
+  full = false;
+  await doc.removeSignature("kept");
+  assert.deepEqual(stored.get("signatures"), []);
+});
+
+test("saved signatures that couldn't be read at the start are read again before they are written", async () => {
+  const fake = fakeEngine();
+  const saved = [{ id: "s1", name: "Me", strokes: [], text: "Me", width: 80, height: 36 }];
+  const prefs = new Map<string, unknown>([["signatures", saved]]);
+  let failures = 2;
+  const env = fakeServices(fake.engine, {
+    readPref: async (key) => {
+      if (key === "signatures" && failures-- > 0) throw new Error("busy");
+      return prefs.get(key) ?? null;
+    },
+    writePref: async (key, value) => {
+      prefs.set(key, value);
+    },
+  });
+  const registry = new Registry(env.services);
+  await registry.loadPrefs();
+  const signature = buildSignature("s2", [], "Ada");
+  assert.ok(signature);
+  await assert.rejects(registry.saveSignature(signature), /busy/);
+  assert.deepEqual(prefs.get("signatures"), saved);
+  await registry.saveSignature(signature);
+  assert.deepEqual((prefs.get("signatures") as Array<{ id: string }>).map((entry) => entry.id), ["s2", "s1"]);
+});
+
+test("two signatures saved at once are both kept", async () => {
+  const fake = fakeEngine();
+  const env = fakeServices(fake.engine);
+  const registry = new Registry(env.services);
+  const one = buildSignature("one", [], "Ada");
+  const two = buildSignature("two", [], "Grace");
+  assert.ok(one && two);
+  await Promise.all([registry.saveSignature(one), registry.saveSignature(two)]);
+  assert.deepEqual((env.prefs.get("signatures") as Array<{ id: string }>).map((entry) => entry.id), ["two", "one"]);
+});
+
 test("one registry is shared by the main script and every view", () => {
   const holder = globalThis as unknown as { __darklinePdf?: Registry };
   delete holder.__darklinePdf;

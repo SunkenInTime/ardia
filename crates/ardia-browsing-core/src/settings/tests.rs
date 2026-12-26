@@ -256,6 +256,15 @@ fn from_pairs_insert_loaded_and_unset_work_cleanly() {
         settings.get(SettingKey::SearchSuggestions),
         SettingValue::Bool(false)
     );
+    assert_eq!(
+        settings.get(SettingKey::SwitchToOpenTab),
+        SettingValue::Bool(true)
+    );
+    assert!(settings.insert_loaded("browsing.switchToOpenTab", "false"));
+    assert_eq!(
+        settings.get(SettingKey::SwitchToOpenTab),
+        SettingValue::Bool(false)
+    );
 
     settings
         .set(SettingKey::NightShade, &SettingValue::Unset)

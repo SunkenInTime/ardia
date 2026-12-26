@@ -31,6 +31,43 @@ fn store_of(visits: &[(u8, bool, i64)]) -> Connection {
     conn
 }
 
+fn plan_of(conn: &Connection, sql: &str) -> String {
+    let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    let steps = statement.raw_query().mapped(|row| row.get::<_, String>(3));
+    steps.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+}
+
+#[test]
+fn paging_seeks_to_the_cursor_and_walks_every_visit_once() {
+    let visits: Vec<(u8, bool, i64)> = (0..90).map(|n| (n % 7, false, i64::from(n / 4))).collect();
+    let conn = store_of(&visits);
+    let all = page(&conn, None, &[], LONGEST_PAGE).unwrap();
+    assert_eq!(all.len(), visits.len());
+    let (mut walked, mut before) = (Vec::new(), None);
+    loop {
+        let next = page(&conn, before, &[], 7).unwrap();
+        let Some(last) = next.last() else { break };
+        before = Some(VisitCursor {
+            visited_ms: last.visited_ms,
+            id: last.id,
+        });
+        walked.extend(next);
+    }
+    assert_eq!(walked, all);
+    let plan = plan_of(
+        &conn,
+        "SELECT id FROM visits WHERE (visited_ms, id) < (5, 5) ORDER BY visited_ms DESC, id DESC",
+    );
+    assert!(plan.starts_with("SEARCH visits"), "{plan}");
+}
+
+#[test]
+fn deleting_a_bookmark_finds_its_children_through_an_index() {
+    let conn = store_of(&[]);
+    let plan = plan_of(&conn, "SELECT id FROM bookmarks WHERE parent_id = 'folder'");
+    assert!(plan.contains("bookmarks_parent_id"), "{plan}");
+}
+
 fn expected(conn: &Connection, limit: usize) -> Vec<HistoryRow> {
     let mut by_url: BTreeMap<String, HistoryRow> = BTreeMap::new();
     for visit in newest(conn, u32::MAX).unwrap() {
@@ -53,6 +90,26 @@ fn expected(conn: &Connection, limit: usize) -> Vec<HistoryRow> {
     });
     rows.truncate(limit);
     rows
+}
+
+#[test]
+fn a_site_is_named_as_the_history_row_names_it() {
+    for (url, site) in [
+        ("https://www./", "www"),
+        ("https://www/", "www"),
+        ("https://www.www./", "www"),
+        ("https://www.example./", "example"),
+        ("https://www.www.example/", "example"),
+        ("https://www.www.www.example/", "www.example"),
+        (r"https://a.example\@b.example/", "a.example"),
+        ("https://./", ""),
+        ("https://a.example ", "a.example "),
+        ("https://a.example", "a.example"),
+        ("https://[::1]:8080/", "[::1]"),
+        ("about:blank#://a.example/", ""),
+    ] {
+        assert_eq!(site_of(url), site, "{url}");
+    }
 }
 
 proptest! {

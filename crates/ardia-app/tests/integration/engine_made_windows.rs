@@ -1,6 +1,10 @@
-use ardia_engine::{BrowserEngine, EngineProfileId, EngineWindowId, NewBrowserKind, OpenTab};
+use ardia_engine::{
+    Adoption, BrowserEngine, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId,
+    NewBrowserKind, OpenTab,
+};
 use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
+use ardia_ui::{HostCommand, UiHost};
 
 use crate::common::Harness;
 
@@ -105,4 +109,131 @@ fn the_engine_closing_the_last_tab_of_an_ardia_window_still_keeps_the_window() {
         1,
         "it shows a new tab in place of the page"
     );
+}
+
+#[test]
+fn a_blank_page_opened_in_an_engine_made_window_waits_for_its_address() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    for (kind, shown_in) in [
+        (NewBrowserKind::Normal, WindowKind::Main),
+        (NewBrowserKind::Popup, WindowKind::LittleArdia),
+    ] {
+        let h = Harness::new("blank-page-popup");
+        let opener = h.live(&h.open(&h.window(), "https://opener.example/"));
+        let profile = h.engine.tab_info(opener).unwrap().profile;
+        let made = h
+            .engine
+            .simulate_new_browser(profile, kind)
+            .expect("the page's window");
+        let page = h
+            .engine
+            .simulate_link_tab(made, opener, "new_window")
+            .expect("the page's blank tab");
+        h.pump();
+        let state = h.state();
+        let window = state
+            .windows
+            .values()
+            .find(|w| h.app.engine_window(&w.id) == Some(made))
+            .expect("Ardia adopts the engine's window");
+        assert_eq!(window.kind, shown_in);
+        let tab = state.active_tab(window.id.as_str()).expect("its tab");
+        assert_eq!(h.app.engine_tab(&tab.id), Some(page));
+        assert!(tab.awaits_page_address(), "{kind:?} shows the page's popup");
+        assert!(!tab.shows_new_tab(), "{kind:?} never shows New Tab");
+        assert!(
+            !window.chrome.command_bar.open,
+            "{kind:?} never covers the page's popup with the address bar"
+        );
+        let tab = tab.id.clone();
+        h.engine.emit(EngineEvent::UrlChanged {
+            tab: page,
+            url: "https://popup.example/".into(),
+        });
+        h.pump();
+        assert_eq!(h.state().tabs[&tab].url, "https://popup.example/");
+        h.app.send(HostCommand::GoBack(tab.clone()));
+        h.pump();
+        assert!(
+            h.state().tabs[&tab].shows_new_tab(),
+            "Back in {kind:?} leads to New Tab, not to an empty page"
+        );
+    }
+}
+
+#[test]
+fn a_window_the_engine_opens_without_a_page_behind_it_still_shows_new_tab() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new("blank-engine-window");
+    let opener = h.live(&h.open(&h.window(), "https://opener.example/"));
+    let profile = h.engine.tab_info(opener).unwrap().profile.unwrap();
+    let (made, window) = engine_made_window(&h, profile);
+    h.engine
+        .open_tab(
+            made,
+            OpenTab {
+                url: String::new(),
+                profile,
+                foreground: true,
+                container: None,
+            },
+        )
+        .unwrap();
+    h.pump();
+    assert!(
+        h.state()
+            .active_tab(window.as_str())
+            .unwrap()
+            .shows_new_tab()
+    );
+}
+
+fn private_blank_page(adoption: Option<Adoption>) -> (Harness, WindowId, EngineTabId) {
+    let h = Harness::new("private-blank-page");
+    h.app.run_command("newIncognitoWindow", None).unwrap();
+    h.pump();
+    let private = h.windows(WindowKind::Incognito)[0].clone();
+    let opener = h.live(&h.open(&private, "https://private.example/"));
+    let main = h.windows(WindowKind::Main)[0].clone();
+    let page = h
+        .engine
+        .simulate_link_tab(
+            h.app.engine_window(&main).unwrap(),
+            opener,
+            "foreground_tab",
+        )
+        .unwrap();
+    h.engine.force_adoption(page, adoption);
+    h.pump();
+    (h, private, page)
+}
+
+#[test]
+fn a_private_blank_page_moved_to_its_own_window_waits_for_its_address() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let (h, private, page) = private_blank_page(None);
+    let state = h.state();
+    let tab = state
+        .tabs
+        .values()
+        .find(|tab| h.app.engine_tab(&tab.id) == Some(page))
+        .expect("the private page keeps a tab");
+    assert!(tab.is_incognito() && tab.window_id != private);
+    assert!(tab.awaits_page_address());
+    assert!(!tab.shows_new_tab());
+}
+
+#[test]
+fn a_private_blank_page_that_cannot_move_leaves_a_usable_new_tab() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let (h, private, _) = private_blank_page(Some(Adoption::Refused));
+    let made = h
+        .windows(WindowKind::Incognito)
+        .into_iter()
+        .find(|window| *window != private)
+        .expect("the window made for the page stays");
+    let state = h.state();
+    let tab = state.active_tab(made.as_str()).expect("its tab");
+    assert!(!tab.live.opened_by_page);
+    assert!(tab.shows_new_tab());
 }

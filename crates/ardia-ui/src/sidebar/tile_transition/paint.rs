@@ -10,9 +10,9 @@ use gpui::{
 
 use crate::look::Look;
 use crate::primitives::controls::level_shadow;
-use crate::primitives::glass_glow::{GlowHue, HUE_OPACITY_DARK, HUE_OPACITY_LIGHT};
+use crate::primitives::glass_glow::{HUE_OPACITY_DARK, HUE_OPACITY_LIGHT};
 use crate::scale::px;
-use crate::sidebar::pinned_grid::{TileLook, TileStyle, glow_hue, selected_face, sized_glass_hue};
+use crate::sidebar::pinned_grid::{TileLook, TileStyle, glass_hue, glow_hue, selected_face};
 use ardia_theme::tokens::shadow::TILE_GLOW;
 
 const DRAIN_POOL_SHIFT: f32 = 0.65;
@@ -64,10 +64,9 @@ impl TileSwatch {
             } else {
                 HUE_OPACITY_LIGHT
             };
-            let wash = match glow_hue(theme) {
-                Some(GlowHue::Color(color)) => color.opacity(strength),
-                _ => style.tokens.quiet_tile_live,
-            };
+            let wash = glow_hue(theme).map_or(style.tokens.quiet_tile_live, |color| {
+                color.opacity(strength)
+            });
             return TileSwatch {
                 look: face,
                 wash,
@@ -183,13 +182,7 @@ pub fn tile_layers(
     backdrop: Option<Arc<RenderImage>>,
 ) -> AnyElement {
     let extra = match fx.settled().settle {
-        Settle::Glass(theme) => Some(sized_glass_hue(
-            theme,
-            frame.width,
-            frame.height,
-            frame.radius,
-            dark,
-        )),
+        Settle::Glass(theme) => Some(glass_hue(theme, frame.radius, dark)),
         Settle::Backdrop => backdrop.map(|image| backdrop_image(image, frame.radius)),
         Settle::Flat => None,
     };

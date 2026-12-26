@@ -5,7 +5,9 @@ valid:
   - "fn copy(engine: &ActionContext, text: String) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() && clipboard::copy_concealed(&text))\n}"
   - "fn copy(engine: &ActionContext, kit: TempKit) -> Option<bool> {\n    engine.on_main(move |app| !app.hidden_instance() && kit.path().is_some_and(clipboard::copy_file))\n}"
   - "#[cfg(test)]\nmod tests {\n    fn copied(effect: ShellEffect) -> Option<String> {\n        match effect {\n            ShellEffect::Copy(text) => Some(text),\n            _ => None,\n        }\n    }\n}"
+  - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => {\n            cx.write_to_clipboard(ClipboardItem::new_string(text));\n        }\n        ShellEffect::CopyImage(png) => {\n            let image = Image::from_bytes(ImageFormat::Png, png);\n            cx.write_to_clipboard(ClipboardItem::new_image(&image));\n        }\n    }\n}"
 invalid:
+  - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => {\n            native::set_clipboard(text);\n        }\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::Copy(text) => native::set_clipboard(text),\n    }\n}"
   - "fn apply(effect: ShellEffect, cx: &mut App) {\n    match effect {\n        ShellEffect::CopyImage(png) => native::set_clipboard_image(png),\n    }\n}"
   - "impl App {\n    pub fn write_to_clipboard(&self, item: ClipboardItem) {\n        self.platform.write_to_clipboard(item)\n    }\n}"

@@ -18,6 +18,20 @@ impl BrowserState {
         })
     }
 
+    pub fn container_to_delete(
+        &self,
+        profile: &ProfileId,
+        container: &ContainerId,
+    ) -> Option<ProfileDataToDelete> {
+        let deleted = self.profiles.get(profile)?.container(container)?;
+        Some(ProfileDataToDelete {
+            name: deleted.name.clone(),
+            containers: vec![container.clone()],
+            whole_folder: false,
+            ..self.data_to_delete_with(profile)?
+        })
+    }
+
     pub(crate) fn note_deletion(&mut self, mut new: ProfileDataToDelete) {
         let notes = &mut Arc::make_mut(&mut self.persisted).data_to_delete;
         if let Some(at) = notes.iter().position(|old| old.is_same_deletion(&new)) {
@@ -49,7 +63,8 @@ impl Tx<'_> {
                 }
                 left.containers
                     .retain(|id| !finished.containers.contains(id));
-                left.chromium_done = left.containers.is_empty();
+                left.chromium_done |=
+                    left.containers.is_empty() && (finished.whole_folder || !left.whole_folder);
                 !left.chromium_done || !left.extra.is_empty()
             });
             self.out.changes.note(Topics::PROFILES, false);
@@ -73,6 +88,14 @@ mod tests {
     use crate::persistence::session::{LoadOptions, session_from_doc};
     use crate::{BrowserState, BrowserStore, ContainerId, ProfileId, actions::Action};
     use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn drop_containers(store: &BrowserStore, profile: &ProfileId) {
+        let mut state = (*store.snapshot()).clone();
+        let owner = Arc::make_mut(&mut state.profiles).get_mut(profile);
+        Arc::make_mut(owner.unwrap()).containers.clear();
+        store.replace(state);
+    }
 
     fn reloaded(store: &BrowserStore) -> BrowserState {
         let state = store.snapshot();
@@ -118,14 +141,7 @@ mod tests {
             let own = state.profiles[profile].containers.iter();
             own.map(|container| container.id.clone()).collect()
         };
-        for container in containers(&side) {
-            store
-                .dispatch(Action::DeleteContainer {
-                    profile: side.clone(),
-                    container,
-                })
-                .unwrap();
-        }
+        drop_containers(&store, &side);
         share(&side);
         delete(&side);
         assert!(reloaded(&store).persisted.data_to_delete.is_empty());
@@ -236,13 +252,8 @@ mod tests {
                             })
                             .unwrap();
                     }
-                    for container in own.iter().filter(|_| !with_containers) {
-                        store
-                            .dispatch(Action::DeleteContainer {
-                                profile: side.clone(),
-                                container: ContainerId::new(container),
-                            })
-                            .unwrap();
+                    if !with_containers {
+                        drop_containers(&store, &side);
                     }
                     store
                         .dispatch(Action::DeleteProfile { profile: side })
@@ -310,14 +321,7 @@ mod tests {
         ] {
             let store = with_notes(json!([old(left)]));
             let side = ProfileId::new("side");
-            for container in store.snapshot().profiles[&side].containers.clone() {
-                store
-                    .dispatch(Action::DeleteContainer {
-                        profile: side.clone(),
-                        container: container.id,
-                    })
-                    .unwrap();
-            }
+            drop_containers(&store, &side);
             store
                 .dispatch(Action::ShareProfileData {
                     profile: side.clone(),
@@ -345,6 +349,25 @@ mod tests {
             noted(&store),
             json!([note("one", json!(["b"])), note("two", json!(["a"]))])
         );
+
+        let mut whole = note("one", json!(["a"]));
+        whole["wholeFolder"] = json!(true);
+        let store = with_notes(json!([whole]));
+        let everything = store.snapshot().persisted.data_to_delete[0].clone();
+        let mut container = everything.clone();
+        container.whole_folder = false;
+        store.profile_data_deleted(&container).unwrap();
+        whole["containers"] = json!([]);
+        assert_eq!(noted(&store), json!([whole]));
+        store.profile_data_deleted(&everything).unwrap();
+        assert_eq!(noted(&store), Value::Null);
+
+        whole["webkit"] = json!("waiting");
+        let store = with_notes(json!([whole]));
+        store.profile_data_deleted(&everything).unwrap();
+        store.profile_data_deleted(&container).unwrap();
+        whole["chromiumDone"] = json!(true);
+        assert_eq!(noted(&store), json!([whole]));
     }
 
     #[test]

@@ -13,6 +13,10 @@ pub enum ExtensionCommand {
         pinned: bool,
     },
     ClosePopup(WindowId),
+    LimitPopupHeight {
+        window: WindowId,
+        height: u32,
+    },
     FocusExtensionView(WindowId, ardia_engine::ViewToken),
     Remove {
         window: WindowId,

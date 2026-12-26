@@ -151,7 +151,11 @@ impl WatchHub {
 
     fn global() -> &'static Self {
         let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_memory_now()));
-        hub.start_with(platform::start_notifications, platform::read);
+        if cfg!(test) {
+            hub.start_with(|| true, || hub.snapshot());
+        } else {
+            hub.start_with(platform::start_notifications, platform::read);
+        }
         hub
     }
 
@@ -213,6 +217,9 @@ impl WatchHub {
     }
 
     fn read_power_while_asked(&self) {
+        let _claim = crate::if_it_crashes::IfItCrashes(|| {
+            self.power_being_read.store(false, Ordering::SeqCst);
+        });
         loop {
             while self.power_asked.swap(false, Ordering::SeqCst) {
                 if let Some(reader) = self.power_reader.get() {
@@ -372,6 +379,17 @@ mod tests {
         assert!(!low_power_forced(true, Some("appMenu")));
         assert!(!low_power_forced(true, None));
         assert!(!low_power_forced(false, Some("lowPowerMode")));
+    }
+
+    #[test]
+    fn unit_tests_never_hear_about_this_machines_power() {
+        let hub = hub();
+        let heard = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&heard);
+        let _watch = hub.watch(Arc::new(move || seen.store(true, Ordering::SeqCst)));
+        hub.refresh_with(hub.power_reader.get().expect("a started hub"));
+        assert!(!heard.load(Ordering::SeqCst));
+        assert!(hub.snapshot().power_unread);
     }
 
     #[test]
@@ -628,6 +646,40 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(readings.try_recv().is_err(), "more than one more reading");
+    }
+
+    #[test]
+    fn a_power_read_that_crashed_lets_the_next_one_answer() {
+        let first = SystemState {
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let answered = SystemState {
+            power_unread: false,
+            ..first
+        };
+        let hub = leaked(first);
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let crashed = AtomicBool::new(false);
+        hub.start_with(
+            || true,
+            move || {
+                if !crashed.swap(true, Ordering::SeqCst) {
+                    std::panic::resume_unwind(Box::new("told to crash"));
+                }
+                answered
+            },
+        );
+        let ended = std::time::Instant::now() + GIVE_UP;
+        while hub.power_being_read.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < ended, "the reading never ends");
+            std::thread::yield_now();
+        }
+        hub.ask_for_power();
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(answered));
     }
 
     thread_local! {

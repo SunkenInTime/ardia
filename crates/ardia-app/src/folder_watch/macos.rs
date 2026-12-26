@@ -1,6 +1,7 @@
 use super::OnChange;
 use super::paths::{
-    REANCHOR_FLAGS, Root, hit_paths, hits, path_is_below, reported_paths, stream_paths,
+    MUST_SCAN_SUB_DIRS, REANCHOR_FLAGS, Root, hit_paths, hits, path_is_below, reported_paths,
+    root_matches, stream_paths,
 };
 use objc2_foundation::{NSArray, NSString};
 use parking_lot::Mutex;
@@ -180,8 +181,9 @@ extern "C" fn changed(
     let needs_reanchor = changed
         .iter()
         .any(|(_, flag)| (*flag & REANCHOR_FLAGS) != 0);
-    let hit = {
+    let (hit, missed) = {
         let mut state = inner.state.lock();
+        let missed = inner.report_changed_paths && missed_changes(&state.roots, &changed);
         let ancestor_moved = state.roots.iter().any(|root| {
             root.stream != root.real
                 && changed
@@ -210,11 +212,20 @@ extern "C" fn changed(
                 }
             }
         }
-        hit
+        if missed {
+            hit.clear();
+        }
+        (hit, missed)
     };
-    if !hit.is_empty() {
+    if missed || !hit.is_empty() {
         on_queue(|| (inner.on_change)(reported_paths(hit)));
     }
+}
+
+fn missed_changes(roots: &[Root], changed: &[(PathBuf, u32)]) -> bool {
+    changed.iter().any(|(path, flags)| {
+        flags & MUST_SCAN_SUB_DIRS != 0 && roots.iter().any(|root| root_matches(root, path, *flags))
+    })
 }
 
 fn reanchored_roots(roots: &[Root], next: &[Root]) -> Vec<PathBuf> {
@@ -503,7 +514,7 @@ impl FolderWatcher {
         self.post(false, move |_| job());
     }
 
-    pub(super) fn deliver_on_its_queue(
+    pub(crate) fn deliver_on_its_queue(
         &self,
         events: Vec<(PathBuf, u32)>,
         then: impl FnOnce() + Send + 'static,
@@ -539,7 +550,7 @@ impl FolderWatcher {
         Arc::clone(&inner.state.lock().streams)
     }
 
-    pub(super) fn detach_stream(&self) {
+    pub(crate) fn detach_stream(&self) {
         self.post(true, |info| stop_stream(&mut info.inner().state.lock()));
     }
 }

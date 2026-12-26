@@ -1,5 +1,5 @@
 name: Rust build environment
-description: Restores Cargo artifacts while rustup installs missing components, preferring main's matching lockfile over a PR cache. Supports Linux dev packages, mold, lld, Metal, cargo-nextest and source timestamps.
+description: Restores Cargo artifacts while rustup installs missing components, preferring main's matching lockfile over a PR cache. Supports mold, lld, Metal, cargo-nextest and source timestamps.
 inputs:
   cache_prefix:
     required: true
@@ -11,8 +11,6 @@ inputs:
     default: ""
   lock_hash:
     required: true
-  windows_cache_zstd:
-    default: "true"
   cache_path:
     default: |
       ~/.cargo/registry/index
@@ -26,8 +24,6 @@ inputs:
   toolchain:
     default: ""
   nextest:
-    default: "false"
-  linux_packages:
     default: "false"
   use_lld:
     default: "false"
@@ -48,6 +44,9 @@ inputs:
     default: "true"
   times_file:
     default: "target/gpui-source-times.json"
+  fallback_artifact:
+    description: "A packed Windows Cargo cache that main uploads as an unzipped artifact, restored only when no cache matches. Needs actions: read."
+    default: ""
 outputs:
   cache_hit:
     value: ${{ steps.cache.outputs.cache-hit || steps.main-cache.outputs.cache-hit }}
@@ -82,7 +81,6 @@ runs:
       shell: bash
       env:
         PREFIX: ${{ inputs.cache_prefix }}
-        WINDOWS_CACHE_ZSTD: ${{ inputs.windows_cache_zstd }}
         CACHE_WINDOW_HOURS: ${{ inputs.cache_window_hours }}
         MAIN_SCOPE_SUFFIX: ${{ inputs.main_scope_suffix }}
         FALLBACK_PREFIX: ${{ inputs.fallback_cache_prefix }}
@@ -136,19 +134,14 @@ runs:
           main_scope+="-$MAIN_SCOPE_SUFFIX"
         fi
         {
-          if [ -n "${FALLBACK_PREFIX:-}" ]; then
-            echo "fallback_base=$FALLBACK_PREFIX$suffix"
-          fi
           if [[ ${RUNNER_OS:-} == Windows ]]; then
-            if [[ ${WINDOWS_CACHE_ZSTD:-} == true || ( -z ${WINDOWS_CACHE_ZSTD:-} && $PREFIX == gpui-win-app-* ) ]]; then
-              echo "previous_base=$PREFIX$suffix-tar-v1"
-              suffix+="-tar-zstd-v2"
-            else
-              echo "previous_base=$PREFIX$suffix"
-              suffix+="-tar-v1"
-            fi
+            echo "previous_base=$PREFIX$suffix-tar-v1"
+            suffix+="-tar-zstd-v2"
           elif [ -n "${XCODE:-}" ]; then
             echo "previous_base=$PREFIX-$XCODE$suffix"
+          fi
+          if [ -n "${FALLBACK_PREFIX:-}" ]; then
+            echo "fallback_base=$FALLBACK_PREFIX$suffix"
           fi
           echo "xcode_prefix=$xcode_prefix"
           echo "suffix=$suffix"
@@ -292,6 +285,13 @@ runs:
           ${{ steps.key.outputs.fallback_base && format('{0}-main-{1}-{2}', steps.key.outputs.fallback_base, inputs.lock_hash, steps.key.outputs.xcode_prefix) || '' }}
           ${{ steps.key.outputs.fallback_base && steps.key.outputs.xcode_prefix && format('{0}-main-{1}-', steps.key.outputs.fallback_base, inputs.lock_hash) || '' }}
           ${{ steps.key.outputs.fallback_base && format('{0}-main-', steps.key.outputs.fallback_base) || '' }}
+    - name: Restore main's copy of a missing Windows Cargo cache
+      if: runner.os == 'Windows' && inputs.restore_cargo_cache == 'true' && inputs.fallback_artifact != '' && steps.main-cache.outputs.cache-matched-key == '' && steps.cache.outputs.cache-matched-key == ''
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.fallback_artifact }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/windows-cache.sh" fetch || echo "::warning::Could not restore main's copy of the Cargo cache, so this build starts cold"
     - name: Unpack Windows Cargo cache
       if: runner.os == 'Windows' && inputs.restore_cargo_cache == 'true'
       shell: bash
@@ -373,22 +373,6 @@ runs:
         echo "Cargo cache: restored ${MATCHED:-nothing}; save=$save ($why)"
         echo "save=$save" >> "$GITHUB_OUTPUT"
         echo "main_lock_hit=$main_lock_hit" >> "$GITHUB_OUTPUT"
-    - id: packages
-      if: runner.os == 'Linux' && inputs.linux_packages == 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ runner.temp }}/gpui-apt/*.deb
-        key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
-        restore-keys: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-main
-    - name: System packages
-      if: runner.os == 'Linux' && inputs.linux_packages == 'true'
-      shell: bash
-      run: scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
-    - if: ${{ runner.os == 'Linux' && inputs.linux_packages == 'true' && steps.packages.outputs.cache-hit != 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ runner.temp }}/gpui-apt/*.deb
-        key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-main
     - name: Rust toolchain
       shell: bash
       env:
@@ -421,7 +405,7 @@ runs:
         fi
         linker=""
         if [ "$RUNNER_OS" = Linux ] && [ "$USE_MOLD" = true ]; then
-          command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; pass linux_packages: \"true\""; exit 1; }
+          command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; run scripts/ci/gpui-linux-dev-packages.sh first"; exit 1; }
           linker=mold
         elif [ "$RUNNER_OS" = Linux ] && [ "$USE_LLD" = true ] && command -v ld.lld >/dev/null; then
           linker=lld

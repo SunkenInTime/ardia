@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/hosted_desktop/linux.rs",
+  "stubs": {
+    "ENGINE_READS_ENV_DATA_DIR": "desktop-only:only-the-windows-engine-reads-it-from-the-environment"
+  }
+}

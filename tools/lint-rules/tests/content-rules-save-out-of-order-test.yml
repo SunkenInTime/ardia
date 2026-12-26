@@ -1,0 +1,11 @@
+id: content-rules-save-out-of-order
+valid:
+  - "fn edited(next: Settings) { save_in_order(|turns| &mut turns.settings, move |base| write_settings(base, &next)); }"
+  - "fn edited(next: UserFilters) { save_in_order(|turns| &mut turns.user, move |base| filter_files::write(base, &next)); }"
+  - "fn read(base: &Path) -> UserFilters { filter_files::read(base) }"
+  - "fn loaded() { save_in_order(MARKER, |turns| &mut turns.marker, move |base| compile_guard::write(base, None), Saving::run, || {}); }"
+invalid:
+  - "fn loaded(base: PathBuf) { std::thread::spawn(move || compile_guard::write(&base, None)); }"
+  - "fn edited(base: PathBuf, next: Settings) { std::thread::spawn(move || write_settings(&base, &next)); }"
+  - "fn refused(base: PathBuf, rejected: Rejected) { std::thread::spawn(move || filter_files::write_rejected(&base, &rejected)); }"
+  - "fn edited(base: PathBuf, data: Vec<u8>) { std::thread::spawn(move || { let _ = std::fs::write(base.join(FILE), data); }); }"

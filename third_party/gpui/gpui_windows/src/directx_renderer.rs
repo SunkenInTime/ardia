@@ -60,6 +60,7 @@ pub(crate) struct DirectXRenderer {
     pub(crate) fast_composition: crate::fast::composition::DirectXComposition,
     pub(crate) fast_recovery: crate::fast::device_recovery::RecoveryState,
     pub(crate) fast_partial: crate::fast::partial::Partial,
+    pub(crate) fast_presented: crate::fast::frame_shown::PresentedFrame,
     pub(crate) devices: Option<DirectXRendererDevices>,
 }
 
@@ -90,6 +91,7 @@ pub(crate) struct DirectXRenderPipelines {
     pub(crate) shadow_pipeline: PipelineState<Shadow>,
     pub(crate) quad_pipeline: PipelineState<Quad>,
     pub(crate) opaque_quad_pipeline: OpaqueQuadPipeline,
+    pub(crate) frame_blur: PipelineState<Quad>,
     pub(crate) path_tile_pipeline: PipelineState<PathTile>,
     pub(crate) path_curves: StructuredBuffer<PathCurve>,
     pub(crate) path_paints: StructuredBuffer<PathPaint>,
@@ -303,6 +305,7 @@ impl DirectXRenderer {
             fast_composition: crate::fast::composition::DirectXComposition::default(),
             fast_recovery: crate::fast::device_recovery::RecoveryState::default(),
             fast_partial,
+            fast_presented: Default::default(),
         })
     }
 
@@ -384,6 +387,19 @@ impl DirectXRenderer {
         result.ok().context("Presenting swap chain failed")
     }
 
+    pub(crate) fn note_presented(&mut self) {
+        if let Some(devices) = &self.devices {
+            self.fast_presented
+                .presented(&devices.device, &devices.device_context);
+        }
+    }
+
+    pub(crate) fn frame_drawn(&self) -> bool {
+        self.devices
+            .as_ref()
+            .is_none_or(|devices| self.fast_presented.is_drawn(&devices.device_context))
+    }
+
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         try_to_recover_from_device_lost(|| {
             self.handle_device_lost_impl(directx_devices)
@@ -397,6 +413,7 @@ impl DirectXRenderer {
         self.target_generation = self.target_generation.wrapping_add(1);
         self.pending_backdrop = None;
         self.settled_backdrop.clear();
+        self.fast_presented = Default::default();
         self.resources = None;
         self.direct_composition = None;
         crate::fast::draw_state::DrawState::forget(&mut self.fast_frame.state);
@@ -531,6 +548,7 @@ impl DirectXRenderer {
             });
         }
         self.present()?;
+        self.note_presented();
         let mut redraw = false;
         if let Some(regions) = self.pending_backdrop.take()
             && let (Some(direct_composition), Some(devices)) =
@@ -770,7 +788,7 @@ impl DirectXRenderer {
                 .batch_params_buffer
                 .as_ref()
                 .context("batch params buffer missing")?,
-            quad_count as u32,
+            0..quad_count as u32,
         )
     }
 
@@ -1348,11 +1366,19 @@ impl DirectXRenderPipelines {
             create_erase_blend_state(device)?,
         )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let frame_blur = PipelineState::new(
+            device,
+            "frame_blur_pipeline",
+            ShaderModule::FrameBlur,
+            1,
+            create_blend_state(device)?,
+        )?;
 
         Ok(Self {
             shadow_pipeline,
             quad_pipeline,
             opaque_quad_pipeline,
+            frame_blur,
             path_tile_pipeline,
             path_curves,
             path_paints,
@@ -1930,15 +1956,16 @@ impl OpaqueQuadPipeline {
         device_context: &ID3D11DeviceContext,
         quad_pipeline: &PipelineState<Quad>,
         batch_params_buffer: &ID3D11Buffer,
-        quad_count: u32,
+        quads: Range<u32>,
     ) -> Result<()> {
-        if quad_count == 0 {
+        if quads.is_empty() {
             return Ok(());
         }
-        quad_pipeline.ensure_range(0, quad_count)?;
+        let quad_count = quads.len() as u32;
+        quad_pipeline.ensure_range(quads.start, quad_count)?;
         // Drawing front to back lets the depth test skip pixels that a later
         // quad already covers.
-        update_batch_start(device_context, batch_params_buffer, quad_count - 1)?;
+        update_batch_start(device_context, batch_params_buffer, quads.end - 1)?;
         set_pipeline_state(
             device_context,
             slice::from_ref(&quad_pipeline.instances.view),
@@ -2446,6 +2473,7 @@ pub(crate) mod shader_resources {
         SubpixelSprite,
         PolychromeSprite,
         NativeView,
+        FrameBlur,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -2522,6 +2550,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::NativeView => match target {
                     ShaderTarget::Vertex => NATIVE_VIEW_VERTEX_BYTES,
                     ShaderTarget::Fragment => NATIVE_VIEW_FRAGMENT_BYTES,
+                },
+                ShaderModule::FrameBlur => match target {
+                    ShaderTarget::Vertex => FRAME_BLUR_VERTEX_BYTES,
+                    ShaderTarget::Fragment => FRAME_BLUR_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -2605,6 +2637,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
                 ShaderModule::NativeView => "native_view",
+                ShaderModule::FrameBlur => "frame_blur",
             }
         }
     }

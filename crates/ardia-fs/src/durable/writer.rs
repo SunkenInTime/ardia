@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -59,7 +60,7 @@ struct Inner {
     wake: Condvar,
     settled: Condvar,
     write: WriteFn,
-    threads: bool,
+    threads: AtomicBool,
 }
 
 pub(crate) struct Writer {
@@ -144,7 +145,11 @@ fn run_job(inner: &Inner, job: &Job) -> io::Result<()> {
     {
         return super::sync_folder(super::folder_of(&job.path));
     }
-    (inner.write)(&job.path, &job.bytes, job.options)
+    let write = match (job.unless_valid, super::NAME_FLUSH) {
+        (Some(_), super::NameFlush::File) => super::replace,
+        _ => inner.write,
+    };
+    write(&job.path, &job.bytes, job.options)
 }
 
 fn work(inner: &Inner) {
@@ -216,7 +221,7 @@ impl Writer {
                 wake: Condvar::new(),
                 settled: Condvar::new(),
                 write,
-                threads,
+                threads: AtomicBool::new(threads),
             }),
         }
     }
@@ -224,7 +229,7 @@ impl Writer {
     fn ensure_worker(&self, queue: &mut Queue) -> bool {
         queue.worker || {
             let worker = Arc::clone(&self.inner);
-            let started = self.inner.threads
+            let started = self.inner.threads.load(Ordering::Relaxed)
                 && std::thread::Builder::new()
                     .name("ardia-durable-save".into())
                     .spawn(move || work(&worker))
@@ -232,6 +237,15 @@ impl Writer {
             queue.worker = started;
             started
         }
+    }
+
+    pub(crate) fn start(&self) -> bool {
+        self.ensure_worker(&mut lock(&self.inner))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_threads(&self) {
+        self.inner.threads.store(false, Ordering::Relaxed);
     }
 
     pub(crate) fn submit(&self, path: PathBuf, bytes: Arc<[u8]>, options: Options) -> u64 {
@@ -405,6 +419,10 @@ impl Drop for Writer {
 fn global() -> &'static Writer {
     static GLOBAL: OnceLock<Writer> = OnceLock::new();
     GLOBAL.get_or_init(|| Writer::new(super::replace_durably))
+}
+
+pub fn start_saving() -> bool {
+    global().start()
 }
 
 pub fn save_later(path: PathBuf, bytes: Vec<u8>, options: Options) {

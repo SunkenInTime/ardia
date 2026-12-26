@@ -350,18 +350,6 @@ pub fn picture_fitted(bytes: &[u8], fit: PictureFit) -> Option<Arc<RenderImage>>
     )])))
 }
 
-pub fn picture_from_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    picture_fitted(bytes, PictureFit::Shrink)
-}
-
-pub fn picture_from_webkit(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    picture_fitted(bytes, PictureFit::Cap)
-}
-
-pub fn picture_from_reply(reply: &Value) -> Option<Arc<RenderImage>> {
-    picture_from_bytes(&picture_bytes(reply)?)
-}
-
 impl AppCoordinator {
     pub(crate) fn picture_of(&self, tab: &TabId) -> Option<Arc<RenderImage>> {
         let (shown, job, refresh) = {
@@ -521,7 +509,7 @@ mod tests {
             "a pending decode isn't started again"
         );
         assert_eq!(pictures.decoded_len(), 0);
-        assert!(pictures.decoded(&job.tab, job.capture, picture_from_bytes(&job.bytes)));
+        assert!(pictures.decoded(&job.tab, job.capture, picture_fitted(&job.bytes, job.fit)));
         assert_eq!(pictures.decoded_len(), 1, "the unasked tab stays encoded");
         assert!(pictures.wanted(&seen).0.is_some());
         assert!(
@@ -540,7 +528,7 @@ mod tests {
         let (shown, job) = pictures.wanted(&tab);
         assert!(shown.is_some_and(|shown| Arc::ptr_eq(&shown, &good)));
         let job = job.expect("the new capture is decoded");
-        let failed = picture_from_bytes(&job.bytes);
+        let failed = picture_fitted(&job.bytes, job.fit);
         assert!(failed.is_none());
         assert!(!pictures.decoded(&job.tab, job.capture, failed));
         for _ in 0..3 {
@@ -711,10 +699,12 @@ mod tests {
         )
         .expect("jpeg");
         let reply = json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes)});
-        let shown = picture_from_reply(&reply).expect("a picture");
+        let shown = picture_bytes(&reply)
+            .and_then(|bytes| picture_fitted(&bytes, PictureFit::Shrink))
+            .expect("a picture");
         assert_eq!(shown.size(0).width.0, 1);
-        assert!(picture_from_reply(&json!({"data": ""})).is_none());
-        assert!(picture_from_reply(&json!({})).is_none());
+        assert!(picture_bytes(&json!({"data": ""})).is_none());
+        assert!(picture_bytes(&json!({})).is_none());
     }
 
     #[test]
@@ -752,7 +742,8 @@ mod tests {
             image::ImageFormat::Jpeg,
         )
         .expect("jpeg");
-        let capped_shown = picture_from_webkit(&wide_jpeg).expect("capped webkit picture");
+        let capped_shown =
+            picture_fitted(&wide_jpeg, PictureFit::Cap).expect("capped webkit picture");
         assert_eq!(
             (capped_shown.size(0).width.0, capped_shown.size(0).height.0),
             (PICTURE_MAX_WIDTH as i32, 300)

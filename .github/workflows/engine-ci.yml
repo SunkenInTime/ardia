@@ -365,7 +365,7 @@ jobs:
   pr-mac:
     needs: [gate, plan]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
-    runs-on: blacksmith-6vcpu-macos-27
+    runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
     concurrency:
       group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-mac-arm64
@@ -594,7 +594,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.macrunner) }}
-    runs-on: blacksmith-6vcpu-macos-27
+    runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 300
     environment: engine-publish
     concurrency:

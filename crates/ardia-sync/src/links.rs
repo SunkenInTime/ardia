@@ -1,6 +1,6 @@
 mod sharing;
 
-pub use sharing::{shares_its_data, shares_its_data_with};
+pub use sharing::shares_its_data_with;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -232,6 +232,9 @@ pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, now: i64) {
 }
 
 pub fn ready_to_pair(doc: &SyncDoc, app: &ScopeState, now: i64) -> bool {
+    if app.waits_for_lost_files() {
+        return false;
+    }
     if !doc.joining || pairing_overdue(doc, now) {
         return true;
     }

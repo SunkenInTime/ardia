@@ -5,10 +5,12 @@ use core_foundation::uuid::{CFUUIDGetUUIDBytes, CFUUIDRef};
 use core_graphics::display::{
     CGDirectDisplayID, CGDisplay, CGDisplayBounds, CGGetActiveDisplayList,
 };
-use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
-use objc2::{msg_send, rc::Retained, sel};
-use objc2_app_kit::NSScreen;
-use objc2_foundation::{NSObjectProtocol, ns_string};
+use gpui::{
+    Bounds, DisplayId, Pixels, PlatformDisplay, Point, point, px, refresh_interval_from_hz, size,
+};
+use objc2::{msg_send, rc::Retained};
+use objc2_app_kit::{NSEvent, NSScreen};
+use objc2_foundation::ns_string;
 use std::{cell::RefCell, time::Duration};
 use uuid::Uuid;
 
@@ -68,6 +70,18 @@ impl MacDisplay {
             .map(|number| unsafe { msg_send![&*number, unsignedIntValue] })
             .unwrap_or_default();
         Self(screen_number)
+    }
+
+    pub fn under_pointer() -> Option<(DisplayId, Point<Pixels>)> {
+        let pointer = NSEvent::mouseLocation();
+        Self::all().find_map(|display| {
+            let frame = display.get_nsscreen()?.frame();
+            let x = pointer.x - frame.origin.x;
+            let y = frame.origin.y + frame.size.height - pointer.y;
+            let inside =
+                (0.0..frame.size.width).contains(&x) && (0.0..=frame.size.height).contains(&y);
+            inside.then(|| (display.id(), point(px(x as f32), px(y as f32))))
+        })
     }
 
     /// Obtains an iterator over all currently active system displays.
@@ -181,13 +195,7 @@ impl PlatformDisplay for MacDisplay {
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
-        // `maximumFramesPerSecond` is the ProMotion maximum, where the
-        // display mode's rate is 0 on built-in panels.
-        let screen_hertz = self
-            .get_nsscreen()
-            .filter(|screen| screen.respondsToSelector(sel!(maximumFramesPerSecond)))
-            .map_or(0.0, |screen| screen.maximumFramesPerSecond() as f64);
-        refresh_interval_from_hz(screen_hertz).or_else(|| {
+        refresh_interval_from_hz(crate::screen_rates::rate_of(self.0).highest_hertz).or_else(|| {
             CGDisplay::new(self.0)
                 .display_mode()
                 .and_then(|mode| refresh_interval_from_hz(mode.refresh_rate()))
@@ -197,7 +205,7 @@ impl PlatformDisplay for MacDisplay {
 
 impl MacDisplay {
     /// Find the NSScreen corresponding to this display
-    fn get_nsscreen(&self) -> Option<Retained<NSScreen>> {
+    pub(crate) fn get_nsscreen(&self) -> Option<Retained<NSScreen>> {
         let main_thread = main_thread_marker().expect("displays require the main thread");
         NSScreen::screens(main_thread).into_iter().find(|screen| {
             screen

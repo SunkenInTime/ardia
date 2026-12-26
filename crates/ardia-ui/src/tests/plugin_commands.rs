@@ -2,11 +2,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_state::omnibox::suggest::Suggestion;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, VisualTestContext};
 use parking_lot::Mutex;
 
 use super::support::{Browser, OpenWindow};
-use crate::keybindings::plugins::set_command_sink;
+use crate::keybindings::page_keyboard::page_lost_keyboard;
+use crate::keybindings::plugins::{
+    CHORD_TIMEOUT, PluginBinding, PluginKeymapRegistry, set_command_sink,
+};
 use crate::plugins::commands::PluginCommandRegistry;
 
 const OWNER: &str = "plugin:youtube-summary";
@@ -182,4 +185,36 @@ fn the_open_command_bar_follows_plugins_starting_and_stopping(cx: &mut TestAppCo
         "a plugin that stops while the bar is open leaves it on the next keystroke"
     );
     assert!(fired.lock().is_empty());
+}
+
+#[gpui::test]
+fn a_page_losing_the_keyboard_ends_its_chord_and_its_waiting_shortcut(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let fired = listen(cx);
+    cx.update(|cx| {
+        for keys in ["ctrl-alt-y", "ctrl-alt-y g"] {
+            let binding = PluginBinding::new(OWNER, COMMAND, keys).expect("a shortcut");
+            let _ = cx
+                .default_global::<PluginKeymapRegistry>()
+                .register(binding)
+                .expect("a free shortcut");
+        }
+    });
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.update(|window, _| window.activate_window());
+    for (leaves, runs) in [(true, 0), (false, 1)] {
+        for next in [Some("g"), None] {
+            fired.lock().clear();
+            visual.simulate_keystrokes("ctrl-alt-y");
+            if leaves {
+                page_lost_keyboard();
+            }
+            if let Some(next) = next {
+                visual.simulate_keystrokes(next);
+            }
+            visual.executor().advance_clock(CHORD_TIMEOUT);
+            visual.run_until_parked();
+            assert_eq!(fired.lock().len(), runs, "leaves: {leaves}, next: {next:?}");
+        }
+    }
 }

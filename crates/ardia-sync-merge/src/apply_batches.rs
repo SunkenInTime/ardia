@@ -8,6 +8,8 @@ use super::canon::canonical;
 use super::scope::{Extraction, ScopeOptions, ScopeState, TransportError};
 use crate::Millis;
 
+pub mod refused;
+
 pub const ABSENT: &str = "null";
 pub const NATIVE_SAVE_MS: f64 = 30_000.0;
 pub const UNSEEN_KEPT_MS: Millis = 86_400_000;
@@ -35,6 +37,8 @@ pub struct ApplyBatch {
     pub settled: HashSet<String>,
     #[serde(skip)]
     pub superseded: HashSet<String>,
+    #[serde(skip)]
+    pub elsewhere: HashMap<String, refused::Elsewhere>,
 }
 
 fn json_or_null(v: &Value) -> bool {
@@ -124,6 +128,7 @@ pub fn batch_of(v: &Value) -> Option<ApplyBatch> {
             .collect(),
         settled: HashSet::new(),
         superseded: HashSet::new(),
+        elsewhere: HashMap::new(),
     })
 }
 
@@ -254,6 +259,7 @@ fn note_batch(
         k,
         settled: HashSet::new(),
         superseded: HashSet::new(),
+        elsewhere: HashMap::new(),
     };
     batches.push(batch.clone());
     NotedBatch {

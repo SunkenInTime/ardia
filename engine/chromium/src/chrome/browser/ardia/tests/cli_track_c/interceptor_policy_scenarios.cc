@@ -113,7 +113,9 @@ void TestPolicyParsingPermissionsAndOriginPinning() {
 
   ardia::TabInterceptorPolicy policy = ardia::OwnedTabDefaultInterceptorPolicy();
   assert(policy.AnyEnabled());
-  assert(policy.dialog.mode == ardia::DialogPolicyMode::kAuto && !policy.dialog.accept);
+  assert(policy.dialog.mode == ardia::DialogPolicyMode::kQueue && !policy.dialog.accept);
+  assert(policy.dialog.timeout_ms == ardia::kDefaultDialogTimeoutMs);
+  assert(policy.dialog.Queues(true) && !policy.dialog.Queues(false));
   assert(policy.file_chooser.mode == ardia::FileChooserPolicyMode::kCancel);
   assert(policy.download.mode == ardia::DownloadPolicyMode::kRecord);
   assert(policy.permission.mode == ardia::PermissionPolicyMode::kDeny);
@@ -132,6 +134,7 @@ void TestPolicyParsingPermissionsAndOriginPinning() {
                      base::ListValue().Append("sensors").Append("keyboardLock")));
   assert(ardia::ParseInterceptorPolicyPatch(patch, &policy, false, &error));
   assert(policy.dialog.mode == ardia::DialogPolicyMode::kQueue);
+  assert(policy.dialog.Queues(false) && policy.dialog.Queues(true));
   assert(policy.permission.mode == ardia::PermissionPolicyMode::kAllowlist);
 
   base::DictValue bad_perm;

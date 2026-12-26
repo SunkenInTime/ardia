@@ -18,6 +18,9 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
+sys.path.insert(0, os.path.join(REPO, 'scripts', 'lib'))
+import scratch_git  # noqa: E402, F401
+
 ACCEPTED = ('accepted-patches.txt', 'accepted-layer-sources.txt')
 
 

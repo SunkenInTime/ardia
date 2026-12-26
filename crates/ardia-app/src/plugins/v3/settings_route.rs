@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ardia_ui::host::{LinkedProgram, PluginDetail};
 use ardia_ui::plugins::disclosure::AccessToggle;
-use ardia_ui::plugins::model::{PluginPrograms, PluginRemoval, RemovalIdentity};
+use ardia_ui::plugins::model::{PluginPrograms, RemovalIdentity};
 
 use super::Manager;
 
@@ -34,16 +34,6 @@ impl Route<'_> {
         }
     }
 
-    pub fn remove(&self, name: &str, confirmed: &RemovalIdentity) -> PluginRemoval {
-        match self.v3 {
-            Some(manager) if manager.owns_official(name) => {
-                manager.remove_confirmed_official(name, confirmed)
-            }
-            Some(manager) => manager.remove_confirmed_user(name, confirmed),
-            None => PluginRemoval::default(),
-        }
-    }
-
     pub fn linked_programs(&self, name: &str) -> Vec<LinkedProgram> {
         self.owner(name)
             .map(|manager| manager.linked_programs(name))
@@ -71,12 +61,10 @@ impl Route<'_> {
         programs
     }
 
-    pub fn relink_programs(&self, name: &str) -> Result<(), String> {
-        match self.v3.filter(|manager| {
-            manager.owns_official(name) || manager.programs().state(name).is_some()
-        }) {
-            Some(manager) => manager.relink_programs(name),
-            None => Err("This plugin has no programs.".to_owned()),
-        }
+    pub fn relink_programs(
+        &self,
+        name: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+        self.v3?.relink_programs_in_background(name)
     }
 }

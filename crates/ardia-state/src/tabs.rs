@@ -70,6 +70,13 @@ pub enum SitePrompt {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplitHalf {
+    #[default]
+    Kept,
+    Placeholder,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabLive {
     pub new_tab_home: Option<crate::new_tab_home::NewTabHome>,
@@ -87,7 +94,6 @@ pub struct TabLive {
     pub security: SecurityState,
     pub unread_count: u32,
     pub blocked_requests: u32,
-    pub blocked_popups: Vec<String>,
     pub prompts: Vec<SitePrompt>,
     pub find: FindState,
     pub peek: bool,
@@ -96,6 +102,7 @@ pub struct TabLive {
     pub discarded: bool,
     pub opened_by_page: bool,
     pub opening_started_at: Option<Millis>,
+    pub split_half: SplitHalf,
 }
 
 mod compare;
@@ -233,15 +240,18 @@ pub struct Tab {
     pub extra: Fields,
 }
 
+pub(crate) type PageForm<'a> = (bool, std::borrow::Cow<'a, str>, &'a str);
+
+pub(crate) fn page_form(url: &str) -> PageForm<'_> {
+    let page = url.split_once('#').map_or(url, |(page, _)| page);
+    let (path, query) = page.split_at(page.find('?').unwrap_or(page.len()));
+    let path = path.strip_suffix('/').unwrap_or(path);
+    let (app, path) = crate::omnibox::url::page_form(path);
+    (app, path, query)
+}
+
 pub fn same_page_key(a: &str, b: &str) -> bool {
-    fn key(url: &str) -> (&str, &str) {
-        let page = url.split_once('#').map_or(url, |(page, _)| page);
-        let (path, query) = page.split_at(page.find('?').unwrap_or(page.len()));
-        (path.strip_suffix('/').unwrap_or(path), query)
-    }
-    let (a_path, a_query) = key(a);
-    let (b_path, b_query) = key(b);
-    a_query == b_query && crate::omnibox::url::same_page(a_path, b_path)
+    page_form(a) == page_form(b)
 }
 
 pub fn single_line(text: &str) -> String {
@@ -332,6 +342,7 @@ impl Tab {
         !live.peek
             && !other.live.peek
             && url.is_empty() == other.url.is_empty()
+            && self.awaits_page_address() == other.awaits_page_address()
             && *id == other.id
             && *window_id == other.window_id
             && *profile_id == other.profile_id
@@ -639,6 +650,7 @@ mod tests {
         assert!(!blank(true, "https://script.google.com/").awaits_page_address());
         assert!(!blank(true, "https://script.google.com/").shows_new_tab());
         assert!(blank(true, "ardia://newtab").shows_new_tab());
+        assert!(!blank(false, "").differs_only_in_page_details(&blank(true, "")));
     }
 
     #[test]
@@ -888,6 +900,7 @@ mod tests {
         assert!(changed(|t| t.live.unread_count = 3));
         assert!(changed(|t| t.live.audible = true));
         assert!(changed(|t| t.live.loading = true));
+        assert!(changed(|t| t.live.opened_by_page = true));
         assert!(changed(|t| t.url = "https://mail.example/inbox".into()));
         assert!(
             !changed(|t| t.pin = Some(TabPin::Row)),

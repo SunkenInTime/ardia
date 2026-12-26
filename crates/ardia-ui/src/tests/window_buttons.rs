@@ -1201,6 +1201,22 @@ fn decorations_of(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> gpu
     cx.update(|cx| window.with_view(cx, |_, window, _| window.window_decorations()))
 }
 
+#[gpui::test]
+fn windows_without_a_frame_never_ask_the_desktop_for_one(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let search = cx
+        .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
+        .expect("the search bar opens");
+    assert!(
+        matches!(decorations_of(search, cx), gpui::Decorations::Client { .. }),
+        "KDE draws a title bar and border around a window that asks for Server"
+    );
+    assert_eq!(
+        cx.update(|cx| crate::onboarding::intro_window::intro_options(cx).window_decorations),
+        Some(gpui::WindowDecorations::Client)
+    );
+}
+
 fn outer_corners(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> [f32; 4] {
     VisualTestContext::from_window(window, cx).update(|window, cx| {
         window.refresh();

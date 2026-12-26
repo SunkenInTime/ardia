@@ -352,7 +352,7 @@ class TabBridge : public content::WebContentsObserver,
       close_step_ = CloseStep::kClosedByHost;
     }
   }
-  void CloseAfterUnloadHandlers(bool window_closing);
+  void CloseAfterUnloadHandlers(bool already_asked);
   void StartUnload();
   void EnforceCloseDeadline(bool unload_given);
   bool closing_after_unload() const {
@@ -444,7 +444,6 @@ class TabBridge : public content::WebContentsObserver,
   CloseStep close_step_ = CloseStep::kOpen;
   base::OnceCallback<void(bool)> leave_answer_;
   bool leave_ask_answered_ = false;
-  base::TimeTicks leave_approved_until_;
   int leave_ask_generation_ = 0;
   bool close_after_leave_ask_ = false;
   int32_t temporary_id_ = 0;

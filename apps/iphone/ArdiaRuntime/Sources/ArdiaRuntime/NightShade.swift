@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import ArdiaShell
 import ArdiaWeb
 import Foundation
@@ -38,17 +39,17 @@ nonisolated enum NightShadeScript {
   (() => {
     if (window.__ardiaNightShade) return;
     const STYLE_ID = "ardia-night-shade";
-    const CSS = "html{filter:invert(0.87) hue-rotate(180deg) contrast(0.92)!important;background-color:#fff!important}" +
-      "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
+    const CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.7241) brightness(1.16)!important;background-color:#fff!important}" +
+      "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]:not([style*=\"background-image:none\"]):not([style*=\"background-image: none\"]){filter:invert(1) hue-rotate(180deg) brightness(1.05)!important}" +
       "picture img{filter:none!important}";
     const start = __ARDIA_NIGHT_SHADE_START__;
     const host = location.hostname.toLowerCase().replace(/\.$/, "").replace(/^(www\.)+/, "");
     let mode = "disabled";
     let knownDark = false;
     const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
-    const report = (active, dark) => {
+    const report = (active, dark, surface = null) => {
       try {
-        window.webkit.messageHandlers.ardiaNightShade.postMessage({ type: "nightShadeState", active, dark });
+        window.webkit.messageHandlers.ardiaNightShade.postMessage({ type: "nightShadeState", active, dark, surface });
       } catch (e) {}
     };
     const luminance = (color) => {
@@ -86,6 +87,26 @@ nonisolated enum NightShadeScript {
         style.remove();
       }
     };
+    const shadedSurface = () => {
+      try {
+        const canvas = Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, 1, 1);
+        const edges = document.body?.getBoundingClientRect();
+        if (edges && Math.round(edges.left) <= 0 && Math.round(edges.right) >= document.documentElement.clientWidth) {
+          context.fillStyle = getComputedStyle(document.body).backgroundColor;
+          context.fillRect(0, 0, 1, 1);
+        }
+        const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, (v) => 1 - v / 255);
+        return [[-0.574, 1.43, 0.144], [0.426, 0.43, 0.144], [0.426, 1.43, -0.856]].map(([x, y, z]) => {
+          const rotated = Math.min(1, Math.max(0, x * r + y * g + z * b));
+          return Math.round(255 * Math.min(1, 1.16 * (0.7241 * (rotated - 0.5) + 0.5)));
+        });
+      } catch (e) {
+        return null;
+      }
+    };
     const wanted = () => mode === "always" || (mode === "automatic" && prefersDark.matches);
     const settle = () => {
       if (!wanted()) {
@@ -97,18 +118,28 @@ nonisolated enum NightShadeScript {
       const light = pageIsLight();
       knownDark = !light;
       setStyle(light);
-      report(light, !light);
+      report(light, !light, light ? shadedSurface() : null);
     };
     window.__ardiaNightShade = (next) => {
       if (next === "disabled" || next === "automatic" || next === "always") mode = next;
       settle();
     };
     prefersDark.addEventListener("change", settle);
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted) settle();
+    });
+    window.addEventListener("resize", () => {
+      if (wanted() && !knownDark) report(true, null, shadedSurface());
+    });
     const whenReady = () => {
       if (document.readyState === "loading") {
         if (wanted() && !knownDark) {
           setStyle(true);
           report(true, null);
+        } else {
+          requestAnimationFrame(() => {
+            if (!document.getElementById(STYLE_ID)) report(false, null);
+          });
         }
         document.addEventListener("DOMContentLoaded", settle, { once: true });
         window.addEventListener("load", settle, { once: true });
@@ -141,12 +172,12 @@ nonisolated enum NightShadeScript {
 final class NightShadeReplies: NSObject, WKScriptMessageHandlerWithReply {
   private let isPrivate: Bool
   private let resolve: (String, Bool) -> (mode: SiteNightShade, knownDark: Bool)
-  private let report: (WKWebView?, String, Bool, Bool, Bool?) -> Void
+  private let report: (WKWebView?, String, Bool, RGB?, Bool?) -> Void
 
   init(
     isPrivate: Bool,
     resolve: @escaping (String, Bool) -> (mode: SiteNightShade, knownDark: Bool),
-    report: @escaping (WKWebView?, String, Bool, Bool, Bool?) -> Void
+    report: @escaping (WKWebView?, String, Bool, RGB?, Bool?) -> Void
   ) {
     self.isPrivate = isPrivate
     self.resolve = resolve
@@ -155,15 +186,14 @@ final class NightShadeReplies: NSObject, WKScriptMessageHandlerWithReply {
 
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) async -> (Any?, String?) {
     guard message.frameInfo.isMainFrame,
-      let host = message.webView?.url?.host() ?? message.frameInfo.request.url?.host(),
-      !host.isEmpty
+      let host = [message.frameInfo.securityOrigin.host, message.frameInfo.request.url?.host() ?? ""].first(where: { !$0.isEmpty })
     else {
       return (["mode": SiteNightShade.disabled.rawValue, "knownDark": false], nil)
     }
     if let body = message.body as? [String: Any], body["type"] as? String == "nightShadeState" {
       let active = body["active"] as? Bool ?? false
       let dark = body["dark"] as? Bool
-      report(message.webView, host, isPrivate, active, dark)
+      report(message.webView, host, isPrivate, active ? NightShadeController.surface(body["surface"]) : nil, dark)
       return (true, nil)
     }
     let resolved = resolve(host, isPrivate)
@@ -175,12 +205,12 @@ final class NightShadeReplies: NSObject, WKScriptMessageHandlerWithReply {
 public final class NightShadeController {
   static let darkHostsKey = "ardia.nightShade.darkHosts"
   static let darkHostsLimit = 256
-  static let surfaceColor = UIColor(red: 0x29 / 255.0, green: 0x29 / 255.0, blue: 0x29 / 255.0, alpha: 1)
+  static let whiteSurface = RGB(hex: 0x292929)
 
   @ObservationIgnored private let sites: SiteStore
   @ObservationIgnored private let globalMode: () -> SiteNightShade
-  @ObservationIgnored private let webViews: () -> [(webView: WKWebView, isPrivate: Bool)]
-  @ObservationIgnored private let onActiveChanged: (WKWebView, Bool) -> Void
+  @ObservationIgnored private let webViews: () -> [(webView: WKWebView, host: String?, isPrivate: Bool)]
+  @ObservationIgnored private let onActiveChanged: (WKWebView, RGB?) -> Void
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private var installed = NSHashTable<WKUserContentController>.weakObjects()
   @ObservationIgnored private var darkHosts: [String: Bool]
@@ -189,9 +219,9 @@ public final class NightShadeController {
   public init(
     sites: SiteStore,
     globalMode: @escaping () -> SiteNightShade,
-    webViews: @escaping () -> [(webView: WKWebView, isPrivate: Bool)],
+    webViews: @escaping () -> [(webView: WKWebView, host: String?, isPrivate: Bool)],
     defaults: UserDefaults = .standard,
-    onActiveChanged: @escaping (WKWebView, Bool) -> Void = { _, _ in }
+    onActiveChanged: @escaping (WKWebView, RGB?) -> Void = { _, _ in }
   ) {
     self.sites = sites
     self.globalMode = globalMode
@@ -207,20 +237,23 @@ public final class NightShadeController {
       globalMode: { SettingsBridge.nightShade(runtime.client?.settings.get(key: .nightShade) ?? .unset) },
       webViews: { [weak web, weak model] in
         guard let web, let model else { return [] }
-        return model.tabs.tabs.compactMap { tab in web.existingTab(tab.id)?.webView.map { ($0, tab.isPrivate) } }
+        return model.tabs.tabs.compactMap { tab in web.existingTab(tab.id).flatMap { page in page.webView.map { ($0, page.pageURL?.host(), tab.isPrivate) } } }
       },
-      onActiveChanged: { [weak web, weak model] webView, active in
-        webView.underPageBackgroundColor = active ? NightShadeController.surfaceColor : nil
-        webView.backgroundColor = active ? NightShadeController.surfaceColor : .systemBackground
-        guard let web, let model else { return }
-        for tab in model.tabs.tabs {
-          if let live = web.existingTab(tab.id), live.webView === webView {
-            if live.state.isNightShadeActive != active { live.state.isNightShadeActive = active }
-            return
-          }
-        }
+      onActiveChanged: { [weak web, weak model] webView, surface in
+        let tabs = (model?.tabs.tabs ?? []).compactMap { web?.existingTab($0.id) } + [web?.peek?.tab].compactMap(\.self)
+        let state = tabs.first { $0.webView === webView }?.state
+        if surface == nil, let state, state.nightShadeSurface == nil { return }
+        let color = surface.map { UIColor(red: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+        webView.underPageBackgroundColor = color
+        webView.backgroundColor = color ?? .systemBackground
+        if let state, state.nightShadeSurface != surface { state.nightShadeSurface = surface }
       }
     )
+  }
+
+  static func surface(_ reported: Any?) -> RGB {
+    guard let parts = reported as? [Double], parts.count == 3, parts.allSatisfy({ (0...255).contains($0) }) else { return whiteSurface }
+    return RGB(red: parts[0] / 255, green: parts[1] / 255, blue: parts[2] / 255)
   }
 
   public func mode(for host: String, isPrivate: Bool) -> SiteNightShade {
@@ -289,22 +322,22 @@ public final class NightShadeController {
   }
 
   public func installAll() {
-    for (webView, isPrivate) in webViews() { install(in: webView, isPrivate: isPrivate) }
+    for (webView, host, isPrivate) in webViews() { install(in: webView, host: host, isPrivate: isPrivate) }
   }
 
   public func applyAll() {
     installAll()
     let world = WKContentWorld.world(name: NightShadeScript.worldName)
-    for (webView, isPrivate) in webViews() {
-      guard let host = webView.url?.host(), !host.isEmpty else { continue }
+    for (webView, host, isPrivate) in webViews() {
+      guard let host, !host.isEmpty else { continue }
       let next = mode(for: host, isPrivate: isPrivate)
-      if next == .disabled { onActiveChanged(webView, false) }
+      if next == .disabled { onActiveChanged(webView, nil) }
       webView.evaluateJavaScript(NightShadeScript.apply(next), in: nil, in: world, completionHandler: nil)
     }
   }
 
   func prepare(_ webView: WKWebView, host: String?, isPrivate: Bool) {
-    install(in: webView, isPrivate: isPrivate)
+    install(in: webView, host: host, isPrivate: isPrivate)
     bake(startState(for: host, isPrivate: isPrivate), into: webView.configuration.userContentController)
   }
 
@@ -325,7 +358,7 @@ public final class NightShadeController {
     controller.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: world))
   }
 
-  func install(in webView: WKWebView, isPrivate: Bool) {
+  func install(in webView: WKWebView, host: String?, isPrivate: Bool) {
     let controller = webView.configuration.userContentController
     guard !installed.contains(controller) else { return }
     installed.add(controller)
@@ -336,16 +369,16 @@ public final class NightShadeController {
         guard let self else { return (.disabled, false) }
         return (self.mode(for: host, isPrivate: isPrivate), self.knownDark(for: host, isPrivate: isPrivate))
       },
-      report: { [weak self] webView, host, isPrivate, active, dark in
+      report: { [weak self] webView, host, isPrivate, surface, dark in
         guard let self else { return }
         if let dark { self.recordTone(host: host, isPrivate: isPrivate, dark: dark) }
-        if let webView { self.onActiveChanged(webView, active) }
+        if let webView { self.onActiveChanged(webView, surface) }
       }
     )
     controller.addScriptMessageHandler(replies, contentWorld: world, name: NightShadeScript.handler)
-    let start = startState(for: webView.url?.host(), isPrivate: isPrivate)
+    let start = startState(for: host, isPrivate: isPrivate)
     bake(start, into: controller)
-    guard webView.url != nil else { return }
+    guard host != nil else { return }
     webView.evaluateJavaScript(NightShadeScript.source(start), in: nil, in: world, completionHandler: nil)
   }
 }

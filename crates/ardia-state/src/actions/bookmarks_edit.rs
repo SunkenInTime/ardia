@@ -139,7 +139,7 @@ impl Tx<'_> {
     ) -> Result<(), ActionError> {
         let removable = self
             .bookmark_tree(&profile)
-            .is_some_and(|tree| !tree.removal_of(&ids).places.is_empty());
+            .is_some_and(|tree| tree.can_remove_any(&ids));
         if !removable {
             return Err(BookmarkError::Missing.into());
         }

@@ -51,8 +51,9 @@ done`,
       });
       let stderr = "";
       child.stderr.on("data", (chunk) => (stderr += chunk));
-      const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal, stderr })));
-      const handle = { child, exited, stderr: () => stderr };
+      const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+      const closed = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal, stderr })));
+      const handle = { child, exited, closed, stderr: () => stderr };
       children.push(handle);
       return handle;
     },
@@ -94,7 +95,7 @@ test("a SIGKILLed dev-hot frees its lock at once, even while its watcher outlive
   const first = box.run();
   await until("the first dev-hot to start its watcher", () => watcherOf(box, first));
 
-  const refused = await box.run().exited;
+  const refused = await box.run().closed;
   assert.equal(refused.code, 1, refused.stderr);
   assert.match(refused.stderr, new RegExp(`another dev-hot \\(pid ${first.child.pid}\\) is using `));
 
@@ -106,7 +107,7 @@ test("a SIGKILLed dev-hot frees its lock at once, even while its watcher outlive
   const next = box.run();
   const started = await Promise.race([
     until("the next dev-hot to start its watcher", () => watcherOf(box, next)),
-    next.exited.then(({ code, stderr }) => assert.fail(`the next dev-hot exited ${code} instead of taking the lock: ${stderr}`)),
+    next.closed.then(({ code, stderr }) => assert.fail(`the next dev-hot exited ${code} instead of taking the lock: ${stderr}`)),
   ]);
   assert.ok(started);
   assert.doesNotMatch(next.stderr(), /another dev-hot|without releasing|remove /);
@@ -121,7 +122,7 @@ test("a .dev-hot.lock folder an older dev-hot left behind is ignored (#12199)", 
   const session = box.run();
   await Promise.race([
     until("dev-hot to start past the leftover folder", () => watcherOf(box, session)),
-    session.exited.then(({ code, stderr }) => assert.fail(`dev-hot exited ${code}: ${stderr}`)),
+    session.closed.then(({ code, stderr }) => assert.fail(`dev-hot exited ${code}: ${stderr}`)),
   ]);
 });
 
@@ -131,11 +132,11 @@ test("a dev-hot that quits normally hands the lock to the next one", onMac, asyn
   await until("the first dev-hot to start its watcher", () => watcherOf(box, first));
   first.child.kill("SIGTERM");
   const ended = await first.exited;
-  assert.equal(ended.code, 130, ended.stderr);
+  assert.equal(ended.code, 130, first.stderr());
   const next = box.run();
   await Promise.race([
     until("the next dev-hot to start its watcher", () => watcherOf(box, next)),
-    next.exited.then(({ code, stderr }) => assert.fail(`the next dev-hot exited ${code}: ${stderr}`)),
+    next.closed.then(({ code, stderr }) => assert.fail(`the next dev-hot exited ${code}: ${stderr}`)),
   ]);
 });
 
@@ -145,7 +146,7 @@ test("concurrent dev-hots on one output folder: exactly one takes the lock", onM
     const callers = Array.from({ length: 6 }, () => box.run());
     const losers = [];
     const winner = await until("one caller to start its watcher", () => callers.find((caller) => watcherOf(box, caller)));
-    for (const caller of callers.filter((caller) => caller !== winner)) losers.push(await caller.exited);
+    for (const caller of callers.filter((caller) => caller !== winner)) losers.push(await caller.closed);
     for (const loser of losers) {
       assert.equal(loser.code, 1, loser.stderr);
       assert.match(loser.stderr, new RegExp(`another dev-hot (\\(pid ${winner.child.pid}\\) )?is using `));
@@ -162,7 +163,7 @@ test("a symlinked target folder shares the real folder's lock", onMac, async (t)
   symlinkSync(box.target, alias);
   const first = box.run();
   await until("the first dev-hot to start its watcher", () => watcherOf(box, first));
-  const refused = await box.run(alias).exited;
+  const refused = await box.run(alias).closed;
   assert.equal(refused.code, 1, refused.stderr);
   assert.match(refused.stderr, new RegExp(`another dev-hot \\(pid ${first.child.pid}\\) is using `));
 });
@@ -173,7 +174,7 @@ test("a symlink or other non-file at the lock path is refused and never followed
   writeFileSync(victim, "keep me\n");
   const dangling = join(box.work, "never-created.txt");
   const refuse = async (what) => {
-    const ended = await box.run().exited;
+    const ended = await box.run().closed;
     assert.equal(ended.code, 1, `${what}: ${ended.stderr}`);
     assert.match(ended.stderr, /\.dev-hot\.lockf isn't a regular file dev-hot can lock/, what);
     assert.equal(box.watchers().length, 0, what);

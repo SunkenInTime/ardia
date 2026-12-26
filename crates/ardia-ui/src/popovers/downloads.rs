@@ -234,7 +234,13 @@ fn row_button(
         .on_click(c.emit.click(msg))
 }
 
-fn row(c: &Chrome, download: &Download) -> AnyElement {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileDrag {
+    OpensOnSidebar,
+    LeavesSidebarAlone,
+}
+
+fn row(c: &Chrome, download: &Download, drag: FileDrag) -> AnyElement {
     let p = c.p;
     let id = download.id.to_string();
     let exists = file_exists(download);
@@ -273,13 +279,14 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
             this.on_click(c.emit.click(Msg::OpenDownload(download.path.clone())))
         })
         .when(done, |this| {
-            crate::primitives::file_drag::drags_file(
-                this,
-                &download.path,
-                download.file,
-                c.host
-                    .file_icon(&download.path, crate::primitives::file_drag::FILE_DRAG_ICON),
-            )
+            let icon = c
+                .host
+                .file_icon(&download.path, crate::primitives::file_drag::FILE_DRAG_ICON);
+            let arm = match drag {
+                FileDrag::OpensOnSidebar => crate::primitives::file_drag::drags_file,
+                FileDrag::LeavesSidebarAlone => crate::primitives::file_drag::drags_file_privately,
+            };
+            arm(this, &download.path, download.file, icon)
         })
         .on_mouse_down(gpui::MouseButton::Right, {
             let emit = c.emit.clone();
@@ -888,6 +895,25 @@ pub fn scale_about(scale: f32, origin: (f32, f32), size: (f32, f32)) -> (f32, f3
     )
 }
 
+pub(crate) fn rows(
+    c: &Chrome,
+    key: SharedString,
+    shown: &crate::pages::downloads::ShownDownloads,
+    drag: FileDrag,
+) -> gpui::Stateful<gpui::Div> {
+    let handle = virtual_list::scroll_handle(key.clone());
+    let rows = virtual_list(key, &handle)
+        .items_with(shown.revision, shown.keys.len(), |ix| {
+            VirtualItem::new(shown.keys[ix].clone(), ROW)
+        })
+        .render(|ix, _| row(c, &shown.items[ix], drag));
+    div()
+        .id("downloads-list")
+        .overflow_y_scroll()
+        .track_scroll(&handle)
+        .child(rows)
+}
+
 pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyElement {
     let p = c.p;
     let placed = placement_for(c);
@@ -898,7 +924,7 @@ pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyE
     let clearance = placed.clearance();
     let shift = if upward { SHIFT } else { -SHIFT } * (1.0 - appear);
     let shown = crate::pages::downloads::shown_downloads(c.state, &c.window.id);
-    let (items, keys, revision) = (shown.items, shown.keys, shown.revision);
+    let items = &shown.items;
     let clearable = items.iter().any(|d| d.state != DownloadState::Downloading);
     let borders = if p.glass {
         0.0
@@ -993,20 +1019,9 @@ pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyE
     let list = if items.is_empty() {
         list::empty_line("No downloads yet", p).into_any_element()
     } else {
-        let key = list_key(&c.window.id);
-        let handle = virtual_list::scroll_handle(key.clone());
-        let rows = virtual_list(key, &handle)
-            .items_with(revision, keys.len(), |ix| {
-                VirtualItem::new(keys[ix].clone(), ROW)
-            })
-            .render(|ix, _| row(c, &items[ix]));
-        div()
-            .id("downloads-list")
+        rows(c, list_key(&c.window.id), &shown, FileDrag::OpensOnSidebar)
             .max_h(px(list_max))
-            .overflow_y_scroll()
-            .track_scroll(&handle)
             .px(px(panel::ROW_INSET))
-            .child(rows)
             .into_any_element()
     };
     crate::chrome_surfaces::downloads(

@@ -179,7 +179,7 @@
         const options = constraints || {};
         displayRequests.set(id, { self, resolve, reject, constraints: options, controller });
         const windowAudio = options.windowAudio === "exclude" || options.windowAudio === "window" ? options.windowAudio : "system";
-        send("displayMedia", { id, audio: !!options.audio, systemAudio: options.systemAudio !== "exclude", windowAudio, controller: controller !== undefined });
+        send("displayMedia", { id, audio: !!options.audio, systemAudio: options.systemAudio !== "exclude", windowAudio, controller: controller !== undefined, clicked: !!activation && !!isActive && apply(isActive, activation, []) === true });
       });
     });
     proto.getDisplayMedia = displayMediaShim;
@@ -353,6 +353,7 @@
         playbackState: sessionState !== "none" ? sessionState : el ? (el.paused || el.ended ? "paused" : "playing") : "none",
         position: onTimeline ? onTimeline.position : (el?.currentTime ?? 0),
         duration: Number.isFinite(duration) ? duration : null,
+        endless: (timeline || el)?.duration === Infinity,
         playbackRate: onTimeline ? onTimeline.playbackRate : (el?.playbackRate ?? 1),
         hasVideo: !!el && el.tagName === "VIDEO" && el.videoWidth > 0,
         actions: [...actions.keys()],
@@ -560,7 +561,7 @@
     m.addEventListener("pause", onRemoved);
     m.addEventListener("emptied", onRemoved);
   };
-  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "seeked", "ratechange", "loadedmetadata"];
+  const mediaEvents = ["play", "playing", "pause", "ended", "volumechange", "emptied", "seeked", "ratechange", "loadedmetadata", "durationchange"];
   for (const e of mediaEvents) document.addEventListener(e, onMediaEvent, true);
   const detachedMediaWatchers = [];
   const play = HTMLMediaElement.prototype.play;
@@ -634,9 +635,9 @@
     while (el?.shadowRoot?.pictureInPictureElement) el = el.shadowRoot.pictureInPictureElement;
     return el;
   };
-  const mediaCommandTarget = (action, inPictureInPicture, pick) => {
+  const mediaCommandTarget = (action, inPictureInPicture, pick, timeline) => {
     if (action !== "seekPictureInPictureBy") return { action, el: pick() };
-    if (!inPictureInPicture) return null;
+    if (!inPictureInPicture || (timeline || inPictureInPicture).duration === Infinity) return null;
     return { action: "seekBy", el: typeof inPictureInPicture.currentTime === "number" ? inPictureInPicture : null };
   };
   const reachableMedia = () => [...new Set([...document.querySelectorAll("video,audio"), active, pictureInPictureMedia(document)])].filter((m) => typeof m?.currentTime === "number");
@@ -668,6 +669,7 @@
     timeline.clock = { position, at: performance.now(), advancing: session.playbackState !== "paused" };
   };
   const seekByCall = (seconds, el, registered, timeline) => {
+    if ((timeline || el)?.duration === Infinity) return null;
     if (registered(seconds >= 0 ? "seekforward" : "seekbackward")) return seconds >= 0 ? ["seekforward", { seekOffset: seconds }] : ["seekbackward", { seekOffset: -seconds }];
     const within = (position, duration) => ({ seekTime: Math.max(0, Math.min(duration || Infinity, position + seconds)) });
     if (registered("seekto")) {
@@ -770,7 +772,7 @@
       return;
     }
     if (asked === "report") return refreshNowPlaying();
-    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
+    const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]), timeline);
     if (!target) return;
     const { action, el } = target;
     const call = (name, details) => {
@@ -2433,6 +2435,7 @@
       return (o) => apply(get, o, []);
     };
     const withCommand = getterOf(MouseEvent.prototype, "metaKey");
+    const withControl = getterOf(MouseEvent.prototype, "ctrlKey");
     const cancelable = getterOf(Event.prototype, "cancelable");
     const prevented = getterOf(Event.prototype, "defaultPrevented");
     const deltaY = getterOf(WheelEvent.prototype, "deltaY");
@@ -2441,6 +2444,8 @@
     const unlisten = EventTarget.prototype.removeEventListener;
     const blocking = { passive: false };
     let armed = false;
+    let controlHeld = false;
+    const isPinch = (e) => withControl(e) && !controlHeld;
     const disarm = () => {
       if (!armed) return;
       armed = false;
@@ -2448,6 +2453,7 @@
     };
     const onCommandWheel = guard((e) => {
       if (!withCommand(e)) return disarm();
+      if (isPinch(e)) return;
       const dy = deltaY(e);
       if (!dy) return;
       const handled = prevented(e) || !cancelable(e);
@@ -2456,6 +2462,7 @@
     });
     handlers.commandWheel = (message) => {
       if (!(message && message.armed)) return disarm();
+      controlHeld = !!message.control;
       if (armed) return;
       armed = true;
       apply(listen, window, ["wheel", onCommandWheel, blocking]);
@@ -2620,6 +2627,12 @@
     "translate",
     "top",
     "height",
+    "width",
+    "background-position",
+    "background-position-x",
+    "background-position-y",
+    "background-size",
+    "object-position",
   ]);
   const bandWidth = () => (document.documentElement && document.documentElement.clientWidth) || innerWidth;
   const isBand = (el, width) => {
@@ -2646,11 +2659,27 @@
   let nonBandScrollers = new WeakMap();
   let bandScrollers = new WeakSet();
   let sampledBandElements = new Set();
+  const boxOf = (el) => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return [left, top, width, height].map((n) => Math.round(n)).join(" ");
+  };
   const bandAt = (x, width, page, pinnedOnly, sampled) => {
     const layers = [];
     let translucentPinned = false;
+    let underPicture = "";
     for (const el of document.elementsFromPoint(x, BAND_PROBE_Y)) {
-      if (el === document.body || el === document.documentElement) break;
+      if (el === document.body || el === document.documentElement) {
+        for (const root of layers.length ? [] : [document.body, document.documentElement]) {
+          const rs = getComputedStyle(root);
+          const rc = parse(rs.backgroundColor);
+          if (rc && rc.a > 0) break;
+          if (rs.backgroundImage && rs.backgroundImage !== "none") {
+            underPicture = [rs.backgroundImage, rs.backgroundPosition, rs.backgroundSize, boxOf(root), innerHeight].join("|");
+            break;
+          }
+        }
+        break;
+      }
       if (!isBand(el, width)) continue;
       const cs = getComputedStyle(el);
       const opacity = +cs.opacity;
@@ -2660,7 +2689,14 @@
       const painted = !!c && c.a > 0;
       const picture = !painted && (replaced || (!!cs.backgroundImage && cs.backgroundImage !== "none"));
       if (!painted && !picture) continue;
-      if (picture) break;
+      if (picture) {
+        if (!layers.length) {
+          const source = (replaced && (el.currentSrc || el.src)) || (cs.backgroundImage !== "none" && cs.backgroundImage) || el.localName;
+          underPicture = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(el), String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
+        }
+        sampled.add(el);
+        break;
+      }
       const a = c.a * (opacity >= 0 && opacity < 1 ? opacity : 1);
       const pinned = !layers.length && (pinnedOnly || a < 1) && isPinned(el);
       if (pinnedOnly && !layers.length && !pinned) break;
@@ -2671,7 +2707,7 @@
     }
     let color = page;
     for (let i = layers.length - 1; i >= 0; i--) color = blend(layers[i], color);
-    return { color, translucentPinned };
+    return { color, translucentPinned, picture: underPicture };
   };
   const bandColor = () => {
     const width = bandWidth();
@@ -2683,9 +2719,11 @@
     let winner = null;
     let most = 0;
     let translucentPinned = false;
+    const pictures = [];
     for (const x of xs) {
       const sample = bandAt(x, width, page, scrolled, sampled);
       if (sample.translucentPinned) translucentPinned = true;
+      if (sample.picture) pictures.push(sample.picture);
       const key = hex(sample.color);
       const count = (votes.get(key) || 0) + 1;
       votes.set(key, count);
@@ -2701,7 +2739,9 @@
       }
     }
     const root = hex(page);
-    return { color: (votes.get(root) || 0) >= most ? root : winner, root, translucentPinned };
+    const color = (votes.get(root) || 0) >= most ? root : winner;
+    const picture = !scrolled && color === root && pictures.length * 2 > xs.length ? [...new Set(pictures)].join(" ") : "";
+    return { color, root, translucentPinned, picture };
   };
   let lastTheme;
   let hasTranslucentPinned = false;
@@ -2709,13 +2749,13 @@
   const reportTheme = guard(() => {
     if (!document.documentElement || !document.body) return;
     scrolledPastTop = window.scrollY > 0;
-    const { color, root, translucentPinned } = bandColor();
+    const { color, root, translucentPinned, picture } = bandColor();
     hasTranslucentPinned = translucentPinned;
     const source = color === root ? "background" : "header";
-    const key = color + source;
+    const key = color + source + picture;
     if (key === lastTheme) return;
     lastTheme = key;
-    send("theme", { color, source });
+    send("theme", picture ? { color, source, picture: true } : { color, source });
   });
   let themeQueued = false;
   let pageThemeQueued = false;
@@ -2746,11 +2786,65 @@
   const themeChanged = (records) => {
     if (themeTouched(records)) queuePageTheme();
   };
+  const STYLE_THEME_GAP_MS = 250;
+  let styleThemeQueued = false;
+  const queueStyleTheme = () => {
+    if (styleThemeQueued) return;
+    styleThemeQueued = true;
+    after(
+      () =>
+        whenIdle(() => {
+          styleThemeQueued = false;
+          queueTheme();
+        }),
+      STYLE_THEME_GAP_MS,
+    );
+  };
+  const holdsStyles = (node) => !!node && (node.localName === "style" || node.localName === "link");
+  let styleObserver = null;
+  const styleLoaded = (e) => e.isTrusted && queueStyleTheme();
+  const watchLoad = (node) => apply(nativeAddListener, node, ["load", styleLoaded]);
+  const watchStyles = (node) => {
+    for (const part of node.localName === "head" ? node.querySelectorAll("style, link") : [node]) watchLoad(part);
+    styleObserver.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["media", "href", "rel", "disabled"] });
+  };
+  const watchParent = (parent) => {
+    styleObserver.observe(parent, { childList: true });
+    for (const node of parent.children) if (holdsStyles(node)) watchStyles(node);
+  };
+  let pageObserver = null;
+  const watchPage = (el) => pageObserver.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+  const pagePart = (r, node) => r.target === document.documentElement && (node.localName === "head" || node.localName === "body");
+  const stylesChanged = guard((records) => {
+    let touched = false;
+    for (const r of records) {
+      const inPage = r.target === document.documentElement || r.target === document.body;
+      if (holdsStyles(r.target) || (r.type === "characterData" && holdsStyles(r.target.parentNode))) touched = true;
+      for (const node of r.addedNodes || []) {
+        if (!holdsStyles(node) && !pagePart(r, node)) continue;
+        touched = true;
+        if (node.localName === "body") {
+          watchPage(node);
+          watchParent(node);
+        } else if (inPage) watchStyles(node);
+        else watchLoad(node);
+      }
+      for (const node of r.removedNodes || []) if (holdsStyles(node) || pagePart(r, node)) touched = true;
+    }
+    if (touched) queueStyleTheme();
+  });
+  const startStyleTheme = () => {
+    addEventListener("focus", (e) => e.isTrusted && queueStyleTheme());
+    document.addEventListener("visibilitychange", (e) => e.isTrusted && !document.hidden && queueStyleTheme());
+    styleObserver = new NativeMutationObserver(stylesChanged);
+    if (document.head) watchStyles(document.head);
+    for (const parent of [document.documentElement, document.body]) if (parent) watchParent(parent);
+  };
   const startTheme = () => {
     reportTheme();
-    const observer = new NativeMutationObserver(themeChanged);
-    for (const el of [document.documentElement, document.body])
-      if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+    pageObserver = new NativeMutationObserver(themeChanged);
+    guard(startStyleTheme)();
+    for (const el of [document.documentElement, document.body]) if (el) watchPage(el);
     for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
   const THEME_FIRST_PAINT_WAIT_MS = 100;
@@ -3187,6 +3281,7 @@
   let smallScrollers = new WeakMap();
   let lastWheelAt = -1e9;
   const noteWheel = (e) => {
+    if (!e.isTrusted) return;
     const now = performance.now();
     if (now - lastWheelAt > WHEEL_GESTURE_GAP_MS) smallScrollers = new WeakMap();
     lastWheelAt = now;

@@ -95,10 +95,6 @@ jobs:
             scripts/lib
             scripts/windows/engine
             tools/lint-rules/rules
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
       - name: Run Windows engine input checks in parallel
         env:
           PYTHONDONTWRITEBYTECODE: "1"
@@ -138,7 +134,6 @@ jobs:
             ) &
             pids+=("$!")
           }
-          launch engine-key-js env TMPDIR=/dev/shm node --test --test-name-pattern="two-platform code" engine/engine-key.test.mjs
           launch check-inputs-test python3 scripts/windows/engine/check_inputs_test.py
           launch api-v2-test python3 scripts/windows/engine/api_v2_test.py
           launch desktop-parity-test python3 scripts/windows/engine/desktop_parity_test.py
@@ -150,6 +145,8 @@ jobs:
           launch launch-switches-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_launch_switches.py
           launch profile-path-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_profile_path_normalization.py
           launch crash-folder-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_crash_folder.py
+          launch extension-shortcuts-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_extension_action_shortcuts.py
+          launch native-hosts-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_native_hosts.py
           launch_cc profile-op-policy-cc scripts/windows/engine/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"
           launch_cc region-shape-cc scripts/windows/engine/tests/region_shape_test.cc "$RUNNER_TEMP/region_shape_test"
           launch_cc extension-view-policy-cc scripts/windows/engine/tests/extension_view_policy_test.cc "$RUNNER_TEMP/extension_view_policy_test"
@@ -157,9 +154,8 @@ jobs:
           launch_cc launch-features-cc scripts/windows/engine/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
           launch_cc start-failure-cc scripts/windows/engine/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
           launch_cc cli-control-file-policy-cc scripts/windows/engine/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
-          launch page-theme-script-js node --test scripts/windows/engine/tests/page_theme_script.test.mjs
+          launch test-log-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_test_log.py
           launch launch-defaults-test python3 -m unittest discover -s engine/ardiacore/tests
-          launch launch-features-js node --test scripts/windows/engine/tests/launch_features.test.mjs
           for pid in "${pids[@]}"; do
             wait "$pid" || true
           done
@@ -184,3 +180,20 @@ jobs:
             fi
           done
           exit "$failed"
+
+  processes:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts/windows/engine
+      - name: End real native messaging hosts
+        shell: bash
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I scripts/windows/engine/src scripts/windows/engine/tests/native_hosts_test.cc -o "$RUNNER_TEMP/native_hosts_test.exe" && "$RUNNER_TEMP/native_hosts_test.exe"

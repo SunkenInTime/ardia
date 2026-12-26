@@ -3,6 +3,8 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::runs::Runs;
+use super::window::Window;
+use crate::choice::{CRASH_CURSOR, crashes_count_from};
 use crate::consent::still_valid;
 
 use super::dump_scan::event_id;
@@ -17,11 +19,11 @@ pub fn report_new(
     consent: Option<&Consent>,
     context: &dyn Fn(&Report) -> Map<String, Value>,
 ) -> usize {
-    let Some(since) = sharing_since(client) else {
+    let Some(window) = sending_window(client) else {
         return 0;
     };
-    let since = since as f64;
-    let mut reports = read_since(dir, since, owner, &Runs::of(client.data_dir()));
+    let since = window.written_after as f64;
+    let mut reports = read_since(dir, window, owner, &Runs::of(client.data_dir()));
     layout::restore(client, &mut reports, consent);
     let epoch = consent.map(Consent::epoch).unwrap_or_default();
     let outgoing: Vec<Outgoing> = reports
@@ -42,25 +44,23 @@ pub fn report_new(
     let latest = refused
         .first()
         .map_or(latest, |report| latest.min(report.file_time - 1.0));
-    let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
+    let floor = client.saved_number(CRASH_CURSOR).unwrap_or(0) as f64;
     if latest > floor {
         client.save_after_queued_events(Map::from_iter([(
-            "crashCursor".to_owned(),
+            CRASH_CURSOR.to_owned(),
             json!(latest as i64),
         )]));
     }
     sent.accepted
 }
 
-pub(super) fn sharing_since(client: &Client) -> Option<i64> {
-    let since = client.saved_number("crashCursor");
-    if since.is_none() {
-        client.save_fields(Map::from_iter([(
-            "crashCursor".to_owned(),
-            json!(now_ms()),
-        )]));
-    }
-    since
+pub(super) fn sending_window(client: &Client) -> Option<Window> {
+    let mut window = None;
+    client.save_from(|saved| {
+        window = Window::read(|field| saved.number(field));
+        window.is_none().then(|| crashes_count_from(now_ms()))
+    });
+    window
 }
 
 pub(super) struct Outgoing<'a> {
@@ -83,6 +83,9 @@ pub(super) fn send(
     let now = now_ms();
     let mut sent = Sent::default();
     for Outgoing { report, uuid } in reports {
+        if consent.is_some() && !still_valid(consent) {
+            break;
+        }
         let (mut props, raw) = properties(report, now);
         props.extend(context(report));
         let accepted = client.capture(
@@ -99,7 +102,7 @@ pub(super) fn send(
         );
         if accepted {
             sent.accepted += 1;
-        } else if still_valid(consent) {
+        } else if consent.is_some() {
             break;
         }
         sent.settled += 1;

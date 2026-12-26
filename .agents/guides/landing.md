@@ -37,37 +37,35 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      That never exempts a change under golden rules 3 to 5, which the gate doesn't check: see `ui-approved` under
      [Opt-in, holds and waivers](#opt-in-holds-and-waivers);
    - Vouch labelled the author `vouch:trusted`;
-   - Codex (`chatgpt-codex-connector`) reviewed the head: its review summary comment reads completed on the head
-     commit with no unresolved findings (or the PR has `codex-waived`). `gate.serve()` polls Codex on waiting `land` PRs
-     every minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later.
-     That summary can stay on running after the review ended (#13398). Once Codex has said nothing for 15 minutes the gate
-     says so: comment `@codex review` again, unless a maintainer chose another review
-     ([waivers](#opt-in-holds-and-waivers)). Codex's own result comment never counts, because it names only the first
-     ten characters of the commit;
-     CodeRabbit and Greptile checks are advisory: pending, failed or rate-limited, they never block the gate;
+   - CodeRabbit (`coderabbitai`) reviewed the head cleanly (`SUCCESS`, `NEUTRAL`, or `SKIPPED` with `No files to review`)
+     with zero unresolved CodeRabbit review threads (an already-completed clean Codex review on the head, or `ai-review-waived`
+     / `codex-waived`, also satisfies the AI review). `gate.serve()` polls checks and threads on waiting `land` PRs every
+     minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later. If CodeRabbit is paused, skipped by
+     config/labels, cancelled, failed, or left unresolved threads, comment `@coderabbitai review` or resolve its threads;
+     Greptile checks are advisory and never block the gate;
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
-   - `Merge check` ran on this head and passed: while the PR carries `land`, `.github/workflows/merge-check.yml` merges
-     its head into the current `main` and runs the repository-wide rule tests either side changed (#13594). Each push
-     and each label change runs it again; if it doesn't start, remove `land` and add it again. GitHub starts no PR
-     workflow while the PR has a merge conflict, so resolve that first. A stacked PR is tested against `main` too, so
-     moving it to `main` later never lands an untested head. The workflow leaves out `edited`, because a run skipped for
-     a text edit would hide a failed one. It doesn't compile Rust, and `main` can still move before you merge. A PR that
-     edits `scripts/agent/merge-check.mjs` or this workflow is judged by its own version, so whoever adds `land` must
-     read those files. A PR that had `land` before this check existed waits forever: remove `land` and add it again, or
-     push. A stacked PR whose base is older than this check can't start it either way: merge `main` into the stack
-     first, or wait until its base has landed and the PR targets `main`, then do the same;
    - When several open PRs share a head, they share the strictest verdict.
-   - One job writes every verdict (the `land-gate` concurrency group), so two reads can't race and leave an old green.
-     `Land` starts on `pull_request_target`, its 15-minute schedule, or `workflow_dispatch` (including wake dispatches
-     from the PR shepherd when a PR's verdict drifted or stayed pending after a 50-minute session). It does not subscribe
-     to `workflow_run`, `check_run`, or `issue_comment`, avoiding per-check run storms while `gate.serve()` already sweeps
-     every PR labelled `land` and every PR updated since its last pass once a minute while one of them waits (for up to
-     50 minutes). An event GitHub cancels because a newer one replaced it loses nothing: the run that replaced it reads
-     the same PRs.
-     A run that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled `Land / evaluate` on a
-     head means only that, and one still running may be serving other PRs: read the `Land gate` check instead.
+   - The gate never asks for an up-to-date branch (#16252): a green PR merges without another run on today's `main`.
+     Two green PRs can still break `main` together; whoever merges fixes that forward. The `Merge check` workflow is now
+     manual, for a PR you suspect clashes: `gh workflow run merge-check.yml -f sha=<full head SHA>` merges that commit
+     into the current `main` and runs the repository-wide rule tests either side changed. It runs the commit's code, so
+     read it first. The gate ignores the runs it left on older PRs, whatever they say.
+   - `Land` has two jobs that write verdicts. `evaluate` runs on each `pull_request_target` event and judges only that
+     PR's head. Its concurrency group is per PR, so PRs never wait for each other, and a newer event on a PR replaces
+     the one still running. When GitHub's API limit is used up it waits up to 20 minutes for the reset and judges the
+     head then, holding up no other PR. `sweep` runs on the 15-minute schedule and on `workflow_dispatch` (the PR shepherd
+     dispatches it when a PR's verdict drifted or still waits and no sweep is active). It alone notices a check or a
+     Codex review that finished: once a minute while a PR waits, for up to 50 minutes, `gate.serve()` lists every PR
+     labelled `land` and every PR updated since its last pass, and reads in full only those whose checks, comments,
+     threads, head or base changed, or that it last read 10 minutes ago. It pauses while the GraphQL budget is low.
+     `Land` does not subscribe to `workflow_run`, `check_run` or `issue_comment`, which avoids a run for every finished
+     check.
+     The two jobs can judge one head at once, so after writing a green the gate reads the head again and replaces the
+     green if a `hold`, a failure or anything else arrived meanwhile.
+     A sweep that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled
+     `Land / evaluate` on a head means only that a newer event replaced it: read the `Land gate` check instead.
 3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
    merges it with `gh pr merge <pr> --squash --match-head-commit <head>`, naming the head the gate checked.
 4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
@@ -94,14 +92,14 @@ or calls a script other than its reviewed entry point.
 - `land`: the author's opt-in. Without it the Land gate fails and the shepherd leaves the PR alone (no stall note,
   no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it.
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
-- `codex-waived`: land without a passing Codex review of the head. Use it in one of two cases:
-  - Codex skipped the head, failed to run or is down, and no maintainer chose another review;
-  - a maintainer asks for another review instead, for example because `@codex review` would use their own Codex plan.
+- `ai-review-waived` (or legacy `codex-waived`): land without a passing AI review of the head. Use it in one of two cases:
+  - CodeRabbit skipped the head, failed to run or is down, and no maintainer chose another review;
+  - a maintainer asks for another review instead.
     The label comes last, once all three hold: a reviewer who didn't write the change (another agent or a person) read
     this head, its real findings are fixed, and the PR's description or a comment on it says who reviewed which commit
     and what they found. Before merging, whoever merges checks that this note names the exact head they merge. The
     gate can't: the label stays on after any push, the shepherd's included, and a new head needs its own review and
-    note. While that review is pending, don't comment `@codex review`. For this case, an agent adds the label only
+    note. For this case, an agent adds the label only
     when a maintainer tells it to in chat.
 
   A leftover `greptile-waived` label does nothing.
@@ -133,7 +131,7 @@ visual proof in the description) and GitHub's rendered HTML description (`bodyHT
 description re-checks it. A file list GitHub can't page to the end (no cursor, a cursor that doesn't move, or a
 changed total count) waits instead of passing.
 
-- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust; `apps/browser/src/components/**`;
+- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust;
   `apps/iphone` and `apps/android` source, layouts and images; `apps/site/src/**` pages, components,
   styles, scripts and assets; `packages/shaders` `src` (except generated native types), `assets` and `windows`
   source, pages and images. Android XML counts only under UI resource directories (`res/layout*`, `drawable*`,
@@ -165,7 +163,7 @@ and reads `board.json`'s `generatedAt`, the time `scripts/agent/land` measures. 
 the shepherd (`.github/land/nudge.cjs`). The job holds only `actions: write` and `contents: read`, checks out only the
 default branch and reads no pull request data. It nudges only the shepherd; the shepherd in turn dispatches `land.yml`
 for a head if any PR's live verdict disagrees with its written `Land gate` check or stays pending with no active `Land`
-run. The nudge needs pull
+sweep (a per-PR `evaluate` run doesn't count as one). The nudge needs pull
 request activity, so during a quiet stretch with no PR events the board can still age until the schedule fires.
 
 - **Landed bases.** A PR whose base branch already landed in `main` is retargeted to `main`.
@@ -183,8 +181,16 @@ request activity, so during a quiet stretch with no PR events the board can stil
   App token so CI runs on it, and leaves a note: pull before your next push (`git pull --no-rebase`).
 - **Stalled PRs.** A team PR that has been quiet for 30 minutes and isn't landing gets the `stalled` label and one
   note naming every reason. Both go away once nothing holds it.
+- **Cache prunes.** When GitHub's Actions cache passes 7.5 GB it dispatches `caches.yml`, then waits 30 minutes before
+  the next dispatch, since a prune stops just under the same 7.5 GB. Past 8.5 GB it dispatches on every run. The time of the
+  last dispatch is `state.cachePruneAt` in `board.json`, so the wait costs no API call.
+- **Windows app cache.** When `main` hasn't saved the x64 app cache for 45 minutes it dispatches `windows.yml` with
+  `build=x64-app` (`.agents/guides/ci-runners.md`). Its last dispatch is `state.windowsAppBuildAt` in `board.json`,
+  and it also reads the workflow's own run history first, in case that write failed.
 - **The PR board.** It writes `board.json` to the `pr-board` branch: each PR updated in the last 3 days, with its
   head, Land gate verdict and reasons, open threads, conflicts, auto-merge and stalled reasons.
+  A PR that isn't queued and hasn't changed keeps its entry without being read again, and a low GraphQL budget leaves
+  the whole board, `generatedAt` included, as it was (`.agents/guides/ci-api-budget.md`).
   `scripts/agent/land --board` lists what's stuck. Run the workflow with `dry_run` to see what it would do.
 
 ## API budget

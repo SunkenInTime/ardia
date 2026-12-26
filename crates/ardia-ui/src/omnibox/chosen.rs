@@ -4,8 +4,13 @@ use serde_json::{Map, Value, json};
 
 pub const SUGGESTION_CHOSEN_EVENT: &str = "suggestion_chosen";
 
+pub(crate) struct CopyFailed;
+
 impl super::CommandPanel {
-    pub(crate) fn copy_highlighted_url(&self, cx: &mut gpui::App) -> Option<Toast> {
+    pub(crate) fn copy_highlighted_url(
+        &self,
+        cx: &mut gpui::App,
+    ) -> Option<Result<Toast, CopyFailed>> {
         if !self.is_open() || self.typed.trim().is_empty() {
             return None;
         }
@@ -17,18 +22,21 @@ impl super::CommandPanel {
             return None;
         }
         let text = ardia_state::omnibox::url::clean_url(url);
-        let message = if text != *url {
+        let cleaned = text != *url;
+        if !cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)) {
+            return Some(Err(CopyFailed));
+        }
+        let message = if cleaned {
             ardia_telemetry::counts::count("url_copies_cleaned");
             crate::popovers::menu_items::copied_link_message(url)
         } else {
             crate::i18n::t("Copied URL")
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         ardia_telemetry::counts::count("url_copies");
-        Some(crate::popovers::toast::copied(
+        Some(Ok(crate::popovers::toast::copied(
             message,
             crate::sidebar::motion_clock::now_ms(),
-        ))
+        )))
     }
 }
 

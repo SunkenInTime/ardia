@@ -1,6 +1,7 @@
 use super::common::reloaded;
 use super::*;
 use ardia_state::closed::ClosedTab;
+use ardia_state::model::PageKind;
 use ardia_state::tabs::Tab;
 use ardia_state::{PageUpdate, WindowId};
 
@@ -52,6 +53,15 @@ fn assert_pages_kept(before: &BrowserState, after: &BrowserState) {
             .any(|t| t.pin_key() == pin.pin_key() && t.url == pin.url);
         let listed = after.closed.tabs.iter().any(|e| same_page(e, pin, after));
         assert!(shown || listed, "{} is lost", pin.url);
+    }
+}
+
+fn assert_replaced_pages_kept(before: &BrowserState, after: &BrowserState) {
+    let shows_its_own = |t: &&Arc<Tab>| !matches!(t.page.kind, PageKind::Frozen { .. });
+    for pin in copies(before).into_iter().filter(shows_its_own) {
+        let open = after.tabs.values().any(|t| t.url == pin.url);
+        let listed = after.closed.tabs.iter().any(|e| e.tab.url == pin.url);
+        assert!(open || listed || pin.url == HOME, "{} is lost", pin.url);
     }
 }
 
@@ -110,6 +120,9 @@ pub(super) fn check(before: &BrowserState, step: &Step, after: &BrowserState) {
                 assert_entries_kept(before, after);
                 assert_pages_kept(before, after);
                 assert_new_entries(before, after);
+                if !matches!(action.as_ref(), Action::SleepTabs { .. }) {
+                    assert_replaced_pages_kept(before, after);
+                }
             }
             Action::ReopenClosed { .. } | Action::RestoreClosed { .. } => {
                 assert_restored(before, after);

@@ -173,11 +173,14 @@ struct DeepLinkRoutingTests {
       asked.append(id)
       return (try? core.apply(.open(url: "https://restored.example/", isPrivate: false, fromAnotherApp: false), nowMs: 9)) != nil
     }
+    var followed: [String?] = []
+    model.followSpace = { id, _ in followed.append(id) }
     model.send(.present(.archive))
     try open("ardiarust://tab/archived-7?sig=secret")
     await backgroundWorkFinished()
     #expect(model.shell.sheet == nil)
     #expect(asked == ["ARCHIVED-7"])
+    #expect(followed.last == .some(model.selectedTab?.id))
     #expect(model.selectedTab?.url == "https://restored.example/")
     #expect(model.shell.surface == .browsing)
   }

@@ -7,6 +7,8 @@ use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use crate::host_data::MediaCapture;
 use serde_json::Value;
 
+use super::skip::Skips;
+
 pub const SKIP_SECONDS: f64 = 15.0;
 const RESUME_SEEK_MIN_SECONDS: f64 = 5.0;
 const MAX_TEXT: usize = 1024;
@@ -38,6 +40,7 @@ pub struct NowPlaying {
     pub controllable: bool,
     pub looping: bool,
     pub volume: Option<f64>,
+    pub skips: Skips,
 }
 
 fn clipped(value: Option<&Value>, max: usize) -> Option<String> {
@@ -64,7 +67,7 @@ impl NowPlaying {
             Some("paused") => Playback::Paused,
             _ => Playback::None,
         };
-        let actions = fields
+        let actions: Vec<String> = fields
             .get("actions")
             .and_then(Value::as_array)
             .map(|list| {
@@ -76,14 +79,16 @@ impl NowPlaying {
                     .collect()
             })
             .unwrap_or_default();
+        let duration = finite(fields.get("duration")).filter(|d| *d >= 0.0);
         Some(NowPlaying {
+            skips: Skips::of(fields.get("endless"), duration, &actions),
             title: clipped(fields.get("title"), MAX_TEXT).unwrap_or_default(),
             artist: clipped(fields.get("artist"), MAX_TEXT).unwrap_or_default(),
             album: clipped(fields.get("album"), MAX_TEXT).unwrap_or_default(),
             artwork: clipped(fields.get("artwork"), MAX_ARTWORK),
             playback,
             position: finite(fields.get("position")).unwrap_or(0.0).max(0.0),
-            duration: finite(fields.get("duration")).filter(|d| *d >= 0.0),
+            duration,
             rate: finite(fields.get("playbackRate")).unwrap_or(1.0),
             timestamp: finite(fields.get("timestamp")).unwrap_or(0.0),
             has_video: fields
@@ -799,18 +804,8 @@ impl MediaBook {
                     MediaCommand::Next
                 }
             }
-            MediaAction::Back | MediaAction::Ahead => {
-                let seconds = if action == MediaAction::Back {
-                    -SKIP_SECONDS
-                } else {
-                    SKIP_SECONDS
-                };
-                let limit = session.now.duration.unwrap_or(f64::INFINITY);
-                session.now.position =
-                    (session.now.position_at(now_ms) + seconds).clamp(0.0, limit.max(0.0));
-                session.now.timestamp = now_ms;
-                MediaCommand::SeekBy(seconds)
-            }
+            MediaAction::Back => super::skip::by(&mut session.now, -SKIP_SECONDS, now_ms)?,
+            MediaAction::Ahead => super::skip::by(&mut session.now, SKIP_SECONDS, now_ms)?,
         })
     }
 

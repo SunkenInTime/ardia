@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./lib/scratch-git.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const framework = "Chromium Framework.framework";

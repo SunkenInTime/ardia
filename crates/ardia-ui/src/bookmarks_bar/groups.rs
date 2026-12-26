@@ -23,9 +23,7 @@ fn opens(url: &str) -> bool {
 }
 
 pub fn makes_group(tree: &BookmarkTree, folder: &BookmarkId) -> bool {
-    edits::folder_links(tree, folder.as_str())
-        .iter()
-        .any(|(url, _)| opens(url))
+    edits::folder_has_link(tree, folder.as_str(), opens)
 }
 
 pub fn restorable_arc_holder(tree: &BookmarkTree, folder: &BookmarkId) -> bool {

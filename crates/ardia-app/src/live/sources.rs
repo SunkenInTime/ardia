@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ardia_state::live::documents::{
-    CONFLUENCE_CQL, DRIVE_QUERY, map_bitbucket, map_confluence, map_drive, map_notion,
+    CONFLUENCE_CQL, DRIVE_QUERY, map_bitbucket, map_confluence, map_drive_reply, map_notion,
     notion_search_body,
 };
 use ardia_state::live::github::{
@@ -868,7 +868,7 @@ impl GithubClient {
     fn active_token(
         &mut self,
         fetch: GithubFetch<'_>,
-        expected_gen: Option<u64>,
+        expected_gen: u64,
     ) -> Result<(String, u64), LiveError> {
         let GithubFetch {
             auth,
@@ -880,7 +880,7 @@ impl GithubClient {
         let (generation, mut tokens) = {
             let mut guard = auth.lock();
             let generation = guard.generation;
-            if expected_gen.is_some_and(|want| generation != want) {
+            if generation != expected_gen {
                 return Err(LiveError::new(LiveErrorKind::SignedOut, "Not signed in"));
             }
             let tokens = match guard.flush_pending_save(net)? {
@@ -1060,7 +1060,7 @@ impl GithubClient {
     fn listing(
         &mut self,
         net: &Net,
-        stored: Option<(&Mutex<GithubAuth>, &LiveState, u64)>,
+        stored: (&Mutex<GithubAuth>, &LiveState, u64),
         interactive: bool,
         now: i64,
     ) -> Result<Listing, LiveError> {
@@ -1074,7 +1074,7 @@ impl GithubClient {
         let search = gh::search_query();
         let authored = self.graphql(
             net,
-            stored,
+            Some(stored),
             interactive,
             elapsed_from(now, started),
             &search,
@@ -1082,7 +1082,7 @@ impl GithubClient {
         )?;
         let review = self.graphql(
             net,
-            stored,
+            Some(stored),
             interactive,
             elapsed_from(now, started),
             &search,
@@ -1090,7 +1090,7 @@ impl GithubClient {
         )?;
         let direct = self.graphql(
             net,
-            stored,
+            Some(stored),
             interactive,
             elapsed_from(now, started),
             &gh::direct_query(),
@@ -1108,7 +1108,7 @@ impl GithubClient {
     fn ensure_details(
         &mut self,
         net: &Net,
-        stored: Option<(&Mutex<GithubAuth>, &LiveState, u64)>,
+        stored: (&Mutex<GithubAuth>, &LiveState, u64),
         interactive: bool,
         now: i64,
         listing: &Listing,
@@ -1153,7 +1153,7 @@ impl GithubClient {
             let read = |client: &mut GithubClient| -> Result<Vec<Value>, LiveError> {
                 let response = client.graphql(
                     net,
-                    stored,
+                    Some(stored),
                     interactive,
                     elapsed_from(now, started),
                     &gh::details_query(),
@@ -1190,63 +1190,23 @@ impl GithubClient {
         folder: &LiveFolder,
         expected_gen: u64,
     ) -> Result<Vec<LiveItem>, LiveError> {
-        self.fetch_folder_stored_inner(fetch, folder, Some(expected_gen))
-    }
-
-    pub fn fetch_folder_stored(
-        &mut self,
-        auth: &Mutex<GithubAuth>,
-        net: &Net,
-        state: &LiveState,
-        folder: &LiveFolder,
-        interactive: bool,
-        now: i64,
-    ) -> Result<Vec<LiveItem>, LiveError> {
-        let fetch = GithubFetch {
-            auth,
-            net,
-            state,
-            interactive,
-            now,
-        };
-        self.fetch_folder_stored_inner(fetch, folder, None)
-    }
-
-    fn fetch_folder_stored_inner(
-        &mut self,
-        fetch: GithubFetch<'_>,
-        folder: &LiveFolder,
-        expected_gen: Option<u64>,
-    ) -> Result<Vec<LiveItem>, LiveError> {
         self.last_held = false;
         let started = std::time::Instant::now();
         let (token, generation) = self.active_token(fetch, expected_gen)?;
         self.token = Some(token);
         self.fetch_folder_inner(
             fetch.net,
-            Some((fetch.auth, fetch.state, generation)),
+            (fetch.auth, fetch.state, generation),
             folder,
             fetch.interactive,
             elapsed_from(fetch.now, started),
         )
     }
 
-    pub fn fetch_folder(
-        &mut self,
-        net: &Net,
-        token: &str,
-        folder: &LiveFolder,
-        interactive: bool,
-        now: i64,
-    ) -> Result<Vec<LiveItem>, LiveError> {
-        self.adopt(token);
-        self.fetch_folder_inner(net, None, folder, interactive, now)
-    }
-
     fn fetch_folder_inner(
         &mut self,
         net: &Net,
-        stored: Option<(&Mutex<GithubAuth>, &LiveState, u64)>,
+        stored: (&Mutex<GithubAuth>, &LiveState, u64),
         folder: &LiveFolder,
         interactive: bool,
         now: i64,
@@ -1286,11 +1246,11 @@ impl GithubClient {
     ) -> Result<HashMap<String, CompletionState>, LiveError> {
         self.last_held = false;
         let started = std::time::Instant::now();
-        let (token, generation) = self.active_token(fetch, Some(expected_gen))?;
+        let (token, generation) = self.active_token(fetch, expected_gen)?;
         self.token = Some(token);
         self.resolve_gone_inner(
             fetch.net,
-            Some((fetch.auth, fetch.state, generation)),
+            (fetch.auth, fetch.state, generation),
             items,
             fetch.interactive,
             elapsed_from(fetch.now, started),
@@ -1300,7 +1260,7 @@ impl GithubClient {
     fn resolve_gone_inner(
         &mut self,
         net: &Net,
-        stored: Option<(&Mutex<GithubAuth>, &LiveState, u64)>,
+        stored: (&Mutex<GithubAuth>, &LiveState, u64),
         items: &[LiveItem],
         interactive: bool,
         now: i64,
@@ -1316,7 +1276,7 @@ impl GithubClient {
         let ids: Vec<&String> = by_id.keys().collect();
         let json = self.graphql(
             net,
-            stored,
+            Some(stored),
             interactive,
             now,
             gh::STATE_QUERY,
@@ -1642,7 +1602,7 @@ pub fn fetch_drive(net: &Net, state: &LiveState, now: i64) -> Result<Vec<LiveIte
         &[("Authorization", bearer(&token))],
         None,
     )?;
-    Ok(map_drive(&json))
+    map_drive_reply(&json)
 }
 
 pub fn account(
@@ -1674,6 +1634,25 @@ mod tests {
             endpoints,
             secrets,
         }
+    }
+
+    fn fetch(
+        client: &mut GithubClient,
+        auth: &Mutex<GithubAuth>,
+        net: &Net,
+        state: &LiveState,
+        folder: &LiveFolder,
+        now: i64,
+    ) -> Result<Vec<LiveItem>, LiveError> {
+        let generation = auth.lock().generation();
+        let fetch = GithubFetch {
+            auth,
+            net,
+            state,
+            interactive: true,
+            now,
+        };
+        client.fetch_folder_for_gen(fetch, folder, generation)
     }
 
     #[test]
@@ -1724,17 +1703,28 @@ mod tests {
             }
         }));
         let net = net_with(&transport, &endpoints, &secrets);
+        assert!(secrets.set("mock:github", "tok"));
+        let auth = Mutex::new(GithubAuth::default());
+        let state = LiveState::default();
+        let generation = auth.lock().generation();
+        let in_background = |now: i64| GithubFetch {
+            auth: &auth,
+            net: &net,
+            state: &state,
+            interactive: false,
+            now,
+        };
         let mut client = GithubClient::default();
         let folder: LiveFolder = serde_json::from_value(json!({"id": "f", "profileId": "p", "kind": "pullRequests", "name": "PRs", "sources": ["github"]})).expect("folder");
         let items = client
-            .fetch_folder(&net, "tok", &folder, false, 0)
+            .fetch_folder_for_gen(in_background(0), &folder, generation)
             .expect("items");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].section, Some(PullRequestSection::Authored));
         let sent = transport.calls.lock().len();
         assert_eq!(sent, 4);
         client
-            .fetch_folder(&net, "tok", &folder, false, 1000)
+            .fetch_folder_for_gen(in_background(1000), &folder, generation)
             .expect("cached");
         assert_eq!(transport.calls.lock().len(), sent);
         assert!(
@@ -1772,7 +1762,10 @@ mod tests {
             client_secret: "s".into(),
         });
         secrets.set("mock:gdrive", &stored);
-        let transport = StubTransport::new(Box::new(|_, url, _| {
+        let seen_urls = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen_in_stub = seen_urls.clone();
+        let transport = StubTransport::new(Box::new(move |_, url, _| {
+            seen_in_stub.lock().push(url.to_owned());
             if url.ends_with("/google/token") {
                 reply(200, json!({"access_token": "new", "expires_in": 60}))
             } else {
@@ -1787,10 +1780,53 @@ mod tests {
         state.config.google_client_id = "cid".into();
         let items = fetch_drive(&net, &state, 1000).expect("drive");
         assert_eq!(items[0].subtitle, "PDF");
+        let files_url = seen_urls
+            .lock()
+            .iter()
+            .find(|u| u.contains("/google/drive/v3/files?"))
+            .cloned()
+            .expect("drive files request");
+        let parsed = Url::parse(&files_url).expect("valid url");
+        let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            params.get("orderBy").map(String::as_str),
+            Some("recency desc")
+        );
+        assert_eq!(params.get("corpora").map(String::as_str), Some("allDrives"));
+        assert_eq!(
+            params.get("includeItemsFromAllDrives").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            params.get("supportsAllDrives").map(String::as_str),
+            Some("true")
+        );
+        assert!(
+            params
+                .get("fields")
+                .is_some_and(|f| f.contains("incompleteSearch") && f.contains("viewedByMeTime"))
+        );
         let saved =
             google_tokens_of(&secrets.get("mock:gdrive").unwrap_or_default()).expect("saved");
         assert_eq!(saved.access_token, "new");
         assert_eq!(saved.expires_at, 61_000);
+        let mut recency_items = ardia_state::live::documents::map_drive(&json!({
+            "files": [
+                {"id": "older-mod-recent-view", "name": "Viewed", "mimeType": "application/pdf", "webViewLink": "https://d/1", "modifiedTime": "2026-01-01T00:00:00Z", "viewedByMeTime": "2026-06-01T00:00:00Z"},
+                {"id": "newer-mod", "name": "Modified", "mimeType": "application/pdf", "webViewLink": "https://d/2", "modifiedTime": "2026-02-01T00:00:00Z"}
+            ]
+        }));
+        assert!(recency_items[0].updated_at < recency_items[1].updated_at);
+        ardia_state::live::order_items(&mut recency_items);
+        assert_eq!(recency_items[0].id, "gdrive:older-mod-recent-view");
+        let partial = StubTransport::new(Box::new(|_, url, _| {
+            assert!(url.contains("/google/drive/v3/files?"));
+            reply(200, json!({"incompleteSearch": true, "files": []}))
+        }));
+        let partial_net = net_with(&partial, &endpoints, &secrets);
+        let err = fetch_drive(&partial_net, &state, 0).expect_err("incompleteSearch must error");
+        assert_eq!(err.kind, LiveErrorKind::Other);
+        assert!(err.message.contains("incomplete search"));
     }
 
     #[test]
@@ -1855,17 +1891,14 @@ mod tests {
         let net = net_with(&transport, &endpoints, &secrets);
         let auth = Mutex::new(GithubAuth::default());
         let mut client = GithubClient::default();
-        client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 500)
-            .expect("proactive renewal");
+        fetch(&mut client, &auth, &net, &state, &folder, 500).expect("proactive renewal");
         assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let saved = github_tokens_of(&secrets.get("mock:github").expect("saved")).expect("tokens");
         assert_eq!(saved.access_token, "ghu_access1");
         assert_eq!(saved.refresh_token.as_deref(), Some("ghr_1"));
 
         *mode.lock() = "retry_401";
-        client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 1_000)
+        fetch(&mut client, &auth, &net, &state, &folder, 1_000)
             .expect("401 renews once and retries");
         assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         let saved2 = github_tokens_of(&secrets.get("mock:github").expect("saved")).expect("tokens");
@@ -1873,9 +1906,7 @@ mod tests {
         assert_eq!(saved2.refresh_token.as_deref(), Some("ghr_2"));
 
         *mode.lock() = "forbid";
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 1_000)
-            .expect_err("403 fails");
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 1_000).expect_err("403 fails");
         assert_eq!(err.kind, LiveErrorKind::SignedOut);
         assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
 
@@ -1889,32 +1920,27 @@ mod tests {
                 client_id: Some("Iv1.cid".into()),
             }),
         );
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 2_000)
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 2_000)
             .expect_err("malformed refresh reply is retryable");
         assert_eq!(err.kind, LiveErrorKind::Other);
 
         *mode.lock() = "transient";
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 2_000)
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 2_000)
             .expect_err("transient OAuth error is retryable");
         assert_eq!(err.kind, LiveErrorKind::Other);
 
         *mode.lock() = "bare_401";
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 2_000)
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 2_000)
             .expect_err("bare 401 without OAuth refusal code is retryable");
         assert_eq!(err.kind, LiveErrorKind::Other);
 
         *mode.lock() = "refuse_400";
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 2_000)
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 2_000)
             .expect_err("HTTP 400 invalid_grant signs out");
         assert_eq!(err.kind, LiveErrorKind::SignedOut);
 
         *mode.lock() = "refuse";
-        let err = client
-            .fetch_folder_stored(&auth, &net, &state, &folder, true, 2_000)
+        let err = fetch(&mut client, &auth, &net, &state, &folder, 2_000)
             .expect_err("refused refresh signs out");
         assert_eq!(err.kind, LiveErrorKind::SignedOut);
 
@@ -1991,20 +2017,17 @@ mod tests {
             let mut client = GithubClient::default();
             std::fs::set_permissions(dir2.path(), std::fs::Permissions::from_mode(0o555))
                 .expect("readonly");
-            let err = client
-                .fetch_folder_stored(&auth2, &net2, &state, &folder, true, 500)
-                .expect_err("save fails");
+            let err =
+                fetch(&mut client, &auth2, &net2, &state, &folder, 500).expect_err("save fails");
             assert_eq!(err.kind, LiveErrorKind::Other);
             assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-            let err2 = client
-                .fetch_folder_stored(&auth2, &net2, &state, &folder, true, 600)
+            let err2 = fetch(&mut client, &auth2, &net2, &state, &folder, 600)
                 .expect_err("retry still fails without re-refreshing");
             assert_eq!(err2.kind, LiveErrorKind::Other);
             assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             std::fs::set_permissions(dir2.path(), std::fs::Permissions::from_mode(0o755))
                 .expect("writable");
-            client
-                .fetch_folder_stored(&auth2, &net2, &state, &folder, true, 700)
+            fetch(&mut client, &auth2, &net2, &state, &folder, 700)
                 .expect("recovers without a second refresh");
             assert_eq!(refresh_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
             let saved =
@@ -2059,7 +2082,7 @@ mod tests {
             scope.run(|| {
                 let net = net_with(&transport_t, &endpoints, &secrets_t);
                 let mut client = GithubClient::default();
-                client.fetch_folder_stored(&auth_t, &net, &state, &folder, true, 500)
+                fetch(&mut client, &auth_t, &net, &state, &folder, 500)
             })
         });
         entered_rx.recv().expect("refresh entered");
@@ -2115,9 +2138,7 @@ mod tests {
             std::fs::set_permissions(dir2.path(), std::fs::Permissions::from_mode(0o555))
                 .expect("readonly");
             assert!(
-                client2
-                    .fetch_folder_stored(&auth2, &net2, &state2, &folder2, true, 500)
-                    .is_err(),
+                fetch(&mut client2, &auth2, &net2, &state2, &folder2, 500).is_err(),
                 "read-only dir fails first save"
             );
             ardia_telemetry::set_sharing(false, ardia_telemetry::SharingSource::Settings, None);
@@ -2125,8 +2146,7 @@ mod tests {
             let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
             std::fs::set_permissions(dir2.path(), std::fs::Permissions::from_mode(0o755))
                 .expect("writable");
-            client2
-                .fetch_folder_stored(&auth2, &net2, &state2, &folder2, true, 600)
+            fetch(&mut client2, &auth2, &net2, &state2, &folder2, 600)
                 .expect("deferred save flushes");
             let counts2 = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
             assert_eq!(

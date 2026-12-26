@@ -50,7 +50,7 @@ mod tests {
     }
 
     #[test]
-    fn command_wheel_passes_through_zero_delta_y_without_cancelling_or_disarming() {
+    fn command_wheel_lets_sideways_scrolls_and_pinches_through_without_disarming() {
         let script_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/page_script.js");
         let harness = r#"
@@ -74,8 +74,9 @@ class Event {
   preventDefault() { if (this._cancelable) this._prevented = true; }
 }
 class MouseEvent extends Event {
-  constructor(init = {}) { super(init); this._meta = !!init.metaKey; }
+  constructor(init = {}) { super(init); this._meta = !!init.metaKey; this._ctrl = !!init.ctrlKey; }
   get metaKey() { return this._meta; }
+  get ctrlKey() { return this._ctrl; }
 }
 class WheelEvent extends MouseEvent {
   constructor(init = {}) { super(init); this._deltaY = init.deltaY ?? 0; }
@@ -91,8 +92,8 @@ const apply = Reflect.apply;
 const guard = (fn) => function () { try { return apply(fn, this, arguments); } catch (e) {} };
 const send = (kind, data) => sent.push({ kind, data });
 runInNewContext(block, { window, handlers, apply, guard, send, Event, MouseEvent, WheelEvent, EventTarget, Object, Reflect });
-const wheel = ({ deltaY, cancelable = true, metaKey = true }) => {
-  const e = new WheelEvent({ deltaY, cancelable, metaKey });
+const wheel = ({ deltaY, cancelable = true, metaKey = true, ctrlKey = false }) => {
+  const e = new WheelEvent({ deltaY, cancelable, metaKey, ctrlKey });
   for (const fn of [...listeners]) fn.call(window, e);
   return e;
 };
@@ -104,6 +105,17 @@ assert.deepEqual(sent, []);
 const vertical = wheel({ deltaY: -24 });
 assert.equal(vertical.defaultPrevented, true);
 assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ kind: "commandWheel", data: { handled: false, dy: -24 } }]);
+sent.length = 0;
+for (let i = 0; i < 20; i++) assert.equal(wheel({ deltaY: -3, ctrlKey: true }).defaultPrevented, false);
+assert.deepEqual(sent, []);
+assert.equal(listeners.size, 1);
+handlers.commandWheel({ armed: true, control: true });
+assert.equal(listeners.size, 1);
+assert.equal(wheel({ deltaY: -24, ctrlKey: true }).defaultPrevented, true);
+assert.equal(sent.length, 1);
+handlers.commandWheel({ armed: true, control: false });
+assert.equal(wheel({ deltaY: -3, ctrlKey: true }).defaultPrevented, false);
+assert.equal(sent.length, 1);
 const plain = wheel({ deltaY: 12, metaKey: false });
 assert.equal(plain.defaultPrevented, false);
 assert.equal(listeners.size, 0);

@@ -2019,6 +2019,67 @@ fn devtools_inspect_methods_answer_through_the_socket() {
     assert!(disabled >= 1, "the styles session turns CSS back off");
 }
 
+#[test]
+fn a_trace_answers_when_it_ends_and_says_so_when_its_tab_closed_first() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://inspect.example").to_string();
+    numbered_sessions(&r.engine, 51);
+    let engine = Arc::downgrade(&r.engine);
+    r.engine
+        .set_service_handler("ac_cli_devtools_send", move |_, args| {
+            let session = args["session"].clone();
+            let ends = args["method"] == "Tracing.end";
+            if let Some(engine) = engine.upgrade() {
+                if ends && session != 52 || args["method"] == "Tracing.start" && session == 52 {
+                    engine.emit(service("cliDevTools", json!({ "session": session, "method": "Tracing.dataCollected", "params": { "value": [{ "name": "RunTask", "ph": "X", "ts": 1, "dur": 90000, "pid": 1, "tid": 1 }] } })));
+                }
+                if ends {
+                    let last = if session == 51 {
+                        json!({ "session": session, "method": "Tracing.tracingComplete", "params": { "dataLossOccurred": true } })
+                    } else {
+                        json!({ "session": session, "closed": "tab-closed" })
+                    };
+                    engine.emit(service("cliDevTools", last));
+                }
+            }
+            Ok(json!({ "result": {} }))
+        });
+    let [ended, cut_short, unread] = r.talk(move |c| {
+        [(); 3].map(|()| {
+            c.call(
+                "devtools.perfTrace",
+                json!({ "tab": tab, "durationMs": 250 }),
+            )
+        })
+    });
+    let told = |reply: &Value| {
+        let result = &reply["result"];
+        (
+            result["complete"].clone(),
+            result["truncated"].clone(),
+            result["counts"]["longTasks"].clone(),
+        )
+    };
+    assert_eq!(
+        told(&ended),
+        (json!(true), json!(true), json!(1)),
+        "{ended}"
+    );
+    assert_eq!(
+        told(&cut_short),
+        (json!(false), json!(false), json!(1)),
+        "{cut_short}"
+    );
+    assert_eq!(
+        error(&unread),
+        (
+            "failed".into(),
+            "The trace didn't finish in time, so there's nothing to analyse.".into()
+        )
+    );
+}
+
 fn open_background(r: &Running, window: &WindowId, url: &str) -> TabId {
     let outcome = r
         .app

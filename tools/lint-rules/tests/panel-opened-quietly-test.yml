@@ -1,0 +1,14 @@
+id: panel-opened-quietly
+valid:
+  - "fn f(c: &App, window: WindowId) { let _ = c.dispatch_action(Action::SetPopover { window, popover: Some(Popover::Downloads) }); }"
+  - "fn f(c: &App, window: WindowId) { c.dispatch_quietly(Action::SetPopover { window, popover: None }); }"
+  - "fn f(c: &App, window: WindowId) { c.dispatch_quietly(ardia_state::Action::SetCommandBar { window, state: ardia_state::windows::CommandBarState::default() }); }"
+  - "fn f(c: &App, window: WindowId, state: CommandBarState) { let _ = c.dispatch_action(Action::SetCommandBar { window, state }); }"
+  - "fn f(c: &App, tab: TabId) { c.dispatch_quietly(Action::ActivateTab { tab }); }"
+invalid:
+  - "fn f(c: &App, window: WindowId) { c.dispatch_quietly(Action::SetPopover { window, popover: Some(Popover::Downloads) }); }"
+  - "fn f(c: &App, window: WindowId, popover: Option<Popover>) { c.dispatch_quietly(Action::SetPopover { window, popover }); }"
+  - "fn f(c: &App, window: WindowId, next: Option<Popover>) { let opened = c.dispatch_quietly(ardia_state::Action::SetPopover { window: window.clone(), popover: next }); }"
+  - "fn f(c: &App, window: WindowId) { c.dispatch_quietly(Action::SetCommandBar { window, state: CommandBarState { open: true, ..CommandBarState::default() } }); }"
+  - "fn f(c: &App, window: WindowId) { c.dispatch_quietly_if(Action::SetPopover { window, popover: Some(Popover::Zoom) }, |_| true); }"
+  - "fn f(c: &App, window: WindowId) { let _ = c.store().dispatch(Action::SetPopover { window, popover: Some(Popover::Zoom) }); }"

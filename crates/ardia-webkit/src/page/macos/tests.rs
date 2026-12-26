@@ -31,6 +31,10 @@ fn native_classes_match_their_protocols() {
                 "v@:@@@@?",
             ),
             ("_webViewFullscreenMayReturnToInline:", "v@:@"),
+            (
+                "_webView:queryPermission:forOrigin:completionHandler:",
+                "v@:@@@@?",
+            ),
         ],
     );
     crate::platform::native_audit::assert_signatures(

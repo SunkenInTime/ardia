@@ -9,7 +9,8 @@ use crate::coordinator::AppCoordinator;
 use crate::reconcile::{chromium_profile_folder, engine_default_in};
 
 use super::{
-    LAUNCH_READ_FOR, NAVIGATION_HOLD_FOR, SETTLE_AFTER_LAUNCH, delay, hold, scripts, upgrade,
+    LAUNCH_READ_FOR, NAVIGATION_HOLD_FOR, SETTLE_AFTER_LAUNCH, blocker_owner, delay, hold, scripts,
+    upgrade,
 };
 
 pub(super) async fn lists_settled(
@@ -94,6 +95,16 @@ impl AppCoordinator {
         matches!(command, ContentBlockerCommand::SetEnabled(_))
             .then(|| self.start_writes(vec![profile]).pop())
             .flatten()
+    }
+
+    pub(crate) fn bring_back_blocker(&self, profile: &ProfileId) {
+        let owner = blocker_owner(profile);
+        if let (Some(id), Some(engine)) = (self.engine_profile(&owner), self.engine())
+            && self.bridge.lock().blocker.maybe_lost.contains(&id)
+        {
+            self.look_for_lost_blocker(&owner, id, engine.as_ref());
+        }
+        self.start_missed_blocker(profile);
     }
 
     pub(super) fn hold_blocker_navigations(&self, profile: EngineProfileId) {

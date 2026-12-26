@@ -83,6 +83,31 @@ pub fn deliver_queued(
     launch_queue(data_dir).map_or(0, |queue| deliver_queued_in(&queue, first, coordinator))
 }
 
+pub(crate) fn deliver_queued_from_a_worker(
+    data_dir: PathBuf,
+    coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>,
+) {
+    on_a_worker(coordinator, move |coordinator| {
+        deliver_queued(&data_dir, None, coordinator);
+    });
+}
+
+pub(crate) fn on_a_worker(
+    coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>,
+    deliver: impl FnOnce(&crate::coordinator::AppCoordinator) + Send + 'static,
+) {
+    let weak = coordinator.weak();
+    let started =
+        crate::counted::thread_under("ardia-queued-links", crate::counted::token(), move || {
+            if let Some(coordinator) = weak.upgrade() {
+                deliver(&coordinator);
+            }
+        });
+    if let Err(problem) = started {
+        log::warn!("the links another launch left wait for the next start: {problem}");
+    }
+}
+
 pub(crate) fn deliver_queued_in(
     queue: &Path,
     first: Option<&str>,
@@ -250,6 +275,7 @@ pub fn hand_off_with(
     1
 }
 
+#[cfg(test)]
 pub fn forward_lines(
     reader: &mut impl io::BufRead,
     writer: &mut impl Write,
@@ -303,7 +329,9 @@ fn send_link(
     let mut request = json!({ "id": id, "method": "open_url", "params": { "url": url } });
     match activation {
         LinkActivation::Token(token) => request["activationToken"] = Value::String(token),
-        LinkActivation::Background => request["focus"] = Value::Bool(false),
+        LinkActivation::Background | LinkActivation::Behind => {
+            request["focus"] = Value::Bool(false);
+        }
         LinkActivation::Normal => {}
     }
     let frame = format!("{request}\n");

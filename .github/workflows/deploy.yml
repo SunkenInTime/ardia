@@ -98,7 +98,7 @@ jobs:
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     concurrency:
       group: deploy-docs
@@ -125,14 +125,15 @@ jobs:
         with:
           path: infra/hexclave-cli/node_modules
           key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
-      - run: infra/docs/deploy.sh
+      - run: infra/docs/deploy.sh build
+      - run: infra/docs/deploy.sh deploy
         env:
           HEXCLAVE_SECRET_SERVER_KEY: ${{ secrets.HEXCLAVE_SECRET_SERVER_KEY }}
 
   dashboard:
     needs: changes
     if: needs.changes.outputs.dashboard == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     concurrency:
       group: deploy-dashboard
@@ -161,7 +162,8 @@ jobs:
         with:
           path: infra/hexclave-cli/node_modules
           key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
-      - run: infra/dashboard/deploy.sh
+      - run: infra/dashboard/deploy.sh build
+      - run: infra/dashboard/deploy.sh deploy
         env:
           HEXCLAVE_SECRET_SERVER_KEY: ${{ secrets.HEXCLAVE_SECRET_SERVER_KEY }}
 

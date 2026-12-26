@@ -1,0 +1,19 @@
+{
+  "source": "crates/ardia-app/src/native_ui/shell/recycle.rs",
+  "stubs": {
+    "RecycleOnly_Impl::FinishOperations": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PauseTimer": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PostCopyItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PostMoveItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PostNewItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PostRenameItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PreCopyItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PreMoveItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PreNewItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::PreRenameItem": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::ResetTimer": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::ResumeTimer": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::StartOperations": "desktop-only:windows-interface-requires-the-method",
+    "RecycleOnly_Impl::UpdateProgress": "desktop-only:windows-interface-requires-the-method"
+  }
+}

@@ -36,22 +36,62 @@ struct PresentationOriginTests {
     #expect(!model.isSearchClosing)
   }
 
-  @Test func `reopening the same search while it closes keeps it open and the next close still finishes`() {
-    let session = SearchSession(anchor: nil, query: "cats", incognito: false)
+  @Test func `asking for the same search while it folds asks the folding stage to turn around`() {
+    let session = SearchSession(anchor: .startPlus, incognito: false)
     model.send(.openSearch(session))
-    let stale = model.beginSearchClose()
+    let epoch = model.beginSearchClose()
+    let requests = model.searchResumeRequests
     model.send(.openSearch(session))
+    #expect(model.searchResumeRequests == requests + 1)
+    #expect(model.searchEpoch == epoch)
     #expect(!model.isSearchClosing)
-    #expect(model.searchEpoch != stale)
-    model.finishSearchClose(stale)
+    #expect(!model.resumeSearch(epoch))
     #expect(model.shell.search == session)
     let current = model.beginSearchClose()
-    model.finishSearchClose(stale)
-    #expect(model.shell.search == session)
-    #expect(model.isSearchClosing)
     model.finishSearchClose(current)
     #expect(model.shell.search == nil)
     #expect(!model.isSearchClosing)
+  }
+
+  @Test func `a fold that lands after the same search was asked for again leaves it open`() {
+    let session = SearchSession(anchor: .startPlus, incognito: false)
+    model.send(.openSearch(session))
+    let folding = model.beginSearchClose()
+    model.send(.openSearch(session))
+    model.finishSearchClose(folding)
+    #expect(model.shell.search == session)
+    #expect(!model.isSearchClosing)
+    let next = model.beginSearchClose()
+    model.finishSearchClose(next)
+    #expect(model.shell.search == nil)
+  }
+
+  @Test func `a different search asked for while one folds replaces it`() {
+    model.send(.openSearch(SearchSession(anchor: .startPlus, incognito: false)))
+    let stale = model.beginSearchClose()
+    let requests = model.searchResumeRequests
+    let other = SearchSession(anchor: nil, query: "cats", incognito: false)
+    model.send(.openSearch(other))
+    #expect(model.searchResumeRequests == requests)
+    #expect(model.searchEpoch != stale)
+    #expect(!model.isSearchClosing)
+    model.finishSearchClose(stale)
+    #expect(model.shell.search == other)
+  }
+
+  @Test func `a fold caught mid flight resumes the same stage and only its own epoch can`() {
+    let session = SearchSession(anchor: .startPlus, incognito: false)
+    model.send(.openSearch(session))
+    let epoch = model.beginSearchClose()
+    #expect(model.resumeSearch(epoch))
+    #expect(!model.isSearchClosing)
+    #expect(model.searchEpoch == epoch)
+    #expect(!model.resumeSearch(epoch))
+    model.finishSearchClose(epoch)
+    #expect(model.shell.search == session)
+    let again = model.beginSearchClose()
+    model.send(.dismissAll)
+    #expect(!model.resumeSearch(again))
   }
 
   @Test func `a close cut short by another event cannot finish a later search`() {

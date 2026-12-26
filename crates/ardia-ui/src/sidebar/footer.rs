@@ -270,6 +270,7 @@ fn tooltip_above(c: &Chrome, name: SharedString, cell: f32, key: String) -> AnyE
                 |this, delta| this.opacity(if delta < 1.0 { 0.0 } else { 1.0 }),
             ),
     )
+    .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY)
     .into_any_element()
 }
 

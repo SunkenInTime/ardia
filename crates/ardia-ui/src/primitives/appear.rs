@@ -29,9 +29,7 @@ pub const SHIFT: f32 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OriginX {
     Left,
-    Centre,
     Right,
-    At(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,9 +75,7 @@ pub fn pose(rise: Rise, t: f32, size: Option<(f32, f32)>) -> Pose {
     let (w, h) = size.unwrap_or((0.0, 0.0));
     let origin_x = match rise.origin {
         OriginX::Left => 0.0,
-        OriginX::Centre => w / 2.0,
         OriginX::Right => w,
-        OriginX::At(x) => x as f32,
     };
     let origin_y = if rise.upward { h } else { 0.0 };
     let lift = if rise.upward { SHIFT } else { -SHIFT };

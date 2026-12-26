@@ -1,0 +1,10 @@
+id: install-id-without-crash-start
+valid:
+  - "fn reset(mut saved: Saved, id: &str) { saved.apply(new_identity(&saved, id, \"session\")); }"
+  - "fn on(patch: &mut Fields, id: String, now: i64) { patch.insert(\"installId\".into(), json!(id)); patch.insert(\"crashesSince\".into(), json!(now)); }"
+  - "fn read(doc: &Value) -> Option<&str> { doc[\"installId\"].as_str() }"
+  - "mod tests { fn seed(doc: &mut Value) { doc[\"installId\"] = json!(\"old\"); } }"
+invalid:
+  - "fn reset(doc: &mut Value, id: String) { doc[\"installId\"] = Value::from(id); }"
+  - "fn on(patch: &mut Fields, id: String, now: i64) { patch.insert(\"installId\".into(), json!(id)); patch.insert(\"crashCursor\".into(), json!(now)); }"
+  - "fn on(patch: &mut Fields, id: String) { patch.insert(\"installId\".to_owned(), json!(id)); }"

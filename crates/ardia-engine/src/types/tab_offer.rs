@@ -2,6 +2,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{EngineProfileId, EngineTabId, EngineWindowId, Rect};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OfferClick {
+    #[default]
+    None,
+    Link,
+    PlainMouse,
+}
+
+impl OfferClick {
+    pub fn told(from_click: bool, plain_mouse: bool) -> Self {
+        match (from_click, plain_mouse) {
+            (false, _) => OfferClick::None,
+            (true, false) => OfferClick::Link,
+            (true, true) => OfferClick::PlainMouse,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TabOffer {
@@ -14,7 +33,7 @@ pub struct TabOffer {
     pub window: Option<EngineWindowId>,
     pub wants_window: bool,
     pub popup: Option<Rect>,
-    pub from_click: bool,
+    pub click: OfferClick,
     pub target_window: Option<EngineWindowId>,
     pub before: Option<EngineTabId>,
 }

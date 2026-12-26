@@ -121,6 +121,17 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn stop_cast_route(&self, route_id: &str) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        if let Err(problem) = engine.global(GlobalCommand::TerminateCastRoute {
+            route_id: route_id.to_owned(),
+        }) {
+            log::warn!("casting to {route_id} didn't stop: {problem}");
+        }
+    }
+
     pub(crate) fn stop_cast(&self, tab: &TabId, device: &str) {
         let Some(dialog) = self.cast_dialog_for(tab) else {
             return;
@@ -180,10 +191,12 @@ impl AppCoordinator {
                 self.close_cast_dialog(dialog.id);
                 return;
             }
-            self.dispatch_quietly(Action::SetPopover {
+            if let Err(problem) = self.dispatch_action(Action::SetPopover {
                 window: window.id.clone(),
                 popover: Some(Popover::Cast(tab, dialog.id)),
-            });
+            }) {
+                log::debug!("the Cast panel couldn't open: {problem}");
+            }
         } else if !dialog.open
             && matches!(current, Some(Popover::Cast(_, shown)) if *shown == dialog.id)
         {

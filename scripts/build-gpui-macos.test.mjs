@@ -126,6 +126,35 @@ test("Cargo sees all three resource builds and failed downloads still warn and p
   assert.ok(existsSync(join(app, "Contents/MacOS/ardia")));
 });
 
+test("a build into an empty target starts from the warm snapshot of its profile, though the resource jobs write there too", onMac, (t) => {
+  const build = (extra, wanted) => {
+    const work = mkdtempSync(join(tmpdir(), "gpui-warm-"));
+    t.after(() => rmSync(work, { recursive: true, force: true }));
+    const [bin, target, warm] = ["bin", "target", "warm"].map((name) => join(work, name));
+    mkdirSync(bin);
+    makeFakeTools(bin, { build: true });
+    for (const profile of ["test", "release"]) {
+      mkdirSync(join(warm, profile), { recursive: true });
+      writeFileSync(join(warm, profile, "from-snapshot"), profile);
+      writeFileSync(join(warm, profile, ".warm-main.json"), JSON.stringify({ version: 1, profile, sha: "0".repeat(40), startedAtMs: 1, builtAtMs: 2 }));
+    }
+    writeFileSync(join(bin, "cargo"), `#!/usr/bin/env bash
+cd "$CARGO_TARGET_DIR"
+until [[ -d gpui-ubo && -d gpui-hsts-preload && -d gpui-ubol-webkit ]]; do (( SECONDS < 10 )) || exit 1; sleep 0.05; done
+echo "started from: $(cat from-snapshot 2>/dev/null || echo nothing)" >&2
+exit 42
+`);
+    const env = { ...process.env, CARGO_TARGET_DIR: target, ARDIA_WARM_ROOT: warm, AC_LOCK_ROOT: work, AC_CARGO_CAP_FILE: join(work, "no-cap"), AC_CARGO_FLOOR_GB: "0", GPUI_CHECKS_RUNTIME_SHADERS: "0", PATH: `${bin}:${process.env.PATH}` };
+    for (const name of ["CI", "ARDIA_WARM_PROFILE", "ARDIA_WARM_SEED", "RUSTC_WRAPPER", "AC_LOCKED_CARGO_SLOT"]) delete env[name];
+    const result = spawnSync("bash", [bundler, "--no-framework", "--out", join(work, "out"), ...extra], { cwd: root, encoding: "utf8", timeout: 60_000, env });
+    assert.equal(result.status, 42, result.stderr);
+    assert.match(result.stderr, new RegExp(`started from: ${wanted}\n`), extra.join(" "));
+  };
+  build([], "test");
+  build(["--release"], "release");
+  build(["--profile", "dev-fast"], "nothing");
+});
+
 test("unsigned releases assemble assets during Cargo and only stage successful compiler outputs", onMac, (t) => {
   const work = mkdtempSync(join(tmpdir(), "gpui-unsigned-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
@@ -249,13 +278,14 @@ exec /bin/mv "$@"
     const child = spawn("bash", args, { ...options, detached: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-    const exited = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal, stderr })));
+    const exited = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal })));
+    const closed = new Promise((resolve) => child.on("close", (status, signal) => resolve({ status, signal, stderr })));
     t.after(() => {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}
     });
-    return { child, exited };
+    return { child, exited, closed };
   };
   const appBinary = () => readFileSync(join(out, "Ardia.app/Contents/MacOS/ardia"), "utf8");
   const outEntries = () => readdirSync(out).sort();
@@ -294,7 +324,7 @@ test("a stale .ardia-app-swap folder an older killed build left behind does not 
 test("concurrent builds into one folder swap the app in one at a time, and all of them finish", onMac, async (t) => {
   const rig = swapRig(t);
   const builds = ["a", "b", "c"].map((name) => rig.start(name, 1.5));
-  const results = await Promise.all(builds.map((build) => build.exited));
+  const results = await Promise.all(builds.map((build) => build.closed));
   for (const result of results) assert.equal(result.status, 0, result.stderr);
   const swaps = rig.swaps();
   assert.equal(swaps.length, 6, swaps.join(", "));

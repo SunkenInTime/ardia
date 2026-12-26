@@ -32,6 +32,10 @@ dest="${1:-}"
 [ -n "$dest" ] || die "stage-content-rules needs the ContentRules folder to write"
 
 if [ "$optional" = 1 ]; then
+  if [ "${ARDIA_SKIP_CONTENT_RULES:-0}" = 1 ]; then
+    echo "warning: skipping built-in filter lists because ARDIA_SKIP_CONTENT_RULES=1"
+    exit 0
+  fi
   if "${BASH_SOURCE[0]}" "$dest" 2>&1 | sed 's/^error: /warning: /'; then
     exit 0
   fi

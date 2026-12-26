@@ -1,0 +1,27 @@
+Mac only (#16084). When displays change or the Mac wakes, AppKit fits every visible window to its screen through
+`_setFrame:fromAdjustmentToScreen:`, which calls `setFrame:display:animate:` with `animate:NO`. That method first asks
+the window server whether the window is on a visible Space, on the main thread and without a limit, and only then looks
+at `animate`. While the displays are being set up the answer can take a second or more, and the browser stands still.
+Without an animation the answer only picks between `setFrame:display:` and the same setter with implicit animation off.
+Inside an adjustment, with no animation and no implicit animation allowed, the window now calls `setFrame:display:`.
+
+--- a/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
++++ b/components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm
+@@ -629,6 +629,17 @@
+   }
+ }
+ 
++- (void)setFrame:(NSRect)frameRect
++         display:(BOOL)display
++         animate:(BOOL)animate {
++  if (_inSetFrameFromAdjustment && !animate &&
++      !NSAnimationContext.currentContext.allowsImplicitAnimation) {
++    [self setFrame:frameRect display:display];
++    return;
++  }
++  [super setFrame:frameRect display:display animate:animate];
++}
++
+ - (NSWindow*)topmostVisibleChildModalWindow {
+   if (!_bridge) {
+     return nil;

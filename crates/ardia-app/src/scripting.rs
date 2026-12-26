@@ -203,7 +203,7 @@ fn ticks(every: Duration, count: usize) -> futures::channel::mpsc::UnboundedRece
 fn blank_page_ready(coordinator: &AppCoordinator, tab: &TabId) -> Option<bool> {
     let state = coordinator.store().snapshot();
     let listed = state.tab(tab.as_str())?;
-    Some(listed.url == BLANK_PAGE && !listed.live.loading && has_page(coordinator, tab))
+    Some(listed.url == BLANK_PAGE && !listed.live.loading && coordinator.has_loaded_page(tab))
 }
 
 pub fn run_on_blank_page(coordinator: &AppCoordinator, tab: TabId, script_url: String) {
@@ -444,10 +444,6 @@ pub fn new_tab_index(
     })
 }
 
-fn has_page(coordinator: &AppCoordinator, tab: &TabId) -> bool {
-    coordinator.engine_tab(tab).is_some() || crate::webkit::page::has(tab)
-}
-
 fn ready(result: ScriptResult) -> LocalBoxFuture<'static, ScriptResult> {
     futures::future::ready(result).boxed_local()
 }
@@ -573,7 +569,7 @@ fn perform(coordinator: &AppCoordinator, request: ScriptRequest) -> ScriptResult
         }
         ScriptRequest::Reload { tab } => {
             let (tab, window) = existing_tab(&state, &tab)?;
-            if has_page(coordinator, &tab) {
+            if coordinator.has_loaded_page(&tab) {
                 UiHost::send(coordinator, HostCommand::Reload(tab, false));
             } else if let Some(url) = state
                 .tab(tab.as_str())
@@ -587,7 +583,7 @@ fn perform(coordinator: &AppCoordinator, request: ScriptRequest) -> ScriptResult
         }
         ScriptRequest::Back { tab } => {
             let (tab, _) = existing_tab(&state, &tab)?;
-            if !has_page(coordinator, &tab) {
+            if !coordinator.has_loaded_page(&tab) {
                 return Err(ScriptError::failed(NOT_LOADED));
             }
             UiHost::send(coordinator, HostCommand::GoBack(tab));
@@ -596,7 +592,7 @@ fn perform(coordinator: &AppCoordinator, request: ScriptRequest) -> ScriptResult
         }
         ScriptRequest::Forward { tab } => {
             let (tab, _) = existing_tab(&state, &tab)?;
-            if !has_page(coordinator, &tab) {
+            if !coordinator.has_loaded_page(&tab) {
                 return Err(ScriptError::failed(NOT_LOADED));
             }
             UiHost::send(coordinator, HostCommand::GoForward(tab));
@@ -672,7 +668,7 @@ fn execute(
         Ok(code) => code,
         Err(problem) => return ready(Err(problem)),
     };
-    if coordinator.engine_tab(&tab).is_none() && !crate::webkit::page::has(&tab) {
+    if !coordinator.has_loaded_page(&tab) {
         return ready(Err(ScriptError::failed(NOT_LOADED)));
     }
     let read = coordinator.evaluate_page_within(&tab, &execute_body(&code), REPLY_DEADLINE);

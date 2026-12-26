@@ -19,11 +19,11 @@ fn helper(apps: &Path, app: &str) -> String {
 }
 
 fn scratch() -> Scratch {
-    let root = tempfile::tempdir().expect("dir");
+    let root = crate::test_folders::tempdir().expect("dir");
     let data = root.path().join("Chromium");
     let apps = root.path().join("Applications");
     let system_dir = root.path().join("system");
-    std::fs::create_dir_all(&system_dir).expect("system");
+    crate::test_folders::create_dir_all(&system_dir).expect("system");
     let places = Places {
         system_dir,
         known: vec![
@@ -47,7 +47,7 @@ fn scratch() -> Scratch {
 
 fn install(path: &str, mode: u32) {
     let path = Path::new(path);
-    std::fs::create_dir_all(path.parent().expect("parent")).expect("app");
+    crate::test_folders::create_dir_all(path.parent().expect("parent")).expect("app");
     std::fs::write(path, "#!/bin/sh\n").expect("helper");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
 }
@@ -154,7 +154,7 @@ fn a_manifest_ardia_didnt_write_is_left_alone() {
     let s = scratch();
     install(&s.places.known[0].path, 0o755);
     let dir = hosts_dir(&s.data);
-    std::fs::create_dir_all(&dir).expect("dir");
+    crate::test_folders::create_dir_all(&dir).expect("dir");
     std::fs::write(dir.join("com.vault.one.json"), b"{\"theirs\": true}").expect("theirs");
     let probe = sync_hosts(&s.data, &s.places);
     assert_eq!(probe.kept_theirs, 1);
@@ -179,7 +179,7 @@ fn a_manifest_ardia_didnt_write_is_left_alone() {
 fn a_helper_path_that_is_a_folder_is_counted_unusable() {
     let s = scratch();
     let folder = &s.places.known[0].path;
-    std::fs::create_dir_all(folder).expect("folder");
+    crate::test_folders::create_dir_all(folder).expect("folder");
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).expect("mode");
     let probe = sync_hosts(&s.data, &s.places);
     assert_eq!(
@@ -213,7 +213,7 @@ fn an_app_whose_helper_cant_run_is_counted_unusable() {
 fn a_listed_name_that_leaves_the_folder_is_never_followed() {
     let s = scratch();
     let dir = hosts_dir(&s.data);
-    std::fs::create_dir_all(&dir).expect("dir");
+    crate::test_folders::create_dir_all(&dir).expect("dir");
     let outside = s.data.join("keep.json");
     std::fs::write(&outside, b"{}").expect("outside");
     std::fs::write(
@@ -301,8 +301,8 @@ fn a_hosts_folder_that_is_a_link_is_never_written_through() {
     let s = scratch();
     install(&s.places.known[0].path, 0o755);
     let elsewhere = s.apps.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
-    std::fs::create_dir_all(&s.data).unwrap();
+    crate::test_folders::create_dir_all(&elsewhere).unwrap();
+    crate::test_folders::create_dir_all(&s.data).unwrap();
     std::os::unix::fs::symlink(&elsewhere, hosts_dir(&s.data)).unwrap();
     sync_hosts(&s.data, &s.places);
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
@@ -313,7 +313,7 @@ fn a_fifo_where_a_file_should_be_never_blocks_the_sync() {
     let s = scratch();
     install(&s.places.known[0].path, 0o755);
     let dir = hosts_dir(&s.data);
-    std::fs::create_dir_all(&dir).unwrap();
+    crate::test_folders::create_dir_all(&dir).unwrap();
     for name in ["com.vault.one.json", MANAGED_LIST, MANAGED_DIGESTS] {
         let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
@@ -480,11 +480,11 @@ fn adguard_host_is_registered_when_installed_with_its_expected_origins() {
         ]
     );
 
-    let root = tempfile::tempdir().expect("dir");
+    let root = crate::test_folders::tempdir().expect("dir");
     let data = root.path().join("Chromium");
     let apps = root.path().join("Applications");
     let system_dir = root.path().join("system");
-    std::fs::create_dir_all(&system_dir).expect("system");
+    crate::test_folders::create_dir_all(&system_dir).expect("system");
     let rel = adguard
         .path
         .strip_prefix("/Applications/")
@@ -624,10 +624,10 @@ fn linux_sync_preserves_precedence_and_prunes_only_its_own_manifests() {
     let config = s._root.path().join("config");
     let chromium = config.join("chromium").join(HOSTS_DIR);
     let chrome = config.join("google-chrome").join(HOSTS_DIR);
-    std::fs::create_dir_all(&chromium).unwrap();
-    std::fs::create_dir_all(&chrome).unwrap();
+    crate::test_folders::create_dir_all(&chromium).unwrap();
+    crate::test_folders::create_dir_all(&chrome).unwrap();
     let dest = hosts_dir(&s.data);
-    std::fs::create_dir_all(&dest).unwrap();
+    crate::test_folders::create_dir_all(&dest).unwrap();
 
     let helper = &s.places.known[0].path;
     install(helper, 0o755);
@@ -644,7 +644,7 @@ fn linux_sync_preserves_precedence_and_prunes_only_its_own_manifests() {
     write_source("com.example.relative", "./helper");
     write_source("Invalid.Host", helper);
     std::fs::write(manifest_path(&chromium, "com.example.invalid_json"), b"{").unwrap();
-    std::fs::create_dir(manifest_path(&chromium, "com.example.directory")).unwrap();
+    crate::test_folders::create_dir_all(manifest_path(&chromium, "com.example.directory")).unwrap();
     std::fs::write(manifest_path(&chrome, "com.example.chrome"), b"chrome").unwrap();
     std::fs::write(manifest_path(&dest, "com.example.manual"), b"owner").unwrap();
 
@@ -682,7 +682,7 @@ fn linux_sync_preserves_precedence_and_prunes_only_its_own_manifests() {
 
 #[test]
 fn private_native_messaging_directory_refuses_writable_modes_and_symlink_ancestors() {
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = crate::test_folders::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
     let data = root.join("Chromium");
     let dest = hosts_dir(&data);
@@ -697,7 +697,7 @@ fn private_native_messaging_directory_refuses_writable_modes_and_symlink_ancesto
 
 #[test]
 fn a_long_valid_native_host_can_be_written_atomically() {
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = crate::test_folders::tempdir().unwrap();
     let name = "a".repeat(240);
     assert!(host_name_is_valid(&name));
     let dest = manifest_path(scratch.path(), &name);
@@ -713,7 +713,7 @@ fn unreadable_linux_manifest_keeps_its_managed_copy_until_the_source_is_removed(
     let s = scratch();
     let config = s._root.path().join("config");
     let source = config.join("chromium").join(HOSTS_DIR);
-    std::fs::create_dir_all(&source).unwrap();
+    crate::test_folders::create_dir_all(&source).unwrap();
     let helper = &s.places.known[0].path;
     install(helper, 0o755);
     let name = "com.example.unreadable";
@@ -751,7 +751,7 @@ fn missing_linux_config_root_preserves_managed_manifests() {
     let s = scratch();
     let config = s._root.path().join("config");
     let source = config.join("chromium").join(HOSTS_DIR);
-    std::fs::create_dir_all(&source).unwrap();
+    crate::test_folders::create_dir_all(&source).unwrap();
     let name = "com.example.host";
     let helper = &s.places.known[0].path;
     install(helper, 0o755);
@@ -770,7 +770,7 @@ fn missing_linux_config_root_preserves_managed_manifests() {
     let copy = manifest_path(&hosts_dir(&s.data), name);
     assert_eq!(std::fs::read(&copy).unwrap(), bytes);
 
-    std::fs::create_dir(&config).unwrap();
+    crate::test_folders::create_dir_all(&config).unwrap();
     sync_linux_hosts(&s.data, Some(&config));
     assert!(!copy.exists());
 }
@@ -781,8 +781,8 @@ fn a_valid_chromium_symlink_allows_pruning_removed_hosts() {
     let config = s._root.path().join("config");
     let browser = s._root.path().join("browser");
     let source = browser.join(HOSTS_DIR);
-    std::fs::create_dir(&config).unwrap();
-    std::fs::create_dir_all(&source).unwrap();
+    crate::test_folders::create_dir_all(&config).unwrap();
+    crate::test_folders::create_dir_all(&source).unwrap();
     std::os::unix::fs::symlink(&browser, config.join("chromium")).unwrap();
     let name = "com.example.host";
     let helper = &s.places.known[0].path;
@@ -814,8 +814,8 @@ fn dangling_linux_host_directory_link_preserves_managed_manifests() {
         } else {
             (chromium.join(HOSTS_DIR), target.clone())
         };
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(&source).unwrap();
+        crate::test_folders::create_dir_all(link.parent().unwrap()).unwrap();
+        crate::test_folders::create_dir_all(&source).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let name = "com.example.host";
         let helper = &s.places.known[0].path;
@@ -846,7 +846,7 @@ fn dangling_linux_manifest_link_preserves_its_copy_until_the_link_is_removed() {
     let s = scratch();
     let config = s._root.path().join("config");
     let source = config.join("chromium").join(HOSTS_DIR);
-    std::fs::create_dir_all(&source).unwrap();
+    crate::test_folders::create_dir_all(&source).unwrap();
     let name = "com.example.link";
     let helper = &s.places.known[0].path;
     install(helper, 0o755);
@@ -874,16 +874,39 @@ fn dangling_linux_manifest_link_preserves_its_copy_until_the_link_is_removed() {
     assert!(!copy.exists());
 }
 
+const RELATIVE_CASE: &str = "ARDIA_NATIVE_MESSAGING_RELATIVE_CASE";
+
 #[test]
-fn opens_a_relative_private_native_messaging_directory() {
+fn relative_folder_case() {
     use std::os::unix::fs::MetadataExt;
 
-    let cwd = std::env::current_dir().unwrap();
-    let scratch = tempfile::tempdir_in(&cwd).unwrap();
-    let relative = scratch.path().strip_prefix(cwd).unwrap().join(HOSTS_DIR);
-    let opened = open_private_folder(&relative).unwrap();
-    let expected = std::fs::metadata(scratch.path().join(HOSTS_DIR)).unwrap();
+    if std::env::var_os(RELATIVE_CASE).is_none() {
+        return;
+    }
+    let opened = open_private_folder(Path::new(HOSTS_DIR)).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let expected = std::fs::metadata(here.join(HOSTS_DIR)).unwrap();
     assert_eq!(opened.metadata().unwrap().ino(), expected.ino());
+}
+
+#[test]
+fn opens_a_relative_private_native_messaging_directory() {
+    let scratch = crate::test_folders::tempdir().unwrap();
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let ran = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("{module}::relative_folder_case"),
+            "--test-threads=1",
+        ])
+        .env(RELATIVE_CASE, "1")
+        .current_dir(scratch.path())
+        .output()
+        .unwrap();
+    let report =
+        String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
 }
 
 #[test]

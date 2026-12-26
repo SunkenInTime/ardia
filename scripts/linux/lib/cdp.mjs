@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { currentSignal, whenCancelled } from "./util.mjs";
+import { whenCancelled } from "./util.mjs";
 
 export class CdpError extends Error {
   constructor(method, error) {
@@ -12,7 +12,7 @@ export class CdpError extends Error {
 
 export const CDP_CONNECT_TIMEOUT = 15000;
 
-export async function connectCdp(url, { timeout = CDP_CONNECT_TIMEOUT, commandTimeout = 10000, WebSocketImpl = globalThis.WebSocket, signal = currentSignal() } = {}) {
+export async function connectCdp(url, { timeout = CDP_CONNECT_TIMEOUT, commandTimeout = 10000, WebSocketImpl = globalThis.WebSocket, signal = null } = {}) {
   if (typeof WebSocketImpl !== "function") throw new Error("This Node.js has no WebSocket client; use Node 22 or newer");
   if (signal?.aborted) throw signal.reason;
   const socket = new WebSocketImpl(url);
@@ -79,7 +79,7 @@ export async function connectCdp(url, { timeout = CDP_CONNECT_TIMEOUT, commandTi
     url,
     get closed() { return closed; },
     get closeReason() { return closeReason; },
-    send(method, params = {}, { timeout: limit = commandTimeout, sessionId, signal = currentSignal() } = {}) {
+    send(method, params = {}, { timeout: limit = commandTimeout, sessionId, signal = null } = {}) {
       if (closed) return Promise.reject(new Error(`CDP connection closed before ${method}: ${closeReason}`));
       if (signal?.aborted) return Promise.reject(signal.reason);
       return new Promise((settleResolve, settleReject) => {
@@ -106,7 +106,7 @@ export async function connectCdp(url, { timeout = CDP_CONNECT_TIMEOUT, commandTi
       });
     },
     on,
-    waitFor(method, predicate = () => true, limit = commandTimeout, signal = currentSignal()) {
+    waitFor(method, predicate = () => true, limit = commandTimeout, signal = null) {
       if (signal?.aborted) return Promise.reject(signal.reason);
       return new Promise((resolve, reject) => {
         let off = () => {};
@@ -143,8 +143,7 @@ export async function evaluate(session, expression, { timeout = 10000, awaitProm
 }
 
 export async function fetchJson(url, timeout = 3000) {
-  const cancelled = currentSignal();
-  const response = await fetch(url, { signal: cancelled ? AbortSignal.any([AbortSignal.timeout(timeout), cancelled]) : AbortSignal.timeout(timeout) });
+  const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
   return response.json();
 }

@@ -23,12 +23,6 @@ pub(super) fn still_running(pid: u32) -> bool {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(super) fn still_running(pid: u32) -> bool {
-    let _ = pid;
-    true
-}
-
 #[cfg(unix)]
 pub(super) fn still_running(pid: u32) -> bool {
     if pid == 0 {

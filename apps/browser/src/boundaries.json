@@ -28,6 +28,10 @@
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
+    "ardia:shadow-line": "Page-world shim, on sites with autoplay blocked, hands over a private element that never enters the page. Sent once at document start, before any page script runs, and not again once the isolated world has it",
+    "ardia:shadow-probe": "Dispatched on that private element, never on the document. Names the element about to be put into one new shadow root; each root gets its own, so a page that sees one can't use it to reach another root",
+    "ardia:shadow-ask": "The isolated world asks for the private element at document start, in case its own script ran second. The page-world shim answers one time and carries nothing back but the element",
+    "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
     "ardia:media-fault": "Page-world shim relays a media error on the listed media sites only; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
     "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",
@@ -98,26 +102,42 @@
     {
       "id": "chromium-page-message:appBadge",
       "source": "frame",
-      "guard": "Main frame only, browser-verified origin; sets the badge for that origin's installed app",
+      "guard": "Main frame only, browser-verified origin; sets the badge for that origin's installed app. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
+    },
+    {
+      "id": "chromium-page-message:appLinkTab",
+      "source": "frame",
+      "guard": "crates/ardia-engine/src/page_script.js (noteAppLinkTab) sends it only after a trusted plain left click the page didn't cancel, outside editable content, on an HTML link whose address, target and rel (the un-namespaced attributes Chromium reads), read after the page's handlers ran, are another app's address and _blank (its own, else the first HTML <base target>, as Chromium reads it; an SVG-namespace base is ignored) without rel=opener. The app keeps a note only when is_app_address takes the whole string (at most 8192 bytes, printable ASCII only, a scheme that isn't a page's), for 2 s, and marks a link tab only when it is the one foreground link tab opened within 0.5 s of a note from its own opener; at most 256 marks are kept. Cancel closes a marked tab only when the request's address is the note escaped as Chrome escapes an external handler's address, the tab isn't pinned, and Chrome still has it on its initial entry, not loading, with no history, at a blank address or the link's. The tabs a page could get marked are ones its own script opened, which it can close itself. Open: notes from any frame",
+      "checks": [
+        "crates/ardia-engine/src/page_script.js#noteAppLinkTab",
+        "crates/ardia-app/src/app_link_tabs.rs#is_app_address",
+        "crates/ardia-app/src/app_link_tabs.rs#closes_on_cancel"
+      ]
     },
     {
       "id": "chromium-page-message:commandWheel",
       "source": "frame",
       "guard": "Spends only native wheel credits the browser recorded, each once: a reply takes the oldest credit plus those that arrived before the previous reply (inferred as the wheels Chromium merged into the event it answers, since Chromium sends the next wheel only after the page handled the last) and zooms by their signed sum; the reply's dy must be finite but moves nothing, so a page can at most stop a zoom",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/scroll_zoom.rs#pub fn redeem"
+      ]
     },
     {
       "id": "chromium-page-message:displayMedia",
       "source": "frame",
       "guard": "The browser re-checks the permissions policy and user activation; the user picks the source; the grant is bound to frame and origin",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/screen_share.rs#fn share_page_message"
+      ]
     },
     {
       "id": "chromium-page-message:displayMediaHello",
       "source": "frame",
       "guard": "Answers configuration to the same frame only",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/screen_share.rs#fn share_page_message"
+      ]
     },
     {
       "id": "chromium-page-message:drm",
@@ -129,31 +149,41 @@
       "id": "chromium-page-message:exclusive",
       "source": "frame",
       "guard": "Enum state for fullscreen and pointer lock UI; no privilege",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/pointer_hold.rs#pub fn note"
+      ]
     },
     {
       "id": "chromium-page-message:fieldFocus",
       "source": "page",
-      "guard": "Main frame only; positions the field provider chip, same-site checked against the verified origin",
+      "guard": "Main frame only; positions the field provider chip, same-site checked against the verified origin. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
       "id": "chromium-page-message:fieldProvider",
       "source": "frame",
-      "guard": "Same-site checked against the browser-verified origin; the system panel is Apple's own and opens only while visible",
+      "guard": "Same-site checked against the browser-verified origin; the system panel is Apple's own and opens only while visible. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
       "id": "chromium-page-message:fieldProviderHint",
       "source": "frame",
-      "guard": "Same-site checked against the browser-verified origin",
+      "guard": "Same-site checked against the browser-verified origin. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
       "id": "chromium-page-message:firstPaint",
       "source": "page",
-      "guard": "Main frame only; ends a paint hold",
+      "guard": "Main frame only; ends a paint hold. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
+    },
+    {
+      "id": "chromium-page-message:fullscreenRefused",
+      "source": "frame",
+      "guard": "Counted only when the data is an object whose focused is a boolean; anything else is dropped before the per-tab once-a-second limit; counts only, no privilege",
+      "checks": [
+        "crates/ardia-app/src/media.rs#full_screen_refusal_fields"
+      ]
     },
     {
       "id": "chromium-page-message:hello",
@@ -166,7 +196,7 @@
     {
       "id": "chromium-page-message:linkDrop",
       "source": "page",
-      "guard": "Main frame only, http(s) only, needs a real native mouse release over the view within 1 s, rate limited",
+      "guard": "Main frame only, http(s) only, needs a real native mouse release over the view within 1 s, rate limited. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": [
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
       ]
@@ -174,7 +204,7 @@
     {
       "id": "chromium-page-message:trustedInput",
       "source": "frame",
-      "guard": "No payload is read: subframes only, keyed by the frame's verified http(s) origin, at most 16 origins per tab, cleared on each new top document; native answers a later frame of that same origin with how many ms ago it was, only within 5 s, as config.embedInputAgeMs, which the page script takes only as a finite number from 0 to 5000; Linux keeps the same bounded store (LinuxTrustedInputs) and config field",
+      "guard": "No payload is read: subframes only, keyed by the frame's verified http(s) origin, at most 16 origins per tab, cleared on each new top document; native answers a later frame of that same origin with how many ms ago it was, only within 5 s, as config.embedInputAgeMs, which the page script takes only as a finite number from 0 to 5000; Linux keeps the same bounded store (LinuxTrustedInputs) and config field. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": [
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
       ]
@@ -182,14 +212,15 @@
     {
       "id": "chromium-page-message:autoplayBlocked",
       "source": "frame",
-      "guard": "A count only, from any frame: AutoplayBlockedCount takes a finite number of at least 1 (not a boolean), clamps it to 20, and the receiver forwards at most one per second per tab; JS clamps again before counting usage_counts.autoplay_plays_blocked",
-      "checks": []
+      "guard": "A count only, from any frame: autoplay_blocked_count takes a finite number of at least 1 (not a boolean) and clamps it to 20, and the app adds at most one report per second per tab to usage_counts.autoplay_plays_blocked",
+      "checks": [
+        "crates/ardia-app/src/media.rs#pub fn autoplay_blocked_count"
+      ]
     },
     {
       "id": "chromium-page-message:linkFocus",
       "source": "frame",
       "guard": "The page script reports a boolean on trusted focus changes. Only literal true marks a link in that engine tab. The message cannot run a command or supply a URL. The Mac key policy also requires the user's bound shortcut, the shown pin away from home and no native text editing.",
-      "detected": false,
       "checks": [
         "crates/ardia-engine/tests/page_script.test.mjs#link focus reports only a trusted",
         "crates/ardia-app/src/reconcile.rs#fn mac_page_key_preflight_returns_only_away_pins_before_a_link_can_open"
@@ -222,17 +253,20 @@
       "id": "chromium-page-message:notification",
       "source": "frame",
       "guard": "Browser-verified origin; shown only when that origin's permission is allow",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/page_notifications.rs#pub fn web_origin"
+      ]
     },
     {
       "id": "chromium-page-message:notificationClose",
       "source": "frame",
       "guard": "Closes only notifications the same origin showed",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/page_notifications.rs#pub fn closed_id"
+      ]
     },
     {
       "id": "chromium-page-message:pipCaptions",
-      "detected": false,
       "source": "frame",
       "guard": "macOS consumes captions locally for the active video PiP session from the main or a known live media frame. JSON is capped at 8192 UTF-16 units and plain text at 1024. A displayed cue stays bound to its sender until cleared.",
       "checks": [
@@ -245,7 +279,8 @@
       "source": "frame",
       "guard": "Held with a byte cap; drives the media UI only",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/media.rs#NowPlaying::sanitized"
       ]
     },
     {
@@ -253,7 +288,8 @@
       "source": "frame",
       "guard": "Needs a native left mouse-up over this view with matching modifiers, used once; other-site peeks main frame only; http(s) only",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/peek_links.rs#pub fn decide"
       ]
     },
     {
@@ -261,7 +297,8 @@
       "source": "frame",
       "guard": "Clears that frame's peek state only",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/pointer_hold.rs#pub fn note"
       ]
     },
     {
@@ -269,7 +306,8 @@
       "source": "frame",
       "guard": "Answers configuration to the same frame",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/peek_links.rs#pub fn peek_page_message"
       ]
     },
     {
@@ -282,18 +320,20 @@
       "id": "chromium-page-message:perf",
       "source": "frame",
       "guard": "Finite numbers for telemetry timings",
-      "checks": []
+      "checks": [
+        "crates/ardia-app/src/launch_journey.rs#pub fn fcp_of"
+      ]
     },
     {
       "id": "chromium-page-message:pinch",
       "source": "page",
-      "guard": "Finite numbers; drives the pinch UI",
+      "guard": "Finite numbers; drives the pinch UI. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
       "id": "chromium-page-message:pipTrace",
       "source": "frame",
-      "guard": "Trace text for test instances only",
+      "guard": "Trace text for test instances only. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
@@ -301,7 +341,18 @@
       "source": "page",
       "guard": "Main frame only; enum state for toolbar hiding",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/events_pump.rs#fn note_page_scroll"
+      ]
+    },
+    {
+      "id": "chromium-page-message:scrollDirectionAsk",
+      "source": "page",
+      "guard": "Main frame only; a page back from the cache or out of a prerender sends it after a trusted pageshow or prerenderingchange. No payload is read: the app answers that same tab with one boolean, the user's Hide toolbar while scrolling setting, and changes nothing else, so a repeat only gets the same answer again. The Linux engine drops it, as it does every kind it does not know",
+      "checks": [
+        "crates/ardia-app/src/events_pump.rs#page_scroll_direction::ASK && message.main_frame",
+        "crates/ardia-app/src/page_scroll_direction.rs#fn a_page_back_from_the_cache_or_a_prerender_gets_the_setting_as_it_is_now",
+        "crates/ardia-engine/tests/page_script.test.mjs#asks for the scroll direction setting and follows the answer"
       ]
     },
     {
@@ -309,7 +360,8 @@
       "source": "page",
       "guard": "Main frame only; text and finite rect for the selection UI",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "crates/ardia-app/src/site.rs#pub fn parse_selection"
       ]
     },
     {
@@ -323,20 +375,30 @@
         "scripts/windows/engine/src/ardia/win/page_links.cc",
         "scripts/windows/engine/src/ardia/win/page_theme.h",
         "scripts/windows/engine/tests/page_theme_test.cc",
-        "scripts/windows/engine/tests/page_theme_script.test.mjs"
+        "scripts/windows/engine/tests/page_theme_script.test.mjs",
+        "crates/ardia-app/src/page_theme.rs#fn note_page_theme"
       ]
     },
     {
       "id": "chromium-page-message:verificationCode",
       "source": "page",
-      "guard": "Main frame only; the offer is bound to frame, navigation, profile and generation; filling needs a click on the chip",
+      "guard": "Main frame only; the offer is bound to frame, navigation, profile and generation; filling needs a click on the chip. The Mac app's Chromium pages send it too, but the app drops it unread",
       "checks": []
     },
     {
-      "id": "page-script-message-count:page_script.js",
+      "id": "page-script-message-count:crates/ardia-engine/src/page_script.js",
       "source": "page",
-      "guard": "Every send or post call in the page script, including those with a kind computed at run time; each literal kind has its own row and native receiver. The count changes when a send is added, so a new one gets reviewed",
-      "count": 34,
+      "guard": "The script the Mac app injects. Every send or post call, including those with a kind computed at run time; each literal kind has its own row. The count changes when a send is added, so a new one gets reviewed",
+      "count": 41,
+      "checks": [
+        "crates/ardia-engine/src/page_script.js"
+      ]
+    },
+    {
+      "id": "page-script-message-count:packages/ardiacore/ios/page_script.js",
+      "source": "page",
+      "guard": "The copy the Linux engine compiles in. Every send or post call, including those with a kind computed at run time; each literal kind has its own row. The count changes when a send is added, so a new one gets reviewed",
+      "count": 36,
       "checks": [
         "packages/ardiacore/ios/page_script.js"
       ]
@@ -345,6 +407,11 @@
       "id": "page-script-listener:DOMContentLoaded",
       "source": "page",
       "guard": "lifecycle; sends state that native checks"
+    },
+    {
+      "id": "page-script-listener:beforetoggle",
+      "source": "page",
+      "guard": "isTrusted checked; turns off the open animation of iCloud Passwords' own popover, matched by its extension address through saved natives; sends nothing"
     },
     {
       "id": "page-script-listener:blur",
@@ -362,6 +429,16 @@
       "guard": "isTrusted and primary button checked before anything is sent (link notes, Peek)"
     },
     {
+      "id": "page-script-listener:cuechange",
+      "source": "page",
+      "guard": "picture-in-picture captions only: re-reads the video's own captions, which native caps and binds to the live session (chromium-page-message:pipCaptions)"
+    },
+    {
+      "id": "page-script-listener:currententrychange",
+      "source": "page",
+      "guard": "can only cancel a pending protected-video report, or forget one from another address; sends nothing"
+    },
+    {
       "id": "page-script-listener:dragend",
       "source": "page",
       "guard": "isTrusted checked and in-viewport coordinates required before a link drop is sent; native also needs a real mouse release"
@@ -372,6 +449,16 @@
       "guard": "isTrusted checked; notes an http(s) link being dragged"
     },
     {
+      "id": "page-script-listener:emptied",
+      "source": "page",
+      "guard": "forgets a detached media element; the next nowPlaying report describes only the page's own media"
+    },
+    {
+      "id": "page-script-listener:enterpictureinpicture",
+      "source": "page",
+      "guard": "picture-in-picture captions only: re-reads the video's own captions, which native caps and binds to the live session (chromium-page-message:pipCaptions)"
+    },
+    {
       "id": "page-script-listener:focus",
       "source": "page",
       "guard": "positions UI only; sends nothing privileged"
@@ -379,17 +466,30 @@
     {
       "id": "page-script-listener:focusin",
       "source": "page",
-      "guard": "isTrusted checked where it marks typed fields; positions UI only"
+      "guard": "isTrusted checked where it marks typed fields or reports a focused link; otherwise positions UI only"
     },
     {
       "id": "page-script-listener:focusout",
       "source": "page",
-      "guard": "positions or hides field UI only"
+      "guard": "isTrusted checked before it reports that a link lost focus; otherwise positions or hides field UI only"
     },
     {
       "id": "page-script-listener:fullscreenchange",
       "source": "page",
       "guard": "enum state only"
+    },
+    {
+      "id": "page-script-listener:fullscreenerror",
+      "source": "page",
+      "guard": "Trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
+      "checks": [
+        "crates/ardia-engine/src/page_script.js#fullscreenRefused"
+      ]
+    },
+    {
+      "id": "page-script-listener:hashchange",
+      "source": "page",
+      "guard": "can only cancel a pending protected-video report, or forget one from another address; sends nothing"
     },
     {
       "id": "page-script-listener:input",
@@ -407,6 +507,11 @@
       "guard": "DRM key status; feeds the drm message, which native takes from the main frame only"
     },
     {
+      "id": "page-script-listener:leavepictureinpicture",
+      "source": "page",
+      "guard": "picture-in-picture captions only: re-reads the video's own captions, which native caps and binds to the live session (chromium-page-message:pipCaptions)"
+    },
+    {
       "id": "page-script-listener:load",
       "source": "page",
       "guard": "lifecycle; sends state that native checks"
@@ -419,7 +524,8 @@
     {
       "id": "page-script-listener:mousemove",
       "source": "page",
-      "guard": "isTrusted checked; hover state only"
+      "guard": "isTrusted checked; hover state only. Both copies add it from a list, counted as computed, and only while the toolbar hides on scroll",
+      "detected": false
     },
     {
       "id": "page-script-listener:mouseup",
@@ -429,17 +535,22 @@
     {
       "id": "page-script-listener:pagehide",
       "source": "page",
-      "guard": "isTrusted checked"
+      "guard": "isTrusted checked before anything is sent for a frame; the others only hide field UI, end picture-in-picture captions or cancel a pending protected-video report"
     },
     {
       "id": "page-script-listener:pageshow",
       "source": "page",
-      "guard": "isTrusted and persisted checked"
+      "guard": "isTrusted and persisted checked, except the theme resend, which checks persisted and only reports the main frame's own colour again"
     },
     {
       "id": "page-script-listener:pause",
       "source": "page",
       "guard": "media state only"
+    },
+    {
+      "id": "page-script-listener:playing",
+      "source": "page",
+      "guard": "can only cancel a pending protected-video report, or forget one from another address; sends nothing"
     },
     {
       "id": "gpui-capture:block-lookup",
@@ -456,8 +567,8 @@
       "guard": "Ardia caps site icons at 512 KiB. On Linux and Windows, web_image checks ICO offsets and lengths and applies the directory dimensions and allocation budget before decoding embedded PNGs. Lossy WebP frame dimensions must match the canvas or the bounded animation frame before pixel decoding.",
       "detected": false,
       "checks": [
-        "crates/ardia-ui/src/primitives/web_image.rs#fn embedded_png_must_fit_the_ico_directory_entry",
-        "crates/ardia-ui/src/primitives/web_image.rs#fn lossy_webp_headers_must_fit_their_canvas_and_animation_frame",
+        "crates/ardia-ui/src/primitives/web_image/platform.rs#fn embedded_png_must_fit_the_ico_directory_entry",
+        "crates/ardia-ui/src/primitives/web_image/platform.rs#fn lossy_webp_headers_must_fit_their_canvas_and_animation_frame",
         "crates/ardia-app/src/favicons.rs#fn garbage_svg_and_bombs_fall_back_to_the_default_look"
       ]
     },
@@ -508,12 +619,6 @@
       ]
     },
     {
-      "id": "gpui-page-script-listener:fullscreenerror",
-      "source": "page",
-      "guard": "crates/ardia-engine/src/page_script.js: trusted events only; sends one boolean, read through Document.prototype.hasFocus saved before page code runs",
-      "detected": false
-    },
-    {
       "id": "gpui-file-chooser:armedFileChooser",
       "source": "frame",
       "guard": "ArdiaCore's ACWebContentsDelegate::RunFileChooser asks the host only for an active, non-fenced frame in the tab's primary page (checked with ChromeSelectFilePolicy), sending the tab, native window, the frame's committed origin (empty when opaque) and the tab's main-frame document count; FileChooserAsk::from_question takes open, openMultiple and folder choosers with a document count; GPUI's FileArms::answer_chooser (for both Chromium choosers and WebKit file panels via answer_armed_webkit_panel) hands staged copies only to the upload arm of that very tab, confirming its native window, engine tab, main-frame document count and top-level origin, refusing folder choosers, and ending the arm when the tab navigates or moves to another window; a window's open panel is never answered",
@@ -531,7 +636,7 @@
     {
       "id": "engine-op:readClipboardText",
       "source": "other-app",
-      "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard",
+      "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard; a hidden instance asks only an engine that lists ArdiaShell.privateClipboard (chromium-linux-background-clipboard.patch), so no other app's text reaches it",
       "detected": false,
       "checks": [
         "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_clipboard.cc#void ReadDesktopClipboardText",
@@ -554,6 +659,19 @@
       ]
     },
     {
+      "id": "gpui-webkit-bookmarklet:page-world",
+      "source": "sync",
+      "guard": "A bookmarklet's script, which may have come from an import or another device, runs in a WebKit page's own world only when the person opens it from the bookmarks bar, a bookmarks menu, the command bar or Little Ardia, or when AppleScript loads a javascript: address with Allow JavaScript from Apple Events on. The control socket refuses javascript: addresses and commands that need a bookmark. bookmarklet_script takes only a javascript: address, the tab must list an http, https or about:blank page, and takes_bookmarklets asks the page itself for the same before anything runs. Its result is thrown away: nothing the page returns reaches Ardia, and its world has none of Ardia's message handlers.",
+      "detected": false,
+      "checks": [
+        "crates/ardia-app/src/bookmark_actions.rs#pub fn bookmarklet_script",
+        "crates/ardia-app/src/scripting.rs#pub fn refuses_url",
+        "crates/ardia-app/src/page_script.rs#fn only_a_bookmarklet_the_person_starts_reaches_a_webkit_pages_own_world",
+        "crates/ardia-webkit/src/page/mod.rs#pub fn takes_bookmarklets",
+        "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+      ]
+    },
+    {
       "id": "gpui-webkit-menu:saveVideoFrame",
       "source": "page",
       "guard": "Save Video Frame As… takes the video's address from WebKit's hit test and the frame from a canvas script in Ardia's isolated world: the suggested name keeps only the address's last path segment, percent-decoded, with separators, colons and control characters replaced, leading dots trimmed and its length capped, falling back to Video Frame; only a data:image/png;base64 answer is decoded and written, and only to the file the user picks in the save sheet",
@@ -567,34 +685,19 @@
       ]
     },
     {
-      "id": "gpui-page-message:appLinkTab",
-      "source": "frame",
-      "guard": "crates/ardia-engine/src/page_script.js (noteAppLinkTab) sends it only after a trusted plain left click the page didn't cancel, outside editable content, on an HTML link whose address, target and rel (the un-namespaced attributes Chromium reads), read after the page's handlers ran, are another app's address and _blank (its own, else the first HTML <base target>, as Chromium reads it; an SVG-namespace base is ignored) without rel=opener. The app keeps a note only when is_app_address takes the whole string (at most 8192 bytes, printable ASCII only, a scheme that isn't a page's), for 2 s, and marks a link tab only when it is the one foreground link tab opened within 0.5 s of a note from its own opener; at most 256 marks are kept. Cancel closes a marked tab only when the request's address is the note escaped as Chrome escapes an external handler's address, the tab isn't pinned, and Chrome still has it on its initial entry, not loading, with no history, at a blank address or the link's. The tabs a page could get marked are ones its own script opened, which it can close itself. Open: notes from any frame",
-      "detected": false,
-      "checks": [
-        "crates/ardia-engine/src/page_script.js#noteAppLinkTab",
-        "crates/ardia-app/src/app_link_tabs.rs#is_app_address",
-        "crates/ardia-app/src/app_link_tabs.rs#closes_on_cancel"
-      ]
-    },
-    {
-      "id": "gpui-page-message:fullscreenRefused",
-      "source": "frame",
-      "guard": "Counted only when the data is an object whose focused is a boolean; anything else is dropped before the per-tab once-a-second limit; counts only, no privilege",
-      "detected": false,
-      "checks": [
-        "crates/ardia-app/src/media.rs#full_screen_refusal_fields"
-      ]
-    },
-    {
       "id": "page-script-listener:pointerlockchange",
       "source": "page",
       "guard": "enum state only"
     },
     {
+      "id": "page-script-listener:popstate",
+      "source": "page",
+      "guard": "can only cancel a pending protected-video report, or forget one from another address; sends nothing"
+    },
+    {
       "id": "page-script-listener:prerenderingchange",
       "source": "page",
-      "guard": "lifecycle only"
+      "guard": "isTrusted checked before the scroll direction question; the theme resend only reports the main frame's own colour again"
     },
     {
       "id": "page-script-listener:resize",
@@ -612,6 +715,11 @@
       "guard": "reads fields only after a trusted keystroke or press was recorded"
     },
     {
+      "id": "page-script-listener:transitionend",
+      "source": "page",
+      "guard": "property name checked against a fixed set; schedules a rate-limited resample of the page's own colour near the top edge; sends only the theme message"
+    },
+    {
       "id": "page-script-listener:visibilitychange",
       "source": "page",
       "guard": "lifecycle only"
@@ -619,24 +727,42 @@
     {
       "id": "page-script-listener:wheel",
       "source": "page",
-      "guard": "The Linux page script accepts only trusted wheel events for scroll direction. Command-scroll zoom spends native wheel credits.",
+      "guard": "Both page scripts accept only trusted wheel events for scroll direction. Command-scroll zoom spends native wheel credits.",
       "checks": [
-        "crates/ardia-engine/tests/page_script.test.mjs#Linux ignores synthetic wheel input before a programmatic scroll"
+        "crates/ardia-engine/tests/page_script.test.mjs#synthetic wheel input before a programmatic scroll counts for nothing"
       ]
     },
     {
-      "id": "page-script-listener-count:page_script.js",
+      "id": "page-script-listener-count:crates/ardia-engine/src/page_script.js",
       "source": "page",
-      "guard": "Page script listener calls excluding aliases supplied through object arguments. Each event type has its own row.",
-      "count": 62,
+      "guard": "The script the Mac app injects. Listener calls excluding aliases supplied through object arguments. Each event type has its own row",
+      "count": 81,
+      "checks": [
+        "crates/ardia-engine/src/page_script.js"
+      ]
+    },
+    {
+      "id": "page-script-listener-count:packages/ardiacore/ios/page_script.js",
+      "source": "page",
+      "guard": "The copy the Linux engine compiles in. Listener calls excluding aliases supplied through object arguments. Each event type has its own row",
+      "count": 64,
       "checks": [
         "packages/ardiacore/ios/page_script.js"
       ]
     },
     {
-      "id": "page-script-listener-count:page_script.js#object-arguments",
+      "id": "page-script-listener-count:crates/ardia-engine/src/page_script.js#object-arguments",
       "source": "page",
-      "guard": "Listener aliases supplied through object arguments, including the deferred field provider. Each event type has its own row.",
+      "guard": "The script the Mac app injects. Listener aliases supplied through object arguments, including the deferred field provider. Each event type has its own row.",
+      "count": 6,
+      "checks": [
+        "crates/ardia-engine/src/page_script.js#fieldEnvironment"
+      ]
+    },
+    {
+      "id": "page-script-listener-count:packages/ardiacore/ios/page_script.js#object-arguments",
+      "source": "page",
+      "guard": "The copy the Linux engine compiles in. Listener aliases supplied through object arguments, including the deferred field provider. Each event type has its own row.",
       "count": 6,
       "checks": [
         "packages/ardiacore/ios/page_script.js#fieldEnvironment"
@@ -654,11 +780,12 @@
       "detected": false
     },
     {
-      "id": "deep-link:appUrlRoute",
+      "id": "deep-link:app_url_route",
       "source": "other-app",
-      "guard": "ardia: URLs map to fixed routes; unknown routes are refused by admitIncomingUrl",
+      "guard": "ardia: URLs map to fixed routes; unknown routes are refused by admit_incoming_url",
       "checks": [
-        "packages/core/src/appUrls.ts#appUrlRoute"
+        "crates/ardia-omnibox/src/url/app_route.rs#pub fn app_url_route",
+        "crates/ardia-app/src/links.rs#pub fn admit_incoming_url"
       ],
       "findings": [
         "D5"
@@ -857,7 +984,7 @@
     {
       "id": "update:linux-gpui-feed",
       "source": "update",
-      "guard": "Linux GPUI app (linux_updates.rs): a release build (ARDIA_RELEASE_VERSION) with a data folder checks the release feed unless it is a scratch instance, and a scratch instance, release or dev build, checks only against an ARDIA_UPDATE_FEED of the exact form http://127.0.0.1:<port>/, which follows no redirects; it reads the latest release's appcast.xml (at most 8 MiB, following at most five redirects, each only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com) only for version strings ardia-update-core parses, keeps those newer than this build on its channel, and trusts none until that version's Ardia-<V>-linux-update.txt (at most 4096 bytes) and its 64-byte .sig verify against the pinned LINUX_UPDATE_PUBLIC_KEY and the manifest names the same version; the package streams into Updates/<V>/<name>.<random>.partial, created with create_new and mode 0600 in a 0700 folder, refused past the signed size, and is renamed only when its size and SHA-256 match; the helper verifies the manifest, signature and package again before installing (update:linux-manifest) and is read only as its last line against a fixed list of reasons; the install's kind comes only from lib/ardia/ardia-update kind's last line (at most 64 bytes, one of a fixed set), the package-manager marker beside it only as one of three exact names within 64 bytes, and /etc/yum.repos.d/ardia.repo and /etc/zypp/repos.d/ardia.repo (at most 64 KiB) only as whether an [ardia] section is enabled, so none of them reaches a command line",
+      "guard": "Linux GPUI app (linux_updates.rs): a release build (ARDIA_RELEASE_VERSION) with a data folder checks the release feed unless it is a scratch instance, and a scratch instance, release or dev build, checks only against an ARDIA_UPDATE_FEED of the exact form http://127.0.0.1:<port>/, which follows no redirects; it reads the latest release's appcast.xml (at most 8 MiB, following at most five redirects, each only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com) only for version strings ardia-update-core parses, keeps those newer than this build on its channel, and trusts none until that version's Ardia-<V>-linux-update.txt (at most 4096 bytes) and its 64-byte .sig verify against the pinned LINUX_UPDATE_PUBLIC_KEY and the manifest names the same version; the package streams into Updates/<V>+<first 16 hex digits of the manifest's SHA-256>/<name>.<random>.partial, created with create_new and mode 0600 in a 0700 folder, refused past the signed size, and is renamed only when its size and SHA-256 match; the helper verifies the manifest, signature and package again before installing (update:linux-manifest) and is read only as its last line against a fixed list of reasons; the install's kind comes only from lib/ardia/ardia-update kind's last line (at most 64 bytes, one of a fixed set), the package-manager marker beside it only as one of three exact names within 64 bytes, and /etc/yum.repos.d/ardia.repo and /etc/zypp/repos.d/ardia.repo (at most 64 KiB) only as whether an [ardia] section is enabled, so none of them reaches a command line",
       "checks": [
         "crates/ardia-app/src/linux_updates.rs#pub fn check(",
         "crates/ardia-app/src/linux_updates.rs#pub fn download(",
@@ -889,7 +1016,7 @@
     {
       "id": "update:windows-gpui-feed",
       "source": "update",
-      "guard": "Windows GPUI app (windows_updates.rs): only an Inno-installed build (unins000.exe beside Ardia.exe and an Ardia.build.json naming this CPU's GPUI shell with a parseable Ardia version and a build from 1 to 2^53-1) checks for updates, and never with a scratch data folder unless ARDIA_UPDATE_FEED passes is_valid_windows_published_under; it streams one envelope, windows-update-<channel>.feed (\"ardia-windows-update 1\" and a newline, the 64-byte Ed25519 signature, the manifest; refused past 64 KiB of manifest while it arrives), following a redirect only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com, at most five, and none for an ARDIA_UPDATE_FEED test feed; ardia-update-core checks the signature against the pinned WINDOWS_UPDATE_PUBLIC_KEY, the strict schema, installer URLs under the GitHub releases prefix whatever feed was read, a build above the installed one, a nightly refused on Stable and an installer for this CPU, and the app then requires a strictly newer parsed version too, so a lower version under a higher build is refused; the installer streams into a uniquely named Updates/Ardia-Setup-<build>-<random>.exe.partial created with create_new, refused past the signed size and hashed as written, and is renamed only when its size and SHA-256 match; Update reopens it without following a link or reparse point (FILE_FLAG_OPEN_REPARSE_POINT, O_NOFOLLOW), only as a single-link plain file, read-only with FILE_SHARE_READ alone, hashes it again through that handle and also holds its Updates folder (a plain directory, never a reparse point, opened without delete sharing) and requires the file to be that folder's direct child by final path, then keeps both handles in the coordinator, tied to the quit it asked for and the channel it was verified on, until that quit is committed and everything is saved, and starts the resolved path with fixed arguments while both are held (a start Windows hasn't answered after 10 seconds is left alone and never tried a second time; a quit that ends without quitting, including Chromium's quitCancelled, any other quit or a switch to another channel drops it, and it never starts while Windows is ending the session), so nothing can change, replace or delete it between the check and process creation; when Windows refuses to start that installer (an application-control policy, say), the verified download stays for the next Update and, unless Windows is ending the session, a hidden PowerShell waiter reopens Ardia: it gets an inherited SYNCHRONIZE handle to this process and its own executable path only through its environment, never as script text, clears both before it waits on that handle (so a reused process id can't stand in for Ardia), closes it once the wait ends so the reopened app never inherits it, checks again that the session isn't ending, and starts the path literally with ProcessStartInfo and UseShellExecute off; the note a blocked installer leaves beside itself (Ardia-Setup-<build>.exe.blocked) is read once with a 16-byte cap and deleted, and only a known app-control error number, or -1 for files setup couldn't unpack, counts; nothing from the feed names a path but the signed build number",
+      "guard": "Windows GPUI app (windows_updates.rs): only an Inno-installed build (unins000.exe beside Ardia.exe and an Ardia.build.json naming this CPU's GPUI shell with a parseable Ardia version and a build from 1 to 2^53-1) checks for updates, and never with a scratch data folder unless ARDIA_UPDATE_FEED passes is_valid_windows_published_under; it streams one envelope, windows-update-<channel>.feed (\"ardia-windows-update 1\" and a newline, the 64-byte Ed25519 signature, the manifest; refused past 64 KiB of manifest while it arrives), following a redirect only over HTTPS on the default port to github.com, objects.githubusercontent.com or release-assets.githubusercontent.com, at most five, and none for an ARDIA_UPDATE_FEED test feed; ardia-update-core checks the signature against the pinned WINDOWS_UPDATE_PUBLIC_KEY, the strict schema, installer URLs under the GitHub releases prefix whatever feed was read, a build above the installed one, a nightly refused on Stable and an installer for this CPU, and the app then requires a strictly newer parsed version too, so a lower version under a higher build counts as nothing newer; the installer streams into a uniquely named Updates/Ardia-Setup-<build>-<random>.exe.partial created with create_new, refused past the signed size and hashed as written, and is renamed only when its size and SHA-256 match; Update reopens it without following a link or reparse point (FILE_FLAG_OPEN_REPARSE_POINT, O_NOFOLLOW), only as a single-link plain file, read-only with FILE_SHARE_READ alone, hashes it again through that handle and also holds its Updates folder (a plain directory, never a reparse point, opened without delete sharing) and requires the file to be that folder's direct child by final path, then keeps both handles in the coordinator, tied to the quit it asked for and the channel it was verified on, until that quit is committed and everything is saved, and starts the resolved path with fixed arguments while both are held (a start Windows hasn't answered after 10 seconds is left alone and never tried a second time; a quit that ends without quitting, including Chromium's quitCancelled, any other quit or a switch to another channel drops it, and it never starts while Windows is ending the session), so nothing can change, replace or delete it between the check and process creation; when Windows refuses to start that installer (an application-control policy, say), the verified download stays for the next Update and, unless Windows is ending the session, a hidden PowerShell waiter reopens Ardia: it gets an inherited SYNCHRONIZE handle to this process and its own executable path only through its environment, never as script text, clears both before it waits on that handle (so a reused process id can't stand in for Ardia), closes it once the wait ends so the reopened app never inherits it, checks again that the session isn't ending, and starts the path literally with ProcessStartInfo and UseShellExecute off; the note a blocked installer leaves beside itself (Ardia-Setup-<build>.exe.blocked) is read once with a 16-byte cap and deleted, and only a known app-control error number, or -1 for files setup couldn't unpack, counts; nothing from the feed names a path but the signed build number",
       "checks": [
         "crates/ardia-app/src/windows_updates.rs#pub fn verify_offer(",
         "crates/ardia-app/src/windows_updates.rs#pub fn check(",
@@ -1092,7 +1219,7 @@
     {
       "id": "socket-family:devtools-sessions",
       "source": "socket",
-      "guard": "devtools.attach, send, batch and detach open a full DevTools client of one tab over the control socket for the owner's connection only (plugin sessions are refused by accessProblem; D3: any same-user process the socket let in is the owner, the same trust as control.devtoolsEndpoint's token). Params are checked against the method's schema, the tab through tabOf (private tabs never), the method name against METHOD_NAME, a child sessionId against CHILD_SESSION, params must be an object and a batch holds at most MAX_BATCH commands with only method, params and sessionId, runs at most MAX_PARALLEL_BATCH (8) of them at once, and the results it keeps add up to at most BATCH_REPLY_BYTES (1 MiB less room for the reply envelope and one over_budget entry per command), so the serialized reply always fits on one 1 MiB socket line; that bounds the reply and the results a batch keeps, not peak memory, since a result that arrives is held whole until it is measured and the engine already refuses a single DevTools reply over 900 KiB. A result that doesn't fit, or one the engine refused as too large for a line (devtools_send's {refused: reply_too_large}), is replaced by an over_budget error and no further command is sent; commands already running in parallel still finish, and every command that was sent keeps its outcome at its own index (BatchBudget in devToolsBatch.ts and devtools.rs). devtools.send answers the engine's refusal with the error code reply_too_large instead of a result. Every engine session is an untrusted DevTools client (IsTrusted false, so Chromium gives it auto-attach only: no Target.getTargets, attachToTarget or createTarget), never attaches to a WebUI or chrome:// page (MayAttachToURL) or to any frame of an off-the-record profile (MayAttachToRenderFrameHost), so it can only reach its own tab and that tab's iframes and workers; at most 4000 events wait in the engine (the rest counted as dropped) and an event over the cap is cut from its prefix before it is parsed. A session belongs to its connection (ownedSession) and the engine checks the owner again (SessionFor); the engine refuses private tabs (CliTabRefusal), needs the RemoteDebuggingAllowed policy at open and at every command (revoking it ends every session at once) and IsInspectionAllowed for the tab, caps sessions (kMaxSessions, kMaxSessionsPerOwner), takes only ValidMethodName names, an inspect session only kInspectionMethods, and passes an event over 900 KiB as cut. Sessions end when their tab closes, the connection closes (closeEngineCliFor, CancelCliOps) or control goes off (CloseAllCliDevToolsSessions)",
+      "guard": "devtools.attach, send, batch and detach open a full DevTools client of one tab over the control socket for the owner's connection only (plugin sessions are refused by accessProblem; D3: any same-user process the socket let in is the owner, the same trust as control.devtoolsEndpoint's token). Params are checked against the method's schema, the tab through tabOf (private tabs never), the method name against METHOD_NAME, a child sessionId against CHILD_SESSION, params must be an object and a batch holds at most MAX_BATCH commands with only method, params and sessionId, runs at most MAX_PARALLEL_BATCH (8) of them at once, and the results it keeps add up to at most BATCH_REPLY_BYTES (1 MiB less room for the reply envelope and one over_budget entry per command), so the serialized reply always fits on one 1 MiB socket line; that bounds the reply and the results a batch keeps, not peak memory, since a result that arrives is held whole until it is measured and the engine already refuses a single DevTools reply over 900 KiB. A result that doesn't fit, or one the engine refused as too large for a line (devtools_send's {refused: reply_too_large}), is replaced by an over_budget error and no further command is sent; commands already running in parallel still finish, and every command that was sent keeps its outcome at its own index (BatchBudget in devtools.rs). devtools.send answers the engine's refusal with the error code reply_too_large instead of a result. Every engine session is an untrusted DevTools client (IsTrusted false, so Chromium gives it auto-attach only: no Target.getTargets, attachToTarget or createTarget), never attaches to a WebUI or chrome:// page (MayAttachToURL) or to any frame of an off-the-record profile (MayAttachToRenderFrameHost), so it can only reach its own tab and that tab's iframes and workers; at most 4000 events wait in the engine (the rest counted as dropped) and an event over the cap is cut from its prefix before it is parsed. A session belongs to its connection (ownedSession) and the engine checks the owner again (SessionFor); the engine refuses private tabs (CliTabRefusal), needs the RemoteDebuggingAllowed policy at open and at every command (revoking it ends every session at once) and IsInspectionAllowed for the tab, caps sessions (kMaxSessions, kMaxSessionsPerOwner), takes only ValidMethodName names, an inspect session only kInspectionMethods, and passes an event over 900 KiB as cut. Sessions end when their tab closes, the connection closes (closeEngineCliFor, CancelCliOps) or control goes off (CloseAllCliDevToolsSessions)",
       "checks": [
         "crates/ardia-app/src/control_ops/devtools.rs#BATCH_REPLY_BYTES",
         "crates/ardia-app/tests/integration/socket_methods.rs#a_parallel_batch_stops_sending_once_its_reply_budget_runs_out_and_keeps_every_sent_index",
@@ -1156,7 +1283,7 @@
     {
       "id": "socket-family:agent-tab-interceptors",
       "source": "socket",
-      "guard": "Agent-owned tabs auto-attach default interceptors via IsCliOwnedTab while ordinary non-private inspectable tabs stay unintercepted until explicitly opted in by tabs.setInterceptors (gated by tab_of in the app and CliTabRefusal in the engine); tabs.getInterceptors reads without attaching hosts on non-owned tabs and tabs.answerDialog only answers queued dialogs on tabs with an active host. Trust boundary for fileChooser.files: an authenticated control-socket caller can upload regular non-symlink files readable by the user, origin-pinned to the armed page (ArmedFileChooserBinding disarms on cross-origin navigation and re-checks before FileSelected), refusing kSave/kUploadFolder and enterprise FILE_ATTACHED scans. Download redirection uses Chromium's native DetermineDownloadTarget hook via AgentDownloadManagerDelegate with net::GenerateFileName and DownloadPathReservationTracker::GetReservedPath(..., UNIQUIFY, containment_directory), keeping Chromium's native quarantine/MotW/history and never touching ~/Downloads. Validation enforces dialog timeoutMs within [100, 120000], caps retained dialog text at 2048 bytes and pending dialogs at 16, validates absolute non-traversing non-symlink files and directories, restricts permissions.allow to non-sensitive temporary-grantable kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) using AcceptThisTime or embargo-free Ignore, caps dialog/download logs at 64 entries, and cancels pending dialogs on timeout, navigation, policy change or teardown",
+      "guard": "Agent-owned tabs auto-attach default interceptors via IsCliOwnedTab while ordinary non-private inspectable tabs stay unintercepted until explicitly opted in by tabs.setInterceptors (gated by tab_of in the app and CliTabRefusal in the engine); tabs.getInterceptors reads without attaching hosts on non-owned tabs and tabs.answerDialog only answers queued dialogs on tabs with an active host. By default an agent-owned tab queues JavaScript dialogs for 30 s while a DevTools client is attached, never shows them on screen, and dismisses them at once when no client is attached or the last one leaves; text answered through DevTools isn't kept in the dialog list. Trust boundary for fileChooser.files: an authenticated control-socket caller can upload regular non-symlink files readable by the user, origin-pinned to the armed page (ArmedFileChooserBinding disarms on cross-origin navigation and re-checks before FileSelected), refusing kSave/kUploadFolder and enterprise FILE_ATTACHED scans. Download redirection uses Chromium's native DetermineDownloadTarget hook via AgentDownloadManagerDelegate with net::GenerateFileName and DownloadPathReservationTracker::GetReservedPath(..., UNIQUIFY, containment_directory), keeping Chromium's native quarantine/MotW/history and never touching ~/Downloads. Validation enforces dialog timeoutMs within [100, 120000], caps retained dialog text at 2048 bytes and pending dialogs at 16, validates absolute non-traversing non-symlink files and directories, restricts permissions.allow to non-sensitive temporary-grantable kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) using AcceptThisTime or embargo-free Ignore, caps dialog/download logs at 64 entries, and cancels pending dialogs on timeout, navigation, policy change or teardown",
       "checks": [
         "crates/ardia-app/src/control_ops/interceptors.rs#validate_interceptor_args",
         "crates/ardia-app/src/control_ops/interceptors.rs#NON_SENSITIVE_PERMISSIONS",
@@ -1364,7 +1491,7 @@
     {
       "id": "linux-second-launch:handOff",
       "source": "other-app",
-      "guard": "When the Linux AppImage cannot start the sandbox, only a web-link launch with a control socket and a compatible engine can try --ardia-hand-off-only. Before browser startup, HandOffWebLinksOnly checks the original arguments for 1 to 64 HTTP(S) links, uses the existing held ardia.lock and peer-checked socket, and exits on every outcome. For external links, Chromium singleton switches and the Linux fallback socket carry activation separately from URLs. LinkActivation accepts 1 to 1024 visible ASCII bytes, drops malformed tokens and suppresses focus for background launches. Each launch keeps its own token until routing selects the target window. Linux engine hosting the GPUI app: every app-library launch, right after the profile lock (linux-second-launch:profileLock, taken first so two cold launches never split the locks), opens the data folder's ardia-engine.lock and, only when the profile lock is its own, tries flock LOCK_EX|LOCK_NB on it before Chromium's process singleton (kept for the life of the process when taken; the file is opened O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK and refused unless it is a regular file with one name that belongs to geteuid()). A launch that finds it held goes on to Chromium's singleton, which hands it to the running browser as stock; only if this launch takes the singleton anyway (IsChromeProcess doesn't know an executable named ardia, or the singleton's links are gone) and the engine lock is still held does it hand its arguments to the running Ardia instead of opening the profile. Unless Chromium's SingletonLock named a live owner that is still starting (younger than its tenth second) before the singleton (an Ardia restarting, which still holds the engine lock while it exits), the launch first keeps the singleton for a 3-second grace (AwaitGrace, retried every 50 ms): a bare accepted connection never counts as a live Ardia, since a quitting Ardia's backlog still completes connects. A launch whose links the shell all takes (PlanLaunch), still holding the singleton, sends them as its first request to ArdiaControl.sock (peer checked as below), one open_url for a single link or one open_urls batch (LinksRequest), with the grace's end as the deadline: any reply line ends the grace, and after the release that reply is read as the batch's answer, so no link is sent twice; a hang-up or failed write keeps retrying the locks for the rest of the grace without reconnecting, becomes the browser when they free (the first link then opens as stock) and otherwise refuses with that reason without resending; a reply still pending at the grace's end is read on the same connection after the release. A launch that asks for a window (no links, --new-window, --incognito or --app, or a link the shell doesn't take) or carries a refused switch keeps retrying the locks for the whole grace even when the socket accepts. It becomes the browser, keeping the singleton, when the locks come free; while they stay held it releases the singleton before handing off. A launch without links that reached the running Ardia tests the engine lock once more before asking for a window, with a shared probe it never keeps (ProbeShared), so a launch that holds no profile lock never holds the engine lock: free by then, the Ardia quit, so it exits PROFILE_IN_USE saying to open Ardia again. The arguments are Chromium's own reading of argv (GetArgs, fixed up as StartupTabProviderImpl does, without the value of a separate --data-dir), kept only when ShellTakesUrl takes them (http, https or file, at most 32 KiB, printable) and at most 64 (TakeableUrls), and sent as one escaped one-line open_urls JSON request (OpenUrlsRequest), or open_url for one link or a batch over the 1 MiB line (OpenUrlRequest); the rest of a launch, up to 64 links and an --app link, goes as one open_window request (OpenWindowRequest), private for --incognito, and a window that opens fewer than it asked for is reported as only part of the launch. An unknown_method answer, or the launch-only refusal an Ardia from before these methods sends before running anything (kLaunchOnlyRefusal), falls back to one open_url at a time or the old answers; nothing else is resent. A launch carrying a switch Chromium must honour itself that no window stands in for (SwitchKeepsChromiumOpening minus new-window, incognito and app, read from the argv as launched, before the engine adds its own --no-startup-window, so one the launch passed counts, each argument trimmed of ASCII whitespace and -- ending the switches as Chromium's CommandLine reads them) sends nothing and is refused without waiting on the socket, after the grace. The control socket must answer SO_PEERCRED as this user and, when its pid is visible, as the pid the lock file names (PeerProblem); a peer in another pid namespace reports pid 0, and then the trust rests on the uid alone. One absolute monotonic 15-second deadline covers a non-blocking connect (an unbound socket or a full backlog is retried every 100 ms), the writes and the whole reply, read with poll and EINTR retried; a reply line over 1 MiB, JSON nested deeper than 32, a reply that isn't the matching id's opened:true (opened:<n>, at most the batch, for open_urls) or an id-null error, or a lost answer after a request ends the hand-off without resending, and every message is one printable line (Printable): control characters are escaped (\\n, \\t, \\r, \\xNN, \\u00NN for C1), invalid UTF-8, overlong forms and surrogates (including a lone \\uD800 from the peer's JSON) become U+FFFD, and a peer's text is cut to 512 bytes. An Ardia that predates the engine lock is found after the singleton by a brief flock(LOCK_SH|LOCK_NB) on ardia.lock that only the engine lock's holder takes and lets go at once; the singleton is released, after the same grace, before any longer wait or refusal. The core reads no /proc file. Every failure is one stderr line starting 'Ardia hand-off: ' that names the folder and why, and exits PROFILE_IN_USE; nothing indeterminate reads as free.",
+      "guard": "When the Linux AppImage cannot start the sandbox, only a web-link launch with a control socket and a compatible engine can try --ardia-hand-off-only. Before browser startup, HandOffWebLinksOnly checks the original arguments for 1 to 64 HTTP(S) links, percent-encodes the non-ASCII characters after the authority that admit_incoming_url refuses (kUnsafeRanges, equal to UNSAFE_RANGES) and each invalid UTF-8 byte there as U+FFFD, sends nothing when any link has one of those in its authority, an ASCII space, control character or DEL anywhere, an empty authority or over 32 KiB once encoded, uses the existing held ardia.lock and peer-checked socket, and exits on every outcome. For external links, Chromium singleton switches and the Linux fallback socket carry activation separately from URLs. LinkActivation accepts 1 to 1024 visible ASCII bytes, drops malformed tokens and suppresses focus for background launches. Each launch keeps its own token until routing selects the target window. Linux engine hosting the GPUI app: every app-library launch, right after the profile lock (linux-second-launch:profileLock, taken first so two cold launches never split the locks), opens the data folder's ardia-engine.lock and, only when the profile lock is its own, tries flock LOCK_EX|LOCK_NB on it before Chromium's process singleton (kept for the life of the process when taken; the file is opened O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK and refused unless it is a regular file with one name that belongs to geteuid()). A launch that finds it held goes on to Chromium's singleton, which hands it to the running browser as stock; only if this launch takes the singleton anyway (IsChromeProcess doesn't know an executable named ardia, or the singleton's links are gone) and the engine lock is still held does it hand its arguments to the running Ardia instead of opening the profile. Unless Chromium's SingletonLock named a live owner that is still starting (younger than its tenth second) before the singleton (an Ardia restarting, which still holds the engine lock while it exits), the launch first keeps the singleton for a 3-second grace (AwaitGrace, retried every 50 ms): a bare accepted connection never counts as a live Ardia, since a quitting Ardia's backlog still completes connects. A launch whose links the shell all takes (PlanLaunch), still holding the singleton, sends them as its first request to ArdiaControl.sock (peer checked as below), one open_url for a single link or one open_urls batch (LinksRequest), with the grace's end as the deadline: any reply line ends the grace, and after the release that reply is read as the batch's answer, so no link is sent twice; a hang-up or failed write keeps retrying the locks for the rest of the grace without reconnecting, becomes the browser when they free (the first link then opens as stock) and otherwise refuses with that reason without resending; a reply still pending at the grace's end is read on the same connection after the release. A launch that asks for a window (no links, --new-window, --incognito or --app, or a link the shell doesn't take) or carries a refused switch keeps retrying the locks for the whole grace even when the socket accepts. It becomes the browser, keeping the singleton, when the locks come free; while they stay held it releases the singleton before handing off. A launch without links that reached the running Ardia tests the engine lock once more before asking for a window, with a shared probe it never keeps (ProbeShared), so a launch that holds no profile lock never holds the engine lock: free by then, the Ardia quit, so it exits PROFILE_IN_USE saying to open Ardia again. The arguments are Chromium's own reading of argv (GetArgs, fixed up as StartupTabProviderImpl does, without the value of a separate --data-dir), kept only when ShellTakesUrl takes them (http, https or file, at most 32 KiB, printable) and at most 64 (TakeableUrls), and sent as one escaped one-line open_urls JSON request (OpenUrlsRequest), or open_url for one link or a batch over the 1 MiB line (OpenUrlRequest); the rest of a launch, up to 64 links and an --app link, goes as one open_window request (OpenWindowRequest), private for --incognito, and a window that opens fewer than it asked for is reported as only part of the launch. An unknown_method answer, or the launch-only refusal an Ardia from before these methods sends before running anything (kLaunchOnlyRefusal), falls back to one open_url at a time or the old answers; nothing else is resent. A launch carrying a switch Chromium must honour itself that no window stands in for (SwitchKeepsChromiumOpening minus new-window, incognito and app, read from the argv as launched, before the engine adds its own --no-startup-window, so one the launch passed counts, each argument trimmed of ASCII whitespace and -- ending the switches as Chromium's CommandLine reads them) sends nothing and is refused without waiting on the socket, after the grace. The control socket must answer SO_PEERCRED as this user and, when its pid is visible, as the pid the lock file names (PeerProblem); a peer in another pid namespace reports pid 0, and then the trust rests on the uid alone. One absolute monotonic 15-second deadline covers a non-blocking connect (an unbound socket or a full backlog is retried every 100 ms), the writes and the whole reply, read with poll and EINTR retried; a reply line over 1 MiB, JSON nested deeper than 32, a reply that isn't the matching id's opened:true (opened:<n>, at most the batch, for open_urls) or an id-null error, or a lost answer after a request ends the hand-off without resending, and every message is one printable line (Printable): control characters are escaped (\\n, \\t, \\r, \\xNN, \\u00NN for C1), invalid UTF-8, overlong forms and surrogates (including a lone \\uD800 from the peer's JSON) become U+FFFD, and a peer's text is cut to 512 bytes. An Ardia that predates the engine lock is found after the singleton by a brief flock(LOCK_SH|LOCK_NB) on ardia.lock that only the engine lock's holder takes and lets go at once; the singleton is released, after the same grace, before any longer wait or refusal. The core reads no /proc file. Every failure is one stderr line starting 'Ardia hand-off: ' that names the folder and why, and exits PROFILE_IN_USE; nothing indeterminate reads as free.",
       "checks": [
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_open_urls.cc#Activation LinkActivation(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_launch_urls.cc#linux_open_urls::LinkActivation(",
@@ -1372,6 +1499,7 @@
         "crates/ardia-app/src/coordinator/tests.rs#external_activation_follows_the_routed_window_unless_focus_is_suppressed",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffWebLinksOnly(",
         "engine/ardiacore-linux/tests/test_hand_off.py#test_web_links_only_exits_before_browser_startup_even_when_no_running_ardia_answers",
+        "engine/ardiacore-linux/tests/test_hand_off.py#test_web_links_only_encodes_exactly_the_characters_the_running_ardia_refuses",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome ClaimEngine(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffAfterSingleton(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffToEarlier(",
@@ -2093,7 +2221,7 @@
     {
       "id": "rust-sync-adapter:ardia-sync/src/adapters/history.rs#HistoryAdapter",
       "source": "sync",
-      "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: entries for web page URLs only (is_web_page_url), recorded and never opened on receipt",
+      "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: http and https entries only (is_web_url), recorded and never opened on receipt; file: entries are neither published nor applied",
       "checks": [
         "crates/ardia-sync/src/adapters/history.rs#impl Adapter for HistoryAdapter"
       ]
@@ -2278,6 +2406,27 @@
       "checks": [
         "crates/ardia-mobile-sync/src/companion/adapters/outbox.rs#impl Adapter for BookmarksAdapter"
       ]
+    },
+    {
+      "id": "sync-local-files:media",
+      "source": "sync",
+      "guard": "A sealed file is read up to the length its record gives, must authenticate against its chain, profile and file id, and must match the record's length, SHA-256 and type before it is written. The copy's name is the checked id with the type's own extension, in a private folder in Ardia's data folder, so no name from another device reaches the disk. HTML, SVG and scripts are never on the type list.",
+      "checks": [
+        "crates/ardia-sync/src/vault/blobs.rs#pub fn read_blob",
+        "crates/ardia-sync/src/local_files.rs#pub fn receive",
+        "crates/ardia-sync-protocol/src/local_files.rs#pub fn describes"
+      ],
+      "detected": false
+    },
+    {
+      "id": "sync-local-files:source",
+      "source": "page",
+      "guard": "A tab's file: address is only a request to read that file. Links, folders, special files, hidden folders, Library and AppData, system folders, Ardia's data and the sync folder are refused by the opened file's real path, as are files over 25 MB and those whose bytes don't match their type.",
+      "checks": [
+        "crates/ardia-sync/src/local_files.rs#fn read_shareable",
+        "crates/ardia-sync-protocol/src/local_files.rs#pub fn shareable_place"
+      ],
+      "detected": false
     },
     {
       "id": "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#SentTabsAdapter",
@@ -3998,7 +4147,7 @@
         "crates/ardia-app/src/system_probe/mod.rs#login_item_isolated",
         "crates/ardia-app/src/system_probe/linux_login.rs#linux_autostart_dir",
         "crates/ardia-app/src/system_probe/linux_login.rs#linux_escape_exec",
-        "crates/ardia-app/src/system_probe/linux_login.rs#linux_set_open_at_login_in",
+        "crates/ardia-app/src/system_probe/linux_login/unix.rs#linux_set_open_at_login_in",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_run_command",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_run_value_matches"
       ],

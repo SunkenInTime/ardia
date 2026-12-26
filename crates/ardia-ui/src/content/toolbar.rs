@@ -5,7 +5,7 @@ use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::sidebar::header::window_menu;
 use crate::sidebar::motion_clock;
-use ardia_state::omnibox::url::{breadcrumb_host, display_url, strip_trailing_path_slash};
+use ardia_state::omnibox::url::{breadcrumb_host, strip_trailing_path_slash};
 use ardia_state::settings::AddressBarButtons;
 use ardia_state::tabs::{SecurityState, Tab};
 use ardia_state::windows::Popover;
@@ -17,6 +17,7 @@ use gpui::{
     ParentElement, SharedString, Styled, div, img, prelude::*,
 };
 
+use crate::content::load_color::LoadColors;
 use crate::host_data::MediaCapture;
 use crate::msg::Msg;
 use crate::primitives::controls::IconButton;
@@ -26,6 +27,7 @@ use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
 mod actions;
+mod band;
 mod edge_motion;
 mod incognito;
 mod little_extensions;
@@ -39,6 +41,8 @@ pub use actions::{PageAction, page_action, send_all, translate_tooltip};
 use crate::chrome_slots::{self, SlotId};
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
+pub use band::band_corners;
+pub(crate) use band::top_band;
 pub use incognito::{
     IncognitoCuePlacement, floating_incognito_overlay, incognito_cue_placement,
     inline_incognito_pill, pane_owns_incognito, shows_incognito_badge,
@@ -179,18 +183,6 @@ pub fn shows_extension_new_tab_page(tab: Option<&Tab>, home: Option<&str>) -> bo
     tab.is_some_and(|tab| {
         home.is_some_and(|home| ardia_state::new_tab_extensions::same_page_address(&tab.url, home))
     })
-}
-
-pub fn split_url(url: &str) -> (String, String) {
-    let shown = display_url(url);
-    let host = breadcrumb_host(url);
-    match shown.find(host.as_str()) {
-        Some(at) if !host.is_empty() => {
-            let end = at + host.len();
-            (shown[..end].to_owned(), shown[end..].to_owned())
-        }
-        _ => (shown, String::new()),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -892,9 +884,12 @@ fn address(
             id: ElementId::Name(SharedString::from(format!("field-load:{}", tab.id))),
             loading: tab.live.loading,
             progress: tab.live.progress,
+            pace: crate::content::load_fill::Pace::Page {
+                navigation: tab.page.nav_seq,
+            },
             width: width.max(0.0),
             height: row.field,
-            color: field_load_color_on(c, ink.fill.unwrap_or(c.p.card)),
+            colors: field_load_colors_on(c, ink.fill.unwrap_or(c.p.card)),
             radius: row.field_radius,
         })
         .children(edge_motion::collapsing_badges(
@@ -1235,13 +1230,15 @@ pub fn sidebar_field_has_accessories(c: &Chrome, menu: bool) -> bool {
         &c.window.id,
         Some(&tab.id),
     );
-    menu || feed.casting.contains(&tab.id) || !feed.actions_of(&c.window.profile_id).is_empty()
+    menu || !trailing::dock_panel_edges(c).is_empty()
+        || feed.casting.contains(&tab.id)
+        || !feed.actions_of(&c.window.profile_id).is_empty()
 }
 
 pub fn sidebar_field_accessories(
     c: &Chrome,
     shown: bool,
-    room: impl FnOnce(f32) -> f32,
+    room: impl Fn(f32) -> f32,
     pressed: Option<&'static str>,
     menu: bool,
 ) -> Option<AnyElement> {
@@ -1260,20 +1257,36 @@ pub fn sidebar_field_accessories(
         .as_ref()
         .zip(tab)
         .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
+    let dock_count = trailing::dock_panel_edges(c).len();
     let row = &sidebar_field_row();
-    let room = room(items_width(row, actions.len() + usize::from(casting)));
-    let items = sidebar_field_items(row, room, casting, actions.len(), menu);
-    tab.filter(|_| items.count() > 0).map(|tab| {
-        let bar = Bar {
-            c,
-            ink: ink_for(c, None),
-            row,
-            pressed,
-        };
-        trailing_row(&bar, tab, actions, items, "sidebar-field-extensions")
+    let (dock_slots, dock_overflow, remaining_room) =
+        trailing::sidebar_dock_budget(row, dock_count, casting, actions.len(), menu, room);
+    let items = sidebar_field_items(
+        row,
+        remaining_room,
+        casting,
+        actions.len(),
+        menu || dock_overflow,
+    );
+    tab.filter(|_| items.count() > 0 || dock_slots > 0)
+        .map(|tab| {
+            let bar = Bar {
+                c,
+                ink: ink_for(c, None),
+                row,
+                pressed,
+            };
+            trailing_row(
+                &bar,
+                tab,
+                actions,
+                items,
+                Some(dock_slots),
+                "sidebar-field-extensions",
+            )
             .flex_none()
             .into_any_element()
-    })
+        })
 }
 
 pub struct ToolbarPlan {
@@ -1356,14 +1369,14 @@ pub fn tabs_toggle_icon(state: &ardia_state::BrowserState, window: &str) -> Icon
     }
 }
 
-pub fn field_load_color(c: &Chrome) -> Hsla {
+pub fn field_load_colors(c: &Chrome) -> LoadColors {
     if c.look.theme.custom.is_some()
         && let Some(color) = c.look.theme.power_up_color
     {
-        return hsla(color);
+        return LoadColors::custom(hsla(color));
     }
     if c.window.profile_id.is_incognito() {
-        return c.p.accent;
+        return LoadColors::single(c.p.accent);
     }
     let preset = c
         .state
@@ -1371,11 +1384,11 @@ pub fn field_load_color(c: &Chrome) -> Hsla {
         .map_or(ardia_theme::ProfileColor::Plum, |profile| {
             profile.color.preset()
         });
-    hsla(preset.spec().swatch)
+    LoadColors::preset(preset)
 }
 
-pub fn field_load_color_on(c: &Chrome, backdrop: Hsla) -> Hsla {
-    crate::content::load_color::legible_on(field_load_color(c), backdrop)
+pub fn field_load_colors_on(c: &Chrome, backdrop: Hsla) -> LoadColors {
+    field_load_colors(c).on(Some(backdrop))
 }
 
 pub const DIM_MOTION: std::time::Duration = crate::primitives::tokens::duration::BASE;
@@ -1403,8 +1416,8 @@ pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
 struct Band {
     key: SharedString,
     color: Option<Hsla>,
-    top_left: f32,
-    top_right: f32,
+    radius: f32,
+    height: f32,
 }
 
 impl gpui::RenderOnce for Band {
@@ -1453,17 +1466,9 @@ impl gpui::RenderOnce for Band {
         if shown.1 {
             window.request_animation_frame();
         }
-        div()
-            .absolute()
-            .inset_0()
-            .rounded_tl(px(self.top_left))
-            .rounded_tr(px(self.top_right))
-            .bg(shown.0)
+        let band = div().absolute().inset_0();
+        top_band(band, self.height, self.radius, shown.0)
     }
-}
-
-pub fn band_corners(radius: f32) -> (f32, f32) {
-    (radius, radius)
 }
 
 #[derive(IntoElement)]
@@ -1673,6 +1678,7 @@ fn stock_pane_bar(
     });
     let targets = edge_motion::EdgeTargets {
         reserve: plan.trailing.field_right,
+        docks: trailing::dock_panel_edges(c).len(),
         update: update_fit.is_some() && !(tabs_shown && c.state.sidebar_shown(window_id)),
         incognito: shows_incognito_badge(c, pane.owns_incognito),
     };
@@ -1894,14 +1900,11 @@ fn stock_pane_bar(
         .top_0()
         .w(px(pane.width))
         .h(px(row.height))
-        .child({
-            let (top_left, top_right) = band_corners(c.layout.frame.radius);
-            Band {
-                key: SharedString::from(format!("toolbar-band:{key}")),
-                color: bar.ink.fill,
-                top_left,
-                top_right,
-            }
+        .child(Band {
+            key: SharedString::from(format!("toolbar-band:{key}")),
+            color: bar.ink.fill,
+            radius: c.layout.page_corner_radius(),
+            height: row.height,
         })
         .child(Dimmed {
             key: SharedString::from(format!("toolbar-dim:{key}")),
@@ -1922,21 +1925,26 @@ fn stock_pane_bar(
         .into_any_element()
 }
 
-pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> AnyElement {
+pub(super) fn lower_pane(
+    c: &Chrome,
+    tab: &TabId,
+    rect: Rect,
+    content: AnyElement,
+) -> (AnyElement, bool) {
     let shown = c
         .state
         .tab(tab.as_str())
         .filter(|_| has_lower_row(c.layout, rect.y));
     let Some(shown) = shown else {
-        return content;
+        return (content, false);
     };
     let owns_incognito = pane_owns_incognito(c, Some(shown), false);
     let bar = PaneBadges::new(shown, owns_incognito).bar_height(c.state, c.layout, rect);
     if bar == 0.0 {
         crate::window::hover_hold::retain_toolbar_fields(c.window.id.as_str(), |id| id != tab);
-        return content;
+        return (content, false);
     }
-    div()
+    let pane = div()
         .size_full()
         .relative()
         .child(
@@ -1961,7 +1969,8 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
             },
             &ToolbarFeed::default(),
         ))
-        .into_any_element()
+        .into_any_element();
+    (pane, band::paints_top_curve(c, tab))
 }
 
 pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElement {
@@ -2116,18 +2125,6 @@ mod tests {
     }
 
     #[test]
-    fn urls_split_into_a_bright_host_and_a_dim_path() {
-        assert_eq!(
-            split_url("https://www.example.com/docs/page?q=1"),
-            ("example.com".to_owned(), "/docs/page?q=1".to_owned())
-        );
-        assert_eq!(
-            split_url("https://news.ycombinator.com/"),
-            ("news.ycombinator.com".to_owned(), String::new())
-        );
-    }
-
-    #[test]
     fn full_url_does_not_repeat_an_unparseable_host_label() {
         let url = "bad host/";
         assert_eq!(page_host_label(url), url);
@@ -2145,7 +2142,6 @@ mod tests {
             ("https://a.example/?q=/", "/?q=/"),
         ] {
             assert_eq!(url_trail(url, "", false, true), trail, "{url}");
-            assert_eq!(split_url(url), ("a.example".into(), trail.into()));
         }
         assert_eq!(url_trail("file:///x?q=/", "", false, true), " /x?q=/");
         assert_eq!(url_trail("file:///x%3Fy/", "", false, true), " /x?y");

@@ -1,0 +1,266 @@
+--- a/content/browser/storage_partition_impl_map.cc
++++ b/content/browser/storage_partition_impl_map.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "content/browser/storage_partition_impl_map.h"
+ 
++#include <map>
++#include <optional>
++#include <string_view>
+ #include <unordered_set>
+ #include <utility>
+ 
+@@ -18,9 +21,12 @@
+ #include "base/functional/callback.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/location.h"
++#include "base/logging.h"
+ #include "base/metrics/histogram_macros.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
++#include "base/synchronization/lock.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "build/build_config.h"
+@@ -33,6 +39,7 @@
+ #include "content/browser/loader/subresource_proxying_url_loader_service.h"
+ #include "content/browser/storage_partition_impl.h"
+ #include "content/browser/webui/url_data_manager_backend.h"
++#include "content/public/browser/ardia_container_note.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -241,8 +248,85 @@
+   }
+ 
+   active_paths->swap(normalized_active_paths);
++}
++
++bool IsArdiaContainerFolder(const std::string& name) {
++  static constexpr std::string_view kPrefix = "ardia-container-";
++  return name.starts_with(kPrefix) && name.size() == kPrefix.size() + 32 &&
++         name.find_first_not_of("0123456789ABCDEFabcdef", kPrefix.size()) ==
++             std::string::npos;
++}
++
++struct ArdiaContainerState {
++  bool has_no_valid_note = false;
++  uint64_t deletion = 0;
++};
++
++base::Lock& ArdiaContainerLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++ArdiaContainerState& ArdiaContainerStateOf(const base::FilePath& folder) {
++  static base::NoDestructor<std::map<base::FilePath, ArdiaContainerState>>
++      states;
++  return (*states)[folder];
++}
++
++base::FilePath ArdiaDeletedNote(const base::FilePath& folder) {
++  return folder.AppendASCII("ardia-deleted");
++}
++
++base::FilePath ArdiaUsedAgainMark(const base::FilePath& folder) {
++  return folder.AppendASCII("ardia-used-again");
++}
++
++std::string ArdiaDeletedNoteText(const base::FilePath& folder) {
++  return folder.BaseName().MaybeAsASCII() + " was deleted\n";
+ }
+ 
++bool IsAnythingAt(const base::FilePath& path) {
++  return base::IsLink(path) || base::PathExists(path);
++}
++
++bool HasValidArdiaNote(const base::FilePath& folder) {
++  const base::FilePath note = ArdiaDeletedNote(folder);
++  std::string text;
++  return !base::IsLink(folder) && !base::IsLink(note) &&
++         !IsAnythingAt(ArdiaUsedAgainMark(folder)) &&
++         base::ReadFileToStringWithMaxSize(note, &text, 128) &&
++         text == ArdiaDeletedNoteText(folder);
++}
++
++bool InvalidateArdiaNote(const base::FilePath& folder) {
++  if (base::IsLink(folder) || base::DeleteFile(ArdiaDeletedNote(folder))) {
++    return true;
++  }
++  const base::FilePath mark = ArdiaUsedAgainMark(folder);
++  if (!IsAnythingAt(mark)) {
++    base::WriteFile(mark, std::string_view());
++  }
++  return IsAnythingAt(mark);
++}
++
++void WriteArdiaNote(const base::FilePath& folder, uint64_t deletion) {
++  base::AutoLock lock(ArdiaContainerLock());
++  ArdiaContainerState& state = ArdiaContainerStateOf(folder);
++  if (state.deletion != deletion) {
++    return;
++  }
++  state.deletion = 0;
++  const base::FilePath note = ArdiaDeletedNote(folder);
++  if (base::IsLink(folder) || !base::DirectoryExists(folder) ||
++      IsAnythingAt(note) || !base::DeleteFile(ArdiaUsedAgainMark(folder))) {
++    return;
++  }
++  state.has_no_valid_note = false;
++  if (!base::WriteFile(note, ArdiaDeletedNoteText(folder))) {
++    base::DeleteFile(note);
++  }
++}
++
+ // Deletes all entries inside the |storage_root| that are not in the
+ // |active_paths|.  Deletion is done in 2 steps:
+ //
+@@ -278,6 +362,13 @@
+   for (base::FilePath path = enumerator.Next(); !path.empty();
+        path = enumerator.Next()) {
+     if (!active_paths.contains(path) && path != trash_directory) {
++      std::optional<base::AutoLock> lock;
++      if (IsArdiaContainerFolder(path.BaseName().MaybeAsASCII())) {
++        lock.emplace(ArdiaContainerLock());
++        if (!HasValidArdiaNote(path)) {
++          continue;
++        }
++      }
+       // Since |trash_directory| is unique for each run of this function there
+       // can be no colllisions on the move.
+       base::Move(path, trash_directory.Append(path.BaseName()));
+@@ -289,7 +380,58 @@
+ }
+ 
+ }  // namespace
++
++bool ArdiaUseContainer(BrowserContext* context, const std::string& domain) {
++  if (!IsArdiaContainerFolder(domain)) {
++    return true;
++  }
++  const base::FilePath folder =
++      context->GetPath().Append(GetStoragePartitionDomainPath(domain));
++  base::AutoLock lock(ArdiaContainerLock());
++  ArdiaContainerState& state = ArdiaContainerStateOf(folder);
++  state.deletion = 0;
++  if (!state.has_no_valid_note) {
++    state.has_no_valid_note = InvalidateArdiaNote(folder);
++  }
++  return state.has_no_valid_note;
++}
++
++ArdiaContainerDeletion ArdiaStartContainerDeletion(BrowserContext* context,
++                                                   const std::string& domain) {
++  static uint64_t last_deletion = 0;
++  const base::FilePath folder =
++      context->GetPath().Append(GetStoragePartitionDomainPath(domain));
++  base::AutoLock lock(ArdiaContainerLock());
++  ArdiaContainerState& state = ArdiaContainerStateOf(folder);
++  state.deletion = 0;
++  if (!IsArdiaContainerFolder(domain) || base::IsLink(folder)) {
++    return {ArdiaContainerDeletion::Scope::kLoadedData};
++  }
++  if (!base::DeleteFile(ArdiaDeletedNote(folder))) {
++    return {ArdiaContainerDeletion::Scope::kData};
++  }
++  state.deletion = ++last_deletion;
++  return {ArdiaContainerDeletion::Scope::kFolder, state.deletion};
++}
+ 
++void ArdiaNoteContainerDeletion(BrowserContext* context,
++                                const std::string& domain,
++                                uint64_t deletion,
++                                base::OnceClosure done) {
++  base::ThreadPool::PostTaskAndReply(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(
++          &WriteArdiaNote,
++          context->GetPath().Append(GetStoragePartitionDomainPath(domain)),
++          deletion),
++      std::move(done));
++}
++
++bool ArdiaIsContainerNoted(const base::FilePath& folder) {
++  base::AutoLock lock(ArdiaContainerLock());
++  return HasValidArdiaNote(folder);
++}
++
+ // static
+ base::FilePath StoragePartitionImplMap::GetStoragePartitionPath(
+     const std::string& partition_domain,
+@@ -337,6 +479,17 @@
+ 
+   base::FilePath relative_partition_path = GetStoragePartitionPath(
+       partition_config.partition_domain(), partition_config.partition_name());
++  if (!partition_config.in_memory() &&
++      !ArdiaUseContainer(browser_context_,
++                         partition_config.partition_domain())) {
++    static bool logged = false;
++    if (!std::exchange(logged, true)) {
++      LOG(ERROR) << "A container opened in a folder that isn't kept";
++    }
++    relative_partition_path =
++        GetStoragePartitionPath(partition_config.partition_domain() + "-unsaved",
++                                partition_config.partition_name());
++  }
+ 
+   std::optional<StoragePartitionConfig> fallback_config =
+       partition_config.GetFallbackForBlobUrls();
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -452,6 +452,7 @@
+     "startup_helper.h",
+     "storage_notification_service.h",
+     "storage_partition.h",
++    "ardia_container_note.h",
+     "storage_partition_config.cc",
+     "storage_partition_config.h",
+     "storage_usage_info.h",
+--- /dev/null
++++ b/content/public/browser/ardia_container_note.h
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_PUBLIC_BROWSER_ARDIA_CONTAINER_NOTE_H_
++#define CONTENT_PUBLIC_BROWSER_ARDIA_CONTAINER_NOTE_H_
++
++#include <cstdint>
++#include <string>
++
++#include "base/functional/callback_forward.h"
++#include "content/common/content_export.h"
++
++namespace base {
++class FilePath;
++}
++
++namespace content {
++
++class BrowserContext;
++
++struct ArdiaContainerDeletion {
++  enum class Scope { kFolder, kData, kLoadedData };
++  Scope scope = Scope::kLoadedData;
++  uint64_t id = 0;
++};
++
++CONTENT_EXPORT bool ArdiaUseContainer(BrowserContext* context,
++                                      const std::string& domain);
++
++CONTENT_EXPORT ArdiaContainerDeletion
++ArdiaStartContainerDeletion(BrowserContext* context, const std::string& domain);
++
++CONTENT_EXPORT void ArdiaNoteContainerDeletion(BrowserContext* context,
++                                               const std::string& domain,
++                                               uint64_t deletion,
++                                               base::OnceClosure done);
++
++CONTENT_EXPORT bool ArdiaIsContainerNoted(const base::FilePath& folder);
++
++}  // namespace content
++
++#endif  // CONTENT_PUBLIC_BROWSER_ARDIA_CONTAINER_NOTE_H_

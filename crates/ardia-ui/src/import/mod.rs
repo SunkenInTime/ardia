@@ -1,8 +1,11 @@
 pub mod engine_offer;
+mod quiet;
+mod shortcuts;
 pub mod steps;
 mod window_events;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
+pub use quiet::{QuietPart, quiet_note};
 
 use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
@@ -22,7 +25,7 @@ use crate::host_data::{
     HostLink, HostTopics, ImportBrowser, ImportBrowserProfile, ImportPlan, ImportProgress,
     ImportSidebar, ImportStage, StageState,
 };
-use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
+use crate::keybindings::Dismiss;
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
@@ -149,7 +152,7 @@ impl ImportWindowView {
             unlocking: false,
             plan_source: None,
             preferred: None,
-            first_setup: cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0),
+            first_setup: first_setup_open(cx),
             focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
             backdrop: BackdropDriver::default(),
@@ -773,19 +776,6 @@ impl ImportWindowView {
         let _ = Msg::Stores(actions).deliver(&*self.host, None, cx);
     }
 
-    fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle(Msg::Command(action.id.clone()), window, cx);
-    }
-
-    fn on_reserved(
-        &mut self,
-        action: &RunReservedCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle(Msg::Command(action.id.clone()), window, cx);
-    }
-
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, _: &mut Context<Self>) {
         window.remove_window();
     }
@@ -815,6 +805,10 @@ impl gpui::Global for ImportWindowOpen {}
 pub struct FirstSetupOpen(pub bool);
 
 impl gpui::Global for FirstSetupOpen {}
+
+pub fn first_setup_open(cx: &gpui::App) -> bool {
+    cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreferredSource {
@@ -1349,7 +1343,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
                             .on_click(view.emit.click(command(format!("import:target:{id}"))))
                         })),
                 )
-                .with_priority(2),
+                .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
             )
         })
         .into_any_element()
@@ -1546,13 +1540,13 @@ fn progress_body(
             true,
             p,
         ))
-        .child(
+        .child(quiet::notice(view, source, p).unwrap_or_else(|| {
             div()
                 .mb(px(space::L))
                 .text_size(px(TypeSize::Small.points()))
                 .text_color(p.text_secondary)
-                .child(crate::i18n::t("Hold on while we fetch your data…")),
-        )
+                .child(crate::i18n::t("Hold on while we fetch your data…"))
+        }))
         .child(
             div()
                 .flex()
@@ -1943,8 +1937,7 @@ impl Render for ImportWindowView {
             .relative()
             .font_family(ui_font())
             .text_color(p.text)
-            .on_action(cx.listener(Self::on_run_command))
-            .on_action(cx.listener(Self::on_reserved))
+            .map(|root| crate::window::app_shortcuts::listen(root, cx))
             .on_action(cx.listener(Self::on_dismiss))
             .bg(canvas)
             .child(crate::primitives::sheets::window_scroll_body(
@@ -1953,6 +1946,7 @@ impl Render for ImportWindowView {
                 &self.scroll,
                 canvas,
                 self.look.high_contrast,
+                window,
                 body,
             ))
             .child(

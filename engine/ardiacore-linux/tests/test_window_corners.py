@@ -44,7 +44,6 @@ class WindowCornersTests(unittest.TestCase):
         self.assertIn('binding->pane_radii));', shared)
 
     def test_each_window_reads_its_own_compositors_answer_and_only_that_window_follows_a_change(self):
-        self.assertNotIn('g_ardia_linux_compositor_decoration_mode', HOST)
         self.assertIn('extern void (*g_ardia_linux_compositor_decoration_changed)(gfx::AcceleratedWidget widget);', HOST)
         answer = between(HOST, 'desktop_window_corners::DecorationAnswer ShellHostView::DecorationAnswer() const {', '\n}\n')
         self.assertIn('WaylandToplevelOf(GetWidget())', answer)

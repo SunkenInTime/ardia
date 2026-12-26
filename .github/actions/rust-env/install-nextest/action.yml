@@ -7,6 +7,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
+    - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
       with:
         tool: ${{ inputs.tool }}

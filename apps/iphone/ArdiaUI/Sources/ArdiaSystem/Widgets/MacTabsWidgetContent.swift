@@ -24,8 +24,8 @@
     private var rows: some View {
       if !snapshot.isSyncEnabled {
         MacTabsEmptyView(
-          title: "Sync With Your Mac",
-          message: "See the tabs you have open in Ardia on your Mac.",
+          title: "Sync With Your Computer",
+          message: "See the tabs you have open in Ardia on your computer.",
           symbol: "laptopcomputer.and.iphone",
           size: size
         )

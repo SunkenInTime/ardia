@@ -26,7 +26,7 @@
     "crates/ardia-app/src/coordinator/pump.rs": ["note_store_update"],
     "crates/ardia-app/src/coordinator/quit.rs": ["continue_quit"],
     "crates/ardia-app/src/coordinator/window_host.rs": ["command_window", "focus_browser_window"],
-    "crates/ardia-app/src/download_watch.rs": ["downloads_panel_opens_for", "unreached_new_download"],
+    "crates/ardia-app/src/download_watch.rs": ["panel_window", "unreached_new_download"],
     "crates/ardia-app/src/events_pump.rs": ["ask_close_with_downloads", "notify", "open_window_for", "resync"],
     "crates/ardia-app/src/events_pump/activation.rs": ["focused_already"],
     "crates/ardia-app/src/extension_windows.rs": ["extension_focused_window"],
@@ -39,7 +39,6 @@
     "crates/ardia-app/src/hidden_windows/reservation.rs": ["reserve_hidden"],
     "crates/ardia-app/src/icon_loader.rs": ["refresh_favicon_windows"],
     "crates/ardia-app/src/idle_profiles.rs": ["container_data", "shown_engine_profiles", "unload_idle_profile"],
-    "crates/ardia-app/src/import_run/platform/macos.rs": ["read_safari"],
     "crates/ardia-app/src/import_run/read/mod.rs": ["dia_profile_tabs"],
     "crates/ardia-app/src/import_run/spaces.rs": ["import_space"],
     "crates/ardia-app/src/last_window.rs": ["closed_window_waits", "opens_a_fresh_window", "restore_properties"],
@@ -67,7 +66,7 @@
     "crates/ardia-app/src/scripting/mac.rs": ["front_to_back"],
     "crates/ardia-app/src/shared_folders/groups.rs": ["folder_place"],
     "crates/ardia-app/src/shell/menu.rs": ["menu_waits_for_pager"],
-    "crates/ardia-app/src/tab_lifecycle.rs": ["audible_changed", "lifecycle_tick_at", "note_update", "seed_tab_flags", "shown_everywhere", "update_battery_saver"],
+    "crates/ardia-app/src/tab_lifecycle.rs": ["shown_everywhere", "update_battery_saver"],
     "crates/ardia-app/src/tab_lifecycle/memory_pressure.rs": ["trim_cold_caches"],
     "crates/ardia-app/src/tab_offers.rs": ["front_regular_window_taking_tabs"],
     "crates/ardia-app/src/tab_use.rs": ["tab_uses_to_publish"],
@@ -77,6 +76,7 @@
     "crates/ardia-app/src/translate/mod.rs": ["set_never_translate"],
     "crates/ardia-app/src/undo_reopen/mod.rs": ["front_window_edits_text", "history_key_acts_on_tabs", "redo_or_close_reopened_tab", "undo_or_reopen_closed_tab"],
     "crates/ardia-app/src/updater/menu_check.rs": ["answer"],
+    "crates/ardia-app/src/webkit/site_answers.rs": ["webkit_tabs_on"],
     "crates/ardia-app/src/webkit/site_data.rs": ["live_chromium_pages", "open_in"],
     "crates/ardia-app/src/webkit/tabs.rs": ["apply_engine_mode", "mode_moves", "private_sessions", "webkit_shown_tabs"],
     "crates/ardia-app/src/webui_pages.rs": ["active_page"],
@@ -103,7 +103,7 @@
     "crates/ardia-app/src/new_tab_pages.rs": ["home_window_profile"],
     "crates/ardia-app/src/page_actions.rs": ["choose_files_to_open", "files_window", "report_webkit_save_page_failure", "show_page_command_toast"],
     "crates/ardia-app/src/pin_handoff.rs": ["open_interrupted_link"],
-    "crates/ardia-app/src/plugins/v3/host/browser.rs": ["active_tab", "browser_module", "capture", "changes", "focused_layout_window", "focused_window", "prepare_browser_call_for", "restore_layout", "tabs_module_with_watch", "visible_positions", "visible_tabs"],
+    "crates/ardia-app/src/plugins/v3/host/browser.rs": ["active_tab", "browser_module", "capture", "changes", "focused_layout_window", "focused_window", "prepare_browser_call_for", "restore_layout", "tabs_module", "visible_positions", "visible_tabs"],
     "crates/ardia-app/src/policy.rs": ["focused_page_full_screen", "popups_open_as_tabs", "windows_for_new_tabs"],
     "crates/ardia-app/src/scripting.rs": ["focus_tab", "resolve_window", "scripted_windows"],
     "crates/ardia-app/src/shell/dock.rs": ["reopen_from_dock"],
@@ -111,7 +111,7 @@
     "crates/ardia-app/src/webkit/notifications.rs": ["webkit_notification_tab", "worker_window_for"]
   },
   "startsOnceShown": {
-    "crates/ardia-app/src/auto_clean_up.rs": ["clean_up_window", "sweep"]
+    "crates/ardia-app/src/auto_clean_up.rs": ["sweep"]
   },
   "givenShownState": {
     "crates/ardia-app/src/control_ops/menus/macos.rs": ["menu_bar_rows"],

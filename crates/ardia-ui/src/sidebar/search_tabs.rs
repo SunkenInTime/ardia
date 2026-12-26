@@ -18,7 +18,7 @@ use crate::primitives::fade_label::fade_label;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::primitives::tokens::space;
-use crate::primitives::virtual_list::{self, Align, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::chrome::Chrome;
 
@@ -551,9 +551,7 @@ fn reveal_row_unclamped(vkey: &str, scroll: &gpui::ScrollHandle, selected: usize
         return;
     };
     let view_top = -crate::scale::points(scroll.offset().y);
-    if let Some(target) =
-        virtual_list::scroll_target(row_top, ROW, view_top, view_height, Align::Nearest)
-    {
+    if let Some(target) = virtual_list::scroll_target(row_top, ROW, view_top, view_height) {
         scroll.set_offset(point(gpui::px(0.0), px(-target.max(0.0))));
     }
 }
@@ -708,7 +706,6 @@ pub fn open(view: &BrowserWindowView, window: &mut Window, cx: &mut Context<Brow
                                     && virtual_list::scroll_to(
                                         &vkey,
                                         &row_item_key(search.selected),
-                                        Align::Nearest,
                                     )
                                 {
                                     search.needs_scroll = false;

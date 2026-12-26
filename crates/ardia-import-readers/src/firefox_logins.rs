@@ -487,6 +487,7 @@ fn json_entries(
     Ok(rows
         .into_iter()
         .filter_map(|(host, row)| {
+            crate::pulse::beat();
             let user = decrypt_field(&text(row, "encryptedUsername")?, &key)?;
             let password = decrypt_field(&text(row, "encryptedPassword")?, &key)?;
             if password.is_empty() {

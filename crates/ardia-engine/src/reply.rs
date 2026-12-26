@@ -99,6 +99,15 @@ impl Reply<Value> {
             registration: None,
         }
     }
+
+    pub(crate) fn acknowledged(self, name: &'static str) -> Reply<()> {
+        Reply {
+            state: State::Decoding(Box::pin(async move {
+                crate::wire_engine::acknowledged(name, &self.await?)
+            })),
+            registration: None,
+        }
+    }
 }
 
 impl<T> Drop for Reply<T> {

@@ -111,13 +111,15 @@ impl AppCoordinator {
                 return;
             }
             notes.append(&mut profile.notes);
-            for kind in profile.refused.drain(..) {
+            let refused = profile.refused.drain(..).map(|kind| (kind, "refused"));
+            let unanswered = profile.unanswered.drain(..).map(|kind| (kind, "no answer"));
+            for (kind, why) in refused.chain(unanswered) {
                 batch
                     .tallies
                     .entry(kind)
                     .or_default()
                     .problems
-                    .push(format!("{}: refused", profile.name));
+                    .push(format!("{}: {why}", profile.name));
             }
             if arc_routing.is_none() {
                 arc_routing = profile.arc_routing.take();

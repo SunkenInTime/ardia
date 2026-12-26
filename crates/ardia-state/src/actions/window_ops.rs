@@ -333,10 +333,12 @@ impl Tx<'_> {
     pub(crate) fn close_window(&mut self, window: &WindowId, keeps_last: bool) -> usize {
         let mut handed_over = 0;
         let mut pins_heir: Option<PinsHeir> = None;
+        let mut left = Vec::new();
         if self.s.windows.contains_key(window) {
-            let back = crate::pin_share::return_shared_pages(self.s, window);
-            self.out.changes.note_settled(self.s, &back);
-            *self.s = back;
+            let leaving = crate::pin_share::leave_shared_pages(self.s, window);
+            self.out.changes.note_settled(self.s, &leaving.state);
+            *self.s = leaving.state;
+            left = leaving.left;
             pins_heir = self.pins_heir(window);
             handed_over = self.hand_over_tabs(window);
         }
@@ -430,6 +432,7 @@ impl Tx<'_> {
         if let Some(heir) = pins_heir {
             self.hand_over_pins(heir);
         }
+        self.record_left_pages(left);
         handed_over
     }
 
@@ -1266,8 +1269,12 @@ impl Tx<'_> {
             .and_then(|_| crate::pin_share::swap_pin_page(self.s, &active));
         let active = match swapped {
             Some(swapped) => {
+                let replaced = self.s.tabs.get(&active).cloned();
                 self.out.changes.note_settled(self.s, &swapped.state);
                 *self.s = swapped.state;
+                if let Some(replaced) = replaced {
+                    self.record_replaced_page(replaced);
+                }
                 swapped.holder
             }
             None => active,
@@ -1382,12 +1389,7 @@ impl Tx<'_> {
                 created
             }
         };
-        let index = {
-            let tw = self.require_window(&target)?;
-            let t = self.require_tab(&tab)?;
-            self.insertion_index(&tw, &t, false)
-        };
-        self.move_tab(&tab, &target, index)?;
+        self.move_in_as_new_tab(&tab, &target)?;
         if self.s.windows.contains_key(window) {
             self.close_window(window, false);
         }

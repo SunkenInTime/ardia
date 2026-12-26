@@ -286,7 +286,7 @@ fn a_folded_pinned_section_keeps_the_last_used_tab_of_a_pinned_group_after_switc
     assert_eq!(pins.shown(cx), [false, true], "group folded");
 }
 
-fn top_apps_held_by_an_earlier_window(cx: &mut TestAppContext) -> (Browser, [TabId; 2]) {
+pub(super) fn top_apps_held_by_an_earlier_window(cx: &mut TestAppContext) -> (Browser, [TabId; 2]) {
     cx.update(crate::bind_global_keybindings);
     let host = crate::mock::MockUiHost::fresh();
     let holder = host
@@ -338,7 +338,7 @@ fn top_apps_held_by_an_earlier_window(cx: &mut TestAppContext) -> (Browser, [Tab
     (browser, pages)
 }
 
-fn copy_here(browser: &Browser, page: &TabId) -> TabId {
+pub(super) fn copy_here(browser: &Browser, page: &TabId) -> TabId {
     browser
         .state()
         .tabs

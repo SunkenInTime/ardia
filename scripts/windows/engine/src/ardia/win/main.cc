@@ -29,6 +29,7 @@
 #include "ardia/win/page_links.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
+#include "ardia/win/shutdown_threads.h"
 #include "ardia/win/start_failure.h"
 #include "ardia/win/test_gate.h"
 #include "ardia/win/webui/webui_mode.h"
@@ -44,12 +45,16 @@
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/process/launch.h"
 #include "base/process/process.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
@@ -351,6 +356,8 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
               ardia_win::launch_features::kV8HighPriorityThreads);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
+  AddDefaultEnabledFeatures(command_line,
+                            ardia_win::launch_features::kRustParsers);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
   while (!data_dir.empty() &&
@@ -373,9 +380,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
   }
 }
 
-void WriteLaunchLog(const std::string& line) {
-  std::wstring path =
-      base::CommandLine::ForCurrentProcess()->GetSwitchValueNative("log-file");
+void AppendToLaunchLog(std::wstring path, const std::string& line) {
   if (path.empty()) {
     path = LaunchLogPath();
   }
@@ -389,6 +394,15 @@ void WriteLaunchLog(const std::string& line) {
   const std::string text = "engine 0 " + line + "\n";
   fwrite(text.data(), 1, text.size(), file);
   fclose(file);
+}
+
+std::wstring AskedLogFile() {
+  return base::CommandLine::ForCurrentProcess()->GetSwitchValueNative(
+      "log-file");
+}
+
+void WriteLaunchLog(const std::string& line) {
+  AppendToLaunchLog(AskedLogFile(), line);
 }
 
 void SaveLaunchGuardFacts(const LaunchGuardFacts& facts) {
@@ -852,8 +866,10 @@ void RelaunchIntoWebUIProfile() {
 }
 
 void InstallWinAgentHooks() {
+  g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
   ardia::InstallCliTabInterceptors();
   ardia::InstallCliVisibleTabs();
+  ardia::desktop::SkipAutomationTabsInTabRestore();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   static auto* previous_prompt = g_ardia_create_permission_prompt;
@@ -907,6 +923,8 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
               ardia_win::launch_features::kV8HighPriorityThreads);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
+  AddDefaultEnabledFeatures(command_line,
+                            ardia_win::launch_features::kRustParsers);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
@@ -955,9 +973,19 @@ bool IsBackgroundLaunch() {
 }
 
 void NoteForTest(const std::string& line) {
-  if (ardiacore::TestInstance()) {
-    WriteLaunchLog(line);
+  if (!ardiacore::TestInstance()) {
+    return;
   }
+  if (!base::ThreadPoolInstance::Get()) {
+    WriteLaunchLog(line);
+    return;
+  }
+  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> writer(
+      base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+           base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
+  (*writer)->PostTask(
+      FROM_HERE, base::BindOnce(&AppendToLaunchLog, AskedLogFile(), line));
 }
 
 void BeforeChromeMain() {
@@ -1003,6 +1031,7 @@ void AfterChromeMain(int exit_code) {
   if (!g_ardia_win_add_main_parts) {
     return;
   }
+  RaiseLowThreadsForShutdown();
   base::Process::TerminateCurrentProcessImmediately(
       exit_code != 0 ? exit_code : RequestedExitCode());
 }
@@ -1061,6 +1090,7 @@ void QuitWasCancelled() {
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
+  ClearExiting();
   if (!KeepAlive()) {
     KeepAlive() = std::make_unique<ScopedKeepAlive>(
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
@@ -1125,6 +1155,11 @@ void QuitApp() {
 void QuitAppWithExitCode(int exit_code) {
   RequestedExitCode() = exit_code;
   QuitApp();
+}
+
+bool IsQuitting() {
+  return QuitPending() || browser_shutdown::IsTryingToQuit() ||
+         browser_shutdown::HasShutdownStarted();
 }
 
 }

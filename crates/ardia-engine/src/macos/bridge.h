@@ -94,6 +94,7 @@ bool ardia_bridge_background_guard_installed(void);
 void ardia_bridge_set_consent_epoch(const char *epoch);
 ArdiaBridgeStatus ardia_bridge_window_levels(void *window, int64_t *asked, int64_t *actual);
 ArdiaBridgeStatus ardia_bridge_menu_install(const char *json);
+ArdiaBridgeStatus ardia_bridge_menu_set_enabled(const char *json);
 ArdiaBridgeStatus ardia_bridge_menu_build_describe(const char *json, char **out_json);
 ArdiaBridgeStatus ardia_bridge_dock_menu_install(const char *json);
 ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, uint64_t request);

@@ -10,24 +10,20 @@ doctest = false
 
 [dependencies]
 arc-swap = "1.8"
+ardia-fs.workspace = true
 ardia-platform.workspace = true
 ardia-profile.workspace = true
 ardia-theme.workspace = true
 ardia-sync-merge.workspace = true
 ardia-browsing-core.workspace = true
 ardia-omnibox.workspace = true
-ardia-sync-core = { workspace = true, features = ["rustcrypto"] }
 ardia-import-core.workspace = true
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true
-zeroize.workspace = true
 url.workspace = true
 percent-encoding = "2"
-memchr = "2"
-idna = "1"
 unicode-segmentation = "1"
-unicode-script = "0.5.9"
 parking_lot.workspace = true
 hashbrown = { version = "0.17", default-features = false }
 foldhash = "0.2"
@@ -47,9 +43,12 @@ winapi-util = "0.1"
 test-hooks = []
 
 [dev-dependencies]
+ardia-platform = { workspace = true, features = ["test-hooks"] }
 ardia-mobile-store.workspace = true
 ardia-update-core = { workspace = true, features = ["rustcrypto"] }
 ardia-shell-migration.workspace = true
+ardia-sync-core = { workspace = true, features = ["rustcrypto"] }
+memchr = "2"
 proptest = "1"
 rayon = "1.12"
 stateright = "0.31"

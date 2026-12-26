@@ -1,0 +1,12 @@
+id: wait-for-any-queued-job
+valid:
+  - '#[test] fn t() { while app.queued_jobs() > 0 { app.pump(); } }'
+  - '#[test] fn t() { until(h, 15, || there && shown && h.app.queued_jobs() == 0); }'
+  - '#[test] fn t() { while !(shown && app.queued_jobs() == 0) { app.pump(); } }'
+  - '#[test] fn t() { while !app.links_wait_on_hooks() && Instant::now() < deadline { settle(&app); assert!(app.queued_jobs() == 0); } }'
+  - '#[test] fn t() { while rig.app.queued_jobs() <= baseline { sleep(TICK); } }'
+invalid:
+  - '#[test] fn t() { while app.queued_jobs() == 0 { sleep(TICK); } }'
+  - '#[test] fn t() { while lab.app.queued_jobs() == 0 && Instant::now() < deadline { sleep(TICK); } }'
+  - '#[cfg(test)] mod tests { fn t() { while Instant::now() < deadline && 0 == app.queued_jobs() { yield_now(); } } }'
+  - 'fn t() { while rig.app.queued_jobs() < 1 { sleep(TICK); } }'

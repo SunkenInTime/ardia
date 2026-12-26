@@ -13,6 +13,12 @@ nonisolated enum SettingsBridge {
     return keys
   }
 
+  static let phoneDefaults: Set<SettingsKey> = [.barTint]
+
+  static func unchosen(_ settings: MobileSettings) -> [SettingsKey] {
+    settings.all().filter { !$0.isExplicit }.compactMap { SettingsKey(rawValue: $0.name) }.filter(phoneDefaults.contains)
+  }
+
   static func appValue(_ value: SettingValue, for key: SettingsKey) -> SettingsValue {
     switch (key, value) {
     case (.mediaSkipSeconds, .text(let raw)): Double(raw).map(SettingsValue.number) ?? .unset

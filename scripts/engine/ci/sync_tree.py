@@ -19,7 +19,7 @@ symlink target and bytes already match, so siso rebuilds only what the change to
    (copying any overwritten file under --backup-dir/<timestamp>/<relpath> first when given), removes what the series no
    longer makes there along with emptied parent directories, and puts a path the series stopped touching back to the
    base (or chromium's git HEAD), or removes it when neither has it or the ledger marks it as a layer output.
-5. Runs series.py check (the tree must equal the series from the base, byte for byte), then writes the ledger.
+5. Verifies the tree against the materialized series, byte for byte, then writes the ledger.
 """
 
 import argparse
@@ -246,6 +246,30 @@ def hydrate_base(tree, base, inventory, previous, is_tracked=None):
     return hydrated
 
 
+def verify_synced(tree, want, inventory):
+    filecmp.clear_cache()
+    expected = set(inventory["files"]) | files_under(want, inventory["dirs"])
+    actual = files_under(tree, inventory["dirs"])
+    differ = []
+    for rel in sorted(expected | actual):
+        if not same(pathlib.Path(want, rel), pathlib.Path(tree, rel)):
+            differ.append(rel)
+    if differ:
+        preview = "\n".join(f"  {rel}" for rel in differ[:50])
+        sys.exit(f"sync: {len(differ)} path(s) differ after reconcile:\n{preview}")
+
+
+def require_unique_last_step(inventory):
+    last = inventory.get("last", "")
+    if not last:
+        sys.exit("sync: series has no steps to materialize")
+    steps = inventory.get("steps")
+    if steps is not None and steps.count(last) != 1:
+        sys.exit(f"sync: last series step {last!r} appears {steps.count(last)} times; materialize --until would stop early")
+    if inventory.get("patches", []).count(last) > 1:
+        sys.exit(f"sync: last series step {last!r} appears {inventory['patches'].count(last)} times in patches; materialize --until would stop early")
+
+
 def run_series(env, *args):
     p = subprocess.run([sys.executable, "-B", str(SERIES), *args], env=env, capture_output=True, text=True)
     if p.returncode:
@@ -278,6 +302,7 @@ def main():
     previous = json.loads(ledger.read_text()) if ledger.exists() else None
     earlier_layer_paths = list(previous.get("layer_paths", [])) if previous else []
     inventory = series_inventory.inventory(target_os, target_cpu, src=str(src))
+    require_unique_last_step(inventory)
     for patch in inventory["patches"]:
         text = (REPO / "engine" / "patches" / patch).read_text(encoding="utf-8", errors="surrogateescape")
         if UNSUPPORTED.search(text):
@@ -327,9 +352,9 @@ def main():
             complete=had_complete_ledger,
         )
         result = reconcile(src, want, inventory, previous, original_of, backup_dir=backup_dir)
-    if result["backup_dir"]:
-        print(f"sync: backed up {len(result['backed_up'])} overwritten file(s) to {result['backup_dir']}", file=sys.stderr)
-    run_series(env, "check", *platform_args)
+        if result["backup_dir"]:
+            print(f"sync: backed up {len(result['backed_up'])} overwritten file(s) to {result['backup_dir']}", file=sys.stderr)
+        verify_synced(src, want, inventory)
     write_ledger(ledger, result["paths"], current_layer_paths)
     print(f"sync: {len(dropped)} dropped from the base, {len(hydrated)} added to it, {len(result['changed'])} written, "
           f"{len(result['restored'])} put back to the base, {len(result['removed'])} removed")

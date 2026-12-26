@@ -39,6 +39,7 @@ chromium chromium-fullscreen-ignores-own-capture.patch
 chromium chromium-device-emulation-size-reset.patch
 chromium chromium-devtools-find-detach-keeps-selection.patch
 chromium chromium-devtools-device-mode-first-fit.patch
+chromium chromium-devtools-screenshot-encoded-on-worker.patch
 chromium chromium-extension-install-prompt-hook.patch
 chromium chromium-action-popup-hook.patch
 chromium chromium-linux-settings-overrides.patch linux,win
@@ -74,6 +75,7 @@ chromium chromium-helium-ntp-third-party.patch
 chromium chromium-helium-context-menu-cast.patch
 chromium chromium-helium-devtools-inspect-shortcut.patch
 chromium chromium-helium-canvas-noise-keeps-channel-limits.patch
+chromium chromium-helium-canvas-noise-in-blocks.patch
 chromium chromium-neterror-game.patch
 chromium chromium-branding.patch
 # Load-bearing for every user's data: the Safe Storage item ("Ardia Safe Storage" / "Ardia") holds the key to
@@ -105,12 +107,14 @@ chromium chromium-mac-async-root-frame-sink-teardown.patch mac
 chromium chromium-share-picker-finishes-once.patch mac
 chromium chromium-windowless-page-screen-rects.patch mac,win
 chromium chromium-mac-soft-navigation-time-origin.patch mac
+chromium chromium-mac-mouse-move-cursor-check.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
 chromium chromium-embedder-discard-veto.patch mac,win
 chromium chromium-mac-discard-keeps-pagehide.patch mac
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch
+chromium chromium-closed-tabs-file-forgets.patch
 chromium chromium-hosted-browsers-no-session-service.patch
 chromium chromium-favicon-peek-without-recovery.patch
 chromium chromium-auto-pip-global-switch.patch
@@ -139,14 +143,20 @@ chromium chromium-password-store-conditional-writes.patch
 chromium chromium-mac-passkey-configured-cached.patch mac
 chromium chromium-mac-token-watcher-shared.patch mac
 chromium chromium-mac-secure-enclave-token-watcher.patch mac
+chromium chromium-mac-managed-check-off-ui-thread.patch mac
 chromium chromium-mac-window-restoration.patch mac
+chromium chromium-mac-known-screens-off-main.patch mac
+chromium chromium-mac-frame-adjustment-skips-space-query.patch mac
+chromium chromium-mac-window-order-only-when-used.patch mac
 chromium chromium-zombie-dealloc-tagged-pointers.patch mac
 chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
 chromium chromium-linux-background-windows.patch linux,win
+chromium chromium-linux-background-clipboard.patch linux
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
+chromium chromium-desktop-hosted-closed-tabs.patch linux,win
 chromium chromium-linux-page-agent.patch linux,win
 chromium chromium-linux-page-prompts.patch linux,win
 chromium chromium-linux-navigation-hold-hook.patch linux,win
@@ -171,13 +181,17 @@ chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
 chromium chromium-linux-wayland-tab-drag.patch linux
+chromium chromium-linux-wayland-scroll-without-focus.patch linux
 chromium chromium-linux-accessibility-check-never-blocks.patch linux
+chromium chromium-linux-lost-zygote-report-waits.patch linux
+chromium chromium-linux-wayland-hosted-pointer-lock.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
 chromium chromium-lean-mode-loader-hook.patch
 chromium chromium-page-window-drag-listeners.patch mac
 chromium chromium-ardia-container-partitions.patch
+chromium chromium-web-app-clean-up-keeps-containers.patch
 chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
 chromium chromium-pip-document-observer-ends-with-its-window.patch
@@ -187,18 +201,28 @@ chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-hosted-link-preview.patch linux
 chromium chromium-linux-dma-buf-modifier-bits.patch linux
+chromium chromium-hosted-location-bar-children-on-demand.patch linux,win
 chromium chromium-idle-timers-off.patch mac,linux
 chromium chromium-isolated-world-trusted-events.patch linux,win
 chromium chromium-lazy-subframe-input-hook.patch linux,win
 chromium chromium-link-to-copy.patch linux,win
+chromium chromium-swipe-back-asks-app.patch linux,win
+chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win
 chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
 chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
+chromium chromium-mac-battery-read-off-main.patch mac
 chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-console-flood-limit.patch
+chromium chromium-value-store-bloom-filter.patch
+chromium chromium-selection-direction-fast-return.patch
+chromium chromium-html-fastpath-sectioning-tags.patch
 chromium chromium-split-view-needs-new-active-tab.patch
 chromium chromium-page-storage-open-retry.patch
+chromium chromium-blank-page-embedded-document.patch
+chromium chromium-native-hosts-end-after-quit.patch mac,linux
+chromium chromium-mac-page-menu-without-spelling-wait.patch mac
 
 layer engine/chromium
 layer engine/ardiacore mac

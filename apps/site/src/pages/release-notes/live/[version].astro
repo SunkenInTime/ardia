@@ -1,19 +1,20 @@
 ---
 import type { GetStaticPaths } from "astro";
 import { base } from "../../../data/site";
-import { hasLiveNotes, liveStops } from "../../../data/live";
+import { hasLiveAddress, hasLiveNotes, liveStops } from "../../../data/live";
 import { releasePath, releases, type Release } from "../../../data/releaseNotes";
 import LivePage from "../../../components/live/LivePage.astro";
 
 export const getStaticPaths = (async () =>
   (await releases())
-    .filter(({ version }) => hasLiveNotes(version))
+    .filter(({ version }) => hasLiveAddress(version))
     .map((release) => ({ params: { version: release.version }, props: { release } }))) satisfies GetStaticPaths;
 
 interface Props {
   release: Release;
 }
 const { release } = Astro.props;
+if (!hasLiveNotes(release.version)) return Astro.redirect(`${base}/${releasePath(release.version)}`, 301);
 const stops = liveStops(release.version, release.notes);
 const total = stops.reduce((sum, stop) => sum + stop.count, 0);
 ---

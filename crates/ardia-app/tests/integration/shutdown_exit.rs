@@ -211,6 +211,43 @@ fn healthy_quit(dir: &Path, budget: DrainBudget) -> ! {
     std::process::exit(0)
 }
 
+fn usage_counts_held(dir: &Path, budget: DrainBudget) -> ! {
+    let telemetry = ardia_telemetry::test_client::start_shared(true);
+    let (store, app) = open(dir, false);
+    queue_a_tab(&store);
+    let queue = telemetry.folder().join(ardia_telemetry::client::QUEUE_DOC);
+    let (reached, release) = ardia_fs::durable::hold_next_write_to(&queue);
+    println!("{DRAINING}");
+    ardia_app::boot::shut_down_or_exit(&app, budget);
+    reached
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the quit saved its usage counts, and that save hung");
+    assert!(
+        std::fs::read_to_string(dir.join("session.json"))
+            .unwrap()
+            .contains(LATE_TAB),
+        "the session is on disk when the drain ends"
+    );
+    assert!(
+        !ardia_telemetry::writes_ended(),
+        "the data folder isn't free while the counts are being saved"
+    );
+    release.send(()).unwrap();
+    let limit = Instant::now() + Duration::from_secs(20);
+    while !ardia_telemetry::writes_ended() {
+        assert!(Instant::now() < limit, "the resumed counts never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let saved = std::fs::read(telemetry.folder().join("telemetry.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        saved["sessionOpen"], false,
+        "the counts went on saving after the drain"
+    );
+    std::thread::sleep(budget.total + Duration::from_millis(500));
+    std::process::exit(0)
+}
+
 fn failing_session_save(dir: &Path, budget: DrainBudget) -> ! {
     let (store, app) = open(dir, false);
     assert!(store.flush(Duration::from_secs(5)));
@@ -244,6 +281,8 @@ fn shutdown_scenario_in_a_child_process() {
         stalled_before_the_worker(budget);
     } else if scenario.starts_with("healthy") {
         healthy_quit(&dir, budget);
+    } else if scenario.starts_with("counts-held") {
+        usage_counts_held(&dir, budget);
     } else if scenario.starts_with("failing-save") {
         failing_session_save(&dir, budget);
     } else {
@@ -363,6 +402,15 @@ fn a_healthy_quit_with_the_watchdog_armed_saves_and_is_never_cut_short() {
         session.contains(LATE_TAB),
         "the healthy quit didn't save the tab"
     );
+}
+
+#[test]
+fn usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit() {
+    for scenario in ["counts-held-quit", "counts-held-session-end"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (code, _) = run_child(scenario, dir.path());
+        assert_eq!(code, Some(0), "{scenario} ended with {code:?}");
+    }
 }
 
 #[test]

@@ -12,12 +12,12 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
   case glassClarity
   case matchBarToPage
   case barTint
-  case tintNewTabMenu
   case tabView
   case archiveInactiveTabs
   case archivedTabs
   case exportTabs
   case searchSuggestions
+  case switchToOpenTab
   case autoOpenSearch
   case blockAds
   case blockTrackers
@@ -47,12 +47,12 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
     case .glassClarity: (.appearance, String(localized: "Glass Clarity"), "drop.halffull", "teal", "frosted clear transparency liquid")
     case .matchBarToPage: (.appearance, String(localized: "Match Bar to Page"), "paintbrush.fill", "indigo", "toolbar color website")
     case .barTint: (.appearance, String(localized: "Bar Tint"), "drop.fill", "teal", "toolbar color")
-    case .tintNewTabMenu: (.appearance, String(localized: "Tint New Tab Menu"), "plus.circle.fill", "purple", "color start page")
     case .tabView: (.tabs, String(localized: "Tab View"), "square.stack.fill", "orange", "grid stack layout")
     case .archiveInactiveTabs: (.tabs, String(localized: "Archive Inactive Tabs"), "clock.arrow.circlepath", "orange", "close tabs after automatically old unused")
     case .archivedTabs: (.tabs, String(localized: "Archived Tabs"), "archivebox.fill", "orange", "closed restore")
     case .exportTabs: (.tabs, String(localized: "Export Open Tabs"), "square.and.arrow.up", "blue", "share save list")
     case .searchSuggestions: (.search, String(localized: "Search Engine Suggestions"), "text.magnifyingglass", "blue", "autocomplete")
+    case .switchToOpenTab: (.search, String(localized: "Switch to Open Tabs First"), "arrow.up.forward.app.fill", "blue", "open tabs jump duplicate prioritize address bar")
     case .autoOpenSearch: (.search, String(localized: "Auto Open Search"), "plus.magnifyingglass", "blue", "keyboard launch start new tab address bar")
     case .blockAds: (.privacy, String(localized: "Block Ads"), "hand.raised.fill", "red", "adblock ad blocker content blocking")
     case .blockTrackers: (.privacy, String(localized: "Block Trackers"), "eye.slash.fill", "purple", "tracking content blocking")
@@ -79,7 +79,6 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
     return switch self {
     case .pinchToSummarize: services.offers.pinchToSummarize
     case .matchMyMac: services.sync.isEnabled
-    case .glassClarity: services.choice(.interfaceStyle, as: InterfaceStyle.self) == .glass
     case .fillPasswords: services.passwords.supported
     case .offerToSavePasswords: services.passwords.supported && services.passwords.enabled
     case .popOutVideo: services.bool(.miniPlayer)

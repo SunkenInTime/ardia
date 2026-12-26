@@ -27,6 +27,14 @@ impl AppCoordinator {
         self.begin_shutdown_within(crate::sync_engine::QUIT_WAIT)
     }
 
+    pub fn begin_shutdown_with_a_drain_to_follow(&self) -> bool {
+        self.hold_for_quit();
+        let deadline = std::time::Instant::now() + crate::sync_engine::QUIT_WAIT;
+        let stopped = crate::sync_engine::ui_bridge::stop_with_another_to_follow_by(self, deadline);
+        self.stop_extras();
+        stopped.succeeded
+    }
+
     pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
         self.hold_for_quit();
         self.finish_shutdown_by(std::time::Instant::now() + sync_wait)
@@ -95,6 +103,7 @@ impl AppCoordinator {
         }
         if fresh {
             self.drop_held_update_if(|held_for, _| held_for != id, "a new quit began");
+            crate::updater::drop_install_queued_on_a_check();
         }
         fresh.then_some(id)
     }
@@ -365,11 +374,13 @@ impl AppCoordinator {
         self.take_quit_attempt(|attempt| attempt.handed_to_engine);
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
+        crate::updater::drop_install_queued_on_a_check();
         crate::gpu_access::resume(self);
         self.hidden_wake();
         self.wake_lifecycle();
         self.resume_new_tab_wait_expiry();
         self.control_quit_cancelled();
+        self.place_every_page_again();
     }
 
     pub(crate) fn quit_cancelled_by_engine(&self) {
@@ -381,6 +392,7 @@ impl AppCoordinator {
             .store(applied.saturating_add(1).min(seen), Ordering::Release);
         let ended = self.system_quit.lock().cancelled();
         self.engine_quit_ended(ended.app);
+        self.bridge.lock().asking_tab = None;
         if !self.engine_shutting_down_again() {
             self.leave_shutdown();
         }

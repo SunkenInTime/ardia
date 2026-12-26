@@ -15,6 +15,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 
 namespace ardia::desktop {
@@ -53,6 +54,23 @@ uint32_t KeyModifiersOf(int blink_modifiers) {
   return result;
 }
 
+}
+
+int EventFlagsOfKeyModifiers(int modifiers) {
+  int flags = ui::EF_NONE;
+  if (modifiers & (1 << 17)) {
+    flags |= ui::EF_SHIFT_DOWN;
+  }
+  if (modifiers & (1 << 18)) {
+    flags |= ui::EF_CONTROL_DOWN;
+  }
+  if (modifiers & (1 << 19)) {
+    flags |= ui::EF_ALT_DOWN;
+  }
+  if (modifiers & (1 << 20)) {
+    flags |= ui::EF_COMMAND_DOWN;
+  }
+  return flags;
 }
 
 base::DictValue KeyEventDict(const input::NativeWebKeyboardEvent& event,

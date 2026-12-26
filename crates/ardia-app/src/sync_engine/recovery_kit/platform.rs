@@ -1,9 +1,9 @@
-use ardia_state::platform_copy::PLATFORM;
+use ardia_state::platform_copy::{
+    RECOVERY_KIT_INTRO, RECOVERY_KIT_MOVING_TEXT, RECOVERY_KIT_MOVING_TITLE,
+};
 use qrcodegen::{QrCode, QrCodeEcc};
 
-use crate::sync_engine::recovery_kit::{
-    STEPS, WARNING, hidden_words, intro_on, moving_text_on, moving_title_on,
-};
+use crate::sync_engine::recovery_kit::{STEPS, WARNING, hidden_words};
 
 const PAGE_W: f64 = 612.0;
 const PAGE_H: f64 = 792.0;
@@ -128,7 +128,7 @@ fn visit_layout(words: &[String], date: &str, device: &str, mut emit: impl FnMut
     emit_block(
         &mut y,
         &mut emit,
-        intro_on(PLATFORM),
+        RECOVERY_KIT_INTRO,
         ("F2", 13.0, 0.1),
         full,
         10.0,
@@ -166,7 +166,7 @@ fn visit_layout(words: &[String], date: &str, device: &str, mut emit: impl FnMut
     emit_block(
         &mut y,
         &mut emit,
-        moving_title_on(PLATFORM),
+        RECOVERY_KIT_MOVING_TITLE,
         ("F1", 12.0, 0.1),
         beside,
         4.0,
@@ -174,7 +174,7 @@ fn visit_layout(words: &[String], date: &str, device: &str, mut emit: impl FnMut
     emit_block(
         &mut y,
         &mut emit,
-        moving_text_on(PLATFORM),
+        RECOVERY_KIT_MOVING_TEXT,
         ("F2", 12.0, 0.4),
         beside,
         8.0,
@@ -331,7 +331,7 @@ pub fn preview_png(width: f64, scale: f64, date: &str, device: &str) -> Option<V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync_engine::recovery_kit::png_size;
+    use crate::capture::png_size;
 
     #[test]
     fn the_portable_pdf_is_a_well_formed_letter_page() {

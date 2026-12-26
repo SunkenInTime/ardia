@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/control_approvals.rs",
+  "stubs": {
+    "cached_entries": "desktop-only:the-cache-only-saves-a-read",
+    "evict_cache": "desktop-only:the-cache-only-saves-a-read",
+    "remember_entries": "desktop-only:the-cache-only-saves-a-read"
+  }
+}

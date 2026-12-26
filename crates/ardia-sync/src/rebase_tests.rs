@@ -710,7 +710,10 @@ fn stale_share_cleanup_only_targets_the_confirmed_version() {
     let mut doc = a.engine.doc.lock().clone();
     let mut scopes = a.engine.inner.lock().scopes.clone();
     let state = a.store.snapshot();
-    assert!(super::links::shares_its_data(&doc, &scopes, &state, &ws));
+    let devices = super::summary::device_records(&scopes);
+    assert!(super::links::shares_its_data_with(
+        &doc, &scopes, &state, &ws, &devices
+    ));
     doc.profiles.clear();
     let share = format!("share:{ss}");
     scopes[APP_SCOPE].records[&format!("prof:{ss}")].v = Value::Null;

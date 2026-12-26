@@ -43,6 +43,7 @@ def inventory(platform, cpu=None, src=None):
         "dirs": sorted(p for p, is_dir in paths if is_dir),
         "created": sorted(created),
         "patches": [step.name for step in steps if step.kind == "chromium"],
+        "steps": [step.name for step in steps],
         "layer_files": sorted(series.layer_outputs(steps, src)) if src else [],
         "last": steps[-1].name if steps else "",
     }

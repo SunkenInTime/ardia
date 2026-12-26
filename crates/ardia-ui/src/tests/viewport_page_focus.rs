@@ -1,13 +1,15 @@
 use ardia_state::TabId;
+use ardia_state::docks::DockEdge;
 use gpui::{
     AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
     Styled as _, TestAppContext, Window, div, px,
 };
 
 use super::support::{
-    Browser, advance_frames as frames, outlast_page_focus_wait, page_holds_focus, retry_frames,
+    Browser, advance_frames as frames, handle_of, outlast_page_focus_wait, page_holds_focus,
+    retry_frames,
 };
-use crate::chrome_slots::{self, Composition, Contribution, SlotId, view_contribution};
+use crate::chrome_slots::{self, Composition, Contribution, DockPanel, SlotId, view_contribution};
 use crate::window::viewports::tab_viewport;
 
 fn window_holds_focus(browser: &Browser, cx: &mut TestAppContext) -> bool {
@@ -40,6 +42,14 @@ fn two_pages(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
         "the active page has keyboard focus to begin with"
     );
     (browser, first, second)
+}
+
+struct Docked(TabId);
+
+impl Render for Docked {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(tab_viewport(self.0.clone()))
+    }
 }
 
 struct Shown {
@@ -117,6 +127,40 @@ fn focused_side_page(
     );
 
     (browser, first, second, shown, slot)
+}
+
+#[gpui::test]
+fn a_page_in_a_dock_and_the_page_beside_it_both_take_clicks(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let panel = cx.update(|cx| {
+        let view = cx.new(|_| Docked(second.clone())).into();
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "side.page".into(),
+                title: "Side".into(),
+                owner: "plugin:side".into(),
+                view,
+            },
+            cx,
+        )
+    });
+    browser.redraw(cx);
+    frames(&browser, cx, retry_frames());
+    let (window, docked) = browser.update(cx, |_, window, _| {
+        let docked = window.debug_bounds(&format!("tab-viewport:{second}"));
+        (window.window_handle(), docked.expect("the dock shows it"))
+    });
+    let beside = browser.drawn(cx, "page");
+    let under = |cx: &mut TestAppContext, at| cx.hit_test_native_view(window, at);
+    let docked_page = under(cx, docked.center()).expect("a click reaches the docked page");
+    let stock_page = under(cx, beside.center()).expect("a click reaches the page beside it");
+    assert_ne!(docked_page, stock_page);
+    cx.simulate_native_view_focused(window, docked_page);
+    cx.run_until_parked();
+    assert!(page_holds_focus(&browser, cx, &second));
+    assert_eq!(browser.active(), first);
+    cx.update(|cx| assert!(panel.dispose(cx)));
 }
 
 #[gpui::test]
@@ -213,4 +257,14 @@ fn replacing_the_root_under_the_focused_page_hands_focus_to_the_next_page_shown(
         "the page the replaced root shows takes keyboard focus once it is active"
     );
     cx.update(|cx| assert!(root.dispose(cx)));
+}
+
+#[gpui::test]
+fn the_app_hears_of_a_page_a_plugin_shows_beside_the_active_one(cx: &mut TestAppContext) {
+    let (browser, _first, _second, _shown, _slot) = focused_side_page(cx);
+    browser.redraw(cx);
+    cx.simulate_display_frame(browser.handle.into());
+    cx.run_until_parked();
+    let both = vec![handle_of(0x1000).token(), handle_of(0x2000).token()];
+    assert_eq!(browser.host.take_pages_on_screen().last(), Some(&both));
 }

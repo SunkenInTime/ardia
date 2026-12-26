@@ -6,18 +6,36 @@ use super::{
     PullRequestSection, ReviewState,
 };
 
+pub fn order_items(items: &mut [LiveItem]) {
+    let sort_time = |item: &LiveItem| {
+        item.doc
+            .as_ref()
+            .and_then(|doc| doc.recency_at)
+            .unwrap_or(item.updated_at)
+    };
+    items.sort_by(|a, b| {
+        a.section_or_authored()
+            .order()
+            .cmp(&b.section_or_authored().order())
+            .then(sort_time(b).cmp(&sort_time(a)))
+    });
+}
+
 pub const CONFLUENCE_CQL: &str = "type=page AND (contributor=currentUser() OR creator=currentUser() OR watcher=currentUser()) ORDER BY lastmodified DESC";
 
-pub const DRIVE_QUERY: [(&str, &str); 4] = [
+pub const DRIVE_QUERY: [(&str, &str); 7] = [
     (
         "q",
         "trashed = false and mimeType != 'application/vnd.google-apps.folder' and (viewedByMeTime > '1970-01-01T00:00:00Z' or 'me' in owners)",
     ),
-    ("orderBy", "modifiedTime desc"),
+    ("orderBy", "recency desc"),
+    ("corpora", "allDrives"),
+    ("includeItemsFromAllDrives", "true"),
+    ("supportsAllDrives", "true"),
     ("pageSize", "30"),
     (
         "fields",
-        "files(id,name,mimeType,webViewLink,iconLink,modifiedTime,lastModifyingUser(displayName))",
+        "incompleteSearch,files(id,name,mimeType,webViewLink,iconLink,modifiedTime,viewedByMeTime,modifiedByMeTime,sharedWithMeTime,lastModifyingUser(displayName))",
     ),
 ];
 
@@ -123,6 +141,7 @@ pub fn map_notion(search: &Value, users: Option<&Value>, workspace: Option<&str>
                         .and_then(Value::as_str)
                         .and_then(name_of),
                     place: workspace.map(str::to_owned),
+                    recency_at: None,
                 }),
             })
         })
@@ -174,6 +193,7 @@ pub fn map_confluence(search: &Value, site: &str) -> Vec<LiveItem> {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     place: space,
+                    recency_at: None,
                 }),
             })
         })
@@ -190,6 +210,30 @@ fn drive_kind(mime: &str) -> Option<&'static str> {
         "application/pdf" => "PDF",
         _ => return None,
     })
+}
+
+fn drive_recency(file: &Value) -> i64 {
+    [
+        "modifiedTime",
+        "viewedByMeTime",
+        "modifiedByMeTime",
+        "sharedWithMeTime",
+    ]
+    .into_iter()
+    .filter_map(|key| text(file, key))
+    .map(parse_time)
+    .max()
+    .unwrap_or(0)
+}
+
+pub fn map_drive_reply(reply: &Value) -> Result<Vec<LiveItem>, super::LiveError> {
+    if reply.get("incompleteSearch").and_then(Value::as_bool) == Some(true) {
+        return Err(super::LiveError::new(
+            super::LiveErrorKind::Other,
+            "Google Drive returned an incomplete search across shared drives",
+        ));
+    }
+    Ok(map_drive(reply))
 }
 
 pub fn map_drive(files: &Value) -> Vec<LiveItem> {
@@ -220,6 +264,7 @@ pub fn map_drive(files: &Value) -> Vec<LiveItem> {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     place: None,
+                    recency_at: Some(drive_recency(f)).filter(|&t| t > 0),
                 }),
             })
         })

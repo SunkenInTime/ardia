@@ -17,7 +17,7 @@ public struct SearchRoot: View {
       KeyboardRiding(
         rider: rider,
         content: SearchStage(model: model, session: session, rider: rider, commandBar: screenLayout == .wide)
-          .id("\(session.anchor?.rawValue ?? "none")-\(model.searchEpoch)")
+          .id(SearchStageIdentity(session: session, epoch: model.searchEpoch))
           .environment(model)
           .environment(\.haptics, model.haptics)
           .environment(\.presentationNamespace, presentationNamespace)
@@ -27,5 +27,15 @@ public struct SearchRoot: View {
       )
       .ignoresSafeArea()
     }
+  }
+}
+
+nonisolated struct SearchStageIdentity: Hashable, Sendable {
+  let anchor: SearchAnchorID?
+  let epoch: Int
+
+  init(session: SearchSession, epoch: Int) {
+    anchor = session.anchor
+    self.epoch = epoch
   }
 }

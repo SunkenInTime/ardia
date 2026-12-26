@@ -231,6 +231,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   stack, the shell elements painted before the peek page and under it (the scrim, the card's panel) are cut where the
   peek page shows, and a page below the stack doesn't cut the card's own surfaces. A page hole that overlaps an
   earlier one adds only the part outside it, so the even-odd clip never paints the shell back over the peek page.
+  Under the GPUI app (`ac_linux_app_host.cc`), every hosted tab attaches `LinuxPageChannel`, answers `peek.config`
+  through `ConfigureLinuxPageLinks`, and forwards `openWindow` link requests through `DesktopTabObserver::Send` so
+  Shift-click and Alt-click Peek and Split View follow Settings on Linux.
 - **Glass panels.** Menus, hover cards, the command panel, popovers and the extension popup's panel can be
   translucent over the live page. Every other panel, and every control, keeps the opaque fallback, and
   `isLiquidGlass` stays off. The sidebar peek's panel opts in too, but the peek covers it with the window's opaque
@@ -510,9 +513,15 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
 `InitializeLinuxLaunchConfig` (`ac_launch_switches_linux.cc`) is the one place Linux reads the environment.
 Command-line switches win over it.
 
+For a child process it does one thing: `ac_linux_core_dump_policy.h` takes the process's memory out of the system's core
+dumps (`/proc/self/coredump_filter`). A page reserves over 1 TB of address space, so with `systemd-coredump` a crashed one
+kept running for minutes and filled the disk (#14134). Each process sets this for itself, so one that starts late or again
+is covered too (#14222). The main process is never changed here. `ARDIA_CORE_DUMPS=full` turns it off, a setting that asks
+for more than the kernel's default stays, and a setting that can't be read or written is left as it is.
+
 | Variable | Effect |
 | --- | --- |
-| `ARDIA_BACKGROUND=1` | Becomes the background switch. Background instances never take focus, refuse print, save and DevTools and answer file choosers without a dialog. They never ask polkit. |
+| `ARDIA_BACKGROUND=1` | Becomes the background switch. Background instances never take focus, refuse print, save and DevTools and answer file choosers without a dialog. Text copies in their UI and pages share a private clipboard, and a page's selection stays private too; `true`, `yes` and `--background` hide the app and keep the clipboard private without becoming the background switch. They never ask polkit. |
 | `ARDIA_SWITCHES` | Feature switches. |
 | `ARDIA_INSTANCE` | Read for the downloads folder only. |
 | `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR` | Become `--ardia-hyprland-instance` and `--ardia-hyprland-runtime-dir`, the only way the Hyprland socket reaches the PiP code. |
@@ -875,7 +884,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   `XDG_RUNTIME_DIR`, one 1280x1024 output, no Xwayland and no `DISPLAY`) and also proves the page reached the screen
   and takes input: `grim` must find the smoke page's magenta fill covering exactly the viewport the page reports, with
   its yellow field where the page put it (`wayland-page.png`); a click through `swaymsg seat - cursor` on the field
-  must reach the page exactly once (the smoke holds a `zwlr_virtual_pointer_v1` so the seat has a pointer), and still
+  must reach the page exactly once (the smoke holds one `zwlr_virtual_pointer_v1` for all its stages so the seat has a pointer, and presses only once
+  the page has seen it: a compositor drops a press for an app that hasn't bound the new pointer yet), and still
   exactly once after typing; `wtype` must type `ardiawayland42` into it exactly once; and `/proc/<pid>/maps` must show the browser process mapping only
   the packaged `lib/ardia/libwayland-client.so.0`. It needs `sway`, `grim` and `wtype`
   (`scripts/linux/apt-install.sh sway grim wtype`); a release fails when its engine has no shared libwayland or its `chrome` lacks the `ardia-shared-wayland-display` switch, and says which.
@@ -1280,11 +1290,18 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
     (`nix`) write. The tarball, `.deb`, AppImage and the Flathub manifest ship none. The `.rpm` and bundle builds fail
     without `libardia_app.so`. An unknown or missing marker gets generic package manager instructions.
   - **`.deb`, tarball and AppImage: like the Mac.** With "Download updates automatically" on (the default), a
-    scheduled check downloads the package the manifest names for this kind into `<data folder>/Updates/<V>/` beside
+    scheduled check downloads the package the manifest names for this kind into
+    `<data folder>/Updates/<V>+<first 16 hex digits of the manifest's SHA-256>/` beside
     the manifest and its signature (a 0700 folder, files streamed to a `.partial` with create_new and mode 0600,
-    refused past the signed size, renamed only at the signed size and SHA-256; other version folders are pruned, and
-    a package already there is kept). Then the Update button lights with "Relaunch to update to <V>". Clicking it, or
-    Update when it isn't downloaded yet (which downloads first), runs
+    refused past the signed size, renamed only at the signed size and SHA-256; folders of other releases are pruned, and
+    a package already there is kept). Then the Update button lights with "Relaunch to update to <V>". Clicking it reads
+    the feed again for at most 5 s (#16187, Windows too): a newer release is downloaded and installed instead, and the
+    package already there installs when the read or that download fails. A click during a running check joins it and
+    gives that read the same 5 s; no check replaces an answer a click still waits for. A feed that offers nothing newer
+    than the running version drops the package; an offer that isn't downloaded, or has no package for this kind, never
+    does, and the button keeps naming the package it has. A channel switch, Check Now during the read, or a quit drops the click,
+    also when that quit is then cancelled. The click, or
+    Update when it isn't downloaded yet (which downloads first), then runs
     `pkexec --disable-internal-agent <helper> install <folder>` for a `.deb` or tarball, or the helper as the user with
     `APPIMAGE` and `APPDIR` for an AppImage, with a 10 min deadline, reading only its last line as the engine does. The
     helper verifies everything again as root (Self-update helper). No check or second install runs while it does.
@@ -1357,7 +1374,7 @@ longer reached from the GPUI app.
     `failed`. `ready` lasts until the restart: no newer run starts after it.
   - `update(version)` starts a run unless one is busy or an update is ready, and answers the status at once. The run
     downloads the installed CPU’s manifest, its `.sig` and the package the manifest names for this kind from the `v<V>`
-    release into `<user data dir>/Updates/<V>/` (cookieless, no cache, traffic annotation `ardia_linux_update_download`;
+    release into its own folder in `<user data dir>/Updates/` (cookieless, no cache, traffic annotation `ardia_linux_update_download`;
     `Updates` must be a real directory, and only version folders in it are pruned). Redirects go only to https on
     github.com, objects.githubusercontent.com and release-assets.githubusercontent.com. Caps: 4096 bytes for the
     manifest, 64 for the signature, the manifest's size (at most 512 MiB) for the package, and the package size plus
@@ -2068,6 +2085,8 @@ longer reached from the GPUI app.
   blocking listener: first tab paint was about 3.8 s instead of 2.0 s on an existing profile. The smoke test's
   `content-blocker` check fails a package whose `js/background.js` lacks this delay or the 600 s update delay after
   launch, or whose blocker has no seed that `js/start.js` loads.
+  An update from blocker version `1.77.4b45` or later with an unchanged `compiledMagic` builds this engine again from the
+  compiled lists it already has and compiles only My filters again; any other update compiles every list again (#14930).
 
 ### Memory Saver
 
@@ -2091,6 +2110,12 @@ longer reached from the GPUI app.
   `PageDiscardingHelper`'s own discard. The answer is `[]` when the tab slept, Chrome's `CannotDiscardReason` codes
   when something kept it, and `[-1]` when Chrome's performance manager has no page for it. The hidden time must be
   0 to 7 days. Test: `engine/ardiacore-linux/tests/test_tab_sleep.py`.
+- **What keeps a tab awake.** `ac_linux_kept_awake.cc` adds what Chrome doesn't check: a page that came from sending a
+  form (100), a leave warning on a page someone clicked or typed in (101), a running download (102), a live connection
+  (106), a held web lock (107) and an IndexedDB lock another page waits for (108). The app host passes it as the `kept_awake` hook, so it covers
+  `sleepIfHidden` and `sleepIfUnused`. Sleep Tab from the menu still overrides these, except for a page with a WebRTC call, which it refuses. A live connection counts for as
+  long as the page stays open, also after it closed. Uploads, event streams and long fetches have no signal yet
+  (#2050), and Chrome's own timer doesn't ask yet (#12657). Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
 
@@ -2157,12 +2182,21 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   differently from Chrome's canonical form still matches. The fetch is the same as for built-in engines: no cookies, no
   redirects, the same reply checks and per-window slots.
 - **Keyboard shortcuts.**
+  - The app's host (`ac_linux_app_host.cc`) asks the app first (`preHandleKey`), then the shown page's extensions
+    (`ExtensionShortcutPressed`), and sends `extensionActionShortcut` for an extension's action. The rest of this list
+    also describes the web interface's host.
+  - A key with Ctrl or Alt that the app itself has no use for, for example while the address bar has the keyboard, goes
+    to the shown page's extensions through `window.op` `extensionShortcut`. The app sends the XKB key code, and
+    `ac_linux_pressed_key.cc` turns it into Chromium's key as for a key pressed in a page.
   - Each browser window keeps a `LinuxExtensionKeybindings` registry (`ac_linux_extension_keybindings.cc`), and
     `chromium-linux-extension-keybindings.patch` stops Chromium's own registry from registering accelerators.
   - Ardia's shortcut table is checked first. A key Ardia binds never reaches an extension, even in text fields.
   - `_execute_action` (and the MV2 aliases) sends `extensions.actionShortcut`, and the shared toolbar opens the popup
     or side panel. Named commands fire `chrome.commands.onCommand`, and global commands keep Chromium's listener.
   - In private windows only incognito-allowed extensions are registered.
+  - While a shortcut is being recorded on the shortcuts page, no extension runs. The registry asks Chromium's
+    `ExtensionCommandsGlobalRegistry`, which knows this also without a global shortcut listener (Wayland without the
+    portal).
   - Chromium 156 has no `_execute_side_panel`; it is an ordinary named command.
 - **Tabs and windows extensions open.** A tab Chrome inserts by itself (`chrome.tabs.create`, an action's
   `onClicked`, a URL handed to the running instance that the shell didn't take, see Links from other apps) has no
@@ -2667,14 +2701,17 @@ Mac leaves `source` out too when it doesn't know.
 
 ### A second launch beside a running Ardia
 
-If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an
-already running Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only`
-marker before invoking that mode. In `BasicStartupComplete` the engine checks the original arguments and
-uses the existing `ardia.lock` and control socket protocol. It always exits there, including if the browser
-quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, files or additional
-switches leave the sandbox refusal in place. Exit zero means the running browser accepted the links for
-processing. An opening rule can still cancel or redirect them. If the connection closes or the reply times out
-after sending, check the running browser before retrying. The launcher never resends an unconfirmed request.
+If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an already running
+Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only` marker before invoking
+that mode. In `BasicStartupComplete` the engine checks the original arguments, percent-encodes the non-ASCII
+characters after each host that the running Ardia refuses (`UNSAFE_RANGES` in `crates/ardia-app/src/links.rs`), with
+each invalid UTF-8 byte as U+FFFD, and uses the existing `ardia.lock` and control socket protocol. Nothing is sent if
+any link has no host, one of those characters or bytes before its path, or an ASCII space, control character or DEL
+anywhere. It always exits there, including if the browser quit. No renderer starts and no sandbox switch is added. An
+older engine, a missing socket, files or additional switches leave the sandbox refusal in place. Exit zero means the
+running browser accepted the links for processing. An opening rule can still cancel or redirect them. If the
+connection closes or the reply times out after sending, check the running browser before retrying. The launcher never
+resends an unconfirmed request.
 
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:

@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/ipc_pipe_io.rs",
+  "stubs": {
+    "Pipe::flush": "desktop-only:overlapped-writes-need-no-flush"
+  }
+}

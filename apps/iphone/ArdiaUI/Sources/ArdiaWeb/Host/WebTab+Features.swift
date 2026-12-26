@@ -44,8 +44,8 @@ extension WebTab {
     state.summarySnapshot = nil
     state.loginOffer = nil
     loginArmed.documentChanged()
-    state.isDesktopSite = desktopSite(for: webView?.url)
-    let remembered = SiteZoomMemory(sites: session?.sites).zoom(for: webView?.url?.host(percentEncoded: false), isPrivate: isPrivate)
+    state.isDesktopSite = desktopSite(for: pageURL)
+    let remembered = SiteZoomMemory(sites: session?.sites).zoom(for: pageURL?.host(percentEncoded: false), isPrivate: isPrivate)
     if state.zoom != remembered { state.zoom = remembered }
     let scale = CGFloat(state.zoom.scale)
     if let webView, webView.pageScale != scale { webView.pageScale = scale }
@@ -55,7 +55,7 @@ extension WebTab {
   public func zoom(_ change: PageZoomChange) {
     state.zoom = state.zoom.applying(change)
     webView?.pageScale = CGFloat(state.zoom.scale)
-    SiteZoomMemory(sites: session?.sites).store(state.zoom, for: webView?.url?.host(percentEncoded: false), isPrivate: isPrivate)
+    SiteZoomMemory(sites: session?.sites).store(state.zoom, for: pageURL?.host(percentEncoded: false), isPrivate: isPrivate)
   }
 
   func desktopSite(for url: URL?) -> Bool {
@@ -65,7 +65,7 @@ extension WebTab {
   }
 
   public func setDesktopSite(_ enabled: Bool) {
-    guard let url = webView?.url, NavigationPolicy.isWebPage(url), let host = url.host(percentEncoded: false),
+    guard let url = pageURL, NavigationPolicy.isWebPage(url), let host = url.host(percentEncoded: false),
       state.isDesktopSite != enabled else { return }
     if let sites = session?.sites {
       sites.update(host, isPrivate: isPrivate) { $0.desktopSite = enabled ? true : nil }
@@ -73,7 +73,7 @@ extension WebTab {
       desktopSiteHost = enabled ? host : nil
     }
     state.isDesktopSite = enabled
-    webView?.load(URLRequest(url: url))
+    afterHistoryRepair { [weak self] in self?.requested($0.load(URLRequest(url: url))) }
   }
 
   public func printPage() {
@@ -92,7 +92,7 @@ extension WebTab {
     state.reader = .loading
     readerTask?.cancel()
     let generation = loginArmed.document
-    let pageURL = webView.url
+    let pageURL = pageURL
     let allowsImages = !isPrivate
     readerTask = Task { [weak self, weak webView] in
       guard let webView else { return }
@@ -125,9 +125,9 @@ extension WebTab {
     guard message.webView === webView, !isPrivate, message.frameInfo.isMainFrame, message.world.name == PasswordScripts.worldName,
       let report = LoginReport.parse(message.body), loginArmed.accepts(report, at: ProcessInfo.processInfo.systemUptime),
       let session, state.isLive, state.failure == nil, state.shownSecurity == .secure,
-      let origin = LoginOrigin(url: webView?.url),
+      let origin = LoginOrigin(url: pageURL),
       message.frameInfo.securityOrigin.protocol == "https",
-      message.frameInfo.securityOrigin.host.lowercased() == webView?.url?.host(percentEncoded: false)?.lowercased()
+      message.frameInfo.securityOrigin.host.lowercased() == pageURL?.host(percentEncoded: false)?.lowercased()
     else { return }
     let generation = loginArmed.document
     switch report {
@@ -144,9 +144,16 @@ extension WebTab {
       guard vault.offersToSave, !session.neverSave.contains(origin) else { return }
       Task { [weak self] in
         let decision = await vault.decide(origin: origin, username: username, password: password)
-        guard let self, self.loginArmed.document == generation || decision != .none, decision != .none else { return }
-        let offer = SaveOffer(id: UUID(), origin: origin, username: username, isUpdate: decision == .update)
-        self.session?.holdPendingSave(offer, password: password)
+        let profile: String
+        let isUpdate: Bool
+        switch decision {
+        case .none: return
+        case .save(let owner): (profile, isUpdate) = (owner, false)
+        case .update(let owner): (profile, isUpdate) = (owner, true)
+        }
+        guard let self else { return }
+        let offer = SaveOffer(id: UUID(), origin: origin, username: username, isUpdate: isUpdate)
+        self.session?.holdPendingSave(offer, password: password, profile: profile)
         self.state.saveOffer = offer
       }
     }
@@ -158,7 +165,7 @@ extension WebTab {
     state.loginOffer = nil
     Task { [weak self, weak webView] in
       guard let secret = await session.loginVault.password(for: login, origin: offer.origin), let self, let webView,
-        self.loginArmed.document == generation, LoginOrigin(url: webView.url) == offer.origin
+        self.loginArmed.document == generation, LoginOrigin(url: self.pageURL) == offer.origin
       else { return }
       _ = try? await webView.callAsyncJavaScript(
         PasswordScripts.fill, arguments: ["username": login.username, "secret": secret], in: nil, contentWorld: .world(name: PasswordScripts.worldName)

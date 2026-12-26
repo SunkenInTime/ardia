@@ -172,7 +172,7 @@ const run = async () => {
   let rounded = false;
   try {
     inst = await launch(app, {
-      data, port: cdpPort, js: "none", ready: false, onboarded: true, session,
+      data, port: cdpPort, onboarded: true, session,
       files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
       env: { ARDIA_TEST_INPUT: "1" },
     });

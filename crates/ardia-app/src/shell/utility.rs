@@ -111,20 +111,21 @@ impl Shell {
             | UtilityWindowKind::PluginInspector => None,
         }
         .map(ardia_profile::window_opening);
+        let data_dir = self.coordinator.config().data_dir.as_deref();
         let opened = match kind {
             UtilityWindowKind::Settings => ardia_ui::open_settings_window_with_focus(
                 ui,
-                Self::utility_placement(kind),
+                Self::utility_placement(kind, data_dir, cx),
                 activates,
                 cx,
             ),
-            UtilityWindowKind::Import => match Self::utility_placement(kind) {
-                Some(placement) => ardia_ui::open_import_window_unshown(ui, placement, cx),
+            UtilityWindowKind::Import => match Self::utility_placement(kind, data_dir, cx) {
+                Some(placement) => ardia_ui::open_import_window_at(ui, placement, cx),
                 None => ardia_ui::open_import_window(ui, cx),
             },
             UtilityWindowKind::Onboarding => ardia_ui::open_onboarding_picker(ui, activates, cx),
             UtilityWindowKind::Intro => ardia_ui::open_intro_window(ui, cx),
-            UtilityWindowKind::PluginInspector => ardia_ui::open_plugin_inspector_window(cx),
+            UtilityWindowKind::PluginInspector => ardia_ui::open_plugin_inspector_window(ui, cx),
         };
         if let Some(opening) = opening {
             opening.opened(opened.as_ref().map_or(0, |h| h.window_id().as_u64()));
@@ -133,14 +134,14 @@ impl Shell {
         let handle = match opened {
             Ok(handle) => {
                 crate::window_roles::bring_app_forward(activates, cx);
-                let _ = handle.update(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, cx| {
                     crate::window_roles::float_utility(window, kind);
                     let placed =
                         crate::window_frames::utility_native(window).is_some_and(|native| {
                             crate::window_frames::place_utility(native, kind, activates)
                         });
                     if !placed {
-                        crate::window_frames::remember_utility_frame(window, kind);
+                        crate::window_frames::remember_utility_frame(window, kind, data_dir, cx);
                         if activates {
                             window.activate_window();
                         }

@@ -15,6 +15,8 @@ class CommandLine;
 
 namespace ardiacore {
 
+inline constexpr char kPrivateClipboardSwitch[] = "ardia-private-clipboard";
+
 struct LinuxPackageInfo {
   LinuxPackageInfo();
   LinuxPackageInfo(const LinuxPackageInfo&);
@@ -60,6 +62,8 @@ const LinuxCliEnvironment& LinuxCli();
 const LinuxDesktopEnvironment& LinuxDesktop();
 
 bool LinuxAppLibraryMode();
+
+bool LinuxPrivateClipboard();
 
 const std::vector<std::string>& LinuxLaunchArgs();
 

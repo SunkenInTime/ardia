@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_ui::sync_api::{PhraseProblem, SyncAction, SyncAnswer};
+use ardia_ui::sync_api::{SyncAction, SyncAnswer};
 
 use super::host::SyncHost;
 use super::{SyncEngine, owner_check, recovery_kit};
@@ -106,10 +106,6 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
                 Ok(location) => SyncAnswer::Path(Some(location)),
                 Err(error) => SyncAnswer::Failed(error),
             }
-        }
-        SyncAction::SetFolder(path) => {
-            engine.set_folder(&path);
-            SyncAnswer::Done
         }
         SyncAction::FolderInfo(path) => SyncAnswer::Folder(engine.folder_answer(path)),
         SyncAction::AddRemoteProfile(sync_id) => {
@@ -246,19 +242,19 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
     }
 }
 
-pub fn phrase_problem(answer: &SyncAnswer) -> Option<&PhraseProblem> {
-    match answer {
-        SyncAnswer::Phrase(Err(problem)) => Some(problem),
-        _ => None,
-    }
-}
-
 pub use crate::platform::sync_actions as platform;
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use ardia_ui::sync_api::PhraseText;
+    use ardia_ui::sync_api::{PhraseProblem, PhraseText};
+
+    fn phrase_problem(answer: &SyncAnswer) -> Option<&PhraseProblem> {
+        match answer {
+            SyncAnswer::Phrase(Err(problem)) => Some(problem),
+            _ => None,
+        }
+    }
 
     fn make(dir: &std::path::Path) -> ActionContext {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(

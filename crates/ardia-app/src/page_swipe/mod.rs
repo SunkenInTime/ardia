@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{OnceLock, Weak};
 
-use ardia_engine::{EngineEvent, PageScrollAck, PageViewQuery};
+use ardia_engine::{EngineEvent, EngineTabId, PageScrollAck, PageViewQuery};
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
-use ardia_ui::window::swipe_overlay::{PageSwipe, SwipeList};
+use ardia_ui::window::page_overlays::HistoryDirection;
+use ardia_ui::window::swipe_overlay::{PageSwipe, SwipeList, SwipePhase};
 use ardia_ui::window::swipe_tracker::{
     Availability, Handled, Outcome, ScrollInput, SwipeBegin, SwipeLookup, SwipeTracker,
 };
@@ -326,6 +327,32 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn swipe_back(&self, engine_tab: EngineTabId, go: bool) -> bool {
+        let state = self.store.snapshot();
+        let Some(tab) = self
+            .state_tab(engine_tab)
+            .and_then(|id| state.tab(id.as_str()))
+        else {
+            return false;
+        };
+        if !ardia_ui::content::nav_buttons::history_of(&state, tab, self).back {
+            return false;
+        }
+        if go {
+            let done = PageSwipe {
+                tab: tab.id.clone(),
+                phase: SwipePhase::Done,
+                direction: HistoryDirection::Back,
+                distance: 0.0,
+                dy: 0.0,
+                velocity: 0.0,
+            };
+            enqueue(&mut swipes().lock().queued, tab.window_id.clone(), done);
+            self.signal.emit(HostTopics::PAGE);
+        }
+        true
+    }
+
     pub(crate) fn take_page_swipes_of(&self, window: &WindowId) -> Vec<PageSwipe> {
         swipes()
             .lock()
@@ -471,6 +498,68 @@ mod tests {
     }
 
     #[test]
+    fn a_back_swipe_without_history_is_offered_where_the_back_button_works() {
+        use ardia_state::actions::{Action, NewTab, PageUpdate};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let app = &world.app;
+        let parent = world.front.clone();
+        let window = app
+            .store()
+            .snapshot()
+            .tab(parent.as_str())
+            .expect("parent")
+            .window_id
+            .clone();
+        let open = |opener: Option<TabId>| {
+            let child = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some("https://child.example/".into()),
+                        opener,
+                        ..NewTab::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .expect("child");
+            world.pump();
+            child
+        };
+        let alone = open(None);
+        assert!(!app.swipe_back(world.engine_tab(&alone), false));
+        assert!(!app.swipe_back(world.engine_tab(&alone), true));
+        assert!(app.take_page_swipes_of(&window).is_empty());
+
+        let child = open(Some(parent));
+        let page = world.engine_tab(&child);
+        assert!(app.swipe_back(page, false));
+        assert!(
+            app.take_page_swipes_of(&window).is_empty(),
+            "asking changes nothing"
+        );
+        assert!(app.swipe_back(page, true));
+        let done = app.take_page_swipes_of(&window);
+        assert_eq!(done.len(), 1);
+        assert_eq!((&done[0].tab, done[0].phase), (&child, SwipePhase::Done));
+
+        app.bridge.lock().runtime_mut(&alone).back_to_new_tab = true;
+        assert!(app.swipe_back(world.engine_tab(&alone), false));
+
+        app.dispatch_action(Action::UpdatePage {
+            tab: child,
+            update: PageUpdate {
+                can_go_back: Some(true),
+                ..PageUpdate::default()
+            },
+        })
+        .unwrap();
+        assert!(app.swipe_back(page, false));
+    }
+
+    #[test]
     fn queued_swipes_stay_bounded() {
         let mut queued = HashMap::new();
         let window = WindowId::new("w");
@@ -480,8 +569,8 @@ mod tests {
                 window.clone(),
                 PageSwipe {
                     tab: TabId::new("t"),
-                    phase: ardia_ui::window::swipe_overlay::SwipePhase::Changed,
-                    direction: ardia_ui::window::page_overlays::HistoryDirection::Back,
+                    phase: SwipePhase::Changed,
+                    direction: HistoryDirection::Back,
                     distance: i as f32,
                     dy: 0.0,
                     velocity: 0.0,

@@ -41,7 +41,7 @@ export function watchersIn(folder, rows, before, own = process.pid, uid = proces
   const ownLine = new Set();
   for (let pid = own; byPid.has(pid) && !ownLine.has(pid); pid = byPid.get(pid).ppid) ownLine.add(pid);
   const path = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const watcher = new RegExp(`^\\S*python\\S* ${path}/(?:\\S+/)?ci-status --serve$`, "i");
+  const watcher = new RegExp(`^\\S*python\\S* ${path}/(?:\\S+/)?ci-status(?: [\\w.-]+)*$`, "i");
   return rows.filter((row) => watcher.test(row.args) && row.pid > 1 && row.uid === uid && row.pid !== own && !ownLine.has(row.pid) && !before.has(identity(row)));
 }
 

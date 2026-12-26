@@ -30,7 +30,7 @@ export interface Row {
   mark?: "yes" | "no" | "wait";
 }
 
-export type Prop = { when?: "before" | "after"; at?: Box } & (
+export type Prop = { when?: "before" | "after"; at?: Box & { padding?: string } } & (
   | { kind: "panel"; title?: string; field?: string; rows?: Row[]; note?: string; buttons?: string[] }
   | { kind: "blank" | "frozen" | "gone" | "wideBar" | "slimBar" | "film" | "shrunk" | "roundCorners" | "squareCorners" }
   | { kind: "page"; title: string; address: string }

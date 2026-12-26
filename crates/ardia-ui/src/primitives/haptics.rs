@@ -10,6 +10,10 @@ crate::window::forget::window_state! {
 thread_local! {
     static REORDER_ON: Cell<bool> = const { Cell::new(true) };
     static PERFORMER: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
     static TICKS: Cell<usize> = const { Cell::new(0) };
     static SPACE_SWITCHES: Cell<usize> = const { Cell::new(0) };
 }
@@ -26,7 +30,8 @@ pub fn set_reorder_haptics(on: bool) {
     REORDER_ON.with(|cell| cell.set(on));
 }
 
-pub fn reorder_ticks() -> usize {
+#[cfg(test)]
+pub(crate) fn reorder_ticks() -> usize {
     TICKS.with(Cell::get)
 }
 
@@ -34,17 +39,20 @@ pub fn reorder_tick() {
     if !REORDER_ON.with(Cell::get) {
         return;
     }
+    #[cfg(test)]
     TICKS.with(|cell| cell.set(cell.get() + 1));
     if let Some(perform) = PERFORMER.with(Cell::get) {
         perform();
     }
 }
 
-pub fn space_switch_ticks() -> usize {
+#[cfg(test)]
+pub(crate) fn space_switch_ticks() -> usize {
     SPACE_SWITCHES.with(Cell::get)
 }
 
 pub fn space_switch_tick() {
+    #[cfg(test)]
     SPACE_SWITCHES.with(|cell| cell.set(cell.get() + 1));
     if let Some(perform) = PERFORMER.with(Cell::get) {
         perform();

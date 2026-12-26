@@ -1,0 +1,36 @@
+id: history-removed-outside-shared-place
+language: rust
+severity: error
+message: "changes the saved history without the closed lists: dispatch RemoveHistory, RemoveHistoryPages or ClearHistory instead"
+note: "Deleting a page from the history also has to take it out of Recently Closed, Recently Cleaned, Undo and the parked pins, or Reopen Closed Tab brings a deleted page back (#15893). The actions in crates/ardia-state/src/actions/library.rs and the sync adapter do that through closed::forget_removed_pages. DropHistoryPages is only for pages the engine says are gone, which may just be too old, so only history_sync.rs sends it. A new place that really has to change the saved history calls forget_removed_pages itself and is listed here with its reason in the PR."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/*_tests.rs
+  - crates/ardia-sync/src/growth_invariants.rs
+  - crates/ardia-state/src/actions/library.rs
+  - crates/ardia-state/src/actions/mod.rs
+  - crates/ardia-state/src/actions/profile_ops.rs
+  - crates/ardia-state/src/store.rs
+  - crates/ardia-sync/src/adapters/history.rs
+  - crates/ardia-app/src/history_sync.rs
+rule:
+  all:
+    - any:
+        - all:
+            - kind: call_expression
+            - has:
+                field: function
+                regex: (^|::)make_mut$
+            - has:
+                field: arguments
+                regex: ^\(\s*&mut\s+[\w.]+\.history\s*,?\s*\)$
+        - pattern: $H.history_mut($$$ARGS)
+        - pattern: $H.remove_between($$$ARGS)
+        - kind: struct_expression
+          has:
+            field: name
+            regex: (^|::)DropHistoryPages$
+    - not:
+        matches: in-test-code

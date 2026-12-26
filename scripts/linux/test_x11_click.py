@@ -2,6 +2,7 @@ import argparse
 import pathlib
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -41,10 +42,37 @@ class ParseKeysTest(unittest.TestCase):
 
 
 class ArgumentsTest(unittest.TestCase):
-    def test_takes_a_point_or_a_chord_but_not_both(self):
-        for argv in (['--display', ':9'], ['--display', ':9', '--at', '1,2', '--keys', 'Escape']):
+    def test_takes_exactly_one_action(self):
+        for argv in (
+            ['--display', ':9'],
+            ['--display', ':9', '--at', '1,2', '--keys', 'Escape'],
+            ['--display', ':9', '--keys', 'Escape', '--free-keys'],
+        ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit):
                 x11_click.main(argv)
+
+
+class FreeKeysTest(unittest.TestCase):
+    def run_with_focus_left_on(self, holder):
+        asked = []
+
+        class Xlib:
+            def XSetInputFocus(self, display, window, revert, time):
+                asked.append((window, revert, time))
+
+            def XGetInputFocus(self, display, window, revert):
+                window._obj.value = holder
+
+        with mock.patch.object(x11_click, 'send', lambda name, fake: fake(Xlib(), None, 1)):
+            status = x11_click.main(['--display', ':9', '--free-keys'])
+        self.assertEqual(asked, [(1, 1, 0)])
+        return status
+
+    def test_leaves_no_window_with_the_keyboard(self):
+        self.assertEqual(self.run_with_focus_left_on(1), 0)
+
+    def test_fails_when_a_window_keeps_it(self):
+        self.assertEqual(self.run_with_focus_left_on(0x200006), 1)
 
 
 if __name__ == '__main__':

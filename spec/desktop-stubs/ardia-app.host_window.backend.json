@@ -1,0 +1,19 @@
+{
+  "source": "crates/ardia-app/src/host_window/backend.rs",
+  "stubs": {
+    "accessibility_subrole": "desktop-only:macos-accessibility-roles",
+    "accessibility_title": "desktop-only:macos-accessibility-roles",
+    "caller_app_for_link": "tracked:#13148",
+    "handoff_app_link_opened_from": "desktop-only:macos-app-activation",
+    "handoff_close_asked": "desktop-only:macos-app-activation",
+    "handoff_close_cancelled": "desktop-only:macos-app-activation",
+    "handoff_closed": "desktop-only:macos-app-activation",
+    "handoff_disarm": "desktop-only:macos-app-activation",
+    "handoff_install": "desktop-only:macos-app-activation",
+    "handoff_opened": "desktop-only:macos-app-activation",
+    "key_window_occlusion": "tracked:#13552",
+    "request_hidden_frame": "tracked:#13614",
+    "set_window_accessibility_title": "desktop-only:macos-accessibility-roles",
+    "set_window_role": "desktop-only:macos-accessibility-roles"
+  }
+}

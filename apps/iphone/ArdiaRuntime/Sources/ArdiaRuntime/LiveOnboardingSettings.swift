@@ -23,6 +23,10 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   }
 
   public var isSyncConnected: Bool { sync.isEnabled }
+  public var offersSearchEngine: Bool {
+    _ = sync.view
+    return runtime.syncedEngineName == nil
+  }
 
   public var archiveInterval: ArdiaOnboarding.ArchiveInterval {
     _ = revision
@@ -34,12 +38,6 @@ public final class LiveOnboardingSettings: OnboardingSettings {
     _ = revision
     guard case .text(let raw) = getByName("settings.color") else { return .plum }
     return SpacePreset(rawValue: raw) ?? .plum
-  }
-
-  public var prefersGlass: Bool {
-    _ = revision
-    guard case .text(let raw) = getByName("settings.interfaceStyle") else { return true }
-    return raw != "classic"
   }
 
   public var appearanceScheme: String {
@@ -64,10 +62,6 @@ public final class LiveOnboardingSettings: OnboardingSettings {
     setByName("settings.color", to: .text(preset.rawValue))
   }
 
-  public func setPrefersGlass(_ glass: Bool) {
-    setByName("settings.interfaceStyle", to: .text(glass ? "glass" : "classic"))
-  }
-
   public func setAppearanceScheme(_ scheme: String) {
     setByName("settings.schemeChoice", to: .text(scheme))
   }
@@ -75,7 +69,7 @@ public final class LiveOnboardingSettings: OnboardingSettings {
   public func setSearchEngine(_ id: String) {
     setByName("browsing.searchEngine", to: .text(id))
     if let client = runtime.client {
-      runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
+      runtime.configureOmnibox(client)
     }
   }
 

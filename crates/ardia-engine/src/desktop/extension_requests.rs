@@ -1,10 +1,34 @@
+use crate::wire_engine::typed_desktop;
+
 use super::{
-    DesktopEngine, DesktopShared, DesktopState, DesktopTransport, EngineEvent, EngineProfileId,
-    EngineResult, EngineTabId, EngineWindowId, ExtensionWindowRequest, ExtensionWindowState, Value,
-    WindowCommand, json,
+    DesktopEngine, DesktopShared, DesktopState, DesktopTransport, EngineError, EngineEvent,
+    EngineProfileId, EngineResult, EngineTabId, EngineWindowId, ExtensionWindowRequest,
+    ExtensionWindowState, PressedKey, Value, WindowCommand, json,
 };
 
 impl<T: DesktopTransport> DesktopEngine<T> {
+    pub(super) fn extension_shortcut_op(
+        &self,
+        tab: EngineTabId,
+        key: PressedKey,
+    ) -> EngineResult<bool> {
+        let Some(window) = self.shared.state.lock().live_tab(tab)?.window else {
+            return Ok(false);
+        };
+        let request = json!({
+            "op": "extensionShortcut",
+            "tab": tab.get(),
+            "keyCode": key.code,
+            "modifiers": key.modifiers.0,
+            "layout": key.layout,
+            "repeat": key.is_repeat,
+        });
+        match self.window_query(window, request) {
+            Err(EngineError::Unsupported(_)) => Ok(false),
+            answer => typed_desktop("extensionShortcut", answer?),
+        }
+    }
+
     pub(super) fn extension_window_command(
         &self,
         window: EngineWindowId,

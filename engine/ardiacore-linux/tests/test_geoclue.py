@@ -69,7 +69,9 @@ class GeoClueTests(unittest.TestCase):
                        'geoclue::FixFrom(values)', 'content::GetUIThreadTaskRunner({})', 'kPositionUnavailable']:
             self.assertIn(needle, provider)
         host = (LINUX / 'ac_linux_host.cc').read_text()
-        self.assertIn('ardia::desktop::Platform().InstallLocationProvider();', host)
+        self.assertLess(host.index('ardia::desktop::Platform().InstallLocationProvider();'),
+                        host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+                        'the desktop app returns there, so a provider installed later never reaches it')
         self.assertIn('void InstallLocationProvider() override { InstallLinuxLocationProvider(); }',
                       (LINUX / 'ac_linux_desktop_platform.cc').read_text())
         self.assertIn('.Append("ArdiaLocation.locationPermission")', host)

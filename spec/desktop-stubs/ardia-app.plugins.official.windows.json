@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/plugins/official/windows.rs",
+  "stubs": {
+    "is_archive_link_error": "desktop-only:a-link-fails-the-file-kind-check"
+  }
+}

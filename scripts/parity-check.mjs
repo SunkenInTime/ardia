@@ -36,6 +36,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "desktop-windowing",
   "desktop-windowing-and-splits",
   "desktop-workflow-command",
+  "iphone-bars-are-always-liquid-glass",
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
@@ -587,8 +588,9 @@ export function collectUnmetNeeds({ unsupportedOps, stubModules }) {
       known.add(`op:${op}`);
       unmet[os].add(`op:${op}`);
     }
-    for (const [key, { stubs }] of stubModules) {
+    for (const [key, { stubs, stubbedOn }] of stubModules) {
       for (const symbol of stubs.keys()) {
+        if (stubbedOn && !stubbedOn.get(symbol).has(os)) continue;
         known.add(`stub:${key}#${symbol}`);
         unmet[os].add(`stub:${key}#${symbol}`);
       }

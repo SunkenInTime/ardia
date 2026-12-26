@@ -5,11 +5,11 @@ const OTHER_SITES: &str = "peek links to other sites";
 
 impl<T: DesktopTransport> DesktopEngine<T> {
     pub(super) fn send_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
-        self.peek_config(LINK_KEYS, || json!({ "peek": peek, "split": split }))
+        self.send_peek_config(LINK_KEYS, json!({ "peek": peek, "split": split }))
     }
 
     pub(super) fn send_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
-        self.peek_config(OTHER_SITES, || {
+        let payload = {
             let state = self.shared.state.lock();
             let keys: Vec<&str> = pages
                 .iter()
@@ -17,15 +17,12 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 .map(|entry| entry.key.as_str())
                 .collect();
             json!({ "otherSitePages": keys })
-        })
+        };
+        self.send_peek_config(OTHER_SITES, payload)
     }
 
-    fn peek_config(&self, what: &'static str, config: impl FnOnce() -> Value) -> EngineResult<()> {
-        if self.backend() != EngineBackend::Windows {
-            self.shared.note_unsupported_op();
-            return Err(EngineError::Unsupported(what));
-        }
+    fn send_peek_config(&self, what: &'static str, config: Value) -> EngineResult<()> {
         self.require_host(what)?;
-        self.sync("peek.config", config(), 0).map(|_| ())
+        self.sync("peek.config", config, 0).map(|_| ())
     }
 }

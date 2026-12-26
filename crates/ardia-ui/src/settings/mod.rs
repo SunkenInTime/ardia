@@ -18,6 +18,7 @@ pub(crate) mod memo;
 pub mod mini_window;
 mod navigation;
 pub mod panes;
+mod passed_on;
 mod platform_rows;
 pub mod profiles;
 pub mod reveal_targets;
@@ -34,7 +35,7 @@ pub mod updates;
 
 const RESULTS_LIST: &str = "settings:results";
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
@@ -51,11 +52,11 @@ use crate::host_data::{HostLink, HostTopics, SyncStatus};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::primitives::icons::Icon;
+use crate::primitives::icons::{Icon, icon};
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::typography::TextRole;
-use crate::primitives::tokens::{line_height, radius, space, type_size};
+use crate::primitives::tokens::{line_height, space, type_size};
 use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
@@ -66,7 +67,6 @@ pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
 pub const PANE_ROW_HEIGHT: f32 = 32.;
 pub const PANE_TILE: f32 = 20.0;
-pub const PANE_SYMBOL: f32 = 11.0;
 pub use ardia_theme::motion::SETTINGS_PREVIEW_DELAY_MS as PREVIEW_DELAY_MS;
 const PROFILE_COMMAND: &str = "settings:profile:";
 pub const SETTINGS_PEOPLE_WINDOW: &str = "settings";
@@ -2015,8 +2015,8 @@ impl SettingsWindowView {
             "settings:keySearch" => self.search_by_keys(window, cx),
             other if other.starts_with("settings:relinkPrograms:") => {
                 let plugin = &other["settings:relinkPrograms:".len()..];
-                if let Err(problem) = self.host.relink_programs(plugin) {
-                    log::debug!("programs for {plugin} weren't relinked: {problem}");
+                if self.host.relink_programs(plugin).is_none() {
+                    log::debug!("programs for {plugin} have nothing to link, or are being linked");
                 }
                 cx.notify();
             }
@@ -2117,25 +2117,7 @@ impl SettingsWindowView {
             "findInPage" | "focusCommandBar" | "searchTabs" => {
                 crate::primitives::text_input::focus_input(&self.search, window, cx);
             }
-            other => {
-                let main = self.state.main_window_for(None).cloned();
-                if let Some(handle) =
-                    main.and_then(|main| crate::window::WindowRegistry::get(&main, cx))
-                {
-                    let id = SharedString::from(other.to_owned());
-                    let _ = handle.update(cx, |view, window, cx| {
-                        view.run_command(&id, window, cx);
-                        window.activate_window();
-                    });
-                } else if other == "newWindow" || other == "newTab" {
-                    self.host.dispatch(Action::OpenWindow {
-                        kind: ardia_state::windows::WindowKind::Main,
-                        profile: None,
-                        url: None,
-                        frame: None,
-                    });
-                }
-            }
+            other => self.pass_on(other, cx),
         }
     }
 
@@ -2213,6 +2195,7 @@ impl SettingsWindowView {
             return;
         };
         if self.recording.is_some() {
+            cx.stop_propagation();
             return;
         }
         let on_a_stop = window
@@ -2274,7 +2257,12 @@ impl SettingsWindowView {
         }
     }
 
-    fn pane_list(&self) -> AnyElement {
+    fn pane_list(&self, cx: &App) -> AnyElement {
+        static TILES: OnceLock<[Option<Arc<gpui::RenderImage>>; Pane::ALL.len()]> = OnceLock::new();
+        let tiles = TILES.get_or_init(|| {
+            let renderer = cx.svg_renderer();
+            Pane::ALL.map(|pane| renderer.render_single_frame(pane.tile_svg(), 1.).ok())
+        });
         let p = self.look.p;
         div()
             .id("settings-panes")
@@ -2285,43 +2273,34 @@ impl SettingsWindowView {
             .pb(px(space::L))
             .flex()
             .flex_col()
-            .gap(px(space::XXS))
+            .gap(px(space::XS))
+            .text_size(px(type_size::body()))
+            .text_color(p.text)
             .children(Pane::ALL.iter().enumerate().map(|(index, pane)| {
-                let row = ListRow::new(("settings-pane", index), &p)
-                    .label(pane.label())
-                    .selected(*pane == self.pane)
-                    .height(PANE_ROW_HEIGHT)
-                    .on_press_in(self.emit.on(Msg::SettingsPane(index)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(PANE_TILE))
-                            .rounded(px(radius::badge()))
-                            .bg(crate::primitives::theme_bridge::hsla(
-                                pane.tint().spec().swatch,
-                            ))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::icon_picker::symbols::symbol(
-                                &*self.host,
-                                pane.symbol(),
-                                PANE_SYMBOL,
-                                PANE_TILE,
-                                crate::icon_picker::symbols::SymbolWeight::Semibold,
-                                crate::primitives::theme_bridge::hsla(
-                                    ardia_theme::RgbaColor::WHITE,
-                                ),
-                            )),
-                    )
-                    .child(pane.label());
+                let selected = *pane == self.pane;
                 div()
                     .debug_selector(move || format!("settings-pane:{}", pane.title()))
                     .block_mouse_except_scroll()
                     .flex_none()
-                    .text_size(px(type_size::body()))
-                    .text_color(p.text)
-                    .child(row)
+                    .when(matches!(pane, Pane::Automations | Pane::Advanced), |row| {
+                        row.mt(px(space::L))
+                    })
+                    .when(selected, |row| row.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .child(
+                        ListRow::new(("settings-pane", index), &p)
+                            .label(pane.label())
+                            .height(PANE_ROW_HEIGHT)
+                            .selected(selected)
+                            .on_press_in(self.emit.on(Msg::SettingsPane(index)))
+                            .child(match &tiles[index] {
+                                Some(tile) => gpui::img(Arc::clone(tile))
+                                    .flex_none()
+                                    .size(px(PANE_TILE))
+                                    .into_any_element(),
+                                None => icon(pane.icon(), PANE_TILE, p.text).into_any_element(),
+                            })
+                            .child(pane.label()),
+                    )
             }))
             .into_any_element()
     }
@@ -2583,7 +2562,7 @@ impl SettingsWindowView {
             .child(
                 div()
                     .px(px(space::M))
-                    .mb(px(space::L))
+                    .mb(px(if searching { space::L } else { space::XL }))
                     .child(self.search_field(window, cx)),
             )
             .child(if searching {
@@ -2591,7 +2570,7 @@ impl SettingsWindowView {
             } else {
                 crate::primitives::virtual_list::scroll_handle(RESULTS_LIST)
                     .set_offset(gpui::point(px(0.), px(0.)));
-                self.pane_list()
+                self.pane_list(cx)
             })
             .into_any_element()
     }

@@ -1,7 +1,8 @@
 use ardia_engine::{EXTENSION_ACTIVATION, EngineTabId, EngineWindowId};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, TabId, WindowId};
+use ardia_ui::UiHost;
 
 use crate::coordinator::{AppCoordinator, LeaveState, ShellEffect};
 
@@ -117,6 +118,9 @@ impl AppCoordinator {
                     .leave_states
                     .insert(engine_tab, LeaveState::Prompting);
             }
+            if let Some(question) = bridge.open_questions.get_mut(&engine_tab) {
+                question.shown = true;
+            }
         }
         let Some(tab) = self.state_tab(engine_tab) else {
             return;
@@ -144,6 +148,22 @@ impl AppCoordinator {
             self.effect(ShellEffect::FocusWindow { window });
         }
     }
+
+    pub(super) fn select_pressed_half(&self, window: &WindowId, tab: TabId) {
+        let other_half_shown = self.store.read(|state| {
+            state.shown_peek(window.as_str()).is_none()
+                && state.active_tab(window.as_str()).is_some_and(|active| {
+                    active.id != tab
+                        && state
+                            .split_of(active.id.as_str())
+                            .is_some_and(|split| split.contains(tab.as_str()))
+                })
+        });
+        if !other_half_shown || self.agent_just_pressed(&tab) {
+            return;
+        }
+        self.dispatch(Action::ActivateTab { tab });
+    }
 }
 
 fn focused_already(state: &BrowserState, window: &WindowId) -> bool {
@@ -153,4 +173,111 @@ fn focused_already(state: &BrowserState, window: &WindowId) -> bool {
                 || listed.profile_id.is_incognito()
                 || state.last_profile_id.as_ref() == Some(&listed.profile_id)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ardia_engine::mock::MockCall;
+    use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine, WindowCommand};
+    use ardia_state::NewTab;
+    use ardia_state::ids::IdGen;
+
+    use super::*;
+
+    type World = (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId);
+
+    fn open(app: &AppCoordinator, window: &WindowId) -> TabId {
+        let (window, tab) = (window.clone(), NewTab::default());
+        let opened = app.dispatch_action(Action::NewTab { window, tab }).unwrap();
+        opened.tab.unwrap()
+    }
+
+    fn split_with_the_right_half_selected(launch: &str) -> (World, [TabId; 2]) {
+        let store = crate::test_fixtures::fresh_store(IdGen::with_launch(launch));
+        let engine = Arc::new(MockBrowserEngine::started());
+        let dyn_engine: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(Arc::new(store), dyn_engine, Default::default());
+        app.start();
+        app.pump();
+        let window = app.focused_window().unwrap();
+        let tabs = [open(&app, &window), open(&app, &window)];
+        app.dispatch_action(Action::SplitTabs {
+            tabs: tabs.to_vec(),
+            orientation: ardia_state::model::Orientation::Horizontal,
+        })
+        .unwrap();
+        select(&app, &tabs[1]);
+        ((app, engine, window), tabs)
+    }
+
+    fn select(app: &AppCoordinator, tab: &TabId) {
+        app.dispatch_action(Action::ActivateTab { tab: tab.clone() })
+            .unwrap();
+        app.pump();
+    }
+
+    fn active_after_press((app, engine, window): &World, tab: &TabId) -> TabId {
+        let payload = serde_json::json!({ "tab": app.engine_tab(tab).unwrap().get() });
+        engine.emit(EngineEvent::Service(ardia_engine::ServiceEvent {
+            topic: "tab.pagePress".into(),
+            profile: None,
+            off_the_record: false,
+            payload,
+        }));
+        app.pump();
+        app.pump();
+        let state = app.store().snapshot();
+        state.active_tab(window.as_str()).unwrap().id.clone()
+    }
+
+    #[test]
+    fn a_press_in_the_other_half_selects_it_once_and_stays() {
+        let (world, [left, _]) = split_with_the_right_half_selected("press-half");
+        let (app, engine, _) = &world;
+        engine.take_calls();
+        assert_eq!(active_after_press(&world, &left), left);
+
+        let revision = app.store().current().0;
+        assert_eq!(active_after_press(&world, &left), left);
+        assert_eq!(app.store().current().0, revision);
+        let calls = engine.take_calls();
+        let activations = calls
+            .iter()
+            .filter(|call| matches!(call, MockCall::Window(_, WindowCommand::ActivateTab { .. })));
+        assert_eq!(activations.count(), 1);
+    }
+
+    #[test]
+    fn a_press_outside_the_shown_halves_or_behind_a_peek_selects_nothing() {
+        let (world, [left, right]) = split_with_the_right_half_selected("press-hidden");
+        let (app, _, window) = &world;
+        let other = open(app, window);
+        assert_eq!(active_after_press(&world, &left), other);
+        select(app, &right);
+        assert_eq!(active_after_press(&world, &other), right);
+
+        app.dispatch_action(Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peek.example/".into(),
+            source: Some(right.clone()),
+        })
+        .unwrap();
+        app.pump();
+        assert_eq!(active_after_press(&world, &left), right);
+    }
+
+    #[test]
+    fn an_agents_own_press_never_moves_the_persons_selection() {
+        let (world, [left, right]) = split_with_the_right_half_selected("press-agent");
+        let app = &world.0;
+        let start = std::time::Instant::now();
+        app.set_clock(move || start);
+        let stamp = app.note_agent_input(7, left.clone());
+        app.land_agent_input(7, left.clone(), stamp, None);
+        assert_eq!(active_after_press(&world, &left), right);
+        app.set_clock(move || start + crate::handoff::AGENT_ECHO);
+        assert_eq!(active_after_press(&world, &left), left);
+    }
 }

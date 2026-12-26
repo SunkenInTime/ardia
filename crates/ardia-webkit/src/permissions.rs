@@ -11,6 +11,9 @@ pub const DISPLAY_PER_TAB: usize = 16;
 pub const DISPLAY_DENY: isize = 0;
 pub const DISPLAY_SCREEN: isize = 1;
 pub const DISPLAY_WINDOW: isize = 2;
+pub const PERMISSION_PROMPT: isize = 0;
+pub const PERMISSION_GRANT: isize = 1;
+pub const PERMISSION_DENY: isize = 2;
 
 pub type Decide = Box<dyn FnOnce(bool)>;
 pub type DecideDisplay = Box<dyn FnOnce(isize)>;
@@ -42,6 +45,7 @@ struct Book {
     asking: HashMap<u64, Asking>,
     pending: HashMap<String, Pending>,
     displays: HashMap<TabId, Vec<DecideDisplay>>,
+    queries: HashMap<u64, crate::answer::Answer<isize>>,
     captures: HashMap<TabId, Vec<Capture>>,
     next: u64,
 }
@@ -68,6 +72,47 @@ pub fn capture_kinds(media_type: isize) -> Vec<String> {
         1 => vec!["microphone".into()],
         _ => vec!["camera".into(), "microphone".into()],
     }
+}
+
+fn queried_kind(name: &str) -> Option<&'static str> {
+    match name {
+        "geolocation" => Some("location"),
+        "camera" => Some("camera"),
+        "microphone" => Some("microphone"),
+        _ => None,
+    }
+}
+
+fn query_decision(profile: &str, origin: &str, name: &str) -> isize {
+    match queried_kind(name).and_then(|kind| site_answers::answer(profile, origin, kind)) {
+        Some(true) => PERMISSION_GRANT,
+        Some(false) => PERMISSION_DENY,
+        None => PERMISSION_PROMPT,
+    }
+}
+
+pub fn answer_query(
+    profile: &str,
+    origin: &str,
+    name: &str,
+    reply: impl FnOnce(isize) + 'static,
+    load: impl FnOnce(Box<dyn FnOnce() + Send>),
+) {
+    if queried_kind(name).is_none() {
+        return reply(PERMISSION_PROMPT);
+    }
+    let id = with_book(|book| {
+        book.next += 1;
+        let answer = crate::answer::Answer::new(PERMISSION_PROMPT, reply);
+        book.queries.insert(book.next, answer);
+        book.next
+    });
+    let (profile, origin, name) = (profile.to_owned(), origin.to_owned(), name.to_owned());
+    load(Box::new(move || {
+        if let Some(answer) = with_book(|book| book.queries.remove(&id)) {
+            answer.give(query_decision(&profile, &origin, &name));
+        }
+    }));
 }
 
 pub fn display_decision(source: Option<&str>) -> isize {
@@ -268,7 +313,7 @@ pub fn drop_tab(tab: &TabId) -> Vec<String> {
 }
 
 pub fn drain_on_exit() {
-    let (displays, asking, pending) = BOOK
+    let (displays, asking, pending, queries) = BOOK
         .try_with(|book| {
             let mut book = book.borrow_mut();
             book.captures.clear();
@@ -276,9 +321,13 @@ pub fn drain_on_exit() {
                 std::mem::take(&mut book.displays),
                 std::mem::take(&mut book.asking),
                 std::mem::take(&mut book.pending),
+                std::mem::take(&mut book.queries),
             )
         })
         .unwrap_or_default();
+    for query in queries.into_values() {
+        query.give(PERMISSION_PROMPT);
+    }
     for displays in displays.into_values() {
         for decide in displays {
             decide(DISPLAY_DENY);
@@ -368,6 +417,82 @@ mod tests {
             }
         };
         (seen, make)
+    }
+
+    #[test]
+    fn a_permission_query_gives_the_saved_answer_of_that_site_and_kind() {
+        let (profile, site) = ("query-test", "https://query.example");
+        for (name, kind) in [
+            ("geolocation", "location"),
+            ("camera", "camera"),
+            ("microphone", "microphone"),
+        ] {
+            for (answer, decision) in [
+                (Some(true), PERMISSION_GRANT),
+                (Some(false), PERMISSION_DENY),
+                (None, PERMISSION_PROMPT),
+            ] {
+                site_answers::note(profile, site, kind, answer);
+                assert_eq!(query_decision(profile, site, name), decision, "{name}");
+            }
+            site_answers::note(profile, site, kind, Some(true));
+            for (profile, site) in [(profile, "https://other.example"), ("other-test", site)] {
+                assert_eq!(
+                    query_decision(profile, site, name),
+                    PERMISSION_PROMPT,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_permission_query_waits_until_the_saved_answers_are_loaded() {
+        let (profile, site) = ("query-wait-test", "https://query-wait.example");
+        let got = std::rc::Rc::new(Cell::new(None));
+        let ask = |name: &str| {
+            let (seen, mut loading) = (got.clone(), None);
+            let reply = move |decision| seen.set(Some(decision));
+            answer_query(profile, site, name, reply, |done| loading = Some(done));
+            loading
+        };
+        let loaded = ask("camera").expect("the saved answers are asked for");
+        assert_eq!(got.get(), None, "no answer before they are loaded");
+        site_answers::note(profile, site, "camera", Some(true));
+        loaded();
+        assert_eq!(got.take(), Some(PERMISSION_GRANT));
+        assert!(ask("notifications").is_none(), "nothing to load");
+        assert_eq!(got.get(), Some(PERMISSION_PROMPT));
+    }
+
+    #[test]
+    fn a_permission_query_still_loading_at_exit_is_answered_once() {
+        let (profile, site) = ("query-exit-test", "https://query-exit.example");
+        site_answers::note(profile, site, "camera", Some(true));
+        let got = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = got.clone();
+        let mut loading = None;
+        let reply = move |decision| seen.borrow_mut().push(decision);
+        answer_query(profile, site, "camera", reply, |done| loading = Some(done));
+        drain_on_exit();
+        assert_eq!(*got.borrow(), [PERMISSION_PROMPT]);
+        loading.expect("the saved answers are asked for")();
+        assert_eq!(got.borrow().len(), 1, "a late load answers nobody twice");
+    }
+
+    #[test]
+    fn a_frame_of_another_site_cannot_read_the_sites_notification_answer() {
+        let (profile, site) = ("frame-query-test", "https://frame-query.example");
+        for answer in [Some(true), Some(false)] {
+            site_answers::note(profile, site, site_answers::NOTIFICATIONS, answer);
+            for name in ["notifications", "push", "screen-wake-lock"] {
+                assert_eq!(
+                    query_decision(profile, site, name),
+                    PERMISSION_PROMPT,
+                    "{name}"
+                );
+            }
+        }
     }
 
     #[test]

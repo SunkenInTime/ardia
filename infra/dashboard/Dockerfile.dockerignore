@@ -1,0 +1,12 @@
+*
+!apps/dashboard
+!apps/site/src/data/telemetry.ts
+!packages/core/src/anonymousIdentity.ts
+apps/dashboard/node_modules
+apps/dashboard/bundle
+apps/dashboard/dist
+apps/dashboard/.output
+apps/dashboard/.tanstack
+apps/dashboard/src/routeTree.gen.ts
+apps/dashboard/.env
+apps/dashboard/.env.*

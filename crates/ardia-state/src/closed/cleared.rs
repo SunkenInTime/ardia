@@ -1,7 +1,6 @@
 use super::ClosedTab;
 use crate::groups::TabGroup;
 use crate::ids::{EntryId, ProfileId, TabId, WindowId};
-use crate::model::Millis;
 use crate::splits::SplitView;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,5 +15,4 @@ pub struct ClearedTabs {
     pub selected: Option<TabId>,
     pub replacement: Option<TabId>,
     pub fingerprint: u64,
-    pub cleared_at: Millis,
 }

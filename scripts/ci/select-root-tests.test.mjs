@@ -4,29 +4,63 @@ import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
+import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import { isAlive } from "../lib/pid.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
 const allGlobs = readRootTestGlobs();
-const fullShards = [1, 2, 3, 4];
+const fullShards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 test("Checks scopes a local merge and push without a PR files API or a second checkout", (t) => {
-  const { steps } = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs.changes;
-  const [checkout, filter, plan] = steps;
+  const changes = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs.changes;
+  const { steps } = changes;
+  const [checkout, green, filter, plan] = steps;
+  assert.equal(changes.permissions.actions, "read");
   assert.deepEqual(steps.filter((step) => step.uses), [checkout]);
   assert.match(checkout.uses, /^actions\/checkout@/);
   assert.equal(checkout.if, undefined);
   assert.equal(checkout.with["fetch-depth"], 2);
   assert.equal(checkout.with.filter, "blob:none");
   assert.equal(checkout.with["persist-credentials"], false);
+  assert.equal(green.id, "green");
+  assert.equal(green.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(filter.env.BASE_SHA, "${{ steps.green.outputs.sha }}");
   assert.equal(filter.run, "node scripts/ci/select-root-tests.mjs --scope");
   assert.equal(plan.id, "shard-plan");
   assert.match(plan.if, /github.event_name == 'pull_request'.*steps.filter.outputs.repo == 'true'.*!contains.*'full-ci'/);
   const cwd = mkdtempSync(join(tmpdir(), "checks-scope-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const greenSha = "b".repeat(40);
+  for (const [answer, status, local, fetchOk, expected] of [
+    [greenSha, 0, true, false, greenSha],
+    [greenSha, 0, false, true, greenSha],
+    [greenSha, 0, false, false, ""],
+    ["", 0, true, true, ""],
+    ["", 1, true, true, ""],
+  ]) {
+    const out = join(cwd, "green");
+    writeFileSync(out, "");
+    const script = [
+      'gh() { echo "$*" >&2; echo "$ANSWER"; return "$STATUS"; }',
+      'git() { [[ $1 == cat-file ]] && "$LOCAL"; }',
+      'timeout() { "$FETCH"; }',
+      green.run,
+    ].join("\n");
+    const looked = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", script], {
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH, ANSWER: answer, STATUS: String(status), LOCAL: String(local), FETCH: String(fetchOk),
+        GITHUB_REPOSITORY: "o/r", GITHUB_SHA: "c".repeat(40), GITHUB_OUTPUT: out,
+      },
+    });
+    assert.equal(looked.status, 0, looked.stderr);
+    assert.match(looked.stderr, /checks\.yml\/runs\?branch=main&event=push&status=success&per_page=5/);
+    assert.match(looked.stderr, /select\(\.head_sha != env\.GITHUB_SHA\)/);
+    assert.equal(readFileSync(out, "utf8"), `sha=${expected}\n`);
+  }
   const git = (...args) => execFileSync("git", [
     "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args,
   ], { cwd, encoding: "utf8" }).trim();
@@ -38,11 +72,13 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   }
-  const all = ["code", "repo", "docs", "pin", "vault", "translate"];
-  function check(name, event, expected) {
+  const all = ["code", "repo", "docs", "pin", "vault", "translate", "site"];
+  function check(name, event, expected, baseSha) {
+    const { BASE_SHA: _, ...restFilterEnv } = filter.env;
     const env = {
-      PATH: process.env.PATH, ...filter.env, GITHUB_EVENT_NAME: name,
+      PATH: process.env.PATH, ...restFilterEnv, GITHUB_EVENT_NAME: name,
       GITHUB_EVENT_PATH: join(cwd, "event"), GITHUB_OUTPUT: join(cwd, "output"),
+      ...(baseSha !== undefined ? { BASE_SHA: baseSha } : {}),
     };
     writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event));
     writeFileSync(env.GITHUB_OUTPUT, "");
@@ -73,9 +109,20 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: manifest }, ["repo", "vault"]);
   commit("infra/vault/nested/日本語 file");
   check("push", { before: vault }, ["vault"]);
+  check("push", { before: vault }, ["repo", "vault", "translate"], merge);
+  check("push", { before: vault }, all, "");
+  check("push", { before: vault, forced: true }, all, merge);
+  const last = git("rev-parse", "HEAD");
+  const shared = commit("packages/core/src/other.ts");
+  check("push", { before: last }, ["code", "repo"]);
+  commit("apps/site/src/page.astro");
+  check("push", { before: shared }, ["repo", "site"]);
+  const page = git("rev-parse", "HEAD");
+  commit("packages/core/src/ingestKeys.ts");
+  check("push", { before: page }, ["code", "repo", "site"]);
 });
 
-test("full runs and unavailable file lists plan four shards", () => {
+test("full runs and unavailable file lists plan ten shards", () => {
   for (const input of [
     { eventName: "push" },
     { eventName: "pull_request", fullCi: "true", changedFiles: ["apps/site/index.ts"] },
@@ -101,18 +148,25 @@ test("a PR changing any file the pipefail lint scans runs that lint, wherever th
   }
 });
 
-test("scoped PRs use one shard for small subsets and two for larger or slow subsets", () => {
-  const files = Array.from({ length: 20 }, (_, i) => `test-${i}.test.mjs`);
-  assert.deepEqual(chooseShards({ full: false, files }), [1]);
-  assert.deepEqual(chooseShards({ full: false, files: [...files, "extra.test.mjs"] }), [1, 2]);
-  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui.test.mjs"];
-  assert.deepEqual(chooseShards({ full: false, files: slow }), [1, 2]);
-  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/linux/smoke-gpui-wayland-input.test.mjs"] }), [1, 2]);
+test("a scoped PR gets as many shards as its estimated seconds need, whatever its file count", () => {
+  const plan = (files, penalty = 0) => chooseShards({ full: false, files, penalty }).length;
+  const small = Array.from({ length: 40 }, (_, i) => `test-${i}.test.mjs`);
+  assert.equal(plan([]), 1);
+  assert.equal(plan(small), 1);
+  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs"];
+  assert.equal(plan(slow), 2);
+  assert.equal(plan([slow[0]]), 1);
+  assert.equal(plan([slow[0]], shardOnePenalty({ RUN_DOCS: "true" })), 2);
+  const agentAndRelease = globSync(["scripts/agent/*.test.mjs", "scripts/release/*.test.mjs", "scripts/ci/*.test.mjs"]);
+  assert.ok(plan(agentAndRelease) >= 4, String(plan(agentAndRelease)));
+  assert.deepEqual(chooseShards({ full: false, files: globSync(allGlobs) }), fullShards);
 });
 
 test("every root test lands exactly once with balanced work including shard one's extra steps", () => {
   const files = globSync(allGlobs).sort();
   assert.ok(files.length > 100);
+  const units = testUnits(files);
+  const weigh = (buckets, penalty) => buckets.map((bucket, index) => bucket.files.reduce((sum, unit) => sum + fileWeight(unit), index === 0 ? penalty : 0));
   for (const [env, expected] of [
     [{}, 12],
     [{ RUN_DOCS: "true" }, 48],
@@ -121,46 +175,70 @@ test("every root test lands exactly once with balanced work including shard one'
   ]) {
     const penalty = shardOnePenalty(env);
     assert.equal(penalty, expected);
-    const buckets = partitionFiles(files, fullShards.length, penalty);
-    assert.equal(buckets.length, 4);
     for (const size of fullShards) {
-      const shards = partitionFiles(files, size, penalty);
-      assert.ok(shards[0].files.includes("scripts/lib/release-note.test.mjs"));
-      assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), files);
+      const shards = partitionFiles(units, size, penalty);
+      assert.equal(shards.length, size);
+      assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), units.toSorted());
+      const weights = weigh(shards, penalty);
+      assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
+      const fillers = shards.map((bucket, index) => bucket.files.filter(fillsARunner).length + Number(index === 0 && penalty > 12));
+      assert.ok(Math.max(...fillers) - Math.min(...fillers) <= 1, `suites that run four scenarios at once share a runner, or join shard one's docs and pin checks, as little as they can: ${fillers.join(", ")}`);
     }
-    assert.deepEqual(buckets.flatMap((bucket) => bucket.files).sort(), files);
-    assert.deepEqual(partitionFiles(files.toReversed(), 4, penalty), buckets);
-    const weights = buckets.map((bucket, index) => bucket.files.reduce((sum, file) => sum + fileWeight(file), index === 0 ? penalty : 0));
-    assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
-    assert.ok(!buckets[0].files.includes("scripts/linux/crash-report-test.test.mjs"));
-    if (expected === 12) {
-      const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
-      for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/linux/crash-report-test.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/release/signed-carryover.test.mjs"]) {
-        assert.ok(slowest.includes(file), file);
-      }
-      assert.ok(fileWeight("scripts/agent/run.test.mjs") <= 55);
-      assert.ok(fileWeight("scripts/release/signed-carryover.test.mjs") <= 60);
-      assert.ok(fileWeight("scripts/agent/kill-while-deleting.test.mjs") >= 30);
-      assert.notEqual(
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),
-      );
-      assert.notEqual(
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/ci/workflow-paths.test.mjs")),
-        buckets.findIndex((bucket) => bucket.files.includes("scripts/release/signed-carryover.test.mjs")),
-      );
-    }
+    assert.deepEqual(partitionFiles(units.toReversed(), 10, penalty), partitionFiles(units, 10, penalty));
+  }
+  assert.ok(Math.max(...units.map(fileWeight)) <= 30, "a file longer than a shard's whole budget needs an entry in TEST_PARTS, or no shard count helps");
+});
+
+test("a split file keeps its weight and becomes every part of itself once", () => {
+  const files = globSync(allGlobs).sort();
+  const units = testUnits(files);
+  assert.deepEqual([...new Set(units.map((unit) => unit.split("#")[0]))], files);
+  const split = files.filter((file) => testUnits([file]).length > 1);
+  assert.ok(split.includes("scripts/agent/run.test.mjs"));
+  for (const file of split) {
+    const parts = testUnits([file]);
+    assert.deepEqual(parts, parts.map((_, index) => `${file}#${index + 1}/${parts.length}`));
+    assert.ok(Math.abs(parts.reduce((sum, unit) => sum + fileWeight(unit), 0) - fileWeight(file)) < 1e-9);
   }
 });
 
-test("Checks forwards the planned matrix and falls back to four free runners", () => {
+test("the parts of a file run each of its tests exactly once, in groups and with either import, and refuse a file with too few", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-parts-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const file = join(cwd, "a.test.mjs");
+  const ran = join(cwd, "ran");
+  const body = `
+import { appendFileSync } from "node:fs";
+const mark = (name) => () => appendFileSync(${JSON.stringify(ran)}, name + "\\n");
+test.after(mark("clean-up"));
+for (const name of ["a", "b", "c"]) test(name, mark(name));
+describe("group", { concurrency: 2 }, () => { for (const name of ["d", "e", "f", "g"]) test(name, mark(name)); });
+test("nested", async (t) => { await t.test("inner", mark("inner")); });
+`;
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const run = (part) => spawnSync(process.execPath, ["--no-warnings", "--import", new URL("./root-test-part.mjs", import.meta.url).href, "--test", file], { cwd, env: { ...env, ROOT_TEST_PART: part }, encoding: "utf8" });
+  for (const head of ['import test, { describe } from "node:test";', 'import { describe, test } from "node:test";']) {
+    writeFileSync(file, head + body);
+    writeFileSync(ran, "");
+    for (const part of ["1/3", "2/3", "3/3"]) assert.equal(run(part).status, 0, part);
+    const marks = readFileSync(ran, "utf8").trim().split("\n");
+    assert.deepEqual(marks.filter((name) => name !== "clean-up").sort(), ["a", "b", "c", "d", "e", "f", "g", "inner"]);
+    assert.equal(marks.filter((name) => name === "clean-up").length, 3, "each part cleans up after itself");
+  }
+  const tooFew = run("1/9");
+  assert.equal(tooFew.status, 1);
+  assert.match(tooFew.stdout, /registers 8 tests, too few for 9 parts/);
+});
+
+test("Checks forwards every matrix the planner can pick and falls back to ten free runners", () => {
   const { changes, repo } = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs;
-  assert.equal(
-    changes.outputs.repo_shards,
-    "${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}",
-  );
-  assert.equal(repo.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.repo_shards || '[1, 2, 3, 4]') }}");
+  const [, allowed, fallback] = changes.outputs.repo_shards.match(/^\$\{\{ steps\.shard-plan\.outcome == 'success' && contains\(fromJSON\('(.+?)'\), steps\.shard-plan\.outputs\.repo_shards\) && steps\.shard-plan\.outputs\.repo_shards \|\| '(.+?)' \}\}$/);
+  assert.deepEqual(JSON.parse(allowed), fullShards.map((count) => JSON.stringify(fullShards.slice(0, count))));
+  assert.deepEqual(JSON.parse(fallback), fullShards);
+  assert.equal(repo.strategy.matrix.shard, "${{ fromJSON(needs.changes.outputs.repo_shards || '[1,2,3,4,5,6,7,8,9,10]') }}");
+  const plan = changes.steps.find((step) => step.id === "shard-plan");
+  assert.equal(plan.env.RUN_DOCS, "${{ steps.filter.outputs.docs }}");
+  assert.equal(plan.env.RUN_PIN, "${{ steps.filter.outputs.pin }}");
   assert.equal(repo["runs-on"], "ubuntu-24.04");
   assert.equal(repo.name, "repository, vouch and stale tests (${{ matrix.shard }}/${{ strategy.job-total }})");
   const { env } = repo.steps.find((step) => step.run?.includes("node scripts/ci/select-root-tests.mjs --run"));
@@ -221,7 +299,7 @@ function namedPathGaps(testFile, named, { tests = [testFile], sources = new Map(
 test("a pull request that changes a file any root test names runs that test", () => {
   const tracked = trackedFiles();
   const tests = rootTests();
-  const sources = new Map(tests.map((testFile) => [testFile, readFileSync(testFile, "utf8")]));
+  const sources = new Map(tests.map((testFile) => [testFile, testSource(testFile)]));
   assert.ok(tests.length > 150 && tests.includes("scripts/gpui-invariants.test.mjs") && tests.includes("apps/browser/src/boundaries.test.mjs"));
   const route = routing(tests, sources);
   const routes = new Map();
@@ -304,6 +382,14 @@ test("a pull request that changes any script the entry guard scan reads runs it"
   }
 });
 
+test("a pull request that changes any Python script runs the thread pool scan", () => {
+  for (const file of ["scripts/linux/new.py", "scripts/release/new.py", "apps/dashboard/pipeline/new.py", "scripts/agent/film-gnome", "scripts/engine/ci/bin/timeout"]) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: [file] });
+    assert.ok(full || globs.includes("scripts/python-pools.test.mjs"), file);
+  }
+  assert.ok(!selectGlobs({ eventName: "pull_request", allGlobs: [], changedFiles: ["scripts/linux/smoke-gpui.mjs"] }).globs.includes("scripts/python-pools.test.mjs"));
+});
+
 test("a pull request that changes any script the hello scan reads runs it", () => {
   const testFile = "scripts/lib/control-start.test.mjs";
   const scan = new RegExp(readFileSync(testFile, "utf8").match(/filter\(\(path\) => \/(.*?)\/\.test\(path\)/)[1]);
@@ -348,6 +434,23 @@ test("Checks plans scoped shards from the same test sources the run reads", () =
   const { steps } = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs.changes;
   const sparse = steps[0].with["sparse-checkout"].trim().split("\n");
   for (const glob of allGlobs) assert.ok(sparse.includes(`/${glob}`), `the which-checks-run checkout leaves out ${glob}, so --plan cannot read those tests`);
+});
+
+test("a check in its own file counts for the test that runs it", () => {
+  const testFile = "scripts/gpui-invariants.test.mjs";
+  const checks = globSync("scripts/gpui-invariants/*.mjs").map((file) => file.replace(/\\/g, "/"));
+  assert.ok(checks.length > 0);
+  const named = namedPaths(testFile, testSource(testFile));
+  const macSource = `${testSource(testFile)}\nprocess.platform === ${JSON.stringify("darwin")}`;
+  for (const check of checks) {
+    assert.ok(named.has(check), `a change to ${check} doesn't run it`);
+    assert.deepEqual(macTestFiles({ changedFiles: [check], sources: new Map([[testFile, macSource]]) }), [testFile], `a change to ${check} doesn't run it on the Mac`);
+  }
+  assert.ok(named.has("scripts/lib/gpui-source.mjs") && !named.has("lib/gpui-source.mjs"), "a path in a check is relative to the check's own folder");
+  assert.match(readFileSync("scripts/ci/select-root-tests.mjs", "utf8"), /macSkipLeftOut\(file, testSource\(file\), reason\)/);
+  assert.equal(testSource("scripts/gpui-checks.test.mjs"), readFileSync("scripts/gpui-checks.test.mjs", "utf8"));
+  const { steps } = YAML.parse(readFileSync(".github/workflows/checks.yml", "utf8")).jobs.changes;
+  assert.ok(steps[0].with["sparse-checkout"].split("\n").includes("/scripts/gpui-invariants/*.mjs"), "the job that plans the shards can't read those checks");
 });
 
 test("--run adds the root tests that name a changed path and only those", (t) => {
@@ -418,6 +521,40 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
+  assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
+});
+
+test("a test file that hangs is stopped and named", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-hang-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
+  assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
+  assert.match(stderr, /Failed files: hangs\.test\.mjs/);
+  assert.equal(isAlive(Number(readFileSync(join(cwd, "pid"), "utf8"))), false, "the hung test itself is stopped too");
+});
+
+test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-left-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "leaves.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 60 & echo $! >pid"], { stdio: "inherit" }); });');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: 30_000 });
+  const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
+  t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
+  assert.equal(status, 1, stderr);
+  assert.match(stderr, /leaves\.test\.mjs didn't finish within 2\.5 s, so it was stopped/);
+  assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too");
+});
+
+test("a root test failure with an open issue names that issue", () => {
+  const [notice, ...rest] = knownIssueNotices("Error: ci-status watchers still run in /tmp/x:\n1 python3");
+  assert.match(notice, /^::notice::KNOWN ISSUE #15849: .*\/issues\/15849$/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(knownIssueNotices("Error: something new"), []);
 });
 
 test("a change to the Linux ELF checks official-plugins.py imports runs the official plugins tests", () => {
@@ -439,4 +576,58 @@ test("ordinary crate edits run the fast embed test without the full workflow-pat
   for (const file of ["Cargo.toml", "crates/ardia-ui/Cargo.toml", ".github/workflows/gpui.yml", "scripts/lib/cargo-path.sh", "scripts/linux/build-gpui.sh", "scripts/agent/locked"]) {
     assert.ok(route(file).includes("scripts/ci/workflow-paths.test.mjs"), `${file} runs workflow-paths.test.mjs`);
   }
+});
+
+test("every root test Checks skips is run unconditionally by Conventions", () => {
+  const conventions = readFileSync(".github/workflows/conventions.yml", "utf8");
+  assert.doesNotMatch(conventions, /^\s*paths:/m);
+  for (const file of CONVENTIONS_OWNED_TESTS) {
+    assert.ok(conventions.includes(file), `${file} is run by conventions.yml`);
+  }
+});
+
+const macSources = () => new Map(rootTests().map((file) => [file, readFileSync(file, "utf8")]).filter(([file, source]) => needsMac(file, source)));
+
+test("a pull request runs the Mac-only tests it changes or whose scripts it changes, and starts no Mac otherwise", () => {
+  const sources = macSources();
+  const picked = (...changedFiles) => macTestFiles({ changedFiles, sources });
+  for (const file of ["scripts/lib/pid.test.mjs", "scripts/lib/app-pid.sh", "scripts/agent/config_matrix/live.py"]) {
+    assert.deepEqual(picked(file), ["scripts/lib/pid.test.mjs"], file);
+  }
+  assert.ok(picked(".agents/skills/release/scripts/feed.sh").includes("scripts/release/feed-sh.test.mjs"));
+  assert.ok(picked("scripts/dev-hot").includes("scripts/dev-hot.test.mjs"));
+  assert.ok(picked("packages/core-rs/scripts/build-xcframework.sh").includes("scripts/lib/cargo-path.test.mjs"), "a file named outside the script folders counts too");
+  assert.ok(picked("packages/ardiacore/prebuilt-engines.tsv").includes("packages/ardiacore/tests/engine-match.test.mjs"));
+  assert.ok(picked("engine/ardiacore/src/ardia/core/ac_video_upscaling.mm").includes("packages/ardiacore/tests/video-upscaling.test.mjs"));
+  for (const file of ["scripts/release/README.md", "crates/ardia-ui/src/lib.rs", "scripts/ci/promises.test.mjs", "scripts/lib/new.test.mjs"]) assert.deepEqual(picked(file), [], file);
+  const all = picked(".github/workflows/macos-scripts.yml");
+  assert.ok(all.length > 25);
+  assert.deepEqual(macTestFiles({ changedFiles: null, sources }), all, "an unreadable diff runs them all");
+  for (const file of ["quick-gate", "stable-gate"]) assert.ok(all.includes(`scripts/benchmarks/desktop/${file}.test.mjs`), `perf-gate.yml runs ${file} only by hand`);
+});
+
+test("a Mac-only skip in a file the Mac job can't find fails the Linux run", () => {
+  const found = `test("t", { skip: process.platform !== ${JSON.stringify("darwin")} && "needs codesign" }, () => {});`;
+  assert.equal(macSkipLeftOut("a.test.mjs", found, "needs codesign", "linux"), false);
+  assert.equal(macSkipLeftOut("a.test.mjs", 'import { onMac } from "./mac.mjs";', "needs codesign", "linux"), true);
+  assert.equal(macSkipLeftOut("scripts/ci/promises.test.mjs", found, "needs codesign", "linux"), true);
+  assert.equal(macSkipLeftOut("a.test.mjs", "", "needs a build Mac, where ARDIA_TEST_REAL_CARGO=1 starts cargo", "linux"), false);
+  assert.equal(macSkipLeftOut("a.test.mjs", "", "needs codesign", "darwin"), false);
+});
+
+test("the Mac job starts on every file that selects a test, and plans from the sources Checks plans from", () => {
+  const read = (name) => YAML.parse(readFileSync(`.github/workflows/${name}`, "utf8"));
+  const { on, jobs } = read("macos-scripts.yml");
+  const triggers = on.pull_request.paths.map(globToRegExp);
+  const sources = macSources();
+  const missed = trackedFiles().filter((file) => !triggers.some((trigger) => trigger.test(file)) && macTestFiles({ changedFiles: [file], sources }).length);
+  assert.deepEqual(missed, []);
+  for (const glob of allGlobs) {
+    const added = glob.replace("**/", "new/").replace("*", "new");
+    assert.ok(triggers.some((trigger) => trigger.test(added)), `a Mac-only test added at ${added} starts the workflow`);
+  }
+  assert.equal(jobs.plan.steps[0].with["sparse-checkout"], read("checks.yml").jobs.changes.steps[0].with["sparse-checkout"]);
+  assert.equal(jobs.plan["runs-on"], "ubuntu-24.04");
+  assert.equal(jobs.test.if, "${{ !cancelled() && needs.plan.outputs.mac == 'true' }}");
+  for (const id of ["plan", "test"]) assert.equal(jobs[id].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["fetch-depth"], 2, `${id} compares the merge with its base`);
 });

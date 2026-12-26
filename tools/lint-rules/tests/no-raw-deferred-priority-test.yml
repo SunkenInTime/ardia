@@ -1,0 +1,7 @@
+id: no-raw-deferred-priority
+valid:
+  - "fn overlay(el: AnyElement) -> AnyElement { deferred(el).with_priority(crate::window::overlay_layers::POPOVER_PRIORITY).into_any_element() }"
+  - "fn submenu(el: AnyElement, level: usize) -> AnyElement { deferred(el).with_priority(crate::window::overlay_layers::MENU_PRIORITY_BASE + level).into_any_element() }"
+invalid:
+  - "fn overlay(el: AnyElement) -> AnyElement { deferred(el).with_priority(2).into_any_element() }"
+  - "fn submenu(el: AnyElement, level: usize) -> AnyElement { deferred(el).with_priority(4 + level).into_any_element() }"

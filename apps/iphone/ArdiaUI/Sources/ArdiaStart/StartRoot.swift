@@ -67,7 +67,11 @@ public struct StartRoot: View {
             currentSpaceID: spaceDirectory?.currentSpace?.id ?? availableSpaces.first?.id,
             actions: StartBarActions(
               leading: openLeading,
-              plus: { openSearch(anchor: .startPlus) },
+              plus: {
+                guard !searching else { return }
+                haptics?.play(.snap)
+                openSearch(anchor: .startPlus)
+              },
               menu: perform,
               settings: { model.present(.settings(page: nil), from: .settings) },
               selectSpace: { id in

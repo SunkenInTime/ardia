@@ -4,7 +4,6 @@ use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::support::Browser;
-#[cfg(not(target_os = "windows"))]
 use crate::msg::Msg;
 use crate::popovers::context_menu::{MenuEntry, find, titles};
 use crate::popovers::menu_items::{sidebar_menu, tab_or_selection};
@@ -53,7 +52,6 @@ fn children<'a>(entries: &'a [MenuEntry], path: &[&str]) -> &'a [MenuEntry] {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 fn checked_titles(entries: &[MenuEntry]) -> Vec<String> {
     entries
         .iter()
@@ -97,7 +95,6 @@ fn a_profile_without_containers_has_no_container_menus(cx: &mut TestAppContext) 
     assert!(find(&sidebar_menu(&state, &window), &["New Tab in Container"]).is_none());
 }
 
-#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -123,7 +120,6 @@ fn move_to_container_lists_default_and_checks_the_current_one(cx: &mut TestAppCo
     assert_eq!(checked_titles(items), ["Bank"]);
 }
 
-#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -140,7 +136,6 @@ fn move_to_container_dispatches_the_move_action(cx: &mut TestAppContext) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn the_new_tab_menu_lists_containers(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -194,30 +189,6 @@ fn the_indicator_shows_only_for_tabs_with_a_container(cx: &mut TestAppContext) {
     };
     assert!(wash(&plain).is_none());
     assert!(wash(&boxed).is_some());
-}
-
-#[gpui::test]
-fn without_engine_support_only_a_container_tab_can_go_back_to_default(cx: &mut TestAppContext) {
-    use crate::popovers::tab_menu_extras::container_entries_where;
-    let browser = Browser::open(cx);
-    remove_defaults(&browser, cx);
-    let tab = browser.active();
-    let bank = create(&browser, cx, &tab, "Bank");
-    let entries = |browser: &Browser| {
-        let state = browser.state();
-        let listed = state.tab(tab.as_str()).expect("tab").clone();
-        container_entries_where(&state, &listed, false)
-    };
-    assert!(entries(&browser).is_empty());
-    browser.act(
-        cx,
-        Action::MoveTabToContainer {
-            tab: tab.clone(),
-            container: Some(bank),
-        },
-    );
-    let menu = entries(&browser);
-    assert_eq!(titles(children(&menu, &["Move to Container"])), ["Default"]);
 }
 
 #[gpui::test]
@@ -285,7 +256,6 @@ fn the_selected_strip_tab_wears_its_container_on_its_own_surface(cx: &mut TestAp
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn container_swatches_sit_beside_aligned_names_and_keep_their_colour_when_checked(
     cx: &mut TestAppContext,

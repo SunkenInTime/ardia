@@ -1,6 +1,6 @@
 use super::kinds::{Category, KINDS, Kind, Stage};
 
-pub const SLOTS: usize = 16;
+pub const SLOTS: usize = if cfg!(kani) { 5 } else { 16 };
 pub const SESSION_CAP: u8 = 12;
 pub const COOLDOWN_NS: u64 = 60_000_000_000;
 

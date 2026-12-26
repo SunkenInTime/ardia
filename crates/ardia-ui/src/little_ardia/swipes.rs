@@ -20,7 +20,9 @@ impl LittleArdiaWindowView {
                 self.swipe_closing =
                     gestures::swipe_closes(swipe.direction, can_go_back, window.is_fullscreen());
             }
-            if self.swipe_closing {
+            if swipe.phase == crate::window::swipe_overlay::SwipePhase::Done {
+                self.history_swipe(&swipe, window, cx);
+            } else if self.swipe_closing {
                 self.take_swipe(&swipe, can_go_back, window, cx);
             } else {
                 self.history_swipe(&swipe, window, cx);
@@ -47,11 +49,12 @@ impl LittleArdiaWindowView {
         cx: &mut Context<Self>,
     ) {
         let host = Arc::clone(&self.host);
-        let items = crate::window::swipe_overlay::items_for(host.as_ref(), &swipe.tab);
-        let height = self.history_swipe.pane_height();
-        let out = self
-            .history_swipe
-            .on_swipe(swipe, height, items, motion_clock::now());
+        let out = crate::window::swipe_done::finished_by_engine(swipe).unwrap_or_else(|| {
+            let items = crate::window::swipe_overlay::items_for(host.as_ref(), &swipe.tab);
+            let height = self.history_swipe.pane_height();
+            self.history_swipe
+                .on_swipe(swipe, height, items, motion_clock::now())
+        });
         let state = Arc::clone(&self.state);
         for msg in
             crate::window::swipe_overlay::effects_msgs(&state, host.as_ref(), &self.window_id, out)

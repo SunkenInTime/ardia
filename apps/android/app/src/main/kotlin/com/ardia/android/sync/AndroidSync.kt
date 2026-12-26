@@ -12,7 +12,6 @@ import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
 import com.ardia.mobile.CachedSyncView
 import com.ardia.mobile.ChainStatus
-import com.ardia.mobile.CoreEvent
 import com.ardia.mobile.CoreException
 import com.ardia.mobile.FolderCheck
 import com.ardia.mobile.HistoryRemoval
@@ -23,7 +22,6 @@ import com.ardia.mobile.OpenRequest
 import com.ardia.mobile.PhraseCheck
 import com.ardia.mobile.Received
 import com.ardia.mobile.ReceivedTab
-import com.ardia.mobile.SyncAttention
 import com.ardia.mobile.SyncCode
 import com.ardia.mobile.SyncCycle
 import com.ardia.mobile.SyncSession
@@ -34,7 +32,6 @@ import com.ardia.mobile.TabOrigin
 import com.ardia.mobile.UrlKind
 import com.ardia.mobile.UrlSource
 import com.ardia.mobile.cleanTitle
-import com.ardia.mobile.kit.asFlow
 import com.ardia.mobile.phraseCheck
 import com.ardia.mobile.syncCheckFolder
 import com.ardia.mobile.syncEntropyOf
@@ -145,7 +142,6 @@ class AndroidSync(
     private var driveBeganPaired = false
     private var retiring: Job? = null
     private var foregroundTimer: Job? = null
-    private var events: Job? = null
     private var fetchedDue: List<String> = emptyList()
 
     val deviceName: String get() = stateFlow.value.pairing?.deviceName ?: defaultName
@@ -457,7 +453,6 @@ class AndroidSync(
     }
 
     private suspend fun performStart() {
-        listen()
         val read = io { loadPairing() }
         pairingUnread = read == SyncPairingRead.Unavailable
         if (pairingUnread) {
@@ -552,25 +547,6 @@ class AndroidSync(
             return SyncPairingRead.None
         }
         return read
-    }
-
-    private fun listen() {
-        if (events != null) return
-        events = scope.launch {
-            store.core.events().asFlow().collect { event ->
-                when (event) {
-                    is CoreEvent.SyncNeedsAttention -> when (event.reason) {
-                        SyncAttention.STATE_UNREADABLE -> showHealth(SyncHealth.NeedsReset)
-                        SyncAttention.CHAIN_MISSING -> stateFlow.update { it.copy(health = SyncHealth.ChainMissing) }
-                    }
-                    is CoreEvent.SyncStatusChanged -> stateFlow.update { current ->
-                        val health = if (event.status == ChainStatus.UNAVAILABLE && current.health is SyncHealth.Ok) SyncHealth.Offline else current.health
-                        current.copy(pending = event.pending, health = health)
-                    }
-                    else -> Unit
-                }
-            }
-        }
     }
 
     private suspend fun stateStore(): LocalStore? {
@@ -874,9 +850,8 @@ class AndroidSync(
                 return@io null
             }
             if (!vault.write(deviceId, entropy)) return@io null
-            val stopped = SyncStopping.load(directory)?.deviceIds ?: emptyList()
-            val replaced = (previous?.let { listOf(it.deviceId) + it.ghosts } ?: emptyList()) + stopped
-            val ghosts = SyncPairing.uniqueIds(replaced, excluding = deviceId)
+            val stopped = SyncStopping.load(directory)
+            val ghosts = SyncPairing.replacedIds(previous, stopped, excluding = deviceId)
             val pairing = SyncPairing(
                 deviceId = deviceId,
                 deviceName = deviceName,
@@ -898,7 +873,7 @@ class AndroidSync(
                 vault.delete(deviceId)
                 return@io null
             }
-            for (id in stopped) if (id != deviceId) vault.delete(id)
+            for (id in stopped?.deviceIds.orEmpty()) if (id != deviceId) vault.delete(id)
             SyncStopping.clear(directory)
             previous?.let { leave(it, pairing) }
             pairing
@@ -1032,12 +1007,12 @@ class AndroidSync(
         if (location is SyncLocation.Drive) {
             return when (check) {
                 FolderCheck.MATCHES -> null
-                FolderCheck.NO_SYNC_DATA -> "There’s no sync data in this Google account yet. Set up Google Drive sync on your Mac first."
-                FolderCheck.MISMATCH -> "This recovery phrase doesn’t match the Google Drive sync data. Check the phrase and Google account on your Mac."
+                FolderCheck.NO_SYNC_DATA -> "There’s no sync data in this Google account yet. Set up Google Drive sync on your computer first."
+                FolderCheck.MISMATCH -> "This recovery phrase doesn’t match the Google Drive sync data. Check the phrase and Google account on your computer."
                 FolderCheck.UNAVAILABLE -> if (probe.accessLost) DRIVE_WRONG_ACCOUNT else DRIVE_UNREACHABLE
             }
         }
-        if (!fresh) return if (check == FolderCheck.MATCHES) null else "This folder doesn’t have your Mac’s sync data."
+        if (!fresh) return if (check == FolderCheck.MATCHES) null else "This folder doesn’t have your computer’s sync data."
         return when (check) {
             FolderCheck.MATCHES, FolderCheck.NO_SYNC_DATA -> null
             FolderCheck.MISMATCH -> "This folder belongs to a different recovery phrase."

@@ -165,7 +165,6 @@ fn searching_for_container_finds_the_rows(cx: &mut TestAppContext) {
     assert!(hits.contains(&"profiles.containerIndicator"), "{hits:?}");
 }
 
-#[cfg(not(target_os = "windows"))]
 #[gpui::test]
 fn clearing_a_container_asks_first_then_clears_only_that_container(cx: &mut TestAppContext) {
     let (host, _, mut v) = settings(cx);

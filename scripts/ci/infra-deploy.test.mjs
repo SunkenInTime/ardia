@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { requirePackage } from "../lib/packages.cjs";
 
+const YAML = requirePackage("yaml");
+const repoFile = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const lib = fileURLToPath(new URL("../../infra/lib.sh", import.meta.url));
 const TOOL = "hexclave-cli/node_modules/.bin/hexclave";
 const unixTest = (name, run) => test(name, { skip: process.platform === "win32" && "deploys run on macOS and Linux" }, run);
@@ -64,4 +67,29 @@ unixTest("an installed tool or a named one is used as it is", (t) => {
   assert.match(first.calls[0], deployed);
   const named = run({ HEXCLAVE: "made-tool --quiet" });
   assert.match(named.calls.at(-1), /^hexclave --quiet deploy /);
+});
+
+for (const service of ["docs", "dashboard"]) {
+  test(`${service} builds on the runner without the deploy key and Hexclave only unpacks the result`, () => {
+    const { steps } = YAML.parse(repoFile(".github/workflows/deploy.yml")).jobs[service];
+    const build = steps.findIndex((step) => step.run === `infra/${service}/deploy.sh build`);
+    const deploy = steps.findIndex((step) => step.run === `infra/${service}/deploy.sh deploy`);
+    assert.ok(build >= 0 && build < deploy);
+    const keyed = steps.filter((step) => JSON.stringify(step).includes("secrets."));
+    assert.deepEqual(keyed, [steps[deploy]]);
+    const stages = repoFile(`infra/${service}/Dockerfile`).split(/^FROM /m).slice(1);
+    const runtime = stages.at(-1);
+    assert.match(runtime, /^ADD app\.tar \.\/$/m);
+    assert.doesNotMatch(runtime, /^(?:RUN|COPY)\b/m);
+    assert.equal(runtime.split("\n")[0], stages[0].split("\n")[0].replace(" AS build", ""));
+  });
+}
+
+unixTest("a failed image build leaves no earlier app.tar to deploy", (t) => {
+  const { dir } = infra(t);
+  program(join(dir, "bin/docker"), "exit 9");
+  writeFileSync(join(dir, "app.tar"), "old");
+  const { status } = spawnSync("bash", ["-c", `set -euo pipefail; . "${join(dir, "lib.sh")}"; build_app_tar "${dir}" "${dir}"`], { env: { ...process.env, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  assert.equal(status, 9);
+  assert.equal(existsSync(join(dir, "app.tar")), false);
 });

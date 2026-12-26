@@ -51,6 +51,7 @@ fn event_needs_reconcile(event: &ardia_engine::EngineEvent) -> bool {
         | EngineEvent::StatusText { .. }
         | EngineEvent::ProgressChanged { .. }
         | EngineEvent::PageMessage { .. }
+        | EngineEvent::PageQuestionShown { .. }
         | EngineEvent::TabActivated { .. } => false,
         EngineEvent::Service(service) => !service.is_tab_strip(),
         _ => true,
@@ -193,15 +194,15 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_store_update(&self, update: &Update) {
-        if update
-            .changes
-            .topics
-            .intersects(Topics::WINDOWS | Topics::CHROME)
-        {
-            self.bridge
-                .lock()
-                .pin_handoffs
-                .note_selections(update.revision, &update.state);
+        let changed = update.changes.topics;
+        if changed.intersects(Topics::WINDOWS | Topics::CHROME | Topics::TABS | Topics::LIVE) {
+            let mut bridge = self.bridge.lock();
+            if changed.intersects(Topics::WINDOWS | Topics::CHROME) {
+                bridge
+                    .pin_handoffs
+                    .note_selections(update.revision, &update.state);
+            }
+            bridge.pin_handoffs.note_update(&update.state);
         }
         for &id in &update.changes.closed_cast_dialogs {
             if self.side.is_owner() {
@@ -372,7 +373,11 @@ impl AppCoordinator {
             for url in urls {
                 self.require_reconcile();
                 url.run(|(url, batch)| {
-                    self.open_url_seen(&url, batch, front_incognito.clone(), Default::default())
+                    let arrival = crate::links::LinkArrival {
+                        front_incognito: front_incognito.clone(),
+                        ..Default::default()
+                    };
+                    self.open_url_seen(&url, batch, arrival)
                 });
             }
             if self.take_dirty() && self.is_started() {
@@ -393,6 +398,7 @@ impl AppCoordinator {
             self.watch_engine_downloads();
             self.load_engine_bookmarks();
             crate::sync_engine::ui_bridge::engine(self);
+            self.take_missing_pictures();
         }
         if self.is_started() {
             self.report_cli_active_tab_owed(showing_windows);

@@ -34,11 +34,6 @@ def desktop():
         ROOT / "extras/raycast-ardia/assets/icon.png",
     ):
         tile_512.save(dest)
-    action = ROOT / "apps/phone/ios/Action/Assets.xcassets/AppIcon.appiconset/OpenInArdia.png"
-    mask = Image.open(OUT / "new-tab-mark-512.png").resize((606, 606), LZ)
-    image = Image.new("RGBA", (1024, 1024))
-    image.paste(mask, (209, 209))
-    image.save(action)
 
 
 def web():

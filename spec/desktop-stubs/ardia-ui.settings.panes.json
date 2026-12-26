@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-ui/src/settings/panes/platform.rs",
+  "stubs": {
+    "build_menu_paths": "desktop-only:macos-menu-bar"
+  }
+}

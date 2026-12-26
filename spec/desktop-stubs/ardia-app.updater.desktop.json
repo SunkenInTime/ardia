@@ -1,0 +1,17 @@
+{
+  "source": "crates/ardia-app/src/updater/desktop/mod.rs",
+  "stubs": {
+    "DesktopSparkle::dismiss_ready_for_channel_switch": "desktop-only:sparkle-is-the-macos-updater",
+    "DesktopSparkle::has_ready_reply": "desktop-only:sparkle-is-the-macos-updater",
+    "DesktopSparkle::retry_termination": "desktop-only:sparkle-is-the-macos-updater",
+    "DesktopUpdateDriver::after_launch": "desktop-only:only-windows-holds-an-installer-until-quit",
+    "DesktopUpdateDriver::handle_install_without_ready": "desktop-only:only-linux-installs-while-ardia-runs",
+    "DesktopUpdateDriver::handle_installed_relaunch": "desktop-only:only-linux-installs-while-ardia-runs",
+    "DesktopUpdateDriver::installed_awaiting_relaunch": "desktop-only:only-linux-installs-while-ardia-runs",
+    "DesktopUpdateDriver::note_update_at_quit": "desktop-only:only-windows-holds-an-installer-until-quit",
+    "DesktopUpdateDriver::on_channel_switched": "desktop-only:only-windows-holds-an-installer-until-quit",
+    "DesktopUpdateDriver::on_found_install_after": "desktop-only:only-linux-installs-while-ardia-runs",
+    "DesktopUpdateDriver::on_held_update_dropped": "desktop-only:only-windows-holds-an-installer-until-quit",
+    "show_not_set_up": "desktop-only:settings-explains-it-and-only-the-mac-menu-asks"
+  }
+}

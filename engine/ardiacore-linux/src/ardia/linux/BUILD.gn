@@ -116,9 +116,9 @@ source_set("devtools_authority") {
 
 source_set("page_messages") {
   sources = [
+    "ac_linux_hardware.h",
     "ac_linux_link_gesture.cc",
     "ac_linux_link_gesture.h",
-    "ac_linux_hardware.h",
     "ac_linux_link_tabs.cc",
     "ac_linux_link_tabs.h",
     "ac_linux_page_evaluation.cc",
@@ -126,6 +126,7 @@ source_set("page_messages") {
     "ac_linux_page_messages.cc",
     "ac_linux_page_messages.h",
     "ac_linux_page_operations.h",
+    "ac_linux_page_shortcuts.h",
   ]
   deps = [
     "//ardia/desktop:policies",
@@ -291,7 +292,6 @@ source_set("linux") {
     "ac_linux_page_prompts.cc",
     "ac_linux_page_prompts.h",
     "ac_linux_page_prompts_internal.h",
-    "ac_linux_page_shortcuts.h",
     "ac_linux_page_state.cc",
     "ac_linux_page_state.h",
     "ac_linux_page_status.cc",
@@ -303,6 +303,8 @@ source_set("linux") {
     "ac_linux_popup_geometry.h",
     "ac_linux_power.cc",
     "ac_linux_power.h",
+    "ac_linux_pressed_key.cc",
+    "ac_linux_pressed_key.h",
     "ac_linux_private_services.h",
     "ac_linux_profile_service.cc",
     "ac_linux_profile_service.h",
@@ -376,6 +378,8 @@ source_set("linux") {
     "ac_linux_saved_history_engine.cc",
     "ac_linux_saved_history_engine.h",
     "ac_linux_tab_bindings.h",
+    "ac_linux_kept_awake.cc",
+    "ac_linux_kept_awake.h",
     "ac_linux_tab_sleep.cc",
     "ac_linux_tab_sleep.h",
     "ac_linux_sync.cc",
@@ -524,6 +528,8 @@ source_set("linux") {
     "//third_party/zlib",
     "//ui/base",
     "//ui/base:ozone_buildflags",
+    "//ui/events:dom_keycode_converter",
+    "//ui/events/ozone/layout",
     "//ui/base/idle",
     "//ui/base/mojom",
     "//ui/base/mojom:ui_base_types",
@@ -552,7 +558,10 @@ source_set("linux") {
     configs += [ "//build/config/linux:glib" ]
   }
   if (ozone_platform_x11) {
-    deps += [ "//ui/gfx/x" ]
+    deps += [
+      "//ui/events/keycodes:x11",
+      "//ui/gfx/x",
+    ]
   }
   if (enable_printing) {
     deps += [ "//chrome/browser/printing" ]

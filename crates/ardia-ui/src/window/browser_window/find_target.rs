@@ -37,6 +37,15 @@ impl BrowserWindowView {
             .collect()
     }
 
+    pub(in crate::window) fn open_finds(&self) -> Vec<TabId> {
+        self.find_panes()
+            .into_iter()
+            .chain(self.shown_peek_tab())
+            .filter(|tab| tab.live.find.open)
+            .map(|tab| tab.id.clone())
+            .collect()
+    }
+
     pub(super) fn sync_find(&mut self, cx: &mut Context<Self>) {
         let shown: Vec<TabId> = self
             .find_panes()

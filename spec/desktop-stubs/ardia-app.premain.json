@@ -1,7 +1,0 @@
-{
-  "source": "crates/ardia-app/src/premain/platform.rs",
-  "stubs": {
-    "process_start_us": "tracked:#12383",
-    "sample": "tracked:#12383"
-  }
-}

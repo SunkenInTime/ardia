@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/calendar/non_unix.rs",
+  "stubs": {
+    "local_offset_ms": "tracked:#13151"
+  }
+}

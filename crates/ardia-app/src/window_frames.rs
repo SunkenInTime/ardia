@@ -102,6 +102,7 @@ pub fn utility_placement(
     Some(ardia_ui::UtilityPlacement {
         origin,
         size: [size[0] as f32, size[1] as f32],
+        shown: false,
     })
 }
 
@@ -161,6 +162,7 @@ pub struct Placement<'a> {
     pub display: Option<&'a str>,
     pub little_size: [f64; 2],
     pub pointer: Option<[f64; 2]>,
+    pub first_opening: bool,
 }
 
 pub type FrameSink = std::rc::Rc<dyn Fn(WindowId, Frame, bool)>;

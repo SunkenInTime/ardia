@@ -6,9 +6,6 @@ mod usage;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod usage;
-#[cfg(not(any(unix, windows)))]
-#[path = "non_unix.rs"]
-mod usage;
 
 use super::ProcessWork;
 

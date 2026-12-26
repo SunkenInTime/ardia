@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/screen_capture/windows.rs",
+  "stubs": {
+    "Win32Sources::screens": "desktop-only:listing-returns-the-screens"
+  }
+}

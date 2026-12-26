@@ -47,6 +47,9 @@ namespace ardiacore {
 
 namespace {
 
+constexpr gfx::Size kPopupMinimum(25, 25);
+constexpr gfx::Size kPopupMaximum(800, 600);
+
 class HostedView;
 
 std::map<content::WebContents*, std::unique_ptr<HostedView>>& Views() {
@@ -99,6 +102,20 @@ class HostedView : public extensions::ExtensionView,
     }
   }
   void Start() { host_->CreateRendererSoon(); }
+
+  void SetMaximumHeight(int height) {
+    const gfx::Size maximum(
+        maximum_size_.width(),
+        std::clamp(height, kPopupMinimum.height(), kPopupMaximum.height()));
+    if (maximum == maximum_size_) {
+      return;
+    }
+    maximum_size_ = maximum;
+    content::RenderFrameHost* frame = contents()->GetPrimaryMainFrame();
+    if (frame && frame->IsRenderFrameLive()) {
+      EnableAutoResize(frame);
+    }
+  }
 
   void ScheduleDestroy() {
     if (destroy_scheduled_) {
@@ -196,7 +213,7 @@ class HostedView : public extensions::ExtensionView,
     if (kind_ != ExtensionViewKind::kPopup || !frame->GetView()) {
       return;
     }
-    frame->GetView()->EnableAutoResize(gfx::Size(25, 25), gfx::Size(800, 600));
+    frame->GetView()->EnableAutoResize(kPopupMinimum, maximum_size_);
   }
 
   void FailShown() {
@@ -221,6 +238,7 @@ class HostedView : public extensions::ExtensionView,
   raw_ptr<Browser> browser_;
   const ExtensionViewKind kind_;
   gfx::Size preferred_size_;
+  gfx::Size maximum_size_ = kPopupMaximum;
   ShowPopupCallback shown_callback_;
   bool destroy_scheduled_ = false;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
@@ -407,6 +425,13 @@ gfx::Size ExtensionPopupPreferredSize(content::WebContents* contents) {
   return it != Views().end() && it->second->kind() == ExtensionViewKind::kPopup
              ? it->second->preferred_size()
              : gfx::Size();
+}
+
+void SetExtensionPopupMaxHeight(content::WebContents* contents, int height) {
+  auto it = Views().find(contents);
+  if (it != Views().end() && it->second->kind() == ExtensionViewKind::kPopup) {
+    it->second->SetMaximumHeight(height);
+  }
 }
 
 void InstallActionPopupHook() {

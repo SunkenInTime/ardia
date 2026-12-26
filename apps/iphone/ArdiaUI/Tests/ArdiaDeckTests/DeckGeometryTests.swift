@@ -39,6 +39,17 @@ struct DeckGeometryTests {
     #expect(g.cardCorner == 20)
   }
 
+  @Test(arguments: [(CGFloat(0), CGFloat(84)), (84, 0)])
+  func `on the closed Duo a card on its own lines up with the bar beside the strip`(leading: CGFloat, trailing: CGFloat) throws {
+    let strip = try #require(BarStrip(hinge: .closed, safeLeading: leading, safeTrailing: trailing, control: BarInsets.control))
+    let g = DeckGeometry(screen: CGSize(width: 466, height: 678), safeTop: 0, safeSide: 84, safeBottom: 34, strip: strip)
+    let card = g.centred(1).cardFrame(0)
+    let near = strip.rowInset
+    let row = leading > 0 ? near...(466 - g.insets.edge) : g.insets.edge...(466 - near)
+    #expect(Self.close(card.midX, (row.lowerBound + row.upperBound) / 2, within: 0.001))
+    #expect(card.minX >= leading && card.maxX <= 466 - trailing)
+  }
+
   @Test func `cards to the right step by the spacing and older cards pile to the left`() {
     let g = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
     #expect(Self.close(g.leading(1) - g.leading(0), g.spacing, within: 0.0001))

@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/adopt/platform/desktop.rs",
+  "stubs": {
+    "alert": "desktop-only:the-engine-host-shows-the-start-failure",
+    "copy_text": "desktop-only:the-engine-host-shows-the-start-failure"
+  }
+}

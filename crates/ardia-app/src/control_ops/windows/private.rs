@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::super::table::Done;
 use super::super::targets::{Serving, expect, openable, profile_arg};
-use super::{apply_layout, failed, watch_close};
+use super::leaving::watch_close;
+use super::{apply_layout, failed};
 use crate::control_scope::PerScope;
 use crate::coordinator::{AppCoordinator, LeaveState};
 use crate::ipc::ControlError;
@@ -166,6 +167,6 @@ pub(super) fn close_owned(
         }
         done(answer)
     });
-    watch_close(c, window, serving, forget_once_closed);
+    watch_close(c, window, Vec::new(), serving, forget_once_closed);
     None
 }

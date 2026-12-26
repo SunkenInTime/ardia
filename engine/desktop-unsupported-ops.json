@@ -265,6 +265,10 @@
       "issue": 12586,
       "reason": "The shared desktop discard answers unsupported for unload: it does not yet close a discarded tab while keeping its history the way macOS unloadKeepingHistory does, so the app keeps the tab instead of unbinding a live WebContents"
     },
+    "window.pageInFront": {
+      "status": "windows-only",
+      "reason": "The Windows host keeps every visible page in its own Browser and must be told which one is in front; Linux and Mac show a window's pages from one Browser. The app sends it only to a host whose host.info has pageInFront"
+    },
     "window.setActedFullScreen": {
       "status": "macOS-only",
       "reason": "macOS AppKit full-screen presentation state for ArdiaCoreWindow"
@@ -412,6 +416,10 @@
     "engine.videoUpscalingState": {
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
+    },
+    "engine.writeClipboardText": {
+      "status": "linux-only",
+      "reason": "Hands a hidden Linux instance's own copies to its pages' private clipboard; Windows pages keep the system clipboard"
     },
     "profile.sleepIdleProfile": {
       "status": "tracked",

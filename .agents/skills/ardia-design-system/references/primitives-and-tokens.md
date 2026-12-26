@@ -103,7 +103,7 @@ Prefer `TextRole` (`primitives/tokens/typography.rs`), which pairs each size wit
 *Avoid adding new `PillButton` call sites* unless strictly matching a Dia capsule prompt pill (`pill_height::PROMPT`); consolidate pill/push variants over time instead of multiplying button structs.
 
 ### Rows & Lists
-1. **`MenuRow`** (`primitives/controls/menu.rs`): every clickable row inside a `popover` / `glass_panel`. Includes `Role::MenuItem`, keyboard focus, optional icon/checkmark slot alignment, trailing shortcut, detail line, and destructive tone. **Never pass `.glass_fill(...)` inside a glass popover.**
+1. **`MenuRow`** (`primitives/controls/menu.rs`): every clickable row inside a `popover` / `glass_panel`. Includes `Role::MenuItem`, keyboard focus, optional icon/checkmark slot alignment, trailing shortcut, detail line, and destructive tone.
 2. **`ListRow`** (`primitives/list.rs`): selectable rows in Settings, History, Bookmarks, Downloads, and side panels. **Adopt `ListRow` instead of writing bespoke `.on_click()` row `div()`s.**
 3. **`virtual_list`** (`primitives/virtual_list.rs`): any list that can exceed ~50 items (tabs, history, bookmarks, downloads, search results).
 
@@ -116,7 +116,7 @@ Prefer `TextRole` (`primitives/tokens/typography.rs`), which pairs each size wit
 
 ## 3. Semantic Color Token Discipline
 
-`ColorRoles` (`crates/ardia-theme/src/tokens.rs`) and `Palette` (`crates/ardia-ui/src/look.rs`) currently suffer from feature-specific token sprawl (`go_button*`, `hud_close_*`, `ring_radio_*`, `ntp_bar_*`, `prompt_fill*`, `command_bar_*`, plus duplicate aliases like `text_secondary` vs `secondary_label`, `group_fill` vs `group_box`, `divider` vs `hairline`).
+`ColorRoles` (`crates/ardia-theme/src/tokens.rs`) and `Palette` (`crates/ardia-ui/src/look.rs`) currently suffer from feature-specific token sprawl (`go_button*`, `hud_close_*`, `ring_radio_*`, `ntp_bar_*`, `prompt_fill*`, `command_bar_*`, plus duplicate aliases like `group_fill` vs `group_box`, `divider` vs `hairline`).
 
 **Rule for all new UI:**
 - **Do NOT add a new field to `ColorRoles` or `Palette` for a single feature.**
@@ -133,6 +133,6 @@ Prefer `TextRole` (`primitives/tokens/typography.rs`), which pairs each size wit
 
 ## 4. Structural Consistency Guards
 
-- `scripts/lint-patterns.sh --test` runs the examples and scans source. Check `tools/lint-rules/design-system.cjs` and `tools/lint-rules/rules/` for the current rules and severity.
+- `scripts/lint-patterns.sh` runs the examples and scans source. Check `tools/lint-rules/design-system.cjs` and `tools/lint-rules/rules/` for the current rules and severity.
 - `scripts/gpui-invariants.test.mjs` checks shared control gallery coverage and design conventions.
 - Use `visual_invariants.rs` and `a11y_labels.rs` in `crates/ardia-ui/src/tests/` for contrast and accessibility coverage. Add a focused interaction test for changed behavior.

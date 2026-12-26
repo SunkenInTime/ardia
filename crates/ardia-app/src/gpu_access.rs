@@ -96,11 +96,10 @@ pub fn reading_of(argv: &[String]) -> Option<GpuReading> {
     })
 }
 
-pub fn fallback_of(gpu_helpers: &[Vec<String>]) -> Option<GpuReading> {
+fn first_reading(gpu_helpers: Vec<(i32, Vec<String>)>) -> Option<(i32, GpuReading)> {
     gpu_helpers
-        .iter()
-        .find_map(|argv| reading_of(argv))
-        .filter(|reading| reading.fell_back())
+        .into_iter()
+        .find_map(|(pid, argv)| reading_of(&argv).map(|reading| (pid, reading)))
 }
 
 pub fn chosen_at_launch(engine_args: &[String]) -> bool {
@@ -333,10 +332,7 @@ fn check(app: &AppCoordinator) -> Check {
     let fallback = match notice {
         Notice::Answered => return Check::Stop,
         Notice::Unseen => {
-            let Some((pid, reading)) = crate::child_cpu::gpu_processes()
-                .into_iter()
-                .find_map(|(pid, args)| reading_of(&args).map(|reading| (pid, reading)))
-            else {
+            let Some((pid, reading)) = first_reading(crate::child_cpu::gpu_processes()) else {
                 return Check::Retry;
             };
             if let Some(hardware) = platform::hardware(pid, reading) {

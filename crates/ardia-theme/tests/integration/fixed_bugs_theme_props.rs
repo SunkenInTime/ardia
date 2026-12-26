@@ -1,3 +1,4 @@
+use ardia_theme::theme_look::{self, ThreadLook};
 use ardia_theme::{
     LookSource, ProfileColor, ProfileTheme, RgbaColor, Theme, ThemeColor, ThemeFamily, ThemeLook,
     ThemeMode, ThemeStop, ThemeTexture, ink_on, visible_line, visible_selection,
@@ -63,6 +64,43 @@ fn shown_contrast(fg: RgbaColor, bg: [RgbaColor; 2]) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
+struct SpaceTint;
+
+impl SpaceTint {
+    fn wear(full: bool) -> Self {
+        theme_look::set_thread_look(ThreadLook::from_override(Some(theme_look::ThemeLook {
+            full_space_tint: full,
+            ..Default::default()
+        })));
+        SpaceTint
+    }
+}
+
+impl Drop for SpaceTint {
+    fn drop(&mut self) {
+        theme_look::set_thread_look(ThreadLook::Inherit);
+    }
+}
+
+#[test]
+fn a_full_space_tint_paints_the_space_color_itself_and_a_soft_one_stays_as_it_was() {
+    let theme = ProfileTheme::sanitize(&serde_json::json!({
+        "stops": [{"color": {"r": 0.95, "g": 0.4, "b": 0.4, "a": 1.0}}],
+        "intensity": 1.0,
+    }))
+    .expect("a theme");
+    let look = theme.look;
+    let soft = {
+        let _tint = SpaceTint::wear(false);
+        assert_eq!(look.layer_alpha(), 0.75);
+        look.underlay_alpha(false)
+    };
+    let _tint = SpaceTint::wear(true);
+    assert_eq!(look.layer_alpha(), 1.0);
+    assert_eq!(look.opaque_tint(false), [look.accent(); 2]);
+    assert_eq!(look.underlay_alpha(false), soft);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -74,7 +112,9 @@ proptest! {
         intensity in 0.0f64..=1.0,
         translucency in 0.0f64..=1.0,
         color_idx in 0usize..12,
+        full_tint in any::<bool>(),
     ) {
+        let _tint = SpaceTint::wear(full_tint);
         let profile_color = ProfileColor::ALL[color_idx % ProfileColor::ALL.len()];
         let look = ThemeLook {
             stops: vec![ThemeStop {
@@ -116,7 +156,9 @@ proptest! {
         color_idx in 0usize..12,
         app_dark in any::<bool>(),
         tinted_ink in any::<bool>(),
+        full_tint in any::<bool>(),
     ) {
+        let _tint = SpaceTint::wear(full_tint);
         let profile_color = ProfileColor::ALL[color_idx % ProfileColor::ALL.len()];
         let custom = Arc::new(ProfileTheme {
             look: look.clone(),

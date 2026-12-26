@@ -30,6 +30,7 @@ export function little(card: HTMLElement, touched: () => void): Scene {
       return [name, springs({ shown }, arrive, ({ shown: at }) => {
         line.style.setProperty("--in", Math.max(0, at).toFixed(4));
         line.style.setProperty("--rows", `${Math.max(0, at).toFixed(4)}fr`);
+        if (name === "typing") line.toggleAttribute("data-typing", at > 0);
         shade();
       })];
     }),

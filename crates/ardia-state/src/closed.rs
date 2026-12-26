@@ -7,9 +7,17 @@ use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 mod cleared;
+mod deleted_profile;
+mod forgotten;
+mod history_keys;
+mod shared_list;
 mod whole_closes;
+pub(crate) use whole_closes::settle_closed_tabs;
 
 pub use cleared::ClearedTabs;
+pub use forgotten::{Removed, forget_removed_pages};
+pub use history_keys::{HistoryKeys, drop_history_keys_in_use, history_keys_of};
+pub use shared_list::SharedList;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -293,9 +301,9 @@ pub struct ClosedWindow {
 }
 
 impl ClosedWindow {
-    pub fn without_profile(&self, profile: &crate::ids::ProfileId) -> Option<ClosedWindow> {
+    fn keeping(&self, keep: impl Fn(&TabSnapshot) -> bool) -> Option<ClosedWindow> {
         let kept: Vec<usize> = (0..self.tabs.len())
-            .filter(|i| self.tabs[*i].snapshot.profile_id != *profile)
+            .filter(|i| keep(&self.tabs[*i].snapshot))
             .collect();
         if kept.is_empty() {
             return None;
@@ -308,8 +316,7 @@ impl ClosedWindow {
             .groups
             .iter()
             .filter_map(|g| {
-                let tab_indexes: Vec<usize> =
-                    g.tab_indexes.iter().filter_map(|i| moved(*i)).collect();
+                let tab_indexes = forgotten::moved(&g.tab_indexes, &kept);
                 (!tab_indexes.is_empty()).then(|| ClosedWindowGroup {
                     tab_indexes,
                     ..g.clone()
@@ -337,12 +344,7 @@ impl ClosedWindow {
             })
             .collect();
         let tabs: Vec<ClosedWindowTab> = kept.iter().map(|i| self.tabs[*i].clone()).collect();
-        let mut window = self.window.clone();
-        if window.profile_id.as_ref() == Some(profile) {
-            window.profile_id = Some(tabs[0].snapshot.profile_id.clone());
-        }
         Some(ClosedWindow {
-            window,
             tabs,
             groups,
             splits: (!splits.is_empty()).then_some(splits),
@@ -479,11 +481,11 @@ impl ClosedEntry<'_> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClosedLists {
-    pub tabs: Vec<ClosedTab>,
-    pub windows: Vec<ClosedWindow>,
-    pub groups: Vec<ClosedGroup>,
-    pub deleted_groups: Vec<ClosedGroup>,
-    pub cleaned_tabs: Vec<ClosedTab>,
+    pub tabs: SharedList<ClosedTab>,
+    pub windows: SharedList<ClosedWindow>,
+    pub groups: SharedList<ClosedGroup>,
+    pub deleted_groups: SharedList<ClosedGroup>,
+    pub cleaned_tabs: SharedList<ClosedTab>,
     pub private_cleaned: indexmap::IndexMap<WindowId, Vec<ClosedTab>>,
 }
 
@@ -528,7 +530,6 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        whole_closes::trim(&mut self.tabs);
     }
 
     pub fn push_cleaned_batch(
@@ -583,9 +584,9 @@ impl ClosedLists {
 
     pub fn purge_week_old(&mut self, now: Millis) {
         self.deleted_groups
-            .retain(|c| now - c.closed_at < PURGED_AFTER_MS);
+            .retain_rows(|c| now - c.closed_at < PURGED_AFTER_MS);
         self.cleaned_tabs
-            .retain(|c| now - c.closed_at < PURGED_AFTER_MS);
+            .retain_rows(|c| now - c.closed_at < PURGED_AFTER_MS);
         for list in self.private_cleaned.values_mut() {
             list.retain(|c| now - c.closed_at < PURGED_AFTER_MS);
         }
@@ -621,11 +622,11 @@ impl ClosedLists {
             + self.deleted_groups.len()
             + self.cleaned_tabs.len()
             + self.private_cleaned_len();
-        self.tabs.retain(|c| c.id != id);
-        self.windows.retain(|c| c.id != id);
-        self.groups.retain(|c| c.id != id);
-        self.deleted_groups.retain(|c| c.id != id);
-        self.cleaned_tabs.retain(|c| c.id != id);
+        self.tabs.retain_rows(|c| c.id != id);
+        self.windows.retain_rows(|c| c.id != id);
+        self.groups.retain_rows(|c| c.id != id);
+        self.deleted_groups.retain_rows(|c| c.id != id);
+        self.cleaned_tabs.retain_rows(|c| c.id != id);
         for list in self.private_cleaned.values_mut() {
             list.retain(|c| c.id != id);
         }
@@ -928,6 +929,30 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_added_in_front_of_older_ones_stays_and_the_oldest_goes() {
+        let closed = |id: &str, batch: Option<&str>| -> ClosedTab {
+            serde_json::from_value(json!({"id": id, "tab": snapshot(), "windowId": "w", "index": 0, "group": null, "closedAt": 7, "closeBatch": batch})).unwrap()
+        };
+        for whole in [1, 3] {
+            let mut lists = ClosedLists::default();
+            let batch = (whole > 1).then_some("b");
+            let first = (0..whole).map(|i| closed(&format!("first{i}"), batch));
+            let rest = (whole..MAX_CLOSED_TABS).map(|i| closed(&format!("c{i}"), None));
+            lists.push_tabs(first.chain(rest));
+            let before = lists.clone();
+            lists.tabs.insert(0, closed("added", None));
+            lists.keep_newest(&before);
+            assert_eq!(lists.tabs[0].id.as_str(), "added");
+            let left = lists
+                .tabs
+                .iter()
+                .filter(|c| c.id.as_str().starts_with("first"));
+            assert_eq!(left.count(), if whole > 1 { whole } else { 0 });
+            assert_eq!(lists.tabs.len(), MAX_CLOSED_TABS + usize::from(whole > 1));
+        }
+    }
+
+    #[test]
     fn lists_stay_bounded_and_pick_the_newest_entry() {
         let mut lists = ClosedLists::default();
         let closed = |id: &str, at: Millis| -> ClosedTab {
@@ -936,6 +961,8 @@ mod tests {
             c
         };
         lists.push_tabs((0..60).map(|i| closed(&format!("c{i}"), i)));
+        let before = lists.clone();
+        lists.keep_newest(&before);
         assert_eq!(lists.tabs.len(), MAX_CLOSED_TABS);
         assert_eq!(lists.tabs[0].id.as_str(), "c10");
         assert_eq!(lists.newest(|_| true).unwrap().id().as_str(), "c59");

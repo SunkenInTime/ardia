@@ -8,6 +8,7 @@ import Testing
 nonisolated final class RefusingCore: CoreServices {
   let base: PreviewCoreServices
   let refusesOpen = Mutex(false)
+  let refusesSelect = Mutex(false)
   let refusedCloses = Mutex<Set<String>>([])
 
   init(_ base: PreviewCoreServices) {
@@ -25,6 +26,8 @@ nonisolated final class RefusingCore: CoreServices {
   func apply(_ action: CoreTabAction, nowMs: Int64) throws(CoreError) -> CoreTabsSnapshot {
     switch action {
     case .open where refusesOpen.withLock({ $0 }):
+      throw .storage(code: .busy)
+    case .select where refusesSelect.withLock({ $0 }):
       throw .storage(code: .busy)
     case .close(let id) where refusedCloses.withLock({ $0.contains(id) }):
       throw .storage(code: .busy)
@@ -289,5 +292,26 @@ struct DeckTabCleanupTests {
     undo.perform()
     #expect(deck.recentlyClosed.isEmpty)
     #expect(deck.tabs.count == 4)
+  }
+}
+
+@MainActor struct BackgroundOpenTests {
+  @Test func `a background open follows the space only when it can't go back to the page`() throws {
+    let core = RefusingCore(.demo())
+    let model = AppModel(core: core)
+    model.selectTab(id: "demo-2")
+    var followed: [String?] = []
+    model.followSpace = { id, _ in followed.append(id) }
+    let link = try core.validateExternalUrl("https://background.example/", source: .typed)
+
+    model.openPageInBackground(link, isPrivate: false, openerId: "demo-2")
+    #expect(model.tabs.selectedId == "demo-2")
+    #expect(followed.isEmpty)
+
+    core.refusesSelect.withLock { $0 = true }
+    model.openPageInBackground(link, isPrivate: false, openerId: "demo-2")
+    #expect(model.selectedTab?.url == "https://background.example/")
+    #expect(followed == [model.tabs.selectedId])
+    #expect(model.shell.surface == .browsing)
   }
 }

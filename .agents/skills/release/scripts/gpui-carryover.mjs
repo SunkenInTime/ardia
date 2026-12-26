@@ -42,7 +42,7 @@ const report = { before, pages: {} };
 let instance = null;
 try {
   instance = await launch(app, {
-    data: docs, port, js: "none", ready: false, log: path.join(path.dirname(path.resolve(out)), "gpui.app.log"),
+    data: docs, port, log: path.join(path.dirname(path.resolve(out)), "gpui.app.log"),
     env: { HOME: home, CFFIXED_USER_HOME: home, ARDIA_DATA_DIR: null }, switches: "--disable-backgrounding-occluded-windows",
   });
 } catch (e) {

@@ -200,7 +200,16 @@ impl Serving {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static TIMERS_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn timer(after: Duration) -> futures::channel::oneshot::Receiver<()> {
+    #[cfg(test)]
+    if TIMERS_FAIL.get() {
+        return futures::channel::oneshot::channel().1;
+    }
     crate::counted::sleep_under("control socket wait", after)
 }
 

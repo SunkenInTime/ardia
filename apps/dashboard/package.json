@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
+    "bundle": "vite build --config vite.server.config.ts --logLevel error",
     "start": "node server.mjs",
     "test": "node --experimental-strip-types --no-warnings=ExperimentalWarning --import ./test-resolve.mjs --test 'src/**/*.test.ts'",
     "typecheck": "tsrs --noEmit"

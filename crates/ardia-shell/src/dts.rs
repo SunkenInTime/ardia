@@ -222,7 +222,6 @@ pub fn generate_dts(
         doc(&mut out, "", module.doc.as_deref());
         let _ = writeln!(out, "declare module {} {{", json_string(&module.name));
         for export in &module.exports {
-            doc(&mut out, "  ", export.doc.as_deref());
             let params = export
                 .signature
                 .params

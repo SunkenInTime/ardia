@@ -86,6 +86,8 @@ ac_cli_visible_tabs.cc
 ac_cli_visible_tabs.h
 ac_component_extension_storage.cc
 ac_console_allowance.h
+ac_container_clears.cc
+ac_container_clears.h
 ac_container_partition_ops.cc
 ac_container_partitions.cc
 ac_container_partitions.h

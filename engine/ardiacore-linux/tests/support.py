@@ -18,6 +18,7 @@ REPO = ROOT.parents[1]
 SOURCE = ROOT / 'src'
 LINUX = SOURCE / 'ardia/linux'
 DESKTOP_SOURCE = ROOT.parent / 'ardiacore-desktop/src'
+QUIET_TIME = ROOT.parent / 'chromium/src/chrome/browser/ardia/ac_quiet_time.h'
 DESKTOP = DESKTOP_SOURCE / 'ardia/desktop'
 FIXTURES = ROOT / 'tests/fixtures'
 CORE_RS = ROOT.parents[1] / 'packages/core-rs'
@@ -339,6 +340,7 @@ def compile_and_run(test, name, sources, args=(), extra_includes=()):
             compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
             '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
             *[f'-I{path}' for path in extra_includes], '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
+            '-I', str(QUIET_TIME.parents[3]),
             *[str(source) for source in sources], '-o', str(executable),
         ], capture_output=True, text=True, timeout=120)
         test.assertEqual(compiled.returncode, 0, compiled.stderr)

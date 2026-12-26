@@ -4,6 +4,7 @@ use ardia_ui::UtilityWindowKind;
 use parking_lot::Mutex;
 
 use crate::coordinator::{AppCoordinator, EngineSide};
+pub(crate) use crate::full_screen_menu_bar::space_switches;
 pub(crate) use crate::main_thread::mac::app_active;
 pub(crate) use crate::meadow::mac::cover_screen;
 pub(crate) use crate::recorder::start as report_record;
@@ -201,6 +202,13 @@ pub(crate) fn pip_window_is_key() -> bool {
         fn ardia_pip_window_is_key() -> bool;
     }
     unsafe { ardia_pip_window_is_key() }
+}
+
+pub(crate) fn document_pip_just_pressed() -> bool {
+    unsafe extern "C" {
+        fn ardia_pip_document_just_pressed() -> bool;
+    }
+    unsafe { ardia_pip_document_just_pressed() }
 }
 
 pub(crate) fn set_meadow_alpha(alpha: f64) {

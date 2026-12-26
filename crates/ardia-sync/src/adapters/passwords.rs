@@ -13,8 +13,10 @@ use zeroize::Zeroize;
 use super::{CycleContext, data_engine};
 
 mod receipts;
+mod refused;
 
 use receipts::{PartialRevisions, PasswordReceipts};
+use refused::{Refused, Writes, targets_of};
 
 pub use ardia_sync_protocol::logins::{
     PASSWORD_PREFIX as PASSWORD, login_key as key_of, login_origin,
@@ -54,14 +56,6 @@ fn wipe(value: &mut Value) {
         Value::Object(map) => map.values_mut().for_each(wipe),
         _ => {}
     }
-}
-
-pub fn sealed_logins(
-    reply: &str,
-    seal: &dyn Fn(&str, &str, &str) -> Option<String>,
-) -> Option<Vec<SealedLogin>> {
-    let (logins, _) = read_logins(reply, seal, &PartialRevisions::new(), |_, _, _| false)?;
-    Some(logins)
 }
 
 fn read_logins(
@@ -160,6 +154,7 @@ struct Memory {
     last_read: i64,
     quiet_until: i64,
     created: HashMap<String, i64>,
+    refused: Refused,
 }
 
 #[derive(Clone)]
@@ -454,7 +449,7 @@ impl Adapter for PasswordsAdapter {
     }
 
     fn apply_waits(&self) -> bool {
-        !data_engine::profile_open(&self.cx, &self.profile)
+        data_engine::writes_wait(&self.cx, &self.profile, "passwords")
     }
 
     fn apply(
@@ -463,6 +458,10 @@ impl Adapter for PasswordsAdapter {
         changed: &IndexSet<String>,
         records: &ApplyRecords,
     ) -> bool {
+        let targets = targets_of(changed, records);
+        if self.rests(&targets) {
+            return false;
+        }
         let confirmed = partial_revisions(records.state());
         let Some(read) = self.read(records.state(), &confirmed) else {
             return false;
@@ -475,6 +474,7 @@ impl Adapter for PasswordsAdapter {
         } = read;
         let result = (|| {
             let mut ok = true;
+            let mut writes = Writes::default();
             let mut deferred = HashSet::new();
             for key in changed {
                 if records.held() {
@@ -528,12 +528,14 @@ impl Adapter for PasswordsAdapter {
                             target_receipts,
                         ) {
                             SaveResult::Saved => {
+                                writes.count(true);
                                 if target_receipts {
                                     partial.shift_remove(key);
                                 }
                                 records.landed(key);
                             }
                             SaveResult::Partial(revisions) => {
+                                writes.count(true);
                                 let receipts = partial.entry(key.clone()).or_default();
                                 if let Some(record) = record {
                                     receipts.note_attempt(&record.h, target_receipts);
@@ -546,6 +548,7 @@ impl Adapter for PasswordsAdapter {
                                 ok = false;
                             }
                             SaveResult::Failed => {
+                                writes.count(false);
                                 if let (Some(receipts), Some(record)) =
                                     (partial.get_mut(key), record)
                                 {
@@ -563,6 +566,7 @@ impl Adapter for PasswordsAdapter {
                             });
                         if let Some((origin, username, sealed)) = from {
                             let deleted = self.remove(origin, username, sealed, partial.get(key));
+                            writes.count(deleted);
                             if deleted {
                                 partial.shift_remove(key);
                                 records.landed(key);
@@ -571,6 +575,9 @@ impl Adapter for PasswordsAdapter {
                         }
                     }
                 }
+            }
+            if self.were_all_refused(&writes, targets) {
+                return false;
             }
             let landed = |now: &LoginRead, key: &str| match visible.get(key) {
                 None => !now.local.contains_key(key) && !now.blocked.contains(key),
@@ -665,6 +672,14 @@ mod tests {
             }
             _ => None,
         });
+    }
+
+    fn sealed_logins(
+        reply: &str,
+        seal: &dyn Fn(&str, &str, &str) -> Option<String>,
+    ) -> Option<Vec<SealedLogin>> {
+        let (logins, _) = read_logins(reply, seal, &PartialRevisions::new(), |_, _, _| false)?;
+        Some(logins)
     }
 
     #[test]
@@ -1080,6 +1095,7 @@ mod tests {
                 )]),
                 settled: HashSet::new(),
                 superseded: HashSet::new(),
+                elsewhere: Default::default(),
             }]),
             ..ScopeState::default()
         };
@@ -1352,5 +1368,190 @@ mod tests {
         state.put_base("pws:https://a.com\nann", "{}".into());
         let mut adapter = adapter(&a, &ProfileId::default_profile(), true);
         assert!(adapter.extract(&ExtractContext::new(&state, 0)).is_none());
+    }
+
+    const SITE: &str = "https://site.test";
+
+    fn site(username: &str, password: &str) -> (String, String, String) {
+        login(SITE, username, password)
+    }
+
+    impl Device {
+        fn round(&mut self, transport: &MemoryTransport, forced: bool) {
+            use ardia_state::sync_engine::Clock;
+            use ardia_state::sync_engine::scope::{ScopeOptions, SyncScopeArgs, sync_scope};
+            let mut clock = Clock::new(self.id, None);
+            for record in self.scope.records.values() {
+                clock.observe(&record.h);
+            }
+            self.engine.calls.lock().clear();
+            sync_scope(SyncScopeArgs {
+                scope: "p:x",
+                state: &mut self.scope,
+                transport,
+                adapters: &mut [adapter(&self.cx, &ProfileId::default_profile(), forced)],
+                clock: &mut clock,
+                device: self.id,
+                now: &ardia_state::store::now_ms,
+                options: ScopeOptions {
+                    persist_applying: Some(Box::new(|_| Ok(()))),
+                    ..ScopeOptions::default()
+                },
+            })
+            .expect("the round runs");
+        }
+
+        fn later(&self, ms: i64) {
+            let mut memory = self.cx.memory.lock();
+            let slot = format!("passwords:{}", ProfileId::default_profile());
+            let memory = memory.slot::<Memory>(&slot);
+            memory.last_read -= ms;
+            memory.quiet_until -= ms;
+            memory.refused.rest_until -= ms;
+        }
+
+        fn restart(&mut self) {
+            let slot = format!("passwords:{}", ProfileId::default_profile());
+            *self.cx.memory.lock().slot::<Memory>(&slot) = Memory::default();
+            for batch in self.scope.applying.iter_mut().flatten() {
+                batch.l = "earlier".into();
+            }
+        }
+
+        fn refuse_writes(&self) {
+            *self.engine.failing.lock() = vec![
+                "ac_passwords_replace".into(),
+                "ac_passwords_remove_synced".into(),
+            ];
+        }
+
+        fn count(&self, name: &str) -> usize {
+            self.engine.names().iter().filter(|n| *n == name).count()
+        }
+
+        fn writes(&self) -> usize {
+            self.count("ac_passwords_replace") + self.count("ac_passwords_remove_synced")
+        }
+
+        fn shown(&self) -> Vec<String> {
+            let logins = self.logins.lock();
+            let mut all: Vec<_> = logins.iter().map(|(_, u, p)| format!("{u}={p}")).collect();
+            all.sort();
+            all
+        }
+    }
+
+    fn behind(id: &'static str) -> (MemoryTransport, Device, Device) {
+        let transport = MemoryTransport::default();
+        let both = || vec![site("changed", "old"), site("deleted", "gone")];
+        let mut other = Device::new("MMMM", both());
+        let mut refusing = Device::new(id, both());
+        other.round(&transport, true);
+        refusing.round(&transport, true);
+        other.round(&transport, true);
+        refusing.refuse_writes();
+        *other.logins.lock() = vec![site("changed", "new"), site("added", "fresh")];
+        other.round(&transport, true);
+        (transport, other, refusing)
+    }
+
+    const NEWEST: [&str; 2] = ["added=fresh", "changed=new"];
+
+    #[test]
+    fn refused_writes_send_nothing_old_and_land_once_the_engine_takes_them() {
+        let (transport, mut other, mut refusing) = behind("WWWW");
+        for round in 0..4 {
+            if round == 2 {
+                refusing.restart();
+            }
+            refusing.round(&transport, false);
+            refusing.later(20_000);
+        }
+        other.round(&transport, true);
+        assert_eq!(refusing.shown(), ["changed=old", "deleted=gone"]);
+        assert_eq!(other.shown(), NEWEST);
+        refusing.engine.failing.lock().clear();
+        refusing.later(refused::REST_MS);
+        refusing.round(&transport, false);
+        assert_eq!(refusing.shown(), NEWEST);
+        other.round(&transport, true);
+        assert_eq!(other.shown(), NEWEST);
+    }
+
+    #[test]
+    fn refused_writes_rest_and_passwords_saved_here_are_still_sent() {
+        let (transport, mut other, mut refusing) = behind("WWWW");
+        for _ in 0..3 {
+            refusing.round(&transport, false);
+            assert_eq!(refusing.writes(), 3);
+            refusing.later(15_000);
+        }
+        refusing.logins.lock().push(site("mine", "here"));
+        let mut writes = 0;
+        for _ in 0..6 {
+            refusing.round(&transport, false);
+            writes += refusing.writes();
+            refusing.later(15_000);
+        }
+        other.round(&transport, true);
+        assert_eq!(writes, 0);
+        assert_eq!(other.shown(), ["added=fresh", "changed=new", "mine=here"]);
+        refusing.round(&transport, true);
+        assert_eq!(refusing.writes(), 3, "Sync Now tries at once");
+        other.logins.lock().push(site("later", "one"));
+        other.round(&transport, true);
+        refusing.round(&transport, false);
+        assert_eq!(
+            refusing.writes(),
+            4,
+            "news from another device is tried at once"
+        );
+        refusing.round(&transport, false);
+        assert_eq!(refusing.writes(), 0);
+        refusing.later(refused::REST_MS);
+        refusing.round(&transport, false);
+        assert_eq!(refusing.writes(), 4, "after the rest it tries again");
+    }
+
+    #[test]
+    fn refused_writes_that_land_late_after_all_are_not_sent_back() {
+        for rounds in 1..=4 {
+            for landed in [
+                vec![site("changed", "new"), site("deleted", "gone")],
+                vec![site("changed", "new"), site("added", "fresh")],
+            ] {
+                let (transport, mut other, mut refusing) = behind("WWWW");
+                for _ in 0..rounds {
+                    refusing.round(&transport, false);
+                    refusing.later(15_000);
+                }
+                *refusing.logins.lock() = landed;
+                for _ in 0..3 {
+                    refusing.round(&transport, false);
+                    refusing.later(QUIET_MS);
+                    other.round(&transport, true);
+                    assert_eq!(other.shown(), NEWEST, "after {rounds} rounds");
+                }
+                refusing.engine.failing.lock().clear();
+                refusing.later(refused::REST_MS);
+                refusing.round(&transport, false);
+                assert_eq!(refusing.shown(), NEWEST, "after {rounds} rounds");
+            }
+        }
+    }
+
+    #[test]
+    fn refused_writes_and_joining_the_same_folder_again_bring_nothing_old_back() {
+        let (transport, mut other, refusing) = behind("WWWW");
+        for id in ["AAAW", "ZZZW"] {
+            let mut again = Device::new(id, refusing.logins.lock().clone());
+            again.scope.joined = false;
+            again.refuse_writes();
+            again.round(&transport, true);
+            again.later(60_000);
+            again.round(&transport, true);
+            other.round(&transport, true);
+        }
+        assert_eq!(other.shown(), NEWEST);
     }
 }

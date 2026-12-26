@@ -5,7 +5,7 @@ import Testing
 import WebKit
 @testable import ArdiaRuntime
 
-@Suite("Night Shade starts from the site's own state", .serialized, .timeLimit(.minutes(2)))
+@Suite("Night Shade starts from the site's own state", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct NightShadeStartTests {
   let defaults: UserDefaults
   let sites: SiteStore
@@ -16,7 +16,7 @@ struct NightShadeStartTests {
   }
 
   func controller(global: SiteNightShade = .always, webView: WKWebView) -> NightShadeController {
-    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
+    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, webView.url?.host(), false)] }, defaults: defaults)
   }
 
   func webView() -> WKWebView {

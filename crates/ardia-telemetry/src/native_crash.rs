@@ -4,6 +4,7 @@ mod layout;
 pub mod minidump;
 mod runs;
 mod sending;
+mod window;
 
 pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
@@ -972,7 +973,7 @@ pub fn reports_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/DiagnosticReports"))
 }
 
-fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
+fn read_since(dir: &Path, window: window::Window, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
     let executable_name = owner.executable.rsplit('/').next().unwrap_or("").to_owned();
     let prefixes: Vec<String> = std::iter::once(executable_name)
         .chain(owner.helpers.iter().map(|(n, _)| n.clone()))
@@ -998,10 +999,11 @@ fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<R
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()?
                 .as_millis() as f64;
-            if modified <= since {
+            if modified <= window.written_after as f64 {
                 return None;
             }
-            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+                .filter(|report| window.takes(report))?;
             report.file_name = name;
             let ran = runs.that_crashed(&report)?.clone();
             if ran.version.is_some() {

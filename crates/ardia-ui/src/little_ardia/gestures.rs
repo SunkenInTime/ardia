@@ -262,6 +262,7 @@ impl LittleSwipe {
         }
         match swipe.phase {
             SwipePhase::Swipe => self.leave(reduce, 0.0, now),
+            SwipePhase::Done => SwipeOutcome::None,
             SwipePhase::Began => {
                 self.base = self.offset(now);
                 self.motion = SwipeMotion::Following;

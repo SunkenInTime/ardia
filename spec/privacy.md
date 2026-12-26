@@ -105,14 +105,47 @@ document. The Incognito rules below are the same.
   favicon database. Every icon drawn inside a private window uses it, including the rows (bookmarks, history) that
   name a regular profile. The answers stay in that window's own icon cache, which leaves with the window, and never
   enter the regular profiles' caches. On Windows, until its engine has the call (#3881), the read falls back to `ac_favicons_get`
-  and still marks the icon used, as on main, so private windows there keep their icons. `packages/ardiacore/scripts/favicon-peek-check.mjs` checks on a hidden instance that the regular
-  profile's `Favicons` file keeps its size, modification time and `last_requested`.
+  and still marks the icon used, as on main, so private windows there keep their icons.
 - A private window's own icons, and the themes and accents worked out from them, leave Ardia's icon caches when it
   closes, even an icon that already left the cache before; a theme or accent asked for one after the close is never
   requested. The native process-wide image caches (the Mac's icon cache of images Chromium reported, artwork, the
   dock's blurred backdrops) evict on their own and aren't cleared at close.
 - A normal window drawing an icon with no profile given (the command bar, history menus) may ask any regular profile's
   local icon store. Chromium then marks that icon used in the profile that answered.
+
+### Closed tabs when history is deleted
+
+- When a person deletes history on the desktop (Clear Browsing Data, Remove from History, the history page or the
+  `ardia` command, or a deletion that arrives through sync), the same pages leave Recently Closed, Recently Cleaned,
+  recently deleted groups, Undo and Reopen Closed Tab. A closed window or group keeps its other pages. Open tabs stay
+  open. Pages that only got too old for the history stay in these lists.
+- A time range goes by the page's last visit in the history, not by the visit in the closed tab itself. A page that was
+  closed twice therefore leaves both times. If the history doesn't know the page, the time its tab was last shown counts,
+  or else the time it was closed.
+- A pin stays. If it was away from its pinned address on a deleted page while no window showed it, it goes back to its
+  pinned address and forgets that page's title and icon. A name given by hand stays.
+- **While a profile really syncs All Open Tabs, its tabs in Recently Cleaned keep their address and title, and Undo
+  after a clean-up still brings them back,** until newer ones take their place or they are a week old (#15910). Their
+  age is checked at the next clean-up and when Ardia starts. Without them, sync would open the deleted page again here
+  while another computer still has it open. This ends when the person turns sync, the profile or Open Tabs off; being
+  offline, a sync error or a missing sign-in doesn't end it.
+- Not covered:
+  - Older copies of the session that Ardia keeps on this computer in case the newest can't be read, and `pins-backup.json`
+    with its copies. A pin that is set to keep its last page, or that has no pinned address, is kept there with the page
+    it was on (#15905, #15906).
+  - Pages an extension deletes, or that are deleted in Chromium's own settings (#15907).
+  - The Back list of a closed WebKit tab when a single page is deleted (#15908).
+  - A page deleted on another device that this computer's own history doesn't know (#15996).
+
+### Downloads when history is cleared
+
+- Clearing history on the desktop (Clear Browsing Data or `history.clear`) also removes the addresses of the profile's
+  downloads that started in the chosen time, from Ardia's list and from Chromium's (#15934). The rows and the downloaded
+  files stay. Such a row shows no site and can't copy its link.
+- A download that is still running goes on. Its address leaves Ardia's list at once and Chromium's when it ends. If
+  Chromium can't remove a record, Ardia asks again each time it reads Chromium's list.
+- Not covered: removing single pages from the history leaves downloads as they are, and the "where from" note macOS and
+  Windows keep on a downloaded file stays with the file.
 
 ## Which crashes an instance may send
 

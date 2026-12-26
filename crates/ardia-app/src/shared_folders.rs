@@ -37,6 +37,7 @@ pub use storage::*;
 
 pub const DOC: &str = "shared-folders.json";
 pub const DOC_VERSION: u64 = 1;
+const MAX_DOC_BYTES: u64 = 64 << 20;
 const LOCAL_SETTLE: Duration = Duration::from_millis(300);
 const REMOTE_SETTLE: Duration = Duration::from_millis(150);
 const POLL: Duration = Duration::from_secs(60);

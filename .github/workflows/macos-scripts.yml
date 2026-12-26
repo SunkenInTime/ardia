@@ -1,0 +1,127 @@
+name: macOS script tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/macos-scripts.yml"
+      - ".agents/skills/**"
+      - "scripts/**"
+      - "engine/ardiacore/**"
+      - "engine/*.test.mjs"
+      - "apps/docs/scripts/*.test.mjs"
+      - "apps/site/src/**/*.test.ts"
+      - "apps/browser/src/boundaries.test.mjs"
+      - "extras/raycast-ardia/src/scripts.test.ts"
+      - "packages/ardiacore/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".agents/guides/test-lab.md"
+      - ".github/release/unpack-build.py"
+      - ".github/release/unpack-build.test.py"
+      - ".github/workflows/linux.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/symbolicate.yml"
+      - ".gitignore"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "apps/browser/official-plugins.json"
+      - "apps/iphone/scripts/release-ios"
+      - "clippy.toml"
+      - "crates/ardia-app/Cargo.toml"
+      - "crates/ardia-app/build.rs"
+      - "crates/ardia-app/resources/Ardia.entitlements"
+      - "crates/ardia-app/resources/Info.plist"
+      - "crates/ardia-app/resources/ubo.sh"
+      - "crates/ardia-mobile/src/lib.rs"
+      - "engine/engine-key.sh"
+      - "engine/patches/chromium-mac-*.patch"
+      - "packages/core-rs/scripts/build-xcframework.sh"
+      - "packages/mobile-core/android/core.properties"
+      - "packages/mobile-core/android/uniffi.toml"
+      - "packages/phone/ios/ArdiaTalk/Package.resolved"
+      - "rust-toolchain.toml"
+      - "version.env"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-scripts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.vouch.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: vouch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          retries: 3
+          script: |
+            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
+            await vouch.gate({ github, context, core });
+
+  plan:
+    name: which Mac tests run
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mac: ${{ steps.select.outputs.mac }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          fetch-depth: 2
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /scripts/ci/select-root-tests.mjs
+            /scripts/lint-pipefail-readers.mjs
+            /extras/raycast-ardia/src/scripts.test.ts
+            /scripts/**/*.test.mjs
+            /scripts/gpui-invariants/*.mjs
+            /engine/*.test.mjs
+            /packages/ardiacore/tests/*.test.mjs
+            /apps/site/src/**/*.test.ts
+            /apps/docs/scripts/*.test.mjs
+            /apps/browser/src/boundaries.test.mjs
+      - id: select
+        run: node scripts/ci/select-root-tests.mjs --plan-mac
+
+  test:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.mac == 'true' }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Parallel checkout
+        run: git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: pnpm install --frozen-lockfile --ignore-scripts --filter .
+      - name: Ensure timeout is available
+        run: scripts/ci/ensure-timeout.sh
+      - name: Mac script tests this change needs
+        run: node scripts/ci/select-root-tests.mjs --run-mac

@@ -1,4 +1,4 @@
-use std::fs::{Metadata, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -17,12 +17,15 @@ pub(super) fn lock_flags(options: &mut OpenOptions) {
     options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
 }
 
-pub(in crate::user_scripts) fn stamp_of(meta: &Metadata) -> String {
-    format!(
-        "{:x}:{}:{}:{}",
+pub(in crate::user_scripts) fn stamp_of(file: &File) -> std::io::Result<String> {
+    let meta = file.metadata()?;
+    let id = ardia_fs::file_id::FileId::of(file).map(|id| id.to_string());
+    Ok(format!(
+        "{}:{:x}:{}:{}:{}",
+        id.unwrap_or_default(),
         meta.file_attributes(),
         meta.file_size(),
         meta.last_write_time(),
         meta.creation_time()
-    )
+    ))
 }

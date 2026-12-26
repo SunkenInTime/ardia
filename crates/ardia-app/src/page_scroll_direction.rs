@@ -48,6 +48,26 @@ impl AppCoordinator {
             .hide_toolbar_while_scrolling
     }
 
+    pub(crate) fn note_scroll_direction(&self, tab: &TabId, told: &serde_json::Value) {
+        let Some(state) = told.get("state").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        let hidden = state == "down" && self.hides_toolbar_while_scrolling();
+        let was_hidden = std::mem::replace(
+            &mut self.bridge.lock().runtime_mut(tab).scrolled_down,
+            hidden,
+        );
+        if hidden == was_hidden {
+            return;
+        }
+        if hidden {
+            crate::telemetry_events::note_toolbar_hidden(tab.as_str());
+        } else {
+            crate::telemetry_events::note_toolbar_shown(tab.as_str());
+        }
+        self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+    }
+
     fn switch_page_scroll_direction(&self, tab: EngineTabId, on: bool) {
         if let Some(engine) = self.engine()
             && let Err(problem) = engine.call_page(tab, HANDLER, payload(on))
@@ -311,5 +331,43 @@ mod tests {
         assert!(!tells_every_page(Some(false), false));
         assert_eq!(payload(true), "true");
         assert_eq!(payload(false), "false");
+    }
+
+    #[test]
+    fn a_webkit_page_shrinks_the_toolbar_until_it_scrolls_up_or_another_page_opens() {
+        let world = World::new(1);
+        let tab = &world.front;
+        let shrunk = || world.app.bridge.lock().runtime(tab).scrolled_down;
+        let scroll = |state: &str, main_frame: bool| {
+            world.app.on_webkit_message(
+                tab,
+                crate::webkit::services::PageMessage {
+                    kind: "scroll".into(),
+                    data: serde_json::json!({ "state": state }),
+                    frame: "webkit".into(),
+                    main_frame,
+                    origin: None,
+                    autofill: false,
+                    page_url: None,
+                },
+            );
+        };
+        assert!(crate::webkit::services::OWNED_KINDS.contains(&"scroll"));
+        scroll("down", true);
+        assert!(!shrunk(), "the setting is off");
+        hide_toolbar(&world, true);
+        scroll("down", false);
+        assert!(!shrunk(), "a frame inside the page has no say");
+        scroll("down", true);
+        assert!(shrunk());
+        scroll("up", true);
+        assert!(!shrunk());
+        scroll("down", true);
+        world.app.webkit_services_committed(tab);
+        assert!(!shrunk(), "a new page starts with the whole toolbar");
+        scroll("down", true);
+        hide_toolbar(&world, false);
+        world.pump();
+        assert!(!shrunk(), "turning the setting off shows the toolbar");
     }
 }

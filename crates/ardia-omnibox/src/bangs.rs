@@ -313,19 +313,6 @@ impl Bangs {
     }
 }
 
-pub fn might_be_bang(text: &str) -> bool {
-    let trimmed = text.trim();
-    if !trimmed.contains('!') || trimmed.starts_with('?') {
-        return false;
-    }
-    let is_bang = |w: &str| {
-        w.strip_prefix('!')
-            .is_some_and(|trigger| !trigger.is_empty() && !trigger.contains('!'))
-    };
-    let mut words = trimmed.split_whitespace();
-    words.next().is_some_and(is_bang) || trimmed.split_whitespace().next_back().is_some_and(is_bang)
-}
-
 fn origin(url: &str) -> Option<(String, String)> {
     let (scheme, rest) = url.split_once("://")?;
     if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -426,12 +413,6 @@ mod tests {
         assert!(bangs.find("? !gh x").is_none());
         assert!(bangs.find("hello world").is_none());
         assert!(bangs.find("a !gh b").is_none());
-        assert!(
-            might_be_bang("!gh x")
-                && might_be_bang("x !w")
-                && !might_be_bang("a !b c")
-                && !might_be_bang("?!gh")
-        );
     }
 
     #[test]

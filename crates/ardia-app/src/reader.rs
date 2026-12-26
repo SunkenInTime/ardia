@@ -86,7 +86,7 @@ impl ReaderBook {
             })
     }
 
-    fn document(&self, tab: &TabId) -> u64 {
+    pub(crate) fn document(&self, tab: &TabId) -> u64 {
         self.documents.get(tab).copied().unwrap_or(0)
     }
 
@@ -263,7 +263,7 @@ impl AppCoordinator {
         self.wake();
     }
 
-    fn settle_reader(
+    pub(crate) fn settle_reader(
         &self,
         tab: &TabId,
         url: &str,

@@ -1453,10 +1453,6 @@ impl TextInput {
         }
     }
 
-    pub fn is_secure(&self) -> bool {
-        self.options.secure
-    }
-
     fn shown_offset(&self, offset: usize) -> usize {
         if self.options.secure {
             secure_display_offset(&self.text, offset)
@@ -2223,12 +2219,12 @@ impl TextInput {
         {
             Some(selected) => {
                 let selected = selected.to_owned();
-                SmartPasteMemory::remember(
-                    (self.granularity == Step::Word).then(|| selected.clone()),
-                    cx,
-                );
-                cx.write_to_clipboard(ClipboardItem::new_string(selected));
-                true
+                let word = (self.granularity == Step::Word).then(|| selected.clone());
+                let copied = cx.write_to_clipboard(ClipboardItem::new_string(selected));
+                if copied {
+                    SmartPasteMemory::remember(word, cx);
+                }
+                copied
             }
             None => false,
         }
@@ -2421,14 +2417,14 @@ impl TextInput {
         cx.emit(InputEvent::Down);
     }
 
-    fn accept(&mut self, _: &AcceptCompletion, window: &mut Window, cx: &mut Context<Self>) {
+    fn accept(&mut self, _: &AcceptCompletion, _: &mut Window, cx: &mut Context<Self>) {
         if self.accept_completion(cx) {
             return;
         }
         if self.wraps() {
             self.edit(self.selection.clone(), "\t", false, cx);
         } else if self.options.tab_to_next {
-            window.focus_next(cx);
+            cx.propagate();
         } else {
             cx.emit(InputEvent::Tab);
         }
@@ -3640,6 +3636,7 @@ struct InputShape {
     text: SharedString,
     placeholder: bool,
     font: gpui::Font,
+    font_id: gpui::FontId,
     font_size: Pixels,
     color: Hsla,
     scale: f32,
@@ -3677,6 +3674,7 @@ impl InputLine {
         };
         let mut font = window.text_style().font();
         font.weight = style.weight;
+        let font_id = window.text_system().resolve_font(&font);
         let font_size = px(style.font_size);
         let scale = window.scale_factor();
         let wrap_width = input
@@ -3693,6 +3691,7 @@ impl InputLine {
             && shape.placeholder == placeholder
             && shape.text == self.displayed
             && shape.font == font
+            && shape.font_id == font_id
             && shape.font_size == font_size
             && shape.color == color
             && shape.scale == scale
@@ -3724,6 +3723,7 @@ impl InputLine {
                 && let Some(prev) = &input.viewport.shape
                 && prev.placeholder == placeholder
                 && prev.font == font
+                && prev.font_id == font_id
                 && prev.font_size == font_size
                 && prev.color == color
                 && prev.scale == scale
@@ -3821,6 +3821,7 @@ impl InputLine {
             text,
             placeholder,
             font,
+            font_id,
             font_size,
             color,
             scale,
@@ -4154,7 +4155,8 @@ impl Element for InputLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use crate::primitives::steady_weight::tests::WeightedWidths;
+    use gpui::{TestAppContext, TestDispatcher, VisualTestContext};
 
     const CHAR: f32 = 7.8;
     const FIELD_WIDTH: f32 = 82.;
@@ -4257,6 +4259,35 @@ mod tests {
             cx.run_until_parked();
             assert!(!Rc::ptr_eq(&edited, &shape(cx)));
         }
+    }
+
+    #[test]
+    fn text_is_shaped_again_when_its_font_resolves_to_another_face() {
+        let fonts = WeightedWidths::new();
+        let mut cx =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts.clone());
+        for (multiline, text) in [(false, ""), (false, "one"), (true, "one\ntwo")] {
+            let (input, cx) = field(&mut cx, multiline);
+            type_text(&input, cx, text);
+            let shape = |cx: &mut VisualTestContext| {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                input.read_with(cx, |input, _| input.viewport.shape.clone().unwrap())
+            };
+            let before = shape(cx);
+            assert!(Rc::ptr_eq(&before, &shape(cx)));
+            fonts.move_every_face();
+            cx.update(|_, cx| cx.text_system().add_fonts(Vec::new()).unwrap());
+            let after = shape(cx);
+            assert!(before.font == after.font && before.font_id != after.font_id);
+            if let (Some(before), Some(after)) = (&before.wrapped, &after.wrapped) {
+                assert_eq!(after.paragraphs.len(), 2);
+                for (before, after) in before.paragraphs.iter().zip(&after.paragraphs) {
+                    assert!(!Rc::ptr_eq(&before.line, &after.line));
+                }
+            }
+        }
+        cx.quit();
     }
 
     type Answers =
@@ -5314,10 +5345,29 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cut_keeps_the_text_when_the_clipboard_refuses_it(cx: &mut TestAppContext) {
+        let (input, cx) = mac_field(cx, false);
+        cx.simulate_input("hello world");
+        cx.write_to_clipboard(ClipboardItem::new_string("before".to_owned()));
+        let copied = |cx: &VisualTestContext| cx.read_from_clipboard().and_then(|c| c.text());
+
+        cx.simulate_clipboard_refusing_writes(true);
+        cx.simulate_keystrokes("cmd-a cmd-x");
+        assert_eq!(text_of(&input, cx), "hello world");
+        input.read_with(cx, |i, _| assert_eq!(i.selection, 0..11, "still selected"));
+        assert_eq!(copied(cx).as_deref(), Some("before"));
+
+        cx.simulate_clipboard_refusing_writes(false);
+        cx.simulate_keystrokes("cmd-x");
+        assert_eq!(text_of(&input, cx), "");
+        assert_eq!(copied(cx).as_deref(), Some("hello world"));
+    }
+
+    #[gpui::test]
     fn a_secure_field_never_copies_and_holds_secure_input_while_focused(cx: &mut TestAppContext) {
         let services = FakeServices::new(None);
         cx.update(|cx| TextServices::install(services.clone(), cx));
-        let (input, cx) = field(cx, false);
+        let (input, cx) = mac_field(cx, false);
         input.update(cx, |i, cx| i.set_secure(true, cx));
         cx.update(|window, _| window.activate_window());
         cx.simulate_input("hunter2");

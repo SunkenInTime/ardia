@@ -8,6 +8,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+use crate::plugins::official::CANCELLED;
 use crate::plugins::official::test_archives::{Entry, file, gz, sha, tar};
 use crate::plugins::programs::tests::program_file;
 use crate::plugins::v3::CONTROL_PLUGIN;
@@ -15,6 +16,7 @@ use crate::plugins::v3::command_line_fixtures_tests::{
     CLI_URL, Shelf, cli_manifest, pinned, saved,
 };
 use crate::plugins::v3::grants::GrantBook;
+use crate::plugins::v3::manager::Manager;
 use crate::plugins::v3::programs_tests::{Bench, bench, idle_manager};
 
 #[cfg_attr(unix, path = "command_line_client_unix.rs")]
@@ -220,6 +222,7 @@ impl Machine {
     fn quit(&mut self) {
         let run = self.run.take().expect("Ardia is running");
         let deadline = Instant::now() + Duration::from_secs(10);
+        let watches = self.bench.manager.open_watches();
         run.app.begin_shutdown();
         assert!(run.app.store().save_and_close_by(deadline).succeeded);
         let _ = run.app.store().close_files_by(deadline);
@@ -228,6 +231,15 @@ impl Machine {
             assert!(
                 Instant::now() < deadline,
                 "plugin work went on after Ardia quit"
+            );
+            std::thread::yield_now();
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let watching = || watches.iter().any(|open| open.load(Ordering::Acquire) != 0);
+        while bench.manager.reads_plugin_files() || watching() {
+            assert!(
+                Instant::now() < deadline,
+                "the data folder is still in use after Ardia quit"
             );
             std::thread::yield_now();
         }
@@ -433,6 +445,39 @@ fn a_rebuilt_plugin_with_the_same_version_stays_on_after_a_restart() {
 }
 
 #[test]
+fn quitting_during_a_removal_never_leaves_control_on_without_the_plugin() {
+    let mut machine = Machine::with_command_line_on("removal-at-quit");
+    let remove = |machine: &Machine| {
+        let manager = &machine.bench.manager;
+        let identity = manager.removal_identity(CONTROL_PLUGIN).unwrap();
+        let removing = manager.remove_in_background(CONTROL_PLUGIN, &identity);
+        futures::executor::block_on(removing).unwrap().removed
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let store = machine.run().app.store().clone();
+    assert!(store.save_and_close_by(deadline).succeeded);
+    assert!(
+        !remove(&machine),
+        "nothing is removed once \"off\" can't be saved any more"
+    );
+    machine.quit();
+    machine.launch();
+    assert!(machine.setting_on());
+    assert!(machine.bench.manager.owns_official(CONTROL_PLUGIN));
+
+    assert!(remove(&machine));
+    let session = std::fs::read(machine.bench.data.join("session.json")).unwrap();
+    let session: Value = serde_json::from_slice(&session).unwrap();
+    assert_eq!(
+        session["settings"]["cliControl"], false,
+        "off is on the disk before anyone hears of the removal"
+    );
+    machine.quit();
+    machine.launch();
+    assert!(!machine.setting_on(), "off is saved with the removal");
+}
+
+#[test]
 fn a_rebuilt_plugin_with_the_same_version_stays_on_after_a_crash() {
     let mut machine = Machine::with_command_line_on("same version, crash");
     machine.crash();
@@ -475,6 +520,89 @@ fn replacing_the_plugin_under_a_connected_command_never_stops_control() {
     machine.quit();
     machine.launch();
     machine.assert_on("launched after the swap");
+}
+
+fn update_while_read(
+    machine: &mut Machine,
+    newer: Vec<u8>,
+    while_it_waits: impl FnOnce(&Manager),
+) -> Result<(), String> {
+    let manager = Arc::clone(&machine.bench.manager);
+    let before = machine.installed_build();
+    machine.pinned_build = newer;
+    machine.serve_pinned_build();
+    let waited = manager.folders().waited();
+    let updating = manager.folders().read(|| {
+        let updater = Arc::clone(&manager);
+        let updating = std::thread::spawn(move || updater.update_officials_at_start());
+        let started = Instant::now();
+        while manager.folders().waited() == waited
+            && machine.installed_build() == before
+            && !updating.is_finished()
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the update waits for a read without asking for its turn"
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(machine.installed_build(), before, "replaced while read");
+        assert!(manager.is_running(CONTROL_PLUGIN), "stopped while it waits");
+        while_it_waits(&manager);
+        updating
+    });
+    let updater = updating.thread().id();
+    let mut outcomes = updating.join().unwrap();
+    assert!(
+        !manager.folders().read_by(updater),
+        "the update waits for others to read before it ends"
+    );
+    outcomes.remove(CONTROL_PLUGIN).expect("an update was due")
+}
+
+fn offers_an_update(manager: &Manager) -> bool {
+    let shown = manager.official_plugins();
+    let shown = shown.iter().find(|plugin| plugin.name == CONTROL_PLUGIN);
+    shown.expect("Command Line is listed").update.is_some()
+}
+
+#[test]
+fn an_update_waits_while_the_plugins_folder_is_read() {
+    let mut machine = Machine::with_command_line_on("updated while read");
+    let updated = update_while_read(&mut machine, build("rebuilt"), |_| {});
+    assert_eq!(updated, Ok(()));
+    assert!(!offers_an_update(&machine.bench.manager));
+    machine.pump();
+    assert_eq!(machine.installed_build(), sha(&machine.pinned_build));
+}
+
+#[test]
+fn an_update_that_cant_be_unpacked_leaves_the_earlier_copy() {
+    let mut machine = Machine::with_command_line_on("damaged while read");
+    let before = machine.installed_build();
+    let damaged = update_while_read(&mut machine, gz(b"no archive"), |_| {});
+    assert!(damaged.is_err());
+    machine.pump();
+    assert_eq!(machine.installed_build(), before);
+    machine.assert_on("its update couldn't be unpacked");
+}
+
+#[test]
+fn an_update_skipped_while_it_waits_for_a_read_leaves_the_earlier_copy() {
+    let mut machine = Machine::with_command_line_on("skipped while read");
+    let before = machine.installed_build();
+    let skipped = update_while_read(&mut machine, build("rebuilt"), |manager| {
+        assert!(manager.cancel_official_install(CONTROL_PLUGIN));
+    });
+    assert_eq!(skipped, Err(CANCELLED.to_owned()));
+    machine.pump();
+    assert_eq!(machine.installed_build(), before);
+    machine.assert_on("skipped while it waited");
+    let root = machine.bench.manager.official_root();
+    let left = std::fs::read_dir(root).unwrap().flatten();
+    let names = left.map(|entry| entry.file_name().to_string_lossy().into_owned());
+    let staged: Vec<_> = names.filter(|name| name.contains(".staging-")).collect();
+    assert!(staged.is_empty(), "left behind: {staged:?}");
 }
 
 #[test]

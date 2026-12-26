@@ -11,12 +11,45 @@ fn an_opening_page_keeps_its_hosts_zoom_and_never_saves_an_untouched_one() {
 }
 
 #[test]
+fn bookmarklets_run_only_on_web_pages_and_keep_a_comment_at_their_end() {
+    for page in ["http://a.test/", "https://a.test/b", "about:blank"] {
+        assert!(takes_bookmarklets(page), "{page}");
+    }
+    for page in [
+        "",
+        "file:///etc/hosts",
+        "ardia://history",
+        "data:text/html,x",
+        "httpsx://a",
+    ] {
+        assert!(!takes_bookmarklets(page), "{page}");
+    }
+    let body = bookmarklet_body("done = 1 // then nothing");
+    assert_eq!(body, "(() => {\ndone = 1 // then nothing\n})(); void 0;");
+}
+
+#[test]
 fn a_new_default_drops_only_the_site_zooms_that_match_it() {
     let mut zooms = std::collections::HashMap::from([("a", 1.25), ("b", 1.5), ("c", 1.2504)]);
     without_default_zooms(&mut zooms, 1.25);
     let mut kept: Vec<_> = zooms.into_iter().collect();
     kept.sort_by(|x, y| x.0.cmp(y.0));
     assert_eq!(kept, [("b", 1.5)]);
+}
+
+#[test]
+fn only_the_two_text_panel_items_ask_whether_a_panel_shows() {
+    for action in ["showGuessPanel:", "orderFrontSubstitutionsPanel:"] {
+        assert!(asks_whether_a_text_panel_shows(action), "{action}");
+    }
+    for action in [
+        "checkSpelling:",
+        "toggleContinuousSpellChecking:",
+        "copy:",
+        "",
+    ] {
+        assert!(!asks_whether_a_text_panel_shows(action), "{action}");
+    }
 }
 
 #[test]

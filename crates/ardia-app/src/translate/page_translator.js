@@ -12,6 +12,9 @@ if (!window[KEY]) {
   const MAX_SORTED = 2000;
   const EAGER_CHARS = 150000;
   const EAGER_BLOCKS = 3000;
+  const MAX_SAMPLED = 20000;
+  const SAMPLE_PARTS = 5;
+  const SAMPLE_PART = 500;
   const ENDS_IN_SPACE = /\s$/;
   const STARTS_WITH_SPACE = /^\s/;
   const SPACE_RUN = /[ \t\n\r\f]+/g;
@@ -67,8 +70,11 @@ if (!window[KEY]) {
     sample() {
       const w = document.createTreeWalker(root(), NodeFilter.SHOW_TEXT);
       let text = "";
-      for (let n = w.nextNode(), i = 0; n && text.length < 2500 && i < 20000; n = w.nextNode(), i++) if (eligible(n)) text += n.nodeValue.trim() + " ";
-      return { lang: document.documentElement.lang || "", text, active: this.active };
+      for (let n = w.nextNode(), i = 0; n && text.length < MAX_SAMPLED && i < 20000; n = w.nextNode(), i++) if (eligible(n)) text += n.nodeValue.trim() + " ";
+      const count = Math.min(SAMPLE_PARTS, Math.ceil(text.length / SAMPLE_PART));
+      const size = Math.min(SAMPLE_PART, Math.ceil(text.length / count));
+      const parts = Array.from({ length: count }, (_, i) => text.substr(count > 1 ? Math.floor((i * (text.length - size)) / (count - 1)) : 0, size).toWellFormed());
+      return { lang: document.documentElement.lang || "", parts, active: this.active, born: performance.timeOrigin };
     },
     enqueue(block, eager, size, later) {
       if (this.queued.has(block)) return;

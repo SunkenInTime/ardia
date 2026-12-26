@@ -98,9 +98,23 @@ pub fn refused(message: impl Into<String>) -> ControlError {
     ControlError::new("refused", message)
 }
 
+pub fn nobody_waits(w: &WindowId, taken_away: bool) -> ControlError {
+    let why = if crate::request_ticket::current().is_some_and(|ticket| ticket.left().is_zero()) {
+        "the close request ran out of time"
+    } else {
+        "the client left or control was turned off"
+    };
+    let took = if taken_away {
+        ", so Ardia took the question away"
+    } else {
+        ""
+    };
+    refused(format!("Window {w} stayed open: {why}{took}."))
+}
+
 pub fn unseen(outcome: impl std::fmt::Display) -> ControlError {
     refused(format!(
-        "{outcome}: Ardia asks the user first, and nobody can see that question here (Ardia runs in the background, or the question couldn't be shown)."
+        "{outcome}: Ardia asks the user first, and nobody can see that question here (Ardia runs in the background, its window already shows a dialog, or the question couldn't be shown)."
     ))
 }
 
@@ -130,11 +144,15 @@ pub fn profile_arg(
 pub const PAGE_BYTE_BUDGET: usize = 512 * 1024;
 
 pub fn page(rows: Vec<Value>, params: &Value) -> Value {
+    page_of(rows, params, |row| row)
+}
+
+pub fn page_of<T>(rows: Vec<T>, params: &Value, row: impl Fn(T) -> Value) -> Value {
     let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
     let total = rows.len();
     let shown = crate::control_ops::targets::within_budget(
-        rows.into_iter().skip(offset).take(limit).collect(),
+        rows.into_iter().skip(offset).take(limit).map(row).collect(),
     );
     let next = offset + shown.len();
     serde_json::json!({
@@ -206,7 +224,11 @@ pub async fn ask_for_caller(
     let answer = loop {
         match select(&mut reply, timer(CALLER_POLL)).await {
             Either::Left((answer, _)) => break answer,
-            Either::Right((Err(_), _)) => break (&mut reply).await,
+            Either::Right((Err(_), _)) => {
+                return Err(refused(format!(
+                    "{unseen_outcome}: Ardia couldn't tell whether the client still waits, so it took the question away."
+                )));
+            }
             Either::Right((Ok(()), _)) => {
                 still_asking(serving)?;
             }

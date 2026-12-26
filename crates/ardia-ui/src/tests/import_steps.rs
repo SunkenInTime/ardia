@@ -45,6 +45,7 @@ fn stage(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>) -> Sta
 fn scrolling_import_keeps_the_viewport_below_the_traffic_lights(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
 
+    crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Mac));
     let (host, handle) = open(cx, chrome());
     let browsers = (0..12)
         .map(|i| ImportBrowser {
@@ -87,6 +88,7 @@ fn scrolling_import_keeps_the_viewport_below_the_traffic_lights(cx: &mut TestApp
     assert_eq!(visual.debug_bounds("import-body"), Some(body));
     assert_eq!(visual.debug_bounds("import-start"), Some(footer));
     let scrolled = edge(&mut visual);
+    crate::window::caption_buttons::draw_as(None);
     assert!(scrolled.top.0 > 0. && scrolled.bottom.0 > 0.);
 }
 

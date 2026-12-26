@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/popup_host/platform.rs",
+  "stubs": {
+    "NativePopupHostBridge::hold_page": "desktop-only:gpui-input-shape-holds-linux-pages",
+    "NativePopupHostBridge::observe_menus": "desktop-only:macos-native-menus",
+    "NativePopupHostBridge::pointer_from_bottom": "tracked:#13616"
+  }
+}

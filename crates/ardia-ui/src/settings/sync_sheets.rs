@@ -1444,7 +1444,7 @@ pub const QR_NOTE: &str = qr_note(PLATFORM);
 pub const fn qr_note(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => {
-            "Click Show Code. On your iPhone, open Ardia, tap Sync With Mac, and scan the code. For another Mac, you can also scan it with your iPhone’s camera and paste the words there with Universal Clipboard."
+            "Click Show Code. On your iPhone, open Ardia, tap Sync With Computer, and scan the code. For another Mac, you can also scan it with your iPhone’s camera and paste the words there with Universal Clipboard."
         }
         Platform::Windows | Platform::Linux => {
             "Click Show Code. On your phone, open Ardia and scan the code. For another computer, enter the 24 words there instead."

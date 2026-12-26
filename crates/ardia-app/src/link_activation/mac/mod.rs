@@ -16,6 +16,7 @@ use crate::counted::token;
 use crate::link_activation::*;
 use crate::main_thread::mac::{app, app_active, app_in_front, on_main_thread};
 
+mod here;
 mod order;
 mod raise;
 mod stage_manager;
@@ -202,6 +203,7 @@ pub fn little_opened(coordinator: &AppCoordinator, window: &ardia_state::WindowI
         };
         let visible: bool = unsafe { msg_send![&*window, isVisible] };
         if visible && with(|order| order.activation) == scheduled_in {
+            here::bring(&window);
             if summoned {
                 activate_summoned(&window);
             } else {
@@ -216,9 +218,6 @@ fn activate_summoned(window: &AnyObject) {
     if app.is_null() || app_in_front() {
         return;
     }
-    ardia_engine::macos::platform::bring_little_window_here(ardia_engine::NativeWindowHandle(
-        std::ptr::from_ref(window).cast_mut().cast(),
-    ));
     let now = Instant::now();
     with(|order| {
         order.shortcut_at = Some(now);
@@ -332,6 +331,7 @@ fn did_become_active() {
     let hold_pending = with(|order| order.hold_pending);
     if summoned {
         show_hidden();
+        give_opened_the_key();
     } else if expected {
         with(|order| order.little_link_at = None);
         keep_early(Kept::AtActivation);
@@ -342,6 +342,17 @@ fn did_become_active() {
     }
     with(|order| order.hold_pending = false);
     keep_others_where_they_were();
+}
+
+fn give_opened_the_key() {
+    let Some(window) = with(|order| order.opened.as_ref().and_then(Weak::load)) else {
+        return;
+    };
+    let visible: bool = unsafe { msg_send![&*window, isVisible] };
+    let key: bool = unsafe { msg_send![&*window, isKeyWindow] };
+    if visible && !key {
+        let _: () = unsafe { msg_send![&*window, makeKeyWindow] };
+    }
 }
 
 fn did_resign_active() {

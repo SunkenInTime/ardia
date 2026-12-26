@@ -461,16 +461,34 @@ impl MetalFrames {
         renderer: &mut crate::renderer::Renderer,
         refresh_interval: f64,
     ) -> bool {
+        self.enter_mode(
+            renderer,
+            refresh_interval,
+            GesturePresenter::enter_for_material_motion,
+        )
+    }
+
+    pub fn enter_key_mode(
+        &self,
+        renderer: &mut crate::renderer::Renderer,
+        refresh_interval: f64,
+    ) -> bool {
+        self.enter_mode(renderer, refresh_interval, GesturePresenter::enter_for_key)
+    }
+
+    fn enter_mode(
+        &self,
+        renderer: &mut crate::renderer::Renderer,
+        refresh_interval: f64,
+        enter: impl FnOnce(&mut GesturePresenter, f64) -> GestureTransition,
+    ) -> bool {
         let Some(gesture) = &self.gesture else {
             return false;
         };
         if self.is_attached() && gesture.presenter.borrow().is_active() {
             gesture.presenter.borrow_mut().abandon();
         }
-        let transition = gesture
-            .presenter
-            .borrow_mut()
-            .enter_for_material_motion(host_time_seconds());
+        let transition = enter(&mut gesture.presenter.borrow_mut(), host_time_seconds());
         if transition == GestureTransition::Enter {
             self.enter_gesture_mode(renderer, refresh_interval);
             true

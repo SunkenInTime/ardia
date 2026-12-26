@@ -36,3 +36,7 @@ fn device_name_uses_the_linux_hostname() {
         .unwrap_or("This Computer");
     assert_eq!(crate::device_name(), expected);
 }
+
+pub(crate) fn removing_fills_the_trash(_: &std::path::Path) -> bool {
+    false
+}

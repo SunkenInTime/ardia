@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/system_state/linux.rs",
+  "stubs": {
+    "CAN_FORCE_LOW_POWER": "desktop-only:macos-test-override"
+  }
+}

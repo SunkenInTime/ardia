@@ -1,19 +1,23 @@
 import type { Notes } from "../releaseNotes";
-import { compareVersions } from "../versions";
-import { nightly6 } from "./0.2.53-nightly.6";
-import { nightly7 } from "./0.2.53-nightly.7";
+import { compareVersions } from "../versions.ts";
+import { nightly6 } from "./0.2.53-nightly.6.ts";
+import { nightly7 } from "./0.2.53-nightly.7.ts";
+import { stable0253 } from "./0.2.53.ts";
 import type { Point, Scene, Stop } from "./types";
 
-export const FIRST_LIVE_RELEASE = "0.2.53-nightly.6";
-export const hasLiveNotes = (version: string) => compareVersions(version, FIRST_LIVE_RELEASE) >= 0;
-export const liveNotesPath = (version: string) => `release-notes/live/${version}/`;
-
-const SCENES: Record<string, Scene[]> = {
+export const SCENES: Record<string, Scene[]> = {
   "0.2.53-nightly.6": nightly6,
   "0.2.53-nightly.7": nightly7,
+  "0.2.53": stable0253,
 };
 
+const FIRST_LIVE_RELEASE = "0.2.53-nightly.6";
+export const hasLiveNotes = (version: string) => !!SCENES[version]?.length;
+export const hasLiveAddress = (version: string) => compareVersions(version, FIRST_LIVE_RELEASE) >= 0;
+export const liveNotesPath = (version: string) => `release-notes/live/${version}/`;
+
 const REST_AT_ONCE = 6;
+const REST_LETTERS = 330;
 const OPEN = "Not yet";
 
 const plain = (html: string) =>
@@ -31,6 +35,23 @@ function pointsOf(notes: Notes): Point[] {
       return bold ? { section: name, lead: bold[1]!, html: bold[2]!.trim() } : { section: name, lead: withoutThanks(item), html: "" };
     }),
   );
+}
+
+function restInStops(points: Point[]): Point[][] {
+  const stops: Point[][] = [];
+  let letters = 0;
+  for (const point of points) {
+    const { length } = plain(point.lead);
+    const last = stops.at(-1);
+    if (last && last.length < REST_AT_ONCE && letters + length <= REST_LETTERS) {
+      last.push(point);
+      letters += length;
+    } else {
+      stops.push([point]);
+      letters = length;
+    }
+  }
+  return stops;
 }
 
 export function liveStops(version: string, notes: Notes): Stop[] {
@@ -59,9 +80,7 @@ export function liveStops(version: string, notes: Notes): Stop[] {
 
   const rest = [...left];
   for (const section of new Set(rest.map((point) => point.section))) {
-    const points = rest.filter((point) => point.section === section);
-    for (let from = 0; from < points.length; from += REST_AT_ONCE) {
-      const some = points.slice(from, from + REST_AT_ONCE);
+    for (const some of restInStops(rest.filter((point) => point.section === section))) {
       const single = some.length === 1;
       stops.push({
         scene: {},

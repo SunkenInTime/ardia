@@ -13,7 +13,7 @@ fn the_old_install_is_taken_over_and_left_to_ardias_own_launcher_in_a_system_fol
     let mut s = scratch();
     s.places.confined = None;
     let launch = runtime(&s.root.join("usr"));
-    std::fs::create_dir_all(s.root.join("system")).unwrap();
+    crate::test_folders::create_dir_all(s.root.join("system")).unwrap();
     symlink(&launch, s.root.join("system/ardia")).unwrap();
     let entry = old_home(&s.root, &["0.2.50"], Some("0.2.50"));
     link_old_launcher(&s, &entry);

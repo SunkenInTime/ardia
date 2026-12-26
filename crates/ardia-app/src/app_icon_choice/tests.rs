@@ -218,3 +218,30 @@ fn a_default_preview_cannot_land_after_a_restyle_that_raced_its_store() {
     let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![3]));
     assert!(RACED.store(("default", 0), fresh, image));
 }
+
+fn crashes_for_midnight(variant: &Variant, bits: u64) -> Arc<gpui::Image> {
+    if variant.id == "midnight" {
+        std::panic::resume_unwind(Box::new("told to crash"));
+    }
+    tiny_preview(variant, bits)
+}
+
+#[test]
+fn a_preview_that_crashes_holds_up_no_other_and_never_asks_in_a_loop() {
+    static CRASHES: Previews = Previews::new(crashes_for_midnight);
+    let soon = std::time::Duration::from_secs(60);
+    let missing = |choices: Vec<ardia_ui::AppIconChoice>| -> Vec<String> {
+        let missing = choices.into_iter().filter(|c| c.preview.is_none());
+        missing.map(|choice| choice.id).collect()
+    };
+    let (ready, arrived) = ready_signal();
+    assert_eq!(CRASHES.choices(ready).len(), VARIANTS.len());
+    assert_eq!(arrived.recv_timeout(soon), Ok(()));
+    let (ready, arrived) = ready_signal();
+    assert_eq!(missing(CRASHES.choices(ready)), ["midnight"]);
+    assert_eq!(
+        arrived.recv_timeout(soon),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "nothing new to show"
+    );
+}

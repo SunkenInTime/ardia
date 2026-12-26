@@ -103,12 +103,6 @@ pub(crate) fn note_desktop_ready(channel: UpdateChannel, version: &str, session:
     crate::updater::note_later(SwitchEvent::finished(false, Some(session)));
 }
 
-pub(crate) fn retire_desktop_ready() {
-    crate::updater::note_later(SwitchEvent::RetireReady);
-    crate::updater::settle_now();
-    crate::updater::notify_updates();
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DesktopLabels {
     pub platform: &'static str,

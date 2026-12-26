@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsPipes } from "../verify-packaged-features.mjs";
-import { exited, linuxDeps, recordingStartMs, stop, whenPrinted } from "./film-flow-linux.mjs";
+import { exited, linuxDeps, pressAsLinux, recordingStartMs, stop, whenPrinted } from "./film-flow-linux.mjs";
 
 const RECORDER = fileURLToPath(new URL("../windows/film-gpui.ps1", import.meta.url));
 const KEEP_IN_FRONT = fileURLToPath(new URL("../windows/keep-in-front.ps1", import.meta.url));
@@ -72,15 +72,15 @@ const powershell = (script, what) => run("powershell", ["-NoProfile", "-Command"
 
 export function windowsDeps() {
   const recordings = new Map();
-  const { asPressed, prefersReducedMotion, forgetLaunchServices, markAppCopyForgotten } = linuxDeps();
+  const { prefersReducedMotion, forgetLaunchServices, markAppCopyForgotten } = linuxDeps();
   return {
-    asPressed,
+    asPressed: pressAsLinux,
     prefersReducedMotion,
     forgetLaunchServices,
     markAppCopyForgotten,
     prepareAppCopy(source, copyDir) {
       if (!onHostedRunner()) {
-        throw new Error("filming takes over the Windows desktop and installs Ardia, so it only runs on a GitHub-hosted runner: scripts/agent/run --ci --runner windows");
+        throw new Error("filming takes over the Windows desktop and installs Ardia, so it only runs on a GitHub-hosted runner: scripts/agent/run --ci --runner windows-latest");
       }
       const copy = join(copyDir, "Ardia");
       if (existsSync(join(source, "Ardia.exe"))) {

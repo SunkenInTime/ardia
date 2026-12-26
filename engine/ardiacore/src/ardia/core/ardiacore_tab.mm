@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
@@ -316,6 +317,12 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   return NSMakeSize(size.width(), size.height());
 }
 
+- (void)setPopupMaxHeight:(NSInteger)height {
+  if (_contents) {
+    ardiacore::SetExtensionPopupMaxHeight(_contents, base::saturated_cast<int>(height));
+  }
+}
+
 - (NSDictionary<NSString*, NSNumber*>*)popupFeatures {
   ardiacore::TabBridge* bridge =
       _contents ? ardiacore::TabBridge::FromWebContents(_contents) : nullptr;
@@ -455,8 +462,12 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
 }
 
 - (void)closeNow {
+  [self closeNowLeavingDocument:-1];
+}
+
+- (void)closeNowLeavingDocument:(int)agreedDocument {
   if (ardiacore::DeferWhileAnyNotifies(^{
-        [self closeNow];
+        [self closeNowLeavingDocument:agreedDocument];
       })) {
     return;
   }
@@ -482,6 +493,7 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   if (!browser_shutdown::HasShutdownStarted() &&
       _contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
     bridge->CloseAfterUnloadHandlers(
+        agreedDocument == bridge->document_commits() ||
         browser_shutdown::IsTryingToQuit() ||
         UnloadController::From(browser)->is_attempting_to_close_browser());
     return;

@@ -22,7 +22,7 @@ for v in dir recipient pr head attempt platform out; do [ -n "${!v}" ] || { echo
 grep -Eqx 'age1[0-9a-z]{58}' "$recipient" || { echo "::error::$recipient holds no age recipient: the owner sets it up (spec/engine/ci.md)"; exit 1; }
 if ! command -v age >/dev/null; then
   case "$(uname -s)" in
-    Darwin) brew install -q age ;;
+    Darwin) HOMEBREW_NO_AUTO_UPDATE=1 brew install -q age ;;
     *) sudo apt-get install -y -qq age >/dev/null ;;
   esac
 fi

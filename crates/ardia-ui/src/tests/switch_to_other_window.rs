@@ -1,4 +1,6 @@
 use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
+use ardia_state::splits::SplitSide;
 use ardia_state::windows::{CommandBarPlacementState, CommandBarState, NewTabTarget, WindowKind};
 use ardia_state::{Action, TabId, WindowId};
 use gpui::TestAppContext;
@@ -157,4 +159,114 @@ fn picking_a_tab_from_sidebar_search_in_another_window_brings_it_forward(cx: &mu
     );
     assert_eq!(state.focus_order.first(), Some(&other));
     assert_eq!(raised(&browser), vec![other]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Shared,
+    Row,
+    TopApp,
+    InFolder,
+}
+
+const KINDS: [Kind; 4] = [Kind::Shared, Kind::Row, Kind::TopApp, Kind::InFolder];
+
+fn copy_in(browser: &Browser, window: &WindowId, key: &str) -> TabId {
+    let state = browser.state();
+    let mut tabs = state.tabs.values();
+    let copy = tabs.find(|t| t.window_id == *window && t.pin_key() == key);
+    copy.expect("every window has the tab").id.clone()
+}
+
+fn page_on_screen_in_the_other_window(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    kind: Kind,
+) -> (WindowId, String) {
+    let patch = SettingsPatch::new().set("shareTabsAcrossWindows", kind == Kind::Shared);
+    browser.patch(cx, patch);
+    let page = browser.new_tab(cx, "https://shared.example/");
+    match kind {
+        Kind::Shared => {}
+        Kind::Row => browser.set_pin(cx, &page, Some(TabPin::Row)),
+        Kind::TopApp => browser.set_pin(cx, &page, Some(TabPin::TILE)),
+        Kind::InFolder => browser.group_tabs(cx, vec![page.clone()], "Folder", true),
+    }
+    let key = browser.state().tabs[&page].pin_key().to_owned();
+    browser.new_tab(cx, "https://front.example/");
+    let (other, _) = other_window_with(browser, cx, "https://beside.example/");
+    show(browser, cx, &other, &key);
+    let window = browser.window.clone();
+    browser.act(cx, Action::FocusWindow { window });
+    (other, key)
+}
+
+fn show(browser: &Browser, cx: &mut TestAppContext, window: &WindowId, key: &str) {
+    let focus = window.clone();
+    browser.act(cx, Action::FocusWindow { window: focus });
+    let tab = copy_in(browser, window, key);
+    browser.act(cx, Action::ActivateTab { tab });
+}
+
+fn stayed_here(browser: &Browser, key: &str, why: &str) {
+    let state = browser.state();
+    let shown = state.active_tab(browser.window.as_str()).expect("a tab");
+    assert_eq!(shown.pin_key(), key, "{why}: the page is on screen here");
+    assert_eq!(state.focus_order.first(), Some(&browser.window), "{why}");
+    assert!(
+        raised(browser).is_empty(),
+        "{why}: no other window is raised"
+    );
+}
+
+#[gpui::test]
+fn a_tab_every_window_has_is_switched_to_in_the_window_that_asked(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        let browser = Browser::open(cx);
+        let (_, key) = page_on_screen_in_the_other_window(&browser, cx, kind);
+        bar_into_blank(&browser, cx);
+        browser.typed(cx, "shared.example");
+        browser.keys(cx, "enter");
+        stayed_here(&browser, &key, &format!("{kind:?}"));
+    }
+}
+
+#[gpui::test]
+fn a_page_that_moves_away_while_the_bar_is_open_still_comes_here(cx: &mut TestAppContext) {
+    for kind in KINDS {
+        let browser = Browser::open(cx);
+        let (other, key) = page_on_screen_in_the_other_window(&browser, cx, kind);
+        let window = browser.window.clone();
+        show(&browser, cx, &window, &key);
+        let blank = bar_into_blank(&browser, cx);
+        browser.typed(cx, "shared.example");
+        let picked = copy_in(&browser, &browser.window, &key);
+        let tab = copy_in(&browser, &other, &key);
+        crate::UiHost::dispatch(&*browser.host, Action::ActivateTab { tab });
+        assert_eq!(browser.state().tabs[&picked].window_id, other, "{kind:?}");
+        browser.keys(cx, "enter");
+        assert_ne!(browser.active(), blank, "{kind:?}");
+        stayed_here(&browser, &key, &format!("{kind:?}"));
+    }
+}
+
+#[gpui::test]
+fn a_tab_picked_for_an_empty_half_fills_it_here(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let (_, key) = page_on_screen_in_the_other_window(&browser, cx, Kind::Shared);
+    browser.act(
+        cx,
+        Action::OpenSplitPane {
+            window: browser.window.clone(),
+            side: SplitSide::Right,
+            url: None,
+        },
+    );
+    browser.redraw(cx);
+    browser.typed(cx, "shared.example");
+    browser.keys(cx, "enter");
+    stayed_here(&browser, &key, "an empty half");
+    let split = browser.state();
+    let split = split.split_of(browser.active().as_str());
+    assert_eq!(split.expect("still a split").tab_ids().len(), 2);
 }

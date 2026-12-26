@@ -5,7 +5,7 @@ impl Tx<'_> {
         &mut self,
         tabs: &[TabId],
         orientation: Orientation,
-    ) -> Result<SplitId, ActionError> {
+    ) -> Result<(), ActionError> {
         let unique: Vec<TabId> = tabs.iter().fold(Vec::new(), |mut acc, t| {
             push_unique(&mut acc, t);
             acc
@@ -100,8 +100,8 @@ impl Tx<'_> {
         push_unique(&mut self.out.changes.splits, &id);
         self.restore_dissolved_origins(dissolved);
         self.reorder_window(&first.window_id);
-        self.out.split = Some(id.clone());
-        Ok(id)
+        self.out.split = Some(id);
+        Ok(())
     }
 
     pub(super) fn open_split_pane(
@@ -147,6 +147,7 @@ impl Tx<'_> {
             None => SplitView::paired(self.ids.split(), window.clone(), &anchor, &tab, side),
         };
         self.out.split = Some(view.id.clone());
+        self.mark_placeholder(&tab, true);
         self.splits_mut().insert(view.id.clone(), Arc::new(view));
         self.reorder_window(window);
         self.activate(&tab);
@@ -532,19 +533,6 @@ impl Tx<'_> {
         }
         self.close_tabs_recording(std::slice::from_ref(tab), false, false);
         Ok(())
-    }
-
-    pub(super) fn replace_split(&mut self, split: &SplitId, view: Option<SplitView>) {
-        push_unique(&mut self.out.changes.splits, split);
-        let splits = self.splits_mut();
-        match view {
-            Some(view) if view.pane_count() >= 2 => {
-                splits.insert(split.clone(), Arc::new(view));
-            }
-            _ => {
-                splits.shift_remove(split);
-            }
-        }
     }
 
     pub(super) fn require_split(&self, split: &SplitId) -> Result<Arc<SplitView>, ActionError> {

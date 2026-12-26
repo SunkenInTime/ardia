@@ -536,7 +536,13 @@ def main():
     except series_base.Problem as error:
         series_base.die(str(error), 2)
     codes = [code for _, (code, _) in runs]
-    failing, warned, moves = judge([(platform, results) for platform, (_, results) in runs], args.strict, args.offsets)
+    unchecked = [platform for platform, (code, results) in runs if code and not results]
+    if unchecked and len(platforms) > 1:
+        print(f"not judging where hunks land: {', '.join(unchecked)} couldn't be checked (the error above), and a hunk only "
+              "has to land exactly on one platform")
+        failing, warned, moves = {}, {}, {}
+    else:
+        failing, warned, moves = judge([(platform, results) for platform, (_, results) in runs], args.strict, args.offsets)
     if warned:
         print(f"== warning: {len(warned)} patches you didn't change land "
               f"{sum(len(v) for v in warned.values())} hunks at an offset on every platform that applies them; "

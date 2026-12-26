@@ -1,10 +1,13 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isDev, serverEnv } from "./env.ts";
+import { APP_VERSION } from "./fix-status.ts";
 
 export const REPO = "ardia-browser/ardia";
 const TTL_MS = 10 * 60_000;
 const DAY_MS = 86_400_000;
+const PAGE_SIZE = 100;
+const PAGES_AT_ONCE = 4;
 
 export type Release = {
   tag: string;
@@ -71,12 +74,20 @@ type RawRelease = {
   assets: { name: string; download_count: number }[];
 };
 
+const isAppRelease = (tag: string) => tag === "nightly" || APP_VERSION.test(tag.replace(/^v/, ""));
+
+async function appReleases(): Promise<{ body: RawRelease[]; remaining: number }> {
+  const body: RawRelease[] = [];
+  for (let first = 1; ; first += PAGES_AT_ONCE) {
+    const pages = await Promise.all(Array.from({ length: PAGES_AT_ONCE }, (_, i) => gh(`repos/${REPO}/releases?per_page=${PAGE_SIZE}&page=${first + i}`)));
+    const lists = pages.map((page) => page.body as RawRelease[]);
+    body.push(...lists.flat().filter((rel) => isAppRelease(rel.tag_name)));
+    if (lists.some((list) => list.length < PAGE_SIZE)) return { body, remaining: Math.min(...pages.map((page) => page.remaining)) };
+  }
+}
+
 async function load(): Promise<GitHubData> {
-  const [repo, releasePages] = await Promise.all([
-    gh(`repos/${REPO}`),
-    Promise.all([1, 2, 3].map((page) => gh(`repos/${REPO}/releases?per_page=100&page=${page}`).catch(() => null))),
-  ]);
-  const releases = { body: releasePages.flatMap((p) => (p ? (p.body as RawRelease[]) : [])), remaining: releasePages[0]?.remaining ?? NaN };
+  const [repo, releases] = await Promise.all([gh(`repos/${REPO}`), appReleases()]);
   const r = repo.body as { stargazers_count: number; forks_count: number; subscribers_count: number; open_issues_count: number; pushed_at: string };
   let starDays: GitHubData["starDays"] = null;
   try {

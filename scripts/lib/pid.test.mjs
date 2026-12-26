@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { groupAlive, isAlive, processTableHidden, signalable, signalableFrom, signalState, trySignal } from "./pid.mjs";
+import { groupAlive, isAlive, processTableHidden, signalState } from "./pid.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const failing = (code) => () => {
@@ -57,7 +57,7 @@ test("groupAlive counts a group whose only members are exited but unreaped as go
       if (printed.includes("\n")) resolve(Number(printed));
     });
     parent.once("error", reject);
-    parent.once("exit", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
+    parent.once("close", (code) => reject(new Error(`perl exited ${code} before printing its child's pid`)));
   });
   for (const end = Date.now() + 5000; Date.now() < end && (signalState(-zombie) === "gone" || groupAlive(zombie)); ) await new Promise((r) => setTimeout(r, 20));
   assert.notEqual(signalState(-zombie), "gone");
@@ -143,7 +143,7 @@ test("groupAlive returns true when the process-group leader is a zombie but a ch
       }
     });
     parent.once("error", failAll);
-    parent.once("exit", (code, signal) => failAll(new Error(`perl exited (${code ?? signal}) unexpectedly`)));
+    parent.once("close", (code, signal) => failAll(new Error(`perl exited (${code ?? signal}) unexpectedly`)));
     return () => {
       if (queued.length) return Promise.resolve(queued.shift());
       if (failure) return Promise.reject(failure);
@@ -310,33 +310,13 @@ const refusesOurSignals = (pid) => {
 };
 const otherUsersPid = refusesOurSignals(1) ? 1 : null;
 
-test("signalable and signalableFrom trust only a pid this process may signal, so a recycled pid isn't taken for ours", { skip: otherUsersPid === null && "needs a non-root user" }, (t) => {
-  assert.equal(signalable(process.pid), true);
-  assert.equal(signalable(otherUsersPid), false);
+test("isAlive counts another user's process, which refuses our signals, as alive", { skip: otherUsersPid === null && "needs a non-root user" }, () => {
   assert.equal(isAlive(otherUsersPid), true);
-  assert.equal(signalable(2 ** 30), false);
-  for (const pid of [0, -1, NaN, null]) assert.equal(signalable(pid), false, String(pid));
-  const dir = mkdtempSync(join(tmpdir(), "pid-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = (name, text) => (writeFileSync(join(dir, name), text), join(dir, name));
-  assert.equal(signalableFrom(file("own", `${process.pid}\n`)), true);
-  assert.equal(signalableFrom(file("other", `${otherUsersPid}\n`)), false);
-  assert.equal(signalableFrom(file("junk", "not a pid")), false);
-  assert.equal(signalableFrom(file("zero", "0")), false);
-  assert.equal(signalableFrom(join(dir, "missing")), false);
-});
-
-test("trySignal reports a refused signal instead of throwing", { skip: otherUsersPid === null && "needs a non-root user" }, () => {
-  const said = [];
-  assert.equal(trySignal(otherUsersPid, "SIGTERM", (text) => said.push(text)), false);
-  assert.match(said[0], /couldn't send SIGTERM to pid 1: EPERM/);
-  assert.equal(trySignal(process.pid, 0, (text) => said.push(text)), true);
-  assert.equal(said.length, 1);
 });
 
 test("await refuses a --pid that isn't a positive process id", () => {
   for (const pid of ["Operation not permitted", "0", "-1", "12x", "", "2147483648", "99999999999", "4294967297"]) {
-    const result = spawnSync(join(repo, "scripts/agent/await"), ["--timeout", "2", "--every", "0.2", "--pid", pid, "--", "false"], { encoding: "utf8", timeout: 10_000 });
+    const result = spawnSync("bash", [join(repo, "scripts/agent/await"), "--timeout", "2", "--every", "0.2", "--pid", pid, "--", "false"], { encoding: "utf8", timeout: 10_000 });
     assert.equal(result.status, 64, `${pid}: ${result.stderr}`);
     assert.match(result.stderr, /--pid needs a positive process id/);
   }
@@ -384,11 +364,11 @@ test("Mac scripts find the app's topmost process, not a child that forked withou
   const executable = join(app, "Contents/MacOS/Ardia");
   const pids = () => (readFileSync(started, "utf8").match(/\d+/g) ?? []).map(Number);
   t.after(() => {
-    for (const pid of existsSync(started) ? pids().reverse() : []) trySignal(pid, "SIGKILL", () => {});
+    for (const pid of existsSync(started) ? pids().reverse() : []) try { process.kill(pid, "SIGKILL"); } catch {}
     rmSync(dir, { recursive: true, force: true });
   });
   mkdirSync(dirname(executable), { recursive: true });
-  writeFileSync(executable, 'for _ in {1..64}; do read -r -t 60 _ <>"$HOLD" & done\necho $$ $(jobs -p) >"$STARTED"\nread -r -t 60 _ <>"$HOLD"\n');
+  writeFileSync(executable, '{\nfor _ in {1..64}; do read -r -t 60 _ <>"$HOLD" & done\necho $$ $(jobs -p) >"$STARTED"\nread -r -t 60 _ <>"$HOLD"\n}\n');
   writeFileSync(join(dir, "open"), '#!/usr/bin/env bash\nmkfifo "$HOLD"\n(exec -a "$EXECUTABLE" bash <"$EXECUTABLE" >/dev/null 2>&1) &\nfor _ in {1..400}; do [ -s "$STARTED" ] && exit; sleep 0.05; done\nexit 1\n', { mode: 0o755 });
   const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOLD: join(dir, "hold"), STARTED: started, EXECUTABLE: executable };
   const run = (command, ...args) => {
@@ -400,6 +380,7 @@ test("Mac scripts find the app's topmost process, not a child that forked withou
   assert.equal(find(), "");
   const launched = run("python3", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import live; print(live.launch(sys.argv[2], {}))", join(repo, "scripts/agent/config_matrix"), app);
   assert.equal(pids().length, 65);
+  assert.deepEqual(pids().filter((pid) => !isAlive(pid)), [], "the stand-in app and its children are still running");
   assert.equal(Number(launched), pids()[0]);
   assert.equal(Number(find()), pids()[0]);
 });

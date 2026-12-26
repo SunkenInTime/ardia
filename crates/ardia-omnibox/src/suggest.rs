@@ -19,6 +19,7 @@ use page_use::{UNUSED_PAGE, USED_AS_BOOKMARK, USED_AS_TAB, page_score, recency, 
 use ranked::{Floors, Ranked, Source};
 pub use session::SuggestionSession;
 use session::{Hit, Queries, Tabs};
+use std::cell::Cell;
 use std::ops::Range;
 use std::sync::Arc;
 pub use top::best_by_key;
@@ -553,6 +554,10 @@ fn inline_target(q: &str, c: &Candidate) -> (String, String) {
 }
 
 fn typed_end(text: &str, q: &str) -> Option<usize> {
+    if text.is_ascii() {
+        let head = text.get(..q.len())?.bytes().map(|b| b.to_ascii_lowercase());
+        return head.eq(q.bytes()).then_some(q.len());
+    }
     let mut rest = q;
     for (at, ch) in text.char_indices() {
         if rest.is_empty() {
@@ -602,11 +607,11 @@ struct Segment<'c> {
 }
 
 fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
-    let typed = typed_end(&c.shown.display, q)?;
     let host_len = path_start(&c.shown.display).unwrap_or(0);
     if let Some(cut) = segment_end(q, c) {
         return Some((c.shown.display.get(host_len..cut)?, Some(cut), true));
     }
+    let typed = typed_end(&c.shown.display, q)?;
     let page_end = c
         .shown
         .display
@@ -763,25 +768,29 @@ fn suggest(
     let mut segments: HashMap<&str, Segment<'_>> = HashMap::new();
     let mut segment_counted_pages: HashSet<&str> = HashSet::new();
     let mut opener: Option<Ranked<'_>> = None;
-    let mut place_floor = f64::NEG_INFINITY;
+    let floors = Cell::new(Floors::NONE);
     let can_lead = |r: &Ranked<'_>| r.m >= STRONG_MATCH && (!no_inline || typed_is_page(r.c, &q));
     let can_open = |r: &Ranked<'_>| !r.c.fresh || (options.switch_to_open_tab && can_lead(r));
     let filter = QueryFilter::new(&parsed);
     let listed = (!tabs.listed.is_empty()).then_some(&tabs.listed);
-    let rank = |(order, (hit, m)): (usize, (Hit, f64)), floor: Floors| {
+    let below_floors = |at: usize, m: f64| {
+        let floor = floors.get();
+        let enter = floor.enter_for(completes && m >= URL_PREFIX);
+        page_score(m, index.filters.most_used(at)) < floor.place
+            && m + index.filters.boost(at) < enter
+            && !tabs.is_listed(at)
+    };
+    let rank = |(order, (hit, m)): (usize, (Hit, f64))| {
         let c = hit.candidate(index, tabs)?;
         let (tab, order) = match hit {
             Hit::Listed(at) => {
-                let tab = listed.and_then(|ids| ids.get(&at));
-                if (tab.is_none()
-                    && page_score(m, index.filters.most_used(at)) < floor.place
-                    && m + index.filters.boost(at) < floor.enter)
+                if below_floors(at, m)
                     || (!tabs.renamed.is_empty() && tabs.renamed.contains(&c.key))
                 {
                     return None;
                 }
                 (
-                    tab,
+                    listed.and_then(|ids| ids.get(&at)),
                     Source::Listed(index.order.as_ref().and_then(|ranks| ranks.get(at)), order),
                 )
             }
@@ -816,24 +825,12 @@ fn suggest(
             current,
         ))
     };
-    let mut cache = cache;
     let hits = |cache: Option<&mut Queries>| {
-        session::scores(index, tabs, &parsed, &q, &filter, cache).enumerate()
+        session::scores(index, tabs, &parsed, &q, &filter, &below_floors, cache).enumerate()
     };
+    let mut cache = cache;
     for hit in hits(cache.as_deref_mut()) {
-        let (_, (_, score)) = hit;
-        let completable = completes && score >= URL_PREFIX;
-        let enter = opener.map_or(f64::NEG_INFINITY, |r| r.s);
-        let inline_floor = inline.map_or(f64::NEG_INFINITY, |r| r.s);
-        let floor = Floors {
-            place: place_floor,
-            enter: if completable {
-                enter.min(inline_floor)
-            } else {
-                enter
-            },
-        };
-        let Some((ranked, current)) = rank(hit, floor) else {
+        let Some((ranked, current)) = rank(hit) else {
             continue;
         };
         let Ranked { c, s, tab, .. } = ranked;
@@ -901,9 +898,14 @@ fn suggest(
         if can_open(&ranked) {
             opener = Some(ranked.or_better(opener));
         }
-        if !by_segment && let Some(worst) = pages.floor() {
-            place_floor = worst.place;
-        }
+        floors.set(Floors {
+            place: pages
+                .floor()
+                .filter(|_| !by_segment)
+                .map_or(f64::NEG_INFINITY, |r| r.place),
+            enter: opener.map_or(f64::NEG_INFINITY, |r| r.s),
+            inline: inline.map_or(f64::NEG_INFINITY, |r| r.s),
+        });
     }
     for [page, lead] in copies.into_values() {
         pages.push(page.place_key(), page);
@@ -1020,7 +1022,7 @@ fn suggest(
     };
     let renamed_tab = |c: &Candidate| c.renamed.then_some(SuggestionVia::RenamedTab);
 
-    let tabs_lead = options.switch_to_open_tab && options.website_first && guessed.is_none();
+    let tabs_lead = options.switch_to_open_tab && guessed.is_none();
     let tab_leads = tab_rows.first().filter(|t| tabs_lead && can_lead(t));
     let site_tab = match (inline_page, &inline) {
         (Some((root, _)), Some(i)) if tabs_lead => {
@@ -1040,9 +1042,9 @@ fn suggest(
                 if tab_count <= LEADING_ROWS || tab_rows.last()?.m < STRONG_MATCH {
                     return None;
                 }
-                hits(cache)
+                hits(cache.filter(|held| held.holds(&q)))
                     .filter_map(|hit| {
-                        let (r, _) = rank(hit, Floors::NONE)?;
+                        let (r, _) = rank(hit)?;
                         (r.tab.is_some() && eligible(&r)).then_some(r)
                     })
                     .min_by_key(Ranked::tab_key)
@@ -1561,6 +1563,29 @@ mod tests {
         let result = build_suggestions("link", &index, &[], &options);
         assert_eq!(result.items[0], action_row(&command));
         assert!(result.completion.is_empty());
+    }
+
+    #[test]
+    fn every_kind_of_space_between_words_keeps_the_exact_action_first() {
+        let command = CommandAction {
+            id: "new-tab".into(),
+            title: "New Tab".into(),
+            keywords: vec![],
+            hint: None,
+            icon: None,
+        };
+        let prepared = [PreparedAction::new(command.clone())];
+        let engines = built_in_engines();
+        let mut options = SuggestOptions::new(&engines[0], NOW);
+        options.prepared_actions = &prepared;
+        let index = SuggestionIndex::build(history(), bookmarks());
+        for gap in (char::MIN..=char::MAX).filter(|c| c.is_whitespace()) {
+            let typed = format!("new{gap}tab");
+            let hits = match_command_actions(&typed, &[], &prepared, 3);
+            assert!(matches!(hits[..], [(_, _, true)]), "{typed:?}");
+            let result = build_suggestions(&typed, &index, &[], &options);
+            assert_eq!(result.items[0], action_row(&command), "{typed:?}");
+        }
     }
 
     #[test]

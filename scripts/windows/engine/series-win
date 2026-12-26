@@ -21,3 +21,5 @@ chromium chromium-win-app-user-model-id.patch
 chromium chromium-win-companion-fullscreen.patch
 chromium chromium-win-hot-cold-split.patch
 chromium chromium-win-cancelled-sign-out.patch
+chromium chromium-win-ends-at-once.patch
+chromium chromium-win-native-hosts-end.patch

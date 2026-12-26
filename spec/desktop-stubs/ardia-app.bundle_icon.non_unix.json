@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/bundle_icon/non_unix.rs",
+  "stubs": {
+    "bundle_identity": "desktop-only:macos-app-bundle"
+  }
+}

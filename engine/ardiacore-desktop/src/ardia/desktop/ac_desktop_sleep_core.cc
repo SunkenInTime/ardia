@@ -71,17 +71,13 @@ base::ListValue CodesList(const std::vector<int>& codes) {
 base::ListValue SleepDesktopTab(content::WebContents* contents,
                                 double seconds,
                                 const std::vector<int>& kept_awake,
-                                bool pass_soft_keeps,
-                                bool short_circuit_kept_awake) {
+                                bool pass_soft_keeps) {
   if (!contents || contents->WasDiscarded()) {
     return CodesList({kDesktopSleepUnavailable});
   }
   auto target = TargetFor(contents);
   if (!target) {
     return CodesList({kDesktopSleepUnavailable});
-  }
-  if (short_circuit_kept_awake && !kept_awake.empty()) {
-    return CodesList(kept_awake);
   }
   const std::vector<int> platform_codes =
       WithLiveWebRTC(kept_awake, target->page.get());
@@ -133,16 +129,14 @@ std::vector<int> KeptAwakeCodes(const std::vector<int>& platform_codes,
 
 base::ListValue SleepDesktopTabIfHidden(content::WebContents* contents,
                                         double seconds,
-                                        const std::vector<int>& kept_awake,
-                                        bool short_circuit_kept_awake) {
-  return SleepDesktopTab(contents, seconds, kept_awake, false,
-                         short_circuit_kept_awake);
+                                        const std::vector<int>& kept_awake) {
+  return SleepDesktopTab(contents, seconds, kept_awake, false);
 }
 
 base::ListValue SleepDesktopTabIfUnused(content::WebContents* contents,
                                         double seconds,
                                         const std::vector<int>& kept_awake) {
-  return SleepDesktopTab(contents, seconds, kept_awake, true, false);
+  return SleepDesktopTab(contents, seconds, kept_awake, true);
 }
 
 }

@@ -8,6 +8,8 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 
 type Applied = Result<(), String>;
 
+const UNKNOWN_PROFILE: &str = "that private window's profile isn't known";
+
 struct WindowWanted {
     tabs: Vec<EngineTabId>,
     urls: Vec<String>,
@@ -216,22 +218,26 @@ impl AppCoordinator {
         &self,
         wanted: &WindowWanted,
         tabs: &[TabId],
-    ) -> (WindowKind, Option<ProfileId>) {
+    ) -> Result<(WindowKind, Option<ProfileId>), String> {
         let state = self.store().snapshot();
         if let Some(first) = tabs.first().and_then(|tab| state.tab(tab.as_str())) {
-            return (WindowKind::Main, Some(first.profile_id.clone()));
+            return Ok((WindowKind::Main, Some(first.profile_id.clone())));
         }
         let owner = wanted
             .profile
             .and_then(|profile| self.profile_owner(profile));
-        match owner {
+        Ok(match owner {
+            Some(known) if !known.matched => return Err(UNKNOWN_PROFILE.into()),
             Some(known) if known.owner.is_private() || wanted.incognito => {
                 (WindowKind::Incognito, Some(known.owner.original().clone()))
             }
             Some(known) => (WindowKind::Main, Some(known.owner.original().clone())),
+            None if wanted.incognito && wanted.profile.is_some() => {
+                return Err(UNKNOWN_PROFILE.into());
+            }
             None if wanted.incognito => (WindowKind::Incognito, None),
             None => (WindowKind::Main, None),
-        }
+        })
     }
 
     fn create_window_for_extension(&self, request: &str, wanted: WindowWanted) -> Applied {
@@ -239,7 +245,7 @@ impl AppCoordinator {
         let before = self.store().snapshot();
         refuse_tabs_that_stay(&before, &tabs)?;
         let focused_before = self.platform_focus_window();
-        let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
+        let (kind, profile) = self.extension_window_profile(&wanted, &tabs)?;
         let kind = if wanted.popup
             && tabs.is_empty()
             && wanted.urls.len() == 1

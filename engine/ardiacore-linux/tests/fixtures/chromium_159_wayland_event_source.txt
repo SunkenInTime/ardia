@@ -1,0 +1,300 @@
+void WaylandEventSource::OnPointerFocusChanged(
+    WaylandWindow* window,
+    const gfx::PointF& location,
+    base::TimeTicks timestamp,
+    wl::EventDispatchPolicy dispatch_policy) {
+  bool focused = !!window;
+  // Only wl_pointer.enter/leave reach here, so this tracks where the mouse
+  // really is even while a tablet tool has borrowed pointer focus.
+  wl_pointer_focused_window_ = focused ? window->AsWeakPtr() : nullptr;
+  if (focused) {
+    // Save new pointer location.
+    pointer_location_ = location;
+    window_manager_->SetPointerFocusedWindow(window);
+    pending_focus_loss_release_ = false;
+  } else {
+    if (!connection_->IsDragInProgress() && pointer_flags_) {
+      pending_focus_loss_release_ = true;
+    }
+  }
+
+  auto closure = focused ? base::NullCallback()
+                         : base::BindOnce(
+                               [](WaylandWindowManager* wwm) {
+                                 wwm->SetPointerFocusedWindow(nullptr);
+                               },
+                               window_manager_);
+
+  auto* target = window_manager_->GetCurrentPointerFocusedWindow();
+  if (target) {
+    EventType type =
+        focused ? EventType::kMouseEntered : EventType::kMouseExited;
+    MouseEvent event(type, pointer_location_, pointer_location_, timestamp,
+                     pointer_flags_, 0);
+    if (dispatch_policy == wl::EventDispatchPolicy::kImmediate) {
+      SetTargetAndDispatchEvent(&event, target);
+    } else {
+      pointer_frames_.push_back(
+          std::make_unique<FrameData>(event, std::move(closure)));
+      return;
+    }
+  }
+
+  if (!closure.is_null()) {
+    std::move(closure).Run();
+  }
+}
+
+void WaylandEventSource::OnPointerAxisEvent(
+    const gfx::Vector2dF& offset,
+    std::optional<base::TimeTicks> timestamp,
+    bool is_high_resolution) {
+  EnsurePointerScrollData(timestamp);
+  if (is_high_resolution == pointer_scroll_data_->is_high_resolution) {
+    pointer_scroll_data_->dx += offset.x();
+    pointer_scroll_data_->dy += offset.y();
+  } else if (!is_high_resolution) {
+    return;
+  } else {
+    pointer_scroll_data_->dx = offset.x();
+    pointer_scroll_data_->dy = offset.y();
+  }
+  pointer_scroll_data_->is_high_resolution = is_high_resolution;
+}
+
+void WaylandEventSource::OnPointerFrameEvent() {
+  base::TimeTicks now = EventTimeForNow();
+
+  // Some compositors don't send a release when a window loses pointer focus
+  // (e.g. right-clicking the titlebar buttons on GNOME to open the window
+  // menu) Synthesize one if none of our windows is capturing the pointer.
+  if (pending_focus_loss_release_) {
+    pending_focus_loss_release_ = false;
+    if (!window_manager_->located_events_grabber()) {
+      ReleasePressedPointerButtons(nullptr, now);
+    }
+  }
+
+  if (pointer_scroll_data_) {
+    pointer_scroll_data_->dt = now - last_pointer_frame_time_;
+    ProcessPointerScrollData();
+  }
+
+  last_pointer_frame_time_ = now;
+
+  auto* target_window = window_manager_->GetCurrentPointerFocusedWindow();
+  if (!target_window) {
+    return;
+  }
+  // Dispatching an event may synchronously destroy the focused window (e.g. a
+  // popup closing on click), so hold a WeakPtr and re-check on each iteration.
+  base::WeakPtr<WaylandWindow> target = target_window->AsWeakPtr();
+
+  while (!pointer_frames_.empty()) {
+    // It is safe to pop the first queued event for processing.
+    auto pointer_frame = std::move(pointer_frames_.front());
+    pointer_frames_.pop_front();
+
+    if (target) {
+      SetTargetAndDispatchEvent(pointer_frame->event.get(), target.get());
+    }
+    if (!pointer_frame->completion_cb.is_null()) {
+      std::move(pointer_frame->completion_cb).Run();
+    }
+  }
+}
+
+void WaylandEventSource::OnPointerAxisSourceEvent(uint32_t axis_source) {
+  EnsurePointerScrollData(/*timestamp*/ std::nullopt);
+  pointer_scroll_data_->axis_source = axis_source;
+}
+
+void WaylandEventSource::OnPointerAxisStopEvent(uint32_t axis,
+                                                base::TimeTicks timestamp) {
+  EnsurePointerScrollData(timestamp);
+  if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+    pointer_scroll_data_->dy = 0;
+  } else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
+    pointer_scroll_data_->dx = 0;
+  }
+  pointer_scroll_data_->is_axis_stop = true;
+}
+
+gfx::Vector2dF WaylandEventSource::ComputeFlingVelocity() {
+  struct RegressionSums {
+    float tt_;  // Cumulative sum of t^2.
+    float t_;   // Cumulative sum of t.
+    float tx_;  // Cumulative sum of t * x.
+    float ty_;  // Cumulative sum of t * y.
+    float x_;   // Cumulative sum of x.
+    float y_;   // Cumulative sum of y.
+  };
+
+  const size_t count = pointer_scroll_data_set_.size();
+
+  if (count == 0) {
+    return gfx::Vector2dF();
+  }
+
+  // Prevents small jumps if someone scrolls fast, immediately stops scrolling
+  // and then waits a little before lifting fingers from touchpad.
+  if (pointer_scroll_data_->dt > base::Milliseconds(kFlingStartTimeoutMs)) {
+    return gfx::Vector2dF();
+  }
+
+  if (count == 1) {
+    const auto& pointer_frame = pointer_scroll_data_set_.front();
+    const float dt =
+        pointer_frame.dt.InSecondsF() + pointer_scroll_data_->dt.InSecondsF();
+    return gfx::Vector2dF(pointer_frame.dx * dt, pointer_frame.dy * dt);
+  }
+
+  RegressionSums sums = {0, 0, 0, 0, 0, 0};
+
+  float time = pointer_scroll_data_->dt.InSecondsF();
+  float x_coord = 0;
+  float y_coord = 0;
+
+  // Formula matches libgestures's RegressScrollVelocity()
+  // from src/platform/gestures/src/immediate_interpreter.cc
+  for (const auto& frame : pointer_scroll_data_set_) {
+    if (frame.axis_source &&
+        *frame.axis_source != WL_POINTER_AXIS_SOURCE_FINGER) {
+      break;
+    }
+    time += frame.dt.InSecondsF();
+    x_coord += frame.dx;
+    y_coord += frame.dy;
+
+    sums.tt_ += time * time;
+    sums.t_ += time;
+    sums.tx_ += time * x_coord;
+    sums.ty_ += time * y_coord;
+    sums.x_ += x_coord;
+    sums.y_ += y_coord;
+  }
+  pointer_scroll_data_set_.clear();
+
+  // Note the regression determinant only depends on the values of t, and should
+  // never be zero so long as (1) count > 1, and (2) dt[0] != d[1]. The
+  // condition of (1) was already caught at the beginning of the method.
+  const float det = count * sums.tt_ - sums.t_ * sums.t_;
+  if (!det) {
+    // This will return the average scroll value if dt values are
+    // non-zero.
+    if (sums.t_) {
+      return gfx::Vector2dF(x_coord / sums.t_, y_coord / sums.t_);
+    }
+    return gfx::Vector2dF();
+  }
+
+  const float det_inv = 1.0 / det;
+  return gfx::Vector2dF((count * sums.tx_ - sums.t_ * sums.x_) * det_inv,
+                        (count * sums.ty_ - sums.t_ * sums.y_) * det_inv);
+}
+
+void WaylandEventSource::EnsurePointerScrollData(
+    const std::optional<base::TimeTicks>& timestamp) {
+  if (!pointer_scroll_data_) {
+    pointer_scroll_data_ = PointerScrollData();
+  }
+  if (!pointer_scroll_data_->timestamp && timestamp) {
+    pointer_scroll_data_->timestamp = *timestamp;
+  }
+}
+
+// This method behaves differently in Exo than in other window managers.
+// If you place a finger on the touchpad, Exo dispatches axis events with an
+// offset of 0 to indicate that a fling should be aborted. This event does not
+// exist in Linux window managers. Instead, some window managers implement
+// zwp_pointer_gesture_hold_v1 for this. However, for those who don't implement
+// that, it needs to be ensured that flings are aborted when new axis events
+// arrive.
+void WaylandEventSource::ProcessPointerScrollData() {
+  CHECK(pointer_scroll_data_, base::NotFatalUntil::M163);
+  // While it does not make sense for a server to send axis source only,
+  // the protocol does not explicitly specify it's illegal. Just skip if
+  // that happens.
+  if (!pointer_scroll_data_->timestamp) {
+    pointer_scroll_data_.reset();
+    return;
+  }
+  base::TimeTicks& timestamp = *pointer_scroll_data_->timestamp;
+
+  int flags = pointer_flags_ | keyboard_modifiers_;
+  // Dispatch Fling event if pointer.axis_stop is notified and the recent
+  // pointer.axis events meets the criteria to start fling scroll.
+  if (pointer_scroll_data_->dx == 0 && pointer_scroll_data_->dy == 0 &&
+      pointer_scroll_data_->is_axis_stop) {
+    gfx::Vector2dF initial_velocity = ComputeFlingVelocity();
+    float vx = initial_velocity.x();
+    float vy = initial_velocity.y();
+    // In Linux there is no axis event with 0 delta when start scrolling.
+    // A fling is therefore always started at this point.
+    ScrollEvent event(EventType::kScrollFlingStart, pointer_location_,
+                      pointer_location_, timestamp, flags, vx, vy, vx, vy,
+                      kGestureScrollFingerCount);
+    is_fling_active_ = true;
+    pointer_frames_.push_back(
+        std::make_unique<FrameData>(event, base::NullCallback()));
+  } else if (pointer_scroll_data_->axis_source) {
+    if (*pointer_scroll_data_->axis_source == WL_POINTER_AXIS_SOURCE_WHEEL ||
+        *pointer_scroll_data_->axis_source ==
+            WL_POINTER_AXIS_SOURCE_WHEEL_TILT) {
+      float dx = pointer_scroll_data_->dx;
+      float dy = pointer_scroll_data_->dy;
+      if (IsWaylandUnscaledTouchpadScrollingEnabled() &&
+          !pointer_scroll_data_->is_high_resolution) {
+        // Wayland compositors send axis events with values in the surface
+        // coordinate
+        // space. They send a value of 10 per mouse wheel click by convention,
+        // so clients (e.g. GTK+) typically scale down by this amount to convert
+        // to discrete step coordinates. wl_pointer version 5 improves the
+        // situation by adding axis sources and discrete axis events.
+        constexpr double kAxisValueScale = 10.0;
+        dx = dx / kAxisValueScale * MouseWheelEvent::kWheelDelta;
+        dy = dy / kAxisValueScale * MouseWheelEvent::kWheelDelta;
+      }
+      MouseWheelEvent event(
+          gfx::ToRoundedVector2d(gfx::Vector2dF(dx, dy)),
+          pointer_location_, pointer_location_, timestamp, flags, 0);
+      pointer_frames_.push_back(
+          std::make_unique<FrameData>(event, base::NullCallback()));
+    } else if (*pointer_scroll_data_->axis_source ==
+                   WL_POINTER_AXIS_SOURCE_FINGER ||
+               *pointer_scroll_data_->axis_source ==
+                   WL_POINTER_AXIS_SOURCE_CONTINUOUS) {
+      // Fling has to be stopped if a new scroll event is received.
+      // From Wayland 1.23 this will be done through hold event.
+      if (is_fling_active_) {
+        is_fling_active_ = false;
+        ScrollEvent stop_fling_event(
+            EventType::kScrollFlingCancel, pointer_location_, pointer_location_,
+            timestamp, flags, 0, 0, 0, 0, kGestureScrollFingerCount);
+        pointer_frames_.push_back(std::make_unique<FrameData>(
+            stop_fling_event, base::NullCallback()));
+      }
+      float dx = pointer_scroll_data_->dx;
+      float dy = pointer_scroll_data_->dy;
+      if (IsWaylandUnscaledTouchpadScrollingEnabled()) {
+        float touchpad_scroll_scaling_factor = static_cast<float>(
+            GetWaylandUnscaledTouchpadScrollingNewFactor());
+        dx = dx * touchpad_scroll_scaling_factor;
+        dy = dy * touchpad_scroll_scaling_factor;
+      }
+      ScrollEvent event(EventType::kScroll, pointer_location_,
+                        pointer_location_, timestamp, flags, dx, dy,
+                        dx, dy,
+                        kGestureScrollFingerCount);
+      pointer_frames_.push_back(
+          std::make_unique<FrameData>(event, base::NullCallback()));
+    }
+
+    if (pointer_scroll_data_set_.size() + 1 > kPointerScrollDataSetMaxSize) {
+      pointer_scroll_data_set_.pop_back();
+    }
+    pointer_scroll_data_set_.push_front(*pointer_scroll_data_);
+  }
+
+  pointer_scroll_data_.reset();
+}

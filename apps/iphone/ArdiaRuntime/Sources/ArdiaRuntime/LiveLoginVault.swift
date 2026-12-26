@@ -105,10 +105,6 @@ public final class LiveLoginVault: LoginVault {
 
   public var offersToSave: Bool { enabled && offerToSave && sync.session != nil }
 
-  private func profile() -> ViewProfile? {
-    sync.view.flatMap { Self.profile(in: $0, space: currentSpace()) }
-  }
-
   nonisolated static func profile(in view: SyncView, space: String?) -> ViewProfile? {
     view.profiles.first { $0.syncId == space } ?? view.profiles.first(where: \.isDefault) ?? view.profiles.first
   }
@@ -136,14 +132,19 @@ public final class LiveLoginVault: LoginVault {
   public func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision {
     loadState()
     guard offersToSave else { return .none }
-    let owner = profile()?.loginsOwner
-    let existing =
-      sync.view?.logins.contains { $0.owner == owner && $0.logins.contains { $0.origin == origin.value && $0.username == username } } ?? false
-    return existing ? .update : .save
+    return Self.decision(in: sync.view, space: currentSpace(), origin: origin.value, username: username)
   }
 
-  public func save(origin: LoginOrigin, username: String, password: String) async -> SaveOutcome {
-    guard offersToSave, let session = sync.session, let profile = profile(), let deviceId = sync.pairing?.deviceId else { return .failed }
+  nonisolated static func decision(in view: SyncView?, space: String?, origin: String, username: String) -> SaveDecision {
+    guard let view, let profile = profile(in: view, space: space) else { return .none }
+    let existing = logins(in: view, space: profile.syncId, origin: origin).contains { $0.login.username == username }
+    return existing ? .update(profile: profile.syncId) : .save(profile: profile.syncId)
+  }
+
+  public func save(origin: LoginOrigin, username: String, password: String, profile id: String) async -> SaveOutcome {
+    guard offersToSave, let session = sync.session, let profile = sync.view?.profiles.first(where: { $0.syncId == id }),
+      let deviceId = sync.pairing?.deviceId
+    else { return .failed }
     let entropy: Data
     do {
       entropy = try await sync.secrets.entropy(deviceId: deviceId, reason: String(localized: "Save your password"))

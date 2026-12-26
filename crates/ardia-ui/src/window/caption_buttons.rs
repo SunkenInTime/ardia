@@ -1017,10 +1017,8 @@ pub fn maximized_for_buttons(platform: Platform, window: &Window) -> bool {
     platform != Platform::Mac && window.is_maximized()
 }
 
-pub fn corner_left(
-    layout: &crate::window::layout::ChromeLayout,
-    platform: Platform,
-) -> Option<f32> {
+#[cfg(test)]
+fn corner_left(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> Option<f32> {
     let corner = layout.caption_corner?;
     let count = corner_controls_in(
         layout,
@@ -1127,13 +1125,12 @@ pub fn corner_captions(
     let first = corner_first(corner, shown.len());
     let plate = corner_plate(c.layout, shown.len()).map(|rect| {
         let radius = rect.h / 2.0;
-        div()
+        crate::sidebar::header::frame_window_drag(div())
             .debug_selector(|| "caption-corner-plate".into())
             .place_at(rect)
             .rounded(px(radius))
             .bg(c.p.card)
             .occlude()
-            .window_control_area(WindowControlArea::Drag)
             .child(crate::content::web_slot::page_hole(radius))
             .into_any_element()
     });
@@ -1403,15 +1400,6 @@ pub fn strip_peek_window_controls(
         window,
         cx,
     )
-}
-
-pub fn strip_body_right(
-    layout: &crate::window::layout::ChromeLayout,
-    platform: Platform,
-    body_right: f32,
-    pad: f32,
-) -> f32 {
-    corner_left(layout, platform).map_or(pad, |left| pad.max(body_right - left + CORNER_GAP))
 }
 
 fn draw_controls(
@@ -2207,24 +2195,15 @@ mod tests {
 
     #[test]
     fn a_peeking_horizontal_strip_makes_room_for_the_window_controls() {
-        use crate::sidebar::tab_strip::{
-            PEEK_CONTROLS_LEFT, PEEK_HEIGHT, peek_controls_first, peek_controls_room,
-        };
-        assert_eq!(peek_controls_room(0, WindowFrame::OWN), 0.0);
-        let shown = controls(Platform::Windows, false, WindowFrame::OWN).len();
-        let first = control_center(peek_controls_first(WindowFrame::OWN), 0, WindowFrame::OWN);
-        let last = control_center(
-            peek_controls_first(WindowFrame::OWN),
-            shown - 1,
-            WindowFrame::OWN,
-        );
-        assert!(first[0] - BUTTON / 2.0 >= PEEK_CONTROLS_LEFT, "{first:?}");
+        use crate::sidebar::tab_strip::peek_controls_right;
+        let _windows = Pinned::on(Platform::Windows);
+        assert_eq!(peek_controls_right(WindowFrame::OWN, &[]), 0.0);
+        let shown = controls(Platform::Windows, false, WindowFrame::OWN);
+        let last = control_center(lights::TOP_STRIP_CENTER, shown.len() - 1, WindowFrame::OWN);
         assert!(
-            last[0] + BUTTON / 2.0
-                <= PEEK_CONTROLS_LEFT + peek_controls_room(shown, WindowFrame::OWN),
+            last[0] + BUTTON / 2.0 < peek_controls_right(WindowFrame::OWN, &shown),
             "{last:?}"
         );
-        assert_eq!(first[1], PEEK_HEIGHT / 2.0);
     }
 
     fn hidden_layout(
@@ -2708,25 +2687,6 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_peek_items_stop_short_of_the_corner_caption_buttons() {
-        let _windows = Pinned::on(Platform::Windows);
-        use ardia_state::model::EffectiveLayout;
-        let layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
-        let left = corner_left(&layout, Platform::Windows).expect("a corner");
-        let body_right = layout.resting_strip_peek().right();
-        let pad = strip_body_right(&layout, Platform::Windows, body_right, 8.0);
-        assert!(
-            body_right - pad <= left - CORNER_GAP + 0.01,
-            "the strip's items end left of minimize at {left}: {}",
-            body_right - pad
-        );
-        assert_eq!(
-            strip_body_right(&layout, Platform::Mac, body_right, 8.0),
-            8.0
-        );
-    }
-
-    #[test]
     fn corner_caption_buttons_take_the_toolbar_ink_on_a_coloured_toolbar() {
         let look = crate::look::Look::new(
             &ardia_state::BrowserState::default(),
@@ -3071,20 +3031,18 @@ mod tests {
                 }
             }
         }
-        use crate::sidebar::tab_strip::{peek_controls_first, peek_controls_room};
+        use crate::sidebar::tab_strip::peek_controls_right;
         set_style(WindowButtons::Hidden);
         let hidden = (
             spot_metrics(WindowFrame::OWN),
-            peek_controls_first(WindowFrame::OWN),
-            peek_controls_room(1, WindowFrame::OWN),
+            peek_controls_right(WindowFrame::OWN, &[Control::Menu]),
             leading_overhang(Platform::Linux, Spot::Strip, WindowFrame::OWN),
         );
         set_style(WindowButtons::TrafficLights);
         assert_eq!(
             (
                 spot_metrics(titled),
-                peek_controls_first(titled),
-                peek_controls_room(1, titled),
+                peek_controls_right(titled, &[Control::Menu]),
                 leading_overhang(Platform::Linux, Spot::Strip, titled),
             ),
             hidden,

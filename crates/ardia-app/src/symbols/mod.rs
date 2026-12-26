@@ -263,6 +263,7 @@ pub fn symbol_image(request: SymbolRequest<'_>) -> Option<Arc<Image>> {
     rendered
 }
 
+#[cfg(test)]
 pub fn symbol_mask(raster: &SymbolRaster<'_>) -> Option<SymbolMask> {
     fitted_symbol_mask(raster, 1.0)
 }

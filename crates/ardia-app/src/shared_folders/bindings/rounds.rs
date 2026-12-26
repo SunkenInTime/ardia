@@ -13,6 +13,17 @@ impl SharedFolders {
         self.wake.notify_all();
     }
 
+    fn asked_to_watch(&self) -> bool {
+        let mut plan = self.plan.lock();
+        while !plan.stop {
+            if std::mem::take(&mut plan.rewatch) {
+                return true;
+            }
+            self.wake.wait(&mut plan);
+        }
+        false
+    }
+
     pub fn sync_all(&self, delay: Duration) {
         let refs: Vec<Ref> = self.folders.lock().keys().cloned().collect();
         for (profile, key) in refs {
@@ -152,10 +163,18 @@ impl SharedFolders {
                 self.set_sync(&r, SharedFolderState::Syncing);
             }
             Ok(_) => {
-                if let Some(current) = self.folders.lock().get_mut(&r) {
+                let mut changed = self.save_failed();
+                if let Some(current) = self.folders.lock().get_mut(&r)
+                    && current.base != planned.base
+                {
                     current.base = planned.base;
+                    changed = true;
                 }
-                self.save();
+                if changed {
+                    self.save();
+                } else {
+                    self.rewatch();
+                }
                 self.signatures.lock().insert(r.clone(), settled);
                 self.plan.lock().check_local_at = Some(Instant::now());
                 self.set_sync(
@@ -260,10 +279,29 @@ pub fn local_signature(s: &BrowserState, group: &GroupId, base: &[BaseEntry]) ->
 pub(super) fn run(me: Weak<SharedFolders>) {
     run_rounds(&me);
     if let Some(folders) = me.upgrade() {
-        folders.watcher.stop();
-        folders.plan.lock().running = false;
+        folders.plan.lock().syncing = Worker::Gone;
         folders.wake.notify_all();
     }
+}
+
+pub(super) fn keep_watching(me: Weak<SharedFolders>) {
+    let Some(folders) = me.upgrade() else { return };
+    let mut watched = Vec::new();
+    while folders.asked_to_watch() {
+        let paths = folders.at_the_watcher(|| folders.watch_current_folders());
+        let new: Vec<String> = paths
+            .iter()
+            .filter(|path| !watched.contains(*path))
+            .cloned()
+            .collect();
+        for (profile, key) in folders.folders_at(&new) {
+            folders.schedule(&ProfileId::new(profile.as_str()), &key, Duration::ZERO);
+        }
+        watched = paths;
+    }
+    folders.at_the_watcher(|| folders.watcher.stop());
+    folders.plan.lock().watching = Worker::Gone;
+    folders.wake.notify_all();
 }
 
 fn run_rounds(me: &Weak<SharedFolders>) {
@@ -276,11 +314,6 @@ fn run_rounds(me: &Weak<SharedFolders>) {
             drop(folders_guard);
             if plan.stop {
                 return;
-            }
-            if std::mem::take(&mut plan.rewatch) {
-                drop(plan);
-                folders.watch_current_folders();
-                continue;
             }
             if !has_folders && plan.due.is_empty() && plan.check_local_at.is_none() {
                 plan.next_poll = None;

@@ -16,6 +16,7 @@ pub mod favicons;
 pub mod firefox;
 pub mod firefox_logins;
 pub use ardia_fs::opened_file;
+pub use ardia_state::import::pulse;
 pub mod plist;
 pub mod sqlite;
 pub mod zen;
@@ -270,10 +271,6 @@ impl ImportedAddress {
     }
 }
 
-pub fn cards_wire(cards: &[ImportedCard]) -> Zeroizing<String> {
-    autofill_wire(&[], cards)
-}
-
 pub fn autofill_wire(addresses: &[ImportedAddress], cards: &[ImportedCard]) -> Zeroizing<String> {
     let places: Vec<serde_json::Value> = addresses
         .iter()
@@ -355,7 +352,9 @@ pub fn payment_cards(data: &[u8]) -> Result<Vec<ImportedCard>, String> {
 pub const PROFILE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
-    let file = file::open(path)?;
+    let opened = file::open(path);
+    pulse::beat();
+    let file = opened?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(std::io::Error::new(
@@ -367,14 +366,23 @@ pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, s
 }
 
 pub fn confirmed_absent(path: &std::path::Path) -> bool {
-    matches!(std::fs::metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    let found = std::fs::metadata(path);
+    pulse::beat();
+    matches!(found, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
 pub fn read_regular(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
     let (file, _) = open_regular(path)?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    read_opened(file, limit)
+}
+
+pub(crate) fn read_opened(file: std::fs::File, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let expected = file.metadata().map_or(0, |meta| meta.len()).min(limit);
+    let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0));
+    pulse::Beating(file)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -477,7 +485,7 @@ mod card_tests {
         );
         assert_eq!(cards[0].nickname.as_deref(), Some("Travel"));
         assert_eq!(cards[1].nickname.as_deref(), Some("Test card"));
-        assert!(cards_wire(&cards).contains("\"number\":\"4111111111111111\""));
+        assert!(autofill_wire(&[], &cards).contains("\"number\":\"4111111111111111\""));
         assert!(format!("{cards:?}").find("4111").is_none());
     }
 }

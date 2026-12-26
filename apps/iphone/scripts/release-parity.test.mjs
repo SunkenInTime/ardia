@@ -356,6 +356,20 @@ test("staging fails on a missing or empty list and a Debug build only warns", (t
   }
 });
 
+test("ARDIA_SKIP_CONTENT_RULES=1 skips optional Debug staging cleanly while Release still enforces rules", (t) => {
+  const dest = join(mkdtempSync(join(tmpdir(), "ardia-skip-")), "ContentRules");
+  t.after(() => rmSync(dirname(dest), { recursive: true, force: true }));
+  const broken = seededVendor(t, { without: ["easylist"] });
+  const env = { ...process.env, UBOL_VENDOR_DIR: broken, ARDIA_SKIP_CONTENT_RULES: "1" };
+  const skipped = spawnSync(STAGE, ["--optional", dest], { encoding: "utf8", env });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /ARDIA_SKIP_CONTENT_RULES=1/);
+  assert.equal(existsSync(dest), false);
+  const release = spawnSync(STAGE, [dest], { encoding: "utf8", env });
+  assert.notEqual(release.status, 0);
+  assert.match(release.stderr, /^error: /m);
+});
+
 test("a copy that fails midway leaves no half-written list in the bundle", (t) => {
   const bin = mkdtempSync(join(tmpdir(), "ardia-bin-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
@@ -396,6 +410,23 @@ test("the archive check wants the lists that stand for ads, trackers and cookie 
 
 test("the native release script refuses an archive without the built-in filter lists", () => {
   assert.match(readFileSync(join(IPHONE, "scripts", "release-ios"), "utf8"), /^"\$contentRules" "\$app" \|\| die /m);
+});
+
+const cacheLimits = (text) => [...text.matchAll(/COMPILATION_CACHE_LIMIT_SIZE["']?\s*[=:]\s*["']?([^\s"');]*)/g)].map(([, limit]) => limit);
+const hasUnit = (limit) => /^[1-9]\d*[MGT]$/.test(limit);
+
+test("every script and project gives Xcode's compile cache limit a unit, because a bare number is bytes and empties the cache", () => {
+  const files = execFileSync("git", ["-C", ROOT, "grep", "-l", "COMPILATION_CACHE_LIMIT_SIZE", "--", "scripts", "apps", "packages", ".github/actions", ":!*.test.*", ":!*.md"], { encoding: "utf8" }).trim().split("\n");
+  assert.ok(files.includes("apps/iphone/scripts/release-ios"));
+  const limits = files.flatMap((file) => cacheLimits(readFileSync(join(ROOT, file), "utf8")).map((limit) => ({ file, limit })));
+  assert.ok(limits.some(({ file }) => file === "apps/iphone/scripts/release-ios"));
+  assert.deepEqual(limits.filter(({ limit }) => !hasUnit(limit)), []);
+});
+
+test("the compile cache limit check reads shell, xcconfig, project and YAML settings", () => {
+  const spellings = (limit) => [`"COMPILATION_CACHE_LIMIT_SIZE=${limit}")`, `COMPILATION_CACHE_LIMIT_SIZE = ${limit}`, `COMPILATION_CACHE_LIMIT_SIZE = ${limit};`, `COMPILATION_CACHE_LIMIT_SIZE: "${limit}"`, `"COMPILATION_CACHE_LIMIT_SIZE": "${limit}"`];
+  for (const limit of ["512", "2048", "0", "", "2GB"]) assert.deepEqual(spellings(limit).flatMap(cacheLimits).map(hasUnit), Array(5).fill(false), limit);
+  for (const limit of ["2048M", "3G", "1T"]) assert.deepEqual(spellings(limit).flatMap(cacheLimits).map(hasUnit), Array(5).fill(true), limit);
 });
 
 test("the iPhone app keeps the switch that lets it draw at 120 Hz", () => {

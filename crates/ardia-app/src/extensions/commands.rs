@@ -19,6 +19,9 @@ impl AppCoordinator {
                 pinned,
             } => self.pin_extension(&window, &extension_id, pinned),
             ExtensionCommand::ClosePopup(window) => self.close_popup(&window),
+            ExtensionCommand::LimitPopupHeight { window, height } => {
+                self.limit_popup_height(&window, height);
+            }
             ExtensionCommand::FocusExtensionView(window, view) => {
                 self.focus_extension_view(&window, view);
             }

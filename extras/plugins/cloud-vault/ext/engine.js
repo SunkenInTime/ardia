@@ -1,4 +1,5 @@
 const MAX_INPUT_BYTES = 1024 * 1024;
+const MAX_OPEN_BATCH = 128;
 const MAX_ITERATIONS = 10_000_000;
 const HASHES = new Set(["SHA-1", "SHA-256", "SHA-512"]);
 
@@ -73,6 +74,26 @@ export function createEngine(crypto) {
       } catch {
         throw new Error("the envelope failed authentication");
       }
+    },
+    async openMany(args) {
+      if (!Array.isArray(args.items) || args.items.length > MAX_OPEN_BATCH) {
+        throw new Error(`items must be a list of at most ${MAX_OPEN_BATCH}`);
+      }
+      const key = await subtle.importKey("raw", decode(args.key, "key"), "AES-GCM", false, ["decrypt"]);
+      return Promise.all(
+        args.items.map(async (item) => {
+          try {
+            const opened = await subtle.decrypt(
+              { name: "AES-GCM", iv: decode(item.iv, "iv"), additionalData: decode(item.aad, "aad"), tagLength: 128 },
+              key,
+              decode(item.ciphertext, "ciphertext"),
+            );
+            return { ok: true, data: encode(opened) };
+          } catch {
+            return { ok: false, error: "the envelope failed authentication" };
+          }
+        }),
+      );
     },
     async hmac(args) {
       if (!HASHES.has(args.hash)) throw new Error("hash must be SHA-1, SHA-256 or SHA-512");

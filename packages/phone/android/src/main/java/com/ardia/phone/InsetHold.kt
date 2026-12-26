@@ -16,6 +16,9 @@ class InsetHold(private val clock: () -> Long = SystemClock::uptimeMillis) {
     private var themeBase: Configuration? = null
     private var last: Insets? = null
     private var held: Insets? = null
+    private var lastStatus: Insets? = null
+    private var heldStatus: Insets? = null
+    private var holdsStatus = false
     private var lastIme = 0
     private var heldIme = 0
     private var until = 0L
@@ -35,17 +38,22 @@ class InsetHold(private val clock: () -> Long = SystemClock::uptimeMillis) {
         val diff = before.diff(next)
         val change = "0x${Integer.toHexString(diff)}"
         when {
+            fullscreen -> lab { "inset hold: the change $change leaves fullscreen's hold on" }
             diff and ActivityInfo.CONFIG_UI_MODE != 0 && diff and LAYOUT_CHANGES == 0 -> {
                 themeBase = Configuration(before)
+                holdsStatus = false
                 hold(last, HOLD_MILLIS, "a light/dark change ($change)")
                 followsTheBar = false
                 heldIme = lastIme
             }
-            fullscreen -> lab { "inset hold: the change $change leaves fullscreen's hold on" }
-            clock() >= until -> Unit
+            clock() >= until -> {
+                holdsStatus = false
+                Unit
+            }
             diff and LAYOUT_CHANGES == 0 || onlyTheNavigationBarWindow(next) -> lab { "inset hold: the change $change leaves the hold on, ${heldMillisLeft} ms left" }
             else -> {
                 lab { "inset hold: none, the change $change moves the layout" }
+                holdsStatus = false
                 until = 0
             }
         }
@@ -60,21 +68,36 @@ class InsetHold(private val clock: () -> Long = SystemClock::uptimeMillis) {
     }
 
     fun fullscreenStarts() {
-        val bars = last
+        val bars = last?.takeIf { it != Insets.NONE }
+        val status = lastStatus?.takeIf { it != Insets.NONE }
         until = 0
-        if (bars == null || bars == Insets.NONE) return
-        held = bars
+        if (bars == null && status == null) {
+            holdsStatus = false
+            return
+        }
+        if (bars != null) held = bars
+        if (status != null) {
+            heldStatus = status
+            holdsStatus = true
+        } else {
+            holdsStatus = false
+        }
         fullscreen = true
         followsTheBar = true
         why = "fullscreen"
-        lab { "inset hold: fullscreen keeps the page's navigation bar at ${bars.bottom} px while the video covers it" }
+        lab { "inset hold: fullscreen keeps the page's navigation bar at ${bars?.bottom ?: 0} px and status bar at ${status?.top ?: 0} px while the video covers it" }
     }
 
     fun fullscreenEnds() {
         if (!fullscreen) return
         fullscreen = false
-        hold(held, RETURN_MILLIS, "leaving fullscreen")
+        val hasNav = held != null && held != Insets.NONE
+        val hasStatus = holdsStatus && heldStatus != null && heldStatus != Insets.NONE
+        if (!hasNav && !hasStatus) return
+        until = clock() + RETURN_MILLIS
+        why = "leaving fullscreen"
         followsTheBar = true
+        lab { "inset hold: leaving fullscreen holds the navigation bar's ${held?.bottom ?: 0} px and status bar's ${heldStatus?.top ?: 0} px for up to $RETURN_MILLIS ms" }
     }
 
     private fun hold(value: Insets?, millis: Long, reason: String) {
@@ -97,6 +120,17 @@ class InsetHold(private val clock: () -> Long = SystemClock::uptimeMillis) {
         }
         if (holding && raw != Insets.NONE) held = raw
         last = raw
+        return raw
+    }
+
+    fun statusBars(raw: Insets, whenShown: Insets = Insets.NONE): Insets {
+        if (!fullscreen && clock() >= until) holdsStatus = false
+        val keep = if (followsTheBar && whenShown != Insets.NONE) whenShown.also { heldStatus = it } else heldStatus
+        if (holdsStatus && holding && keep != null && (raw == Insets.NONE || fullscreen)) {
+            return keep
+        }
+        if (holdsStatus && holding && raw != Insets.NONE) heldStatus = raw
+        lastStatus = raw
         return raw
     }
 
@@ -132,10 +166,15 @@ class InsetHold(private val clock: () -> Long = SystemClock::uptimeMillis) {
             ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
                 val raw = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
                 val passed = window.navigationBars(raw, insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()))
+                val rawStatus = insets.getInsets(WindowInsetsCompat.Type.statusBars())
+                val passedStatus = window.statusBars(rawStatus, insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()))
                 view.removeCallbacks(again)
-                if (passed == raw) return@setOnApplyWindowInsetsListener insets
+                if (passed == raw && passedStatus == rawStatus) return@setOnApplyWindowInsetsListener insets
                 if (window.heldMillisLeft > 0) view.postDelayed(again, window.heldMillisLeft + 1)
-                WindowInsetsCompat.Builder(insets).setInsets(WindowInsetsCompat.Type.navigationBars(), passed).build()
+                val builder = WindowInsetsCompat.Builder(insets)
+                if (passed != raw) builder.setInsets(WindowInsetsCompat.Type.navigationBars(), passed)
+                if (passedStatus != rawStatus) builder.setInsets(WindowInsetsCompat.Type.statusBars(), passedStatus)
+                builder.build()
             }
         }
 

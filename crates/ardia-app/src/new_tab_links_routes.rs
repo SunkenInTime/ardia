@@ -892,6 +892,7 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
         Some(true),
         "an unblocked hop stays a Peek"
     );
+    f.engine.take_calls();
     f.engine.set_page(link, &blocked, false).expect("page");
     f.engine.emit(EngineEvent::UrlChanged {
         tab: link,

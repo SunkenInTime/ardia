@@ -515,7 +515,7 @@ pub(crate) mod database {
             Err(e) => return Err(format!("Couldn't read {name}: {e}")),
         };
         let mut bytes = Vec::new();
-        handle
+        crate::pulse::Beating(handle)
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| format!("Couldn't read {name}: {e}"))?;
@@ -593,7 +593,7 @@ pub(crate) mod database {
             .ok_or_else(|| format!("{name} didn't open with Dia's key"))?;
         let mut out = Vec::with_capacity(count * PAGE_SIZE);
         out.extend_from_slice(&header);
-        for n in 2..=count {
+        for n in (2..=count).inspect(|_| crate::pulse::beat()) {
             let plain = decrypt_page(pages[&n], n, key, &hmac)
                 .ok_or_else(|| format!("{name} has a page that doesn't verify"))?;
             out.extend_from_slice(&plain);
