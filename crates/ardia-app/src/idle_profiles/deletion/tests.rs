@@ -14,7 +14,6 @@ use ardia_theme::ProfileColor;
 use ardia_ui::settings::DeletedData;
 use serde_json::json;
 
-use super::super::on_disk;
 use super::{DELETE_PROFILE_DATA, container_folder};
 use crate::control_scope::ControlScope;
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
@@ -105,7 +104,7 @@ impl Computer {
         }
         assert!(store.flush(WAIT));
         for folder in ["Default", "Profile work"] {
-            std::fs::create_dir_all(computer.profile(folder)).unwrap();
+            std::fs::create_dir_all(computer.path("Chromium").join(folder)).unwrap();
         }
         for container in &computer.containers {
             std::fs::create_dir_all(computer.container(container.as_str())).unwrap();
@@ -117,10 +116,6 @@ impl Computer {
         self.disk.path().join(name)
     }
 
-    fn profile(&self, folder: &str) -> PathBuf {
-        self.path("Chromium").join(on_disk(folder))
-    }
-
     fn folder(&self) -> &'static str {
         if self.shared {
             "Profile work"
@@ -130,7 +125,9 @@ impl Computer {
     }
 
     fn container(&self, id: &str) -> PathBuf {
-        self.profile(self.folder()).join(container_folder(id))
+        self.path("Chromium")
+            .join(self.folder())
+            .join(container_folder(id))
     }
 
     fn containers_left(&self) -> usize {
@@ -144,15 +141,13 @@ impl Computer {
     }
 
     fn is_gone(&self) -> bool {
-        let folder = self.profile(self.folder());
+        let folder = self.path("Chromium").join(self.folder());
         self.containers_left() == 0 && (self.shared || !folder.exists())
     }
 
     fn open(&self) -> Arc<BrowserStore> {
         let dir = DataDir::new(self.path("Ardia"))
-            .with_profile_folders(self.path("Chromium"), |folder| {
-                on_disk(folder).to_str().unwrap().to_owned()
-            });
+            .with_profile_folders(self.path("Chromium"), |folder| folder.to_owned());
         Arc::new(BrowserStore::open(dir, LoadOptions::default()).unwrap().0)
     }
 
@@ -173,7 +168,7 @@ impl Computer {
         if let Ok(folder) = std::fs::read_to_string(&listed)
             && life.step()
         {
-            let _ = std::fs::remove_dir_all(self.profile(&folder));
+            let _ = std::fs::remove_dir_all(self.path("Chromium").join(folder));
             std::fs::remove_file(&listed).unwrap();
         }
         let engine = Arc::new(MockBrowserEngine::started());
@@ -186,7 +181,7 @@ impl Computer {
             let steps: [&dyn Fn(); 3] = [
                 &|| std::fs::write(&listed, folder).unwrap(),
                 &|| {
-                    let _ = std::fs::remove_dir_all(chromium.join(on_disk(folder)));
+                    let _ = std::fs::remove_dir_all(chromium.join(folder));
                 },
                 &|| {},
             ];
@@ -202,7 +197,7 @@ impl Computer {
         engine.set_service_handler(DELETE_CONTAINER, move |profile, args| {
             let id = args["container"].as_str().unwrap();
             if alive.step() {
-                let _ = std::fs::remove_dir_all(on_disk(profile).join(container_folder(id)));
+                let _ = std::fs::remove_dir_all(Path::new(profile).join(container_folder(id)));
                 if alive.step() {
                     return Ok(json!({}));
                 }
@@ -298,7 +293,7 @@ impl Run {
 fn check_after_a_kill(computer: &Computer, case: &str) -> bool {
     let named = computer.saved().profiles.contains_key(&side());
     assert!(!named || computer.is_whole(), "{case}: data went first");
-    assert!(computer.profile("Profile work").exists(), "{case}");
+    assert!(computer.path("Chromium/Profile work").exists(), "{case}");
     named
 }
 
@@ -590,7 +585,7 @@ fn shared_data_we_said_stays_is_kept_after_its_last_user_moves_away() {
         run.live(&life);
         assert!(!run.toasts().iter().any(|told| told.contains("“side”")));
         run.die();
-        assert!(computer.profile("Profile work").exists());
+        assert!(computer.path("Chromium/Profile work").exists());
         assert_eq!(computer.containers_left(), 0);
         let saved = computer.saved();
         assert_eq!(saved.engine_profile(&ProfileId::new("work")), "");
@@ -615,7 +610,7 @@ impl Disk {
     ];
 
     fn hold_two_spellings(self, computer: &Computer) -> bool {
-        let folder = |name: &str| computer.profile(name);
+        let folder = |name: &str| computer.path("Chromium").join(name);
         let (upper, lower) = (folder("Profile Shared"), folder("Profile shared"));
         match self {
             Self::Empty => return true,

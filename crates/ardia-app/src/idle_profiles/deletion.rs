@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ardia_engine::{BrowserEngine, EngineError, EngineProfileId};
+use ardia_engine::{BrowserEngine, EngineBackend, EngineError, EngineProfileId};
 use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::profiles::ProfileDataToDelete;
 use ardia_state::windows::ToastKind;
@@ -70,6 +70,7 @@ pub(crate) struct ProfileFolder {
 struct FolderUse {
     name: String,
     data: Option<PathBuf>,
+    backend: EngineBackend,
     current_engine: Option<EngineProfileId>,
     orphaned: Vec<(String, EngineProfileId)>,
     others: Vec<(String, Option<EngineProfileId>)>,
@@ -79,7 +80,7 @@ struct FolderUse {
 
 impl FolderUse {
     fn compare_on_disk(self) -> ProfileFolder {
-        let same = |a: &str, b: &str| same_folder_in(self.data.as_deref(), a, b);
+        let same = |a: &str, b: &str| same_folder_in(self.data.as_deref(), a, b, self.backend);
         let current = self.current_engine.map(|id| (self.name.clone(), id));
         let mut engines = Vec::from_iter(current);
         for (folder, id) in self.orphaned {
@@ -119,6 +120,7 @@ impl AppCoordinator {
             name,
             has_containers,
             said_to_stay: false,
+            backend: self.backend(),
             data: self
                 .engine()
                 .and_then(|engine| data_folder(engine.as_ref())),
@@ -385,9 +387,11 @@ impl AppCoordinator {
             let recorded = Path::new(&path)
                 .file_name()
                 .and_then(|recorded| recorded.to_str())
-                .filter(|recorded| same_folder_in(data.as_deref(), recorded, &name))
+                .filter(|recorded| {
+                    same_folder_in(data.as_deref(), recorded, &name, engine.backend())
+                })
                 .unwrap_or(&name);
-            if !is_linked_folder(data.as_deref(), recorded) {
+            if !is_linked_folder(data.as_deref(), recorded, engine.backend()) {
                 asked.push((Some(id), recorded.to_owned()));
             } else if !self.close_orphaned_engine_profile(id, engine) {
                 self.leave_to_idle_sweep(name, id);

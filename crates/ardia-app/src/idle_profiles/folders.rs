@@ -1,11 +1,9 @@
+use ardia_engine::EngineBackend;
 use ardia_state::{BrowserState, ProfileId};
 use sha2::{Digest as _, Sha256};
 
-pub(crate) fn on_disk(profile_dir: &str) -> std::path::PathBuf {
-    on_disk_for(profile_dir, ardia_platform::OsKind::current().is_windows())
-}
-
-fn on_disk_for(profile_dir: &str, windows: bool) -> std::path::PathBuf {
+pub(crate) fn on_disk(profile_dir: &str, backend: EngineBackend) -> std::path::PathBuf {
+    let windows = backend == EngineBackend::Windows;
     let path = std::path::Path::new(profile_dir);
     match path.file_name().and_then(std::ffi::OsStr::to_str) {
         Some(folder) if folder.starts_with("Profile ") => path.with_file_name(
@@ -23,8 +21,12 @@ pub(super) fn dir_identity_match(a: &std::path::Path, b: &std::path::Path) -> Op
     ardia_fs::file_id::same_target(a, b)
 }
 
-pub(super) fn is_linked_folder(data: Option<&std::path::Path>, folder: &str) -> bool {
-    data.is_some_and(|data| data.join(on_disk(folder)).is_symlink())
+pub(super) fn is_linked_folder(
+    data: Option<&std::path::Path>,
+    folder: &str,
+    backend: EngineBackend,
+) -> bool {
+    data.is_some_and(|data| data.join(on_disk(folder, backend)).is_symlink())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,14 +72,22 @@ pub(super) fn container_folder(container: &str) -> std::path::PathBuf {
         .join(format!("ardia-container-{hash}"))
 }
 
-pub(crate) fn same_folder_in(data: Option<&std::path::Path>, a: &str, b: &str) -> bool {
+pub(crate) fn same_folder_in(
+    data: Option<&std::path::Path>,
+    a: &str,
+    b: &str,
+    backend: EngineBackend,
+) -> bool {
     if a == b {
         return true;
     }
     if single_folder_component(a)
         && single_folder_component(b)
         && let Some(data) = data
-        && let Some(same) = dir_identity_match(&data.join(on_disk(a)), &data.join(on_disk(b)))
+        && let Some(same) = dir_identity_match(
+            &data.join(on_disk(a, backend)),
+            &data.join(on_disk(b, backend)),
+        )
     {
         return same;
     }
@@ -89,7 +99,8 @@ pub(crate) fn same_folder(
     b: &str,
     engine: Option<&dyn ardia_engine::BrowserEngine>,
 ) -> bool {
-    a == b || same_folder_in(engine.and_then(data_folder).as_deref(), a, b)
+    let backend = engine.map_or(EngineBackend::Mac, ardia_engine::BrowserEngine::backend);
+    a == b || same_folder_in(engine.and_then(data_folder).as_deref(), a, b, backend)
 }
 
 pub(crate) fn same_profile_folder(
@@ -104,7 +115,7 @@ pub(crate) fn same_profile_folder(
 
 #[cfg(test)]
 mod tests {
-    use super::on_disk_for;
+    use super::{EngineBackend, on_disk};
     use std::path::Path;
 
     #[test]
@@ -118,10 +129,10 @@ mod tests {
         ] {
             let dir = data.join(named);
             let dir = dir.to_str().unwrap();
-            assert_eq!(on_disk_for(dir, true), data.join(windows));
-            assert_eq!(on_disk_for(dir, false), data.join(elsewhere));
-            assert_eq!(on_disk_for(named, true), Path::new(windows));
+            assert_eq!(on_disk(dir, EngineBackend::Windows), data.join(windows));
+            assert_eq!(on_disk(dir, EngineBackend::Linux), data.join(elsewhere));
+            assert_eq!(on_disk(named, EngineBackend::Windows), Path::new(windows));
         }
-        assert_eq!(on_disk_for("", true), Path::new(""));
+        assert_eq!(on_disk("", EngineBackend::Windows), Path::new(""));
     }
 }

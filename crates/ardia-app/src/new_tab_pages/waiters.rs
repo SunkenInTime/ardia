@@ -296,6 +296,7 @@ impl AppCoordinator {
         let expected_folder =
             crate::reconcile::canonical_profile_folder(&self.store().snapshot(), profile);
         let expected_gen = self.bridge.lock().profile_generation(profile);
+        let profile_dir = crate::idle_profiles::on_disk(&profile_dir, self.backend());
         let me = self.weak();
         let profile = profile.clone();
         self.spawn(async move {
