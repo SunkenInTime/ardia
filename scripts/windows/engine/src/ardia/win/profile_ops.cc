@@ -78,9 +78,20 @@ void ProfileServiceReplied(void* context, const char* json) {
 
 }
 
-void RunProfileOp(base::DictValue args, Reply reply) {
+void RunProfileOp(base::DictValue args,
+                  const ardia::desktop::DesktopIdleProfileHooks& idle_hooks,
+                  ValueReply reply) {
+  if (std::optional<base::Value> answer =
+          ardia::desktop::DispatchDesktopIdleProfileOp(args, idle_hooks)) {
+    std::move(reply).Run(std::move(*answer));
+    return;
+  }
   PrivateSessions::Get();
-  auto shared_reply = std::make_shared<Reply>(std::move(reply));
+  auto shared_reply = std::make_shared<Reply>(base::BindOnce(
+      [](ValueReply reply, base::DictValue result) {
+        std::move(reply).Run(base::Value(std::move(result)));
+      },
+      std::move(reply)));
   ardia::desktop::DesktopProfileOpOptions options;
   options.bundled_folder = base::BindOnce(&BundledExtensionsFolder);
   options.canonical_path = base::BindRepeating(&CanonicalPath);

@@ -25,6 +25,7 @@
 #include "ardia/win/extension_view_policy.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
+#include "ardia/win/kept_pages.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
@@ -732,7 +733,7 @@ void Host::Call(const std::string& verb,
     return;
   }
   if (verb == "profile.op") {
-    RunProfileOp(std::move(args), DictReply(std::move(reply)));
+    RunProfileOp(std::move(args), IdleProfileHooks(), std::move(reply));
     return;
   }
   if (verb == "tab.op") {
@@ -880,6 +881,40 @@ void Host::CloseBrowsersOf(Profile* profile) {
 
 void Host::ForgetProfile(Profile* profile) {
   profile_names_.erase(profile);
+}
+
+bool Host::UnloadTabKeepingHistory(content::WebContents* contents) {
+  return HostsWithoutShowing(BrowserOf(contents)) &&
+         core_.UnloadTabKeepingHistory(contents);
+}
+
+bool Host::HostsWithoutShowing(Browser* browser) const {
+  auto found = browser ? hosted_.find(browser) : hosted_.end();
+  return found != hosted_.end() && found->second.shown.empty();
+}
+
+bool Host::ShowsExtensionViewOf(Profile* profile) const {
+  return std::ranges::any_of(extension_views_, [profile](const auto& entry) {
+    content::WebContents* view =
+        entry.second.view ? entry.second.view->contents() : nullptr;
+    return view && view->GetBrowserContext() == profile;
+  });
+}
+
+ardia::desktop::DesktopIdleProfileHooks Host::IdleProfileHooks() {
+  ardia::desktop::DesktopIdleProfileHooks hooks;
+  hooks.find_tab = base::BindRepeating(&Host::Find, base::Unretained(this));
+  hooks.hosts_without_showing =
+      base::BindRepeating(&Host::HostsWithoutShowing, base::Unretained(this));
+  hooks.shows_extension_view =
+      base::BindRepeating(&Host::ShowsExtensionViewOf, base::Unretained(this));
+  hooks.kept_awake = base::BindRepeating(&TabKeptBy);
+  hooks.close_browser =
+      base::BindRepeating(&Host::CloseBrowser, base::Unretained(this));
+  hooks.forget_profile =
+      base::BindRepeating(&Host::ForgetProfile, base::Unretained(this));
+  hooks.profile_directory = ProfileDirectoryMapping();
+  return hooks;
 }
 
 void Host::TabDestroyed(TabState* state) {

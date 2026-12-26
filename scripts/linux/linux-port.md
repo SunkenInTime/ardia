@@ -472,7 +472,8 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     unloads it again, which takes another full idle delay. A request that opens nothing, such as an icon, doesn't hold
     it. For one that is already being destroyed, Chromium queues the load until it is gone
     (`ProfileManager::CreateProfileAsync`), so two `Profile` objects never share a folder.
-  - Test: `engine/ardiacore-desktop/tests/test_profile_unloading.py`. Windows doesn't route these ops yet (#13142).
+  - Test: `engine/ardiacore-desktop/tests/test_profile_unloading.py`. Windows answers the same ops through
+    the same code (`scripts/windows/windows.md`).
 - **The window's active engine profile.** The Linux shell tells the host which engine profile the window shows
   (`ArdiaShell.setActiveProfile`, sent by `watchActiveProfile` in `hostWindowProfiles.ts` whenever the window's engine
   profile changes, with a sequence number so a late reply can't win). The extension toolbar, popups, side panels and

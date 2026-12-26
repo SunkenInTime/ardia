@@ -12,6 +12,7 @@
 
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_profile_unloading.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
 #include "ardia/win/tab_state.h"
@@ -66,6 +67,7 @@ class Host : public TabStripModelObserver,
   bool InAutomationWindow(content::WebContents* contents) const;
   void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
+  bool UnloadTabKeepingHistory(content::WebContents* contents);
   bool Shows(const std::string& key) const;
   bool OpensLivePage(const content::WebContents* contents) const;
   HWND VisibleParent() const;
@@ -115,6 +117,10 @@ class Host : public TabStripModelObserver,
 
   Host();
   ~Host() override;
+
+  bool HostsWithoutShowing(Browser* browser) const;
+  bool ShowsExtensionViewOf(Profile* profile) const;
+  ardia::desktop::DesktopIdleProfileHooks IdleProfileHooks();
 
   void CreateTab(base::DictValue args, HWND parent, Reply reply);
   void CreateTabInProfile(std::string key,

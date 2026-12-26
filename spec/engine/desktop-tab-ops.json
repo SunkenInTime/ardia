@@ -1455,7 +1455,7 @@
       "platforms": {
         "macos": "supported",
         "linux": "supported",
-        "windows": "tracked"
+        "windows": "supported"
       }
     },
     "wakeIfSleeping": {

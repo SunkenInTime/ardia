@@ -28,7 +28,6 @@ LINUX_ONLY_TAB_HOOKS = {
     'focus': 'Windows answers tab.call focus in Host::CallTab, where GiveKeyboard owns the HWND focus dance',
     'native_view': 'the Windows host places page HWNDs itself; a handed-out handle made the app embed it too (#6646)',
     'notify_zoom_without_change': 'Linux re-sends zoomChanged when a zoom step lands on the same level',
-    'unload_keeping_history': 'Windows does not route idle profile unloading yet (#13142)',
 }
 WINDOWS_ONLY_TAB_HOOKS = {
     'evaluate_requires_live_frame': 'Linux keeps the default and refuses a script when the page has no live frame',

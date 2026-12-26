@@ -180,6 +180,11 @@ The bullets below that name the React Native app describe what it did, for an up
   (`Host::DeleteClosedTab`, kept for Reopen Closed Tab unless it only ever showed its opening blank page). While
   quitting, only the unload step runs. The closed tab gives up its key when `tab.close` answers: nothing it does
   during its deadlines reaches the app, and the app may open a new tab under the same key at once.
+- Idle profiles unload as on Linux (`scripts/linux/linux-port.md`), through the same `ac_desktop_profile_unloading.cc`.
+  The host answers `sleepIdleProfile` and `unloadIdleProfile` in `RunProfileOp` and closes a sleeping tab in
+  `Host::UnloadTabKeepingHistory`. Each page has a `Browser` of its own here, so a profile counts as hidden once none of
+  its Browsers shows a page. The profile is looked up by its stored folder (`ProfileDirectoryMapping`), and a page stays
+  loaded for every reason `TabKeptBy` gives (`kept_pages.cc`).
 - The `ac_*` calls of `engine/chromium` build on Windows from the same sources: `series_win.py` makes the Windows
   build file from the Mac one and swaps in Windows stand-ins for the POSIX-only files (the `ardia` command's control
   calls and control file, and the user scripts policy, all off). The shared sources build as they are: paths go through

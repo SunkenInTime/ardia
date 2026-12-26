@@ -8,6 +8,7 @@
 #include "chrome/browser/devtools/devtools_window.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/performance_manager.h"
 #include "content/public/browser/ardia_live_connection.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/render_frame_host.h"
@@ -121,6 +122,15 @@ std::vector<int> KeptBy(const PageNode* page) {
     codes.push_back(kInspectedByAnotherClient);
   }
   return codes;
+}
+
+std::vector<int> TabKeptBy(content::WebContents* contents) {
+  using performance_manager::PerformanceManager;
+  if (!PerformanceManager::IsAvailable()) {
+    return {};
+  }
+  return KeptBy(
+      PerformanceManager::GetPrimaryPageNodeForWebContents(contents).get());
 }
 
 void AskBeforeDiscards() {

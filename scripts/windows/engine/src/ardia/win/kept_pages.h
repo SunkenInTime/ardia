@@ -8,6 +8,10 @@
 #include "ardia/desktop/ac_desktop_sleep_core.h"
 #include "base/auto_reset.h"
 
+namespace content {
+class WebContents;
+}
+
 namespace performance_manager {
 class PageNode;
 }
@@ -32,6 +36,7 @@ inline constexpr int kInspectedByAnotherClient =
     ardia::desktop::kDesktopKeptByDevToolsClient;
 
 std::vector<int> KeptBy(const performance_manager::PageNode* page);
+std::vector<int> TabKeptBy(content::WebContents* contents);
 
 void AskBeforeDiscards();
 

@@ -10,6 +10,7 @@ from test_shared_ops import DESKTOP, ROOT, SOURCE, STUB_HEADERS, _sanitizer_flag
 
 FIXTURES = ROOT / 'tests/fixtures'
 LINUX = ROOT.parent / 'ardiacore-linux/src/ardia/linux'
+WINDOWS = ROOT.parents[1] / 'scripts/windows/engine/src/ardia/win'
 UNLOADING = DESKTOP / 'ac_desktop_profile_unloading.cc'
 
 
@@ -63,6 +64,18 @@ class ProfileUnloadingTests(unittest.TestCase):
                       '        &LinuxAppHost::UnloadTabKeepingHistory,', host)
         self.assertIn('return HostsWithoutShowing(BrowserOf(contents)) &&\n'
                       '           core_.UnloadTabKeepingHistory(contents);', host)
+        self.assertIn('return found != hosted_.end() && found->second.shown.empty();', host)
+
+    def test_the_windows_host_finds_profiles_by_their_stored_folder_and_unloads_only_hidden_tabs(self):
+        host = (WINDOWS / 'host.cc').read_text()
+        profile_ops = (WINDOWS / 'profile_ops.cc').read_text()
+        dispatch = profile_ops[profile_ops.index('void RunProfileOp('):]
+        self.assertLess(dispatch.index('DispatchDesktopIdleProfileOp('), dispatch.index('DispatchDesktopProfileOp('))
+        self.assertIn('RunProfileOp(std::move(args), IdleProfileHooks(), std::move(reply));', host)
+        self.assertIn('hooks.profile_directory = ProfileDirectoryMapping();', host)
+        self.assertIn('return Host::Get()->UnloadTabKeepingHistory(tab);', (WINDOWS / 'tab_calls.cc').read_text())
+        self.assertIn('return HostsWithoutShowing(BrowserOf(contents)) &&\n'
+                      '         core_.UnloadTabKeepingHistory(contents);', host)
         self.assertIn('return found != hosted_.end() && found->second.shown.empty();', host)
 
 

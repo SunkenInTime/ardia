@@ -539,10 +539,14 @@ struct ParsedDesktopProfile {
   std::string directory;
   bool off_the_record = false;
 };
-inline std::optional<ParsedDesktopProfile> ParseDesktopProfile(std::string_view name, ProfileDirectoryFn = {}) {
+inline std::optional<ParsedDesktopProfile> ParseDesktopProfile(std::string_view name,
+                                                               ProfileDirectoryFn directory = {}) {
   if (name == "bad/name") return std::nullopt;
   const bool off_the_record = name.starts_with('@');
-  return ParsedDesktopProfile{std::string(off_the_record ? name.substr(1) : name), off_the_record};
+  const std::string_view original = off_the_record ? name.substr(1) : name;
+  const std::optional<std::string> stored = directory ? directory.Run(original) : std::string(original);
+  if (!stored) return std::nullopt;
+  return ParsedDesktopProfile{*stored, off_the_record};
 }
 inline base::FilePath DesktopProfilePath(ProfileManager* manager, const ParsedDesktopProfile& parsed) {
   return manager->user_data_dir().Append(base::FilePath(parsed.directory));

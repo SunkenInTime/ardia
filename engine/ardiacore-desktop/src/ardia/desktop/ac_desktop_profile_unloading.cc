@@ -234,9 +234,11 @@ base::expected<IdleProfile, std::string> IdleProfileOf(
   return idle;
 }
 
-std::optional<base::FilePath> RegularProfilePath(const base::DictValue& args) {
+std::optional<base::FilePath> RegularProfilePath(
+    const base::DictValue& args,
+    const DesktopIdleProfileHooks& hooks) {
   const std::optional<ParsedDesktopProfile> parsed =
-      ParseDesktopProfile(StringArg(args, "profile"));
+      ParseDesktopProfile(StringArg(args, "profile"), hooks.profile_directory);
   ProfileManager* manager = LoadedProfiles();
   if (!parsed || parsed->off_the_record || !manager) {
     return std::nullopt;
@@ -247,7 +249,7 @@ std::optional<base::FilePath> RegularProfilePath(const base::DictValue& args) {
 std::optional<std::string> SleepIdleProfile(
     const base::DictValue& args,
     const DesktopIdleProfileHooks& hooks) {
-  const std::optional<base::FilePath> path = RegularProfilePath(args);
+  const std::optional<base::FilePath> path = RegularProfilePath(args, hooks);
   Profile* profile =
       path ? LoadedProfiles()->GetProfileByPath(*path) : nullptr;
   if (!profile) {
@@ -294,7 +296,7 @@ std::optional<std::string> SleepIdleProfile(
 
 std::string UnloadIdleProfile(const base::DictValue& args,
                               const DesktopIdleProfileHooks& hooks) {
-  const std::optional<base::FilePath> path = RegularProfilePath(args);
+  const std::optional<base::FilePath> path = RegularProfilePath(args, hooks);
   if (!path) {
     return "busy";
   }

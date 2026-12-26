@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_profile_ops.h"
 #include "base/functional/callback.h"
 #include "base/values.h"
 
@@ -24,6 +25,7 @@ struct DesktopIdleProfileHooks {
   base::RepeatingCallback<std::vector<int>(content::WebContents*)> kept_awake;
   base::RepeatingCallback<void(Browser*)> close_browser;
   base::RepeatingCallback<void(Profile*)> forget_profile;
+  ProfileDirectoryFn profile_directory;
 };
 
 std::optional<base::Value> DispatchDesktopIdleProfileOp(

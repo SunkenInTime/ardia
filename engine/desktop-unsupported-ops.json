@@ -402,16 +402,6 @@
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
     },
-    "profile.sleepIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "The Windows host does not pass idle profile ops to DispatchDesktopIdleProfileOp yet"
-    },
-    "profile.unloadIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "The Windows host does not pass idle profile ops to DispatchDesktopIdleProfileOp yet"
-    },
     "profile.watchCastRoutes": {
       "status": "tracked",
       "issue": 13141,
@@ -587,11 +577,6 @@
     "tab.uncoverPage": {
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition overlay removal"
-    },
-    "tab.unloadKeepingHistory": {
-      "status": "tracked",
-      "issue": 12586,
-      "reason": "The Windows host sets no unload_keeping_history hook, so the shared discard answers unsupported and the app keeps the tab"
     },
     "window.extensionRequestFailed": {
       "status": "linux-only",

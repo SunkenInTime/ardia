@@ -15,6 +15,7 @@
 #include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/win/ac_calls.h"
 #include "ardia/win/autoplay.h"
+#include "ardia/win/host.h"
 #include "ardia/win/external_apps.h"
 #include "ardia/win/kept_pages.h"
 #include "ardia/win/page_links.h"
@@ -735,14 +736,11 @@ ardia::desktop::DesktopTabCallHooks BuildTabCallHooks(
                          std::move(callback));
       },
       wrap_extension_results, std::move(on_extension_browser));
-  hooks.kept_awake = base::BindRepeating([](content::WebContents* tab) {
-    if (!performance_manager::PerformanceManager::IsAvailable()) {
-      return std::vector<int>();
-    }
-    auto page = performance_manager::PerformanceManager::
-        GetPrimaryPageNodeForWebContents(tab);
-    return KeptBy(page.get());
-  });
+  hooks.kept_awake = base::BindRepeating(&TabKeptBy);
+  hooks.unload_keeping_history =
+      base::BindRepeating([](content::WebContents* tab) {
+        return Host::Get()->UnloadTabKeepingHistory(tab);
+      });
   hooks.stop_finding_clear_selection = false;
   hooks.navigation_entries_display_urls = false;
   hooks.evaluate_requires_live_frame = false;

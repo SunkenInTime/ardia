@@ -444,6 +444,25 @@ void AProfileWhoseLastTabClosesDuringTheUnloadIsWaitedFor() {
   assert(answers == 1 && woken == w.Loaded() && w.process.manager->loads == 2);
 }
 
+void AProfileKeptUnderAnotherFolderNameUnloads() {
+  World w;
+  Profile* stored = w.process.manager->Load("Ardia _57ork");
+  w.work = stored;
+  w.hooks.profile_directory = base::BindRepeating([](std::string_view name) {
+    return name == "Work" ? std::optional<std::string>("Ardia _57ork") : std::nullopt;
+  });
+  content::WebContents* page = w.Tab("page");
+  page->history_saved = true;
+  assert(w.Sleep() == "sleeping" && page->discarded);
+  assert(w.Sleep() == "ready");
+  assert(w.core.UnloadTabKeepingHistory(page));
+  assert(w.Unload() == "pending");
+  w.CloseWindows();
+  assert(!w.process.manager->GetProfileByPath(base::FilePath("/profiles/Ardia _57ork")) && w.Loaded());
+  assert(w.Unload() == "released");
+  assert(w.Ask("sleepIdleProfile", "unknown") == "profile" && w.Ask("unloadIdleProfile", "unknown") == "busy");
+}
+
 void AProfileThatNeverLeftIsNotHeld() {
   World w;
   Profile* woken = nullptr;
@@ -475,6 +494,7 @@ int main() {
   DeletingAWokenProfileLetsItGo();
   AWakeWhileTheProfileIsBeingDestroyedWaitsForIt();
   AProfileWhoseLastTabClosesDuringTheUnloadIsWaitedFor();
+  AProfileKeptUnderAnotherFolderNameUnloads();
   AProfileThatNeverLeftIsNotHeld();
   std::puts("profile unloading scenarios passed");
 }
