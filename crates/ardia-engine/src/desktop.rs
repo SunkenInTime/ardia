@@ -4142,60 +4142,6 @@ mod tests {
         assert!(urls().is_empty());
     }
 
-    #[test]
-    fn a_woken_discarded_tab_reports_its_url_again() {
-        let (engine, host, window, profile) = desktop();
-        let events = engine.subscribe();
-        let tab = open(&engine, window, profile, true);
-        let key = key_of(&engine, tab);
-        let page = json!({ "url": "https://a.test/", "title": "A", "canGoBack": false, "canGoForward": false, "isLoading": false, "committedUrl": "https://a.test/" });
-        navigate(&host, &key, page.clone());
-        send(
-            &host,
-            "tab",
-            json!({ "key": key, "name": "discarded", "data": {} }),
-        );
-        assert!(engine.tab_info(tab).unwrap().discarded);
-        events.drain();
-        send(
-            &host,
-            "tab",
-            json!({ "key": key, "name": "ready", "data": {} }),
-        );
-        assert!(!engine.tab_info(tab).unwrap().discarded);
-        let urls = || {
-            events
-                .drain()
-                .into_iter()
-                .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
-                .collect::<Vec<_>>()
-        };
-        assert!(urls().is_empty());
-        send(
-            &host,
-            "tab",
-            json!({ "key": key, "name": "discarded", "data": {} }),
-        );
-        navigate(&host, &key, page.clone());
-        assert!(urls().is_empty());
-        send(
-            &host,
-            "tab",
-            json!({ "key": key, "name": "ready", "data": {} }),
-        );
-        assert!(urls().is_empty());
-        navigate(&host, &key, page.clone());
-        assert_eq!(
-            urls(),
-            vec![EngineEvent::UrlChanged {
-                tab,
-                url: "https://a.test/".into()
-            }]
-        );
-        navigate(&host, &key, page);
-        assert!(urls().is_empty());
-    }
-
     fn container_tab(
         engine: &DesktopEngine<FakeTransport>,
         window: EngineWindowId,

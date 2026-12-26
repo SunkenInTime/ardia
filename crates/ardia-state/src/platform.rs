@@ -47,10 +47,6 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
-    pub const fn unpacks_archives_unseen(self) -> bool {
-        self.0.is_mac()
-    }
-
     pub const fn shared_folder_menus(self) -> bool {
         self.0.is_mac()
     }
