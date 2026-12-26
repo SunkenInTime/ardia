@@ -12,8 +12,8 @@ use gpui::{
 use super::a11y_scenes::tree;
 use super::motion_check::{visual, with_view, with_win};
 use super::support::{
-    Browser, CLICK_REACH, InWindow, SteppedClock, activate, advance_frames, handle_of,
-    page_holds_focus, popover, retry_frames, send_and_park, setting,
+    Browser, CLICK_REACH, SteppedClock, activate, advance_frames, handle_of, page_holds_focus,
+    popover, retry_frames, send_and_park, setting,
 };
 use super::usage_sharing::{Sharing, sharing_on};
 use crate::UiHost;
