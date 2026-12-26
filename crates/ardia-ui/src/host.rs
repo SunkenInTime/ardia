@@ -16,6 +16,8 @@ pub use dispatched_new_tab::DispatchedNewTab;
 pub use extension_command::ExtensionCommand;
 pub use window_corner::WindowCorner;
 
+pub use crate::window::capture::CaptureCommand;
+
 mod dispatched_new_tab;
 mod extension_command;
 mod window_corner;
@@ -143,18 +145,6 @@ pub enum SyncCommand {
     SetOpenTabs(bool),
     SetProfile { profile: ProfileId, on: bool },
     SetProfileTabs { profile: ProfileId, on: bool },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum CaptureCommand {
-    End(WindowId),
-    Scrolled(WindowId),
-    Refresh(WindowId),
-    Lookup {
-        window: WindowId,
-        ask: u64,
-        point: (f32, f32),
-    },
 }
 
 pub enum HostCommand {
@@ -1023,6 +1013,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         _window_id: &WindowId,
         _frame: u64,
         _area: crate::window::capture::CaptureRect,
+        _to: crate::window::capture::CaptureTo,
     ) -> bool {
         false
     }

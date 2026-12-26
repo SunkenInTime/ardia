@@ -1354,15 +1354,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn capture_command(&self, command: ardia_ui::host::CaptureCommand) {
-        use ardia_ui::host::CaptureCommand;
-        match command {
-            CaptureCommand::End(window) => self.end_capture_in(&window),
-            CaptureCommand::Scrolled(window) => self.capture_scrolled_in(&window),
-            CaptureCommand::Refresh(window) => self.refresh_capture_in(&window),
-            CaptureCommand::Lookup { window, ask, point } => {
-                self.capture_lookup_in(&window, ask, point);
-            }
-        }
+        self.capture_command_in(command);
     }
 
     fn capture_area(
@@ -1370,8 +1362,9 @@ impl UiHost for AppCoordinator {
         window_id: &WindowId,
         frame: u64,
         area: ardia_ui::window::capture::CaptureRect,
+        to: ardia_ui::window::capture::CaptureTo,
     ) -> bool {
-        self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS)
+        self.copy_shown_capture_in(window_id, frame, area, crate::capture::OF_AREAS, to)
     }
 
     fn capture_block(
@@ -1380,7 +1373,7 @@ impl UiHost for AppCoordinator {
         frame: u64,
         block: ardia_ui::window::capture::CaptureRect,
     ) -> bool {
-        self.copy_shown_capture_in(window_id, frame, block, crate::capture::OF_BLOCKS)
+        self.copy_block_in(window_id, frame, block)
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {

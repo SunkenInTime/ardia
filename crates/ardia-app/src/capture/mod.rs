@@ -1,5 +1,6 @@
 mod full_page;
 mod lookup;
+pub(crate) mod preview;
 mod save;
 mod sessions;
 mod visible_page;
@@ -9,11 +10,11 @@ use crate::platform::capture::PAGES;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_engine::{BrowserEngine, CaptureFrame, CapturedImage, Reply};
+use ardia_engine::{BrowserEngine, CaptureArea, CaptureFrame, CapturedImage, Reply};
 use ardia_state::windows::ToastKind;
 use ardia_state::{Action, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
-use ardia_ui::window::capture::{CaptureRect, CaptureShown};
+use ardia_ui::window::capture::{CaptureCommand, CaptureRect, CaptureShown, CaptureTo};
 use gpui::RenderImage;
 
 pub use save::{SAVE_FAILED, SAVED_TITLE, capture_file_name};
@@ -24,6 +25,7 @@ use crate::coordinator::AppCoordinator;
 pub const STARTED: &str = "captures_started";
 pub const OF_AREAS: &str = "captures_of_areas";
 pub const OF_BLOCKS: &str = "captures_of_blocks";
+pub const OF_VISIBLE_PAGES: &str = "captures_of_visible_pages";
 pub const CANCELLED: &str = "captures_cancelled";
 pub const FAILED: &str = "captures_failed";
 pub const SAVED: &str = "captures_saved";
@@ -34,8 +36,29 @@ pub const COPIED_SYMBOL: &str = "camera.viewfinder";
 pub const FAILED_SYMBOL: &str = "exclamationmark.triangle";
 const SETTLED_SCROLL: Duration = Duration::from_millis(150);
 
+struct Cut {
+    taken: Option<(u64, Arc<RenderImage>)>,
+    area: Option<CaptureArea>,
+}
+
 pub(crate) trait PageCapture: Sync {
-    fn takes_frames(&self) -> bool;
+    fn take_frame(
+        &self,
+        app: &AppCoordinator,
+        tab: ardia_engine::EngineTabId,
+        job: u64,
+    ) -> Reply<Option<CaptureFrame>>;
+    fn cut_frame(
+        &self,
+        app: &AppCoordinator,
+        frame: u64,
+        picture: &Arc<RenderImage>,
+        area: CaptureArea,
+        to: CaptureTo,
+    ) -> Reply<CapturedImage>;
+    fn release_frame(&self, app: &AppCoordinator, frame: u64) {
+        let _ = (app, frame);
+    }
     fn begin_copy(
         &self,
         engine: &dyn BrowserEngine,
@@ -51,7 +74,7 @@ pub(crate) trait PageCapture: Sync {
         job: u64,
     ) -> Reply<CapturedImage>;
     fn reaches_system_clipboard(&self, app: &AppCoordinator) -> bool;
-    fn forward_current_scroll(&self, app: &AppCoordinator, tab: &TabId);
+    fn forward_scroll(&self, app: &AppCoordinator, tab: &TabId, at: (f32, f32), delta: (f32, f32));
 }
 
 pub fn desktop_copy_reaches_clipboard(hidden: bool, native_wayland_host: bool) -> bool {
@@ -60,10 +83,6 @@ pub fn desktop_copy_reaches_clipboard(hidden: bool, native_wayland_host: bool) -
 
 pub fn captures_page(url: &str) -> bool {
     !url.is_empty() && !ardia_ui::pages::is_internal(url)
-}
-
-pub fn captures_frames(url: &str) -> bool {
-    PAGES.takes_frames() && captures_page(url)
 }
 
 pub fn png_size(png: &[u8]) -> Option<(u32, u32)> {
@@ -98,7 +117,7 @@ pub(crate) fn copied_message(reaches_clipboard: bool) -> &'static str {
     if reaches_clipboard { COPIED } else { KEPT }
 }
 
-fn picture_of(frame: CaptureFrame) -> Option<sessions::Taken> {
+pub(crate) fn picture_of(frame: CaptureFrame) -> Option<sessions::Taken> {
     let pixels = (frame.width, frame.height);
     let points = (frame.points_width as f32, frame.points_height as f32);
     let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
@@ -111,6 +130,33 @@ impl AppCoordinator {
         self.config.background || crate::screen_capture::background()
     }
 
+    pub(crate) fn capture_command_in(&self, command: CaptureCommand) {
+        match command {
+            CaptureCommand::End(window) => self.end_capture_in(&window),
+            CaptureCommand::Scrolled { window, at, delta } => {
+                self.capture_scrolled_in(&window, at, delta);
+            }
+            CaptureCommand::Refresh(window) => self.release_held_capture(&window),
+            CaptureCommand::Hold { window, held: true } => {
+                self.bridge.lock().capture.hold(&window, true);
+            }
+            CaptureCommand::Hold {
+                window,
+                held: false,
+            } => self.release_held_capture(&window),
+            CaptureCommand::Lookup { window, ask, point } => {
+                self.capture_lookup_in(&window, ask, point);
+            }
+            CaptureCommand::Preview { window, page } => self.preview_capture_in(&window, page),
+            CaptureCommand::Retake(window) => self.retake_capture_in(&window),
+            CaptureCommand::Deliver { window, to } => self.deliver_preview_in(&window, to),
+        }
+    }
+
+    pub(crate) fn copy_block_in(&self, window: &WindowId, shown: u64, block: CaptureRect) -> bool {
+        self.copy_shown_capture_in(window, shown, block, OF_BLOCKS, CaptureTo::Clipboard)
+    }
+
     pub(crate) fn capture_shown_in(&self, window: &WindowId) -> Option<CaptureShown> {
         self.bridge.lock().capture.shown(window)
     }
@@ -120,7 +166,7 @@ impl AppCoordinator {
         let Some(listed) = state.tab(tab.as_str()) else {
             return false;
         };
-        if !captures_frames(&listed.url)
+        if !captures_page(&listed.url)
             || self.engine_tab(tab).is_none()
             || self.bridge.lock().capture.pages.is_running(tab)
         {
@@ -136,12 +182,14 @@ impl AppCoordinator {
             return false;
         }
         ardia_telemetry::counts::add_for(consent.as_ref(), STARTED, 1);
+        self.dismiss_capture_toast(window);
         self.take_capture_frame(window);
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
         true
     }
 
-    pub(crate) fn refresh_capture_in(&self, window: &WindowId) {
+    fn release_held_capture(&self, window: &WindowId) {
+        self.bridge.lock().capture.hold(window, false);
         self.take_capture_frame(window);
     }
 
@@ -149,11 +197,11 @@ impl AppCoordinator {
         let Some((tab, attempt)) = self.bridge.lock().capture.ask_frame(window) else {
             return;
         };
-        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(&tab)) else {
+        let Some(engine_tab) = self.engine_tab(&tab) else {
             self.capture_frame_arrived(window.clone(), attempt, None);
             return;
         };
-        let reply = engine.capture_frame(engine_tab);
+        let reply = PAGES.take_frame(self, engine_tab, attempt);
         let me = self.weak();
         let window = window.clone();
         self.spawn(async move {
@@ -174,10 +222,8 @@ impl AppCoordinator {
             .capture
             .frame_arrived(&window, attempt, taken);
         outcome.released.extend(unreadable);
-        if let Some(engine) = self.engine() {
-            for frame in &outcome.released {
-                engine.release_capture(*frame);
-            }
+        for frame in &outcome.released {
+            PAGES.release_frame(self, *frame);
         }
         if let Some(consent) = outcome.failed {
             ardia_telemetry::counts::add_for(consent.as_ref(), FAILED, 1);
@@ -186,6 +232,7 @@ impl AppCoordinator {
         if outcome.again {
             self.take_capture_frame(&window);
         }
+        self.preview_visible_in(&window);
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
 
@@ -194,8 +241,8 @@ impl AppCoordinator {
             return;
         };
         ardia_telemetry::counts::add_for(ended.consent.as_ref(), CANCELLED, 1);
-        if let (Some(engine), Some(frame)) = (self.engine(), ended.frame) {
-            engine.release_capture(frame);
+        if let Some(frame) = ended.frame {
+            PAGES.release_frame(self, frame);
         }
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
@@ -206,6 +253,7 @@ impl AppCoordinator {
         shown: u64,
         rect: CaptureRect,
         copied_field: &'static str,
+        to: CaptureTo,
     ) -> bool {
         let Some(ended) = self.bridge.lock().capture.end_showing(window, shown) else {
             return false;
@@ -217,9 +265,12 @@ impl AppCoordinator {
             window,
             source,
             ended.consent,
-            ended.frame,
-            area,
+            Cut {
+                taken: ended.frame.zip(ended.picture),
+                area,
+            },
             copied_field,
+            to,
         );
         true
     }
@@ -229,36 +280,61 @@ impl AppCoordinator {
         window: &WindowId,
         source: Option<save::CaptureSource>,
         consent: crate::counted::Token,
-        frame: Option<u64>,
-        area: Option<ardia_engine::CaptureArea>,
+        Cut { taken, area }: Cut,
         copied_field: &'static str,
+        to: CaptureTo,
     ) {
-        let (Some(engine), Some(frame), Some(area)) = (self.engine(), frame, area) else {
-            if let (Some(engine), Some(frame)) = (self.engine(), frame) {
-                engine.release_capture(frame);
+        let (Some((frame, picture)), Some(area)) = (taken.clone(), area) else {
+            if let Some((frame, _)) = taken {
+                PAGES.release_frame(self, frame);
             }
             ardia_telemetry::counts::add_for(consent.as_ref(), FAILED, 1);
             self.capture_toast(window, NOT_CAPTURED.to_owned(), FAILED_SYMBOL, None);
             return;
         };
-        let reply = engine.copy_capture(frame, area);
+        let cut = PAGES.cut_frame(self, frame, &picture, area, to);
+        let me = self.weak();
+        let (released, reply) = Reply::channel();
+        self.spawn(async move {
+            let image = cut.await;
+            if let Some(me) = me.upgrade() {
+                PAGES.release_frame(&me, frame);
+            }
+            released.send(image);
+        });
+        self.finish_capture(window, source, consent, reply, copied_field, to);
+    }
+
+    fn finish_capture(
+        &self,
+        window: &WindowId,
+        source: Option<save::CaptureSource>,
+        consent: crate::counted::Token,
+        image: Reply<CapturedImage>,
+        copied_field: &'static str,
+        to: CaptureTo,
+    ) {
         let me = self.weak();
         let window = window.clone();
         self.spawn(async move {
-            let copied = reply.await;
+            let copied = image.await;
             let Some(me) = me.upgrade() else {
                 return;
             };
-            if let Some(engine) = me.engine() {
-                engine.release_capture(frame);
-            }
             match copied {
                 Ok(image) => {
                     ardia_telemetry::counts::add_for(consent.as_ref(), copied_field, 1);
                     let save = me.keep_capture(&window, source, image.png);
+                    if to == CaptureTo::File {
+                        if !save.is_some_and(|save| me.capture_toast_command(&save)) {
+                            me.capture_toast(&window, SAVE_FAILED.to_owned(), FAILED_SYMBOL, None);
+                        }
+                        return;
+                    }
+                    let copied = copied_message(PAGES.reaches_system_clipboard(&me));
                     me.capture_toast(
                         &window,
-                        format!("{COPIED}\n{} × {}", image.width, image.height),
+                        format!("{copied}\n{} × {}", image.width, image.height),
                         COPIED_SYMBOL,
                         save,
                     );
@@ -272,11 +348,11 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn capture_scrolled_in(&self, window: &WindowId) {
+    pub(crate) fn capture_scrolled_in(&self, window: &WindowId, at: (f32, f32), delta: (f32, f32)) {
         let Some(tab) = self.bridge.lock().capture.tab_of(window) else {
             return;
         };
-        PAGES.forward_current_scroll(self, &tab);
+        PAGES.forward_scroll(self, &tab, at, delta);
         let settle = self.bridge.lock().capture.note_scroll(window);
         self.take_capture_frame(window);
         let window = window.clone();
@@ -315,10 +391,25 @@ impl AppCoordinator {
         let mut toast =
             ardia_ui::popovers::toast::toast(message, ToastKind::Info, action.as_deref(), now);
         toast.icon = Some(symbol.to_owned());
+        self.bridge
+            .lock()
+            .capture
+            .told
+            .insert(window.clone(), toast.id);
         let _ = self.dispatch_quietly(Action::PushToast {
             window: window.clone(),
             toast,
         });
+    }
+
+    fn dismiss_capture_toast(&self, window: &WindowId) {
+        let told = self.bridge.lock().capture.told.remove(window);
+        if let Some(id) = told {
+            let _ = self.dispatch_quietly(Action::DismissToast {
+                window: window.clone(),
+                id,
+            });
+        }
     }
 }
 
@@ -407,20 +498,38 @@ mod tests {
     }
 
     #[test]
-    fn every_page_capture_needs_a_web_page_and_frames_need_the_adapter() {
+    fn every_page_capture_needs_a_web_page() {
         for url in ["", "ardia://history", "ardia://newtab"] {
             assert!(!super::captures_page(url));
-            assert!(!super::captures_frames(url));
         }
-        let web = "https://example.com/";
-        assert!(super::captures_page(web));
-        assert_eq!(
-            super::captures_frames(web),
-            super::PageCapture::takes_frames(&super::PAGES)
-        );
+        assert!(super::captures_page("https://example.com/"));
     }
 
     use crate::tab_lifecycle::tests::World;
+
+    #[test]
+    fn a_new_capture_clears_the_message_of_the_last_one() {
+        let world = World::new(1);
+        let window = world.app.store().snapshot().window_order[0].clone();
+        let shown = || {
+            world.app.store().snapshot().windows[&window]
+                .chrome
+                .toasts
+                .len()
+        };
+        let before = shown();
+        world.app.capture_toast(
+            &window,
+            super::COPIED.to_owned(),
+            super::COPIED_SYMBOL,
+            None,
+        );
+        assert_eq!(shown(), before + 1);
+        world.app.dismiss_capture_toast(&window);
+        assert_eq!(shown(), before);
+        world.app.dismiss_capture_toast(&window);
+        assert_eq!(shown(), before);
+    }
 
     #[test]
     fn a_closed_window_or_an_unbound_tab_ends_its_capture() {

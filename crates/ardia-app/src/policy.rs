@@ -734,10 +734,7 @@ impl AppCoordinator {
             "openInApp" => tab.is_some_and(|t| {
                 !t.profile_id.is_incognito() && self.shown_installed_app(&t.id).is_some()
             }),
-            "capture" | "captureVisiblePage" => tab.is_some_and(|t| {
-                crate::capture::captures_frames(&t.url) && self.engine_tab(&t.id).is_some()
-            }),
-            "captureFullPage" => tab.is_some_and(|t| {
+            "capture" | "captureVisiblePage" | "captureFullPage" => tab.is_some_and(|t| {
                 crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
             }),
             "back" => {

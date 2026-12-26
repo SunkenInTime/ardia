@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use ardia_engine::CaptureArea;
 use ardia_state::{TabId, WindowId};
-use ardia_ui::window::capture::{CaptureLookup, CaptureRect, CaptureShown};
+use ardia_ui::window::capture::{CaptureLookup, CapturePage, CaptureRect, CaptureShown};
 use gpui::RenderImage;
 
+use super::preview::{Preview, Ready};
 use crate::counted::Token;
 
 pub(crate) type Taken = (Arc<RenderImage>, (u32, u32), (f32, f32), u64);
@@ -17,6 +18,7 @@ pub struct Captures {
     next_scroll: u64,
     pub(crate) kept: super::save::Kept,
     pub(crate) pages: super::full_page::FullPages,
+    pub(crate) told: HashMap<WindowId, u64>,
 }
 
 struct Session {
@@ -30,6 +32,16 @@ struct Session {
     shown: Option<Shown>,
     lookup: Option<CaptureLookup>,
     world: Option<i64>,
+    preview: Option<Preview>,
+    held: bool,
+}
+
+impl Session {
+    fn settled(&self) -> Option<&Shown> {
+        self.shown
+            .as_ref()
+            .filter(|shown| !self.taking && shown.scroll == self.scrolls)
+    }
 }
 
 struct Shown {
@@ -44,6 +56,7 @@ pub struct Ended {
     pub tab: TabId,
     pub consent: Token,
     pub frame: Option<u64>,
+    pub picture: Option<Arc<RenderImage>>,
     pub pixels: (u32, u32),
     pub points: (f32, f32),
 }
@@ -100,6 +113,8 @@ impl Captures {
                 shown: None,
                 lookup: None,
                 world: None,
+                preview: None,
+                held: false,
             },
         );
         true
@@ -123,6 +138,7 @@ impl Captures {
                 .as_ref()
                 .map_or((0.0, 0.0), |shown| shown.points),
             lookup: session.lookup.clone(),
+            preview: session.preview.as_ref().map(Preview::shown),
         })
     }
 
@@ -174,6 +190,9 @@ impl Captures {
         self.next_attempt += 1;
         let attempt = self.next_attempt;
         let session = self.sessions.get_mut(window)?;
+        if session.held {
+            return None;
+        }
         if session.taking {
             session.take_again = true;
             return None;
@@ -203,6 +222,11 @@ impl Captures {
         };
         session.taking = false;
         arrival.again = std::mem::take(&mut session.take_again);
+        if session.held {
+            arrival.again = false;
+            arrival.released.extend(taken.map(|(_, _, _, frame)| frame));
+            return arrival;
+        }
         match taken {
             Some((picture, pixels, points, frame)) => {
                 if let Some(old) = session.shown.replace(Shown {
@@ -226,6 +250,12 @@ impl Captures {
             }
         }
         arrival
+    }
+
+    pub fn hold(&mut self, window: &WindowId, held: bool) {
+        if let Some(session) = self.sessions.get_mut(window) {
+            session.held = held;
+        }
     }
 
     pub fn note_scroll(&mut self, window: &WindowId) -> u64 {
@@ -254,16 +284,79 @@ impl Captures {
 
     pub fn end(&mut self, window: &WindowId) -> Option<Ended> {
         let session = self.sessions.remove(window)?;
-        let (frame, pixels, points) = session.shown.map_or((None, (0, 0), (0.0, 0.0)), |shown| {
-            (Some(shown.frame), shown.pixels, shown.points)
-        });
+        let (frame, picture, pixels, points) =
+            session
+                .shown
+                .map_or((None, None, (0, 0), (0.0, 0.0)), |shown| {
+                    (
+                        Some(shown.frame),
+                        Some(shown.picture),
+                        shown.pixels,
+                        shown.points,
+                    )
+                });
         Some(Ended {
             tab: session.tab,
             consent: session.consent,
             frame,
+            picture,
             pixels,
             points,
         })
+    }
+
+    pub fn begin_preview(&mut self, window: &WindowId, page: CapturePage) -> Option<(TabId, u64)> {
+        let session = self.sessions.get_mut(window)?;
+        if session.shown.is_none() || session.preview.is_some() {
+            return None;
+        }
+        self.next_attempt += 1;
+        session.preview = Some(Preview {
+            attempt: self.next_attempt,
+            page,
+            waits: page == CapturePage::Visible,
+            ready: None,
+        });
+        Some((session.tab.clone(), self.next_attempt))
+    }
+
+    pub fn visible_to_preview(&mut self, window: &WindowId) -> Option<(u64, Arc<RenderImage>)> {
+        let session = self.sessions.get_mut(window)?;
+        let picture = Arc::clone(&session.settled()?.picture);
+        let preview = session.preview.as_mut().filter(|preview| preview.waits)?;
+        preview.waits = false;
+        Some((preview.attempt, picture))
+    }
+
+    pub fn preview_arrived(
+        &mut self,
+        window: &WindowId,
+        attempt: u64,
+        ready: Option<Ready>,
+    ) -> Option<Token> {
+        let session = self.sessions.get_mut(window)?;
+        let preview = session
+            .preview
+            .as_mut()
+            .filter(|preview| preview.attempt == attempt && preview.ready.is_none())?;
+        match ready {
+            Some(ready) => preview.ready = Some(ready),
+            None => session.preview = None,
+        }
+        Some(session.consent.clone())
+    }
+
+    pub fn drop_preview(&mut self, window: &WindowId) -> bool {
+        self.sessions.get_mut(window).is_some_and(|session| {
+            session.held = false;
+            session.preview.take().is_some()
+        })
+    }
+
+    pub fn end_previewing(&mut self, window: &WindowId) -> Option<(Ended, &'static str, Ready)> {
+        let preview = self.sessions.get(window)?.preview.as_ref()?;
+        let (field, ready) = (preview.field(), preview.ready.clone()?);
+        Some((self.end(window)?, field, ready))
     }
 }
 
@@ -287,6 +380,135 @@ mod tests {
 
     fn taken(frame: u64) -> Option<Taken> {
         Some((picture(), (1600, 1200), (800.0, 600.0), frame))
+    }
+
+    fn ready() -> Ready {
+        Ready {
+            image: Arc::new(ardia_engine::CapturedImage {
+                width: 2,
+                height: 2,
+                png: vec![1],
+            }),
+            picture: picture(),
+        }
+    }
+
+    #[test]
+    fn only_the_newest_preview_is_shown_and_delivered() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        assert!(
+            captures
+                .begin_preview(&window(), CapturePage::Whole)
+                .is_none()
+        );
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(1));
+        let (_, first) = captures
+            .begin_preview(&window(), CapturePage::Whole)
+            .unwrap();
+        assert!(
+            captures
+                .begin_preview(&window(), CapturePage::Visible)
+                .is_none()
+        );
+        assert!(captures.end_previewing(&window()).is_none());
+        assert!(captures.drop_preview(&window()));
+        assert!(!captures.drop_preview(&window()));
+        let (_, second) = captures
+            .begin_preview(&window(), CapturePage::Visible)
+            .unwrap();
+        assert!(
+            captures
+                .preview_arrived(&window(), first, Some(ready()))
+                .is_none()
+        );
+        assert!(
+            captures
+                .preview_arrived(&window(), second, Some(ready()))
+                .is_some()
+        );
+        assert!(captures.preview_arrived(&window(), second, None).is_none());
+        let (ended, field, _) = captures.end_previewing(&window()).unwrap();
+        assert_eq!(
+            (ended.frame, field),
+            (Some(1), crate::capture::OF_VISIBLE_PAGES)
+        );
+        assert!(captures.shown(&window()).is_none());
+    }
+
+    #[test]
+    fn a_visible_preview_waits_for_the_frame_asked_after_a_retake() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(1));
+        captures.note_scroll(&window());
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        let (_, preview) = captures
+            .begin_preview(&window(), CapturePage::Visible)
+            .unwrap();
+        assert!(captures.visible_to_preview(&window()).is_none());
+        let fresh = taken(2);
+        let expected = fresh.as_ref().map(|(picture, ..)| Arc::clone(picture));
+        captures.frame_arrived(&window(), attempt, fresh);
+        let (waited, picture) = captures.visible_to_preview(&window()).unwrap();
+        assert_eq!(waited, preview);
+        assert!(Arc::ptr_eq(&picture, &expected.unwrap()));
+        assert!(captures.visible_to_preview(&window()).is_none());
+    }
+
+    #[test]
+    fn a_held_frame_stays_under_its_selection_until_it_is_let_go() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(1));
+        let (_, late) = captures.ask_frame(&window()).unwrap();
+        captures.hold(&window(), true);
+        assert_eq!(
+            captures.frame_arrived(&window(), late, taken(2)).released,
+            vec![2]
+        );
+        assert!(captures.ask_frame(&window()).is_none());
+        assert_eq!(captures.shown(&window()).unwrap().frame, 1);
+        captures.hold(&window(), false);
+        let (_, next) = captures.ask_frame(&window()).unwrap();
+        captures.hold(&window(), true);
+        let failed = captures.frame_arrived(&window(), next, None);
+        assert!(
+            failed.failed.is_none(),
+            "a selection outlives a failed frame"
+        );
+        assert_eq!(captures.shown(&window()).unwrap().frame, 1);
+    }
+
+    #[test]
+    fn a_retake_lets_go_of_a_held_frame() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(1));
+        captures
+            .begin_preview(&window(), CapturePage::Whole)
+            .unwrap();
+        captures.hold(&window(), true);
+        assert!(captures.drop_preview(&window()));
+        assert!(captures.ask_frame(&window()).is_some());
+    }
+
+    #[test]
+    fn a_preview_that_fails_goes_back_to_choosing() {
+        let mut captures = Captures::default();
+        captures.begin(&window(), &tab(), None);
+        let (_, attempt) = captures.ask_frame(&window()).unwrap();
+        captures.frame_arrived(&window(), attempt, taken(1));
+        let (_, preview) = captures
+            .begin_preview(&window(), CapturePage::Whole)
+            .unwrap();
+        assert!(captures.shown(&window()).unwrap().preview.is_some());
+        assert!(captures.preview_arrived(&window(), preview, None).is_some());
+        assert!(captures.shown(&window()).unwrap().preview.is_none());
     }
 
     #[test]

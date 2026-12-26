@@ -18,8 +18,10 @@ use crate::window::page_overlays::{
 };
 use crate::window::place_at::PlaceAt;
 
+use super::adjust::Grip;
 use super::model::{CaptureMsg, CaptureRect};
 use super::pane_points;
+use super::review::{Stage, handles};
 
 pub const CAPTURE_HINT: &str = "Drag to capture \u{b7} Esc to cancel";
 pub const CAPTURE_BLOCK_HINT_MAC: &str = "Click or drag to capture \u{b7} \u{2318}-scroll for a bigger or smaller block \u{b7} Esc to cancel";
@@ -50,6 +52,7 @@ pub struct CaptureScene {
     pub picture: Arc<RenderImage>,
     pub lens: Option<LensScene>,
     pub blocks_hint: bool,
+    pub stage: Stage,
 }
 
 fn page_px(points: f32) -> gpui::Pixels {
@@ -75,13 +78,36 @@ impl BrowserWindowView {
     ) -> AnyElement {
         let pane = scene.pane;
         let size = pane_points(pane);
+        let cursor = match (&scene.stage, self.capture.review.grip) {
+            (Stage::Preview(_), _) => CursorStyle::Arrow,
+            (Stage::Adjust { held: true, .. }, Some(Grip::Whole)) => CursorStyle::ClosedHand,
+            (Stage::Adjust { .. }, Some(grip)) => grip.cursor(),
+            _ => CursorStyle::Crosshair,
+        };
+        let controls = match scene.stage {
+            Stage::Preview(preview) => vec![self.preview_card(c, pane, preview, cx)],
+            Stage::Adjust {
+                selection,
+                label,
+                held,
+            } => {
+                let mut shown = handles(c, selection);
+                if !held {
+                    shown.push(self.selection_bar(c, selection, label, size, cx));
+                }
+                shown
+            }
+            Stage::Pick if !self.capture.reviews => vec![hint(c, scene.blocks_hint)],
+            Stage::Pick if self.capture.press.is_some_and(|press| press.dragging) => Vec::new(),
+            Stage::Pick => vec![self.start_bar(c, pane, cx)],
+        };
         div()
             .id("capture-overlay")
             .debug_selector(|| "capture-overlay".into())
             .place_at(pane)
             .overflow_hidden()
             .occlude()
-            .cursor(CursorStyle::Crosshair)
+            .cursor(cursor)
             .track_focus(self.capture.focus())
             .key_context("Capture")
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| {
@@ -100,9 +126,9 @@ impl BrowserWindowView {
                     view.capture(CaptureMsg::Cancel, window, cx)
                 }),
             )
-            .on_scroll(
-                cx.listener(|view, event: &ScrollEvent, _, cx| view.capture_scrolled(event, cx)),
-            )
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                view.capture_scrolled(pane, event, cx)
+            }))
             .on_key_down(
                 cx.listener(|view, event: &KeyDownEvent, _, cx| view.capture_key(event, cx)),
             )
@@ -126,8 +152,9 @@ impl BrowserWindowView {
                 c,
             ))
             .children(scene.lens.map(|shown| lens(c, &scene.picture, shown, size)))
-            .child(hint(c, scene.blocks_hint))
             .child(input_tracker(pane, cx))
+            .children(controls)
+            .child(crate::content::web_slot::page_cover())
             .into_any_element()
     }
 }

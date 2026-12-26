@@ -31,6 +31,7 @@ use crate::host_data::{
 use crate::pages::reader::ReaderStatus;
 use crate::window::lost_screen::{Sighting, WindowSight};
 
+mod capture;
 mod find;
 mod new_tab;
 mod plugins;
@@ -279,6 +280,15 @@ pub enum HostCall {
         area: crate::window::capture::CaptureRect,
     },
     CaptureScrolled(WindowId),
+    SaveCaptureArea {
+        window: WindowId,
+        frame: u64,
+        area: crate::window::capture::CaptureRect,
+    },
+    PreviewCapture(WindowId, crate::window::capture::CapturePage),
+    RetakeCapture(WindowId),
+    HoldCapture(WindowId, bool),
+    DeliverCapture(WindowId, crate::window::capture::CaptureTo),
     RefreshCapture(WindowId),
     CaptureLookup {
         window: WindowId,
@@ -591,15 +601,6 @@ impl MockUiHost {
     pub fn answer_capture_lookup(&self, lookup: crate::window::capture::CaptureLookup) {
         if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
             shown.lookup = Some(lookup);
-        }
-        self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
-    }
-
-    fn close_capture(&self, call: HostCall) {
-        {
-            let mut recorded = self.recorded.lock();
-            recorded.capture_shown = None;
-            recorded.calls.push(call);
         }
         self.signal.emit(HostTopics::PAGE | HostTopics::PICTURES);
     }
@@ -1466,24 +1467,7 @@ impl UiHost for MockUiHost {
     }
 
     fn capture_command(&self, command: crate::host::CaptureCommand) {
-        use crate::host::CaptureCommand;
-        match command {
-            CaptureCommand::End(window) => {
-                self.close_capture(HostCall::EndCapture(window));
-            }
-            CaptureCommand::Scrolled(window) => {
-                if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
-                    shown.current = false;
-                }
-                self.record(HostCall::CaptureScrolled(window));
-            }
-            CaptureCommand::Refresh(window) => {
-                self.record(HostCall::RefreshCapture(window));
-            }
-            CaptureCommand::Lookup { window, ask, point } => {
-                self.record(HostCall::CaptureLookup { window, ask, point });
-            }
-        }
+        self.run_capture_command(command);
     }
 
     fn capture_area(
@@ -1491,12 +1475,9 @@ impl UiHost for MockUiHost {
         window_id: &WindowId,
         frame: u64,
         area: crate::window::capture::CaptureRect,
+        to: crate::window::capture::CaptureTo,
     ) -> bool {
-        self.close_capture(HostCall::CaptureArea {
-            window: window_id.clone(),
-            frame,
-            area,
-        });
+        self.take_capture_area(window_id.clone(), frame, area, to);
         true
     }
 

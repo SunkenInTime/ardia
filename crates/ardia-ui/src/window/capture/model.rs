@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ardia_state::TabId;
+use ardia_state::{TabId, WindowId};
 
 pub const SMALLEST_DRAG: f32 = 30.0;
 pub const DRAG_SLOP: f32 = 4.0;
@@ -10,6 +10,59 @@ pub const MOST_REFRESHES: u8 = 3;
 pub enum CaptureMsg {
     Toggle,
     Cancel,
+    Preview(CapturePage),
+    Retake,
+    Deliver(CaptureTo),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapturePage {
+    Visible,
+    Whole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureTo {
+    Clipboard,
+    File,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CaptureCommand {
+    End(WindowId),
+    Scrolled {
+        window: WindowId,
+        at: (f32, f32),
+        delta: (f32, f32),
+    },
+    Refresh(WindowId),
+    Hold {
+        window: WindowId,
+        held: bool,
+    },
+    Lookup {
+        window: WindowId,
+        ask: u64,
+        point: (f32, f32),
+    },
+    Preview {
+        window: WindowId,
+        page: CapturePage,
+    },
+    Retake(WindowId),
+    Deliver {
+        window: WindowId,
+        to: CaptureTo,
+    },
+}
+
+#[derive(Clone)]
+pub enum CapturePreview {
+    Taking,
+    Ready {
+        picture: Arc<gpui::RenderImage>,
+        size: (u32, u32),
+    },
 }
 
 #[derive(Clone)]
@@ -20,6 +73,7 @@ pub struct CaptureShown {
     pub picture: Option<Arc<gpui::RenderImage>>,
     pub picture_points: (f32, f32),
     pub lookup: Option<CaptureLookup>,
+    pub preview: Option<CapturePreview>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,6 +83,15 @@ pub struct CaptureLookup {
     pub blocks: Vec<CaptureRect>,
     pub best: Option<usize>,
     pub timed_out: bool,
+}
+
+impl CapturePreview {
+    pub fn picture(&self) -> Option<&Arc<gpui::RenderImage>> {
+        match self {
+            CapturePreview::Taking => None,
+            CapturePreview::Ready { picture, .. } => Some(picture),
+        }
+    }
 }
 
 impl CaptureShown {
@@ -60,7 +123,11 @@ impl CaptureRect {
     }
 
     pub fn copies(&self) -> bool {
-        self.w > SMALLEST_DRAG && self.h > SMALLEST_DRAG
+        self.exceeds(SMALLEST_DRAG)
+    }
+
+    pub fn exceeds(&self, side: f32) -> bool {
+        self.w > side && self.h > side
     }
 
     pub fn at(point: (f32, f32)) -> CaptureRect {

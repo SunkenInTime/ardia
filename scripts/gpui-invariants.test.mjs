@@ -3255,7 +3255,6 @@ function chromeSymbols(path, code) {
 test("shared app code calls no engine function that Windows and Linux lack, unless its gap is tracked", () => {
   const tracked = {
     capture_frame: "tracked:#12460",
-    copy_capture: "tracked:#12460",
     pick_native_display_source: "desktop-only:macos-content-sharing-picker",
   };
   const defaults = withoutComments(read("crates/ardia-engine/src/lib.rs")).split(/\n    (?=fn \w+)/).slice(1)

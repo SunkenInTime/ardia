@@ -94,8 +94,10 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) -> bool {
                 ClipboardEntry::Image(image) => {
                     written |= write_image(image)?;
                     if let Some(bitmap) = bitmap {
-                        set_clipboard_bytes(bitmap, CF_DIBV5.0 as u32)?;
-                        written = true;
+                        match set_clipboard_bytes(bitmap, CF_DIBV5.0 as u32) {
+                            Ok(()) => written = true,
+                            Err(e) => log::warn!("Copied the image without a bitmap: {e}"),
+                        }
                     }
                 }
                 ClipboardEntry::ExternalPaths(_) => {}
@@ -268,8 +270,6 @@ fn bitmap_of(item: &Image) -> Option<Vec<u8>> {
     (size <= LARGEST_BITMAP).then(|| dib_v5(&picture))
 }
 
-/// `BITMAPV5HEADER` followed by bottom-up BGRA rows, which programs that only
-/// know bitmaps read. Windows derives `CF_DIB` and `CF_BITMAP` from it.
 fn dib_v5(picture: &image::RgbaImage) -> Vec<u8> {
     const HEADER: usize = 124;
     const BITFIELDS: u32 = 3;
@@ -496,6 +496,27 @@ impl Drop for LockedGlobal {
 #[cfg(test)]
 mod tests {
     use super::{OPEN_ATTEMPTS, attempt, convert_dib_to_bmp, dib_v5};
+
+    #[test]
+    fn a_picture_becomes_a_bitmap_windows_programs_can_read_back() {
+        let mut picture = image::RgbaImage::new(2, 2);
+        picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        picture.put_pixel(1, 1, image::Rgba([0, 0, 255, 128]));
+        let dib = dib_v5(&picture);
+        assert_eq!(dib.len(), 124 + 16);
+        assert_eq!(dib[0..4], 124u32.to_le_bytes());
+        assert_eq!(dib[56..60], *b"BGRs");
+        assert_eq!(dib[124 + 8..124 + 12], [0, 0, 255, 255]);
+        let mut bmp = b"BM".to_vec();
+        bmp.extend((14 + dib.len() as u32).to_le_bytes());
+        bmp.extend([0; 4]);
+        bmp.extend((14 + 124u32).to_le_bytes());
+        bmp.extend(&dib);
+        let read = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(read, picture);
+    }
 
     #[test]
     fn a_busy_clipboard_is_tried_until_it_opens_or_the_attempts_run_out() {

@@ -1,9 +1,10 @@
 use ardia_engine::{CaptureArea, CaptureFrame};
 use ardia_state::TabId;
+use ardia_ui::window::capture::CaptureTo;
 
+use super::{OF_VISIBLE_PAGES, PAGES, PageCapture as _};
 use crate::coordinator::AppCoordinator;
 
-const OF_VISIBLE_PAGES: &str = "captures_of_visible_pages";
 const NOTHING_TO_CAPTURE: &str = "this tab has no page to capture";
 const FULL_PAGE_RUNNING: &str = "a full page capture of this tab is still running";
 
@@ -27,10 +28,10 @@ impl AppCoordinator {
     pub(crate) fn capture_visible_page_in(&self, tab: &TabId) -> Result<(), String> {
         let state = self.store.snapshot();
         let listed = state.tab(tab.as_str()).ok_or("there's no tab")?;
-        if !super::captures_frames(&listed.url) {
+        if !super::captures_page(&listed.url) {
             return Err(NOTHING_TO_CAPTURE.to_owned());
         }
-        let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
+        let Some(engine_tab) = self.engine().and_then(|_| self.engine_tab(tab)) else {
             return Err(NOTHING_TO_CAPTURE.to_owned());
         };
         if self.bridge.lock().capture.pages.is_running(tab) {
@@ -46,16 +47,32 @@ impl AppCoordinator {
             profile: listed.profile_id.clone(),
             url: listed.url.clone(),
         });
-        let reply = engine.capture_frame(engine_tab);
+        let reply = PAGES.take_frame(self, engine_tab, 1);
         let me = self.weak();
         self.spawn(async move {
             let frame = reply.await.ok().flatten();
             let Some(me) = me.upgrade() else {
                 return;
             };
-            let taken = frame.as_ref().map(|frame| frame.frame).filter(|id| *id > 0);
             let area = frame.as_ref().and_then(whole_frame);
-            me.copy_capture_frame(&window, source, consent, taken, area, OF_VISIBLE_PAGES);
+            let kept = frame.as_ref().map(|frame| frame.frame).filter(|id| *id > 0);
+            let picture = frame
+                .and_then(super::picture_of)
+                .map(|(picture, ..)| picture);
+            if let Some(unreadable) = kept.filter(|_| picture.is_none()) {
+                PAGES.release_frame(&me, unreadable);
+            }
+            me.copy_capture_frame(
+                &window,
+                source,
+                consent,
+                super::Cut {
+                    taken: kept.zip(picture),
+                    area,
+                },
+                OF_VISIBLE_PAGES,
+                CaptureTo::Clipboard,
+            );
         });
         Ok(())
     }

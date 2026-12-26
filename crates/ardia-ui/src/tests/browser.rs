@@ -1767,13 +1767,13 @@ fn shifted_shortcuts_follow_active_keyboard_layout_and_exact_symbols(cx: &mut Te
     b.redraw(cx);
     super::capture::capture_calls(&b);
     b.keys(cx, "cmd-2");
-    let offered = ardia_state::commands::Command::Capture.refusal().is_none();
+    let holds_key = Platform::current().is_mac();
     let captured = !super::capture::capture_calls(&b).is_empty();
-    assert_eq!(captured, offered);
+    assert_eq!(captured, holds_key);
     assert_eq!(
         b.active() == before,
-        offered,
-        "Select Tab 2 takes the press only where Capture isn't offered"
+        holds_key,
+        "Select Tab 2 takes the press only where Capture has no default key"
     );
 
     let b = H::open(cx);

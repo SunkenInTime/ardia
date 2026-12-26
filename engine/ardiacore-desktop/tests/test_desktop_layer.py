@@ -3833,10 +3833,11 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('return NewPage(parent, profile);', page)
 
     def test_window_bounds_are_dips_on_the_screen(self):
-        bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
+        bounds = self.host[self.host.index('gfx::Rect DesktopExtensionWindows::BoundsOf('):]
         bounds = bounds[:bounds.index('\n}\n')]
-        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n    return X11WindowBoundsInScreen\(app_window\);')
-        self.assertIn('WaylandSizeInDip(found->second.size)', bounds)
+        self.assertIn('found == reports_.end() ? gfx::Size() : found->second.size', bounds)
+        linux = self.app_host[self.app_host.index('gfx::Rect BoundsOfWindow('):]
+        self.assertRegex(linux[:linux.index('\n  }\n')], r'IsRunningOnWayland\(\) \? gfx::Rect\(WaylandSizeInDip\(reported\)\)\s+: X11WindowBoundsInScreen\(app_window\);')
         self.assertIn('args.FindInt("widthDip")', self.host)
         self.assertIn('args.FindInt("heightDip")', self.host)
         x11 = (LINUX / 'ac_linux_x11_host.cc').read_text()

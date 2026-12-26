@@ -32,6 +32,10 @@ pub(super) fn capture_calls(browser: &Browser) -> Vec<HostCall> {
                     | HostCall::RefreshCapture(_)
                     | HostCall::CaptureLookup { .. }
                     | HostCall::CaptureBlock { .. }
+                    | HostCall::SaveCaptureArea { .. }
+                    | HostCall::PreviewCapture(..)
+                    | HostCall::RetakeCapture(_)
+                    | HostCall::DeliverCapture(..)
             )
         })
         .collect()
@@ -57,10 +61,12 @@ pub(super) fn offer_as(browser: &Browser, picture_points: (f32, f32), current: b
         picture: Some(picture()),
         picture_points,
         lookup: None,
+        preview: None,
     }));
 }
 
 pub(super) fn show(browser: &Browser, cx: &mut TestAppContext, picture_points: (f32, f32)) {
+    browser.update(cx, |view, _, _| view.capture.reviews = false);
     offer(browser, picture_points);
     browser.redraw(cx);
 }

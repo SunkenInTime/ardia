@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSPoint;
 
-use ardia_engine::{BrowserEngine, CapturedImage, EngineTabId, Reply};
+use ardia_engine::{
+    BrowserEngine, CaptureArea, CaptureFrame, CapturedImage, EngineError, EngineTabId, Reply,
+};
 use ardia_state::TabId;
+use ardia_ui::window::capture::CaptureTo;
+use gpui::RenderImage;
 
 use crate::capture::PageCapture;
 use crate::coordinator::AppCoordinator;
@@ -15,8 +21,39 @@ pub(crate) struct EngineCopies;
 const SCROLL_WHEEL: usize = 22;
 
 impl PageCapture for EngineCopies {
-    fn takes_frames(&self) -> bool {
-        true
+    fn take_frame(
+        &self,
+        app: &AppCoordinator,
+        tab: EngineTabId,
+        _: u64,
+    ) -> Reply<Option<CaptureFrame>> {
+        match app.engine() {
+            Some(engine) => engine.capture_frame(tab),
+            None => Reply::err(EngineError::Unsupported("capture pages without an engine")),
+        }
+    }
+
+    fn cut_frame(
+        &self,
+        app: &AppCoordinator,
+        frame: u64,
+        _: &Arc<RenderImage>,
+        area: CaptureArea,
+        to: CaptureTo,
+    ) -> Reply<CapturedImage> {
+        match (app.engine(), to) {
+            (Some(engine), CaptureTo::Clipboard) => engine.copy_capture(frame, area),
+            (Some(_), CaptureTo::File) => {
+                Reply::err(EngineError::Unsupported("save an area without copying it"))
+            }
+            (None, _) => Reply::err(EngineError::Unsupported("capture pages without an engine")),
+        }
+    }
+
+    fn release_frame(&self, app: &AppCoordinator, frame: u64) {
+        if let Some(engine) = app.engine() {
+            engine.release_capture(frame);
+        }
     }
 
     fn begin_copy(&self, engine: &dyn BrowserEngine, tab: EngineTabId, job: u64) -> bool {
@@ -46,7 +83,7 @@ impl PageCapture for EngineCopies {
         true
     }
 
-    fn forward_current_scroll(&self, app: &AppCoordinator, tab: &TabId) {
+    fn forward_scroll(&self, app: &AppCoordinator, tab: &TabId, _: (f32, f32), _: (f32, f32)) {
         forward_current_scroll(app, tab);
     }
 }

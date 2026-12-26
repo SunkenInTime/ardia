@@ -1,11 +1,14 @@
+pub mod adjust;
 pub mod blocks;
 mod hover;
 pub mod lens;
 pub mod model;
 mod overlay;
+mod review;
 
 pub use model::{
-    CaptureLookup, CaptureMsg, CapturePress, CaptureRect, CaptureShown, DRAG_SLOP, SMALLEST_DRAG,
+    CaptureCommand, CaptureLookup, CaptureMsg, CapturePage, CapturePress, CapturePreview,
+    CaptureRect, CaptureShown, CaptureTo, DRAG_SLOP, SMALLEST_DRAG,
 };
 pub use overlay::{CAPTURE_HINT, CaptureScene, LensScene, capture_block_hint_on};
 
@@ -20,6 +23,9 @@ use gpui::{
 
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::layout::Rect;
+use review::Stage;
+
+const WHEEL_LINE: f32 = 100.0 / 3.0;
 
 struct Painted {
     frame: u64,
@@ -40,6 +46,8 @@ pub struct CaptureUi {
     label: Option<String>,
     lookup_timer: Option<Task<()>>,
     clock: Option<Instant>,
+    pub(crate) reviews: bool,
+    review: review::Review,
 }
 
 impl CaptureUi {
@@ -57,10 +65,20 @@ impl CaptureUi {
             label: None,
             lookup_timer: None,
             clock: None,
+            reviews: ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .reviews_captures(),
+            review: review::Review::default(),
         }
     }
 
+    fn forget_review(&mut self) {
+        self.press = None;
+        self.review.forget();
+    }
+
     fn forget_blocks(&mut self) {
+        self.forget_review();
         self.blocks = self.blocks.fresh();
         self.lens = lens::LensSpring::default();
         self.aimed = None;
@@ -100,8 +118,17 @@ impl BrowserWindowView {
                 }
             }
             CaptureMsg::Cancel => self.end_capture(),
+            _ if shown.is_none() || self.capture.ending => {}
+            CaptureMsg::Preview(page) => {
+                self.preview_capture(page);
+                self.take_capture_focus(window, cx);
+            }
+            CaptureMsg::Retake => {
+                self.retake_capture();
+                self.take_capture_focus(window, cx);
+            }
+            CaptureMsg::Deliver(to) => self.deliver_capture(to, cx),
         }
-        let _ = window;
         cx.notify();
     }
 
@@ -124,6 +151,7 @@ impl BrowserWindowView {
             self.capture.ending = false;
             self.capture.refreshes.settled();
             self.capture.forget_blocks();
+            self.hold_preview(None, window);
             self.forget_painted(window);
             self.give_back_capture_focus(window, cx);
             return None;
@@ -133,6 +161,7 @@ impl BrowserWindowView {
             self.end_capture();
         }
         if self.capture.ending {
+            self.hold_preview(None, window);
             self.forget_painted(window);
             self.give_back_capture_focus(window, cx);
             return None;
@@ -153,6 +182,7 @@ impl BrowserWindowView {
         if !self.capture.held_focus || self.natives.holds_focus(window, cx) {
             self.take_capture_focus(window, cx);
         }
+        self.hold_preview(shown.preview.as_ref(), window);
         self.follow_frame(pane, shown.frame, fits && shown.current, window, cx);
         if let Some(lookup) = shown.lookup.as_ref() {
             let pressing = self.capture.press.is_some();
@@ -164,12 +194,25 @@ impl BrowserWindowView {
             return None;
         }
         self.paint(shown.frame, &picture, shown.picture_points, window);
-        let lens = self.place_lens(&picture, shown.picture_points, window, cx);
+        let pixels = hover::drawn_pixels(&picture);
+        let points = shown.picture_points;
+        let stage = self.capture_stage(shown.preview, fits, |selection| {
+            model::size_label(
+                selection.rect.in_frame(selection.bounds, points),
+                pixels,
+                points,
+            )
+        });
+        let lens = match stage {
+            Stage::Preview(_) => None,
+            _ => self.place_lens(&picture, points, window, cx),
+        };
         Some(CaptureScene {
             pane,
             picture,
             lens,
             blocks_hint: self.capture.blocks.outlines_blocks(),
+            stage,
         })
     }
 
@@ -237,10 +280,22 @@ impl BrowserWindowView {
     ) {
         cx.stop_propagation();
         window.prevent_default();
-        self.capture.press = Some(CapturePress::at(
-            page_point(pane, event.position),
-            pane_points(pane),
-        ));
+        if self.capture.review.previewed.is_some() {
+            return;
+        }
+        let point = page_point(pane, event.position);
+        let held = self
+            .capture
+            .review
+            .selection
+            .as_mut()
+            .is_some_and(|selection| selection.press(point, review::grip_reach()));
+        if !held {
+            if self.capture.review.selection.take().is_some() {
+                self.hold_capture(false);
+            }
+            self.capture.press = Some(CapturePress::at(point, pane_points(pane)));
+        }
         self.take_capture_focus(window, cx);
         cx.notify();
     }
@@ -251,6 +306,21 @@ impl BrowserWindowView {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
+        if let Some(selection) = self
+            .capture
+            .review
+            .selection
+            .as_mut()
+            .filter(|selection| selection.held.is_some())
+        {
+            if event.pressed_button == Some(MouseButton::Left) {
+                selection.move_to(page_point(pane, event.position));
+            } else {
+                selection.held = None;
+            }
+            cx.notify();
+            return;
+        }
         let Some(press) = self.capture.press.as_mut() else {
             return;
         };
@@ -271,6 +341,12 @@ impl BrowserWindowView {
         if event.button != MouseButton::Left {
             return;
         }
+        if let Some(selection) = self.capture.review.selection.as_mut() {
+            if selection.held.take().is_some() {
+                cx.notify();
+            }
+            return;
+        }
         let Some(mut press) = self.capture.press.take() else {
             return;
         };
@@ -281,12 +357,20 @@ impl BrowserWindowView {
             .painted
             .as_ref()
             .map(|painted| (painted.frame, painted.points));
-        if let Some(rect) = press.rect().filter(CaptureRect::copies) {
-            if let Some((frame, points)) = painted
+        let smallest = if self.capture.reviews {
+            adjust::SMALLEST_SELECTION
+        } else {
+            SMALLEST_DRAG
+        };
+        if let Some(rect) = press.rect().filter(|rect| rect.exceeds(smallest)) {
+            if self.capture.reviews {
+                self.select_capture(rect, press.bounds, false, cx);
+            } else if let Some((frame, points)) = painted
                 && self.host.capture_area(
                     &self.window_id,
                     frame,
                     rect.in_frame(press.bounds, points),
+                    CaptureTo::Clipboard,
                 )
             {
                 self.capture.ending = true;
@@ -302,8 +386,16 @@ impl BrowserWindowView {
         cx.notify();
     }
 
-    pub(crate) fn capture_scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    pub(crate) fn capture_scrolled(
+        &mut self,
+        pane: Rect,
+        event: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
         cx.stop_propagation();
+        if self.capture.review.selection.is_some() || self.capture.review.previewed.is_some() {
+            return;
+        }
         if crate::keybindings::primary_held(&event.modifiers) {
             if self.capture.press.is_some() || event.momentum_phase != ScrollPhase::None {
                 return;
@@ -327,10 +419,13 @@ impl BrowserWindowView {
             return;
         }
         self.capture.blocks.scrolled();
+        let delta = event.delta.pixel_delta(gpui::px(WHEEL_LINE));
         self.host
-            .capture_command(crate::host::CaptureCommand::Scrolled(
-                self.window_id.clone(),
-            ));
+            .capture_command(crate::host::CaptureCommand::Scrolled {
+                window: self.window_id.clone(),
+                at: page_point(pane, event.position),
+                delta: (f32::from(delta.x), f32::from(delta.y)),
+            });
         cx.notify();
     }
 }

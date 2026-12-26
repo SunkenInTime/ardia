@@ -68,14 +68,7 @@ pub fn shareable(url: &str) -> bool {
     site_origin(url).is_some()
 }
 
-fn may_copy_screenshot_with_capture(
-    state: &BrowserState,
-    tab: &TabId,
-    captures_page: bool,
-) -> bool {
-    if !captures_page {
-        return false;
-    }
+pub fn may_copy_screenshot(state: &BrowserState, tab: &TabId) -> bool {
     let Some(shown) = state.tab(tab.as_str()) else {
         return false;
     };
@@ -100,24 +93,6 @@ fn may_copy_screenshot_with_capture(
         && shareable(&shown.url)
         && ardia_state::engines::tab_engine(state, tab.as_str())
             == ardia_state::model::PageEngine::Chromium
-}
-
-pub fn may_copy_screenshot(state: &BrowserState, tab: &TabId) -> bool {
-    may_copy_screenshot_on(ardia_state::platform::Platform::current(), state, tab)
-}
-
-pub fn may_copy_screenshot_on(
-    platform: ardia_state::platform::Platform,
-    state: &BrowserState,
-    tab: &TabId,
-) -> bool {
-    may_copy_screenshot_with_capture(
-        state,
-        tab,
-        ardia_state::platform::PlatformProfile::for_os(platform)
-            .capabilities
-            .copy_screenshot(),
-    )
 }
 
 pub fn url_bar_menu(
@@ -153,6 +128,21 @@ pub fn url_bar_menu(
                 .msg(Msg::CopyScreenshot(tab.clone()))
                 .entry(),
         );
+        if ardia_state::platform::PlatformProfile::current()
+            .capabilities
+            .reviews_captures()
+        {
+            first.push(
+                MenuItem::new("capture", "Capture…")
+                    .icon(Icon::CameraViewfinder)
+                    .shortcut(hint(state, "capture"))
+                    .msg(Msg::Store(ardia_state::Action::ActivateTab {
+                        tab: tab.clone(),
+                    }))
+                    .msg(Msg::command("capture"))
+                    .entry(),
+            );
+        }
     }
     if let Some(paste) = paste {
         let (title, glyph) = match paste {
@@ -622,30 +612,15 @@ mod tests {
             titles(&url_bar_menu(state, tab, None)).contains(&"Copy Screenshot".to_owned())
         };
 
+        assert!(offered(&state, &active));
         assert_eq!(
-            offered(&state, &active),
+            titles(&url_bar_menu(&state, &active, None)).contains(&"Capture…".to_owned()),
             ardia_state::platform::PlatformProfile::current()
                 .capabilities
-                .copy_screenshot()
+                .reviews_captures()
         );
-        assert!(may_copy_screenshot_on(
-            ardia_state::platform::Platform::Mac,
-            &state,
-            &active
-        ));
-        assert!(!may_copy_screenshot_on(
-            ardia_state::platform::Platform::Windows,
-            &state,
-            &active
-        ));
-        assert!(!may_copy_screenshot_on(
-            ardia_state::platform::Platform::Linux,
-            &state,
-            &active
-        ));
-        assert!(may_copy_screenshot_with_capture(&state, &active, true));
-        assert!(!may_copy_screenshot_with_capture(&state, &active, false));
-        assert!(!may_copy_screenshot_with_capture(&state, &background, true));
+        assert!(may_copy_screenshot(&state, &active));
+        assert!(!may_copy_screenshot(&state, &background));
         assert!(!offered(&state, &background));
 
         for url in ["ardia://settings", "file:///tmp/a.html"] {
@@ -653,7 +628,7 @@ mod tests {
             let tab = Arc::make_mut(Arc::make_mut(&mut copy.tabs).get_mut(&active).unwrap());
             tab.url = url.into();
             tab.page = TabPage::loaded_at(url);
-            assert!(!may_copy_screenshot_with_capture(&copy, &active, true));
+            assert!(!may_copy_screenshot(&copy, &active));
             assert!(!offered(&copy, &active));
         }
 
@@ -661,14 +636,14 @@ mod tests {
             let mut copy = state.clone();
             Arc::make_mut(Arc::make_mut(&mut copy.tabs).get_mut(&active).unwrap()).page =
                 TabPage::IDLE;
-            assert!(!may_copy_screenshot_with_capture(&copy, &active, true));
+            assert!(!may_copy_screenshot(&copy, &active));
             assert!(!offered(&copy, &active));
         }
 
         {
             let mut copy = state.clone();
             Arc::make_mut(&mut copy.settings).engine_mode = EngineMode::Webkit;
-            assert!(!may_copy_screenshot_with_capture(&copy, &active, true));
+            assert!(!may_copy_screenshot(&copy, &active));
             assert!(!offered(&copy, &active));
         }
 
@@ -682,7 +657,7 @@ mod tests {
                 .insert(private_profile.clone(), active.clone());
             Arc::make_mut(Arc::make_mut(&mut copy.tabs).get_mut(&active).unwrap()).profile_id =
                 private_profile;
-            assert!(!may_copy_screenshot_with_capture(&copy, &active, true));
+            assert!(!may_copy_screenshot(&copy, &active));
             assert!(!offered(&copy, &active));
         }
 
@@ -690,7 +665,7 @@ mod tests {
             let mut copy = state.clone();
             Arc::make_mut(Arc::make_mut(&mut copy.windows).get_mut(&window).unwrap()).kind =
                 WindowKind::LittleArdia;
-            assert!(!may_copy_screenshot_with_capture(&copy, &active, true));
+            assert!(!may_copy_screenshot(&copy, &active));
             assert!(!offered(&copy, &active));
         }
     }
