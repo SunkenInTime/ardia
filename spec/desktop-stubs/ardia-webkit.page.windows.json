@@ -2,9 +2,11 @@
   "source": "crates/ardia-webkit/src/page/windows/mod.rs",
   "stubs": {
     "capture_history": "desktop-only:edge-history-is-saved-as-it-changes",
+    "close_left": "desktop-only:edge-draws-in-the-window-it-is-given",
     "flush_history": "desktop-only:edge-history-is-saved-as-it-changes",
     "history_save_scheduled": "desktop-only:edge-history-is-saved-as-it-changes",
     "keep_copied_history": "desktop-only:edge-history-is-saved-as-it-changes",
+    "leave": "desktop-only:edge-draws-in-the-window-it-is-given",
     "page_frame": "desktop-only:edge-draws-in-the-window-it-is-given",
     "popup_decisions_waiting": "desktop-only:edge-popups-are-answered-at-once",
     "release_retiring": "desktop-only:edge-draws-in-the-window-it-is-given",

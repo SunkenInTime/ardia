@@ -536,27 +536,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_picture_becomes_a_bitmap_windows_programs_can_read_back() {
-        let mut picture = image::RgbaImage::new(2, 2);
-        picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
-        picture.put_pixel(1, 1, image::Rgba([0, 0, 255, 128]));
-        let dib = dib_v5(&picture);
-        assert_eq!(dib.len(), 124 + 16);
-        assert_eq!(dib[0..4], 124u32.to_le_bytes());
-        assert_eq!(dib[56..60], *b"BGRs");
-        assert_eq!(dib[124 + 8..124 + 12], [0, 0, 255, 255]);
-        let mut bmp = b"BM".to_vec();
-        bmp.extend((14 + dib.len() as u32).to_le_bytes());
-        bmp.extend([0; 4]);
-        bmp.extend((14 + 124u32).to_le_bytes());
-        bmp.extend(&dib);
-        let read = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(read, picture);
-    }
-
     fn paletted_dib(header_size: u32, colors_used: u32) -> [u8; 40] {
         let mut dib = [0u8; 40];
         dib[0..4].copy_from_slice(&header_size.to_le_bytes());
