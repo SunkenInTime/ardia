@@ -2645,7 +2645,7 @@ void Host::EmitToApp(std::string_view topic, base::DictValue payload) {
 BrowserWindowInterface* Host::OpenEmptyPage(uint64_t app_window,
                                             Profile* profile) {
   const HWND parent = ParentOfId(app_window);
-  if (browser_shutdown::HasShutdownStarted() || !profile || !parent ||
+  if (IsQuitting() || !profile || !parent ||
       !::IsWindow(parent) || !attached_windows_.contains(parent)) {
     return nullptr;
   }
