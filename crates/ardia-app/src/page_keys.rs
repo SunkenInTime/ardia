@@ -4,7 +4,6 @@ use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
@@ -18,9 +17,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, MF_ENABLED, MF_GRAYED, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW,
     SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW,
     SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR,
-    WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_MOUSEMOVE, WM_NCDESTROY, WM_NULL,
-    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CAPTION, WS_MAXIMIZE,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME, WindowFromPoint,
+    WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_NCDESTROY, WM_NULL, WM_SYSCHAR,
+    WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CAPTION, WS_MAXIMIZE,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -703,30 +702,6 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     }
 }
 
-fn page_hover(seen: &MSG) {
-    thread_local! {
-        static LAST: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
-    }
-    let leaving = seen.message == WM_MOUSELEAVE;
-    if leaving {
-        LAST.set(std::ptr::null_mut());
-    } else if LAST.replace(seen.hwnd) == seen.hwnd {
-        return;
-    }
-    let Some(owner) = hosted_page_owner(seen.hwnd) else {
-        return;
-    };
-    if leaving {
-        let next = unsafe { WindowFromPoint(seen.pt) };
-        if next == owner as HWND || hosted_page_owner(next) == Some(owner) {
-            return;
-        }
-    }
-    let _ = with_hosted_page(seen, owner, |view, position, window, cx| {
-        view.hosted_page_hover((!leaving).then_some(position), window, cx);
-    });
-}
-
 fn with_hosted_page<R>(
     seen: &MSG,
     owner: isize,
@@ -804,9 +779,6 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
-        if matches!(seen.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
-            page_hover(&seen);
-        }
         if gestures::consume(&seen) || crate::page_window_drag::consume(&seen, header_spot) {
             unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, 0) };
         }

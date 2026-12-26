@@ -135,46 +135,6 @@ fn the_hovered_pane_alone_shows_its_handle(cx: &mut TestAppContext, patch: Setti
 }
 
 #[gpui::test]
-fn hosted_page_entry_moves_the_controls_without_activating_or_clicking_a_pane(
-    cx: &mut TestAppContext,
-) {
-    let _clock = SteppedClock::start();
-    let (browser, first, second) = toolbarless_split(cx, "addressBar", "sidebar");
-    cx.set_shades_foreign_windows(browser.handle.into(), true);
-    let before = browser.active();
-    for index in [Some(1), Some(0), None] {
-        let position = index.map(|i| pane_centre(&browser, cx, i));
-        browser.update(cx, |view, window, cx| {
-            view.hosted_page_hover(position, window, cx)
-        });
-        browser.redraw(cx);
-        if let Some(position) = position {
-            cx.in_window(browser.handle.into(), |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
-                        position,
-                        pressed_button: None,
-                        modifiers: Modifiers::none(),
-                    }),
-                    cx,
-                );
-            });
-        }
-        browser.settle_split_motion(cx);
-        for (i, tab) in [&first, &second].into_iter().enumerate() {
-            assert_eq!(
-                on_screen(&browser, cx, "pane-handle", tab),
-                Some(i) == index
-            );
-            if Some(i) == index {
-                assert_handle_hole(&browser, cx, tab);
-            }
-        }
-        assert_eq!(browser.active(), before);
-    }
-}
-
-#[gpui::test]
 fn with_the_address_bar_in_the_sidebar_a_hovered_split_pane_shows_its_handle(
     cx: &mut TestAppContext,
 ) {
