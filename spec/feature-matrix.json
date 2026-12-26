@@ -912,14 +912,11 @@
     },
     "openLinksInApps": {
       "macos": "implemented",
-      "windows": "tracked:#13143",
-      "linux": "tracked:#13143",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "implemented",
       "android": "implemented",
-      "mobileKey": "browsing.appLinks",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_APP_SHIMS"
-      ]
+      "mobileKey": "browsing.appLinks"
     },
     "openLinksInLittleArdia": {
       "macos": "implemented",
