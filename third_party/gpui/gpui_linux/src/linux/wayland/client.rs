@@ -1611,6 +1611,7 @@ impl WaylandClientStatePtr {
             }
         }
         self.follow_current_seat(qh);
+        let mut cancelled = None;
         let mut state = client.borrow_mut();
         if let Some(seat) = change.keyboard_from {
             state.text_input = state
@@ -1632,18 +1633,18 @@ impl WaylandClientStatePtr {
                 .gesture_manager
                 .as_ref()
                 .map(|manager| manager.get_pinch_gesture(&pointer, qh, ()));
-            let cancel = state
+            cancelled = state
                 .cancel_touchpad()
                 .zip(state.mouse_focused_window.clone());
             state.reset_pointer_scroll();
             state.wl_pointer = Some(pointer);
-            if let Some((cancel, window)) = cancel {
-                drop(state);
-                window.handle_input(cancel);
-            }
         }
         if let Some(seat) = change.touch_from {
             state.wl_touch = Some(seat.get_touch(qh, ()));
+        }
+        drop(state);
+        if let Some((cancel, window)) = cancelled {
+            window.handle_input(cancel);
         }
     }
 
