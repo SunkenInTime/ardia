@@ -714,7 +714,7 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
     const std::optional<int> command = OptionalIntArg(args, "command");
     bool ran = false;
     if (command) {
-      if (*command == IDC_INSTALL_PWA) {
+      if (*command == IDC_INSTALL_PWA || *command == IDC_OPEN_IN_PWA_WINDOW) {
         if (Browser* browser = DesktopHostCore::BrowserOf(contents)) {
           TabStripModel* model = browser->GetTabStripModel();
           const int index = model->GetIndexOfWebContents(contents);
