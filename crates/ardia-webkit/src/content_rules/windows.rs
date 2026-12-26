@@ -27,6 +27,11 @@ const NEW_BLOCKER_WAIT_MS: u32 = 0;
 mod hosts;
 use hosts::guard_with_hosts;
 
+#[path = "windows/saves.rs"]
+mod saves;
+
+static SAVES: saves::Saves = saves::Saves::new();
+
 type Then = Box<dyn FnOnce()>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -170,20 +175,22 @@ fn save_record() {
     let Some(record) = record else {
         return;
     };
+    let save = SAVES.begin();
     off_the_main_thread(
         "edge-blocker-save",
         move || {
             let Ok(data) = serde_json::to_vec(&installed) else {
                 return;
             };
-            let partial = record.with_extension("partial");
-            if std::fs::write(&partial, data).is_ok() && std::fs::rename(&partial, &record).is_err()
-            {
-                let _ = std::fs::remove_file(&partial);
-            }
+            save.write(&record, &data);
         },
         |_| {},
     );
+}
+
+pub fn unfinished_saves()
+-> impl FnOnce(std::time::Instant) -> ardia_state::settled::Settled + Send + 'static {
+    |deadline| SAVES.settle_by(deadline)
 }
 
 pub fn settings_changed(info: Value) {
