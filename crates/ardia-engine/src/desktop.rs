@@ -5798,6 +5798,39 @@ mod tests {
     }
 
     #[test]
+    fn a_popup_keeps_every_side_its_page_gave_and_stays_a_popup_without_the_rest() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let source = open(&engine, window, profile, true);
+        let sides = [("x", 5.0), ("y", 6.0), ("width", 400.0), ("height", 300.0)];
+        for given in 0..16 {
+            let given = |side: usize| (given >> side & 1 == 1).then_some(sides[side].1);
+            let popup: serde_json::Map<String, Value> = (0..4)
+                .filter_map(|side| Some((sides[side].0.to_owned(), json!(given(side)?))))
+                .collect();
+            events.drain();
+            send(
+                &host,
+                "tab.opened",
+                json!({
+                    "adopt": "offered:20", "url": "", "foreground": true, "window": true,
+                    "profile": "", "opener": key_of(&engine, source), "popup": popup, "parent": "0"
+                }),
+            );
+            let Some(EngineEvent::TabOffered { offer }) = events.drain().pop() else {
+                panic!("the pop-up was offered");
+            };
+            let kept = offer.popup.expect("it is still a pop-up");
+            assert_eq!(
+                [kept.x, kept.y, kept.width, kept.height],
+                [given(0), given(1), given(2), given(3)]
+            );
+            assert_eq!(adopted_disposition(&offer), "popup");
+            engine.refuse_offer("offered:20").unwrap();
+        }
+    }
+
+    #[test]
     fn an_adopted_offer_keeps_the_disposition_of_the_link_that_opened_it() {
         let offer = |foreground: bool, opener: Option<EngineTabId>| TabOffer {
             foreground,

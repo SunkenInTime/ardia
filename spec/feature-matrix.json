@@ -1014,7 +1014,7 @@
     "popupsOpenAsTabs": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "implemented",
+      "linux": "tracked:#7167",
       "iphone": "tracked:#11987",
       "android": "tracked:#11987"
     },

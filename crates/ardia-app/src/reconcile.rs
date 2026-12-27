@@ -740,9 +740,7 @@ impl AppCoordinator {
                             },
                         });
                     }
-                    log::info!(
-                        "a private page couldn't move to its private window, so it reloads there"
-                    );
+                    log::info!("a page couldn't move to its own window, so it reloads there");
                     self.bridge.lock().closing_tabs.insert(stray);
                     let _ = engine.close_now(stray);
                     self.mark_dirty();
