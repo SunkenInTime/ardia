@@ -16,6 +16,7 @@ impl std::fmt::Debug for PhraseText {
 pub enum SyncAction {
     TurnOn {
         folder: String,
+        data_shown: bool,
     },
     EnterPhrase {
         folder: String,

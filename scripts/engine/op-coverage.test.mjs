@@ -34,6 +34,18 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
     "offers a key the app didn't use to extensions; on macOS the engine owns the window and sees every key itself",
   ],
   [
+    "window.extensionWindow",
+    "tells an extension which Browsers make up an Ardia window; on macOS a Chromium window already is one",
+  ],
+  [
+    "window.extensionWindowClosing",
+    "says an Ardia window closes as a whole before its tabs do; on macOS Chromium closes the window itself",
+  ],
+  [
+    "window.extensionRequestFailed",
+    "refuses a tab or window request the engine sent the app; on macOS Chromium carries those out itself",
+  ],
+  [
     "profile.clearBrowsingData",
     "macOS calls the ac_browsing_data_clear service behind it directly",
   ],
@@ -481,6 +493,17 @@ const CONTAINER_PROFILE_OPS = new Set(["container_clear", "container_delete"]);
 const isTabCallOnlyOp = (op, routing) =>
   TAB_CALL_ONLY_TAB_OPS.has(op) || routing.tabMethodMap.has(op) || routing.directTabCallMap.has(op);
 
+function extensionWindowOps(windowOpBody) {
+  if (!windowOpBody.includes("extension_windows_.HandleWindowOp(")) return new Map();
+  const source = stripComments(read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_extension_windows.cc"));
+  const handler = braceBlock(
+    source,
+    /DesktopExtensionWindows::HandleWindowOp\([^)]*\)\s*\{/,
+    "DesktopExtensionWindows::HandleWindowOp",
+  );
+  return parseIfOps(handler, "op");
+}
+
 function extractLinuxHandledOps(routing, shared) {
   const apiMatch = read("engine/ardiacore-linux/src/ardia/linux/public/ardia_engine_api.h").match(
     /#define\s+ARDIA_ENGINE_API_VERSION\s+(\d+)/,
@@ -506,7 +529,7 @@ function extractLinuxHandledOps(routing, shared) {
   const engineOps = parseIfOps(engineOpBody, "op");
   const windowOpBody = braceBlock(host, /void DispatchWindowOp\([^)]*\)\s*\{/, "Linux DispatchWindowOp");
   const windowOps = parseIfOps(windowOpBody, "op");
-  for (const op of extensionWindowOps(windowOpBody)) windowOps.set(op, { hookReqs: [] });
+  for (const [op, meta] of extensionWindowOps(windowOpBody)) windowOps.set(op, meta);
   const profileBody = braceBlock(host, /void DispatchProfileOp\([^)]*\)\s*\{/, "Linux DispatchProfileOp");
   const tabOpBody = braceBlock(host, /void DispatchTabOp\([^)]*\)\s*\{/, "Linux DispatchTabOp");
   const tabCallBody = braceBlock(host, /void DispatchTabCall\([^)]*\)\s*\{/, "Linux DispatchTabCall");
@@ -738,7 +761,7 @@ function extractWindowsHandledOps(routing, shared) {
         "Windows WindowOp",
       );
       for (const op of parseIfOps(body, "op").keys()) handled.add(`window.${op}`);
-      for (const op of extensionWindowOps(body)) handled.add(`window.${op}`);
+      for (const op of extensionWindowOps(body).keys()) handled.add(`window.${op}`);
       if (body.includes("DispatchDesktopWindowOp(")) {
         for (const op of shared.windowOps.keys()) handled.add(`window.${op}`);
       }

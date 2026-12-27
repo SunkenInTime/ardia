@@ -1,4 +1,5 @@
 use ardia_state::actions::{Action, NewTab};
+use ardia_state::pin_share::page_tab_of;
 use ardia_state::{TabId, WindowId};
 use serde_json::{Value, json};
 
@@ -69,6 +70,21 @@ impl AppCoordinator {
         self.answer_control_with_activation(connection, method, params, Default::default())
     }
 
+    pub(crate) fn control_takes(
+        &self,
+        connection: u64,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), ControlError> {
+        if !params.is_null() && !params.is_object() {
+            return Err(ControlError::new(
+                "bad_request",
+                "params must be an object.",
+            ));
+        }
+        self.control_admits(connection, method)
+    }
+
     pub(crate) fn answer_control_with_activation(
         &self,
         connection: u64,
@@ -76,14 +92,8 @@ impl AppCoordinator {
         params: &Value,
         activation: ardia_engine::LinkActivation,
     ) -> Result<Value, ControlError> {
-        if !params.is_null() && !params.is_object() {
-            return Err(ControlError::new(
-                "bad_request",
-                "params must be an object.",
-            ));
-        }
         let _span = ardia_profile::span(ardia_profile::Span::ControlHandler);
-        self.control_admits(connection, method)?;
+        self.control_takes(connection, method, params)?;
         match method {
             "hello" => {
                 let version = crate::cli::current_app_version();
@@ -328,13 +338,15 @@ impl AppCoordinator {
                     input,
                 })
                 .map_err(|e| ControlError::new("failed", e.to_string()))?;
-                Ok(json!({ "tab": tab.as_str() }))
+                let shown = page_tab_of(&self.store().snapshot(), &tab);
+                Ok(json!({ "tab": shown.as_str() }))
             }
             "activate_tab" => {
                 let tab = self.control_tab(params)?;
                 self.dispatch_action(Action::ActivateTab { tab: tab.clone() })
                     .map_err(|e| ControlError::new("failed", e.to_string()))?;
-                Ok(json!({ "tab": tab.as_str() }))
+                let shown = page_tab_of(&self.store().snapshot(), &tab);
+                Ok(json!({ "tab": shown.as_str() }))
             }
             "close_tab" => {
                 let tab = self.control_tab(params)?;
@@ -470,31 +482,6 @@ pub mod wire;
 pub(crate) static TEARDOWNS: crate::control_scope::PerScope<u32> =
     crate::control_scope::PerScope::new();
 
-#[cfg(any(windows, test))]
-pub(crate) fn claim_first_instance<T>(
-    mut create: impl FnMut() -> std::io::Result<T>,
-    mut exists: impl FnMut() -> bool,
-) -> std::io::Result<T> {
-    const FIRST_INSTANCE_TRIES: usize = 3;
-    let mut refused = None;
-    for _ in 0..FIRST_INSTANCE_TRIES {
-        match create() {
-            Ok(made) => return Ok(made),
-            Err(problem) if problem.kind() == std::io::ErrorKind::PermissionDenied => {
-                if exists() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::AddrInUse,
-                        "another Ardia is serving this control pipe",
-                    ));
-                }
-                refused = Some(problem);
-            }
-            Err(problem) => return Err(problem),
-        }
-    }
-    Err(refused.unwrap_or_else(|| std::io::Error::other("the control pipe couldn't be created")))
-}
-
 pub(crate) fn join_unless_current(thread: std::thread::JoinHandle<()>) -> bool {
     if thread.thread().id() == std::thread::current().id() {
         drop(thread);
@@ -511,65 +498,6 @@ pub mod socket;
 #[cfg(unix)]
 #[path = "ipc/unix/mod.rs"]
 pub mod socket;
-
-#[cfg(test)]
-mod first_instance_tests {
-    use std::io;
-
-    fn denied() -> io::Error {
-        io::Error::from(io::ErrorKind::PermissionDenied)
-    }
-
-    #[test]
-    fn a_pipe_held_by_another_server_is_a_retryable_conflict() {
-        let made: io::Result<()> = super::claim_first_instance(|| Err(denied()), || true);
-        assert_eq!(made.unwrap_err().kind(), io::ErrorKind::AddrInUse);
-    }
-
-    #[test]
-    fn a_pipe_freed_between_the_create_and_the_check_is_claimed_on_the_next_try() {
-        let mut tries = 0;
-        let made = super::claim_first_instance(
-            || {
-                tries += 1;
-                if tries == 1 { Err(denied()) } else { Ok(tries) }
-            },
-            || false,
-        );
-        assert_eq!(made.unwrap(), 2);
-    }
-
-    #[test]
-    fn a_persistent_permission_problem_without_a_pipe_stays_final() {
-        let mut tries = 0;
-        let made: io::Result<()> = super::claim_first_instance(
-            || {
-                tries += 1;
-                Err(denied())
-            },
-            || false,
-        );
-        assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(tries, 3);
-        let other: io::Result<()> =
-            super::claim_first_instance(|| Err(io::Error::from(io::ErrorKind::NotFound)), || true);
-        assert_eq!(other.unwrap_err().kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn a_name_whose_only_instance_is_taken_is_a_conflict_on_the_first_try() {
-        let mut tries = 0;
-        let made: io::Result<()> = super::claim_first_instance(
-            || {
-                tries += 1;
-                Err(io::Error::from(io::ErrorKind::AddrInUse))
-            },
-            || false,
-        );
-        assert_eq!(made.unwrap_err().kind(), io::ErrorKind::AddrInUse);
-        assert_eq!(tries, 1);
-    }
-}
 
 #[cfg(test)]
 mod join_tests {

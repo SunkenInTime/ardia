@@ -8,6 +8,7 @@ pub mod destination;
 pub mod engines;
 pub mod extras;
 pub mod fitted_menu;
+pub mod front_window;
 pub mod general_subpages;
 pub mod indicator_previews;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub mod reveal_targets;
 pub mod rows;
 mod search_field;
 pub mod section_telemetry;
+mod secure_dns;
 pub(crate) mod shortcut_rows;
 mod slots;
 pub mod strip_mode_previews;
@@ -39,6 +41,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::shortcuts::{Key, Modifiers, Platform, Shortcut};
 use ardia_state::{Action, BrowserState, Interest, Topics};
 use ardia_theme::layout::lights;
@@ -95,7 +98,7 @@ pub const SETTINGS_SIZE: [f32; 2] = [900., 660.];
 pub const SETTINGS_MIN_SIZE: [f32; 2] = [720.0, 480.0];
 
 pub fn shortcut_of(keystroke: &Keystroke) -> Option<Shortcut> {
-    shortcut_of_on(Platform::current(), keystroke)
+    shortcut_of_on(PlatformProfile::current().platform, keystroke)
 }
 
 pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Shortcut> {
@@ -133,19 +136,12 @@ pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Short
     if !(m.platform || m.control || m.alt || function_key) {
         return None;
     }
-    let (control, command) = if platform.is_mac() {
-        (m.control, m.platform)
-    } else {
-        (m.platform, m.control)
-    };
+    let pressed = keybindings::pressed_modifiers_on(platform, &m);
     Some(Shortcut::new(
         key,
         Modifiers {
-            control,
-            option: m.alt,
-            shift: m.shift,
-            command,
-            function: m.function && !function_key,
+            function: pressed.function && !function_key,
+            ..pressed
         },
     ))
 }
@@ -228,6 +224,7 @@ pub struct SettingsWindowView {
     pub(crate) container_name: Entity<TextInput>,
     pub(crate) container_sheet: Option<containers::ContainerSheet>,
     pub(crate) people: Entity<crate::profiles::layer::PeopleLayer>,
+    dns: secure_dns::Editor,
     pub(crate) new_tab_url: Entity<TextInput>,
     pub(crate) new_tab_typed: String,
     new_tab_saved: Option<String>,
@@ -285,27 +282,20 @@ impl SettingsWindowView {
                 .tab_to_next()
                 .labelled("Close unused tabs after")
         });
+        let dns = secure_dns::Editor::new(cx);
         let new_tab_url = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Custom address")
         });
         let rename_input = cx.new(|cx| TextInput::new("Profile name", cx).tab_to_next());
         let container_name = cx.new(|cx| TextInput::new("Container name", cx).tab_to_next());
         let site_input = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Site")
         });
         let style = Self::input_style(&look);
-        search.update(cx, |input, cx| input.set_style(style, cx));
-        shortcut_search.update(cx, |input, cx| input.set_style(style, cx));
-        profile_name.update(cx, |input, cx| input.set_style(style, cx));
-        sheet_amount.update(cx, |input, cx| input.set_style(style, cx));
-        new_tab_url.update(cx, |input, cx| input.set_style(style, cx));
-        rename_input.update(cx, |input, cx| input.set_style(style, cx));
-        container_name.update(cx, |input, cx| input.set_style(style, cx));
-        site_input.update(cx, |input, cx| input.set_style(style, cx));
         let automations = automations::Automations::new(style, window, cx);
         let extras = extras::Extras::new(style, window, cx);
         let people = cx.new(|_| {
@@ -336,6 +326,7 @@ impl SettingsWindowView {
             cx.subscribe_in(&shortcut_search, window, Self::on_shortcut_search),
             cx.subscribe_in(&profile_name, window, Self::on_profile_name),
             cx.subscribe_in(&sheet_amount, window, Self::on_sheet_amount),
+            cx.subscribe_in(&dns.input, window, Self::dns_input),
             cx.subscribe_in(&new_tab_url, window, Self::on_new_tab_url),
             cx.subscribe_in(&rename_input, window, Self::on_rename_input),
             cx.subscribe_in(&container_name, window, Self::on_container_name),
@@ -367,6 +358,8 @@ impl SettingsWindowView {
                     this.close_menus_left_open(window, cx);
                 } else {
                     this.refresh_system(cx);
+                    this.dns_action("read", cx);
+                    this.recheck(this.sub.detail.as_ref());
                 }
                 this.sync(Topics::ALL, window, cx)
             }),
@@ -456,6 +449,7 @@ impl SettingsWindowView {
             container_name,
             container_sheet: None,
             people,
+            dns,
             new_tab_url,
             new_tab_typed: String::new(),
             new_tab_saved: None,
@@ -488,6 +482,7 @@ impl SettingsWindowView {
             _host: host_link,
             _subscriptions: subscriptions,
         };
+        view.sync_input_styles(cx);
         view.sync_app_appearance(cx);
         view.backdrop.aim(
             sidebar_material(view.look.backdrop(crate::window::looks_active(window))),
@@ -496,6 +491,7 @@ impl SettingsWindowView {
         );
         view.backdrop.apply(window, motion_clock::now());
         view.refresh_system(cx);
+        view.dns_action("read", cx);
         sync_sheets::start(&mut view, cx);
         window.focus(&view.focus, cx);
         if let Some(destination) = requested {
@@ -848,7 +844,8 @@ impl SettingsWindowView {
 
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = reveal_targets::stand_in(id, &self.state);
-        let Some(row) = reveal_targets::target(id, &self.state.settings, &self.system) else {
+        let system = self.rows_system();
+        let Some(row) = reveal_targets::target(id, &self.state.settings, &system) else {
             return;
         };
         let destination = subpages::Preferences::for_row(row).map(subpages::Detail::Preferences);
@@ -867,7 +864,7 @@ impl SettingsWindowView {
         self.flash = Some(row.id);
         self.flash_at = Some(flash_at);
         if let Some(index) =
-            panes::block_index(&self.state.settings, &self.system, row.pane, row.id)
+            panes::block_index(&self.state.settings, &self.rows_system(), row.pane, row.id)
         {
             let room = reveal_highlight::reveal_outset();
             self.scroll.scroll_to_item_with_insets(
@@ -904,22 +901,19 @@ impl SettingsWindowView {
     fn sync_input_styles(&self, cx: &mut Context<Self>) {
         let style = Self::input_style(&self.look);
         let field_style = crate::primitives::text_input::text_field_style(&self.look);
-        self.search
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.shortcut_search
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.profile_name
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.sheet_amount
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.new_tab_url
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.rename_input
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.container_name
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.site_input
-            .update(cx, |input, cx| input.set_style(style, cx));
+        for input in [
+            &self.search,
+            &self.shortcut_search,
+            &self.profile_name,
+            &self.sheet_amount,
+            &self.dns.input,
+            &self.new_tab_url,
+            &self.rename_input,
+            &self.container_name,
+            &self.site_input,
+        ] {
+            input.update(cx, |input, cx| input.set_style(style, cx));
+        }
         self.automations.set_style(style, cx);
         self.extras.set_style(style, cx);
         self.sub.set_style(field_style, cx);
@@ -1058,11 +1052,12 @@ impl SettingsWindowView {
                 keep_on_top: crate::window::offers_keep_on_top_button(cx),
             },
             top_tabs: Some(self.shows_top_tabs()),
+            search_controlled: None,
         };
     }
 
     fn shows_top_tabs(&self) -> bool {
-        panes::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
+        front_window::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
     }
 
     fn sync(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
@@ -1151,11 +1146,7 @@ impl SettingsWindowView {
                 } else if let Some(row) =
                     panes::result_rows(self).get(self.selected_result.saturating_sub(keys.len()))
                 {
-                    note_search_reveal(
-                        true,
-                        self.selected_result,
-                        !row.shown_in(&self.state.settings, &self.system),
-                    );
+                    note_search_reveal(true, self.selected_result, !self.shows_row(row));
                     self.preview_task = None;
                     self.reveal(row.id, cx);
                 }
@@ -1616,8 +1607,7 @@ impl SettingsWindowView {
         match event {
             InputEvent::Changed { .. } => {
                 self.shortcut_query = input.read(cx).text().to_owned();
-                let typed_keys =
-                    Shortcut::parse_search(&self.shortcut_query, Platform::current()).is_some();
+                let typed_keys = Shortcut::current_search(&self.shortcut_query).is_some();
                 if typed_keys {
                     let empty = panes::shortcut_entries(self).is_empty();
                     count_when_settled(self, cx, "shortcuts_key_searches_typed", empty);
@@ -1792,7 +1782,7 @@ impl SettingsWindowView {
                 return;
             };
             cx.stop_propagation();
-            let keys = shortcut.format(Platform::current());
+            let keys = shortcut.current_format();
             let _ = view.update(cx, |view, cx| {
                 view.key_searching = false;
                 view.interceptor = None;
@@ -1911,6 +1901,7 @@ impl SettingsWindowView {
                     cx.notify();
                 }
             }
+            other if other.starts_with(secure_dns::PREFIX) => self.dns_command(other, window, cx),
             other if other.starts_with(containers::COMMAND_PREFIX) => {
                 self.run_container_command(other, window, cx)
             }
@@ -2079,8 +2070,7 @@ impl SettingsWindowView {
                 if !self.query.trim().is_empty()
                     && let Some(rank) = panes::result_rows(self).iter().position(|row| row.id == id)
                 {
-                    let shown =
-                        panes::result_rows(self)[rank].shown_in(&self.state.settings, &self.system);
+                    let shown = self.shows_row(panes::result_rows(self)[rank]);
                     note_search_reveal(false, rank + panes::key_hits(self).len(), !shown);
                 }
                 self.preview_task = None;
@@ -2315,10 +2305,10 @@ impl SettingsWindowView {
         let handle = crate::primitives::virtual_list::scroll_handle(RESULTS_LIST);
         if hits.is_empty() && key_hits.is_empty() {
             handle.set_offset(gpui::point(px(0.), px(0.)));
-            let detail = match Shortcut::parse_search(&self.query, Platform::current()) {
+            let detail = match Shortcut::current_search(&self.query) {
                 Some(combo) => crate::i18n::tf(
                     "No command or setting uses {keys}.",
-                    &[("keys", &combo.format(Platform::current()))],
+                    &[("keys", &combo.current_format())],
                 ),
                 None => crate::i18n::tf(
                     "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
@@ -2406,7 +2396,7 @@ impl SettingsWindowView {
             } else {
                 row.pane.label().to_owned()
             };
-            let needs = (!row.shown_in(settings, &self.system) && !row.needs.is_empty())
+            let needs = (!row.shown_in(settings, &self.rows_system()) && !row.needs.is_empty())
                 .then(|| crate::primitives::fade_label::without_orphan(crate::i18n::t(row.needs)));
             div()
                 .debug_selector(move || format!("settings-result:{}", row.id))

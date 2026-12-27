@@ -29,7 +29,7 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_passwords_reveal",
     "ac_passwords_update",
 ];
-pub const DESKTOP_SECRET_SERVICES: &[&str] = &["ac_tab_resolve_password"];
+pub const DESKTOP_SECRET_SERVICES: &[&str] = &["ac_secure_dns", "ac_tab_resolve_password"];
 pub const SECRET_REPLY_ERRORS: &[&str] = &[
     "Chrome didn't save the change",
     "Could not change the password",

@@ -264,9 +264,11 @@ FLATPAK_IMPORT_FOLDERS = (
     'xdg-config/vivaldi', 'xdg-config/vivaldi-snapshot', 'xdg-config/opera', 'xdg-config/net.imput.helium',
     'xdg-config/mozilla/firefox', 'xdg-config/zen', '~/.mozilla/firefox', '~/.librewolf', '~/.zen',
     '~/.var/app/com.google.Chrome/config/google-chrome', '~/.var/app/org.chromium.Chromium/config/chromium',
-    '~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser', '~/.var/app/org.mozilla.firefox/.mozilla/firefox',
+    '~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser', '~/.var/app/com.opera.Opera/config/opera',
+    '~/.var/app/org.mozilla.firefox/.mozilla/firefox',
     '~/.var/app/org.mozilla.firefox/config/mozilla/firefox', '~/.var/app/app.zen_browser.zen/.zen',
     '~/.var/app/app.zen_browser.zen/config/zen', '~/snap/chromium/common/chromium', '~/snap/firefox/common/.mozilla/firefox',
+    '~/snap/opera/current/.config/opera',
 )
 
 
@@ -277,7 +279,7 @@ def deb_version(version):
 
 
 MAIN_DESKTOP_ENTRY = ('[Desktop Entry]\nType=Application\nName=Ardia\nExec=ardia %U\nIcon=ardia\nTerminal=false\n'
-                      'Categories=Network;WebBrowser;\nMimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;\n'
+                      'Categories=Network;WebBrowser;\nMimeType=text/html;application/pdf;x-scheme-handler/http;x-scheme-handler/https;\n'
                       'StartupWMClass=ardia\n')
 WINDOW_CLASSES = {'ardia-little': 'Little Ardia', 'ardia-settings': 'Ardia Settings', 'ardia-import': 'Ardia Import'}
 

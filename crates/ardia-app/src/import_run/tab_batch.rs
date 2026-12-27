@@ -2,6 +2,17 @@ use ardia_state::duplicate_tabs::{PageKey, same_page_key};
 
 use super::*;
 
+#[derive(Debug, Default)]
+pub(crate) struct TabCounts {
+    pub open: usize,
+    pub pinned: usize,
+    pub favorites: usize,
+}
+
+fn pinned_among(tabs: &[(usize, &IncomingTab, bool)]) -> usize {
+    tabs.iter().filter(|(_, tab, _)| tab.pin.is_some()).count()
+}
+
 impl AppCoordinator {
     pub(crate) fn import_tab_list(
         &self,
@@ -25,7 +36,7 @@ impl AppCoordinator {
         if usable.is_empty() {
             return Vec::new();
         }
-        let Some(window) = self.window_for_tabs(profile, usable.len()) else {
+        let Some(window) = self.window_for_tabs(profile, &usable) else {
             return Vec::new();
         };
         self.insert_import_tabs(
@@ -140,7 +151,9 @@ impl AppCoordinator {
         })
         .flatten();
         let wanted = usable.len();
+        let wanted_pinned = pinned_among(&usable);
         let mut made = Vec::with_capacity(wanted);
+        let mut pinned = 0;
         let result = self.store.dispatch_batch_with(|tx| {
             let mut loose = Vec::new();
             let mut panes: Vec<(String, Vec<ardia_state::TabId>)> = Vec::new();
@@ -189,6 +202,7 @@ impl AppCoordinator {
                         None => panes.push((split.clone(), vec![id.clone()])),
                     }
                 }
+                pinned += usize::from(tab.pin.is_some());
                 made.push((index, id));
             }
             if !made.is_empty() {
@@ -222,25 +236,35 @@ impl AppCoordinator {
         if let Err(error) = result {
             log::warn!("import batch failed: {error}");
             made.clear();
+            pinned = 0;
         }
-        self.count_lost_tabs(wanted - made.len());
+        {
+            let counts = &mut self.bridge.lock().import_tabs_made;
+            counts.open += made.len() - pinned;
+            counts.pinned += pinned;
+        }
+        let lost_pinned = wanted_pinned - pinned;
+        self.count_lost_tabs(wanted - made.len() - lost_pinned, lost_pinned);
         made
     }
 
     pub(crate) fn window_for_tabs(
         &self,
         profile: &ProfileId,
-        tabs: usize,
+        tabs: &[(usize, &IncomingTab, bool)],
     ) -> Option<ardia_state::WindowId> {
         let window = self.import_window(profile);
         if window.is_none() {
-            self.count_lost_tabs(tabs);
+            let pinned = pinned_among(tabs);
+            self.count_lost_tabs(tabs.len() - pinned, pinned);
         }
         window
     }
 
-    pub(super) fn count_lost_tabs(&self, lost: usize) {
-        self.bridge.lock().import_tabs_lost += lost;
+    pub(super) fn count_lost_tabs(&self, open: usize, pinned: usize) {
+        let lost = &mut self.bridge.lock().import_tabs_lost;
+        lost.open += open;
+        lost.pinned += pinned;
     }
 
     #[cfg(test)]

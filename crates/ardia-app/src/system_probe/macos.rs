@@ -5,7 +5,9 @@ use objc2::{class, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-pub const SETTINGS_CAN_CHANGE_SYSTEM: bool = true;
+pub fn settings_can_change_system() -> bool {
+    true
+}
 
 pub fn login_item_supported() -> bool {
     true
@@ -47,44 +49,63 @@ pub fn is_default_browser() -> bool {
     }
 }
 
-pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
-    let Some(app) = bundle_url() else {
-        return done();
-    };
-    let done = std::sync::Arc::new(parking_lot::Mutex::new(Some(
-        Box::new(done) as Box<dyn FnOnce() + Send>
-    )));
-    let finish = move || {
-        if let Some(done) = done.lock().take() {
-            done();
-        }
-    };
-    let secure_app = app.clone();
-    let carried = crate::counted::carried();
-    let then_https: block2::RcBlock<dyn Fn(*mut AnyObject)> = block2::RcBlock::new(
-        move |error: *mut AnyObject| {
-            let _counting = carried.enter();
-            if !error.is_null() {
-                return finish();
-            }
-            let finish = finish.clone();
-            let carried = crate::counted::carried();
-            let finished: block2::RcBlock<dyn Fn(*mut AnyObject)> =
-                block2::RcBlock::new(move |_: *mut AnyObject| {
-                    let _counting = carried.enter();
-                    finish()
-                });
-            let workspace = NSWorkspace::sharedWorkspace();
-            let scheme = NSString::from_str("https");
-            let _: () = unsafe {
-                msg_send![&*workspace, setDefaultApplicationAtURL: &*secure_app, toOpenURLsWithScheme: &*scheme, completionHandler: &*finished]
-            };
-        },
+pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
+    let consent = ardia_telemetry::counts::consent_in_scope();
+    request_default(
+        bundle_url(),
+        set_scheme,
+        || ardia_telemetry::counts::add_for(consent.as_ref(), "default_browser_prompts_opened", 1),
+        crate::system_probe::reprobe_default_browser,
+        done,
     );
+}
+
+type Completion = Box<dyn FnOnce(bool) + Send>;
+
+fn request_default<T: Clone + Send + 'static>(
+    app: Option<T>,
+    dispatch: impl Fn(T, &'static str, Completion) + Clone + Send + 'static,
+    opened: impl FnOnce(),
+    probe: impl FnOnce() -> bool + Send + 'static,
+    done: impl FnOnce(bool) + Send + 'static,
+) {
+    let finish = move |succeeded| {
+        let is_default = probe();
+        done(succeeded && is_default);
+    };
+    let Some(app) = app else {
+        return finish(false);
+    };
+    let secure = dispatch.clone();
+    dispatch(
+        app.clone(),
+        "http",
+        Box::new(move |success| {
+            if success {
+                secure(app, "https", Box::new(finish));
+            } else {
+                finish(false);
+            }
+        }),
+    );
+    opened();
+}
+
+fn set_scheme(app: Retained<NSURL>, scheme: &str, done: Completion) {
+    let done = parking_lot::Mutex::new(Some(done));
+    let carried = crate::counted::carried();
+    let finished: block2::RcBlock<dyn Fn(*mut AnyObject)> =
+        block2::RcBlock::new(move |error: *mut AnyObject| {
+            let _counting = carried.enter();
+            let complete = done.lock().take();
+            if let Some(complete) = complete {
+                complete(error.is_null());
+            }
+        });
     let workspace = NSWorkspace::sharedWorkspace();
-    let scheme = NSString::from_str("http");
+    let scheme = NSString::from_str(scheme);
     let _: () = unsafe {
-        msg_send![&*workspace, setDefaultApplicationAtURL: &*app, toOpenURLsWithScheme: &*scheme, completionHandler: &*then_https]
+        msg_send![&*workspace, setDefaultApplicationAtURL: &*app, toOpenURLsWithScheme: &*scheme, completionHandler: &*finished]
     };
 }
 
@@ -129,4 +150,44 @@ pub fn set_open_at_login(on: bool) -> bool {
         unsafe { msg_send![&*service, unregisterAndReturnError: &mut error] }
     };
     done
+}
+
+#[test]
+fn default_browser_counts_one_submission_and_only_a_confirmed_success() {
+    for bundled in [false, true] {
+        for (http, https) in [(false, false), (false, true), (true, false), (true, true)] {
+            for is_default in [false, true] {
+                let mut opened = 0;
+                let (sent, requests) = std::sync::mpsc::channel();
+                let (send, results) = std::sync::mpsc::channel();
+                let checked = send.clone();
+                request_default(
+                    bundled.then_some(()),
+                    move |(), scheme, complete| {
+                        sent.send(scheme).unwrap();
+                        complete(if scheme == "http" { http } else { https });
+                    },
+                    || opened += 1,
+                    move || {
+                        checked.send(None).unwrap();
+                        is_default
+                    },
+                    move |accepted| send.send(Some(accepted)).unwrap(),
+                );
+                let expected = if !bundled {
+                    &[][..]
+                } else if http {
+                    &["http", "https"][..]
+                } else {
+                    &["http"][..]
+                };
+                assert_eq!(requests.into_iter().collect::<Vec<_>>(), expected);
+                assert_eq!(opened, usize::from(bundled));
+                assert_eq!(
+                    results.into_iter().collect::<Vec<_>>(),
+                    [None, Some(bundled && http && https && is_default)]
+                );
+            }
+        }
+    }
 }

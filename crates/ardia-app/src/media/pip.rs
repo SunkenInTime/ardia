@@ -1,5 +1,6 @@
 use ardia_engine::{EngineTabId, PipState};
 use ardia_state::TabId;
+use ardia_state::platform::PlatformProfile;
 use ardia_ui::host_data::HostTopics;
 
 use super::MediaState;

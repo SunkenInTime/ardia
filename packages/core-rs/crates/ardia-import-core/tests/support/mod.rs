@@ -194,6 +194,15 @@ pub fn same(left: &Value, right: &Value) -> bool {
     }
 }
 
+pub fn node_count(node: &Value) -> usize {
+    node["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|child| 1 + node_count(child))
+        .sum()
+}
+
 pub fn unbounded(data: &[u8]) -> Value {
     let mut deserializer = serde_json::Deserializer::from_slice(data);
     deserializer.disable_recursion_limit();

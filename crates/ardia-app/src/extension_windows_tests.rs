@@ -23,14 +23,6 @@ pub(crate) fn world_on(
     presents: bool,
     backend: ardia_engine::EngineBackend,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
-    world_in(None, presents, backend)
-}
-
-pub(crate) fn world_in(
-    data_dir: Option<std::path::PathBuf>,
-    presents: bool,
-    backend: ardia_engine::EngineBackend,
-) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
     let store = Arc::new(ardia_state::BrowserStore::in_memory(
         BrowserState::from_session(
             ardia_state::persistence::session::SessionData::fresh(Default::default()),
@@ -44,7 +36,6 @@ pub(crate) fn world_in(
         store,
         engine.clone(),
         crate::coordinator::CoordinatorConfig {
-            data_dir,
             scratch: true,
             ..Default::default()
         },
@@ -169,30 +160,12 @@ fn a_completion_the_host_has_given_up_on_is_dropped() {
         awaits: None,
         from: None,
         awaits_focus: true,
-        awaits_page: false,
+        created: None,
         noted: now - age,
     };
     assert!(!pending(std::time::Duration::from_secs(1)).expired(now));
     assert!(pending(PENDING_LIFETIME).expired(now));
     assert!(pending(std::time::Duration::from_secs(6)).expired(now));
-}
-
-#[test]
-fn a_new_window_is_answered_once_it_holds_its_page_or_the_wait_ends() {
-    let now = std::time::Instant::now();
-    let pending = |awaits_page: bool, age: std::time::Duration| PendingDone {
-        request: "u1".into(),
-        awaits: None,
-        from: None,
-        awaits_focus: false,
-        awaits_page,
-        noted: now - age,
-    };
-    let young = std::time::Duration::from_millis(1);
-    assert!(pending(true, young).awaits_a_page(0, now));
-    assert!(!pending(true, young).awaits_a_page(1, now));
-    assert!(!pending(true, FIRST_PAGE_WAIT).awaits_a_page(0, now));
-    assert!(!pending(false, young).awaits_a_page(0, now));
 }
 
 #[test]

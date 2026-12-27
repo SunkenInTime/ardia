@@ -1,6 +1,7 @@
 use super::*;
 use crate::net::Reply;
 use crate::net::stub::StubTransport;
+use crate::platform::setup_driver::tests::Holder;
 use crate::updater::lifecycle::SessionBackend;
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -574,6 +575,17 @@ fn a_helper_that_outlives_its_deadline_is_stopped() {
     let helper = helper_script(lib.path(), "sleep 30");
     let run = run_helper(&mut Command::new(helper), Duration::ZERO);
     assert!(run.launched && run.timed_out);
+}
+
+#[test]
+fn a_program_that_keeps_the_helpers_output_open_holds_no_update_up() {
+    let lib = tempfile::tempdir().unwrap();
+    let helper = helper_script(lib.path(), "sleep 20 &\necho $!\nexit 3");
+    let run = run_helper(&mut Command::new(helper), Duration::from_secs(10));
+    let program = Holder::named(&run.last_line);
+    assert!(program.runs(), "the update waited until it was gone");
+    assert!(!run.timed_out);
+    assert_eq!(run.exit, Some(3));
 }
 
 #[test]

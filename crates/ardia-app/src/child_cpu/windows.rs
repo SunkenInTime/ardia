@@ -19,9 +19,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use crate::busy_tabs::CpuReading;
+use crate::child_cpu::memory_counters::bytes_from_memory_counters;
 use crate::platform::child_counters::{
-    MAX_CHILDREN, ProcessTimes, ProcessTree, bytes_from_memory_counters, collect_descendants,
-    page_readings,
+    MAX_CHILDREN, ProcessTimes, ProcessTree, collect_descendants, page_readings,
 };
 
 const MAX_DEPTH: u8 = 3;

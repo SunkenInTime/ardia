@@ -8,7 +8,7 @@ const code = (path) => maskLiterals(production(read(path)));
 test("a bundled extension is compared with the checked files before anything else touches its copy (#17619)", () => {
   const stage = functionBody(code(`${plugins}/pillars.rs`), "stage_all");
   const prepare = stage.slice(stage.indexOf("staging::stage_prepared("));
-  const compared = prepare.indexOf("is_what_was_copied(&decl.path, next)");
+  const compared = prepare.indexOf("is_what_was_copied(&decl.stored_as, next)");
   assert.ok(compared > 0, "the copy is compared, not the folder it came from");
   for (const step of ["extension_access::permissions(", "bridge_shim::inject(", "extensions::vet("]) {
     assert.ok(prepare.indexOf(step) > compared, `${step} runs after the comparison`);

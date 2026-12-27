@@ -12,6 +12,9 @@ const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const workflow = (name = "windows.yml") => YAML.parse(readFileSync(join(REPO, ".github/workflows", name), "utf8"));
+const expression = (source, context) => Function("success", "startsWith", "format", `return ${source.replace(/\b(?:env|inputs|steps|github)\.[\w.-]+/g, (path) => JSON.stringify(context[path] ?? assert.fail(`${path} has no value`)))}`)(
+  () => true, (text, prefix) => text.startsWith(prefix), (text, ...values) => text.replace(/\{(\d+)\}/g, (_, index) => values[index]));
+const rendered = (value, context) => String(value).replace(/\$\{\{(.+?)\}\}/g, (_, source) => expression(source, context));
 const rustEnv = () => YAML.parse(readFileSync(join(REPO, ".github/actions/rust-env/action.yml"), "utf8"));
 
 test("Windows build jobs start zstd compression in background and join before upload", (t) => {
@@ -222,31 +225,52 @@ test("only the Arm64 checks shorten the installer's wait, so pull requests on x6
 test("main shares its x64 and Arm64 Cargo caches after everyone else's files, and only a full cache miss restores them", () => {
   const { jobs } = workflow();
   const names = new Set();
+  const kinds = [
+    { version: "", infix: "", owner: "windows.yml", days: "3" },
+    { version: "0.2.54", infix: "-release", owner: "release.yml", days: "7" },
+  ];
   for (const cpu of ["x64", "arm64"]) {
     const { env, permissions, steps } = jobs[`gpui-${cpu}-build`];
-    const named = (value) => value.replaceAll("${{ env.SLUG }}", env.SLUG);
     assert.equal(permissions.actions, "read", `${cpu} can list main's copies`);
     const at = (match) => steps.findIndex(match);
     const copy = at((step) => step.id === "cache-copy");
     const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
-    assert.ok(at((step) => step.with?.name === `windows-${cpu}-bins`) < saved && saved < copy);
-    assert.match(steps[copy].if, /steps\.env\.outputs\.save == 'true' && inputs\.version == '' && github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
+    const bins = at((step) => step.with?.name === `windows-${cpu}-bins`);
+    assert.ok(bins >= 0 && bins < saved && saved < copy);
     const upload = steps[copy + 1];
     assert.equal(upload.if, "steps.cache-copy.outputs.ready == 'true'");
     for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
-    assert.deepEqual([upload.with.archive, upload.with["retention-days"]], [false, 3]);
-    const name = named(steps[copy].env.COPY);
-    assert.equal(name, `windows-${cpu}-cargo-\${{ steps.windows-rust.outputs.channel }}.tar.zst`);
-    assert.equal(named(upload.with.path), "${{ runner.temp }}/" + name);
-    assert.equal(named(upload.with.name), name, "overwrite deletes by name");
-    names.add(name);
+    assert.deepEqual([upload.with.archive, upload.with.overwrite], [false, true]);
     const rust = steps.find((step) => step.id === "env").with;
-    const [, format, slug, channel] = rust.fallback_artifact?.match(/^\$\{\{ inputs\.version == '' && format\('([^']+)', ([\w.]+), ([\w.-]+)\) \|\| '' \}\}$/) ?? assert.fail(`${cpu} restores nothing on a full cache miss`);
-    assert.equal(rust.fallback_workflow ?? rustEnv().inputs.fallback_workflow.default, ".github/workflows/windows.yml", `${cpu} trusts only its own workflow`);
-    assert.equal(slug, "env.SLUG");
-    assert.equal(format.replace("{0}", env.SLUG).replace("{1}", `\${{ ${channel} }}`), name, "the build restores the copy main uploads");
+    for (const { version, infix, owner, days } of kinds) {
+      const context = { "inputs.version": version, "env.SLUG": env.SLUG, "steps.windows-rust.outputs.channel": "1.90.0" };
+      const read = (value) => rendered(value.replace("${{ runner.temp }}", "/tmp"), context);
+      const name = `windows-${cpu}${infix}-cargo-1.90.0.tar.zst`;
+      assert.equal(read(steps[copy].env.COPY), name);
+      assert.equal(read(upload.with.path), `/tmp/${name}`);
+      assert.equal(read(upload.with.name), name, "overwrite deletes by name");
+      assert.equal(read(String(upload.with["retention-days"])), days, `${owner} keeps ${name} ${days} days`);
+      assert.equal(read(rust.fallback_artifact), name, "the build restores the copy main uploads");
+      for (const path of [rust.fallback_workflow, steps[copy].env.WORKFLOW_PATH]) assert.equal(read(path), `.github/workflows/${owner}`, `${name} comes only from ${owner}`);
+      names.add(name);
+    }
+    const uploads = (more) => expression(steps[copy].if.match(/^\$\{\{(.+)\}\}$/)[1], {
+      "env.PACKAGE_BUILD": "true", "steps.env.outputs.save": "true", "inputs.version": "", "github.ref": "refs/heads/main",
+      "github.event_name": "workflow_dispatch", "github.repository": "o/r", "github.workflow_ref": "o/r/.github/workflows/windows.yml@refs/heads/main", ...more,
+    });
+    const release = { "inputs.version": "0.2.54", "github.workflow_ref": "o/r/.github/workflows/release.yml@refs/heads/main" };
+    for (const more of [{}, { "github.event_name": "push" }, release]) assert.equal(uploads(more), true, `${cpu} ${JSON.stringify(more)}`);
+    for (const base of [{}, release]) {
+      for (const more of [{ "github.ref": "refs/heads/topic" }, { "github.ref": "refs/tags/v0.2.54" }, { "github.event_name": "pull_request" }, { "steps.env.outputs.save": "false" }, { "env.PACKAGE_BUILD": "false" }]) {
+        assert.equal(uploads({ ...base, ...more }), false, `${cpu} ${JSON.stringify({ ...base, ...more })}`);
+      }
+    }
+    assert.equal(uploads({ ...release, "github.event_name": "push" }), false, "only a dispatched release shares its cache");
+    for (const ref of ["o/r/.github/workflows/windows.yml@refs/heads/main", "fork/r/.github/workflows/release.yml@refs/heads/main"]) {
+      assert.equal(uploads({ ...release, "github.workflow_ref": ref }), false, `${ref} never supplies a release's cache`);
+    }
   }
-  assert.equal(names.size, 2, "one CPU never unpacks the other's target");
+  assert.equal(names.size, 4, "no CPU or profile ever unpacks another's target");
   const action = rustEnv().runs.steps;
   const fetch = action.findIndex((step) => step.run?.includes('windows-cache.sh" fetch'));
   for (const id of ["main-cache", "cache"]) {
@@ -264,7 +288,8 @@ test("main shares its Windows test cache after the tests, the save and its marke
   const at = (match) => steps.findIndex(match);
   const copy = at((step) => step.id === "cache-copy");
   const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
-  assert.ok(at((step) => step.name === "Tests and harnesses") < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
+  const tests = at((step) => step.name === "Tests and harnesses");
+  assert.ok(tests >= 0 && tests < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
   assert.ok(at((step) => step.with?.name === "gpui-windows-cache-saved") < copy, "a slow upload never delays the marker");
   const upload = steps[copy + 1];
   assert.equal(upload.if, "steps.cache-copy.outputs.ready == 'true'");
@@ -398,7 +423,7 @@ esac`);
     const step = steps.find((entry) => entry.id === "cache-copy");
     const path = `.github/workflows/${file}`;
     const other = file === "gpui.yml" ? ".github/workflows/windows.yml" : ".github/workflows/gpui.yml";
-    assert.equal(step.env.WORKFLOW_PATH, path);
+    assert.equal(rendered(step.env.WORKFLOW_PATH, { "inputs.version": "" }), path);
     assert.equal(step.env.MATCHED_KEY, "${{ steps.env.outputs.matched_key }}", "an empty key means Blacksmith dropped the cache");
     assert.equal(step.env.GH_TOKEN, "${{ github.token }}");
     const uploads = (artifacts, { env = {}, runs = {}, locks = {}, list } = {}) => {

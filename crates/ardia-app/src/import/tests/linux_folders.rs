@@ -208,6 +208,121 @@ fn an_empty_config_folder_never_hides_a_chromium_profile() {
     }
 }
 
+const OPERA_FOLDERS: [&str; 3] = [
+    ".config/opera",
+    ".var/app/com.opera.Opera/config/opera",
+    "snap/opera/current/.config/opera",
+];
+
+fn opera_used(root: &Path, profile: &str, at: u64) {
+    let into = root.join(profile);
+    copy_tree(&mac_support("Google/Chrome/Default"), &into);
+    std::fs::remove_dir_all(into.join("Sessions")).unwrap();
+    std::fs::create_dir(into.join("Sessions")).unwrap();
+    std::fs::copy(
+        crate::import_readers::fixture("misc/opera-142-session"),
+        into.join("Sessions/Session_13442820273645382"),
+    )
+    .unwrap();
+    let state = r#"{"profile":{"info_cache":{"Default":{"name":""}},"last_used":"Default"}}"#;
+    let file = root.join("Local State");
+    std::fs::write(&file, state).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
+        .unwrap();
+}
+
+#[test]
+fn opera_is_found_and_read_where_each_of_its_packages_keeps_it() {
+    let kinds = ["bookmarks", "history", "passwords", "cookies"];
+    for folder in OPERA_FOLDERS {
+        for id in ["Default", "."] {
+            let home = tempfile::tempdir().unwrap();
+            let root = home.path().join(folder);
+            std::fs::create_dir_all(root.join("NativeMessagingHosts")).unwrap();
+            assert!(found(home.path()).is_empty(), "no profile in {folder}");
+            opera_used(&root, id, 100);
+
+            let places = Places::on(Platform::Linux, home.path());
+            let browsers = detect_browsers_at(&places, &|_| false);
+            assert_eq!(browsers.len(), 1, "{folder}, {id}");
+            let opera = &browsers[0];
+            assert_eq!((opera.id.as_str(), opera.name.as_str()), ("opera", "Opera"));
+            assert_eq!(opera.profiles.len(), 1, "{folder}, {id}");
+            let profile = &opera.profiles[0];
+            assert_eq!(
+                (profile.id.as_str(), profile.name.as_str()),
+                (id, "Default")
+            );
+            assert_eq!(Path::new(&profile.path), root.join(id));
+            let named = profile_to_import(definition("opera").unwrap(), root.clone());
+            assert_eq!(named, root.join(id), "an import by name");
+            for kind in kinds {
+                assert!(opera.kinds.iter().any(|found| found == kind), "{kind}");
+            }
+
+            let plan = ardia_ui::host_data::ImportPlan {
+                source_id: opera.id.clone(),
+                source_name: opera.name.clone(),
+                profiles: opera.profiles.clone(),
+                kinds: ["bookmarks", "history", "tabs"].map(str::to_owned).to_vec(),
+                ..Default::default()
+            };
+            let read = crate::import_run::read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+            let bookmarks = read[0].bookmarks.as_ref().unwrap().as_ref().unwrap();
+            let history = read[0].history.as_ref().unwrap().as_ref().unwrap();
+            assert!(
+                bookmarks.link_count() > 0 && !history.is_empty(),
+                "{folder}, {id}"
+            );
+            assert!(!profile.tabs_need_key, "{folder}, {id}");
+            assert_eq!(read[0].tabs.as_ref().unwrap().as_ref().unwrap().len(), 2);
+        }
+    }
+}
+
+#[test]
+fn opera_by_name_reads_the_main_profile_before_a_side_profile() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(OPERA_FOLDERS[0]);
+    let named = || profile_to_import(definition("opera").unwrap(), root.clone());
+    let state = |last_used: &str| {
+        let text = format!(r#"{{"profile":{{"last_used":"{last_used}"}}}}"#);
+        std::fs::write(root.join("Local State"), text).unwrap();
+    };
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("Web Data"), "").unwrap();
+    assert_eq!(named(), root, "a folder with nothing but form data");
+    opera_used(&root, "_side_profiles/work", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root.join("_side_profiles/work"));
+    opera_used(&root, ".", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root);
+    opera_used(&root, "Default", 100);
+    state("_side_profiles/work");
+    assert_eq!(named(), root.join("Default"));
+}
+
+#[test]
+fn the_opera_used_last_is_read_when_there_are_more() {
+    for (used_last, older) in [(0, 1), (1, 2), (2, 0)] {
+        let home = tempfile::tempdir().unwrap();
+        let root = |at: usize| home.path().join(OPERA_FOLDERS[at]);
+        opera_used(&root(older), "Default", 100);
+        opera_used(&root(used_last), "Default", 200);
+        let browsers = detect_browsers_at(&Places::on(Platform::Linux, home.path()), &|_| false);
+        assert_eq!(browsers.len(), 1);
+        assert_eq!(
+            Path::new(&browsers[0].profiles[0].path),
+            root(used_last).join("Default")
+        );
+    }
+}
+
 #[test]
 fn an_import_by_name_reads_a_profile_that_is_there() {
     let home = tempfile::tempdir().unwrap();

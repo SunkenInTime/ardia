@@ -1,6 +1,7 @@
 {
   "source": "crates/ardia-webkit/src/page/platform.rs",
   "stubs": {
+    "HAS_STORES": "desktop-only:webkit-engine-is-macos-only",
     "adopt_held": "desktop-only:webkit-engine-is-macos-only",
     "apply_fraud_warnings": "desktop-only:webkit-engine-is-macos-only",
     "capture_history": "desktop-only:webkit-engine-is-macos-only",

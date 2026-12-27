@@ -8,6 +8,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_page_channel.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -46,6 +47,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
@@ -53,7 +55,33 @@
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
+extern void (*g_ardia_new_tab_navigation)(content::WebContents* contents,
+                                          bool user_gesture);
+
 namespace ardia::desktop {
+
+namespace {
+
+class OpenedByUser : public content::WebContentsUserData<OpenedByUser> {
+ public:
+  static void Note(content::WebContents* contents, bool user_gesture) {
+    if (user_gesture) {
+      CreateForWebContents(contents);
+    } else {
+      contents->RemoveUserData(UserDataKey());
+    }
+  }
+
+ private:
+  friend class content::WebContentsUserData<OpenedByUser>;
+  explicit OpenedByUser(content::WebContents* contents)
+      : content::WebContentsUserData<OpenedByUser>(*contents) {}
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(OpenedByUser);
+
+}
 
 class CommittedQuitWatch::AnswerCounter : public content::WebContentsObserver {
  public:
@@ -121,7 +149,9 @@ void SkipAutomationTabsInTabRestore() {
   g_ardia_live_tab_skips_restore = &LiveTabInAutomationWindow;
 }
 
-DesktopHostCore::DesktopHostCore() = default;
+DesktopHostCore::DesktopHostCore() {
+  g_ardia_new_tab_navigation = &OpenedByUser::Note;
+}
 DesktopHostCore::~DesktopHostCore() = default;
 
 base::AutoReset<bool> DesktopHostCore::ScopedCreatingTab() {
@@ -626,6 +656,7 @@ DesktopOpenedTab DesktopHostCore::BuildOpenedTab(
     bool foreground,
     uint64_t parent,
     const std::string& profile_name) {
+  WatchPostedDocuments(contents);
   DesktopOpenedTab opened;
   opened.foreign = foreign_.contains(browser);
   const bool offered = opening_.browser == browser;
@@ -662,6 +693,8 @@ DesktopOpenedTab DesktopHostCore::BuildOpenedTab(
   opened.payload.Set("opener", opened.opener_key);
   opened.payload.Set("parent", base::NumberToString(parent));
   opened.payload.Set("fromClick", false);
+  opened.payload.Set("userGesture",
+                     OpenedByUser::FromWebContents(contents) != nullptr);
   return opened;
 }
 
@@ -785,8 +818,13 @@ bool DesktopHostCore::HandleBrowserCreated(BrowserWindowInterface* browser,
     popup_browsers_.insert(static_cast<Browser*>(browser));
     return false;
   }
-  if (creating_browser_ ||
-      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+  if (creating_browser_) {
+    return false;
+  }
+  if (browser->GetType() == BrowserWindowInterface::TYPE_APP && observer) {
+    browser->GetTabStripModel()->AddObserver(observer);
+  }
+  if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
     return false;
   }
   Browser* foreign = static_cast<Browser*>(browser);
@@ -853,27 +891,29 @@ base::ScopedClosureRunner DesktopHostCore::SettleActiveOnceShown() {
       base::Unretained(this)));
 }
 
-void DesktopHostCore::LetGoOnceInAppWindow(
-    base::WeakPtr<content::WebContents> contents,
-    base::WeakPtr<BrowserWindowInterface> left,
-    HideIfShown hide_if_shown) {
-  Browser* now = contents ? BrowserOf(contents.get()) : nullptr;
-  DesktopTabObserver* observer =
-      contents ? DesktopTabObserver::FromWebContents(contents.get()) : nullptr;
-  if (!now || now->GetType() != BrowserWindowInterface::TYPE_APP || !observer ||
-      observer->key().empty()) {
-    return;
+void DesktopHostCore::ReleaseTabsInApp(
+    TabStripModel* model,
+    base::RepeatingCallback<void(content::WebContents*, const std::string&)>
+        let_go) {
+  for (int index = 0; model && index < model->count(); ++index) {
+    content::WebContents* contents = model->GetWebContentsAt(index);
+    DesktopTabObserver* observer =
+        DesktopTabObserver::FromWebContents(contents);
+    Browser* app = BrowserOf(contents);
+    if (!observer || observer->key().empty() || !app ||
+        app->GetType() != BrowserWindowInterface::TYPE_APP) {
+      continue;
+    }
+    const std::string key = observer->key();
+    if (FindTab(key) != contents) {
+      continue;
+    }
+    tabs_.erase(key);
+    offers_.erase(DesktopTabObserver::TabIdOf(contents));
+    ardiacore::ForgetTabShownByHost(contents);
+    observer->ReleaseKey(true);
+    let_go.Run(contents, key);
   }
-  const std::string key = observer->key();
-  if (hide_if_shown) {
-    hide_if_shown.Run(static_cast<Browser*>(left.get()), key);
-  }
-  auto tab = tabs_.find(key);
-  if (tab != tabs_.end() && tab->second == contents.get()) {
-    tabs_.erase(tab);
-  }
-  ardiacore::NoteTabShownByHost(contents.get(), true);
-  observer->ReleaseKey(true);
 }
 
 void DesktopHostCore::HandleTabRemoved(
@@ -882,14 +922,6 @@ void DesktopHostCore::HandleTabRemoved(
     base::RepeatingCallback<void(Browser*, const std::string&)> hide_if_shown) {
   for (const auto& removed : remove.contents) {
     if (removed.remove_reason != TabRemovedReason::kDeleted) {
-      if (!moving_tab_) {
-        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-            FROM_HERE,
-            base::BindOnce(&DesktopHostCore::LetGoOnceInAppWindow,
-                           weak_factory_.GetWeakPtr(),
-                           removed.contents->GetWeakPtr(),
-                           browser->GetWeakPtr(), hide_if_shown));
-      }
       continue;
     }
     offers_.erase(DesktopTabObserver::TabIdOf(removed.contents));

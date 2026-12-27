@@ -148,7 +148,8 @@ pub fn verified_copy(
     if !pinned.matches(manifest::MANIFEST_FILE, text.as_bytes()) {
         return None;
     }
-    let parsed = manifest::parse(&text).ok()?;
+    let mut parsed = manifest::parse(&text).ok()?;
+    super::extension_access::load(dir, &mut parsed).ok()?;
     (parsed.id == id).then_some((parsed, pinned))
 }
 

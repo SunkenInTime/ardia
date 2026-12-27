@@ -169,11 +169,12 @@ impl Pinned {
     }
 
     pub fn is_what_was_copied(&self, relative: &str, copy: &Path) -> bool {
+        let never_copied = |name: &String| name.split('/').any(|part| part.starts_with('.'));
         match self.file(relative) {
             Some(file) => sha256_file(copy).is_some_and(|digest| digest == file.digest),
             None => self
                 .changed_in(relative, copy)
-                .is_some_and(|changed| changed.is_empty()),
+                .is_some_and(|changed| changed.iter().all(never_copied)),
         }
     }
 
@@ -185,7 +186,6 @@ impl Pinned {
         self.files
             .iter()
             .filter_map(|(name, file)| Some((inside(name.as_str())?, file.digest.as_str())))
-            .filter(|(name, _)| !name.split('/').any(|part| part.starts_with('.')))
             .collect()
     }
 }
@@ -299,7 +299,7 @@ mod copied_tests {
         assert!(!copied("ext") && !copied("packed.crx"), "a file was edited");
         assert_eq!(
             pinned.changed_in("", &root).unwrap(),
-            vec!["ext/inner/b.js", "packed.crx"]
+            vec!["ext/.notes", "ext/inner/b.js", "packed.crx"]
         );
         std::fs::remove_file(root.join("ext/inner/b.js")).unwrap();
         assert!(!copied("ext"), "a file is missing");

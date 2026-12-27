@@ -1,0 +1,1 @@
+1 only_progress_changed clones a Tab per progress tick; compare fields in place under #12505

@@ -19,6 +19,8 @@
 #include "chrome/browser/apps/platform_apps/shortcut_manager.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
+#include "chrome/browser/ardia/ac_private_profile.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/browser_process.h"
@@ -207,6 +209,10 @@ std::unique_ptr<ardia::ProfileDeletionHost> MacProfileDeletionHost() {
 
 void OnEngineStarted() {
   if (g_browser_process->IsShuttingDown()) {
+    return;
+  }
+  if (ardia::StartIpcHost(base::BindOnce(&QuitEngine))) {
+    g_delegate = nil;
     return;
   }
   StartApplyingProfilePrefs();
@@ -521,8 +527,8 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
     }
   }
   ArdiaCoreProfile* otr =
-      [ArdiaCoreProfile wrapperFor:original->GetPrimaryOTRProfile(true)];
-  completion(otr, otr ? nil : @"Chrome is destroying it");
+      [ArdiaCoreProfile wrapperFor:ardia::OpenPrivateProfile(original)];
+  completion(otr, otr ? nil : @"private windows are turned off, or Chrome is destroying it");
 }
 
 - (NSString*)keepAliveState {

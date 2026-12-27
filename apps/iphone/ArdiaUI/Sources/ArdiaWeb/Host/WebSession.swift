@@ -456,7 +456,8 @@ public final class WebSession {
       if background {
         model.openPageInBackground(validated, isPrivate: tab.isPrivate, openerId: openerId)
       } else {
-        model.openPage(validated, isPrivate: tab.isPrivate, openerId: openerId)
+        guard model.openPage(validated, isPrivate: tab.isPrivate, openerId: openerId), let opened = model.selectedTab else { return }
+        self.tab(for: opened).openedFrom = openerId
       }
     } catch {
       model.toasts.show(.noAppCanOpen())

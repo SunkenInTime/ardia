@@ -2450,7 +2450,7 @@ fn fit_full_size_sublayers(layer: &AnyObject) {
     }
 }
 
-fn install_full_size_sublayer_fit(layer: &AnyObject) -> bool {
+pub(super) fn install_full_size_sublayer_fit(layer: &AnyObject) -> bool {
     let manager = widget_layer_fit_manager();
     let current: *mut AnyObject = unsafe { msg_send![layer, layoutManager] };
     if current.is_null() {
@@ -3318,6 +3318,12 @@ pub(super) unsafe fn route_send_event(
             return call_super();
         };
         reclaim_root_input_before_key_down(&window_state, this, event);
+        let interrupt = || {
+            pass_input_to_gpui(&window_state, PlatformInput::KeySequenceInterrupted);
+        };
+        if crate::fast::input_mode_key::taken_from_native_text(this, event, interrupt) {
+            return;
+        }
         if let Some(key_down) = key_down_for_native_view(&window_state, this, event) {
             let key_code: u16 = msg_send![event, keyCode];
             if native_editor_accepts_option(this, &key_down) {
@@ -3780,7 +3786,10 @@ fn pass_key_down_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, key_down: Key
 }
 
 /// Dispatches input in GPUI, and returns whether GPUI used it.
-fn pass_input_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, input: PlatformInput) -> bool {
+pub(super) fn pass_input_to_gpui(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    input: PlatformInput,
+) -> bool {
     let Some(mut callback) = window_state.lock().event_callback.take() else {
         return false;
     };

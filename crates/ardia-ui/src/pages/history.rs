@@ -724,17 +724,11 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             ui.set_selection(next);
             cx.notify();
         }),
-        "a" if crate::keybindings::primary_modifier_on(
-            ardia_state::shortcuts::Platform::current(),
-            &modifiers,
-        ) =>
-        {
-            ctx.ui.update(cx, |ui, cx| {
-                let next = all_rows(&ui.layout.rows, &ui.selection);
-                ui.set_selection(next);
-                cx.notify();
-            })
-        }
+        "a" if crate::keybindings::primary_held(&modifiers) => ctx.ui.update(cx, |ui, cx| {
+            let next = all_rows(&ui.layout.rows, &ui.selection);
+            ui.set_selection(next);
+            cx.notify();
+        }),
         "backspace" | "delete" => ctx.delete_selected(true, cx),
         _ => return,
     }
@@ -1369,7 +1363,7 @@ fn clear_dialog(
                         .relative()
                         .child(
                             div().debug_selector(|| "clear-range".into()).child(
-                                PopUp::new("clear-range", dialog.range.title(), &p)
+                                PopUp::new("clear-range", "Time range", dialog.range.title(), &p)
                                     .min_width(RANGE_MIN_WIDTH)
                                     .disabled(busy)
                                     .on_click(move |_, _, cx| open_range_menu(&range_toggle, cx)),

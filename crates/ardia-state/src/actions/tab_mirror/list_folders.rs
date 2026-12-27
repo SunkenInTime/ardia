@@ -7,6 +7,24 @@ pub(super) struct ListTabs<'a> {
     pub(super) ids: &'a [TabId],
 }
 
+fn leave_former_ancestors(groups: &mut groups::Groups, was: &groups::Groups, moved: &GroupId) {
+    let above = groups::ancestors(groups, moved.as_str());
+    for former in groups::ancestors(was, moved.as_str()) {
+        if above.contains(&former)
+            || groups::ancestors(groups, former.as_str()).contains(moved)
+            || !groups.contains_key(&former)
+        {
+            continue;
+        }
+        let taken = groups[moved].tab_ids.clone();
+        let holder = Arc::make_mut(&mut groups[&former]);
+        holder.tab_ids.retain(|t| !taken.contains(t));
+        if holder.tab_ids.is_empty() {
+            groups.shift_remove(&former);
+        }
+    }
+}
+
 impl Tx<'_> {
     pub(super) fn conform_list_folders(
         &mut self,
@@ -27,6 +45,15 @@ impl Tx<'_> {
                 .own
                 .iter()
                 .find(|g| !used_groups.contains(&g.id) && g.pin_key() == key)
+                .or_else(|| {
+                    self.s.groups.values().find(|g| {
+                        !g.pinned
+                            && g.window_id == *window
+                            && g.profile_id == *profile
+                            && !used_groups.contains(&g.id)
+                            && g.pin_key() == key
+                    })
+                })
                 .cloned();
             let id = own
                 .as_ref()
@@ -87,6 +114,10 @@ impl Tx<'_> {
             let held = groups[id].tab_ids.clone();
             groups::hold_in_ancestors(&mut groups, id, &held);
         }
+        for id in group_of.values() {
+            leave_former_ancestors(&mut groups, &self.s.groups, id);
+        }
+        let mut kept_keys: HashSet<&str> = group_of.keys().map(String::as_str).collect();
         let mut leftover: HashSet<GroupId> = HashSet::new();
         for g in &cur.own {
             if used_groups.contains(&g.id) {
@@ -106,7 +137,9 @@ impl Tx<'_> {
                 groups.shift_remove(&g.id);
             } else {
                 let mut edited = (**g).clone();
-                edited.pin_key = None;
+                if !kept_keys.insert(g.pin_key()) {
+                    edited.pin_key = None;
+                }
                 edited.tab_ids = left;
                 groups.insert(g.id.clone(), Arc::new(edited));
                 leftover.insert(g.id.clone());

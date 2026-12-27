@@ -12,7 +12,8 @@ use crate::keys::{SyncKeys, is_tag};
 use crate::store::{LocalFile, LocalStore};
 use crate::vault::{Limits, Vault};
 use actions::saved;
-use ardia_sync_merge::{Millis, TransportError, now_ms};
+use ardia_sync_merge::clocks::{ClockSource, Clocks};
+use ardia_sync_merge::{Millis, TransportError};
 use host::{EngineHost, SealedRead, read_fresh, read_sealed, write_sealed};
 use journal::Origin;
 use parking_lot::Mutex;
@@ -26,14 +27,13 @@ use std::time::Instant;
 
 pub use journal::{JournalEntry, SyncJournal};
 
-pub type NowSource = Arc<dyn Fn() -> Millis + Send + Sync>;
 pub type IdSource = Arc<dyn Fn() -> Result<String, SyncError> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct EngineOptions {
     pub limits: Limits,
     pub chain_seen: bool,
-    pub now: NowSource,
+    pub clocks: ClockSource,
     pub file_ids: IdSource,
 }
 
@@ -42,7 +42,7 @@ impl Default for EngineOptions {
         EngineOptions {
             limits: Limits::default(),
             chain_seen: false,
-            now: Arc::new(now_ms),
+            clocks: Arc::new(Clocks::read),
             file_ids: Arc::new(crate::keys::new_device_id),
         }
     }
@@ -283,7 +283,7 @@ impl SyncEngine {
     }
 
     fn now(&self) -> Millis {
-        (self.options.now)()
+        (self.options.clocks)().wall
     }
 
     fn with_host<T>(
@@ -306,7 +306,7 @@ impl SyncEngine {
             chain_seen: &self.chain_seen,
             timed_out: Cell::new(false),
             file_ids: &self.options.file_ids,
-            now: &self.options.now,
+            clocks: &self.options.clocks,
         };
         let out = body(&mut self.companion, &host, now);
         (out, host.timed_out.get())
@@ -632,3 +632,6 @@ impl AsyncSyncEngine {
             .await
     }
 }
+
+#[cfg(test)]
+mod clock_tests;

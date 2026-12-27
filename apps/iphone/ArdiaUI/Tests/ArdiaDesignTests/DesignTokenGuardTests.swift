@@ -77,6 +77,25 @@ nonisolated struct DesignTokenGuardTests {
     #expect(offenders.isEmpty, "Unexpected raw color literals in: \(offenders.joined(separator: ", "))")
   }
 
+  static let ownDialogPattern = #"(?<!\$0)\.(?:alert|confirmationDialog)\((?!message:|let )"#
+
+  @Test func `every dialog drops the Space's colour`() throws {
+    let files = try Self.sourceFiles()
+    let own = try Self.matchCounts(Self.ownDialogPattern, in: files)
+    #expect(own.isEmpty, "Put the dialog in .asks { $0.alert(…) }, or its buttons take the Space's colour and get hard to read: \(own.keys.sorted().joined(separator: ", "))")
+    #expect(files.filter { $0.text.contains(".asks {") }.count >= 12)
+  }
+
+  @Test func `the dialog check finds a dialog outside asks`() throws {
+    let found = try Self.matchCounts(Self.ownDialogPattern, in: [
+      ("Plain.swift", "    content\n      .alert(\"Delete?\", isPresented: $shown) {}"),
+      ("Sheet.swift", "    .confirmationDialog(\"Delete?\", isPresented: $shown) {}"),
+      ("Asks.swift", "    .asks {\n      $0.alert(\"Delete?\", isPresented: $shown) {}\n    }"),
+      ("Kind.swift", "    case .alert(let message): ask(.alert(message: message))"),
+    ])
+    #expect(Set(found.keys) == ["Plain.swift", "Sheet.swift"])
+  }
+
   @Test func `no hardcoded token corner radii outside ArdiaDesign`() throws {
     let files = try Self.sourceFiles()
     #expect(!files.isEmpty)

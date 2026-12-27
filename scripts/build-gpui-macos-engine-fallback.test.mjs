@@ -19,10 +19,15 @@ function writeTool(file, body) {
   chmodSync(file, 0o755);
 }
 
-function cacheEngine(cache, name, { key = name.slice(0, 12).padEnd(40, "0"), binary = true, age = 0 } = {}) {
+const headerPath = "engine/ardiacore/src/ardia/core/public/ArdiaCore.h";
+const appHeader = "- (id)engineWindowOfType:(int)type bounds:(NSRect)bounds;\n";
+const otherHeader = "- (id)engineWindowOfType:(int)type;\n";
+
+function cacheEngine(cache, name, { key = name.slice(0, 12).padEnd(40, "0"), binary = true, age = 0, header = appHeader } = {}) {
   const dir = join(cache, name);
   mkdirSync(join(dir, framework), { recursive: true });
   if (binary) writeTool(join(dir, framework, "Chromium Framework"), "exit 0");
+  if (header !== null) writeFileSync(join(dir, "ArdiaCore.h"), header);
   writeFileSync(join(dir, ".complete"), `${key} engine-${key.slice(0, 12)}\n`);
   const when = new Date(Date.UTC(2026, 11, 1) + age * 60_000);
   utimesSync(join(dir, ".complete"), when, when);
@@ -44,7 +49,23 @@ function fakeTree(t, { published = false, git = true } = {}) {
   copyFileSync(join(root, "scripts/lib/runtime-shaders.sh"), join(repo, "scripts/lib/runtime-shaders.sh"));
   const row = (key) => `${key}\tengine-${key.slice(0, 12)}\t${"0".repeat(64)}\n`;
   writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), published ? `# key\tversion\tsha256\n${row(older)}${row(requested)}` : "");
-  if (git) assert.equal(spawnSync("git", ["init", "-q", repo]).status, 0);
+  mkdirSync(dirname(join(repo, headerPath)), { recursive: true });
+  writeFileSync(join(repo, headerPath), appHeader);
+  const gitIn = (...args) => {
+    const done = spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout.trim();
+  };
+  const commitHeader = (header) => {
+    writeFileSync(join(repo, headerPath), header);
+    gitIn("add", headerPath);
+    gitIn("commit", "-q", "-m", "header");
+    return gitIn("rev-parse", "HEAD");
+  };
+  if (git) {
+    gitIn("init", "-q");
+    commitHeader(appHeader);
+  }
   writeTool(join(repo, "engine/engine-key.sh"), `[[ -d ${JSON.stringify(join(repo, ".git"))} ]] || { echo "engine-key: not a git checkout" >&2; exit 1; }\n[[ " $* " == *" --paths "* ]] && { echo engine; exit 0; }\necho ${requested}`);
   writeTool(join(bin, "curl"), `printf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexit 22`);
   writeTool(join(bin, "gh"), "exit 1");
@@ -69,7 +90,7 @@ function fakeTree(t, { published = false, git = true } = {}) {
       return "";
     }
   };
-  return { work, bin, cache, run, curlCalls };
+  return { work, repo, bin, cache, run, curlCalls, gitIn, commitHeader };
 }
 
 test("CI verifies the engine before parallel extraction and rejects a decoder failure even after a complete tar stream", (t) => {
@@ -94,6 +115,7 @@ exit "$DECODER_STATUS"`);
   const ok = run(["--release"], { ...env, DECODER_STATUS: "0" });
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(readFileSync(join(ok.stdout.trim(), "Chromium Framework"), "utf8"), readFileSync(join(source, "Chromium Framework"), "utf8"));
+  assert.throws(() => readFileSync(join(cache, requested.slice(0, 12), "ArdiaCore.h")), { code: "ENOENT" });
 });
 
 function seedCache(cache) {
@@ -146,6 +168,242 @@ test("an Intel dev build falls back only to a cached Intel engine", (t) => {
   const result = run(["--arch", "x86_64"]);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), join(cache, "444444444444-mac-x64", framework));
+});
+
+const nextStep = /pass --local-engine, pass --framework <path> \(scripts\/engine\/fetch-ci-engine\.sh .* or check out a commit with a published engine/;
+
+test("a dev build refuses cached engines built with another ArdiaCore.h and says what to do (#18286)", (t) => {
+  const { cache, run } = fakeTree(t);
+  cacheEngine(cache, "111111111111", { age: 1, header: otherHeader });
+  const newest = cacheEngine(cache, "222222222222", { age: 2, header: `${appHeader}- (void)more;\n` });
+  const refused = run();
+  assert.notEqual(refused.status, 0);
+  assert.equal(refused.stdout, "");
+  for (const name of ["111111111111", "222222222222"]) {
+    assert.match(refused.stderr, new RegExp(`the cached engine ${name} \\(engine-${name}\\) was built with another ArdiaCore\\.h than \\S+ArdiaCore\\.h`));
+  }
+  assert.match(refused.stderr, /no engine cached in \S+ fits this app/);
+  assert.match(refused.stderr, nextStep);
+  assert.doesNotMatch(refused.stderr, /bundling the cached engine/);
+  const allowed = run([], { ARDIACORE_ALLOW_PUBLIC_MISMATCH: "1" });
+  assert.equal(allowed.status, 0, allowed.stderr);
+  assert.equal(allowed.stdout.trim(), newest);
+  assert.match(allowed.stderr, /was built with another ArdiaCore\.h/);
+});
+
+test("a dev build passes over a newer cached engine with another ArdiaCore.h for the newest one that fits", (t) => {
+  const { cache, run } = fakeTree(t);
+  cacheEngine(cache, "111111111111", { age: 1 });
+  const fits = cacheEngine(cache, "222222222222", { age: 2 });
+  cacheEngine(cache, "777777777777", { age: 9, header: otherHeader });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), fits);
+  assert.match(result.stderr, /the cached engine 777777777777 .* was built with another ArdiaCore\.h/);
+  assert.match(result.stderr, /WARNING: bundling the cached engine 222222222222/);
+});
+
+test("an engine cached without its ArdiaCore.h is judged by its release tag here, then by GitHub's, and keeps the answer", (t) => {
+  const { cache, run, gitIn, commitHeader, bin, curlCalls, work } = fakeTree(t);
+  gitIn("tag", "engine-222222222222");
+  commitHeader(otherHeader);
+  gitIn("tag", "engine-333333333333");
+  commitHeader(appHeader);
+  const fits = cacheEngine(cache, "222222222222", { age: 2, header: null });
+  cacheEngine(cache, "333333333333", { age: 3, header: null });
+  const tagged = run();
+  assert.equal(tagged.status, 0, tagged.stderr);
+  assert.equal(tagged.stdout.trim(), fits);
+  assert.equal(readFileSync(join(dirname(fits), "ArdiaCore.h"), "utf8"), appHeader);
+  assert.doesNotMatch(curlCalls(), /ArdiaCore\.h/);
+
+  const published = cacheEngine(cache, "444444444444", { age: 4, header: null });
+  const unknown = run();
+  assert.equal(unknown.stdout.trim(), fits);
+  assert.match(unknown.stderr, /the cached engine 444444444444 .* can't be checked against \S+: neither git nor GitHub has the ArdiaCore\.h it was built with/);
+  assert.match(curlCalls(), /--retry 2 .*raw\.githubusercontent\.com\/ardia-browser\/ardia\/engine-444444444444\/engine\/ardiacore\/src\/ardia\/core\/public\/ArdiaCore\.h/);
+  writeTool(join(bin, "curl"), "echo 'curl: (22) The requested URL returned error: 429' >&2\nexit 22");
+  assert.match(run().stderr, /returned error: 429\n.*the cached engine 444444444444 .* can't be checked/);
+  writeFileSync(join(work, "served.h"), appHeader);
+  writeTool(join(bin, "curl"), `case "$*" in *engine-444444444444/*ArdiaCore.h) ;; *) exit 22 ;; esac\nwhile [[ "$1" != -o ]]; do shift; done\ncp ${JSON.stringify(join(work, "served.h"))} "$2"`);
+  const served = run();
+  assert.equal(served.status, 0, served.stderr);
+  assert.equal(served.stdout.trim(), published);
+  assert.equal(readFileSync(join(dirname(published), "ArdiaCore.h"), "utf8"), appHeader);
+});
+
+test("a dev build refuses the engine of its own key or of --engine-commit once this tree's ArdiaCore.h differs", (t) => {
+  const { repo, cache, run, commitHeader, gitIn } = fakeTree(t);
+  const first = gitIn("rev-parse", "HEAD");
+  const exact = cacheEngine(cache, requested.slice(0, 12), { key: requested, header: null });
+  assert.equal(run().stdout.trim(), exact);
+  writeFileSync(join(repo, headerPath), otherHeader);
+  const edited = run();
+  assert.notEqual(edited.status, 0);
+  assert.match(edited.stderr, /the engine abcdef012345 was built with another ArdiaCore\.h/);
+  assert.match(edited.stderr, nextStep);
+  commitHeader(otherHeader);
+  const older = run(["--engine-commit", first]);
+  assert.notEqual(older.status, 0);
+  assert.match(older.stderr, /the engine abcdef012345 was built with another ArdiaCore\.h/);
+  const allowed = run(["--engine-commit", first], { ARDIACORE_ALLOW_PUBLIC_MISMATCH: "1" });
+  assert.equal(allowed.stdout.trim(), exact);
+  assert.equal(allowed.stderr.match(/WARNING: .*bundling it anyway/g).length, 1, allowed.stderr);
+});
+
+test("an engine served under another engine's key is judged by its own ArdiaCore.h, as film-macos-app's substitute is", (t) => {
+  const { cache, run, commitHeader, gitIn } = fakeTree(t);
+  commitHeader(otherHeader);
+  gitIn("tag", "engine-0123456789ab");
+  commitHeader(appHeader);
+  const served = cacheEngine(cache, requested.slice(0, 12), { key: requested, header: null });
+  writeFileSync(join(dirname(served), ".complete"), `${requested} engine-0123456789ab\n`);
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /the engine abcdef012345 was built with another ArdiaCore\.h/);
+  assert.equal(readFileSync(join(dirname(served), "ArdiaCore.h"), "utf8"), otherHeader);
+});
+
+test("an engine that downloads while the checkout moves on is judged by the commit it was picked for", (t) => {
+  const { work, repo, bin, cache, run } = fakeTree(t);
+  const archive = join(work, "fixture.tar");
+  const source = cacheEngine(work, "source", { key: requested });
+  assert.equal(spawnSync("tar", ["-cf", archive, "-C", dirname(source), framework]).status, 0);
+  const sha = createHash("sha256").update(readFileSync(archive)).digest("hex");
+  writeFileSync(join(repo, "packages/ardiacore/prebuilt-engines.tsv"), `${requested}\tengine-${requested.slice(0, 12)}\t${sha}\n`);
+  writeFileSync(join(work, "moved.h"), otherHeader);
+  writeTool(join(bin, "xz"), 'for last; do :; done\n[[ -f "$last" ]] && exec cat "$last"\nexec cat');
+  writeTool(join(bin, "curl"), `case "$*" in *releases/download/*) ;; *) exit 22 ;; esac
+cp ${JSON.stringify(join(work, "moved.h"))} ${JSON.stringify(join(repo, headerPath))}
+git -C ${JSON.stringify(repo)} -c user.name=t -c user.email=t@example.test commit -qam moved
+while [[ "$1" != -o ]]; do shift; done
+cp ${JSON.stringify(archive)} "$2"`);
+  const result = run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /the engine abcdef012345 was built with another ArdiaCore\.h/);
+  assert.equal(readFileSync(join(cache, requested.slice(0, 12), "ArdiaCore.h"), "utf8"), appHeader);
+});
+
+test("a downloaded engine passed with --framework is held to the same ArdiaCore.h, and one built here is not", (t) => {
+  const { work, run, commitHeader, gitIn } = fakeTree(t);
+  const same = gitIn("rev-parse", "HEAD");
+  const other = commitHeader(otherHeader);
+  commitHeader(appHeader);
+  const records = {
+    "engine-match": (commit) => `match=nearest key=${older} version=engine-0123456789ab source=${commit} public_tree=\n`,
+    "ci-engine.json": (commit) => JSON.stringify({ format: 1, head: commit, platform: "mac-arm64" }),
+  };
+  for (const [file, record] of Object.entries(records)) {
+    for (const [commit, fits] of [[same, true], [other, false]]) {
+      const engine = cacheEngine(work, `${file}-${fits}`, { header: null });
+      rmSync(join(dirname(engine), ".complete"));
+      writeFileSync(join(dirname(engine), file), record(commit));
+      const result = run(["--framework", engine]);
+      assert.equal(result.status === 0, fits, `${file} ${commit}: ${result.stderr}`);
+      if (!fits) assert.match(result.stderr, /was built with another ArdiaCore\.h/);
+      assert.throws(() => readFileSync(join(dirname(engine), "ArdiaCore.h")), { code: "ENOENT" });
+      assert.equal(run(["--framework", engine, "--release"]).status, 0);
+    }
+  }
+  gitIn("tag", "v0.2.43-nightly.3", same);
+  gitIn("tag", "v0.2.43-nightly.4", other);
+  for (const [version, expected] of [
+    ["0.2.43-nightly.3", null],
+    ["0.2.43-nightly.4", /was built with another ArdiaCore\.h/],
+    ["0.2.43-nightly.5", /can't be checked against/],
+    ["", /can't be checked against/],
+  ]) {
+    const engine = cacheEngine(work, `release-${version}`, { header: null });
+    writeFileSync(join(dirname(engine), ".complete"), "");
+    writeFileSync(join(dirname(engine), "engine-match"), `match=nearest key=${older} version=${version} source= public_tree=\n`);
+    const result = run(["--framework", engine]);
+    assert.equal(result.status === 0, expected === null, `${version}: ${result.stderr}`);
+    if (expected) assert.match(result.stderr, expected);
+  }
+  const local = cacheEngine(work, "built-here", { header: null });
+  rmSync(join(dirname(local), ".complete"));
+  assert.equal(run(["--framework", local]).status, 0);
+});
+
+test("the dev loop picks its engine again once the ArdiaCore.h the app builds with is not the one of its bundle", (t) => {
+  const { work, repo } = fakeTree(t);
+  copyFileSync(join(root, "scripts/dev-run.sh"), join(repo, "scripts/dev-run.sh"));
+  for (const file of ["crates/ardia-app/resources/Info.plist", "crates/ardia-app/resources/Ardia.entitlements", "crates/ardia-app/Cargo.toml", "Cargo.toml", "engine/patches/series"]) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), "");
+  }
+  const bundles = join(work, "bundles");
+  writeTool(join(repo, "scripts/build-gpui-macos.sh"), `echo "$*" >> ${JSON.stringify(bundles)}\necho "the engine was built with another ArdiaCore.h" >&2\nexit 1`);
+  const target = join(work, "target");
+  const app = join(target, "dev-app/Ardia.app/Contents");
+  const engine = cacheEngine(work, "engine");
+  writeTool(join(app, "MacOS/ardia"), "exit 0");
+  writeTool(join(app, "Frameworks", framework, "Chromium Framework"), "exit 0");
+  writeTool(join(target, "debug/ardia"), "exit 0");
+  writeFileSync(join(target, "dev-app/.dev-bundle-framework"), `${engine}\n`);
+  writeFileSync(join(target, "dev-app/.dev-bundle-key"), "key\n");
+  writeFileSync(join(target, "dev-app/.dev-bundle-header"), appHeader);
+  const built = join(target, "debug/ardia");
+  const soon = new Date(Date.now() + 30_000);
+  utimesSync(built, soon, soon);
+  const past = new Date(Date.UTC(2026, 0, 1));
+  for (const file of ["crates/ardia-app/resources/Info.plist", "crates/ardia-app/resources/Ardia.entitlements", "engine/patches/series", "packages/ardiacore/prebuilt-engines.tsv", "scripts/build-gpui-macos.sh", headerPath]) {
+    utimesSync(join(repo, file), past, past);
+  }
+  const loop = (headers = "", allow = "") =>
+    spawnSync("bash", [join(repo, "scripts/dev-run.sh"), "--no-launch", "--skip-build"], { encoding: "utf8", env: { ...process.env, CARGO_TARGET_DIR: target, ARDIACORE_HEADER_DIR: headers, ARDIACORE_ALLOW_PUBLIC_MISMATCH: allow } });
+  const picksAgain = (result) => {
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /built with another ArdiaCore\.h/);
+    assert.equal(readFileSync(bundles, "utf8"), "--print-framework\n");
+    rmSync(bundles);
+  };
+  const keeps = (result) => {
+    assert.equal(result.status, 0, result.stderr);
+    assert.throws(() => readFileSync(bundles), { code: "ENOENT" });
+  };
+  keeps(loop());
+  const alternate = join(work, "headers");
+  mkdirSync(alternate);
+  writeFileSync(join(alternate, "ArdiaCore.h"), appHeader);
+  keeps(loop(alternate));
+  writeFileSync(join(alternate, "ArdiaCore.h"), otherHeader);
+  utimesSync(join(alternate, "ArdiaCore.h"), past, past);
+  picksAgain(loop(alternate));
+  const before = new Date(Date.UTC(2026, 1, 1));
+  utimesSync(built, before, before);
+  const stale = loop(alternate);
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stderr, /was built with another ArdiaCore\.h than \S+ArdiaCore\.h; drop --skip-build/);
+  assert.throws(() => readFileSync(bundles), { code: "ENOENT" });
+  utimesSync(built, soon, soon);
+  keeps(loop());
+  writeFileSync(join(repo, headerPath), otherHeader);
+  utimesSync(join(repo, headerPath), past, past);
+  picksAgain(loop());
+
+  writeTool(join(repo, "scripts/build-gpui-macos.sh"), `echo "$*" >> ${JSON.stringify(bundles)}\n[[ "$1" != --print-framework ]] || echo ${JSON.stringify(engine)}`);
+  const made = loop();
+  assert.equal(made.status, 0, made.stderr);
+  assert.match(readFileSync(bundles, "utf8"), /^--print-framework\n--skip-build .*--framework .*\n$/);
+  assert.equal(readFileSync(join(target, "dev-app/.dev-bundle-header"), "utf8"), otherHeader);
+  rmSync(bundles);
+  keeps(loop());
+
+  writeFileSync(join(repo, headerPath), appHeader);
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(join(repo, headerPath), later, later);
+  const older = loop();
+  assert.notEqual(older.status, 0);
+  assert.match(older.stderr, /was built before \S+ArdiaCore\.h changed; drop --skip-build/);
+  utimesSync(join(repo, headerPath), past, past);
+  assert.equal(loop("", "1").status, 0);
+  rmSync(bundles);
+  keeps(loop("", "1"));
+  assert.equal(loop().status, 0);
+  assert.match(readFileSync(bundles, "utf8"), /^--print-framework\n/);
+  rmSync(bundles);
+  keeps(loop());
 });
 
 for (const [mode, args, env] of strictModes) {

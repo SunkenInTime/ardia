@@ -364,6 +364,78 @@ pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
     [channel(color.r), channel(color.g), channel(color.b)]
 }
 
+const SPARE: i32 = 4;
+
+fn grown_to_whole_pixels(length: i32, scale: f32) -> i32 {
+    if !scale.is_finite() || scale <= 0. {
+        return length;
+    }
+    let steps = (f64::from(scale) * 120.).round() as i64;
+    (0..=SPARE)
+        .map(|spare| length.saturating_add(spare))
+        .find(|length| i64::from(*length).saturating_mul(steps) % 120 == 0)
+        .unwrap_or(length)
+}
+
+fn on_whole_pixels(
+    pages: &[NativeViewFrame],
+    index: usize,
+    window: Option<Bounds<i32>>,
+    resizing: bool,
+) -> NativeViewFrame {
+    let placement = pages[index];
+    let (frame, visible) = (placement.frame, placement.visible);
+    let on_another_page = pages[..index]
+        .iter()
+        .any(|beneath| beneath.visible.intersects(&visible));
+    let Some(window) = window.filter(|_| !on_another_page) else {
+        return placement;
+    };
+    let grown = |area: Bounds<i32>, left: i32, top: i32, right: i32, bottom: i32| {
+        Bounds::from_corners(
+            point(area.left() - left, area.top() - top),
+            point(area.right() + right, area.bottom() + bottom),
+        )
+    };
+    let under_the_window = |left, top, right, bottom| {
+        let shown = grown(visible, left, top, right, bottom);
+        shown.intersect(&window) == shown
+            && !pages.iter().enumerate().any(|(other, page)| {
+                other != index
+                    && page.visible.intersects(&shown)
+                    && !page.visible.intersects(&visible)
+            })
+    };
+    let wider = grown_to_whole_pixels(frame.size.width, placement.scale) - frame.size.width;
+    let (left, right) = if under_the_window(0, 0, wider, 0) {
+        (0, wider)
+    } else if !resizing && under_the_window(wider, 0, 0, 0) {
+        (wider, 0)
+    } else {
+        (0, 0)
+    };
+    let taller = grown_to_whole_pixels(frame.size.height, placement.scale) - frame.size.height;
+    let (top, bottom) = if under_the_window(0, 0, 0, taller) {
+        (0, taller)
+    } else if !resizing && under_the_window(0, taller, 0, 0) {
+        (taller, 0)
+    } else {
+        (0, 0)
+    };
+    let uncut = |shown: i32, whole: i32, spare: i32| if shown == whole { spare } else { 0 };
+    NativeViewFrame {
+        frame: grown(frame, left, top, right, bottom),
+        visible: grown(
+            visible,
+            uncut(visible.left(), frame.left(), left),
+            uncut(visible.top(), frame.top(), top),
+            uncut(visible.right(), frame.right(), right),
+            uncut(visible.bottom(), frame.bottom(), bottom),
+        ),
+        ..placement
+    }
+}
+
 fn crop_where_uncovered(
     pages: &[NativeViewFrame],
     index: usize,
@@ -533,6 +605,10 @@ impl ResizeWait {
         releases_hold
     }
 
+    fn has_committed(&self, seq: u64) -> bool {
+        self.committed >= seq
+    }
+
     fn presented(&mut self) -> bool {
         self.held = None;
         std::mem::take(&mut self.synced)
@@ -691,6 +767,10 @@ impl WaylandNativeViews {
         let pages: Vec<NativeViewFrame> =
             placed.iter().map(|(_, placement, _)| *placement).collect();
         let window = self.window_area.get();
+        let resizing = self.synchronized.get();
+        let pages: Vec<NativeViewFrame> = (0..pages.len())
+            .map(|index| on_whole_pixels(&pages, index, window, resizing))
+            .collect();
         for (index, (_, placement, _)) in placed.iter_mut().enumerate() {
             let cropped = crop_where_uncovered(&pages, index, window);
             let own = square_where_no_page_is_beneath(&pages, index);
@@ -1016,7 +1096,7 @@ impl WaylandNativeViews {
         if let Some(host) = &self.host {
             let window = self.window_handle();
             for (view, placement, seq) in to_place {
-                host.place_native_view(window, view, placement, seq);
+                host.place_native_view(window, view, placement, seq, false);
             }
         }
         deadline
@@ -1063,6 +1143,7 @@ impl WaylandNativeViews {
             .into_iter()
             .map(|(id, placement, _)| (id, placement))
             .collect();
+        let arriving = self.size_arriving_pages(&placements);
         let mapped = self.map_arriving_pages(&placements);
         let mut to_report = Vec::new();
         for attached in self.views.borrow_mut().iter_mut() {
@@ -1106,20 +1187,28 @@ impl WaylandNativeViews {
                 attached.placements_sent = self.next_seq();
                 attached.sent = Some(placement);
             }
+            let shown_now = unsent || !attached.resize.has_committed(attached.placements_sent);
+            if shown_now
+                && !self.synchronized.get()
+                && let Some(subsurface) = &attached.subsurface
+            {
+                subsurface.set_sync();
+                attached.positioned_by_next_parent_commit = true;
+            }
             to_report.push((
                 attached.key,
                 attached.generation,
                 attached.placements_sent,
                 redrawn.then(|| attached.surface.clone()),
                 placement,
-                unsent,
+                shown_now && !arriving.contains(&attached.id),
             ));
         }
         if let Some(host) = &self.host {
             let window = self.window_handle();
-            for (key, generation, sent, surface, placement, unsent) in to_report {
-                if unsent {
-                    host.place_native_view(window, key as u64, placement, sent);
+            for (key, generation, sent, surface, placement, untold) in to_report {
+                if untold {
+                    host.place_native_view(window, key as u64, placement, sent, true);
                 }
                 let Some(surface) = surface else {
                     continue;
@@ -1160,6 +1249,38 @@ impl WaylandNativeViews {
             self.apply_stacking(&shown_order);
         }
         shown_order
+    }
+
+    fn size_arriving_pages(
+        &self,
+        placements: &[(NativeViewId, NativeViewFrame)],
+    ) -> Vec<NativeViewId> {
+        let (Some(host), Some(_)) = (&self.host, &self.subcompositor) else {
+            return Vec::new();
+        };
+        let mut arriving = Vec::new();
+        for attached in self.views.borrow_mut().iter_mut() {
+            if attached.subsurface.is_none()
+                && let Some((id, placement)) = placements.iter().find(|(id, _)| *id == attached.id)
+            {
+                attached.placements_sent = self.next_seq();
+                attached.sent = Some(*placement);
+                arriving.push((
+                    *id,
+                    attached.key as u64,
+                    *placement,
+                    attached.placements_sent,
+                ));
+            }
+        }
+        let window = self.window_handle();
+        arriving
+            .into_iter()
+            .map(|(id, view, placement, seq)| {
+                host.place_native_view(window, view, placement, seq, true);
+                id
+            })
+            .collect()
     }
 
     fn map_arriving_pages(
@@ -2305,6 +2426,8 @@ mod tests {
     struct RecordingHost {
         tasks: RefCell<Vec<Box<dyn FnOnce()>>>,
         placed: RefCell<Vec<(u64, NativeViewFrame, u64)>>,
+        shown_now: RefCell<Vec<bool>>,
+        cuts: RefCell<Option<wl_surface::WlSurface>>,
         gone: RefCell<Vec<u64>>,
     }
 
@@ -2332,8 +2455,19 @@ mod tests {
 
         fn request_quit(&self) {}
 
-        fn place_native_view(&self, _window: u64, view: u64, placement: NativeViewFrame, seq: u64) {
+        fn place_native_view(
+            &self,
+            _window: u64,
+            view: u64,
+            placement: NativeViewFrame,
+            seq: u64,
+            shown_now: bool,
+        ) {
             self.placed.borrow_mut().push((view, placement, seq));
+            self.shown_now.borrow_mut().push(shown_now);
+            if shown_now && let Some(page) = &*self.cuts.borrow() {
+                page.commit();
+            }
         }
     }
 
@@ -2382,6 +2516,42 @@ mod tests {
             page(rect(9, 9, width, 600), rect(9, 9, width, 600)),
             Hsla::default(),
         )]
+    }
+
+    #[test]
+    fn the_engine_hears_which_sizes_the_window_shows_without_waiting_for_the_page() {
+        let host = Rc::new(RecordingHost::default());
+        let (views, id, _server) = views_with_one_page(host.clone());
+        let told = || host.shown_now.take();
+        let start = std::time::Instant::now();
+
+        for width in [1200, 1100, 1000] {
+            views.place_pages(placed_at(id, width));
+        }
+        assert_eq!(told(), [true; 3], "an interactive resize waits for nothing");
+
+        views.hold_pages(&placed_at(id, 900), start);
+        assert_eq!(told(), [false], "a held size isn't shown yet");
+        let held = host.placed.borrow().last().unwrap().2;
+        views.note_committed(id, held);
+        views.place_pages(placed_at(id, 900));
+        assert!(
+            told().is_empty(),
+            "the page itself drew the size that is shown"
+        );
+        views.after_commit();
+
+        views.hold_pages(&placed_at(id, 800), start);
+        views.hold_pages(&placed_at(id, 800), start + RESIZE_WAIT_CAP);
+        assert_eq!(told(), [false]);
+        views.place_pages(placed_at(id, 800));
+        assert_eq!(
+            told(),
+            [true],
+            "a page that missed the wait is shown anyway"
+        );
+        let placed = host.placed.borrow();
+        assert_eq!(placed.last(), placed.get(placed.len() - 2));
     }
 
     #[test]
@@ -3145,6 +3315,91 @@ mod tests {
     }
 
     #[test]
+    fn a_page_cut_outside_an_interactive_resize_changes_with_the_window() {
+        const PAGE_CUT: (u32, u32) = (0, 6);
+        let host = Rc::new(RecordingHost::default());
+        let mut window = RecordedWindow::with_host(1, Some(host.clone()));
+        let (id, page) = window.pages[0];
+        window.views.place_pages(placed_at(id, 800));
+        window.parent_surface.commit();
+        window.views.after_commit();
+        window.connection.flush().unwrap();
+        let subsurface = requests_sent(&mut window.server)
+            .into_iter()
+            .find(|(object, opcode, args)| {
+                *object == window.subcompositor && *opcode == 1 && args[1] == page
+            })
+            .unwrap()
+            .2[0];
+        let surface = window.views.views.borrow()[0].surface.clone();
+        *host.cuts.borrow_mut() = Some(surface);
+
+        let start = std::time::Instant::now();
+        window.views.hold_pages(&placed_at(id, 700), start);
+        window
+            .views
+            .hold_pages(&placed_at(id, 700), start + RESIZE_WAIT_CAP);
+        window.views.place_pages(placed_at(id, 700));
+        window.parent_surface.commit();
+        window.views.after_commit();
+        window.connection.flush().unwrap();
+        let order: Vec<(u32, u32)> = requests_sent(&mut window.server)
+            .into_iter()
+            .filter_map(|(object, opcode, _)| {
+                if object == page && opcode == 6 {
+                    Some(PAGE_CUT)
+                } else if object == subsurface && matches!(opcode, 4 | 5)
+                    || object == window.parent && opcode == 6
+                {
+                    Some((object, opcode))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (subsurface, 4),
+                PAGE_CUT,
+                (window.parent, 6),
+                (subsurface, 5)
+            ],
+            "the cut waits for the window's commit, then the page draws on its own again"
+        );
+    }
+
+    #[test]
+    fn a_page_takes_the_windows_size_before_the_window_shows_it() {
+        let host = Rc::new(RecordingHost::default());
+        let mut window = RecordedWindow::with_host(1, Some(host.clone()));
+        let (id, page) = window.pages[0];
+        let surface = window.views.views.borrow()[0].surface.clone();
+        *host.cuts.borrow_mut() = Some(surface);
+        let (page_sized, window_commit) = ((page, 6), (window.parent, 6));
+        for (width, arrives) in [(800, "from another window"), (500, "after it was hidden")] {
+            window.views.place_pages(placed_at(id, width));
+            window.connection.flush().unwrap();
+            let order: Vec<(u32, u32)> = requests_sent(&mut window.server)
+                .into_iter()
+                .map(|(object, opcode, _)| (object, opcode))
+                .filter(|request| [page_sized, window_commit].contains(request))
+                .collect();
+            assert_eq!(
+                order,
+                [page_sized, window_commit],
+                "a page that arrives {arrives} is cut before it is shown, and told once"
+            );
+            assert_eq!(host.shown_now.take(), [true]);
+            window.parent_surface.commit();
+            window.views.after_commit();
+            window.views.place_pages(Vec::new());
+            window.connection.flush().unwrap();
+            requests_sent(&mut window.server);
+        }
+    }
+
+    #[test]
     fn niri_releases_a_stranded_page_buffer_once_without_polling_a_static_page() {
         let host = Rc::new(RecordingHost::default());
         let mut window = RecordedWindow::with_host(1, Some(host.clone()));
@@ -3856,6 +4111,103 @@ mod tests {
             "a dark page keeps a dark backdrop"
         );
         assert_eq!(backdrop_rgb(gpui::transparent_black()), [u32::MAX; 3]);
+    }
+
+    #[test]
+    fn a_page_is_never_a_pixel_off_what_the_compositor_makes_of_its_edges() {
+        for scale in [4. / 3., 1.2, 1.25, 1.4, 1.5, 1.6, 1.75, 1.8, 2.25, 2.5] {
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                for spare in [0, 3, 8] {
+                    if x < super::SPARE && spare < super::SPARE {
+                        continue;
+                    }
+                    let frame = rect(x, 40, width, 400);
+                    let window = rect(0, 0, x + width + spare, 440 + spare);
+                    let page = NativeViewFrame {
+                        scale,
+                        ..page(frame, frame)
+                    };
+                    let placed = super::on_whole_pixels(&[page], 0, Some(window), false);
+                    let edge = |logical: i32| (logical as f32 * scale).round() as i32;
+                    assert_eq!(
+                        edge(placed.visible.right()) - edge(placed.visible.left()),
+                        edge(placed.frame.size.width),
+                        "{width} wide at {x}, scale {scale}: a buffer of another size is resampled"
+                    );
+                    assert_eq!(placed.visible, placed.frame);
+                    assert_eq!(placed.frame.intersect(&window), placed.frame);
+                    assert_eq!(placed.frame.intersect(&frame), frame, "no gap opens");
+                    assert!(placed.frame.size.width - width <= super::SPARE);
+                }
+            }
+        }
+        for steps in [132, 138, 156, 204] {
+            let scale = steps as f32 / 120.;
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                let frame = rect(x, 40, width, 400);
+                let page = NativeViewFrame {
+                    scale,
+                    ..page(frame, frame)
+                };
+                let window = Some(rect(0, 0, 800, 800));
+                let placed = super::on_whole_pixels(&[page], 0, window, false).frame;
+                let edge = |logical: i32| (logical * steps + 60).div_euclid(120);
+                assert!(
+                    placed.size.width == width
+                        || edge(placed.right()) - edge(placed.left()) == edge(placed.size.width),
+                    "{width} wide at {x}, scale {scale}: grew to a size that is resampled"
+                );
+            }
+        }
+        assert_eq!(super::grown_to_whole_pixels(304, 1.1), 304);
+        assert_eq!(super::grown_to_whole_pixels(306, 1.1), 310);
+        for scale in [1., 2., 3., 0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(super::grown_to_whole_pixels(801, scale), 801, "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_page_grows_only_where_the_window_covers_it_and_keeps_its_size_while_it_slides() {
+        let at = |frame, visible| NativeViewFrame {
+            scale: 1.25,
+            ..page(frame, visible)
+        };
+        let whole = rect(200, 50, 622, 461);
+        let framed = rect(0, 0, 830, 519);
+        let edge_to_edge = rect(0, 0, 822, 511);
+        for (window, resizing, resting) in [
+            (framed, false, rect(200, 50, 624, 464)),
+            (framed, true, rect(200, 50, 624, 464)),
+            (edge_to_edge, false, rect(198, 47, 624, 464)),
+            (edge_to_edge, true, whole),
+            (whole, false, whole),
+        ] {
+            let window = Some(window);
+            let placed = super::on_whole_pixels(&[at(whole, whole)], 0, window, resizing);
+            assert_eq!((placed.frame, placed.visible), (resting, resting));
+            for moved in [4, 200, 621] {
+                let frame = rect(200 + moved, 50, 622, 461);
+                let shown = rect(200 + moved, 50, 622 - moved, 461);
+                let sliding = super::on_whole_pixels(&[at(frame, shown)], 0, window, resizing);
+                if resting != whole {
+                    assert_eq!(sliding.frame.size, resting.size, "moved by {moved}");
+                }
+                assert!(sliding.visible.right() <= window.unwrap().right());
+            }
+        }
+        let window = Some(rect(0, 0, 1400, 700));
+        let beside = rect(822, 50, 400, 464);
+        let docked = [at(whole, whole), at(beside, beside)];
+        let docked = super::on_whole_pixels(&docked, 0, window, false);
+        assert_eq!(docked.visible, rect(198, 50, 624, 464));
+        let popup = rect(300, 100, 301, 201);
+        let stacked = [at(whole, whole), at(popup, popup)];
+        assert_eq!(
+            super::on_whole_pixels(&stacked, 1, window, false),
+            stacked[1]
+        );
+        let beneath = super::on_whole_pixels(&stacked, 0, window, false);
+        assert_eq!(beneath.visible, rect(200, 50, 624, 464));
     }
 
     #[test]

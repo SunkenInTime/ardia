@@ -160,10 +160,14 @@ done <<< "$CACHE_PATHS"
 if [[ $1 == pack ]]; then
   mkdir -p target
   if command -v zstd.exe >/dev/null; then
+    packed="$archive.zst"
     if [[ ! -x $native_tar ]] || ! ("$native_tar" --format=pax -cf - -C "$stage" . | zstd.exe -T0 -1 --long=27 -q > "$archive.zst"); then
       tar --format=pax -cf - -C "$stage" . | zstd.exe -T0 -1 --long=27 -q > "$archive.zst"
     fi
   else
+    packed="$archive"
     windows_tar --format=pax -cf "$archive" -C "$stage" .
   fi
+  python_cmd=$(command -v python || command -v python3 || echo python3)
+  timeout 15 "$python_cmd" -I "$(dirname "${BASH_SOURCE[0]}")/windows-cache-stats.py" "$stage" "$packed" 5 || true
 fi

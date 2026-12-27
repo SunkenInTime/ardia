@@ -392,6 +392,62 @@ fn a_held_link_keeps_its_first_navigation() {
 }
 
 #[test]
+fn a_search_whose_engine_changed_during_the_wait_is_asked_about_again() {
+    let _scope = ControlScope::isolated();
+    let f = Fixture::new("engine-changed");
+    f.hold_clock();
+    f.subscribe(json!([]));
+    let tab = f.active_tab();
+    let profile = f.app.store().snapshot().tabs[&tab].profile_id.clone();
+    let search_with = |path: &str| {
+        f.settings(SettingsPatch::new().set(
+            "extensionSearchEngines",
+            json!([{
+                "profile": profile.as_str(), "extensionId": "aaa", "extensionName": "Finder",
+                "name": "Finder", "keyword": "find",
+                "url": format!("https://ask.test/{path}?q=%s"), "isDefault": true,
+            }]),
+        ));
+    };
+    let allow = |index: usize| {
+        crate::control_decide::answer(
+            f.connection,
+            &json!({"decide": f.decides()[index]["decide"], "answer": null}),
+        )
+        .expect("answered");
+        f.pump();
+    };
+    let address = || {
+        let tab = f.app.store().snapshot().tabs[&tab].clone();
+        tab.live.navigation.clone().unwrap_or(tab.url.clone())
+    };
+
+    search_with("first");
+    f.app
+        .dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: "rust book".into(),
+        })
+        .expect("typed");
+    f.wait_for(Duration::from_secs(3), |_| f.decides().len() == 1);
+    search_with("second");
+    allow(0);
+    f.wait_for(Duration::from_secs(3), |_| f.decides().len() == 2);
+
+    let asked: Vec<Value> = f
+        .decides()
+        .iter()
+        .map(|d| d["data"]["url"].clone())
+        .collect();
+    assert_eq!(asked, ["https://ask.test/first", "https://ask.test/second"]);
+    assert!(!address().contains("ask.test"));
+
+    allow(1);
+    assert_eq!(address(), "https://ask.test/second?q=rust%20book");
+    assert_eq!(f.decides().len(), 2);
+}
+
+#[test]
 fn a_newer_typed_navigation_is_never_overwritten_by_an_older_answer() {
     let _scope = ControlScope::isolated();
     let f = Fixture::new("s9");

@@ -84,7 +84,7 @@ final class PopoverHost: NSObject {
     Self.extend(controller, by: controller.view.safeAreaInsets)
     self.anchorWindow = anchorWindow
     anchor = header.anchor
-    window.makeKey()
+    (NSApp.modalWindow ?? window).makeKey()
     watchForDismissal()
   }
 
@@ -133,7 +133,7 @@ final class PopoverHost: NSObject {
     keptFreeArea = nil
     popover?.delegate = nil
     popover?.close()
-    if restoreFocus { anchorWindow?.makeKey() }
+    if restoreFocus { (NSApp.modalWindow ?? anchorWindow)?.makeKey() }
     anchorWindow = nil
     if context != nil { Self.send("closed", context: context, event: event) }
   }

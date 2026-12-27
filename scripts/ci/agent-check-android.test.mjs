@@ -40,6 +40,7 @@ test("only a command that reaches the Android build asks for the core, also thro
   for (const [command, wanted] of [
     ["scripts/mobile/build-android-core.sh --host", true],
     ["bash -c 'cd apps/android && ./gradlew test'", true],
+    ["python3 -I scripts/agent/film-android --on-runner --api 35", true],
     ["bash lab/outer.sh", true],
     ["cd lab && bash inner.sh", true],
     ["bash -c 'cd lab; ./inner.sh'", true],
@@ -62,7 +63,7 @@ test("a restored core stays only when the build script finds it current, and nev
     const cwd = folder(t, { "scripts/mobile/build-android-core.sh": checker(status), [`${CORE}/stamps/kotlin`]: "x", env: "" });
     const result = run(SCRIPT, ["verify"], cwd, { GITHUB_ENV: join(cwd, "env"), ARDIA_MOBILE_PREBUILT: "1" });
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(readFileSync(join(cwd, "asked"), "utf8"), "--check --abi arm64-v8a --host\n");
+    assert.equal(readFileSync(join(cwd, "asked"), "utf8"), "--check --abi arm64-v8a,x86_64 --host\n");
     assert.equal(existsSync(join(cwd, CORE)), kept);
     assert.equal(readFileSync(join(cwd, "env"), "utf8"), "ARDIA_MOBILE_PROFILE=mobile-ci\n");
   }
@@ -103,6 +104,9 @@ test("the release's key lists the same files as the shared one, and agent runs r
   const main = steps("mobile-core.yml", "android").find(({ id }) => id === "prebuilt");
   assert.equal(main.uses, "./.github/actions/android-core");
   assert.equal(main.with.fallback_artifact, undefined, "it trusts the key, so it takes only the cache");
+  const build = steps("mobile-core.yml", "android").find(({ run: script }) => script?.includes("build-android-core.sh"));
+  assert.equal(build.env.CORE_ABIS, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'arm64-v8a,x86_64' || 'arm64-v8a' }}", "only main, which saves the core, also builds it for the emulator");
+  assert.match(build.run, /build-android-core\.sh --abi "\$CORE_ABIS" --host --profile mobile-ci /, "one call builds everything: a second one marks the first one's parts as outdated");
   const copy = steps("mobile-core.yml", "android").find(({ uses, with: given }) => uses?.startsWith("actions/upload-artifact@") && given.path === CORE);
   assert.equal(copy["continue-on-error"], true, "a copy that can't be uploaded never keeps the app and its bindings from being tested");
   const agent = steps("agent-check.yml", "run");

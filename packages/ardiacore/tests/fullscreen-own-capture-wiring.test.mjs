@@ -367,6 +367,86 @@ class DevToolsAgentHost {
 };
 }
 `);
+    stub("components/viz/common/surfaces/frame_sink_id.h", `#pragma once
+namespace viz {
+struct FrameSinkId {
+  int id = 0;
+  bool is_valid() const { return id != 0; }
+  bool operator==(const FrameSinkId&) const = default;
+};
+}
+`);
+    stub("components/viz/host/host_frame_sink_manager.h", `#pragma once
+#include <vector>
+#include "components/viz/common/surfaces/frame_sink_id.h"
+namespace viz {
+class HostFrameSinkManager {
+ public:
+  void KeepUndrawnFrames(const std::vector<FrameSinkId>& ids) { kept = ids; ++sends; }
+  std::vector<FrameSinkId> kept;
+  int sends = 0;
+};
+}
+`);
+    stub("ui/compositor/compositor.h", `#pragma once
+#include "components/viz/host/host_frame_sink_manager.h"
+namespace ui {
+class ContextFactory {
+ public:
+  viz::HostFrameSinkManager* GetHostFrameSinkManager() { return &manager; }
+  viz::HostFrameSinkManager manager;
+};
+}
+`);
+    stub("content/public/browser/context_factory.h", `#pragma once
+#include "ui/compositor/compositor.h"
+namespace content {
+inline ui::ContextFactory* GetContextFactory() { static ui::ContextFactory factory; return &factory; }
+}
+`);
+    stub("content/public/browser/render_widget_host.h", `#pragma once
+#include "components/viz/common/surfaces/frame_sink_id.h"
+namespace content {
+class RenderWidgetHost {
+ public:
+  const viz::FrameSinkId& GetFrameSinkId() { return sink; }
+  viz::FrameSinkId sink;
+};
+}
+`);
+    stub("content/public/browser/render_frame_host.h", `#pragma once
+#include "content/public/browser/render_widget_host.h"
+namespace content {
+class RenderFrameHost {
+ public:
+  RenderWidgetHost* GetRenderWidgetHost() { return &widget; }
+  RenderWidgetHost widget;
+};
+}
+`);
+    stub("content/public/browser/web_contents_observer.h", `#pragma once
+#include "content/public/browser/web_contents.h"
+namespace content {
+class WebContentsObserver {
+ public:
+  explicit WebContentsObserver(WebContents* contents) : contents_(contents) { contents_->observers.insert(this); }
+  virtual ~WebContentsObserver() { if (contents_) contents_->observers.erase(this); }
+  virtual void RenderFrameHostChanged(RenderFrameHost*, RenderFrameHost*) {}
+  virtual void WebContentsDestroyed() {}
+  WebContents* web_contents() const { return contents_; }
+ private:
+  WebContents* contents_;
+};
+inline void WebContents::Navigate(int sink) {
+  RenderFrameHost before = main_frame;
+  main_frame.widget.sink.id = sink;
+  for (auto* observer : std::set<WebContentsObserver*>(observers)) observer->RenderFrameHostChanged(&before, &main_frame);
+}
+inline void WebContents::TellObserversItEnds() {
+  for (auto* observer : std::set<WebContentsObserver*>(observers)) observer->WebContentsDestroyed();
+}
+}
+`);
     stub("content/public/browser/web_contents_user_data.h", `#pragma once
 #include <memory>
 #include "content/public/browser/web_contents.h"
@@ -394,11 +474,14 @@ class WebContentsUserData : public WebContents::UserDataBase {
     stub("content/public/browser/web_contents.h", `#pragma once
 #include <functional>
 #include <memory>
+#include <set>
 #include <unordered_map>
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
+#include "content/public/browser/render_frame_host.h"
 #include "ui/gfx/geometry/size.h"
 namespace content {
+class WebContentsObserver;
 class WebContents {
  public:
   struct UserDataBase { virtual ~UserDataBase() = default; };
@@ -416,6 +499,11 @@ class WebContents {
     return it == user_data_.end() ? nullptr : it->second.get();
   }
   void RemoveUserData(const void* key) { user_data_.erase(key); }
+  RenderFrameHost* GetPrimaryMainFrame() { return &main_frame; }
+  void Navigate(int sink);
+  void TellObserversItEnds();
+  RenderFrameHost main_frame;
+  std::set<WebContentsObserver*> observers;
  private:
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::unordered_map<const void*, std::unique_ptr<UserDataBase>> user_data_;
@@ -435,7 +523,9 @@ class WebContents {
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
+#include "content/public/browser/context_factory.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 
 void (*g_ardia_devtools_session_attached)(
@@ -446,6 +536,7 @@ namespace content {
 
 class WebContentsImpl : public WebContents {
  public:
+  ~WebContentsImpl() override { TellObserversItEnds(); }
   bool IsBeingVisiblyCaptured() override;
   base::ScopedClosureRunner IncrementCapturerCount(
       const gfx::Size&, bool stay_hidden, bool, bool) override {
@@ -574,8 +665,80 @@ void TestSessionDetachBeforeHold() {
   assert(runner->tasks.empty());
 }
 
+void TestFramesAreKeptExactlyWhileHeld() {
+  struct Client : content::DevToolsAgentHostClient {
+    std::string GetTypeForMetrics() override { return "RemoteDebugger"; }
+  };
+  struct Host : content::DevToolsAgentHost {
+    std::unique_ptr<content::WebContentsImpl> tab;
+    content::WebContents* GetWebContents() override { return tab.get(); }
+  };
+  auto& viz = *content::GetContextFactory()->GetHostFrameSinkManager();
+  auto* runner = content::GetUIThreadTaskRunner(0);
+  constexpr int kTabs = 2, kClients = 2, kSteps = kTabs * kClients + kTabs * 2;
+  int walked = 0;
+  std::function<void(std::vector<int>&, int)> walk = [&](std::vector<int>& path, int left) {
+    {
+      Client client;
+      Host hosts[kTabs];
+      int sessions[kTabs][kClients] = {};
+      bool attached[kTabs][kClients] = {};
+      int next_sink = 1;
+      for (auto& host : hosts) {
+        host.tab = std::make_unique<content::WebContentsImpl>();
+        host.tab->main_frame.widget.sink.id = next_sink++;
+      }
+      for (int step : path) {
+        if (step < kTabs * kClients) {
+          const int tab = step / kClients, who = step % kClients;
+          if (attached[tab][who]) {
+            g_ardia_devtools_session_detached(&sessions[tab][who]);
+            attached[tab][who] = false;
+          } else if (hosts[tab].tab) {
+            g_ardia_devtools_session_attached(&client, &hosts[tab], &sessions[tab][who]);
+            attached[tab][who] = true;
+          }
+        } else if (step < kTabs * kClients + kTabs) {
+          auto& tab = hosts[step - kTabs * kClients].tab;
+          if (tab) tab->Navigate(next_sink++);
+        } else {
+          hosts[step - kTabs * kClients - kTabs].tab.reset();
+        }
+        while (!runner->tasks.empty()) runner->RunNext();
+        std::multiset<int> wanted, kept;
+        for (int tab = 0; tab < kTabs; ++tab) {
+          if (hosts[tab].tab && (attached[tab][0] || attached[tab][1])) {
+            wanted.insert(hosts[tab].tab->main_frame.widget.sink.id);
+          }
+        }
+        for (const auto& sink : viz.kept) kept.insert(sink.id);
+        assert(kept == wanted);
+      }
+      for (auto& tab : sessions) {
+        for (int& session : tab) g_ardia_devtools_session_detached(&session);
+      }
+      while (!runner->tasks.empty()) runner->RunNext();
+      assert(viz.kept.empty());
+    }
+    ++walked;
+    for (int step = 0; left && step < kSteps; ++step) {
+      path.push_back(step);
+      walk(path, left - 1);
+      path.pop_back();
+    }
+  };
+  std::vector<int> path;
+  walk(path, 5);
+  assert(walked > 30000);
+  const int sends = viz.sends;
+  content::WebContentsImpl untouched;
+  untouched.Navigate(99);
+  assert(viz.sends == sends);
+}
+
 int main() {
   ardia::InstallCliVisibleTabs();
+  TestFramesAreKeptExactlyWhileHeld();
   TestSessionDetachBeforeHold();
 
   assert(!content::ArdiaIsVisiblyCapturedByOthers(nullptr));
@@ -590,9 +753,25 @@ int main() {
     observed_others.push_back(content::ArdiaIsVisiblyCapturedByOthers(c));
   };
 
+  static std::vector<bool>* hold_events = nullptr;
+  std::vector<bool> observed_holds;
+  hold_events = &observed_holds;
+  ardia::SetCliVisibleHoldObserver([](content::WebContents*, bool held) {
+    if (hold_events) hold_events->push_back(held);
+  });
+
+  assert(!ardia::HasOwnVisibleCapture(&wc));
   auto hold1 = ardia::KeepTabVisible(&wc);
   assert(observed_others.size() == 2);
   assert(!observed_others[0] && !observed_others[1]);
+  assert(ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true}));
+  {
+    auto nested = ardia::KeepTabVisible(&wc);
+    assert(observed_holds == (std::vector<bool>{true}));
+  }
+  assert(ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true}));
   assert(wc.IsBeingVisiblyCaptured());
   assert(!content::ArdiaIsVisiblyCapturedByOthers(&wc));
 
@@ -651,13 +830,19 @@ int main() {
   hold1.RunAndReset();
   assert(observed_others.size() == 2 && !observed_others[0] && !observed_others[1]);
   assert(!wc.IsBeingVisiblyCaptured());
+  assert(!ardia::HasOwnVisibleCapture(&wc));
+  assert(observed_holds == (std::vector<bool>{true, false}));
 
+  observed_holds.clear();
   base::ScopedClosureRunner dangling;
   {
     content::WebContentsImpl doomed;
     dangling = ardia::KeepTabVisible(&doomed);
   }
   dangling.RunAndReset();
+  assert(observed_holds == (std::vector<bool>{true}));
+  ardia::SetCliVisibleHoldObserver(nullptr);
+  hold_events = nullptr;
 
   std::printf("fullscreen own capture ok\\n");
   return 0;
@@ -678,6 +863,7 @@ int main() {
         `-I${join(repoRoot, "engine/ardiacore/src")}`,
         harnessPath,
         join(repoRoot, "engine/chromium/src/chrome/browser/ardia/ac_cli_visible_tabs.cc"),
+        join(repoRoot, "engine/chromium/src/chrome/browser/ardia/ac_cli_kept_frames.cc"),
         "-o",
         binPath,
       ],

@@ -16,6 +16,7 @@
 
 use std::sync::OnceLock;
 
+use gpui::WindowBackgroundAppearance;
 use windows::Win32::{
     Foundation::HWND,
     Graphics::Dwm::{
@@ -46,6 +47,26 @@ pub(crate) fn clear(hwnd: HWND) {
     }
 }
 
+pub(crate) fn drawn_appearance(
+    requested: WindowBackgroundAppearance,
+) -> WindowBackgroundAppearance {
+    supported_appearance(requested, has_system_backdrop())
+}
+
+fn supported_appearance(
+    requested: WindowBackgroundAppearance,
+    has_system_backdrop: bool,
+) -> WindowBackgroundAppearance {
+    match requested {
+        WindowBackgroundAppearance::MicaBackdrop | WindowBackgroundAppearance::MicaAltBackdrop
+            if !has_system_backdrop =>
+        {
+            WindowBackgroundAppearance::Opaque
+        }
+        _ => requested,
+    }
+}
+
 fn set_system_backdrop(hwnd: HWND, backdrop: DWM_SYSTEMBACKDROP_TYPE) {
     // SAFETY: the attribute's value is a DWM_SYSTEMBACKDROP_TYPE, read for its size.
     let result = unsafe {
@@ -72,4 +93,23 @@ fn has_system_backdrop() -> bool {
         let status = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut version) };
         status.is_ok() && version.dwBuildNumber >= SYSTEM_BACKDROP_BUILD
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supported_appearance;
+    use gpui::WindowBackgroundAppearance::{
+        Blurred, LiquidGlass, MicaAltBackdrop, MicaBackdrop, Opaque, Transparent,
+    };
+
+    #[test]
+    fn a_mica_request_without_a_system_backdrop_leaves_the_window_opaque() {
+        for requested in [MicaBackdrop, MicaAltBackdrop] {
+            assert_eq!(supported_appearance(requested, false), Opaque);
+            assert_eq!(supported_appearance(requested, true), requested);
+        }
+        for requested in [Opaque, Transparent, Blurred, LiquidGlass] {
+            assert_eq!(supported_appearance(requested, false), requested);
+        }
+    }
 }

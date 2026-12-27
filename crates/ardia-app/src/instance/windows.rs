@@ -85,6 +85,21 @@ pub(super) fn leave_for_later(
     None
 }
 
+pub(super) fn forward_launch_window(
+    config: &LaunchConfig,
+    wait: Duration,
+    queue: Option<&Path>,
+    who: &str,
+) -> Option<i32> {
+    let asked = crate::launch_open::launch_window_switch(&config.switches)?;
+    Some(
+        super::forward::window(config, asked, wait, queue, who).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            1
+        }),
+    )
+}
+
 pub(super) fn is_pipe_disconnected_os(problem: &io::Error) -> bool {
     use windows_sys::Win32::Foundation::{
         ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED,

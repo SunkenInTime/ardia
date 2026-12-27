@@ -1,4 +1,5 @@
 #if canImport(UIKit)
+import ArdiaDesign
 import SwiftUI
 
 public struct PageRequestPresenter: ViewModifier {
@@ -15,20 +16,22 @@ public struct PageRequestPresenter: ViewModifier {
   public func body(content: Content) -> some View {
     let request = page.request
     content
-      .alert(
-        request?.copy.title ?? "",
-        isPresented: Binding(
-          get: { page.request != nil },
-          set: { shown in
-            guard !shown, let current = page.request, current.id == request?.id else { return }
-            page.finish(current, with: .declined)
-          }
-        ),
-        presenting: request
-      ) { request in
-        actions(for: request)
-      } message: { request in
-        if let message = request.copy.message { Text(message) }
+      .asks {
+        $0.alert(
+          request?.copy.title ?? "",
+          isPresented: Binding(
+            get: { page.request != nil },
+            set: { shown in
+              guard !shown, let current = page.request, current.id == request?.id else { return }
+              page.finish(current, with: .declined)
+            }
+          ),
+          presenting: request
+        ) { request in
+          actions(for: request)
+        } message: { request in
+          if let message = request.copy.message { Text(message) }
+        }
       }
       .onChange(of: request?.id) {
         text = ""

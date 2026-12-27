@@ -86,20 +86,15 @@ impl Shared {
         let consent = crate::counted::current_period();
         let swept_at = (self.clock)();
         if let Some(after) = auto_clean_up::inactive_for(&store.snapshot()) {
-            let clean_up = |window: &ardia_state::WindowId, hidden_up_to: Option<usize>| {
-                let state = store.snapshot();
-                let sweep =
-                    auto_clean_up::window_sweep(&state, window, after, hidden_up_to, swept_at);
-                let tabs = safe_to_close(sweep.tabs);
-                self.clean_up_window(&store, window, tabs, consent.as_ref());
-            };
             let windows: Vec<_> = store.snapshot().window_order.iter().cloned().collect();
             for window in &windows {
-                clean_up(window, None);
+                let old = auto_clean_up::window_sweep(&store.snapshot(), window, after, swept_at);
+                self.clean_up_window(&store, window, safe_to_close(old), consent.as_ref());
             }
-            let limits = auto_clean_up::hidden_sweep_limits(&store.snapshot(), after, swept_at);
-            for (window, limit) in limits {
-                clean_up(&window, Some(limit));
+            let state = store.snapshot();
+            let hidden = auto_clean_up::hidden_sweep(&state, after, swept_at, safe_to_close);
+            for (window, tabs) in hidden {
+                self.clean_up_window(&store, &window, tabs, consent.as_ref());
             }
         }
         self.schedule(Some(swept_at));
@@ -183,7 +178,7 @@ pub(crate) fn start_on(
     let weak = app.weak();
     start_timer(app.store(), clock, move |shared| {
         if let Some(coordinator) = weak.upgrade() {
-            coordinator.post(move |app| shared.sweep(&|tabs| app.without_typed_text(tabs)));
+            coordinator.post(move |app| shared.sweep(&|tabs| app.without_unsaved_work(tabs)));
         }
     })
 }
@@ -462,14 +457,19 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_with_typed_text_outlives_every_clean_up() {
+    fn a_tab_with_typed_text_a_form_answer_or_a_download_outlives_every_clean_up() {
         use ardia_ui::sidebar::clean_up_upsell::{UNDO_PREFIX, can_undo, clean_up_now};
 
         let _scope = crate::control_scope::ControlScope::isolated();
-        let world = crate::tab_lifecycle::tests::World::new(10);
+        let world = crate::tab_lifecycle::tests::World::new(16);
         let store = world.app.store();
         let window = store.snapshot().tabs[&world.front].window_id.clone();
         for (tab, (codes, hidden_hours)) in world.hidden.iter().zip([
+            (vec![100, 7], 2),
+            (vec![100, 7], 8 * 24),
+            (vec![100, 101, 7, 6, 24], 2),
+            (vec![102, 7], 2),
+            (vec![102, 7, 24], 2),
             (vec![7, 26], 2),
             (vec![7, 26, 101], 2),
             (vec![7, 26, 101], 8 * 24),
@@ -480,6 +480,7 @@ mod tests {
             (vec![7, 101], 8 * 24),
             (vec![7, 104], 2),
             (vec![7, 13], 2),
+            (vec![7, 6, 24], 2),
         ]) {
             let engine_tab = world.engine_tab(tab);
             world.engine.set_soft_keeps(engine_tab, codes);
@@ -487,7 +488,7 @@ mod tests {
                 .engine
                 .set_hidden_seconds(engine_tab, f64::from(hidden_hours) * 3600.0);
         }
-        let (kept, old) = world.hidden.split_at(6);
+        let (kept, old) = world.hidden.split_at(11);
         let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
         let clean_up_after = |minutes: f64| {
             store
@@ -736,5 +737,60 @@ mod tests {
             None,
             "no timer runs while it is off"
         );
+    }
+
+    #[test]
+    fn kept_tabs_never_block_the_old_tabs_of_a_profile_no_window_shows() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(auto_clean_up::MAX_CLEANED + 10);
+        let store = world.app.store();
+        let window = store.snapshot().tabs[&world.front].window_id.clone();
+        let (kept, old) = world.hidden.split_at(auto_clean_up::MAX_CLEANED + 4);
+        for tab in kept {
+            world
+                .engine
+                .set_soft_keeps(world.engine_tab(tab), vec![7, 26]);
+        }
+        let work = ardia_state::ProfileId::new("work");
+        for action in [
+            Action::CreateProfileAs {
+                id: work.clone(),
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            },
+            Action::SwitchProfile {
+                window,
+                profile: work,
+            },
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", 60.0),
+                from_sync: false,
+            },
+        ] {
+            world.app.dispatch_quietly(action);
+        }
+        world.pump();
+        let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
+        assert!(world.hidden.iter().all(listed));
+        let urls: Vec<String> = old
+            .iter()
+            .map(|tab| store.snapshot().tabs[tab].url.clone())
+            .collect();
+        let later = now_ms() + 2 * HOUR;
+        let _timer = start_on(&world.app, Box::new(move || later)).unwrap();
+        eventually("the ordinary old tabs to be cleaned up", || {
+            world.pump();
+            !old.iter().any(listed)
+        });
+        assert!(kept.iter().all(listed), "typed text stays");
+        let state = store.snapshot();
+        let cleaned: Vec<&String> = state
+            .closed
+            .cleaned_tabs
+            .iter()
+            .map(|entry| &entry.tab.url)
+            .collect();
+        assert!(urls.iter().all(|url| cleaned.contains(&url)), "{cleaned:?}");
     }
 }

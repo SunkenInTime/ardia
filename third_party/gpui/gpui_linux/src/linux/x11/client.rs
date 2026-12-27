@@ -955,6 +955,11 @@ impl X11Client {
                 }
             }
         }
+        for window in self.0.borrow().windows.values() {
+            if window.window.native_views.events_read() {
+                window.window.frame_demand.request();
+            }
+        }
         Ok(())
     }
 
@@ -1235,6 +1240,11 @@ impl X11Client {
             Event::ButtonPress(press) if press.response_type == xproto::BUTTON_PRESS_EVENT => {
                 self.replay_page_click(&press)?;
             }
+            Event::DamageNotify(event) => {
+                if let Some((window, _)) = self.native_view_owner(event.drawable) {
+                    window.native_views.view_damaged(&event);
+                }
+            }
             Event::ShapeNotify(event) if event.shape_kind == shape::SK::BOUNDING => {
                 if let Some((window, _)) = self.native_view_owner(event.affected_window) {
                     window
@@ -1486,8 +1496,27 @@ impl X11Client {
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
+                let missed = modifiers_not_told(
+                    &state.xkb,
+                    (
+                        state.last_modifiers_changed_event,
+                        state.last_capslock_changed_event,
+                    ),
+                );
+                if let Some((modifiers, capslock)) = missed {
+                    state.modifiers = modifiers;
+                    state.last_modifiers_changed_event = modifiers;
+                    state.capslock = capslock;
+                    state.last_capslock_changed_event = capslock;
+                }
                 drop(state);
                 self.enable_ime();
+                if let Some((modifiers, capslock)) = missed {
+                    window.handle_input(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
+                        modifiers,
+                        capslock,
+                    }));
+                }
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -1688,10 +1717,7 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
 
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 let position = crate::fast::composition::x11::pointer_position(
                     event.event,
                     position,
@@ -1791,10 +1817,7 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
 
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 let position = crate::fast::composition::x11::pointer_position(
                     event.event,
                     position,
@@ -1848,10 +1871,7 @@ impl X11Client {
                     }
                 }
                 let pressed_button = pressed_button_from_mask(event.button_mask[0]);
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 let position = crate::fast::composition::x11::pointer_position(
                     event.event,
                     position,
@@ -1898,10 +1918,7 @@ impl X11Client {
                 );
                 state.restore_cursor_after_hide();
                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 let position = crate::fast::composition::x11::pointer_position(
                     event.event,
                     position,
@@ -1926,10 +1943,7 @@ impl X11Client {
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 crate::fast::x11_pointer_exit::exited(&mut state.mouse_focused_window, event.event);
                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 let position = crate::fast::composition::x11::pointer_position(
                     event.event,
                     position,
@@ -1977,10 +1991,7 @@ impl X11Client {
                 state.pinch_scale = 1.0;
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 drop(state);
                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
                     position,
@@ -1995,10 +2006,7 @@ impl X11Client {
                 let mut state = self.0.borrow_mut();
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 // scale is in FP16.16 format: divide by 65536 to get the float value
                 let new_absolute_scale = event.scale as f32 / 65536.0;
                 let previous_scale = state.pinch_scale;
@@ -2019,10 +2027,7 @@ impl X11Client {
                 state.pinch_scale = 1.0;
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
-                let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
-                );
+                let position = xi2_position(event.event_x, event.event_y, state.scale_factor);
                 drop(state);
                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
                     position,
@@ -2400,7 +2405,7 @@ impl X11Client {
         state
             .clipboard
             .set(
-                &item,
+                item,
                 clipboard::ClipboardKind::Primary,
                 clipboard::WaitConfig::None,
             )
@@ -2410,18 +2415,18 @@ impl X11Client {
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
-        let written = state
+        let offered = state
             .clipboard
             .set(
-                &item,
+                item,
                 clipboard::ClipboardKind::Clipboard,
                 clipboard::WaitConfig::None,
             )
             .context("X11: Failed to write to clipboard (clipboard)")
-            .log_with_level(log::Level::Debug)
-            .is_some();
+            .log_with_level(log::Level::Debug);
+        let written = offered.is_some();
         if written {
-            state.clipboard_item.replace(item);
+            state.clipboard_item = offered;
         }
         written
     }
@@ -2910,6 +2915,11 @@ fn handle_visibility_changed(mut state: RefMut<'_, X11ClientState>, x_window: xp
     let window = window_ref.window.clone();
     drop(state);
     window.set_visibility(visibility);
+}
+
+fn xi2_position(x: xinput::Fp1616, y: xinput::Fp1616, scale_factor: f32) -> Point<Pixels> {
+    let logical = |value: xinput::Fp1616| px(value as f32 / 65536.0 / scale_factor);
+    point(logical(x), logical(y))
 }
 
 fn fp3232_bits(value: xinput::Fp3232) -> i64 {
@@ -3625,12 +3635,18 @@ fn apply_xkb_state(
         latched_group,
         locked_group,
     );
-    let modifiers = modifiers_from_xkb(xkb);
-    let capslock = capslock_from_xkb(xkb);
     XkbStateChange {
         layout_changed: group != old_layout,
-        modifiers: (focused && last != (modifiers, capslock)).then_some((modifiers, capslock)),
+        modifiers: modifiers_not_told(xkb, last).filter(|_| focused),
     }
+}
+
+fn modifiers_not_told(
+    xkb: &xkbc::State,
+    last: (Modifiers, Capslock),
+) -> Option<(Modifiers, Capslock)> {
+    let now = (modifiers_from_xkb(xkb), capslock_from_xkb(xkb));
+    (now != last).then_some(now)
 }
 
 fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
@@ -3642,6 +3658,18 @@ fn note_xinput_press(clicks: &mut ClickCount, over_gpui: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xi2_positions_are_fp16_16() {
+        assert_eq!(
+            xi2_position((60 << 16) | 0x8000, 7 << 16, 1.0),
+            point(px(60.5), px(7.))
+        );
+        assert_eq!(
+            xi2_position(120 << 16, -(4 << 16), 2.0),
+            point(px(60.), px(-2.))
+        );
+    }
 
     #[test]
     fn a_window_the_window_manager_minimized_without_unmapping_is_hidden() {
@@ -3702,6 +3730,24 @@ mod tests {
                 .modifiers
                 .is_some_and(|(modifiers, _)| modifiers.shift),
             "a focused window gets Shift"
+        );
+    }
+
+    #[test]
+    fn a_window_that_gets_the_keyboard_hears_the_keys_pressed_before() {
+        let keymap = test_keymap("us");
+        let mut xkb = xkbc::State::new(&keymap);
+        let control = 1 << keymap.mod_get_index(xkbc::MOD_NAME_CTRL);
+        let nothing = (Modifiers::default(), Capslock::default());
+        let elsewhere = apply_xkb_state(&mut xkb, [control, 0, 0, 0, 0, 0], 0, nothing, false);
+        assert!(elsewhere.modifiers.is_none(), "another window has the keys");
+        let told = modifiers_not_told(&xkb, nothing).expect("Ctrl is down at focus");
+        assert!(told.0.control);
+        assert!(modifiers_not_told(&xkb, told).is_none(), "told only once");
+        let released = apply_xkb_state(&mut xkb, [0; 6], 0, told, true);
+        assert!(
+            released.modifiers.is_some_and(|(now, _)| !now.control),
+            "the release is a change, so the tab switcher closes"
         );
     }
 

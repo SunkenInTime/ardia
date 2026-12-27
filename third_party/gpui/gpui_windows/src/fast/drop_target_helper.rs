@@ -16,7 +16,11 @@
 //! warmed off the UI thread. On the first `DragEnter`, the UI thread creates
 //! its own STA `IDropTargetHelper` in ~0.14 ms (matching eager baseline).
 
-use std::{cell::OnceCell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    thread::JoinHandle,
+};
 
 use gpui_util::ResultExt;
 use windows::Win32::{
@@ -32,16 +36,33 @@ use windows::Win32::{
 };
 
 #[derive(Clone, Default)]
-pub(crate) struct LazyDropTargetHelper(Rc<OnceCell<Option<IDropTargetHelper>>>);
+pub(crate) struct LazyDropTargetHelper {
+    helper: Rc<OnceCell<Option<IDropTargetHelper>>>,
+    prewarm: Rc<Cell<Option<JoinHandle<()>>>>,
+}
 
 impl LazyDropTargetHelper {
     pub(crate) fn new() -> Self {
-        spawn_com_server_prewarm();
-        Self(Rc::new(OnceCell::new()))
+        let helper = Self::default();
+        helper.prewarm.set(spawn_com_server_prewarm());
+        helper
+    }
+
+    pub(crate) fn finish_prewarm(&self) {
+        if let Some(prewarm) = self.prewarm.take()
+            && prewarm.join().is_err()
+        {
+            log::error!("the drag and drop prewarm thread panicked");
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prewarm_on(&self, prewarm: JoinHandle<()>) {
+        self.prewarm.set(Some(prewarm));
     }
 
     fn get_or_init(&self) -> Option<&IDropTargetHelper> {
-        self.0
+        self.helper
             .get_or_init(|| {
                 match unsafe {
                     CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
@@ -59,7 +80,7 @@ impl LazyDropTargetHelper {
     }
 
     fn get_initialized(&self) -> Option<&IDropTargetHelper> {
-        self.0.get().and_then(Option::as_ref)
+        self.helper.get().and_then(Option::as_ref)
     }
 }
 
@@ -70,7 +91,7 @@ impl LazyDropTargetHelper {
 /// Using a dedicated thread rather than the shared `BackgroundExecutor` pool
 /// avoids apartment-mode conflicts (`RPC_E_CHANGED_MODE`) with worker threads
 /// that may already be initialized as MTA.
-fn spawn_com_server_prewarm() -> Option<std::thread::JoinHandle<()>> {
+fn spawn_com_server_prewarm() -> Option<JoinHandle<()>> {
     std::thread::Builder::new()
         .name("gpui-dragdrop-prewarm".into())
         .spawn(|| {
@@ -143,9 +164,7 @@ mod tests {
         spawn_com_server_prewarm,
     };
     use crate::platform::WindowsPlatform;
-    use std::cell::OnceCell;
     use std::process::Command;
-    use std::rc::Rc;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{
         COLORREF, DV_E_FORMATETC, E_NOTIMPL, HWND, POINT, S_FALSE, S_OK, SIZE,
@@ -171,7 +190,7 @@ mod tests {
     const BENCH_DRAG_CHILD_ENV: &str = "GPUI_BENCH_DRAG_ENTER_CHILD";
 
     fn new_cold_helper() -> LazyDropTargetHelper {
-        LazyDropTargetHelper(Rc::new(OnceCell::new()))
+        LazyDropTargetHelper::default()
     }
 
     /// Minimal COM `IDataObject` for timing `IDropTargetHelper::DragEnter`

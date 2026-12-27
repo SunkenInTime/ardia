@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./lib/scratch-git.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "gpui-checks-shaders-")));
@@ -21,9 +22,11 @@ copyFileSync(join(repo, "scripts", "ci", "gpui-tests.py"), join(tree, "scripts",
 copyFileSync(join(repo, "scripts", "gpui-checks.sh"), join(tree, "scripts", "gpui-checks.sh"));
 copyFileSync(join(repo, "scripts", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(repo, "scripts", "lib", "rust-format.sh"), join(tree, "scripts", "lib", "rust-format.sh"));
 copyFileSync(join(repo, "scripts", "agent", "deadline"), join(tree, "scripts", "agent", "deadline"));
 chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o755);
 chmodSync(join(tree, "scripts", "agent", "deadline"), 0o755);
+execFileSync("git", ["init", "-q", tree]);
 
 const dependency = (name, extra = {}) => ({ name, rename: null, kind: null, target: null, optional: false, ...extra });
 const member = (name, features, dependencies, tests = []) => ({
@@ -73,7 +76,8 @@ function tool(name, body) {
   writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
   chmodSync(join(bin, name), 0o755);
 }
-tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ -n "$ARDIA_GOLDENS" ]; then echo "pictures $ARDIA_GOLDENS $ARDIA_GOLDENS_OUT $FONTCONFIG_FILE for $*" >> "$FAKE_LOG"; fi\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nif [ "$1" = test ] && [ -n "$FAKE_BUILD" ]; then cat "$FAKE_BUILD"; fi\nexit 0');
+tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ -n "$ARDIA_GOLDENS" ]; then echo "pictures $ARDIA_GOLDENS $ARDIA_GOLDENS_OUT $FONTCONFIG_FILE for $*" >> "$FAKE_LOG"; fi\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nif [ "$1" = test ] && [ -n "$FAKE_BUILD" ]; then cat "$FAKE_BUILD"; fi\nif [ "$1" = fmt ]; then [ -z "$FAKE_FORMATTED" ] || cat "$FAKE_FORMATTED"; exit "${FAKE_FMT_EXIT:-0}"; fi\nexit 0');
+tool("rustfmt", 'echo "rustfmt $*" >> "$FAKE_LOG"\nif grep -q drift; then echo "Diff in <stdin>:1:"; fi\nexit 0');
 tool("uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
 tool("xcrun", 'echo "xcrun $*" >> "$FAKE_LOG"\nif [ -n "$FAKE_METAL" ]; then echo "Apple metal version 32023.922"; exit 0; fi\necho \'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\' >&2\nexit 72');
 
@@ -84,11 +88,11 @@ function hostEnv() {
 }
 
 let runs = 0;
-function run(args, { os = "Darwin", metal = false, env = {} } = {}) {
+function run(args, { os = "Darwin", metal = false, env = {}, at = tree } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
-  const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), args, {
-    cwd: tree,
+  const result = spawnSync(join(at, "scripts", "gpui-checks.sh"), args, {
+    cwd: at,
     encoding: "utf8",
     env: {
       ...hostEnv(),
@@ -273,6 +277,75 @@ test("steps that compile nothing never probe for the Metal compiler", () => {
   assert.deepEqual(result.calls.filter((line) => line.startsWith("xcrun") || line.startsWith("cargo metadata")), []);
 });
 
+test("fmt checks every workspace member and every Rust file cargo fmt can't reach, whatever crates are selected", () => {
+  const reached = join(tree, "crates", "ardia-app", "reached.rs");
+  const outside = join(tree, "third_party", "outside", "lib.rs");
+  const separate = join(tree, "packages", "core-rs", "lib.rs");
+  const formatted = join(root, "formatted.txt");
+  for (const file of [reached, outside, separate]) mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(formatted, `Using rustfmt config file ${tree}/rustfmt.toml\nFormatting ${tree}/crates/other/../ardia-app/reached.rs\nSpent 0.001 secs in the parsing phase\n`);
+  writeFileSync(reached, "drift\n");
+  writeFileSync(separate, "drift\n");
+  try {
+    for (const [text, exit, status] of [["clean\n", "0", 0], ["drift\n", "0", 1], ["clean\n", "1", 1]]) {
+      writeFileSync(outside, text);
+      const result = run(["--crates", "ardia-ui", "fmt"], { env: { FAKE_FORMATTED: formatted, FAKE_FMT_EXIT: exit } });
+      const label = `${JSON.stringify(text)}, cargo fmt exit ${exit}: ${result.stdout}${result.stderr}`;
+      assert.equal(result.status, status, label);
+      assert.deepEqual(result.cargo, ["cargo fmt --check -- --verbose"], "no crate list can leave a member out");
+      assert.deepEqual(result.calls.filter((line) => line.startsWith("rustfmt")), ["rustfmt --edition 2024 --check"], "only the file cargo fmt didn't open is left");
+      assert.equal(result.stdout.includes(`Diff in ${outside}:1:`), text === "drift\n", label);
+      assert.doesNotMatch(result.stdout, /^(Formatting|Spent|Using)/m);
+    }
+  } finally {
+    for (const file of [reached, outside, separate]) rmSync(file, { force: true });
+  }
+});
+
+test("fmt works in a checkout whose path holds characters sed would read as syntax", () => {
+  for (const name of ["a|b", "a&b [c].*", "a\\1/é"]) {
+    const at = join(root, "odd", name);
+    cpSync(tree, at, { recursive: true });
+    const formatted = join(root, "formatted-odd.txt");
+    writeFileSync(formatted, `Formatting ${at}/crates/ardia-app/reached.rs\n`);
+    writeFileSync(join(at, "crates", "ardia-app", "reached.rs"), "drift\n");
+    for (const [text, status] of [["clean\n", 0], ["drift\n", 1]]) {
+      writeFileSync(join(at, "outside.rs"), text);
+      const result = run(["fmt"], { at, env: { FAKE_FORMATTED: formatted } });
+      const label = `${name}: ${result.stdout}${result.stderr}`;
+      assert.equal(result.status, status, label);
+      assert.deepEqual(result.calls.filter((line) => line.startsWith("rustfmt")), ["rustfmt --edition 2024 --check"], label);
+      assert.equal(result.stdout.includes(`Diff in ${at}/outside.rs:1:`), status === 1, label);
+    }
+  }
+});
+
+test("fmt reads file names as data, checks files a sparse checkout left out, and skips only the vendored PDF engine under extras", () => {
+  const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
+  const names = ["-dash.rs", "third_party/é.rs", "third_party/a|e id;&.rs", "extras/plugins/other/lib.rs", "apps/left-out.rs"];
+  const engine = "extras/plugins/pdf-viewer/engine/lib.rs";
+  for (const name of [...names, engine]) {
+    mkdirSync(dirname(join(tree, name)), { recursive: true });
+    writeFileSync(join(tree, name), "drift\n");
+  }
+  try {
+    git("add", "--", "apps/left-out.rs", "extras/plugins/other/lib.rs");
+    git("update-index", "--skip-worktree", "apps/left-out.rs");
+    rmSync(join(tree, "apps/left-out.rs"));
+    const drifted = run(["fmt"]);
+    assert.equal(drifted.status, 1, drifted.stderr);
+    assert.deepEqual(drifted.stdout.split("\n").filter((line) => line.startsWith("Diff in ")).sort(), names.map((name) => `Diff in ${tree}/${name}:1:`).sort());
+    git("rm", "-q", "--sparse", "--cached", "--", "apps/left-out.rs");
+    rmSync(join(tree, "extras/plugins/other/lib.rs"));
+    for (const name of names.slice(0, 3)) writeFileSync(join(tree, name), "clean\n");
+    const clean = run(["fmt"]);
+    assert.equal(clean.status, 0, `a deleted file is skipped: ${clean.stdout}${clean.stderr}`);
+  } finally {
+    git("rm", "-q", "-r", "--sparse", "--cached", "--ignore-unmatch", "--", "apps", "extras");
+    for (const name of ["-dash.rs", "third_party", "apps", "extras"]) rmSync(join(tree, name), { recursive: true, force: true });
+  }
+});
+
 test("GPUI_CHECKS_RUNTIME_SHADERS overrides the probe either way", () => {
   const off = run(["--crates", "ardia-ui", "clippy"], { env: { GPUI_CHECKS_RUNTIME_SHADERS: "0" } });
   assert.equal(onlyCall(off, "cargo clippy"), "cargo clippy --locked --no-deps -p ardia-ui -p ardia-test-features --all-targets -- -D warnings");
@@ -288,7 +361,7 @@ test("a failed cargo metadata stops the run instead of building without the feat
   assert.deepEqual(result.cargo, []);
 });
 
-const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: hostEnv() });
+const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: { ...hostEnv(), RUSTUP_AUTO_INSTALL: "0" }, timeout: 60_000, killSignal: "SIGKILL" });
 const offlineWorkspace = realCargo.status === 0 ? false : "needs cargo and this workspace's dependencies already fetched";
 
 test("every flag the real workspace gets is one Cargo accepts, and it turns runtime_shaders on wherever gpui_apple builds", { skip: offlineWorkspace }, () => {

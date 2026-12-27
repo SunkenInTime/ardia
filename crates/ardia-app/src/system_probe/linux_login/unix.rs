@@ -91,7 +91,7 @@ fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
             .is_some_and(|path| linux_paths_match(Path::new(path), expected_exe))
 }
 
-fn read_desktop_entry(path: &Path) -> Option<String> {
+pub(crate) fn read_desktop_entry(path: &Path) -> Option<String> {
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_NONBLOCK);
     let file = options.open(path).ok()?;

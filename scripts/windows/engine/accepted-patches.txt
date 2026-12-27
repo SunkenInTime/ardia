@@ -108,6 +108,7 @@ chromium-password-store-conditional-writes.patch
 chromium-linux-background-windows.patch
 chromium-linux-companion-browsers.patch
 chromium-desktop-hosted-closed-tabs.patch
+chromium-desktop-app-move-no-new-tab.patch
 chromium-linux-page-agent.patch
 chromium-linux-page-prompts.patch
 chromium-linux-navigation-hold-hook.patch
@@ -137,11 +138,13 @@ chromium-isolated-world-trusted-events.patch
 chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
 chromium-swipe-back-asks-app.patch
+chromium-new-tab-user-gesture.patch
 chromium-hosted-omnibox-keyword-provider-only.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
 chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
+chromium-viz-keep-undrawn-frames.patch
 chromium-regexp-interpreter-fallback.patch
 chromium-console-flood-limit.patch
 chromium-value-store-bloom-filter.patch
@@ -151,6 +154,7 @@ chromium-split-view-needs-new-active-tab.patch
 chromium-page-storage-open-retry.patch
 chromium-blank-page-embedded-document.patch
 chromium-desktop-pip-captions.patch
+chromium-restored-form-state-until-restored.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

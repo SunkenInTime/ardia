@@ -4,6 +4,7 @@ use crate::import_readers::dia_tabs::{
     BUNDLE_ID, Consent, DIDNT_OPEN, DiaApp, DiaError, DiaTabsResult, NOT_INSTALLED, ScriptWindow,
     read, script_error,
 };
+use crate::platform::spawn_answer::{Keeps, answer};
 
 pub struct SystemDia {
     launched: bool,
@@ -31,63 +32,39 @@ JSON.stringify(dia.windows().map((w, wi) => ({
 })));
 "#;
 
-const SCRIPT_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
-const SCRIPT_ERROR_BYTES: u64 = 64 * 1024;
-
-fn drain<R: std::io::Read + Send + 'static>(
-    pipe: Option<R>,
-    limit: u64,
-) -> Option<std::thread::JoinHandle<Vec<u8>>> {
-    let mut pipe = pipe?;
-    std::thread::Builder::new()
-        .name("ardia-import-osascript".into())
-        .spawn(move || {
-            use std::io::Read;
-            let mut kept = Vec::new();
-            let _ = (&mut pipe).take(limit + 1).read_to_end(&mut kept);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            kept
-        })
-        .ok()
-}
+const SCRIPT_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const SCRIPT_ERROR_BYTES: usize = 64 * 1024;
 
 fn osascript(script: &str, timeout: Duration) -> Result<String, DiaError> {
-    use std::process::{Command, Stdio};
-    let mut child = Command::new("/usr/bin/osascript")
-        .args(["-l", "JavaScript", "-e", script])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| DiaError::Unreadable(format!("Dia couldn't list its tabs ({e})")))?;
-    let stdout = drain(child.stdout.take(), SCRIPT_OUTPUT_BYTES);
-    let stderr = drain(child.stderr.take(), SCRIPT_ERROR_BYTES);
+    let mut command = std::process::Command::new("/usr/bin/osascript");
+    command.args(["-l", "JavaScript", "-e", script]);
+    ask(&mut command, timeout)
+}
+
+fn ask(command: &mut std::process::Command, timeout: Duration) -> Result<String, DiaError> {
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(DiaError::Unreadable(format!(
-                    "Dia didn't answer within {} seconds",
-                    timeout.as_secs()
-                )));
-            }
-        }
+    let keeps = Keeps {
+        stdout: Some(SCRIPT_OUTPUT_BYTES + 1),
+        stderr: Some(SCRIPT_ERROR_BYTES),
+        stops_children: true,
     };
-    let out = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
-    let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
-    if out.len() as u64 > SCRIPT_OUTPUT_BYTES {
+    let answer = answer(command, keeps, || Instant::now() >= deadline)
+        .map_err(|e| DiaError::Unreadable(format!("Dia couldn't list its tabs ({e})")))?;
+    let Some(answer) = answer else {
+        return Err(DiaError::Unreadable(format!(
+            "Dia didn't answer within {} seconds",
+            timeout.as_secs()
+        )));
+    };
+    if answer.stdout.len() > SCRIPT_OUTPUT_BYTES {
         return Err(DiaError::Unreadable(
             "Dia listed more tabs than Ardia can read".into(),
         ));
     }
-    if status.success() {
-        return Ok(String::from_utf8_lossy(&out).into_owned());
+    if answer.status.success() {
+        return Ok(String::from_utf8_lossy(&answer.stdout).into_owned());
     }
-    Err(script_error(&String::from_utf8_lossy(&err)))
+    Err(script_error(&String::from_utf8_lossy(&answer.stderr)))
 }
 
 fn running_now() -> bool {
@@ -167,5 +144,15 @@ mod tests {
     fn a_script_answer_bigger_than_the_pipe_is_read_while_it_runs() {
         let out = osascript("'a'.repeat(300000)", Duration::from_secs(8)).unwrap();
         assert_eq!(out.trim().len(), 300_000);
+    }
+
+    #[test]
+    fn a_child_that_keeps_the_output_open_holds_no_import_up() {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", "sleep 20 & echo $!"]);
+        let out = ask(&mut command, Duration::from_secs(10)).unwrap();
+        let child = out.trim().parse().unwrap();
+        let runs = unsafe { libc::kill(child, libc::SIGKILL) } == 0;
+        assert!(runs, "the import waited until the child was gone");
     }
 }

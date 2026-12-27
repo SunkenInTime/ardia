@@ -8,6 +8,7 @@ mod counted_shared;
 pub mod counts;
 pub mod crash;
 pub mod daily;
+pub mod engine_process;
 pub mod gate;
 pub mod ids;
 pub mod journeys;

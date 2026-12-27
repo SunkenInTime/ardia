@@ -16,6 +16,7 @@
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/find_in_page/find_notification_details.h"
 #include "components/find_in_page/find_tab_helper.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -39,11 +40,24 @@ base::flat_map<int32_t, int32_t>& TemporaryTabIds() {
   return *ids;
 }
 
+class PageQuestionObserver : public javascript_dialogs::AppModalDialogObserver {
+ public:
+  void Notify(javascript_dialogs::AppModalDialogController* dialog) override {
+    content::WebContents* contents = dialog->web_contents();
+    TabBridge* bridge =
+        contents ? TabBridge::FromWebContents(contents) : nullptr;
+    if (bridge) {
+      [bridge->tab() notify:@selector(tabDidShowQuestion:)];
+    }
+  }
+};
+
 }
 
 TabBridge::TabBridge(content::WebContents* contents)
     : content::WebContentsObserver(contents),
       content::WebContentsUserData<TabBridge>(*contents) {
+  static base::NoDestructor<PageQuestionObserver> page_questions;
   content::g_ardia_opacity_from_default_color = true;
   tab_ = [[ArdiaCoreTab alloc] initWithContents:contents];
   PageChannel::GetOrCreate(contents);

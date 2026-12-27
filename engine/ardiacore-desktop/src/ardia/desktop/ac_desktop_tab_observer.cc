@@ -10,6 +10,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_pip_captions.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -198,6 +199,7 @@ DesktopTabObserver* DesktopTabObserver::Attach(
     if (observer->media_session_sample_.active) {
       observer->UpdateNowPlaying();
     }
+    WatchPostedDocuments(contents);
     TrackDesktopAutofillFocus(contents);
     if (observer->delegate_.watch_escape_shortcut) {
       observer->WatchKeys();

@@ -8,16 +8,16 @@ use crate::WebKitSink;
 
 pub use platform::presentation::*;
 pub use platform::{
-    adopt_held, capture_history, clear_browsing_data, close, close_left, close_main_pump,
-    closed_before_adoption, committed_document, copy_history, count, document_count, drop_held,
-    end_private_session, evaluate, exit_fullscreen, find, flush_history, focus,
-    focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
+    HAS_STORES, adopt_held, capture_history, clear_browsing_data, close, close_left,
+    close_main_pump, closed_before_adoption, committed_document, copy_history, count,
+    document_count, drop_held, end_private_session, evaluate, exit_fullscreen, find, flush_history,
+    focus, focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
     is_capturing, is_held_in_fullscreen, is_in_fullscreen, keep_copied_history, leave,
     live_tab_for, load, open, open_blocked, pages_before, picture, popup_decisions_waiting,
-    profile_of, recolor_backdrop, release_retiring, reload, resolve_external, retiring_tabs,
-    retiring_view, run_bookmarklet, set_history_dir, set_muted, set_visible, set_zoom,
-    shown_in_window, stop, stop_capture, stop_finding, view, view_has_fullscreen_window,
+    profile_of, recolor_backdrop, release_retiring, reload, remove_stores, resolve_external,
+    retiring_tabs, retiring_view, run_bookmarklet, set_history_dir, set_muted, set_visible,
+    set_zoom, shown_in_window, stop, stop_capture, stop_finding, view, view_has_fullscreen_window,
     when_fullscreen_exits, zoom_step,
 };
 

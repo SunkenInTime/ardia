@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use ardia_state::WindowId;
 use ardia_state::model::{EffectiveLayout, TabLayout};
+use ardia_state::platform::PlatformProfile;
+use ardia_state::platform_copy::{tour_done_body, tour_split_body};
 use ardia_state::shortcuts::{Platform, key_text};
 use ardia_theme::motion::{Spring, duration, ease};
 use ardia_theme::tokens::{radius, space};
@@ -65,25 +67,17 @@ pub fn sidebar_body(keys: Option<&str>) -> String {
     }
 }
 
-const LINUX_DONE: &str = "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.";
-
-const DESKTOP_SPLIT: &str = "Drag a tab onto the page to split the window, or press ⌘\\. ⌃⇧] and ⌃⇧[ move between the panes.";
-
 pub fn stops(sidebar_keys: Option<&str>, platform: Platform) -> Vec<TourStop> {
-    mac_stops(sidebar_keys)
+    written_stops(sidebar_keys, platform)
         .into_iter()
         .map(|mut stop| {
-            stop.body = match stop.id {
-                "done" if platform == Platform::Linux => LINUX_DONE.to_owned(),
-                "split" if !platform.is_mac() => key_text(DESKTOP_SPLIT, platform).into_owned(),
-                _ => key_text(&stop.body, platform).into_owned(),
-            };
+            stop.body = key_text(&stop.body, platform).into_owned();
             stop
         })
         .collect()
 }
 
-fn mac_stops(sidebar_keys: Option<&str>) -> Vec<TourStop> {
+fn written_stops(sidebar_keys: Option<&str>, platform: Platform) -> Vec<TourStop> {
     vec![
         TourStop {
             id: "commandBar",
@@ -115,7 +109,7 @@ fn mac_stops(sidebar_keys: Option<&str>) -> Vec<TourStop> {
         TourStop {
             id: "split",
             title: "Two pages, side by side",
-            body: "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes.".to_owned(),
+            body: tour_split_body(platform),
             anchor: Some(Anchor::Page),
             placement: Placement::Inside,
             radius: 10.0,
@@ -124,7 +118,7 @@ fn mac_stops(sidebar_keys: Option<&str>) -> Vec<TourStop> {
         TourStop {
             id: "done",
             title: "You're all set",
-            body: "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu.".to_owned(),
+            body: tour_done_body(platform),
             anchor: None,
             placement: Placement::Below,
             radius: radius::control(),
@@ -375,7 +369,10 @@ fn begin(window: WindowId, sidebar_keys: Option<String>, cx: &mut App) {
     state.window = Some(window);
     state.stops = Vec::new();
     state.index = 0;
-    state.pending = Some(stops(sidebar_keys.as_deref(), Platform::current()));
+    state.pending = Some(stops(
+        sidebar_keys.as_deref(),
+        PlatformProfile::current().platform,
+    ));
     state.shown_at = None;
     state.leaving = None;
     state.springs = None;
@@ -796,7 +793,10 @@ mod tests {
             linux[3],
             "Drag a tab onto the page to split the window, or press Ctrl+\\. Super+Shift+] and Super+Shift+[ move between the panes."
         );
-        assert_eq!(linux[4], LINUX_DONE);
+        assert_eq!(
+            linux[4],
+            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+        );
         let windows = bodies(Platform::Windows);
         assert_eq!(
             windows[0],

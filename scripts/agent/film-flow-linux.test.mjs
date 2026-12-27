@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_FRAME, SCENARIOS, UsageError, buildSessionSeed, checkAppPath, checkScenarioFits, findSyncAnchor, inspectFootage } from "./film-flow-lib.mjs";
-import { FILMED, SCREEN, linuxDeps, linuxEnvironment, pressAsLinux, recorderArgs, recordingStartMs, screenArgs, screenPainted } from "./film-flow-linux.mjs";
+import { FILMED, SCREEN, linuxDeps, linuxEnvironment, placementProblem, pressAsLinux, recorderArgs, recordingStartMs, screenArgs, screenPainted, untilPlaced } from "./film-flow-linux.mjs";
 
 function extractedPackage(t) {
   const dir = mkdtempSync(join(tmpdir(), "film-linux-"));
@@ -65,6 +65,61 @@ test("the space a closed window leaves is white, so it isn't taken for see-throu
   assert.equal(inspect(255).frames, 1);
   assert.throws(() => inspect(0), /50% solid black/);
   assert.equal(screenPainted(new Uint8Array(100).fill(255)), false, "a white screen without a window isn't painted");
+});
+
+const OLD_XVFB = "-screen scrn WxHxD     set screen's width, height, depth\n-shmem                 put framebuffers in shared memory\n";
+const NEW_XVFB = `${OLD_XVFB}-crtcs n[@WxH]         CRTC count with optional size (default: 1 @ screen's WxH)\n`;
+
+test("the private screen's monitor is as large as the screen where Xvfb can be told, and an older Xvfb still starts (#18540)", () => {
+  const after = (args, name) => args[args.indexOf(name) + 1];
+  const args = screenArgs(NEW_XVFB);
+  assert.equal(after(args, "-crtcs"), `1@${SCREEN.width}x${SCREEN.height}`);
+  assert.ok(args.indexOf("-crtcs") > args.indexOf("-screen"), "Xvfb gives the monitor to the screen named before it");
+  assert.equal(screenArgs(OLD_XVFB).includes("-crtcs"), false, "Xvfb stops at an option it doesn't know");
+  assert.deepEqual(args.filter((arg) => arg !== "-crtcs" && !arg.startsWith("1@")), screenArgs(OLD_XVFB));
+});
+
+const windowAt = (name, x, y, width, height, placesItself = false) => ({ id: "0x1", name, x, y, width, height, placesItself });
+
+test("a film that would cut off a window or show one over another is refused, with the places it read (#18540)", () => {
+  assert.equal(placementProblem([windowAt("Ardia", 80, 80, 1280, 800)]), null);
+  assert.equal(placementProblem([windowAt("Left", 80, 80, 636, 800), windowAt("Right", 724, 80, 636, 800)]), null);
+  assert.equal(placementProblem([windowAt("Ardia", 0, 80, 1280, 800)]), '"Ardia" (1280x800 at 0,80) reaches 80 px past the left edge');
+  assert.equal(placementProblem([windowAt("Left", 80, 80, 636, 800), windowAt("Right", 644, 80, 636, 800)]), '"Right" (636x800 at 644,80) covers 72x800 px of "Left" (636x800 at 80,80)');
+  assert.match(placementProblem([windowAt("Ardia", 81, 79, 1280, 802)]), /1 px past the top edge and 1 px past the right edge and 1 px past the bottom edge/);
+  assert.equal(placementProblem([windowAt("Ardia", 80, 80, 1280, 800), windowAt("menu", 0, 0, 200, 300, true)]), null, "a menu may lie over its window");
+  assert.equal(placementProblem([]), "the screen shows no window");
+});
+
+function waitedFor(windows, pictures) {
+  const clock = { now: 0, grabs: 0, lists: 0 };
+  const done = untilPlaced(":7", 3_000, {
+    grab: () => pictures[clock.grabs++ % pictures.length],
+    listed: () => {
+      clock.lists += 1;
+      return windows;
+    },
+    now: () => clock.now,
+    wait: async (ms) => void (clock.now += ms),
+  });
+  return { clock, done };
+}
+
+test("the windows are checked before the film's first step, whether the page stands still or keeps moving (#18540)", async () => {
+  const [one, two] = [Buffer.from([0, 200, 0, 200]), Buffer.from([200, 0, 200, 0])];
+  const whole = [windowAt("Ardia", 80, 80, 1280, 800)];
+  const cut = [windowAt("Ardia", 0, 80, 1280, 800)];
+  const covered = [windowAt("Left", 80, 80, 636, 800), windowAt("Right", 644, 80, 636, 800)];
+  for (const [pictures, grabs] of [[[one], 4], [[one, two], 20]]) {
+    const good = waitedFor(whole, pictures);
+    await good.done;
+    assert.deepEqual([good.clock.grabs, good.clock.lists], [grabs, 1]);
+    await assert.rejects(waitedFor(cut, pictures).done, /^Error: the film of 1280x800 at 80,80 would hide part of Ardia: "Ardia" \(1280x800 at 0,80\) reaches 80 px past the left edge$/);
+    await assert.rejects(waitedFor(covered, pictures).done, /covers 72x800 px/);
+  }
+  const blank = waitedFor(whole, [Buffer.alloc(4)]);
+  await assert.rejects(blank.done, /never painted/);
+  assert.equal(blank.clock.lists, 0);
 });
 
 test("the app opens on the private screen, never on the person's display or Wayland session", () => {

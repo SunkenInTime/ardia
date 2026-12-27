@@ -223,6 +223,7 @@ inline Value::Value(DictValue&& value) : dict(std::make_shared<DictValue>(std::m
 namespace switches {
 inline constexpr char kUserDataDir[] = "user-data-dir";
 inline constexpr char kNoStartupWindow[] = "no-startup-window";
+inline constexpr char kProfileDirectory[] = "profile-directory";
 inline constexpr char kNoFirstRun[] = "no-first-run";
 inline constexpr char kNoDefaultBrowserCheck[] = "no-default-browser-check";
 inline constexpr char kHideCrashRestoreBubble[] = "hide-crash-restore-bubble";
@@ -242,6 +243,7 @@ HARNESS = r'''
 #include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "base/command_line.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"
 namespace ardiacore {
 int hand_off_launches = 0;
 std::string hand_off_data_dir;
@@ -257,7 +259,8 @@ int main(int argc, char** argv) {
   const std::string scenario = argv[1];
   const std::string_view example_experiment = "example";
   auto* command = base::CommandLine::ForCurrentProcess();
-  const bool raw_mode = scenario == "app-library-data-dir" || scenario.starts_with("launch-args") ||
+  const bool raw_mode = scenario == "app-library-data-dir" || scenario == "out-of-process-profile" ||
+                        scenario.starts_with("launch-args") ||
                         scenario == "disk-cache-size-raw" || scenario == "memory";
   if (raw_mode) {
     if (scenario == "launch-args-emulated") base::proc_cmdline.append("/media/rosetta/rosetta", 23);
@@ -294,11 +297,13 @@ int main(int argc, char** argv) {
     for (const auto& arg : command->argv()) std::cout << arg << '\n';
     return 0;
   }
+  assert(ardia::ipc::holds == (command->HasSwitch("ardia-out-of-process-engine") && !command->HasSwitch("type") ? 1 : 0));
   assert(ardiacore::hand_off_launches == (ardiacore::LinuxAppLibraryMode() ? 1 : 0));
   const bool own_no_startup_window = std::getenv("FIXTURE_OWN_NO_STARTUP_WINDOW") != nullptr;
-  assert(std::ranges::none_of(ardiacore::hand_off_argv, [own_no_startup_window](const std::string& arg) {
+  const bool own_profile = scenario == "out-of-process-profile";
+  assert(std::ranges::none_of(ardiacore::hand_off_argv, [own_no_startup_window, own_profile](const std::string& arg) {
     return (arg == "--no-startup-window" && !own_no_startup_window) || arg == "--background" ||
-           arg.starts_with("--user-data-dir");
+           (arg.starts_with("--user-data-dir") && !own_profile);
   }));
   ardiacore::DecideTestGateAtStartup();
   assert(ardiacore::SignedForDistribution());
@@ -494,6 +499,11 @@ int main(int argc, char** argv) {
     assert(ardiacore::LinuxAppLibraryMode());
     assert(command->HasSwitch("no-startup-window"));
     assert(command->HasSwitch("ardia-added-no-startup-window") == !own_no_startup_window);
+    const char* own_directory = std::getenv("FIXTURE_OWN_PROFILE_DIRECTORY");
+    assert(command->HasSwitch("profile-directory") == (own_directory != nullptr));
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(command->GetSwitchValueASCII("profile-directory") == std::string(own_directory ? own_directory : "Default"));
+    assert(command->SwitchCount("profile-directory") == 1);
     const char* expected = std::getenv("FIXTURE_EXPECTED_DATA_DIR");
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
@@ -506,6 +516,10 @@ int main(int argc, char** argv) {
     if (const char* passed = std::getenv("FIXTURE_LAUNCH_ARG")) {
       assert(std::ranges::find(ardiacore::hand_off_argv, std::string(passed)) != ardiacore::hand_off_argv.end());
     }
+  } else if (scenario == "out-of-process-profile") {
+    assert(ardiacore::hand_off_data_dir == "/tmp/engine-profile");
+    assert(command->GetSwitchValueNative("ardia-data-dir") == "/tmp/engine-profile");
+    assert(command->GetSwitchValueNative("user-data-dir") == "/tmp/engine-profile");
   } else if (scenario.starts_with("launch-args")) {
     std::string joined;
     for (const std::string& argument : ardiacore::LinuxLaunchArgs()) joined += argument + "|";
@@ -520,6 +534,8 @@ int main(int argc, char** argv) {
     assert(command->SwitchCount("disk-cache-size") == 1);
   } else if (scenario == "app-library-inactive") {
     assert(!ardiacore::LinuxAppLibraryMode());
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(!command->HasSwitch("profile-directory"));
   } else {
     assert(false);
   }
@@ -559,6 +575,9 @@ class LaunchSwitchTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('#include "fixture.h"\n')
         (cls.root / 'fixture.h').write_text(FIXTURE)
+        channel = cls.root / 'chrome/browser/ardia/ac_ipc_channel.h'
+        channel.parent.mkdir(parents=True, exist_ok=True)
+        channel.write_text('#pragma once\nnamespace ardia::ipc {\ninline int holds = 0;\ninline void HoldShellSocket() { ++holds; }\n}\n')
         harness = cls.root / 'harness.cc'
         harness.write_text(HARNESS)
         cls.binary = cls.root / 'launch-test'
@@ -1034,6 +1053,33 @@ fn main() {
         self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', environment=env)
         self.run_case('app-library-data-dir', '--no-startup-window',
                       environment={**env, 'FIXTURE_OWN_NO_STARTUP_WINDOW': '1'})
+
+    def test_the_app_starts_in_its_own_profile_once_it_is_the_browser(self):
+        bundle = self.root / 'own-profile'
+        bundle.mkdir()
+        (bundle / 'libardia_app.so').write_text('stub')
+        env = {'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-app',
+               'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-app'}
+        self.run_case('app-library-data-dir', environment=env)
+        self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', '--profile-directory=Profile 1',
+                      environment={**env, 'FIXTURE_OWN_PROFILE_DIRECTORY': 'Profile 1'})
+        patch = (REPO / 'engine/patches/chromium-linux-launch-config.patch').read_text()
+        added = patch[patch.index('--- a/chrome/app/chrome_main_delegate.cc'):]
+        self.assertEqual(added.count('StartLinuxAppInItsOwnProfile();'), 1)
+        self.assertLess(added.index('ardiacore::HandOffAfterSingleton('), added.index('ardiacore::StartLinuxAppInItsOwnProfile();'))
+
+    def test_an_out_of_process_engine_starts_like_the_app_without_its_library(self):
+        bundle = self.root / 'no-library-bundle'
+        bundle.mkdir()
+        self.run_case('app-library-data-dir', '--ardia-out-of-process-engine',
+                      environment={'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-oop',
+                                   'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-oop'})
+
+    def test_an_out_of_process_engine_keeps_its_locks_in_the_profile_it_was_given(self):
+        bundle = self.root / 'engine-profile-bundle'
+        bundle.mkdir()
+        self.run_case('out-of-process-profile', '--ardia-out-of-process-engine', '--user-data-dir=/tmp/engine-profile',
+                      environment={'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/the-app', 'HOME': '/home/someone'})
 
     def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
         bundle = self.root / 'app-library-bundle'

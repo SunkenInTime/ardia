@@ -170,7 +170,11 @@ fn no_profile_is_paired_while_files_the_cloud_took_back_are_missing() {
     let mut clock = Clock::with_now("ME", None, now);
     let options = ScopeOptions::default();
     let doc = ardia_state::sync::SyncDoc::default();
-    let ready = |state: &ScopeState| crate::links::ready_to_pair(&doc, state, NOW);
+    let clocks = ardia_state::sync_engine::clocks::Clocks {
+        wall: NOW,
+        passed: 0,
+    };
+    let ready = |state: &ScopeState| crate::links::ready_to_pair(&doc, state, clocks);
     assert!(ready(&state));
     let mut pulls = |state: &mut ScopeState| pull(state, &folder, SCOPE, &mut clock, NOW, &options);
     assert_eq!(pulls(&mut state), Err(TransportError::Cancelled));

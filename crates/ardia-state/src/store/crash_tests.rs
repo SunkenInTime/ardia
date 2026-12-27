@@ -204,6 +204,8 @@ fn starts() -> Vec<Start> {
             &[SESSION, RECOVERY],
         ),
         start("only a recovery file", &[(RECOVERY, &recovery)], &[]),
+        start("only a backup", &[(first_backup, &days_ago)], &[]),
+        start("only a week of backups", &full_week[1..], &[]),
         start(
             "whole, with a recovery file",
             &[(SESSION, &whole), (RECOVERY, &recovery)],

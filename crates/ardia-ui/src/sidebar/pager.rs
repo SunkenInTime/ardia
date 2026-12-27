@@ -38,7 +38,7 @@ struct Pages {
 }
 
 fn profile_wheel() -> WheelBurst {
-    profile_wheel_on(ardia_state::platform::Platform::current())
+    profile_wheel_on(ardia_state::platform::PlatformProfile::current().platform)
 }
 
 fn profile_wheel_on(platform: ardia_state::platform::Platform) -> WheelBurst {
@@ -416,6 +416,16 @@ pub fn active(window: &str) -> bool {
     })
 }
 
+pub fn swiping(window: &str, now: Instant) -> bool {
+    PAGERS.with(|pagers| {
+        pagers.borrow().get(window).is_some_and(|pager| {
+            let mut seen = pager.clone();
+            seen.position(now);
+            seen.moving() || seen.engaged()
+        })
+    })
+}
+
 pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
     PAGERS.with(|pagers| {
         pagers
@@ -429,6 +439,27 @@ pub fn pager_position(window: &str, now: Instant) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slide_nobody_draws_still_stops_counting_as_a_swipe_once_its_time_is_up() {
+        let window = "undrawn-slide";
+        let start = Instant::now();
+        with_pager(window, |pager| {
+            pager.sync(&ProfileId::new("a"), Some(0), start);
+            pager.page_to(&ProfileId::new("b"), 1, start, true);
+        });
+        let drawn = with_pager(window, |pager| pager.motion_mark());
+        assert!(swiping(window, start + Duration::from_millis(16)));
+        let landed = start + Duration::from_secs(1);
+        assert!(!swiping(window, landed));
+        assert_eq!(with_pager(window, |pager| pager.motion_mark()), drawn);
+        assert!(
+            settling(window),
+            "asking never ends the slide, so its last frame is still drawn"
+        );
+        assert_eq!(pager_position(window, landed), Some(1.0));
+        assert!(!settling(window));
+    }
 
     #[test]
     fn a_switch_back_before_the_next_render_settles_on_the_page_it_came_from() {

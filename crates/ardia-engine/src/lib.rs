@@ -12,6 +12,7 @@ pub mod launch;
 pub mod loader;
 pub mod mock;
 pub mod mock_gate;
+pub mod out_of_process;
 mod page_script;
 pub mod policy;
 pub mod recent;

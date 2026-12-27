@@ -129,6 +129,7 @@ fn metadata_only_events_never_report_a_changed_path() {
         watched: "/w/sync".into(),
         real: "/r/sync".into(),
         stream: "/r/sync".into(),
+        name_only: false,
     }];
     let file = PathBuf::from("/r/sync/chain/scope/one.nns");
     let scope = PathBuf::from("/r/sync/chain/scope");
@@ -158,6 +159,52 @@ fn metadata_only_events_never_report_a_changed_path() {
 }
 
 #[test]
+fn a_missing_folder_is_looked_for_again_only_after_a_change_on_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (parent, missing) = (base.join("a"), base.join("a/b"));
+    let root = Root::new(missing.clone());
+    let on_its_path = [&base, &parent, &missing, &missing.join("file")];
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    mkdir(&parent);
+    assert!(
+        on_its_path
+            .iter()
+            .all(|path| root.can_step_down_after(path))
+    );
+    assert!(!root.can_step_down_after(&base.join("other")));
+    let root = root.again();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    mkdir(&missing);
+    assert!(
+        on_its_path
+            .iter()
+            .all(|path| root.can_step_down_after(path))
+    );
+    let root = root.again();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    let file = Root::name_only(missing.join("file"));
+    fs::write(missing.join("file"), "{}").unwrap();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| file.can_step_down_after(path))
+    );
+}
+
+#[test]
 fn path_matching_and_non_utf8_and_missing_roots() {
     for (changed, root, expected) in [
         ("/a/b", "/a/b", true),
@@ -172,6 +219,7 @@ fn path_matching_and_non_utf8_and_missing_roots() {
         watched: "/w/x".into(),
         real: "/r/x".into(),
         stream: "/r/x".into(),
+        name_only: false,
     }];
     assert_eq!(
         hits(&roots, &[("/r/x/one".into(), 0)]),
@@ -474,4 +522,24 @@ fn nested_missing_target_ignores_sibling_subdirs_and_delivers_after_step_down() 
         || rx.try_iter().any(|batch| batch == vec![watched.clone()]),
         "manifest write inside stepped-down target",
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_watched_by_name_is_never_watched_as_a_whole_folder() {
+    let (dir, _) = tmp_sub("store/large/tree");
+    let root = dir.path().canonicalize().unwrap();
+    let file = root.join("hooks.json");
+    fs::write(&file, "{}").unwrap();
+    let roots = Root::list(vec![file.to_str().unwrap().to_owned()], vec![file.clone()]);
+    assert_eq!(streams::stream_mode(&roots, &file), WatchMode::Recursive);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(root.join("store"), &file).unwrap();
+    let roots: Vec<_> = roots.iter().map(Root::again).collect();
+    assert_eq!(roots[0].stream, root.join("store"));
+    for watch in streams::watches(&roots) {
+        assert_eq!(watch.mode, WatchMode::NonRecursive, "{watch:?}");
+    }
+    let alone = streams::watches(&roots[..1]);
+    assert_eq!(alone[0].mode, WatchMode::Recursive);
 }

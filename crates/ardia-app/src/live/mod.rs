@@ -1763,6 +1763,7 @@ impl crate::coordinator::AppCoordinator {
                 });
             }
         }));
+        created.ask_before_closing(self.weak());
         let signal = self.weak();
         created.subscribe(Arc::new(move || {
             if let Some(coordinator) = signal.upgrade() {

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use ardia_state::platform::PlatformProfile;
 use futures::channel::oneshot;
 
 use crate::control_scope::PerScope;
@@ -59,7 +60,10 @@ impl PathRequest {
 }
 
 pub fn save_folder() -> PathBuf {
-    if cfg!(windows) {
+    if PlatformProfile::current()
+        .capabilities
+        .save_dialog_picks_its_first_folder()
+    {
         PathBuf::new()
     } else {
         crate::import::user_home().unwrap_or_default()

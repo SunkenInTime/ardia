@@ -42,14 +42,14 @@ impl ExtensionWindow {
 }
 
 const PENDING_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
-const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const CREATE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
     from: Option<ExtensionWindowState>,
     awaits_focus: bool,
-    awaits_page: bool,
+    created: Option<Vec<TabId>>,
     noted: std::time::Instant,
 }
 
@@ -58,10 +58,8 @@ impl PendingDone {
         now.saturating_duration_since(self.noted) >= PENDING_LIFETIME
     }
 
-    fn awaits_a_page(&self, pages: usize, now: std::time::Instant) -> bool {
-        self.awaits_page
-            && pages == 0
-            && now.saturating_duration_since(self.noted) < FIRST_PAGE_WAIT
+    fn waited_enough(&self, now: std::time::Instant) -> bool {
+        self.created.is_some() && now.saturating_duration_since(self.noted) >= CREATE_WAIT
     }
 
     fn settled_by(&self, look: ExtensionWindowState, focused: bool) -> bool {
@@ -106,6 +104,12 @@ fn engine_tab_order(
         )
         .collect();
     (order, pinned_count)
+}
+
+fn expects_page(state: &BrowserState, tab: &TabId) -> bool {
+    state.tab(tab.as_str()).is_some_and(|tab| {
+        !crate::tab_lifecycle::is_blank_new_tab(tab) && !ardia_ui::pages::is_internal(&tab.url)
+    })
 }
 
 fn saved_look(window: &BrowserWindow) -> ExtensionWindowState {
@@ -157,7 +161,9 @@ impl AppCoordinator {
         request: &str,
         awaits: Option<ExtensionWindowState>,
         awaits_focus: bool,
+        created: Option<Vec<TabId>>,
     ) {
+        let creates = created.is_some();
         let mut bridge = self.bridge.lock();
         let from = bridge.extension_windows.looks.get(window).copied();
         bridge
@@ -170,29 +176,26 @@ impl AppCoordinator {
                 awaits,
                 from,
                 awaits_focus,
-                awaits_page: false,
+                created,
                 noted: std::time::Instant::now(),
             });
+        drop(bridge);
+        if creates {
+            self.later_under(
+                "ardia-extension-window",
+                crate::counted::token(),
+                CREATE_WAIT,
+                AppCoordinator::sync_extension_windows_now,
+            );
+        }
     }
 
-    pub(crate) fn await_the_first_page(&self, window: &WindowId, request: &str) {
-        for pending in self
-            .bridge
-            .lock()
-            .extension_windows
-            .done
-            .get_mut(window)
-            .into_iter()
-            .flatten()
-        {
-            pending.awaits_page |= pending.request == request;
+    #[cfg(test)]
+    pub(crate) fn let_extension_creates_wait_enough(&self) {
+        let mut bridge = self.bridge.lock();
+        for pending in bridge.extension_windows.done.values_mut().flatten() {
+            pending.noted -= CREATE_WAIT;
         }
-        self.later_under(
-            "ardia-extension-window-timer",
-            crate::counted::token(),
-            FIRST_PAGE_WAIT,
-            AppCoordinator::sync_extension_windows_now,
-        );
     }
 
     pub(crate) fn want_window_look(&self, window: &WindowId, look: ExtensionWindowState) {
@@ -270,13 +273,8 @@ impl AppCoordinator {
         self.sync_extension_windows(&state, &engine);
     }
 
-    pub(crate) fn window_in_front(&self) -> Option<WindowId> {
-        self.platform_focus_window()
-            .or_else(|| crate::platform::page_focus::window_behind_page(self))
-    }
-
     fn extension_focused_window(&self, state: &BrowserState) -> Option<WindowId> {
-        let platform = self.window_in_front();
+        let platform = self.platform_focus_window();
         if platform.is_none() && !self.has_key_utility() {
             return None;
         }
@@ -298,7 +296,7 @@ impl AppCoordinator {
             return;
         }
         let focused = self.extension_focused_window(state);
-        let platform_focused = self.window_in_front();
+        let platform_focused = self.platform_focus_window();
         let attached = self.bridge.lock().windows.lefts();
         let sizes: HashMap<WindowId, (i32, i32)> = attached
             .into_iter()
@@ -354,6 +352,7 @@ impl AppCoordinator {
                             .and_then(|tab| bridge.tabs.by_left(&tab.id).copied()),
                         size: sizes.get(id).copied(),
                     };
+                    let described = bridge.extension_windows.sent.contains_key(id);
                     let done: Vec<String> = bridge
                         .extension_windows
                         .done
@@ -361,8 +360,13 @@ impl AppCoordinator {
                         .into_iter()
                         .flatten()
                         .filter(|pending| {
-                            pending.settled_by(wanted.state, platform_focused.as_ref() == Some(id))
-                                && !pending.awaits_a_page(wanted.tabs.len(), now)
+                            let shown = platform_focused.as_ref() == Some(id);
+                            described && pending.waited_enough(now)
+                                || pending.settled_by(wanted.state, shown)
+                                    && pending.created.iter().flatten().all(|tab| {
+                                        bridge.tabs.by_left(tab).is_some()
+                                            || !expects_page(state, tab)
+                                    })
                         })
                         .map(|pending| pending.request.clone())
                         .collect();

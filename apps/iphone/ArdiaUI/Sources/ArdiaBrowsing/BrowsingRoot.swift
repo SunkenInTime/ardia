@@ -445,7 +445,7 @@ public struct BrowsingRoot: View {
       },
       editAddress: {
         model.isIncognito = tab.isPrivate
-        model.send(.openSearch(SearchSession(anchor: .address, query: tab.state.url?.absoluteString ?? "", incognito: tab.isPrivate)))
+        model.editAddress(tab.state.url?.absoluteString ?? "", incognito: tab.isPrivate)
       },
       pageMenu: { model.send(.present(.pageMenu)) },
       expand: {

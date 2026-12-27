@@ -80,10 +80,17 @@ impl ActionContext {
 pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
     let engine = &context.engine;
     match action {
-        SyncAction::TurnOn { folder } => match engine.turn_on(&folder) {
-            Ok(()) => SyncAnswer::Done,
-            Err(problem) => SyncAnswer::Failed(problem.text()),
-        },
+        SyncAction::TurnOn { folder, data_shown } => {
+            let turned_on = if data_shown {
+                engine.turn_on(&folder)
+            } else {
+                engine.turn_on_in_empty(&folder)
+            };
+            match turned_on {
+                Ok(()) => SyncAnswer::Done,
+                Err(problem) => SyncAnswer::Failed(problem.text()),
+            }
+        }
         SyncAction::EnterPhrase { folder, phrase } => {
             SyncAnswer::Phrase(engine.enter_phrase(&folder, &zeroize::Zeroizing::new(phrase.0)))
         }
@@ -303,7 +310,8 @@ mod tests {
             run(
                 &engine,
                 SyncAction::TurnOn {
-                    folder: sync.to_string_lossy().into_owned()
+                    folder: sync.to_string_lossy().into_owned(),
+                    data_shown: false,
                 }
             ),
             SyncAnswer::Done
@@ -313,6 +321,14 @@ mod tests {
         );
         let other_dir = tempfile::tempdir().unwrap();
         let other = make(other_dir.path());
+        let unasked = SyncAction::TurnOn {
+            folder: sync.to_string_lossy().into_owned(),
+            data_shown: false,
+        };
+        assert!(
+            matches!(run(&other, unasked), SyncAnswer::Failed(problem) if problem.contains("recovery phrase"))
+        );
+        assert!(!other.engine.enabled());
         let wrong = ["abandon"; 24].join(" ");
         let answer = run(
             &other,

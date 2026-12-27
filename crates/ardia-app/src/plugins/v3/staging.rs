@@ -175,14 +175,19 @@ pub fn stage_prepared(
     swap_in(&next, target).inspect_err(|_| remove_any(&next))
 }
 
-fn inside(base: &Path, path: &Path) -> Result<PathBuf, String> {
+struct Inside {
+    real: PathBuf,
+    beneath: PathBuf,
+}
+
+fn inside(base: &Path, path: &Path) -> Result<Inside, String> {
     let base = std::fs::canonicalize(base).map_err(|error| error.to_string())?;
     let real = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
-    if real.starts_with(&base) {
-        Ok(real)
-    } else {
-        Err(format!("{} leaves the plugin folder", path.display()))
-    }
+    let beneath = real
+        .strip_prefix(&base)
+        .map_err(|_| format!("{} leaves the plugin folder", path.display()))?
+        .to_path_buf();
+    Ok(Inside { real, beneath })
 }
 
 pub fn stage(plugin_root: &Path, relative: &str, target: &Path) -> Result<(), String> {
@@ -195,7 +200,7 @@ pub fn stage(plugin_root: &Path, relative: &str, target: &Path) -> Result<(), St
         walked.push(part);
         refuse_link(&walked)?;
     }
-    let source = inside(plugin_root, &source)?;
+    let source = inside(plugin_root, &source)?.real;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
@@ -222,7 +227,12 @@ pub fn stage(plugin_root: &Path, relative: &str, target: &Path) -> Result<(), St
     swap_in(&staged, target)
 }
 
-pub fn plugin_file(plugin_root: &Path, relative: &str) -> Result<PathBuf, String> {
+pub struct PluginFile {
+    pub path: PathBuf,
+    pub stored_as: String,
+}
+
+pub fn plugin_file(plugin_root: &Path, relative: &str) -> Result<PluginFile, String> {
     if !super::contributions::valid_relative(relative) {
         return Err(format!("{relative} isn't a path inside the plugin"));
     }
@@ -231,12 +241,16 @@ pub fn plugin_file(plugin_root: &Path, relative: &str) -> Result<PathBuf, String
         walked.push(part);
         refuse_link(&walked)?;
     }
-    inside(plugin_root, &walked)?;
-    Ok(walked)
+    let beneath = inside(plugin_root, &walked)?.beneath;
+    let parts: Vec<_> = beneath.iter().map(|part| part.to_string_lossy()).collect();
+    Ok(PluginFile {
+        path: walked,
+        stored_as: parts.join("/"),
+    })
 }
 
 pub fn read_plugin_file(plugin_root: &Path, relative: &str, max: u64) -> Result<String, String> {
-    let walked = plugin_file(plugin_root, relative)?;
+    let walked = plugin_file(plugin_root, relative)?.path;
     crate::plugins::folders::read_regular_capped(&walked, max).map_err(|problem| match problem {
         crate::plugins::folders::ReadProblem::Missing => format!("{relative} is missing"),
         crate::plugins::folders::ReadProblem::TooLarge => {

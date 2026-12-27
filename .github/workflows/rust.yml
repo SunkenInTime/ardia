@@ -19,6 +19,7 @@ on:
       - "scripts/linux/linux-update.pem"
       - "scripts/linux/update-verify.sh"
       - "scripts/lib/cargo-path.sh"
+      - "scripts/lib/rust-format.sh"
       - "scripts/linux/update-helper-test.sh"
       - "scripts/linux/package.py"
       - "scripts/linux/interruptible.py"
@@ -102,6 +103,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      checks: read
       contents: read
       pull-requests: read
     outputs:
@@ -110,6 +112,12 @@ jobs:
       core_macos: ${{ (steps.filter.outcome != 'success' || steps.filter.outputs.core_macos == 'true') && (steps.labels.outputs.land == 'true' || steps.filter.outcome != 'success' || steps.filter.outputs.apple_ffi == 'true') }}
       core_windows: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.core_windows == 'true' }}
       update_helper: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.update_helper == 'true' }}
+      reuse_core_linux: ${{ steps.reuse.outputs.reuse_core_linux }}
+      reuse_core_exports: ${{ steps.reuse.outputs.reuse_core_exports }}
+      reuse_core_boringssl: ${{ steps.reuse.outputs.reuse_core_boringssl }}
+      reuse_core_macos: ${{ steps.reuse.outputs.reuse_core_macos }}
+      reuse_core_windows: ${{ steps.reuse.outputs.reuse_core_windows }}
+      reuse_update_helper: ${{ steps.reuse.outputs.reuse_update_helper }}
     steps:
       - id: labels
         env:
@@ -137,6 +145,20 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/workflows/rust.yml
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/rust-reuse.mjs
       - id: filter
         if: github.event_name != 'pull_request' || github.event.pull_request.changed_files < 3000
         continue-on-error: true
@@ -162,6 +184,7 @@ jobs:
               - "scripts/ci/tune-runner.sh"
               - ".config/nextest.toml"
               - "scripts/lib/cargo-path.sh"
+              - "scripts/lib/rust-format.sh"
             core_macos:
               - "packages/core-rs/Cargo.*"
               - "packages/core-rs/rust-toolchain.toml"
@@ -221,11 +244,29 @@ jobs:
               - "packages/core-rs/crates/ardia-apple-ffi/**"
               - "packages/core-rs/include/**"
               - "packages/import/ios/Core/**"
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request' && steps.filter.outcome == 'success'
+        continue-on-error: true
+        env:
+          SCOPE: ${{ toJSON(steps.filter.outputs) }}
+        run: node scripts/ci/rust-reuse.mjs --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1 && steps.filter.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SCOPE: ${{ toJSON(steps.filter.outputs) }}
+        run: node scripts/ci/rust-reuse.mjs
 
   core-linux:
     name: core-rs (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' && needs.changes.outputs.reuse_core_linux != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     env:
@@ -271,6 +312,7 @@ jobs:
             /scripts/windows/sign-update.mjs
             /scripts/windows/windows-update.pem
             /scripts/lib/cargo-path.sh
+            /scripts/lib/rust-format.sh
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -377,7 +419,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}
@@ -391,7 +433,8 @@ jobs:
           fmt_log="$RUNNER_TEMP/core-rs-fmt.log"
           fmt_pid=""
           trap 'if [ -n "$fmt_pid" ]; then kill "$fmt_pid" 2>/dev/null || true; wait "$fmt_pid" 2>/dev/null || true; fi' EXIT
-          cargo fmt --check >"$fmt_log" 2>&1 &
+          . ../../scripts/lib/rust-format.sh
+          check_format "" '*.rs' ':!target' >"$fmt_log" 2>&1 &
           fmt_pid=$!
           clippy_rc=0
           cargo clippy --locked --all-targets --all-features -- -D warnings || clippy_rc=$?
@@ -439,7 +482,7 @@ jobs:
   core-linux-exports:
     name: core-rs exports (workspace)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' && needs.changes.outputs.reuse_core_exports != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     defaults:
@@ -566,7 +609,7 @@ jobs:
   core-linux-boringssl:
     name: core-rs BoringSSL (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_boringssl == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_boringssl == 'true' && needs.changes.outputs.reuse_core_boringssl != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
@@ -674,7 +717,7 @@ jobs:
           wait "$apt_pid"
       - id: install-bindgen
         if: steps.bindgen.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: bindgen-cli@${{ env.BINDGEN_CLI_VERSION }}
       - name: Pinned bindgen CLI
@@ -712,7 +755,7 @@ jobs:
   core-macos:
     name: core-rs (macos-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_macos == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_macos == 'true' && needs.changes.outputs.reuse_core_macos != 'true' }}
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 40
     defaults:
@@ -816,7 +859,7 @@ jobs:
   core-windows:
     name: core-rs (windows-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_windows == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_windows == 'true' && needs.changes.outputs.reuse_core_windows != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -942,7 +985,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}
@@ -977,7 +1020,7 @@ jobs:
   linux-update-helper:
     name: Linux update helper and ardia-update-verify in Debian, Ubuntu and Arch
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.update_helper == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.update_helper == 'true' && needs.changes.outputs.reuse_update_helper != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:

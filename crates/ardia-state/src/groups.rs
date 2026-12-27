@@ -291,7 +291,7 @@ fn depths_by_index(groups: &Groups) -> Vec<usize> {
     known
 }
 
-fn depths(groups: &Groups) -> HashMap<&str, usize> {
+pub fn depths(groups: &Groups) -> HashMap<&str, usize> {
     let by_index = depths_by_index(groups);
     groups
         .keys()

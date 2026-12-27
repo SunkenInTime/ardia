@@ -73,6 +73,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Say that pull request engine builds are off
+        if: github.event_name == 'pull_request' && vars.ENGINE_CI_ENABLED != 'true'
+        run: |
+          echo '::notice::Engine build skipped — pull request builds and /engine are off until the repository variable ENGINE_CI_ENABLED is true. To build a branch of this repository now, run: gh workflow run engine-ci.yml --ref <branch>'
+          echo 'Engine build skipped — pull request builds and `/engine` are off until the repository variable `ENGINE_CI_ENABLED` is `true`. To build a branch of this repository now, run `gh workflow run engine-ci.yml --ref <branch>`.' >> "$GITHUB_STEP_SUMMARY"
       - name: Parallel checkout
         run: git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -90,7 +95,7 @@ jobs:
           names=()
           logs=()
           trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
-          python3 -m unittest discover -s scripts/engine/ci/tests -v >"$dir/helpers.log" 2>&1 &
+          python3 -I scripts/engine/ci/parallel_tests.py scripts/engine/ci/tests >"$dir/helpers.log" 2>&1 &
           pids+=($!); names+=("Engine CI's helpers"); logs+=("$dir/helpers.log")
           python3 -m unittest discover -s scripts/engine/pgo -v >"$dir/pgo-py.log" 2>&1 &
           pids+=($!); names+=("PGO Python tests"); logs+=("$dir/pgo-py.log")
@@ -151,7 +156,18 @@ jobs:
               core.info("Engine CI's gate isn't on the default branch yet, so nothing builds.");
               return;
             }
-            await require(gate).engineGate({ github, context, core });
+            const engine = require(gate);
+            const awaiting = engine.engineAllowed({ status: "unknown", approvedHead: false }).reason;
+            const info = (message) => {
+              if (message === awaiting) core.setOutput("awaiting", "true");
+              core.info(message);
+            };
+            await engine.engineGate({ github, context, core: Object.create(core, { info: { value: info } }) });
+      - name: Say that the engine build waits for /engine
+        if: steps.decide.outputs.awaiting == 'true'
+        run: |
+          echo '::notice::Engine build skipped — comment /engine to trigger a build. It needs write access and approves only the current head, so a new push needs a new comment.'
+          echo 'Engine build skipped — comment `/engine` to trigger a build. It needs write access and approves only the current head, so a new push needs a new comment.' >> "$GITHUB_STEP_SUMMARY"
       - id: draft
         if: steps.decide.outputs.run == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
@@ -325,6 +341,10 @@ jobs:
           esac
       - if: steps.build.outputs.result == 'built'
         run: scripts/engine/ci/tree.sh package --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
+      - name: The built engine serves a shell out of process
+        if: steps.build.outputs.result == 'built' && matrix.platform == 'linux-x64'
+        timeout-minutes: 8
+        run: python3 -I engine/ardiacore-linux/tests/out_of_process_engine.py "$TREE_ROOT_LINUX/chromium_git/chromium/src/out/Release_GN_linux_x64/chrome"
       - id: release
         if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
@@ -361,6 +381,36 @@ jobs:
         env:
           RESULT: ${{ steps.build.outputs.result }}
         run: '[ "$RESULT" = built ] || { echo "::error::the build ended ${RESULT:-before it started}"; exit 1; }'
+
+  win-shell:
+    needs: [plan, pr-tree]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && needs.pr-tree.result == 'success' && contains(needs.plan.outputs.build, 'win-x64') }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-dev-win-x64
+          path: ${{ runner.temp }}/engine
+      - name: The Rust shell drives the built Windows engine
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem "$env:RUNNER_TEMP/engine/*.zip")
+          if ($zip.Count -ne 1) { throw "expected one engine zip, found $($zip.Count)" }
+          Expand-Archive $zip[0] "$env:RUNNER_TEMP/unpacked"
+          $chrome = @(Get-ChildItem "$env:RUNNER_TEMP/unpacked" -Recurse -Filter chrome.exe)
+          if ($chrome.Count -ne 1) { throw "expected one chrome.exe, found $($chrome.Count)" }
+          foreach ($name in "Ardia.test-build", "ArdiaApp.dll") {
+            New-Item (Join-Path $chrome[0].DirectoryName $name) -ItemType File | Out-Null
+          }
+          $env:ARDIA_ENGINE_UNDER_TEST = $chrome[0].FullName
+          cargo test --locked -p ardia-engine-ipc --test real_engine -- --nocapture
+          exit $LASTEXITCODE
 
   pr-mac:
     needs: [gate, plan]
@@ -767,7 +817,33 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
-      - env:
+      - id: ready
+        env:
           GH_TOKEN: ${{ github.token }}
           ROWS: ${{ toJSON(needs.*.outputs) }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          MACRUNNER: ${{ needs.plan.outputs.macrunner }}
+        run: |
+          code=0
+          python3 -I scripts/engine/ci/tables_complete.py --rows-json "$ROWS" --wanted "$BUILD" --wanted "$MACRUNNER" || code=$?
+          case "$code" in
+            0) echo "open=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "open=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+      - name: ardia-agents App token, to open the tables pull request so its checks start
+        id: app
+        if: ${{ steps.ready.outputs.open == 'true' && vars.LAND_APP_ID != '' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e
+        with:
+          app-id: ${{ vars.LAND_APP_ID }}
+          private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+      - if: steps.ready.outputs.open == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROWS: ${{ toJSON(needs.*.outputs) }}
+          TABLES_PR_TOKEN: ${{ steps.app.outputs.token }}
         run: scripts/engine/ci/commit-tables.sh --rows-json "$ROWS" --run "${{ github.run_id }}-${{ github.run_attempt }}"

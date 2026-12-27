@@ -1,4 +1,6 @@
 mod address_rows;
+mod exact_fields;
+mod menu_popup;
 
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -28,6 +30,10 @@ use crate::settings::memo::{
 };
 use crate::settings::panes::{self, Block};
 
+pub use crate::platform_copy::passwords_detail;
+
+pub mod search_engine;
+
 pub const COMMAND: &str = "settings:sub:";
 pub const OPEN: &str = "settings:sub:open:";
 pub const OPEN_PASSWORDS: &str = "settings:sub:open:passwords";
@@ -45,6 +51,7 @@ pub const DETAILS_ICON: f32 = 48.0;
 pub const EMPTY_TOP: f32 = 40.0;
 
 pub use super::navigation::{Detail, Preferences};
+use menu_popup::{MenuItem, menu_popup};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sheet {
@@ -154,8 +161,19 @@ impl SubState {
     }
 
     pub(crate) fn open_editor(&mut self, sheet: Sheet) {
-        self.editor += 1;
+        self.renew_editor();
         self.sheet = Some(sheet);
+    }
+
+    pub(crate) fn renew_editor(&mut self) -> u64 {
+        self.editor += 1;
+        self.editor
+    }
+
+    pub(crate) fn finish_reset(&mut self, editor: u64, name: String) {
+        if self.editor == editor && matches!(self.sheet, Some(Sheet::ResetId { .. })) {
+            self.sheet = Some(Sheet::ResetId { done: Some(name) });
+        }
     }
 
     pub fn set_style(
@@ -207,6 +225,7 @@ pub fn prepare_detail(
     view.sub.import_status = None;
     view.sub.export_status = None;
     view.sub.site_status = None;
+    view.recheck(detail);
     if detail == Some(&Detail::Passwords) {
         let search = view
             .sub
@@ -412,81 +431,10 @@ pub(crate) fn site_icon(
         .into_any_element()
 }
 
-pub struct MenuItem {
-    pub label: SharedString,
-    pub checked: bool,
-    pub command: String,
-}
-
-pub fn menu_popup(
-    view: &SettingsWindowView,
-    id: String,
-    label: impl Into<SharedString>,
-    min_width: f32,
-    items: Vec<MenuItem>,
-) -> AnyElement {
-    let items = items
-        .into_iter()
-        .map(|item| panes::PopupItem {
-            value: None,
-            label: item.label,
-            checked: item.checked,
-            verbatim: false,
-            msgs: vec![cmd(item.command)],
-        })
-        .collect();
-    panes::popup(view, &id, label, min_width, false, items)
-}
-
 fn unlocked(view: &SettingsWindowView, profile: &ProfileId) -> bool {
     value(view, SettingsQuery::PasswordsUnlocked(profile.clone()))
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
-}
-
-pub fn password_manager_apps_note(
-    platform: crate::platform_copy::Platform,
-    in_applications: bool,
-) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Linux => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password."
-        }
-        Platform::Windows => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps."
-        }
-        Platform::Mac if in_applications => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
-        }
-        Platform::Mac => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it."
-        }
-    }
-}
-
-pub const fn passwords_detail(platform: crate::platform_copy::Platform) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Mac => {
-            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain."
-        }
-        Platform::Windows => {
-            "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage."
-        }
-        Platform::Linux => {
-            "Saved on this computer, separately for each profile, and encrypted with a key in your keyring."
-        }
-    }
-}
-
-pub const fn passwords_locked_detail(platform: crate::platform_copy::Platform) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Mac => "Unlock with Touch ID or your login password to see them.",
-        Platform::Windows => "Unlock with Windows Hello or your Windows password to see them.",
-        Platform::Linux => "Unlock with your login password to see them.",
-    }
 }
 
 fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
@@ -494,9 +442,9 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
     let mut out: Vec<AnyElement> = vec![first_header(
         &p,
         "Passwords",
-        Some(SharedString::new_static(passwords_detail(
-            crate::platform_copy::PLATFORM,
-        ))),
+        Some(SharedString::new_static(
+            crate::platform_copy::PASSWORDS_DETAIL,
+        )),
         None,
     )];
     out.push(
@@ -540,8 +488,7 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                             .child(icon(Icon::QuestionCircle, 15., p.icon)),
                     )
                     .title("Password manager apps")
-                    .description(password_manager_apps_note(
-                        crate::platform_copy::PLATFORM,
+                    .description(crate::platform_copy::current_password_manager_apps_note(
                         crate::settings::extras::in_applications_folder(),
                     ))
                     .into_any_element(),
@@ -559,10 +506,7 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                     crate::primitives::list::empty_state(
                         Icon::LockFill,
                         crate::i18n::t("Passwords are locked"),
-                        Some(
-                            crate::i18n::t(passwords_locked_detail(crate::platform_copy::PLATFORM))
-                                .into(),
-                        ),
+                        Some(crate::i18n::t(crate::platform_copy::PASSWORDS_LOCKED_DETAIL).into()),
                         &p,
                     )
                     .child(tagged(
@@ -1011,8 +955,7 @@ fn site_page(view: &SettingsWindowView, profile: &ProfileId, origin: &str) -> An
             .iter()
             .find(|(v, _)| *v == current)
             .map_or(current, |(_, label)| label);
-        let items = data::SITE_VALUES
-            .iter()
+        let items = crate::site::choices::site_values_for(setting.kind)
             .map(|(v, title)| MenuItem {
                 label: SharedString::new_static(title),
                 checked: *v == current,
@@ -1032,7 +975,7 @@ fn site_page(view: &SettingsWindowView, profile: &ProfileId, origin: &str) -> An
         rows.push(
             line.child(menu_popup(
                 view,
-                format!("siteSetting:{}", setting.kind),
+                (&format!("siteSetting:{}", setting.kind), setting.label),
                 label.to_owned(),
                 100.,
                 items,
@@ -1172,13 +1115,15 @@ fn site_search_row(
 fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
     let settings = &view.state.settings;
+    let profile = search_engine::search_profile(view);
     let engines = ardia_state::omnibox::engines::all_engines(
         &settings.custom_search_engines,
-        &settings.extension_search_engines,
+        &view.state.extension_search_engines(&profile),
         "",
     );
-    let selected = default_engine_id(view);
-    let locked = controlling_extension(view).is_some();
+    let controlling = view.state.controlling_search_extension(&profile);
+    let selected = view.state.default_search_engine(&profile).id;
+    let locked = controlling.is_some();
     let custom: Vec<_> = engines.iter().filter(|e| e.custom).collect();
     let from_extensions: Vec<_> = engines.iter().filter(|e| e.extension.is_some()).collect();
     let mut out = vec![collection_card(
@@ -1207,23 +1152,6 @@ fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
         );
     }
     div().children(out).into_any_element()
-}
-
-pub fn controlling_extension(
-    view: &SettingsWindowView,
-) -> Option<&ardia_state::omnibox::engines::ExtensionSearchEngine> {
-    view.state
-        .settings
-        .extension_search_engines
-        .iter()
-        .find(|engine| engine.is_default)
-}
-
-fn default_engine_id(view: &SettingsWindowView) -> String {
-    match controlling_extension(view) {
-        Some(engine) => ardia_state::omnibox::engines::extension_engine_id(&engine.extension_id),
-        None => view.state.settings.search_engine.clone(),
-    }
 }
 
 pub fn engine_description(engine: &ardia_state::omnibox::engines::SearchEngine) -> String {
@@ -1510,7 +1438,13 @@ fn extension_page(view: &SettingsWindowView, profile: &ProfileId, id: &str) -> A
             row("ext-site-access", &p)
                 .title("Site access")
                 .description("Which sites the extension can read and change.")
-                .child(menu_popup(view, "extSiteAccess".into(), label, 120., items))
+                .child(menu_popup(
+                    view,
+                    ("extSiteAccess", "Site access"),
+                    label,
+                    120.,
+                    items,
+                ))
                 .into_any_element(),
         );
         if choice == "specificSites" {
@@ -1838,6 +1772,7 @@ fn change_fields(
         .iter()
         .map(|(placeholder, text)| new_field(view, placeholder, text, window, cx))
         .collect();
+    exact_fields::keep_words(&sheet, &made, cx);
     view.sub.fields = made;
     view.sub.sheet = Some(sheet);
     if let Some(first) = view.sub.fields.first().cloned() {
@@ -2399,22 +2334,23 @@ pub fn remove_engine_patch(
 
 pub(crate) struct PasswordRow {
     saved: SavedPassword,
-    origin_lower: String,
+    site_lower: String,
     username_lower: String,
 }
 
 impl PasswordRow {
-    fn new(saved: SavedPassword) -> Self {
+    pub(crate) fn new(saved: SavedPassword) -> Self {
         PasswordRow {
-            origin_lower: saved.origin.to_lowercase(),
+            site_lower: format!("{}\n{}", saved.origin, data::host_label(&saved.origin))
+                .to_lowercase(),
             username_lower: saved.username.to_lowercase(),
             saved,
         }
     }
 
-    fn matches(&self, wanted: &str) -> bool {
+    pub(crate) fn matches(&self, wanted: &str) -> bool {
         wanted.is_empty()
-            || self.origin_lower.contains(wanted)
+            || self.site_lower.contains(wanted)
             || self.username_lower.contains(wanted)
     }
 }
@@ -2472,7 +2408,7 @@ pub fn run(
         return;
     };
     if let Some(action) = rest.strip_prefix("searchController:") {
-        let Some(engine) = controlling_extension(view) else {
+        let Some(engine) = search_engine::controlling_extension(view) else {
             return;
         };
         let profile = ProfileId::new(engine.profile.clone());
@@ -3789,14 +3725,14 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                 .gap(px(space::M))
                 .child(menu_popup(
                     view,
-                    "cardMonth".into(),
+                    ("cardMonth", "Month"),
                     month.map_or("Month".to_owned(), |m| format!("{m:02}")),
                     90.,
                     month_items,
                 ))
                 .child(menu_popup(
                     view,
-                    "cardYear".into(),
+                    ("cardYear", "Year"),
                     year.map_or("Year".to_owned(), |y| y.to_string()),
                     90.,
                     year_items,

@@ -135,7 +135,7 @@ impl Element for Svg {
             global_id,
             inspector_id,
             bounds,
-            bounds.size,
+            Default::default(),
             window,
             cx,
             |_, _, hitbox, _, _| hitbox,

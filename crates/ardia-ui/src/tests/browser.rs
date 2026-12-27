@@ -19,7 +19,7 @@ use gpui::{
     Pixels, TestAppContext, Window, point, px,
 };
 
-use super::support::{Browser, OpenWindow, SteppedClock, handle_of};
+use super::support::{Browser, OpenWindow, SteppedClock, handle_of, profile_of};
 use crate::UiHost;
 use crate::host_data::HostTopics;
 use crate::mock::HostCall;
@@ -978,7 +978,10 @@ fn custom_site_search_tab_to_search_uses_site_url_while_keeping_google_default(
     assert!(!asks_in_scope);
     b.keys(cx, "enter");
     assert_eq!(b.active_tab().url, "https://prshv.com/search?q=test%20xyz");
-    assert_eq!(b.state().default_search_engine().id, "google");
+    assert_eq!(
+        b.state().default_search_engine(&profile_of(&b)).id,
+        "google"
+    );
 }
 
 #[gpui::test]
@@ -2017,6 +2020,56 @@ fn a_held_close_key_never_answers_the_download_question(cx: &mut TestAppContext)
     assert!(!b.has_call(&close) && b.view(cx, |v| v.confirm_close.is_some()));
     gpui::note_key_repeats(false);
     b.run(cx, ardia_state::commands::Command::CloseWindow.id());
+    assert!(b.has_call(&close), "a second press still closes");
+}
+
+#[gpui::test]
+fn a_close_key_that_seems_to_repeat_in_a_page_leaves_the_download_question(
+    cx: &mut TestAppContext,
+) {
+    if cx.read(crate::platform::current).is_mac() {
+        return;
+    }
+    let b = H::open(cx);
+    b.add_download(cx, "d-2", "big.iso", "", "");
+    let close = HostCall::CloseWindow(b.window.clone());
+    let page = b.active();
+    let handle = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+    b.host.set_native_views(
+        page.clone(),
+        Some(ardia_engine::NativeViewHandle(handle)),
+        None,
+    );
+    b.redraw(cx);
+    b.update(cx, |view, window, cx| {
+        let focus = view.natives.focus_handle(&page, cx);
+        window.focus(&focus.expect("the page's own view"), cx);
+    });
+    let press = |cx: &mut TestAppContext, repeat: gpui::NativeRepeat| {
+        let in_page = b.update(cx, |view, window, cx| {
+            let focus = view.natives.focus_handle(&page, cx);
+            focus.is_some_and(|focus| focus.is_focused(window))
+        });
+        assert!(in_page, "the page has the keyboard");
+        let taken = gpui::dispatch_native_key(repeat, Vec::new(), || {
+            cx.simulate_key_down_before_native_view(
+                b.handle.into(),
+                gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-shift-w").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+            )
+        });
+        assert!(taken, "Ardia takes the shortcut before the page");
+        cx.run_until_parked();
+    };
+    press(cx, gpui::NativeRepeat::No);
+    for _ in 0..3 {
+        press(cx, gpui::NativeRepeat::SeemsTo);
+        assert!(!b.has_call(&close) && b.view(cx, |v| v.confirm_close.is_some()));
+    }
+    press(cx, gpui::NativeRepeat::No);
     assert!(b.has_call(&close), "a second press still closes");
 }
 

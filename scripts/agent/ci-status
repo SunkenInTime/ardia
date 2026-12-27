@@ -13,8 +13,8 @@ a repository on a Mac starts its one poller (`ci-status --serve`, held by a file
 a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
 recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
 minutes, and two REST calls for the queued and the running Actions runs, up to 100 each, plus one for each of up to 10 watched
-runs in neither list, which are mostly the ones that just finished; watched items
-beyond those take turns, least recently fetched first (AC_CI_DETAILED_PER_POLL, AC_CI_OLD_RUNS_PER_POLL), and a reader
+runs in neither list, which are mostly the ones that just finished, and which are asked for even when a list call fails; watched items
+beyond those take turns, longest waiting first (AC_CI_DETAILED_PER_POLL, AC_CI_OLD_RUNS_PER_POLL), and a reader
 waits through its turn as long as the poller keeps writing. That is about 120 REST calls and 60 GraphQL points an
 hour for every agent on the Mac together, plus about one call for each watched run that finishes, instead of one polling loop each.
 
@@ -32,8 +32,11 @@ While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the 
 reset GitHub names in its refusal, at most 5 minutes at a time, and keeps polling the other. GitHub counts each API twice
 and `gh api rate_limit` shows only one of the two, so neither the pause nor the retry relies on it; it pauses entirely only when both are spent. A wait that needs the spent API keeps
 waiting, since asking GitHub directly would fail too and every fallback would only dig the hole deeper; a plain read
-says when to retry. A wait gives up on the cache (exit 2) once its record has gone unrefreshed for its queue's turns
-plus three completed polls while the poller keeps writing.
+says when to retry. It asks gh for no debug output, whatever GH_DEBUG says, since it reads the refusal in gh's own words (#18199).
+Once its record has gone unrefreshed for its queue's turns plus two completed polls while the poller
+keeps writing, a wait for a run asks GitHub for that run itself, once per such stretch, and goes on waiting; if the limit
+of its own sign-in is spent, it asks again only after the reset GitHub names, or 5 minutes if that is sooner. A wait for a
+PR, or for a run GitHub doesn't answer for either, gives up on the cache (exit 2) and says what the poller and GitHub answered.
 
 Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
 green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
@@ -96,18 +99,21 @@ class Paths:
 
 
 class Refused(RuntimeError):
-    def __init__(self, text, resets_at=None):
+    def __init__(self, text, resets_at=None, limited=False):
         super().__init__(text)
         self.resets_at = resets_at
+        self.limited = limited
 
 
 def ask(*args, timeout=60):
-    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout)
+    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout, env={**os.environ, "GH_DEBUG": "0"})
     text = done.stdout.replace("\r\n", "\n")
     head, _, body = text.partition("\n\n") if text.startswith("HTTP/") else ("", "", text)
     headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in head.split("\n"))}
     spent = headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset")
-    refusal = Refused((done.stderr or body).strip()[:300], float(headers["x-ratelimit-reset"]) if spent else None)
+    resets_at = float(headers["x-ratelimit-reset"]) if spent else None
+    limited = resets_at is not None or "rate limit" in done.stderr.lower()
+    refusal = Refused((done.stderr or body).strip()[:300], resets_at, limited)
     return done.returncode, body, refusal
 
 
@@ -167,8 +173,10 @@ def unwatch(paths, name):
         pass
 
 
-def least_recently_tried(ids, kind, tried, limit):
-    return sorted(ids, key=lambda key: (tried.get(f"{kind}-{key}", 0), key))[:limit]
+def longest_waiting(ids, kind, tried, limit, now):
+    for key in ids:
+        tried.setdefault(f"{kind}-{key}", now)
+    return sorted(ids, key=lambda key: (tried[f"{kind}-{key}"], key))[:limit]
 
 
 PR_FIELDS = "number title headRefName headRefOid isCrossRepository mergeStateStatus updatedAt"
@@ -289,7 +297,7 @@ def write_status(paths, status):
 
 def poll(paths, previous):
     now = time.time()
-    resets = {}
+    spent = {}
     finished = []
     previous = previous or {}
     old_prs = previous.get("prs", {})
@@ -302,7 +310,7 @@ def poll(paths, previous):
     status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     status["runs"] = {key: value for key, value in old_runs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     status["unknown_prs"] = {key: at for key, at in previous.get("unknown_prs", {}).items() if now - at < WATCH_FOR}
-    detailed = least_recently_tried(watched(paths, "pr"), "pr", tried, DETAILED_PER_POLL)
+    detailed = longest_waiting(watched(paths, "pr"), "pr", tried, DETAILED_PER_POLL, now)
     for number in detailed:
         tried[f"pr-{number}"] = now
     try:
@@ -322,24 +330,33 @@ def poll(paths, previous):
             if node:
                 status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)), now)
     except Exception as error:
-        resets["graphql"] = getattr(error, "resets_at", None)
+        note_limit(spent, "graphql", error)
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
+    lists_failed = False
     try:
         if "core" in limited:
             raise RuntimeError("GitHub's REST limit is spent; paused until it resets")
         for state in ("queued", "in_progress"):
             for run in gh(f"repos/{paths.repo}/actions/runs?status={state}&per_page=100")["workflow_runs"]:
                 status["runs"][str(run["id"])] = run_entry(run, now)
+    except Exception as error:
+        lists_failed = True
+        note_limit(spent, "core", error)
+        status["errors"].append(f"runs: {error}")
+        status["failed"].append("runs")
+    try:
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
-        for run_id in least_recently_tried(older, "run", tried, OLD_RUNS_PER_POLL):
+        for run_id in [] if "core" in spent or "core" in limited else longest_waiting(older, "run", tried, OLD_RUNS_PER_POLL, now):
             tried[f"run-{run_id}"] = now
             try:
-                status["runs"][str(run_id)] = run_entry(gh(f"repos/{paths.repo}/actions/runs/{run_id}"), now)
+                status["runs"][str(run_id)] = run_entry(gh(f"repos/{paths.repo}/actions/runs/{run_id}", timeout=20), now)
             except Exception as error:
-                resets["core"] = getattr(error, "resets_at", None) or resets.get("core")
+                note_limit(spent, "core", error)
                 status["errors"].append(f"run {run_id}: {error}")
                 status["failed"].append(f"run-{run_id}")
+                if lists_failed:
+                    break
         keep = {str(run_id) for run_id in watched(paths, "run")}
         newest = dict(sorted(status["runs"].items(), key=lambda item: -int(item[0]))[:400])
         status["runs"] = {**newest, **{key: value for key, value in status["runs"].items() if key in keep}}
@@ -347,24 +364,20 @@ def poll(paths, previous):
             if status["runs"].get(key, {}).get("status") == "completed" and status["runs"][key]["fetched_at"] == now:
                 finished.append(f"run-{key}")
     except Exception as error:
-        resets["core"] = getattr(error, "resets_at", None)
         status["errors"].append(f"runs: {error}")
         status["failed"].append("runs")
-    limited.update(spent_limits(status["errors"], limited, resets))
+    limited.update(pauses(spent))
     return status, finished
 
 
-def spent_limits(errors, already, resets):
-    hit = {
-        kind
-        for kind, prefixes in (("graphql", ("graphql:",)), ("core", ("runs:", "run ")))
-        if any(error.startswith(prefixes) and "rate limit" in error.lower() for error in errors)
-    }
-    hit -= set(already)
-    if not hit:
-        return {}
+def note_limit(spent, api, error):
+    if getattr(error, "limited", False):
+        spent[api] = error.resets_at or spent.get(api)
+
+
+def pauses(spent):
     now = time.time()
-    return {api: min(resets.get(api) or now + 120, now + LONGEST_PAUSE) for api in hit}
+    return {api: min(resets_at or now + 120, now + LONGEST_PAUSE) for api, resets_at in spent.items()}
 
 
 def serve(paths):
@@ -521,7 +534,14 @@ def lookup_failed(status, watch_name):
     return "graphql" in failed
 
 
-def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
+def ask_for_run(paths, run_id, seconds):
+    try:
+        return run_entry(gh(f"repos/{paths.repo}/actions/runs/{run_id}", timeout=min(20, seconds)), time.time()), None
+    except Exception as error:
+        return None, error
+
+
+def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what, ask_directly=None):
     min_step = 1.0 if POLL >= 1.0 else max(0.02, POLL)
     interval = min(15.0, max(min_step, POLL / 4))
     started = time.time()
@@ -530,6 +550,8 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     refreshed_at = None
     counter_kind = None
     record = None
+    asked = None
+    ask_after = 0
     needs = "core" if watch_name.startswith("run-") else "graphql"
     turns = 1
     while time.time() <= deadline_at + 0.5:
@@ -576,14 +598,26 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
         elif current and not waiting and now >= started + turns * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
             return None, 2
-        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= turns + 2:
-            print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
-            return None, 2
+        elif current and waiting and now >= ask_after and refreshed_poll is not None and poll_number - refreshed_poll >= turns + 2:
+            left = deadline_at - time.time()
+            answer, refusal = ask_directly(left) if ask_directly and left > 0 else (None, None)
+            now = time.time()
+            if getattr(refusal, "limited", False):
+                ask_after = min(refusal.resets_at or now + 120, now + LONGEST_PAUSE)
+            elif not answer and now < deadline_at:
+                said = [f"poller: {'; '.join(status['errors'])}"] if status.get("errors") else []
+                said += [f"asked directly: {refusal}"] if refusal else []
+                print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead{' (' + '; '.join(said) + ')' if said else ''}", file=sys.stderr)
+                return None, 2
+            asked = answer or asked
+            refreshed_poll = poll_number
+            if answer and verdict(answer) != "pending":
+                return answer, 0 if verdict(answer) == "green" else 1
         if now >= deadline_at:
-            return record, 124
+            return record or asked, 124
         min_sleep = 0.2 if POLL >= 1.0 else max(0.02, POLL / 2)
         time.sleep(max(min_sleep, min(interval if record else min_step, deadline_at - now)))
-    return record, 124
+    return record or asked, 124
 
 
 def checkout_head():
@@ -624,7 +658,7 @@ def main():
 
     if args.run is not None:
         key = str(args.run)
-        run, code = follow(paths, f"run-{key}", lambda status: status.get("runs", {}).get(key), run_verdict, "done", deadline_at, waiting, f"run {key}")
+        run, code = follow(paths, f"run-{key}", lambda status: status.get("runs", {}).get(key), run_verdict, "done", deadline_at, waiting, f"run {key}", lambda seconds: ask_for_run(paths, key, seconds))
         if code == 124 and run is None:
             print(f"ci-status: run {key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
         elif code in (0, 1, 124) and run is not None:

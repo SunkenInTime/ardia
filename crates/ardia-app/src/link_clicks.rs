@@ -341,12 +341,14 @@ impl AppCoordinator {
         let Some(opener) = offer.opener.filter(|_| clicked) else {
             return;
         };
+        let engine_knows_the_mouse = self.backend() == ardia_engine::EngineBackend::Linux;
         let mouse = offer.click == OfferClick::PlainMouse
-            || crate::new_tab_links::click_keys(
-                &crate::peek_links::last_mouse_up(),
-                self.clock_now(),
-                false,
-            ) == Some(0);
+            || (!engine_knows_the_mouse
+                && crate::new_tab_links::click_keys(
+                    &crate::peek_links::last_mouse_up(),
+                    self.clock_now(),
+                    false,
+                ) == Some(0));
         self.bridge
             .lock()
             .link_notes
@@ -443,6 +445,13 @@ impl AppCoordinator {
         if click == OfferClick::PlainMouse {
             self.bridge.lock().offered_plain_clicks.insert(tab);
         }
+    }
+
+    pub(crate) fn note_clicked_outside_ardia(&self, tab: EngineTabId) {
+        self.bridge
+            .lock()
+            .link_clicks
+            .insert(tab, LinkClick::Unmatched);
     }
 
     pub(crate) fn keys_behind_link_tab(&self, tab: EngineTabId, disposition: &str) -> Option<u8> {

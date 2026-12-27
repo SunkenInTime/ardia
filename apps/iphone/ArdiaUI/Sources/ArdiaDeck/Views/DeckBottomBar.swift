@@ -132,18 +132,20 @@ struct DeckPlusButton: View {
     .contextMenu { menu }
     .roundMenuPreview()
     .accessibilityLabel(incognito ? "New Incognito Tab" : "New Tab")
-    .confirmationDialog(
-      deck.confirmation?.title ?? "",
-      isPresented: confirmationShown,
-      titleVisibility: .visible,
-      presenting: deck.confirmation
-    ) { confirmation in
-      Button(confirmation.button, role: .destructive) {
-        withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck.confirm(confirmation) }
+    .asks {
+      $0.confirmationDialog(
+        deck.confirmation?.title ?? "",
+        isPresented: confirmationShown,
+        titleVisibility: .visible,
+        presenting: deck.confirmation
+      ) { confirmation in
+        Button(confirmation.button, role: .destructive) {
+          withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck.confirm(confirmation) }
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: { confirmation in
+        if let message = confirmation.message { Text(message) }
       }
-      Button("Cancel", role: .cancel) {}
-    } message: { confirmation in
-      if let message = confirmation.message { Text(message) }
     }
   }
 

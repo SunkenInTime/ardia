@@ -119,7 +119,7 @@ fn settings_passwords_and_data_copy_fit_this_platform() {
         data::SHARING_FOOTNOTE,
         data::VIEW_DATA_DETAIL,
         data::RESET_BODY,
-        sync_sheets::QR_NOTE,
+        crate::platform_copy::SYNC_QR_NOTE,
     ] {
         assert_eq!(mac_only_words_in(text), Vec::<&str>::new(), "{text}");
     }

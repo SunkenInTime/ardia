@@ -116,6 +116,10 @@ bool BackgroundInstance() {
   return CommandLine().HasSwitch(kBackgroundSwitch);
 }
 
+bool OutOfProcessEngine() {
+  return CommandLine().HasSwitch(kOutOfProcessEngineSwitch);
+}
+
 std::optional<std::string> InstanceValue(std::string_view key) {
   const std::string name = "ardia-" + std::string(key);
   if (!CommandLine().HasSwitch(name)) {

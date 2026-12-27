@@ -129,6 +129,11 @@ fn sigstop_engine_freeze_immunity() {
                         refused = Some(command);
                     }
                 }
+                Err(BackpressureError::EngineReplaced(command)) => {
+                    if matches!(command, Command::Navigate { .. }) {
+                        refused = Some(command);
+                    }
+                }
                 Err(BackpressureError::Disconnected(_)) => {
                     unreachable!("the host stopped mid-test")
                 }
@@ -155,6 +160,7 @@ fn sigstop_engine_freeze_immunity() {
                 | (
                     EngineEvent::Started {
                         replacing: Some(LossReason::Hung),
+                        ..
                     },
                     _,
                 ) => {

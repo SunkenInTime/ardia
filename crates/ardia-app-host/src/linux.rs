@@ -8,6 +8,8 @@ pub(super) use ardia_engine::linux::from_api;
 mod host_loop;
 #[path = "native_notices.rs"]
 mod native_notices;
+#[path = "page_placement.rs"]
+mod page_placement;
 
 pub(super) type Host = Rc<host_loop::TableLoop>;
 

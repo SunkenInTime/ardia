@@ -260,6 +260,7 @@ void LinuxPageChannel::Bind(content::RenderFrameHost* frame,
 
 void LinuxPageChannel::Attach(LinuxPageChannelHooks hooks) {
   hooks_ = std::move(hooks);
+  let_go_ = false;
   ForgetDocument();
   PushOptions();
   FollowLinuxAutoplay(&GetWebContents(), base::BindRepeating(&LinuxPageChannel::RefreshPageConfig,
@@ -284,10 +285,10 @@ void LinuxPageChannel::Detach() {
 }
 
 void LinuxPageChannel::LetGo() {
-  if (!hooks_) return;
   Detach();
+  let_go_ = true;
   GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
-    if (frame->GetPage().IsPrimary()) Call(frame, "peekConfig", Json(base::Value(base::DictValue())));
+    if (frame->GetPage().IsPrimary()) Greet(*frame);
   });
 }
 
@@ -348,6 +349,7 @@ void LinuxPageChannel::Call(content::RenderFrameHost* frame, const std::string& 
 }
 
 void LinuxPageChannel::Greet(content::RenderFrameHost& frame) {
+  if (let_go_) return Call(&frame, "peekConfig", Json(base::Value(base::DictValue())));
   const bool block_autoplay =
       LinuxAutoplayBlocked(frame.GetOutermostMainFrame()->GetLastCommittedURL(), frame.GetBrowserContext());
   const bool main = frame.IsInPrimaryMainFrame();
@@ -385,7 +387,8 @@ void LinuxPageChannel::Post(const std::string& kind, const std::string& json) {
   content::RenderFrameHost& frame = receivers_.CurrentTargetFrame();
   if (!LinuxPageMessageEnvelopeFits(kind, json)) return;
   const auto type = LinuxPageMessageKindOf(kind);
-  if (!type || (!hooks_ && *type != LinuxPageMessageKind::kNowPlaying &&
+  const bool asks_for_keys = type == LinuxPageMessageKind::kHello || type == LinuxPageMessageKind::kPeekHello;
+  if (!type || (!hooks_ && !(let_go_ && asks_for_keys) && *type != LinuxPageMessageKind::kNowPlaying &&
                 *type != LinuxPageMessageKind::kFaviconLinks)) return;
   const LinuxPageSender sender{frame.IsInPrimaryMainFrame(), frame.GetPage().IsPrimary(),
                                frame.IsActive() && frame.IsRenderFrameLive() && Scriptable(&frame)};

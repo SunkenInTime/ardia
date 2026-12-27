@@ -16,19 +16,31 @@ test("a window's first shown frame is marked once, however it is shown", { skip:
   const contents = join(dir, "Layers.app/Contents"), app = join(contents, "MacOS/Layers"), library = join(dir, "acmark.dylib");
   mkdirSync(dirname(app), { recursive: true });
   writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.ardia.bench.layers</string><key>CFBundleExecutable</key><string>Layers</string><key>LSUIElement</key><true/></dict></plist>`);
-  const frameworks = ["AppKit", "QuartzCore", "Metal"].flatMap((name) => ["-framework", name]);
+  const frameworks = ["AppKit", "ApplicationServices", "QuartzCore", "Metal"].flatMap((name) => ["-framework", name]);
   execFileSync("clang", ["-dynamiclib", "-fobjc-arc", ...frameworks, marker, "-o", library]);
   execFileSync("clang", ["-fobjc-arc", ...frameworks, "-framework", "IOSurface", layers, "-o", app]);
+  const launch = (way, data, background) => {
+    const env = { ...process.env, ARDIA_DATA_DIR: data, AC_MARK_METAL: "1", DYLD_INSERT_LIBRARIES: library };
+    if (background === undefined) delete env.ARDIA_BACKGROUND;
+    else env.ARDIA_BACKGROUND = background;
+    const run = spawnSync(app, [way], { encoding: "utf8", timeout: 30_000, env });
+    assert.equal(run.status, 0, `${way}: ${run.stderr}`);
+    return run.stdout.trim();
+  };
+  await t.test("only hidden benchmarks start with activation prohibited, even before the app sets its own policy", () => {
+    assert.equal(launch("policy", dir), "accessory");
+    assert.equal(launch("policy", dir, "0"), "accessory");
+    assert.equal(launch("policy", dir, "1"), "prohibited");
+  });
   const shown = (way) => {
     const data = join(dir, way);
     mkdirSync(data);
-    const run = spawnSync(app, [way], { encoding: "utf8", timeout: 30_000, env: { ...process.env, ARDIA_DATA_DIR: data, AC_MARK_METAL: "1", DYLD_INSERT_LIBRARIES: library } });
-    assert.equal(run.status, 0, `${way}: ${run.stderr}`);
-    assert.ok(+run.stdout > 0, `${way}: its window has no number`);
+    const window = +launch(way, data, "1");
+    assert.ok(window > 0, `${way}: its window has no number`);
     const file = join(data, "bench-marks.jsonl");
     assert.ok(existsSync(file), `${way}: the marker wasn't loaded`);
     const marks = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    return { window: +run.stdout, marks: marks.filter((m) => m.content || m.committed) };
+    return { window, marks: marks.filter((m) => m.content || m.committed) };
   };
   for (const way of ["surface", "surface-off-main", "drawable"]) {
     await t.test(`${way} is marked`, () => {

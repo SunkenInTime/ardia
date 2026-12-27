@@ -6,11 +6,11 @@ use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, GroupId, ProfileId, TabId};
 use gpui::{
-    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, point, px,
+    Bounds, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, ScrollPhase,
+    TestAppContext, VisualTestContext, point, px,
 };
 
-use super::support::{Browser, SteppedClock, release, tab_row};
+use super::support::{Browser, SteppedClock, release, swipe_event, tab_row};
 use crate::UiHost;
 use crate::sidebar::drag::{self, DropSpot, Edge};
 use crate::sidebar::{group_list, motion_clock, pager};
@@ -69,7 +69,7 @@ impl Side {
         let mut delivered = 0;
         for _ in 0..for_ms.div_ceil(FRAME.as_millis() as u64) {
             tick(cx, FRAME);
-            delivered += self.update(cx, |_, w, cx| w.simulate_next_frame(cx));
+            delivered += self.next_frame(cx);
             self.visual(cx).run_until_parked();
         }
         delivered
@@ -715,4 +715,79 @@ fn the_outgoing_page_of_a_swipe_keeps_its_own_live_folders(cx: &mut TestAppConte
     let paging = pager::paging(b.window.as_str());
     let during = has(cx);
     assert_eq!((before, paging, during), ((true, true), true, (true, true)));
+}
+
+fn with_open_live_item(cx: &mut TestAppContext) -> (Side, TabId, ProfileId) {
+    use crate::sidebar::live_folders::rows;
+    let b = Side::open(cx);
+    let item = b.tab(cx, "github");
+    b.tab(cx, "home");
+    let (home, work) = (b.profile(), b.work_profile(cx));
+    b.act(
+        cx,
+        Action::SetTabLiveItem {
+            tab: item.clone(),
+            live_item: Some(ardia_state::model::LiveItem {
+                folder_id: "lf".into(),
+                item_id: "gone".into(),
+                completed: false,
+            }),
+            home: None,
+        },
+    );
+    let mut live = rows::fixtures::folder(rows::FolderKind::PullRequests);
+    live.after = Some(None);
+    live.profile_id = home;
+    let data = rows::FolderData {
+        items: vec![rows::fixtures::pr("1", rows::Section::Authored, None)],
+        status: Some(rows::Status {
+            state: rows::FetchState::Idle,
+            last_fetch: Some(0),
+            error: None,
+        }),
+        ..Default::default()
+    };
+    b.host.set_live_folder(live, data);
+    b.settle(cx);
+    (b, item, work)
+}
+
+#[gpui::test]
+fn a_swipe_past_a_live_folder_rebuilds_no_rows(cx: &mut TestAppContext) {
+    use crate::sidebar::tab_row::rows_built;
+    let _clock = SteppedClock::start();
+    let (b, item, _) = with_open_live_item(cx);
+    let sidebar = b.drawn(cx, "sidebar");
+    let (at, width) = (sidebar.center(), f32::from(sidebar.size.width));
+    let mut v = b.visual(cx);
+    v.simulate_mouse_move(at, None, Modifiers::none());
+    v.simulate_event(swipe_event(at, 0.0, ScrollPhase::Began));
+    v.simulate_event(swipe_event(at, -width * 0.32, ScrollPhase::Changed));
+    for _ in 0..30 {
+        tick(cx, FRAME);
+        b.redraw(cx);
+    }
+    assert!(pager::paging(b.window.as_str()));
+    let mut left = b.row(cx, &item).left();
+    let built = rows_built();
+    for _ in 0..6 {
+        v.simulate_event(swipe_event(at, -5.0, ScrollPhase::Changed));
+        tick(cx, FRAME);
+        b.redraw(cx);
+        let moved = b.row(cx, &item).left();
+        assert!(moved < left, "the open item slides with its page");
+        left = moved;
+    }
+    assert_eq!(rows_built(), built);
+}
+
+#[gpui::test]
+fn the_outgoing_page_of_a_swipe_keeps_its_open_live_item(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (b, item, work) = with_open_live_item(cx);
+    b.row(cx, &item);
+    b.page_to(&work);
+    b.redraw(cx);
+    assert!(pager::paging(b.window.as_str()));
+    b.row(cx, &item);
 }

@@ -833,7 +833,7 @@ fn address(
             .text_size(px(crate::primitives::tokens::type_size::body()))
             .text_color(ink.text)
             .child(div().truncate().child(SharedString::from(
-                crate::content::developer_bar::without_user_info(&tab.url),
+                crate::content::developer_bar::shown_url(&tab.url),
             )))
             .into_any_element()
     } else {
@@ -845,7 +845,7 @@ fn address(
         .aria_value(if blank {
             String::new()
         } else {
-            tab.url.clone()
+            ardia_state::omnibox::readable::readable_url(&tab.url)
         })
         .debug_selector(|| "url-field".into())
         .child(crate::window::hover_hold::toolbar_field_probe(

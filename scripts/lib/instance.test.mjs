@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import { test } from "node:test";
-import { commandIsBinary, ownedCandidate, parsePort, parseProcessLine, pidList, session } from "./instance.mjs";
+import { browserAt, commandIsBinary, findLaunched, ownedCandidate, parsePort, parseProcessLine, pidList, session } from "./instance.mjs";
 
 const bin = "/tmp/Ardia.app/Contents/MacOS/Ardia";
 const cmd = (map) => (pid) => map[pid];
@@ -32,11 +33,31 @@ test("only a new listener that runs the launched binary counts as the launched a
   assert.equal(ownedCandidate([7], new Set([5]), cmd({ 7: bin }), bin), 7);
   assert.throws(() => ownedCandidate([5], new Set([5]), cmd({ 5: bin }), bin), /predates/);
   assert.throws(() => ownedCandidate([7], new Set(), cmd({ 7: "/usr/bin/python3 -m http.server" }), bin), /is not/);
-  assert.throws(() => ownedCandidate([7], new Set(), cmd({}), bin), /is not/);
+  assert.throws(() => ownedCandidate([7], new Set(), cmd({ 7: "" }), bin), /is not/);
+  assert.equal(ownedCandidate([7], new Set(), cmd({}), bin), null, "ps gave no answer, so it is asked again (#17336)");
+  assert.throws(() => ownedCandidate([5], new Set([5]), cmd({}), bin), /predates/);
   assert.throws(() => ownedCandidate([7, 8], new Set(), cmd({ 7: bin, 8: bin }), bin), /2 listeners/);
   assert.equal(ownedCandidate([7, 8], new Set(), cmd({ 7: bin, 8: "/opt/homebrew/bin/ffmpeg -loglevel error -i -" }), bin), 7);
   assert.equal(ownedCandidate([7, 8], new Set(), cmd({ 7: bin }), bin), null);
   assert.throws(() => ownedCandidate([7, 8], new Set(), cmd({ 7: "/opt/homebrew/bin/ffmpeg", 8: "/usr/bin/python3" }), bin), /2 listeners/);
+});
+
+test("a listener ps says nothing about is named only while it listens, and an answer about another one doesn't hide it (#18484)", () => {
+  const find = (listeners, known) => findLaunched(listeners, new Set(), (pid) => known[pid] ?? null, bin);
+  const [app, other] = [{ started: "now", command: bin }, { started: "before", command: "/usr/bin/python3" }];
+  assert.deepEqual(find([7, 8], { 8: other }), { owned: null, unnamed: 7 });
+  assert.deepEqual(find([7], {}), { owned: null, unnamed: 7 });
+  assert.deepEqual(find([], {}), { owned: null, unnamed: null });
+  assert.deepEqual(find([7, 8], { 7: app, 8: other }), { owned: { pid: 7, started: "now" }, unnamed: null });
+});
+
+test("a browser that takes the connection and never answers is given up on, and the port is named (#18484)", async (t) => {
+  const open = new Set();
+  const server = createServer((socket) => { open.add(socket); socket.on("error", () => {}); });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => { for (const socket of open) socket.destroy(); server.close(); });
+  const { port } = server.address();
+  await assert.rejects(browserAt(port, { timeout: 200 }), { message: `the browser gave no answer on DevTools port ${port} within 0.2 s` });
 });
 
 test("a session file places tabs in their window and picks each profile's active tab", () => {

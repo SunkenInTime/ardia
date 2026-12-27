@@ -36,13 +36,22 @@ fn tidy(path: &str) -> &str {
     path.trim_start_matches("./").trim_end_matches('/')
 }
 
-fn inside(relative: &str, folder: &str) -> bool {
+fn beneath<'a>(relative: &'a str, folder: &str) -> Option<&'a str> {
     let folder = tidy(folder);
-    !folder.is_empty()
-        && (relative == folder
-            || relative
-                .strip_prefix(folder)
-                .is_some_and(|rest| rest.starts_with('/')))
+    let rest = relative
+        .strip_prefix(folder)
+        .filter(|_| !folder.is_empty())?;
+    if rest.is_empty() {
+        Some(rest)
+    } else {
+        rest.strip_prefix('/')
+    }
+}
+
+fn hidden(relative: &str) -> bool {
+    relative
+        .split('/')
+        .any(|part| part.is_empty() || part.starts_with('.'))
 }
 
 fn extension_of(relative: &str) -> Option<String> {
@@ -51,33 +60,43 @@ fn extension_of(relative: &str) -> Option<String> {
     (!stem.is_empty()).then(|| extension.to_ascii_lowercase())
 }
 
+fn page_assets(manifest: &ManifestV3) -> impl Iterator<Item = &str> {
+    let contributions = &manifest.contributions;
+    let styles = contributions.styles.iter().flat_map(|decl| &decl.css);
+    let scripts = contributions.scripts.iter().flat_map(|decl| &decl.js);
+    styles.chain(scripts).map(|path| tidy(path))
+}
+
+fn extension_with<'a>(manifest: &'a ManifestV3, relative: &str) -> Option<&'a str> {
+    let extensions = &manifest.contributions.extensions;
+    let decl = extensions.iter().find(|decl| {
+        beneath(relative, &decl.stored_as).is_some_and(|rest| rest.is_empty() || !hidden(rest))
+    })?;
+    Some(&decl.name)
+}
+
+fn respelled(manifest: &ManifestV3, relative: &str, changed: &[String]) -> bool {
+    changed.iter().any(|other| {
+        let other = tidy(other);
+        other != relative
+            && other.eq_ignore_ascii_case(relative)
+            && extension_with(manifest, other).is_none()
+    })
+}
+
 pub fn classify(manifest: &ManifestV3, relative: &str) -> Change {
     let relative = tidy(relative);
     if relative == MANIFEST_FILE {
         return Change::Manifest;
     }
-    if relative
-        .split('/')
-        .any(|part| part.is_empty() || part.starts_with('.'))
-    {
-        return Change::Ignored;
+    if let Some(name) = extension_with(manifest, relative) {
+        return Change::Extension(name.to_owned());
     }
-    let contributions = &manifest.contributions;
-    if let Some(decl) = contributions
-        .extensions
-        .iter()
-        .find(|decl| inside(relative, &decl.path))
-    {
-        return Change::Extension(decl.name.clone());
-    }
-    let page_asset = contributions
-        .styles
-        .iter()
-        .flat_map(|decl| decl.css.iter())
-        .chain(contributions.scripts.iter().flat_map(|decl| decl.js.iter()))
-        .any(|path| tidy(path) == relative);
-    if page_asset {
+    if page_assets(manifest).any(|path| path == relative) {
         return Change::PageAssets;
+    }
+    if hidden(relative) {
+        return Change::Ignored;
     }
     match extension_of(relative).as_deref() {
         Some("css") => Change::PageAssets,
@@ -94,7 +113,11 @@ pub fn plan(manifest: &ManifestV3, changed: &[String]) -> Plan {
             Change::Runtime => plan.runtime = true,
             Change::PageAssets => plan.page_assets = true,
             Change::Extension(name) => {
+                let relative = tidy(relative);
                 plan.extensions.insert(name);
+                plan.page_assets |=
+                    page_assets(manifest).any(|path| path.eq_ignore_ascii_case(relative));
+                plan.manifest |= respelled(manifest, relative, changed);
             }
             Change::Ignored => continue,
         }
@@ -107,10 +130,7 @@ pub fn unparsed(changed: &[String]) -> Plan {
     let mut plan = Plan::default();
     for relative in changed {
         let relative = tidy(relative);
-        let hidden = relative
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.'));
-        if !hidden {
+        if !hidden(relative) {
             plan.manifest = true;
             plan.files.push(relative.to_owned());
         }
@@ -174,6 +194,40 @@ mod tests {
     }
 
     #[test]
+    fn a_page_asset_inside_an_extension_refreshes_both() {
+        let mut manifest = kitchen_sink();
+        manifest.contributions.styles[0].css = vec!["Ext/page.css".into()];
+        manifest.contributions.scripts[0].js = vec!["ext/.page/inject.js".into()];
+        for (file, page_assets, extension) in [
+            ("ext/page.css", true, true),
+            ("ext/other.css", false, true),
+            ("ext/.page/inject.js", true, false),
+            ("ext/.page/other.js", false, false),
+        ] {
+            let plan = plan(&manifest, &[file.to_owned()]);
+            let found = (plan.page_assets, plan.extensions.contains("companion"));
+            assert_eq!(found, (page_assets, extension), "{file}");
+            assert!(!plan.restarts_runtime(), "{file}");
+        }
+    }
+
+    #[test]
+    fn an_extension_renamed_only_in_case_is_looked_up_again() {
+        let mut manifest = kitchen_sink();
+        for (stored_as, changed, again) in [
+            (".Ext", [".Ext/icon.png", ".ext/icon.png"], true),
+            ("Tool.crx", ["Tool.crx", "tool.crx"], true),
+            (".Ext", [".Ext/Icon.png", ".Ext/icon.png"], false),
+            (".Ext", [".Ext/icon.png", ".ext/other.png"], false),
+            (".Ext", [".ext/Icon.png", ".ext/icon.png"], false),
+        ] {
+            manifest.contributions.extensions[0].stored_as = stored_as.into();
+            let plan = plan(&manifest, &changed.map(str::to_owned));
+            assert_eq!(plan.restarts_runtime(), again, "{changed:?}");
+        }
+    }
+
+    #[test]
     fn a_plugin_whose_manifest_does_not_parse_restarts_on_any_visible_save() {
         let plan = unparsed(&[
             "plugin.json".to_owned(),
@@ -187,9 +241,26 @@ mod tests {
 
     #[test]
     fn a_folder_named_like_an_extension_prefix_is_not_inside_it() {
-        assert!(inside("ext/a.js", "ext"));
-        assert!(inside("ext/a.js", "./ext/"));
-        assert!(!inside("extra/a.js", "ext"));
-        assert!(!inside("a.js", ""));
+        assert_eq!(beneath("ext/a.js", "ext"), Some("a.js"));
+        assert_eq!(beneath("ext/a.js", "./ext/"), Some("a.js"));
+        assert_eq!(beneath("tool.crx", "tool.crx"), Some(""));
+        assert_eq!(beneath("extra/a.js", "ext"), None);
+        assert_eq!(beneath("a.js", ""), None);
+    }
+
+    #[test]
+    fn an_extension_is_followed_under_the_name_its_folder_has() {
+        let mut manifest = kitchen_sink();
+        manifest.contributions.extensions[0].stored_as = ".Ext".into();
+        manifest.contributions.styles[0].css = vec![".styles/page.css".into()];
+        assert_eq!(classify(&manifest, ".styles/page.css"), Change::PageAssets);
+        assert_eq!(classify(&manifest, ".styles/other.css"), Change::Ignored);
+        let companion = Change::Extension("companion".into());
+        for file in [".Ext/background.js", ".Ext/icons/16.png"] {
+            assert_eq!(classify(&manifest, file), companion, "{file}");
+        }
+        for file in [".Ext/.background.js.swp", ".Ext/.git/HEAD", ".ext/icon.png"] {
+            assert_eq!(classify(&manifest, file), Change::Ignored, "{file}");
+        }
     }
 }

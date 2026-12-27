@@ -478,7 +478,8 @@ impl LittleArdiaWindowView {
     }
 
     fn submit(&mut self, kind: SubmitKind, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let outcome = self.panel.submit_in_place(kind, &engine, cx);
         self.run_panel_outcome(outcome, window, cx);
     }
@@ -661,7 +662,8 @@ impl LittleArdiaWindowView {
             return;
         }
         let state = Arc::clone(&self.state);
-        let engine = state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&state, &self.window_id);
         let now = ardia_state::store::now_ms();
         if let PanelMsg::Key(key) = &msg
             && self.panel.queue_key(*key)
@@ -741,7 +743,10 @@ impl LittleArdiaWindowView {
             Msg::OpenCommandPanel { .. } => self.open_panel(window, cx),
             Msg::SubmitPanel { .. } => self.submit(SubmitKind::Plain, window, cx),
             Msg::PickSuggestion(index) => {
-                let engine = self.state.default_search_engine();
+                let engine = crate::omnibox::provider_queries::window_search_engine(
+                    &self.state,
+                    &self.window_id,
+                );
                 let outcome = self
                     .panel
                     .choose(Some(index), Disposition::Current, &engine, cx);

@@ -125,7 +125,7 @@ limited() {
 running_from() {
   trap - ERR
   local found code=0
-  found="$(limited 5 pgrep -f "^$1")" || code=$?
+  found="$(limited 5 pgrep -f "$(started_from "$1")")" || code=$?
   [ "$code" -le 1 ] || return 2
   printf '%s' "$found" | tr '\n' ' '
 }

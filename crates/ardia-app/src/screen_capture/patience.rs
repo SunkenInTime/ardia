@@ -1,23 +1,17 @@
 use std::collections::HashSet;
 use std::hash::Hash;
-use std::sync::Arc;
-#[cfg(windows)]
-use std::sync::LazyLock;
 use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 
-#[cfg(windows)]
 const MOST_HUNG_WINDOWS: usize = 4;
-#[cfg(windows)]
 pub(crate) const DRAW_WAIT: Duration = Duration::from_secs(2);
 
-#[cfg(windows)]
 static DRAWS: LazyLock<Patience<u32>> =
     LazyLock::new(|| Patience::new(MOST_HUNG_WINDOWS, DRAW_WAIT));
 
-#[cfg(windows)]
 pub(crate) fn draw_window<T: Send + 'static>(
     window: u32,
     draw: impl FnOnce() -> Option<T> + Send + 'static,
@@ -141,6 +135,13 @@ mod tests {
         );
         drop((first, second));
         settled(&patience, 0);
+    }
+
+    #[test]
+    fn a_window_is_drawn_away_from_the_thread_that_asks() {
+        let (tell, told) = channel();
+        draw_window(1, move || tell.send(std::thread::current().id()).ok());
+        assert_ne!(told.recv().unwrap(), std::thread::current().id());
     }
 
     #[test]

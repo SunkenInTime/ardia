@@ -536,7 +536,7 @@ pub struct ControlGate {
     policy: Mutex<Option<Arc<Policy>>>,
     peers: Mutex<Arc<dyn PeerSource>>,
     state: Mutex<GateState>,
-    recheck_armed: AtomicBool,
+    pub(crate) recheck_armed: AtomicBool,
     served_programs: AtomicBool,
     approvals_seen_ms: AtomicU64,
     approvals_changing: Mutex<()>,

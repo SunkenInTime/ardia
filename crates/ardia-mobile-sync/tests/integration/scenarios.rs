@@ -194,3 +194,60 @@ scenarios!(
     snapshotJoin,
     startOver
 );
+
+#[test]
+fn a_corrected_clock_is_saved_on_a_phone_though_nothing_else_changed() {
+    const HOUR: i64 = 3_600_000;
+    let folder = Rc::new(RefCell::new(Folder {
+        chain: true,
+        now: START,
+        ..Folder::default()
+    }));
+    let broken = Entry {
+        payload: String::new(),
+        partial: true,
+    };
+    let files = IndexMap::from_iter([("broken".to_owned(), broken)]);
+    folder.borrow_mut().scopes.insert("app".to_owned(), files);
+    let actor = Rc::new(RefCell::new(Actor::default()));
+    let host = ReplayHost {
+        folder: Rc::clone(&folder),
+        actor: Rc::clone(&actor),
+        fail_write: None,
+        fail_save: false,
+    };
+    let started = |state: Option<Value>| {
+        let mut companion = Companion::new();
+        let input = LoadInput {
+            device: "phoneaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            fresh: state.is_none(),
+            state,
+            ..LoadInput::default()
+        };
+        assert!(companion.load(input, &host, START).unwrap().saved);
+        companion
+    };
+    let syncs = |companion: &mut Companion, passes: i64, jumps: i64| {
+        let now = {
+            let mut folder = folder.borrow_mut();
+            folder.now += passes + jumps;
+            folder.corrected_by += jumps;
+            folder.now
+        };
+        companion.cycle(&CycleInput::default(), &host, now).unwrap();
+        companion.state().unwrap().scopes["app"].damaged.len()
+    };
+    let mut companion = started(None);
+    assert_eq!(syncs(&mut companion, 0, 0), 1);
+    assert_eq!(syncs(&mut companion, HOUR, 0), 1);
+    assert_eq!(
+        syncs(&mut companion, HOUR, 20 * HOUR),
+        1,
+        "the clock was corrected"
+    );
+    let saved = actor.borrow().state_json.clone().unwrap();
+    let mut companion = started(Some(serde_json::from_str(&saved).unwrap()));
+    folder.borrow_mut().corrected_by = 0;
+    assert_eq!(syncs(&mut companion, 20 * HOUR, 0), 1, "a day isn't over");
+    assert_eq!(syncs(&mut companion, 3 * HOUR, 0), 0);
+}

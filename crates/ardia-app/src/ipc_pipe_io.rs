@@ -203,6 +203,12 @@ impl Pipe {
         }
     }
 
+    pub(super) fn cancel_without_a_peer(&self) {
+        if self.peer_left() {
+            self.cancel();
+        }
+    }
+
     pub(super) fn cancel_and_drain(&self) {
         self.cancel();
         let mut state = self.0.state.lock();

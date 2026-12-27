@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { forgetApps } from "../../../lib/launchservices.mjs";
 import { appEnv, freePort, isAlive, listenerPids } from "../../../lib/instance.mjs";
@@ -13,6 +14,7 @@ import { countWindows } from "./invariants.mjs";
 
 const mac = process.platform === "darwin";
 const execute = promisify(execFile);
+const X11_WINDOWS = fileURLToPath(new URL("./probes/x11-windows.py", import.meta.url));
 
 export async function until(read, label, timeout = 15000, interval = 20) {
   const end = performance.now() + timeout;
@@ -55,15 +57,32 @@ export function launchBreakdown(home) {
   return null;
 }
 
-function xWindows(pid) {
-  const r = spawnSync("xdotool", ["search", "--onlyvisible", "--pid", String(pid)], { encoding: "utf8", timeout: 1000 });
-  return r.error ? null : r.stdout.trim().split("\n").filter(Boolean).length;
+function xWindows(pid, run = spawnSync) {
+  const r = run("xdotool", ["search", "--onlyvisible", "--pid", String(pid)], { encoding: "utf8", timeout: 1000 });
+  return r.error ? null : r.stdout.trim().split("\n").filter(Boolean);
+}
+
+export function browserWindows(matched, tree) {
+  if (matched.some((id) => tree[id] === null)) return null;
+  return matched.filter((id) => tree[id] && !tree[id].unmanaged && !tree[id].inside.some((outer) => matched.includes(outer)));
+}
+
+export async function linuxWindowCount(pid, targets, windowId, { display = process.env.DISPLAY, run = spawnSync } = {}) {
+  const matched = display ? xWindows(pid, run) : null;
+  if (matched?.length) {
+    const r = run("python3", ["-I", "-B", X11_WINDOWS, ...matched], { encoding: "utf8", timeout: 5000 });
+    const windows = !r.error && r.status === 0 ? browserWindows(matched, JSON.parse(r.stdout)) : null;
+    if (!windows) console.error(`X11 windows can't be told apart, so their number is unknown · ${r.error?.message ?? r.stderr.trim()}`);
+    return windows && windows.length;
+  }
+  const ids = await Promise.all(targets.map((p) => windowId(p.id)));
+  return ids.every(Number.isFinite) ? new Set(ids).size : null;
 }
 
 async function firstWindow(pid, acperfBin) {
   if (mac) return Number((await execute(acperfBin, ["waitwindow", String(pid), "20"])).stdout);
   if (!process.env.DISPLAY || xWindows(pid) == null) return null;
-  return until(() => xWindows(pid) > 0 && Date.now(), "X11 window");
+  return until(() => xWindows(pid)?.length && Date.now(), "X11 window");
 }
 
 const exited = (pid, ms) => until(() => !isAlive(pid), "browser exit", ms, 50).catch(() => false);
@@ -141,10 +160,7 @@ export async function withInstance(instance, run, { home = instance.home, link }
     const windowId = async (targetId) => (await root.send("Browser.getWindowForTarget", { targetId }).catch(() => null))?.windowId;
     const windowCount = async (targets) => {
       if (mac) return countWindows(JSON.parse(execFileSync(acperfBin, ["windows", String(pid)], { encoding: "utf8" })));
-      const native = process.env.DISPLAY && xWindows(pid);
-      if (native > 0) return native;
-      const ids = await Promise.all(targets.map((p) => windowId(p.id)));
-      return ids.every(Number.isFinite) ? new Set(ids).size : null;
+      return linuxWindowCount(pid, targets, windowId);
     };
     const control = async () => ctl ??= await GpuiControl.open(join(home, "data"), { timeoutMs: 4000 });
     return await run({ name, pid, app, acperfBin, root, pages, windowId, windowCount, control, t0, version, windowAt });

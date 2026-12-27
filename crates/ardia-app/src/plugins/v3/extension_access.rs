@@ -80,8 +80,9 @@ pub fn permissions(path: &Path, crx: bool) -> Result<Vec<String>, String> {
 
 pub fn load(dir: &Path, manifest: &mut ManifestV3) -> Result<(), String> {
     for extension in &mut manifest.contributions.extensions {
-        let path = super::staging::plugin_file(dir, &extension.path)?;
-        extension.permissions = permissions(&path, extension.crx)
+        let file = super::staging::plugin_file(dir, &extension.path)?;
+        extension.stored_as = file.stored_as;
+        extension.permissions = permissions(&file.path, extension.crx)
             .map_err(|problem| format!("{}: {problem}", extension.name))?;
     }
     Ok(())

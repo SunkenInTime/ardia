@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import adapters from "../tools/lint-rules/adapter-traits.cjs";
+import splitBaselines from "../tools/lint-rules/split-baselines.cjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TRAIT = "crates/demo/src/shell.rs::Shell";
@@ -85,7 +86,7 @@ test("the repository's known adapter traits are found and its list is exact", ()
 });
 
 test("every held OS switch says whether it needs the OS or could be shared today", () => {
-  const rows = readFileSync(join(repoRoot, "tools/lint-rules/ratchet.txt"), "utf8").split("\n").filter((row) => row.startsWith("os-split-outside-adapter "));
+  const rows = [...splitBaselines.readRatchet(repoRoot)].filter(([spot]) => spot.startsWith("os-split-outside-adapter "));
   assert.ok(rows.length > 0);
-  assert.deepEqual(rows.filter((row) => !/^\S+ \S+ [1-9]\d* (?:native|history): \S/.test(row)), []);
+  assert.deepEqual(rows.filter(([, { reason }]) => !/^(?:native|history): \S/.test(reason)), []);
 });

@@ -5,8 +5,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use ardia_engine_ipc::{
-    Command, EngineClient, EngineEpoch, EngineEvent, EngineHost, HostConfig, LossReason, Stamped,
-    SupervisorConfig,
+    BackpressureError, Command, EngineClient, EngineEpoch, EngineEvent, EngineHost, HostConfig,
+    LossReason, Stamped, SupervisorConfig,
 };
 
 const HANG_TIMEOUT_MS: u64 = 150;
@@ -159,6 +159,16 @@ fn a_ui_that_falls_too_far_behind_is_told_how_much_it_missed() {
         }),
         "events were dropped without telling the UI: {events:?}"
     );
+    assert!(
+        wait_until(|| {
+            client.poll_events(&mut events, 64);
+            events.iter().any(|event| {
+                matches!(&event.value, EngineEvent::Resynced { acked: 6, pages }
+                    if pages.iter().map(|page| page.tab).eq(1..=6))
+            })
+        }),
+        "the UI never got back the pages it missed: {events:?}"
+    );
 }
 
 #[test]
@@ -243,10 +253,13 @@ fn a_restart_notice_survives_a_full_event_queue() {
     }));
     let started = events.iter().position(|event| {
         event.epoch == EngineEpoch(2)
-            && event.value
-                == EngineEvent::Started {
+            && matches!(
+                event.value,
+                EngineEvent::Started {
                     replacing: Some(LossReason::Crashed),
+                    ..
                 }
+            )
     });
     let ready = events
         .iter()
@@ -261,13 +274,31 @@ fn a_restart_notice_survives_a_full_event_queue() {
     );
 }
 
-#[test]
-fn a_command_submitted_during_restart_backoff_reaches_the_replacement_engine() {
-    const BACKOFF_MS: u64 = 1_000;
+const BACKOFF_MS: u64 = 1_000;
+
+fn slow_restart() -> HostConfig {
     let mut slow_restart = config(ROOMY_BACKLOG);
     slow_restart.supervisor.backoff_base_ms = BACKOFF_MS;
     slow_restart.supervisor.backoff_max_ms = BACKOFF_MS;
-    let (host, mut client) = start_with(slow_restart);
+    slow_restart
+}
+
+fn committed(events: &[Stamped<EngineEvent>], epoch: u64, wanted: u64) -> bool {
+    events.iter().any(|event| {
+        event.epoch == EngineEpoch(epoch)
+            && matches!(event.value, EngineEvent::NavigationCommitted { tab, .. } if tab == wanted)
+    })
+}
+
+#[test]
+fn a_dead_engines_commands_are_refused_and_its_pages_handed_over() {
+    let (host, mut client) = start_with(slow_restart());
+    assert!(client.submit_command(navigate(7)).is_ok());
+    let mut events: Vec<Stamped<EngineEvent>> = Vec::new();
+    assert!(wait_until(|| {
+        client.poll_events(&mut events, 64);
+        committed(&events, 1, 7)
+    }));
     let first = host.engine_pid();
     assert!(
         signal(first, libc::SIGKILL),
@@ -276,6 +307,59 @@ fn a_command_submitted_during_restart_backoff_reaches_the_replacement_engine() {
     assert!(wait_until(
         || host.total_restarts() == 1 && host.engine_pid().is_none()
     ));
+    let queued = client.submit_command(navigate(42));
+    assert!(queued.is_ok(), "{queued:?}");
+    assert!(wait_until(|| host.engine_pid().is_some()));
+    assert_eq!(
+        client.submit_command(navigate(43)),
+        Err(BackpressureError::EngineReplaced(navigate(43)))
+    );
+
+    let mut refused = 0;
+    assert!(wait_until(|| {
+        refused += client.poll_events(&mut events, 64).refused_commands;
+        refused == 1 && client.current_epoch() == EngineEpoch(2)
+    }));
+    let handed: Vec<_> = events
+        .iter()
+        .filter(|event| event.epoch == EngineEpoch(2))
+        .filter_map(|event| match &event.value {
+            EngineEvent::Started { pages, .. } => Some(pages),
+            _ => None,
+        })
+        .flatten()
+        .map(|page| (page.tab, page.url.to_string()))
+        .collect();
+    assert_eq!(handed, [(7, "https://ardia.dev/7".to_owned())]);
+    assert!(client.submit_command(navigate(44)).is_ok());
+    assert!(wait_until(|| {
+        client.poll_events(&mut events, 64);
+        committed(&events, 2, 44)
+    }));
+    assert!(
+        !committed(&events, 2, 42) && !committed(&events, 2, 43),
+        "the replacement carried out a command meant for the dead engine: {events:?}"
+    );
+}
+
+#[test]
+fn a_command_submitted_after_the_loss_was_seen_reaches_the_replacement_engine() {
+    let (host, mut client) = start_with(slow_restart());
+    let first = host.engine_pid();
+    assert!(
+        signal(first, libc::SIGKILL),
+        "could not kill the first engine"
+    );
+    assert!(wait_until(
+        || host.total_restarts() == 1 && host.engine_pid().is_none()
+    ));
+    let mut events: Vec<Stamped<EngineEvent>> = Vec::new();
+    assert!(wait_until(|| {
+        client.poll_events(&mut events, 64);
+        events
+            .iter()
+            .any(|event| matches!(event.value, EngineEvent::Lost { .. }))
+    }));
     let submitted_at = Instant::now();
     let submitted = client.submit_command(navigate(42));
     assert!(submitted.is_ok(), "{submitted:?}");
@@ -288,7 +372,6 @@ fn a_command_submitted_during_restart_backoff_reaches_the_replacement_engine() {
         unreachable!("checked above")
     };
 
-    let mut events: Vec<Stamped<EngineEvent>> = Vec::new();
     let reached = |events: &[Stamped<EngineEvent>]| {
         let acked = events.iter().any(|event| {
             event.epoch == EngineEpoch(2) && event.value == EngineEvent::CommandAck { seq: seq.0 }

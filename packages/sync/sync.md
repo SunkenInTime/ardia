@@ -497,7 +497,9 @@ Profiles).
   only after the cycle's own pull of the app scope, and only when that pull left no download and no damaged file
   unresolved (`publishAfterPull`, decided in `fileHealth.ts`; a download stops counting a day after the scope first saw
   it pending, kept as `pendingSince`, and a damaged file is set aside a day after it was first damaged, kept in
-  `damaged`, whatever it did in between; a time ahead of the clock counts as now, so a file iCloud never brings down
+  `damaged`, whatever it did in between; when the computer's clock is corrected while Ardia runs, these times, `awaitSince`
+  and the time a joining computer was set up move with it (`scope/waits.rs`, #17319; the TypeScript code, which no app
+  runs, doesn't do that); a time ahead of the clock counts as now, so a file iCloud never brings down
   can't hold it back for good), so a Mac back on an older saved state sees what's out there first. Such an adapter
   still takes its timestamps in the cycle's first pass, before the pull, so a newer edit from another Mac pulled in
   the same cycle beats an older one held back here (pinned homes rely on it). A sharing profile's `prof:` goes out with its `share:`, in the same batch, so no

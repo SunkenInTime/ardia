@@ -110,12 +110,42 @@ jobs:
       - id: series-base-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/.cache/ardia/series-base
-          key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}
+          path: |
+            ~/.cache/ardia/series-base
+            ~/.cache/ardia/helium
+          key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'scripts/engine/series-extensions.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}
           restore-keys: series-base-
       - name: Checker tests
         if: steps.since.outputs.run_checker_tests == 'true'
-        run: python3 -m unittest discover -s scripts/engine/tests -v
+        run: |
+          logs=$(mktemp -d "$RUNNER_TEMP/checker-tests.XXXXXX")
+          files=(scripts/engine/tests/test_*.py)
+          most=$(nproc)
+          for file in "${files[@]}"; do
+            while [ "$(jobs -rp | wc -l)" -ge "$most" ]; do
+              wait -n || true
+            done
+            name=${file##*/}
+            (
+              rc=0
+              python3 -m unittest "$file" -v > "$logs/$name.txt" 2>&1 || rc=$?
+              echo "$rc" > "$logs/$name.rc"
+            ) &
+          done
+          wait
+          failed=0
+          for file in "${files[@]}"; do
+            name=${file##*/}
+            rc=$(cat "$logs/$name.rc" 2>/dev/null || echo unknown)
+            echo "::group::$name (exit $rc)"
+            cat "$logs/$name.txt"
+            echo "::endgroup::"
+            if [[ "$rc" != 0 ]]; then
+              echo "::error::$name failed with exit $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Every step applies to the published series base with zero fuzz; patches this change edits land exactly
         env:
           SINCE: ${{ steps.since.outputs.ref }}
@@ -123,5 +153,7 @@ jobs:
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: ${{ github.event_name == 'push' && steps.series-base-cache.outputs.cache-hit != 'true' }}
         with:
-          path: ~/.cache/ardia/series-base
-          key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}
+          path: |
+            ~/.cache/ardia/series-base
+            ~/.cache/ardia/helium
+          key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'scripts/engine/series-extensions.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}

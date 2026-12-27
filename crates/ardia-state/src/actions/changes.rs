@@ -138,6 +138,30 @@ pub(super) fn push_unique<T: PartialEq + Clone>(list: &mut Vec<T>, id: &T) {
     }
 }
 
+pub(super) fn push_unique_tracked<T: Eq + std::hash::Hash + Clone>(
+    list: &mut Vec<T>,
+    seen: &mut HashSet<T>,
+    seen_len: &mut usize,
+    id: &T,
+) {
+    if list.len() < 16 && seen.is_empty() {
+        push_unique(list, id);
+        return;
+    }
+    if *seen_len != list.len() {
+        if *seen_len < list.len() && !seen.is_empty() {
+            seen.extend(list[*seen_len..].iter().cloned());
+        } else {
+            *seen = list.iter().cloned().collect();
+        }
+        *seen_len = list.len();
+    }
+    if seen.insert(id.clone()) {
+        list.push(id.clone());
+        *seen_len = list.len();
+    }
+}
+
 pub(super) fn extend_unique<'a, T: Eq + std::hash::Hash + Clone + 'a>(
     list: &mut Vec<T>,
     items: impl IntoIterator<Item = &'a T>,
@@ -231,6 +255,9 @@ impl ChangeSet {
         }
         if !std::sync::Arc::ptr_eq(&before.groups, &after.groups) {
             self.note(Topics::GROUPS, false);
+        }
+        if !std::sync::Arc::ptr_eq(&before.splits, &after.splits) {
+            self.note(Topics::SPLITS, false);
         }
         if !std::sync::Arc::ptr_eq(&before.persisted, &after.persisted)
             && before.persisted.parked_pins != after.persisted.parked_pins

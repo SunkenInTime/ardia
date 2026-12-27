@@ -18,13 +18,13 @@ nonisolated struct SavedDownloads {
   func file(of record: DownloadRecord) -> URL? {
     let named = names.contains(record.fileName) ? [record.fileName] : []
     let alike = (namesByCleanName[record.fileName] ?? []).filter { !named.contains($0) }
-    let files = (named + alike).map { StoredFile(name: $0, madeMs: madeMs($0)) }
+    let files = (named + alike).map(stored)
     let mine = savedFile(record: record, listed: recordsByName[record.fileName] ?? [], files: files)
     return mine.flatMap { directory?.appending(path: files[Int($0)].name) }
   }
 
-  private func madeMs(_ name: String) -> Int64 {
-    let file = directory?.appending(path: name)
-    return (try? file?.resourceValues(forKeys: [.creationDateKey]).creationDate?.unixMilliseconds) ?? .min
+  private func stored(_ name: String) -> StoredFile {
+    let file = try? directory?.appending(path: name).resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+    return StoredFile(name: name, madeMs: file?.creationDate?.unixMilliseconds ?? .min, bytes: file?.fileSize.map(Int64.init))
   }
 }

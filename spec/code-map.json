@@ -1,0 +1,225 @@
+{
+  "about": "Where each core subsystem starts and what must stay true in it. Read this before searching. scripts/code-map.test.mjs checks every path against git; a PR that moves a listed file updates it here.",
+  "subsystems": [
+    { "id": "gpui-core",
+      "files": {
+        "third_party/gpui/gpui/src/window.rs": "layout, prepaint, paint and scene snapshots of one window",
+        "third_party/gpui/gpui/src/scene.rs": "draw primitives and their order",
+        "third_party/gpui/gpui/src/platform.rs": "the traits each OS backend implements"
+      },
+      "invariants": [
+        "An endless animation draws in its own view through primitives::ambient; request_animation_frame redraws the whole enclosing view on every refresh."
+      ],
+      "docs": [".agents/guides/gpui.md", ".agents/guides/gpui-checks.md"]
+    },
+    { "id": "gpui-macos",
+      "files": {
+        "third_party/gpui/gpui_macos/src/window.rs": "NSWindow and NSView host, input, frame callbacks",
+        "third_party/gpui/gpui_macos/src/window/deferred_presents.rs": "presents a finished frame together with its native view layout",
+        "third_party/gpui/gpui_macos/src/window/native_views.rs": "places pages and other native views",
+        "third_party/gpui/gpui_macos/src/window/liquid_glass.rs": "native Liquid Glass surfaces",
+        "third_party/gpui/gpui_macos/src/display_link.rs": "frame pacing",
+        "third_party/gpui/gpui_apple/src/metal_renderer.rs": "Metal renderer and drawables"
+      },
+      "invariants": [
+        "A deferred frame and the native view layout that belongs to it are applied together, with presents_with_transaction on.",
+        "GPUI work stays deferred for the whole of a nested AppKit layout pass; bounds changes are delivered after the outermost callback.",
+        "Never read visibleFrame or list the displays on every drawn frame."
+      ],
+      "docs": [".agents/guides/gpui.md"]
+    },
+    { "id": "gpui-windows",
+      "files": {
+        "third_party/gpui/gpui_windows/src/window.rs": "HWND host",
+        "third_party/gpui/gpui_windows/src/events.rs": "window messages and input",
+        "third_party/gpui/gpui_windows/src/directx_renderer.rs": "Direct3D 11 renderer",
+        "third_party/gpui/gpui_windows/src/fast/device_recovery.rs": "failed resizes and lost devices",
+        "third_party/gpui/gpui_windows/src/native_views.rs": "hosts page windows",
+        "third_party/gpui/gpui_windows/src/vsync.rs": "frame pacing"
+      },
+      "invariants": [
+        "A failed resize is retried at the next frame unless the device is lost.",
+        "A renderer without its devices or render target skips drawing, never unwraps them."
+      ],
+      "docs": [".agents/guides/gpui.md"]
+    },
+    { "id": "gpui-linux",
+      "files": {
+        "third_party/gpui/gpui_linux/src/linux/wayland/window.rs": "Wayland windows",
+        "third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs": "hosts pages on Wayland",
+        "third_party/gpui/gpui_linux/src/linux/x11/window.rs": "X11 windows",
+        "third_party/gpui/gpui_linux/src/linux/x11/native_views.rs": "hosts pages on X11",
+        "third_party/gpui/gpui_wgpu/src/wgpu_renderer.rs": "wgpu renderer"
+      },
+      "invariants": [
+        "All windows share one GPU context, so device recovery is coordinated across them.",
+        "The drawable size is kept even without GPU resources, so recovery restores it."
+      ],
+      "docs": [".agents/guides/gpui.md", "spec/engine/linux-wayland-embedding.md"]
+    },
+    { "id": "window-and-sidebar",
+      "files": {
+        "crates/ardia-ui/src/window/browser_window.rs": "root view of a browser window",
+        "crates/ardia-ui/src/sidebar/mod.rs": "sidebar pane and CachedSlidingPage",
+        "crates/ardia-ui/src/sidebar/drag.rs": "tab and group drags",
+        "crates/ardia-ui/src/sidebar/tab_row.rs": "one tab row",
+        "crates/ardia-ui/src/sidebar/tab_strip.rs": "horizontal tabs"
+      },
+      "invariants": [
+        "How the sidebar looks changes only with the owner's own yes (golden rule 5).",
+        "Glass is drawn only through crates/ardia-ui/src/primitives, on a keyed element."
+      ],
+      "docs": [".agents/guides/gpui.md", "spec/dia-parity.md", "spec/window-stack-statechart.md"]
+    },
+    { "id": "pager-and-snapshots",
+      "files": {
+        "crates/ardia-ui/src/swipe_pager.rs": "swipe physics shared by the sidebar, window and onboarding pagers",
+        "crates/ardia-ui/src/sidebar/pager.rs": "profile paging in the sidebar",
+        "crates/ardia-ui/src/window/profile_pager.rs": "profile paging of the window",
+        "crates/ardia-ui/src/sidebar/page_snapshots.rs": "stores the captured sidebar pages",
+        "crates/ardia-ui/src/sidebar/snapshot_key.rs": "decides when a capture may be replayed"
+      },
+      "invariants": [
+        "A page is captured at its real bounds.origin, never at (0,0), and replayed shifted by how far it moved.",
+        "A capture is replayed only at the same scale and scene epoch, and never while accessibility is active.",
+        "At rest a window keeps at most two captured pages, the current profile's included."
+      ],
+      "docs": [".agents/guides/gpui.md"]
+    },
+    { "id": "coordinator-and-reconcile",
+      "files": {
+        "crates/ardia-app/src/coordinator.rs": "AppCoordinator: owns the store and the engine side",
+        "crates/ardia-app/src/coordinator/pump.rs": "jobs, engine events and when to reconcile",
+        "crates/ardia-app/src/coordinator/dispatch.rs": "runs user actions",
+        "crates/ardia-app/src/reconcile.rs": "makes engine windows, tabs and profiles match the store",
+        "crates/ardia-app/src/tab_lifecycle.rs": "sleep, wake and discard",
+        "crates/ardia-app/src/control_protocol.rs": "control socket commands"
+      },
+      "invariants": [
+        "pump does nothing off the thread that owns the engine side; other threads post jobs.",
+        "reconcile does nothing until the engine has started, and during shutdown it only places the page that asks a question.",
+        "ardia commands and socket contracts stay backwards compatible."
+      ],
+      "docs": [".agents/guides/architecture.md", "spec/control-socket.md"]
+    },
+    { "id": "engine-bridge",
+      "files": {
+        "crates/ardia-engine/src/lib.rs": "BrowserEngine, the interface the app calls",
+        "crates/ardia-engine/src/commands.rs": "macOS call table",
+        "crates/ardia-engine/src/macos/bridge.mm": "calls ArdiaCore.h",
+        "crates/ardia-engine/src/desktop.rs": "Linux and Windows calls",
+        "crates/ardia-engine/src/events.rs": "events from the engine",
+        "engine/ardiacore/src/ardia/core/public/ArdiaCore.h": "ArdiaCore's public interface"
+      },
+      "invariants": [
+        "App and engine ship together, so new selectors are called directly.",
+        "A fix that belongs in engine/ is made there and built on Engine CI."
+      ],
+      "docs": [".agents/guides/architecture.md", ".agents/guides/engine.md", "spec/engine/api.md"]
+    },
+    { "id": "engine-out-of-process",
+      "files": {
+        "crates/ardia-engine/src/out_of_process.rs": "drives the engine process behind ARDIA_ENGINE_OUT_OF_PROCESS=1",
+        "crates/ardia-engine-ipc/src/client.rs": "EngineClient, the UI's side",
+        "crates/ardia-engine-ipc/src/host.rs": "EngineHost, the threads that may wait",
+        "crates/ardia-engine-ipc/src/supervisor.rs": "start, hang, restart and stop",
+        "crates/ardia-engine-ipc/src/epoch.rs": "tells events of a dead engine from live ones",
+        "crates/ardia-engine-ipc/src/wire.rs": "message encoding",
+        "crates/ardia-engine-ipc/src/surface.rs": "surface handles and the newest frame per tab",
+        "crates/ardia-engine-ipc/src/pool.rs": "which profile has an engine",
+        "crates/ardia-engine-ipc/src/hotswap.rs": "replaces a running engine"
+      },
+      "invariants": [
+        "The UI thread never blocks on the engine: EngineClient has no blocking call and a full queue answers Full.",
+        "Events and surfaces of an older epoch are never admitted; epochs never decrease or wrap.",
+        "Pixels never cross the channel, only surface handles.",
+        "An unknown command is refused and logged, never guessed at.",
+        "The pool never stops an engine in use, except when the pool itself closes."
+      ],
+      "docs": ["spec/engine/out-of-process-architecture.md", "spec/engine/engine-pool.md"]
+    },
+    { "id": "state",
+      "files": {
+        "crates/ardia-state/src/store.rs": "BrowserStore: dispatch, snapshots and saves",
+        "crates/ardia-state/src/state.rs": "BrowserState",
+        "crates/ardia-state/src/settings.rs": "settings",
+        "crates/ardia-state/src/commands.rs": "commands and default shortcuts",
+        "crates/ardia-state/src/persistence/mod.rs": "writes documents to disk",
+        "crates/ardia-state/src/persistence/session.rs": "session.json, its backups and recovery"
+      },
+      "invariants": [
+        "State changes go through BrowserStore, which publishes a new snapshot.",
+        "Files are written through the store's fence; once it closes, writes are refused.",
+        "A shortcut changes only with the owner's own yes (golden rule 3)."
+      ],
+      "docs": ["crates/ardia-state/README.md"]
+    },
+    { "id": "storage",
+      "files": {
+        "crates/ardia-storage/src/store.rs": "SQLite session store",
+        "crates/ardia-storage/src/actor.rs": "writer thread",
+        "crates/ardia-storage/src/mailbox.rs": "merges pending writes",
+        "crates/ardia-storage/src/migrate.rs": "imports session.json",
+        "crates/ardia-storage/src/recovery.rs": "what to open when files are damaged"
+      },
+      "invariants": [
+        "ardia-state and ardia-app don't use this crate yet; session.json is the live store.",
+        "A change at or below applied_seq is never applied again.",
+        "The store never starts empty while any copy is readable."
+      ],
+      "docs": ["crates/ardia-storage/README.md"]
+    },
+    { "id": "sync",
+      "files": {
+        "crates/ardia-sync/src/lib.rs": "desktop sync engine",
+        "crates/ardia-sync/src/store/mod.rs": "durable sync store",
+        "crates/ardia-sync/src/adapters/mod.rs": "one adapter per kind of data",
+        "crates/ardia-sync-merge/src/lib.rs": "merge rules",
+        "crates/ardia-sync-protocol/src/lib.rs": "file format",
+        "crates/ardia-app/src/sync_engine/ui_bridge.rs": "connects sync to the app"
+      },
+      "invariants": [
+        "A device only creates files under fresh random names and never changes one.",
+        "A log's sequence number is never reused.",
+        "A file that fails authentication never reaches the merge.",
+        "A network failure never looks like an empty folder or a damaged file."
+      ],
+      "docs": ["packages/sync/sync.md", "crates/ardia-sync-merge/README.md"]
+    },
+    { "id": "release",
+      "files": {
+        ".github/workflows/release.yml": "builds, signs, tests and publishes",
+        "scripts/release.sh": "macOS release build",
+        "scripts/release/nightly.mjs": "the next step of a nightly",
+        "scripts/release/preflight.mjs": "checks before a release starts",
+        ".agents/skills/release/scripts/nightly-gate.sh": "nightly speed gate",
+        "scripts/benchmarks/desktop/stable-gate.sh": "stable speed gate"
+      },
+      "invariants": [
+        "Nothing is released or published unless the owner asks for that version.",
+        "A stable is published from the exact commit whose candidate passed the gate, never from main."
+      ],
+      "docs": [".agents/guides/releasing.md", ".agents/skills/release/SKILL.md"]
+    },
+    { "id": "ci",
+      "files": {
+        ".github/workflows/checks.yml": "script and package tests",
+        ".github/workflows/gpui.yml": "GPUI app checks",
+        ".github/workflows/conventions.yml": "checks that run on every PR",
+        ".github/workflows/engine-ci.yml": "engine builds",
+        ".github/land/gate.cjs": "Land gate",
+        "scripts/gpui-checks.sh": "Rust checks",
+        "scripts/ci/select-root-tests.mjs": "picks the tests a PR needs",
+        "scripts/agent/run": "runs a check here, on another Mac or on CI",
+        "scripts/agent/ci-status": "shared CI status cache",
+        "scripts/agent/land": "PR board"
+      },
+      "invariants": [
+        "Agents read CI through the shared cache, not their own polling loops.",
+        "Every standalone test file is run by some workflow.",
+        "A flaky test is fixed, never skipped or retried."
+      ],
+      "docs": [".agents/guides/landing.md", ".agents/guides/testing.md", ".agents/guides/ci-api-budget.md"]
+    }
+  ]
+}

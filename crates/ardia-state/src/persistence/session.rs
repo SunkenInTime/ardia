@@ -17,8 +17,13 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+mod load_options;
+pub(crate) mod missing;
 mod unchanged;
 pub(crate) mod unlisted;
+
+pub use load_options::LoadOptions;
+use missing::LISTS_OF_CLOSED_PAGES;
 
 pub const SESSION: &str = "session.json";
 const RECOVERY_SESSION: &str = "session-recovery.json";
@@ -119,24 +124,6 @@ pub struct LoadReport {
     pub problem: Option<&'static str>,
     pub newer_build: bool,
     pub windows_realigned_to_auto_hide_tabs: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LoadOptions {
-    pub restore_session: Option<bool>,
-    pub restore_tabs_unloaded: Option<bool>,
-    pub retired_defaults_wait_for_sync: bool,
-}
-
-impl LoadOptions {
-    fn apply_launch_choice(self, data: &mut SessionData) {
-        if let Some(restore) = self.restore_session {
-            data.settings.restore_session = restore;
-        }
-        if let Some(unloaded) = self.restore_tabs_unloaded {
-            data.settings.restore_tabs_unloaded = unloaded;
-        }
-    }
 }
 
 fn whole_session(doc: &Map<String, Value>) -> bool {
@@ -578,11 +565,12 @@ pub fn load<T>(
         (value, dropped + repaired, realigned)
     };
     let mut candidate = None;
+    let mut missing = false;
     match find(dir, SESSION) {
         Found::Usable(doc, from, bytes) => {
             candidate = Some((SessionSource::Primary, doc, from, bytes))
         }
-        Found::Missing => {}
+        Found::Missing => missing = !options.guard_took_session,
         Found::Unusable(problem) => {
             files.keep_aside = true;
             if problem == "newer" {
@@ -626,7 +614,7 @@ pub fn load<T>(
             files,
         };
     }
-    if report.problem.is_some() || report.newer_build || files.recovery_present {
+    if missing || report.problem.is_some() || report.newer_build || files.recovery_present {
         let mut partial = None;
         if (files.target_unusable || (!report.newer_build && report.problem.is_none()))
             && let Found::Usable(doc, _, _) = find(dir, RECOVERY_SESSION)
@@ -650,9 +638,14 @@ pub fn load<T>(
             }
             partial = Some((value, source, lost, realigned));
         }
-        if report.problem.is_some() || report.newer_build {
+        let only_copies_are_left = missing && partial.is_none();
+        if only_copies_are_left || report.problem.is_some() || report.newer_build {
             for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
-                let (value, lost, realigned) = prepared(backup.doc, Ok(None));
+                let mut doc = backup.doc;
+                if missing {
+                    doc.retain(|key, _| !LISTS_OF_CLOSED_PAGES.contains(&key.as_str()));
+                }
+                let (value, lost, realigned) = prepared(doc, Ok(None));
                 let source = SessionSource::Backup {
                     name: backup.name,
                     age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
@@ -883,6 +876,8 @@ impl SessionFiles {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    mod missing;
 
     const NOW: Millis = 1_795_656_501_578;
 

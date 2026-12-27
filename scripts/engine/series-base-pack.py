@@ -37,7 +37,8 @@ step 3 can't have changed it:
 - no stage selects it: its name doesn't end in grd, grdp or xtb, in any case (the name substitution, translation and
   branding passes rewrite every such file), it isn't chrome/VERSION (the version stage) or a file 03-helium.py's
   FIXUPS edits, and no Helium patch, domain_substitution.list, pruning.list or resource list at the pinned Helium
-  commits (read from git, so a sparse or edited checkout can't hide one), nor ardia_resources.txt, names it;
+  commits (read from git, so a sparse or edited checkout can't hide one), nor ardia_resources.txt, names it, also
+  through a wildcard, and Helium's own chromium/ sources don't hold it;
 - Chromium's repository tracks it as a regular file at the pinned tag's commit (resolved on chromium.googlesource.com),
   which must be the tree's HEAD, and the bytes and mode come from that commit (git replacement refs ignored);
 - the archive doesn't already hold it or record it as absent;
@@ -61,6 +62,8 @@ row for the same pins, for you to commit.
 import argparse
 import configparser
 import datetime
+import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -277,8 +280,9 @@ def head_blob(src, path, commit="HEAD"):
     return blob.stdout, 0o755 if fields[0] == "100755" else 0o644
 
 
-HELIUM_LISTINGS = ("domain_substitution.list", "pruning.list", "resources/helium_resources.txt",
-                   "resources/generate_resources.txt")
+HELIUM_RESOURCES = "resources/helium_resources.txt"
+HELIUM_LISTINGS = ("domain_substitution.list", "pruning.list", HELIUM_RESOURCES, "resources/generate_resources.txt")
+HELIUM_SOURCES = "chromium"
 STEP3_REWRITES_EVERY = ("grd", "grdp", "xtb")
 CHROMIUM_REMOTE = "https://chromium.googlesource.com/chromium/src"
 
@@ -300,24 +304,51 @@ def tag_commit(version, remote=CHROMIUM_REMOTE):
     return commit
 
 
-def helium_mentions(helium_checkouts, path):
-    mentions = []
-    for checkout, commit in helium_checkouts:
-        listed = pinned_git(checkout, "ls-tree", "-r", "--name-only", commit)
-        if listed.returncode:
-            raise series_base.Problem(f"can't list {checkout} at {commit}: {listed.stderr.strip()}")
-        names = listed.stdout.splitlines()
-        selectors = [name for name in names if name in HELIUM_LISTINGS or name.startswith("patches/")]
-        for name in selectors:
+def wildcard_matches(pattern, parts):
+    if not pattern:
+        return not parts
+    if pattern[0] == "**":
+        return any(wildcard_matches(pattern[1:], parts[start:]) for start in range(len(parts) + 1))
+    return bool(parts) and fnmatch.fnmatchcase(parts[0], pattern[0]) and wildcard_matches(pattern[1:], parts[1:])
+
+
+def resources_write(listing, path):
+    lines = [line.split() for line in listing.splitlines()]
+    parts = pathlib.PurePosixPath(path).parts
+    return any(wildcard_matches(pathlib.PurePosixPath(line[-1]).parts, parts)
+               for line in lines if line and not line[0].startswith("#"))
+
+
+@functools.lru_cache(maxsize=None)
+def helium_selectors(checkout, commit):
+    listed = pinned_git(checkout, "ls-tree", "-r", "--name-only", commit)
+    if listed.returncode:
+        raise series_base.Problem(f"can't list {checkout} at {commit}: {listed.stderr.strip()}")
+    names = listed.stdout.splitlines()
+    texts = {}
+    for name in names:
+        if name in HELIUM_LISTINGS or name.startswith("patches/"):
             shown = pinned_git(checkout, "show", f"{commit}:{name}", text=False)
             if shown.returncode:
                 raise series_base.Problem(f"can't read {name} at {commit} in {checkout}")
-            text = shown.stdout.decode(errors="replace")
-            if path in text:
+            texts[name] = shown.stdout.decode(errors="replace")
+    return frozenset(names), texts
+
+
+def helium_mentions(helium_checkouts, path):
+    mentions = []
+    for checkout, commit in helium_checkouts:
+        names, texts = helium_selectors(checkout, commit)
+        for name, text in texts.items():
+            if path in text or name == HELIUM_RESOURCES and resources_write(text, path):
                 mentions.append(f"{os.path.basename(checkout)}/{name}")
+        if f"{HELIUM_SOURCES}/{path}" in names:
+            mentions.append(f"{os.path.basename(checkout)}/{HELIUM_SOURCES}")
     resources = series_base.BUILD / "ardia_resources.txt"
-    if resources.is_file() and path in resources.read_text(errors="replace"):
-        mentions.append("ardia_resources.txt")
+    if resources.is_file():
+        text = resources.read_text(errors="replace")
+        if path in text or resources_write(text, path):
+            mentions.append("ardia_resources.txt")
     return mentions
 
 

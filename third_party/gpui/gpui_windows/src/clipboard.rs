@@ -12,7 +12,7 @@ use windows::Win32::{
             SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -70,14 +70,6 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) -> bool {
-    let bitmaps: Vec<_> = item
-        .entries()
-        .iter()
-        .map(|entry| match entry {
-            ClipboardEntry::Image(image) => bitmap_of(image),
-            _ => None,
-        })
-        .collect();
     let Some(_clip) = ClipboardGuard::open() else {
         return false;
     };
@@ -85,21 +77,16 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) -> bool {
     let result: Result<bool> = (|| {
         unsafe { EmptyClipboard()? };
         let mut written = false;
-        for (entry, bitmap) in item.entries().iter().zip(&bitmaps) {
+        let has_png = item.entries().iter().any(
+            |entry| matches!(entry, ClipboardEntry::Image(image) if image.format == ImageFormat::Png),
+        );
+        for entry in item.entries() {
             match entry {
                 ClipboardEntry::String(string) => {
                     write_string(string)?;
                     written = true;
                 }
-                ClipboardEntry::Image(image) => {
-                    written |= write_image(image)?;
-                    if let Some(bitmap) = bitmap {
-                        match set_clipboard_bytes(bitmap, CF_DIBV5.0 as u32) {
-                            Ok(()) => written = true,
-                            Err(e) => log::warn!("Copied the image without a bitmap: {e}"),
-                        }
-                    }
-                }
+                ClipboardEntry::Image(image) => written |= write_image(image, has_png)?,
                 ClipboardEntry::ExternalPaths(_) => {}
             }
         }
@@ -227,7 +214,8 @@ fn write_metadata(text: &str, metadata: &str) -> Result<()> {
     set_clipboard_bytes(&wide, *CLIPBOARD_METADATA_FORMAT)
 }
 
-fn write_image(item: &Image) -> Result<bool> {
+fn write_image(item: &Image, has_png: bool) -> Result<bool> {
+    let bitmap = plain_bitmap(item.bytes());
     let mut written = false;
     let native_format = match item.format {
         ImageFormat::Svg => Some(*CLIPBOARD_SVG_FORMAT),
@@ -243,7 +231,10 @@ fn write_image(item: &Image) -> Result<bool> {
 
     // Also provide a PNG copy for broad compatibility.
     // SVG can't be rasterized by the image crate, so skip it.
-    if item.format != ImageFormat::Svg && native_format != Some(*CLIPBOARD_PNG_FORMAT) {
+    if item.format != ImageFormat::Svg
+        && native_format != Some(*CLIPBOARD_PNG_FORMAT)
+        && !(has_png && bitmap.is_some())
+    {
         if let Some(png_bytes) = convert_to_png(item.bytes(), item.format) {
             match set_clipboard_bytes(&png_bytes, *CLIPBOARD_PNG_FORMAT) {
                 Ok(()) => written = true,
@@ -252,53 +243,28 @@ fn write_image(item: &Image) -> Result<bool> {
             }
         }
     }
+    if let Some(bitmap) = bitmap {
+        match set_clipboard_bytes(bitmap, CF_DIB.0 as u32) {
+            Ok(()) => written = true,
+            Err(e) if written || has_png => {
+                log::warn!("Copied the image without a bitmap version: {e}")
+            }
+            Err(e) => return Err(e),
+        }
+    }
     Ok(written)
 }
 
-const LARGEST_BITMAP: u64 = 256 * 1024 * 1024;
-
-fn bitmap_of(item: &Image) -> Option<Vec<u8>> {
-    if item.format == ImageFormat::Svg {
-        return None;
-    }
-    let format = gpui_to_image_format(item.format)?;
-    let picture = image::load_from_memory_with_format(item.bytes(), format)
-        .map_err(|e| log::warn!("Failed to decode image for the clipboard: {e}"))
-        .ok()?
-        .into_rgba8();
-    let size = u64::from(picture.width()) * u64::from(picture.height()) * 4;
-    (size <= LARGEST_BITMAP).then(|| dib_v5(&picture))
-}
-
-fn dib_v5(picture: &image::RgbaImage) -> Vec<u8> {
-    const HEADER: usize = 124;
-    const BITFIELDS: u32 = 3;
-    const SRGB: u32 = 0x7352_4742;
-    const PERCEPTUAL: u32 = 4;
-    let (width, height) = picture.dimensions();
-    let pixels = picture.as_raw().len();
-    let mut dib = Vec::with_capacity(HEADER + pixels);
-    dib.extend((HEADER as u32).to_le_bytes());
-    dib.extend((width as i32).to_le_bytes());
-    dib.extend((height as i32).to_le_bytes());
-    dib.extend(1u16.to_le_bytes());
-    dib.extend(32u16.to_le_bytes());
-    dib.extend(BITFIELDS.to_le_bytes());
-    dib.extend((pixels as u32).to_le_bytes());
-    dib.extend([0; 16]);
-    for mask in [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000, SRGB] {
-        dib.extend(mask.to_le_bytes());
-    }
-    dib.extend([0; 48]);
-    dib.extend(PERCEPTUAL.to_le_bytes());
-    dib.extend([0; 12]);
-    for row in picture.rows().rev() {
-        for pixel in row {
-            let [red, green, blue, alpha] = pixel.0;
-            dib.extend([blue, green, red, alpha]);
-        }
-    }
-    dib
+fn plain_bitmap(file: &[u8]) -> Option<&[u8]> {
+    let long = |at: usize| Some(u32::from_le_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    let bits = u64::from(long(28)? & 0xffff);
+    let row = (u64::from(long(18)?) * bits).div_ceil(32) * 4;
+    let rows = u64::from((long(22)? as i32).unsigned_abs());
+    let plain = file.starts_with(b"BM")
+        && [long(10)?, long(14)?, long(30)?] == [54, 40, 0]
+        && matches!(bits, 24 | 32)
+        && (1..=file.len().checked_sub(54)? as u64).contains(&row.checked_mul(rows)?);
+    plain.then(|| &file[14..])
 }
 
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
@@ -495,28 +461,7 @@ impl Drop for LockedGlobal {
 
 #[cfg(test)]
 mod tests {
-    use super::{OPEN_ATTEMPTS, attempt, convert_dib_to_bmp, dib_v5};
-
-    #[test]
-    fn a_picture_becomes_a_bitmap_windows_programs_can_read_back() {
-        let mut picture = image::RgbaImage::new(2, 2);
-        picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
-        picture.put_pixel(1, 1, image::Rgba([0, 0, 255, 128]));
-        let dib = dib_v5(&picture);
-        assert_eq!(dib.len(), 124 + 16);
-        assert_eq!(dib[0..4], 124u32.to_le_bytes());
-        assert_eq!(dib[56..60], *b"BGRs");
-        assert_eq!(dib[124 + 8..124 + 12], [0, 0, 255, 255]);
-        let mut bmp = b"BM".to_vec();
-        bmp.extend((14 + dib.len() as u32).to_le_bytes());
-        bmp.extend([0; 4]);
-        bmp.extend((14 + 124u32).to_le_bytes());
-        bmp.extend(&dib);
-        let read = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(read, picture);
-    }
+    use super::{OPEN_ATTEMPTS, attempt, convert_dib_to_bmp, plain_bitmap};
 
     #[test]
     fn a_busy_clipboard_is_tried_until_it_opens_or_the_attempts_run_out() {
@@ -557,6 +502,50 @@ mod tests {
         assert_eq!(&bmp[0..2], b"BM");
         assert_eq!(bmp[2..6], 54u32.to_le_bytes());
         assert_eq!(bmp[10..14], 62u32.to_le_bytes());
+    }
+
+    pub(super) fn bitmap_file(width: i32, height: i32) -> Vec<u8> {
+        let row = (width.unsigned_abs() as usize * 3).next_multiple_of(4);
+        let size = 54 + row * height.unsigned_abs() as usize;
+        let mut file: Vec<u8> = (0..size).map(|at| at as u8).collect();
+        file[..54].fill(0);
+        file[..2].copy_from_slice(b"BM");
+        for (at, value) in [(10, 54), (14, 40), (18, width), (22, height)] {
+            file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        file[26..30].copy_from_slice(&[1, 0, 24, 0]);
+        file
+    }
+
+    #[test]
+    fn only_a_whole_plain_bitmap_file_is_offered_without_its_file_header() {
+        for height in [2, -2] {
+            let file = bitmap_file(3, height);
+            assert_eq!(plain_bitmap(&file), Some(&file[14..]));
+            for short in 0..file.len() {
+                assert_eq!(plain_bitmap(&file[..short]), None, "{short} bytes");
+            }
+        }
+        let changed = |at: usize, value: u32| {
+            let mut file = bitmap_file(3, 2);
+            file.resize(400, 0);
+            file[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            plain_bitmap(&file).is_some()
+        };
+        assert!(changed(10, 54));
+        for (at, value) in [
+            (0, 0),
+            (10, 138),
+            (14, 108),
+            (14, 124),
+            (18, 0),
+            (18, u32::MAX),
+            (22, 0),
+            (28, 8),
+            (30, 3),
+        ] {
+            assert!(!changed(at, value), "{value} at {at}");
+        }
     }
 }
 
@@ -654,6 +643,74 @@ mod native_tests {
         for format in [ImageFormat::Png, ImageFormat::Svg, ImageFormat::Gif] {
             assert!(write_to_clipboard(image(format)), "{format:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "writes the real clipboard, so only CI runs it"]
+    fn a_picture_with_a_bitmap_is_offered_as_png_first_and_as_a_bitmap() {
+        use windows::Win32::{
+            Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetPixel, HGDIOBJ, SelectObject},
+            System::Ole::CF_BITMAP,
+        };
+
+        let file = super::tests::bitmap_file(3, 2);
+        let bitmap = Image::from_bytes(ImageFormat::Bmp, file.clone());
+        let broken = Image::from_bytes(ImageFormat::Bmp, b"BM".to_vec());
+        let png = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+        let item = |images: &[&Image]| ClipboardItem {
+            entries: images
+                .iter()
+                .map(|image| ClipboardEntry::Image((*image).clone()))
+                .collect(),
+        };
+        let offered = || {
+            let _clip = ClipboardGuard::open().expect("nobody else holds the clipboard");
+            let dib = get_clipboard_data(CF_DIB.0 as u32)
+                .map(|dib| dib.as_bytes()[..file.len() - 14].to_vec());
+            (unsafe { EnumClipboardFormats(0) }, dib)
+        };
+
+        assert!(write_to_clipboard(item(&[&png, &bitmap])));
+        assert_eq!(
+            offered(),
+            (*CLIPBOARD_PNG_FORMAT, Some(file[14..].to_vec()))
+        );
+        {
+            let _clip = ClipboardGuard::open().expect("nobody else holds the clipboard");
+            let old = unsafe { GetClipboardData(CF_BITMAP.0 as u32) }.expect("Windows makes it");
+            let pixels = unsafe {
+                let canvas = CreateCompatibleDC(None);
+                let before = SelectObject(canvas, HGDIOBJ(old.0));
+                assert!(!before.is_invalid(), "a bitmap to draw from");
+                let pixels: Vec<_> = (0..2)
+                    .flat_map(|y| (0..3).map(move |x| (x, y)))
+                    .map(|(x, y)| GetPixel(canvas, x, y).0.to_le_bytes())
+                    .collect();
+                SelectObject(canvas, before);
+                assert!(DeleteDC(canvas).as_bool());
+                pixels
+            };
+            let rows = [&file[66..75], &file[54..63]].concat();
+            let expected: Vec<_> = rows
+                .chunks_exact(3)
+                .map(|pixel| [pixel[2], pixel[1], pixel[0], 0])
+                .collect();
+            assert_eq!(pixels, expected, "the last row of the file is the top one");
+        }
+        assert_eq!(read_from_clipboard(), Some(item(&[&png])));
+
+        assert!(write_to_clipboard(item(&[&png, &broken])));
+        assert_eq!(offered(), (*CLIPBOARD_PNG_FORMAT, None));
+        assert_eq!(read_from_clipboard(), Some(item(&[&png])));
+
+        assert!(write_to_clipboard(item(&[&bitmap])));
+        assert_eq!(
+            offered(),
+            (*CLIPBOARD_PNG_FORMAT, Some(file[14..].to_vec()))
+        );
+        let converted = convert_to_png(&file, ImageFormat::Bmp).expect("a picture");
+        let converted = Image::from_bytes(ImageFormat::Png, converted);
+        assert_eq!(read_from_clipboard(), Some(item(&[&converted])));
     }
 
     fn read_raw_clipboard_text() -> Option<String> {

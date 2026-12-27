@@ -92,9 +92,8 @@ pub fn value_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let title = crate::i18n::shared(title.into());
-    PopUp::raw(id, title.clone(), p)
+    PopUp::raw(id, title.clone(), title, p)
         .native(true)
-        .label(title)
         .on_click(on_click)
         .into_any_element()
 }

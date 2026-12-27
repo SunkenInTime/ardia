@@ -725,3 +725,42 @@ fn a_probe_that_crashed_drops_its_waiters_and_lets_the_next_one_answer() {
     assert_eq!(told.recv_timeout(soon), Ok(()));
     assert_eq!(CRASHED.peek(|| 8, || {}), Some(7));
 }
+
+#[test]
+fn a_recheck_keeps_the_visible_browser_choice_until_the_result_arrives() {
+    static CACHE: ProbeCache<Option<bool>> = ProbeCache::new(Duration::from_secs(60));
+    CACHE.store(Some(false));
+    let result = CACHE.reprobe(|| {
+        assert_eq!(CACHE.peek(|| None, || {}).flatten(), Some(false));
+        Some(true)
+    });
+    assert_eq!(result, Some(true));
+    assert_eq!(CACHE.peek(|| None, || {}).flatten(), Some(true));
+}
+
+#[test]
+fn a_refresh_overlapping_the_final_check_cannot_restore_the_previous_choice() {
+    for start_before in [false, true] {
+        for finish_before in [false, true] {
+            let cache = ProbeCache::new(Duration::from_secs(60));
+            cache.store(Some(false));
+            let mut refresh = cache.generation.load(Ordering::Acquire);
+            cache.reprobe(|| {
+                if !start_before {
+                    refresh = cache.generation.load(Ordering::Acquire);
+                }
+                if finish_before {
+                    cache.store_if_current(Some(false), refresh);
+                }
+                Some(true)
+            });
+            if !finish_before {
+                cache.store_if_current(Some(false), refresh);
+            }
+            assert_eq!(
+                cache.known.lock().map(|(answer, _)| answer),
+                Some(Some(true))
+            );
+        }
+    }
+}

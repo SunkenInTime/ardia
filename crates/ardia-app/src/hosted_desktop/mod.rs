@@ -16,11 +16,14 @@ use crate::platform::hosted_desktop as platform;
 
 mod first_start;
 
+pub(crate) type StopBy = Box<dyn FnOnce(std::time::Instant) -> bool>;
+
 struct Hosted {
     instance: crate::instance::InstanceLock,
     coordinator: Arc<AppCoordinator>,
     app: Option<gpui::ApplicationHandle>,
     kept: Vec<Box<dyn std::any::Any>>,
+    stops: Vec<StopBy>,
 }
 
 thread_local! {
@@ -120,6 +123,7 @@ pub fn start(
         coordinator,
         wakes,
         kept,
+        stops,
     } = boot(engine, &config)?;
     let installing = coordinator.clone();
     let app = app
@@ -151,6 +155,7 @@ pub fn start(
             coordinator,
             app: Some(app),
             kept,
+            stops,
         })
     });
     Ok(())
@@ -160,6 +165,7 @@ struct Booted {
     coordinator: Arc<AppCoordinator>,
     wakes: shell::WakeReceiver,
     kept: Vec<Box<dyn std::any::Any>>,
+    stops: Vec<StopBy>,
 }
 
 fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result<Booted> {
@@ -180,12 +186,12 @@ fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result
         let _ = sender.try_send(());
     });
     let mut kept = once_owned();
-    kept.extend(native_messaging);
     kept.extend(platform::save_before_the_session_ends(&coordinator));
     Ok(Booted {
         coordinator,
         wakes,
         kept,
+        stops: native_messaging.into_iter().collect(),
     })
 }
 
@@ -331,6 +337,7 @@ fn let_go_then(
         coordinator,
         app,
         kept,
+        stops,
     } = hosted;
     let deadline = crate::boot::arm_shutdown_watchdog(QUIT_DRAIN);
     let next = NextStart::note(|| choose_next(&coordinator));
@@ -364,9 +371,10 @@ fn let_go_then(
     step("detached its windows", &mut || {
         coordinator.detach_app_windows()
     });
+    let (mut extras_ended, mut services_ended) = (false, false);
     step("shut the coordinator down", &mut || {
         coordinator.hold_for_quit();
-        coordinator.stop_extras();
+        extras_ended = coordinator.stop_extras_by(deadline);
     });
     let mut app = app;
     step("closed its windows", &mut || {
@@ -380,18 +388,23 @@ fn let_go_then(
             });
         }
     });
-    let mut kept = kept;
+    let (mut kept, mut stops) = (kept, stops);
     step("stopped its services", &mut || {
+        let mut ended = true;
+        for stop in stops.drain(..) {
+            ended &= stop(deadline);
+        }
         kept.clear();
         crate::profiling::stop();
+        services_ended = ended;
     });
     let settings_ended = settings_ended && std::time::Instant::now() < deadline;
     next.start_if_saved(drained);
-    if settings_ended && ardia_telemetry::writes_ended() {
+    if settings_ended && extras_ended && services_ended && ardia_telemetry::writes_ended() {
         drop(instance);
     } else {
         log::warn!(
-            "the quit ran past its limit, or a settings or usage counts write may still run; the data folder stays locked until the process ends"
+            "the quit ran past its limit, or a settings or usage counts write, a plugin or a watcher may still run; the data folder stays locked until the process ends"
         );
         std::mem::forget(instance);
     }
@@ -487,6 +500,7 @@ mod tests {
             coordinator,
             app: None,
             kept: Vec::new(),
+            stops: Vec::new(),
         });
         println!("let go, drained {drained}");
         std::process::exit(0);
@@ -552,6 +566,7 @@ mod tests {
                     coordinator,
                     app: None,
                     kept: Vec::new(),
+                    stops: Vec::new(),
                 },
                 |_| Some(start),
             );

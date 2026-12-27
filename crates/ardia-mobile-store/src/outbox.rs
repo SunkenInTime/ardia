@@ -1,9 +1,5 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-#[cfg(windows)]
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -12,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use ardia_omnibox::safety::{UrlSource, clean_title, is_clean_id, validate_external_url};
 
 use crate::error::{StoreError, StoreResult};
+
+#[cfg_attr(unix, path = "outbox/unix.rs")]
+#[cfg_attr(windows, path = "outbox/windows.rs")]
+mod platform;
 
 pub const OUTBOX_DIR: &str = "Outbox";
 pub const SET_ASIDE_DIR: &str = "SetAside";
@@ -268,32 +268,9 @@ enum Verdict {
     Expired,
 }
 
-#[cfg(unix)]
-const ITEM_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-#[cfg(windows)]
-const ITEM_OPEN_FLAGS: u32 = windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-
-#[cfg(unix)]
-fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
-    false
-}
-
-#[cfg(windows)]
-fn is_reparse_point(metadata: &fs::Metadata) -> bool {
-    metadata.file_attributes()
-        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
-        != 0
-}
-
 fn open_item(path: &Path) -> Option<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(ITEM_OPEN_FLAGS)
-        .open(path)
-        .ok()?;
-    let metadata = file.metadata().ok()?;
-    (metadata.is_file() && !is_reparse_point(&metadata) && metadata.len() <= LONGEST_ITEM)
-        .then_some(file)
+    let (file, metadata) = platform::open_unfollowed(path)?;
+    (metadata.is_file() && metadata.len() <= LONGEST_ITEM).then_some(file)
 }
 
 fn judge(path: &Path, stem: &str, now_ms: i64) -> Verdict {

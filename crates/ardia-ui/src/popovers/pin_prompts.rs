@@ -7,6 +7,7 @@ use gpui::{App, Window};
 
 use crate::host::{TextPrompt, UiHost};
 use crate::msg::{Emit, Msg};
+use crate::platform::PlatformCapabilities;
 
 pub fn edit_pinned_url_prompt(state: &BrowserState, tab: &TabId) -> Option<TextPrompt> {
     let t = state.tab(tab.as_str())?;
@@ -192,7 +193,9 @@ pub fn renames_group_in_sheet(state: &BrowserState, window_id: &WindowId) -> boo
     };
     state.tab_layout(id) != TabLayout::Sidebar
         || !window.kind.shows_sidebar()
-        || (state.auto_hides_tabs(id) && crate::window::caption_buttons::platform().is_mac())
+        || (state.auto_hides_tabs(id)
+            && PlatformCapabilities::for_os(crate::window::caption_buttons::platform())
+                .renames_hidden_groups_in_a_sheet())
 }
 
 pub fn rename_group_prompt(state: &BrowserState, group: &GroupId) -> Option<TextPrompt> {

@@ -154,7 +154,7 @@ resolve() {
 deepen_history() {
   local attempt
   for attempt in 1 2; do
-    if timeout -k 5 60 git -C "$root" fetch "$1" --filter=blob:none --no-tags origin "$head"; then return 0; fi
+    if "$root/scripts/lib/git-fetch" --wait 60 --each 60 -C "$root" "$1" --filter=blob:none --no-tags origin "$head"; then return 0; fi
     echo "warning: git fetch $1 failed (attempt $attempt of 2)" >&2
   done
   return 1

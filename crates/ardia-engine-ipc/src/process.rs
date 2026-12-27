@@ -2,11 +2,25 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use ardia_platform::process::ExitWatch;
 
 use crate::epoch::EngineEpoch;
+use crate::teardown::{DyingTree, PATIENCE, TeardownError, end};
+
+#[cfg_attr(unix, path = "process/unix.rs")]
+#[cfg_attr(windows, path = "process/windows.rs")]
+mod platform;
+
+pub use platform::{engine_side_channel, handles};
 
 pub const EPOCH_ENV: &str = "ARDIA_ENGINE_EPOCH";
 pub const COMMAND_BUFFER_BYTES: usize = 16 * 1024;
+const EXIT_POLL: Duration = Duration::from_millis(2);
 
 #[derive(Clone, Debug)]
 pub struct EngineLaunch {
@@ -30,12 +44,27 @@ pub struct EngineChannel {
     pub writer: Box<dyn Write + Send>,
 }
 
+fn unpark_this_thread_on_exit(watch: ExitWatch, exited: Arc<AtomicBool>) -> io::Result<()> {
+    let supervisor = thread::current();
+    thread::Builder::new()
+        .name("ardia-engine-exit".into())
+        .spawn(move || {
+            if let Err(error) = watch.wait() {
+                log::warn!("engine ipc: replacing an engine whose exit can't be watched: {error}");
+            }
+            exited.store(true, Ordering::Release);
+            supervisor.unpark();
+        })?;
+    Ok(())
+}
+
 pub struct EngineProcess {
     child: Child,
+    exited: Arc<AtomicBool>,
     reaped: bool,
-    torn_down: bool,
-    #[cfg(windows)]
-    job: windows_job::Job,
+    patience_in_drop: Duration,
+    gone: bool,
+    tree: platform::Tree,
 }
 
 impl EngineProcess {
@@ -49,39 +78,80 @@ impl EngineProcess {
             .envs(launch.envs.iter().map(|(key, value)| (key, value)))
             .env(EPOCH_ENV, epoch.get().to_string())
             .stderr(Stdio::inherit());
-        platform_spawn(command)
+        let (child, tree, channel) = platform::spawn(command)?;
+        let exited = Arc::new(AtomicBool::new(false));
+        let process = EngineProcess {
+            child,
+            exited: Arc::clone(&exited),
+            reaped: false,
+            patience_in_drop: PATIENCE,
+            gone: false,
+            tree,
+        };
+        unpark_this_thread_on_exit(ExitWatch::of(&process.child)?, exited)?;
+        Ok((process, channel))
     }
 
     pub fn id(&self) -> u32 {
         self.child.id()
     }
 
-    pub fn has_exited(&mut self) -> io::Result<bool> {
-        if self.reaped {
-            return Ok(true);
-        }
-        let exited = self.child.try_wait()?.is_some();
-        self.reaped = exited;
-        Ok(exited)
+    pub fn has_exited(&self) -> bool {
+        self.reaped || self.exited.load(Ordering::Acquire)
     }
 
-    pub fn kill_tree(&mut self) -> io::Result<()> {
-        if self.torn_down {
+    pub fn kill_tree(&mut self) -> Result<(), TeardownError> {
+        self.kill_tree_within(PATIENCE)
+    }
+
+    pub(crate) fn kill_tree_within(&mut self, patience: Duration) -> Result<(), TeardownError> {
+        if self.gone {
             return Ok(());
         }
-        let signalled = self.signal_tree();
-        self.torn_down = true;
-        if !self.reaped {
-            self.child.wait()?;
-            self.reaped = true;
+        self.patience_in_drop = Duration::ZERO;
+        let ended = end(&mut Attempt {
+            process: self,
+            deadline: Instant::now() + patience,
+        });
+        self.gone = ended.is_ok();
+        ended
+    }
+}
+
+struct Attempt<'a> {
+    process: &'a mut EngineProcess,
+    deadline: Instant,
+}
+
+impl DyingTree for Attempt<'_> {
+    fn signal(&mut self) -> io::Result<()> {
+        let process = &mut *self.process;
+        process.tree.signal(&mut process.child, process.reaped)
+    }
+
+    fn leader_is_reaped(&mut self) -> io::Result<bool> {
+        if !self.process.reaped {
+            let status = self.process.child.try_wait();
+            self.process.reaped = !matches!(status, Ok(None));
+            status?;
         }
-        signalled
+        Ok(self.process.reaped)
+    }
+
+    fn is_empty(&mut self) -> io::Result<bool> {
+        self.process.tree.is_empty(&self.process.child)
+    }
+
+    fn wait_a_moment(&mut self) -> bool {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        thread::park_timeout(EXIT_POLL.min(left));
+        !left.is_zero()
     }
 }
 
 impl Drop for EngineProcess {
     fn drop(&mut self) {
-        if let Err(error) = self.kill_tree() {
+        if let Err(error) = self.kill_tree_within(self.patience_in_drop) {
             log::warn!(
                 "engine ipc: tearing down engine process {} failed: {error}",
                 self.child.id()
@@ -89,141 +159,3 @@ impl Drop for EngineProcess {
         }
     }
 }
-
-#[cfg(unix)]
-fn platform_spawn(mut command: Command) -> io::Result<(EngineProcess, EngineChannel)> {
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
-    use std::os::unix::process::CommandExt;
-
-    let (parent, child_end) = UnixStream::pair()?;
-    bound_buffer(&parent, libc::SO_SNDBUF)?;
-    bound_buffer(&child_end, libc::SO_RCVBUF)?;
-    command
-        .stdin(Stdio::from(OwnedFd::from(child_end)))
-        .stdout(Stdio::inherit())
-        .process_group(0);
-    let child = command.spawn()?;
-    drop(command);
-    let reader = parent.try_clone()?;
-    Ok((
-        EngineProcess {
-            child,
-            reaped: false,
-            torn_down: false,
-        },
-        EngineChannel {
-            reader: Box::new(reader),
-            writer: Box::new(parent),
-        },
-    ))
-}
-
-#[cfg(unix)]
-pub fn engine_side_channel() -> io::Result<EngineChannel> {
-    use std::os::fd::AsFd;
-    use std::os::unix::net::UnixStream;
-
-    let socket = UnixStream::from(io::stdin().as_fd().try_clone_to_owned()?);
-    let reader = socket.try_clone()?;
-    Ok(EngineChannel {
-        reader: Box::new(reader),
-        writer: Box::new(socket),
-    })
-}
-
-#[cfg(windows)]
-pub fn engine_side_channel() -> io::Result<EngineChannel> {
-    Ok(EngineChannel {
-        reader: Box::new(io::stdin()),
-        writer: Box::new(io::stdout()),
-    })
-}
-
-#[cfg(unix)]
-fn bound_buffer(socket: &impl std::os::fd::AsRawFd, option: libc::c_int) -> io::Result<()> {
-    let bytes = libc::c_int::try_from(COMMAND_BUFFER_BYTES).unwrap_or(libc::c_int::MAX);
-    let size = libc::socklen_t::try_from(std::mem::size_of::<libc::c_int>()).unwrap_or(4);
-    let status = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            option,
-            (&raw const bytes).cast(),
-            size,
-        )
-    };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-#[cfg(unix)]
-impl EngineProcess {
-    fn signal_tree(&mut self) -> io::Result<()> {
-        let Ok(group) = libc::pid_t::try_from(self.child.id()) else {
-            return self.child.kill();
-        };
-        if unsafe { libc::kill(-group, libc::SIGKILL) } == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(());
-        }
-        match self.child.kill() {
-            Ok(()) => Ok(()),
-            Err(_) if self.reaped => Ok(()),
-            Err(_) => Err(error),
-        }
-    }
-}
-
-#[cfg(windows)]
-fn platform_spawn(mut command: Command) -> io::Result<(EngineProcess, EngineChannel)> {
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let job = windows_job::Job::new()?;
-    let mut child = command.spawn()?;
-    if let Err(error) = job.assign(&child) {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
-    let (Some(writer), Some(reader)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(io::Error::other("engine process has no stdio pipes"));
-    };
-    Ok((
-        EngineProcess {
-            child,
-            reaped: false,
-            torn_down: false,
-            job,
-        },
-        EngineChannel {
-            reader: Box::new(reader),
-            writer: Box::new(writer),
-        },
-    ))
-}
-
-#[cfg(windows)]
-impl EngineProcess {
-    fn signal_tree(&mut self) -> io::Result<()> {
-        if self.job.terminate() {
-            return Ok(());
-        }
-        match self.child.kill() {
-            Ok(()) => Ok(()),
-            Err(_) if self.reaped => Ok(()),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-#[cfg(windows)]
-#[path = "process/windows.rs"]
-mod windows_job;

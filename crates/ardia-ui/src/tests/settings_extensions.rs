@@ -51,11 +51,12 @@ fn the_extensions_more_menu_offers_link_and_unpacked(cx: &mut TestAppContext) {
                 link.into(),
             ))
     };
+    let before = host.settings_calls();
     host.set_menu_pick(Some(Some("link".into())));
     for nothing in [None, Some("  ".to_owned())] {
         host.set_prompt_answer(Some(nothing));
         click(cx, handle.into(), "extensions-more");
-        assert_eq!(host.settings_calls(), []);
+        assert_eq!(host.settings_calls(), before);
     }
     host.set_prompt_answer(Some(Some(format!(" {link} "))));
     click(cx, handle.into(), "extensions-more");

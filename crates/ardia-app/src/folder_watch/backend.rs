@@ -21,8 +21,7 @@ mod platform;
 pub(super) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct State {
-    watcher: Option<notify::RecommendedWatcher>,
-    #[cfg(not(windows))]
+    watcher: Option<platform::Folders>,
     ancestors: Option<platform::Ancestors>,
     streams: Vec<PathBuf>,
     gaps: usize,
@@ -32,13 +31,10 @@ struct State {
 
 impl State {
     fn covered(&self) -> bool {
-        #[cfg(not(windows))]
-        {
-            if self.ancestors.as_ref().is_some_and(|relay| !relay.live()) {
-                return false;
-            }
+        if self.ancestors.as_ref().is_some_and(|relay| !relay.live()) {
+            return false;
         }
-        self.gaps == 0
+        self.watcher.as_ref().is_none_or(platform::live) && self.gaps == 0
     }
 }
 
@@ -47,7 +43,7 @@ enum Delivery {
         hits: Vec<PathBuf>,
         refresh: bool,
         reopen: bool,
-        rescan: bool,
+        rescan: Vec<Root>,
     },
     DeadlineChanged,
     Flush(mpsc::SyncSender<()>),
@@ -58,7 +54,7 @@ fn recheck() -> crate::counted::Counted<Delivery> {
         hits: Vec::new(),
         refresh: true,
         reopen: false,
-        rescan: false,
+        rescan: Vec::new(),
     })
 }
 
@@ -144,7 +140,7 @@ fn start_again(shared: &Weak<Shared>) -> Start {
             hits,
             refresh: true,
             reopen: false,
-            rescan: false,
+            rescan: Vec::new(),
         }),
     );
     Start::Settled
@@ -167,6 +163,39 @@ fn counts(kind: EventKind) -> bool {
     }
 }
 
+fn rescan() -> notify::Event {
+    notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
+}
+
+fn noticing(
+    shared: &Arc<Shared>,
+    state: &State,
+) -> impl Fn(notify::Result<notify::Event>) + Clone + Send + use<> {
+    #[cfg(test)]
+    let open = tests::OpenWatch::note(shared);
+    let (shared, watched) = (Arc::downgrade(shared), state.roots.clone());
+    move |event| {
+        #[cfg(test)]
+        let _open = &open;
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if event.as_ref().is_ok_and(notify::Event::need_rescan) {
+            deliver(
+                &shared,
+                crate::counted::Counted::new(Delivery::Changes {
+                    hits: Vec::new(),
+                    refresh: true,
+                    reopen: false,
+                    rescan: watched.clone(),
+                }),
+            );
+        } else {
+            noticed(&shared, event);
+        }
+    }
+}
+
 fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
     let event = match event {
         Ok(event) => event,
@@ -175,8 +204,7 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
             return;
         }
     };
-    let rescan = event.need_rescan();
-    if !rescan && !counts(event.kind) {
+    if !counts(event.kind) {
         return;
     }
     let moved = matches!(
@@ -197,9 +225,7 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
         })
         .collect();
     let roots = shared.roots.lock();
-    let hit = if rescan {
-        roots.iter().map(|root| root.watched.clone()).collect()
-    } else if shared.report_changed_paths {
+    let hit = if shared.report_changed_paths {
         hit_paths(&roots, &changed)
     } else {
         hits(&roots, &changed)
@@ -210,11 +236,12 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
                 .iter()
                 .any(|root| root.stream == *path || path_is_below(&root.stream, path))
         });
-    let refresh = rescan
-        || ((moved || matches!(event.kind, EventKind::Create(_)))
-            && changed
-                .iter()
-                .any(|(path, _)| roots.iter().any(|root| root.needs_refresh(path))));
+    let names_changed = moved || matches!(event.kind, EventKind::Create(_));
+    let refresh = changed.iter().any(|(path, _)| {
+        roots
+            .iter()
+            .any(|root| names_changed && root.needs_refresh(path) || root.can_step_down_after(path))
+    });
     drop(roots);
     if hit.is_empty() && !refresh {
         return;
@@ -225,7 +252,7 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
             hits: hit,
             refresh,
             reopen,
-            rescan,
+            rescan: Vec::new(),
         }),
     );
 }
@@ -272,14 +299,20 @@ fn deliver_each(
                 reopen,
                 rescan,
             } => {
+                let mut unnamed = false;
                 if refresh && let Some(shared) = shared.upgrade() {
-                    for appeared in FolderWatcher::refresh(&shared, reopen, rescan) {
+                    let (appeared, missed) = FolderWatcher::refresh(&shared, reopen, &rescan);
+                    for appeared in appeared {
                         if !hits.contains(&appeared) {
                             hits.push(appeared);
                         }
                     }
+                    unnamed = missed && shared.report_changed_paths;
                 }
-                if !hits.is_empty() {
+                if unnamed {
+                    hits.clear();
+                }
+                if unnamed || !hits.is_empty() {
                     DELIVERING.with(|delivering| {
                         let previous = delivering.replace(shared.as_ptr());
                         on_change(reported_paths(hits));
@@ -303,6 +336,8 @@ fn recursive_mode(mode: WatchMode) -> RecursiveMode {
 }
 
 impl FolderWatcher {
+    pub(crate) const WATCHES_ONE_FOLDER_ALONE: bool = true;
+
     pub fn with_latency(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
         Self::build(false, on_change)
     }
@@ -340,7 +375,6 @@ impl FolderWatcher {
             open: Arc::default(),
             state: Mutex::new(State {
                 watcher: None,
-                #[cfg(not(windows))]
                 ancestors: None,
                 streams: Vec::new(),
                 gaps: 0,
@@ -351,32 +385,39 @@ impl FolderWatcher {
         FolderWatcher { shared }
     }
 
-    fn refresh(shared: &Arc<Shared>, reopen: bool, rescan: bool) -> Vec<PathBuf> {
+    fn refresh(shared: &Arc<Shared>, reopen: bool, rescan: &[Root]) -> (Vec<PathBuf>, bool) {
         let mut state = shared.state.lock();
         let now = shared.clock.now();
-        let rebuild = if rescan {
+        let rescanned = |root: &Root| {
+            rescan
+                .iter()
+                .any(|was| was.watched == root.watched || was.real == root.real)
+        };
+        let missed = state.roots.iter().any(rescanned);
+        if !missed && !rescan.is_empty() {
+            return (Vec::new(), false);
+        }
+        let rebuild = if missed {
             state.backoff.overflow(now)
         } else {
             state.backoff.repair_due(now)
         };
-        let next = state
-            .roots
-            .iter()
-            .map(|root| Root::new(root.watched.clone()))
-            .collect();
+        let next = state.roots.iter().map(Root::again).collect();
         if rebuild {
             state.backoff.rebuilt(now);
         }
         let previous = Self::set_roots(shared, &mut state, next, reopen || rebuild);
-        previous
+        let appeared = previous
             .into_iter()
             .filter(|root| {
                 rebuild
+                    || rescanned(root)
                     || (root.stream != root.real
                         && std::fs::symlink_metadata(&root.watched).is_ok())
             })
             .map(|root| root.watched)
-            .collect()
+            .collect();
+        (appeared, missed || rebuild)
     }
 
     fn stop_streams(state: &mut State) {
@@ -388,10 +429,7 @@ impl FolderWatcher {
         state.streams.clear();
         state.gaps = 0;
         state.watcher = None;
-        #[cfg(not(windows))]
-        {
-            state.ancestors = None;
-        }
+        state.ancestors = None;
         state.backoff.repair = None;
     }
 
@@ -401,27 +439,14 @@ impl FolderWatcher {
             return;
         }
         let plan = super::streams::watches(&state.roots);
-        let weak = Arc::downgrade(shared);
-        #[cfg(test)]
-        let open = tests::OpenWatch::note(shared);
-        let noticing = move |event: notify::Result<notify::Event>| {
-            #[cfg(test)]
-            let _open = &open;
-            if let Some(shared) = weak.upgrade() {
-                noticed(&shared, event);
-            }
-        };
-        let start = || notify::recommended_watcher(noticing.clone());
+        let noticing = noticing(shared, state);
+        let start = || platform::Folders::new(noticing.clone(), notify::Config::default());
         let mut primary = plan
             .iter()
             .any(|watch| watch.mode == WatchMode::Recursive)
             .then(start);
-        #[cfg(not(windows))]
-        let plan = {
-            let (relay, plan) = platform::Ancestors::watch(plan, noticing.clone());
-            state.ancestors = relay;
-            plan
-        };
+        let (relay, plan) = platform::Ancestors::watch(plan, noticing.clone());
+        state.ancestors = relay;
         state.gaps = plan.len();
         for watch in plan {
             let watcher = match primary.get_or_insert_with(start) {
@@ -437,11 +462,7 @@ impl FolderWatcher {
                     state.streams.push(watch.path);
                 }
                 Err(problem) => {
-                    let denied = matches!(
-                        &problem.kind,
-                        notify::ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
-                    );
-                    if !watch.is_root && (cfg!(windows) || denied) {
+                    if !watch.is_root && platform::ancestor_is_optional(&problem) {
                         state.gaps -= 1;
                     }
                     log::warn!("[watch] a folder can't be watched: {problem}");
@@ -451,11 +472,7 @@ impl FolderWatcher {
         if !state.streams.is_empty() {
             state.watcher = primary.and_then(Result::ok);
         }
-        let moved_on = state
-            .roots
-            .iter()
-            .any(|root| root.stream != root.real && Root::new(root.watched.clone()) != *root);
-        if moved_on {
+        if state.roots.iter().any(Root::can_step_down) {
             deliver(shared, recheck());
         }
     }
@@ -498,28 +515,43 @@ impl FolderWatcher {
         self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
     }
 
+    pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {
+        self.watch_roots(Root::list(paths, names));
+    }
+
     pub fn rearm(&self) {
-        let _ = Self::refresh(&self.shared, true, false);
+        let _ = Self::refresh(&self.shared, true, &[]);
     }
 
     pub(crate) fn watch_paths(&self, paths: Vec<PathBuf>) {
-        let next = paths.into_iter().map(Root::new).collect();
+        self.watch_roots(paths.into_iter().map(Root::new).collect());
+    }
+
+    fn watch_roots(&self, next: Vec<Root>) {
         let mut state = self.shared.state.lock();
         Self::set_roots(&self.shared, &mut state, next, false);
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
+        self.stop_within(FLUSH_WAIT)
+    }
+
+    pub(super) fn stop_within(&self, wait: std::time::Duration) -> bool {
         let mut state = self.shared.state.lock();
         state.roots.clear();
         self.shared.roots.lock().clear();
         Self::stop_streams(&mut state);
         drop(state);
-        self.flush();
+        self.flush_within(wait)
     }
 
     pub fn flush(&self) {
+        self.flush_within(FLUSH_WAIT);
+    }
+
+    fn flush_within(&self, wait: std::time::Duration) -> bool {
         if DELIVERING.with(|delivering| delivering.get() == Arc::as_ptr(&self.shared)) {
-            return;
+            return false;
         }
         let (done, flushed) = mpsc::sync_channel(1);
         let sent = self
@@ -532,9 +564,7 @@ impl FolderWatcher {
                     .send(crate::counted::Counted::new(Delivery::Flush(done)))
                     .is_ok()
             });
-        if sent {
-            let _ = flushed.recv_timeout(FLUSH_WAIT);
-        }
+        !sent || flushed.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout)
     }
 
     pub fn watching(&self) -> bool {

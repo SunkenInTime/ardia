@@ -24,8 +24,9 @@ use crate::mock::{HostCall, MockUiHost};
 use crate::onboarding::flow::Source;
 use crate::onboarding::plugins_step::Phase;
 use crate::onboarding::{OnboardingWindowView, Step};
+use crate::settings::front_window::{shown_auto_hide_tabs, shown_tab_layout};
 use crate::settings::panes::{
-    ShortcutEntry, conflict_names, description, key_hits, shortcut_entries, shown_tab_layout,
+    ShortcutEntry, conflict_names, description, key_hits, shortcut_entries,
 };
 use crate::settings::rows::{self, Pane};
 use crate::settings::{SettingsWindowView, request_pane};
@@ -678,6 +679,32 @@ fn tab_layout_shows_the_front_window_and_private_window_drives_previews(cx: &mut
     s.reveal("tabs.buttons");
     assert!(s.has("check:showSidebarButton"));
     assert!(!s.has("check:showClearButton"));
+}
+
+#[gpui::test]
+fn auto_hide_tabs_shows_the_front_window_and_sets_every_window(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    let front = s.state().main_window_for(None).cloned().expect("main");
+    let other = s.host.open_window(WindowKind::Main, None).expect("other");
+    for default in [false, true] {
+        s.dispatch(Action::SetAutoHideTabs { hides: default });
+        for window in [&front, &other] {
+            let window = window.clone();
+            s.dispatch(Action::FocusWindow {
+                window: window.clone(),
+            });
+            s.dispatch(Action::ToggleSidebar { window });
+            assert_eq!(s.cfg().auto_hide_tabs, default);
+            assert_eq!(s.read(|v| shown_auto_hide_tabs(v.state())), !default);
+            s.reveal("tabs.autoHideTabs");
+            s.click("toggle:autoHideTabs");
+            let state = s.state();
+            assert_eq!(state.settings.auto_hide_tabs, default);
+            for window in [&front, &other] {
+                assert_eq!(state.auto_hides_tabs(window.as_str()), default);
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -2168,6 +2195,112 @@ fn onboarding_switching_browsers_replaces_the_previous_live_layout(cx: &mut Test
             assert_eq!(v.step(), Step::Source);
         }
     });
+}
+
+#[gpui::test]
+fn onboarding_shows_the_engine_in_use_when_the_saved_one_is_another_profiles(
+    cx: &mut TestAppContext,
+) {
+    use crate::onboarding::flow::QuestionId;
+    use ardia_state::settings::SettingsPatch;
+    use serde_json::json;
+
+    let mut o = Win::onboarding(cx, |host| {
+        host.dispatch(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        });
+        let work = host.store().snapshot().profile_order[1].clone();
+        for patch in [
+            SettingsPatch::new().set("searchEngine", json!("duckduckgo")),
+            SettingsPatch::new().set(
+                "extensionSearchEngines",
+                json!([{
+                    "profile": work.as_str(), "extensionId": "aaa", "extensionName": "Finder",
+                    "name": "Finder", "keyword": "find", "url": "https://find.example/?q=%s",
+                    "isDefault": false,
+                }]),
+            ),
+            SettingsPatch::new().set("searchEngine", json!("extension:aaa")),
+        ] {
+            host.dispatch(Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            });
+        }
+    });
+    o.update(|v, w, cx| {
+        v.flow.mode = crate::onboarding::flow::SetupMode::Custom;
+        v.flow.go_to(Step::SearchPrivacy, 0);
+        let context = v.context();
+        assert_eq!(v.flow.current(&context), Some(QuestionId::Engine));
+        assert_eq!(v.chosen_engine(&context).id, "duckduckgo");
+
+        v.forward(w, cx);
+        let picked = v.flow.picked.iter().find(|(q, _)| *q == QuestionId::Engine);
+        assert_eq!(
+            picked.map(|(_, lines)| lines.clone()),
+            Some(vec!["Search with DuckDuckGo".to_owned()])
+        );
+    });
+    assert_eq!(o.state().settings.search_engine, "extension:aaa");
+}
+
+#[gpui::test]
+fn onboarding_shows_the_extension_that_controls_search_in_its_windows_profile(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::settings::SettingsPatch;
+    use serde_json::json;
+
+    let mut o = Win::onboarding(cx, |host| {
+        host.dispatch(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        });
+        let profiles = host.store().snapshot().profile_order.clone();
+        for profile in profiles.iter() {
+            host.dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: Some(profile.clone()),
+                url: None,
+                frame: None,
+            });
+        }
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set(
+                "extensionSearchEngines",
+                json!([{
+                    "profile": profiles[1].as_str(), "extensionId": "aaa",
+                    "extensionName": "Finder", "name": "Finder", "keyword": "find",
+                    "url": "https://find.example/?q=%s", "isDefault": true,
+                }]),
+            ),
+            from_sync: false,
+        });
+    });
+    let state = o.state();
+
+    for (profile, engine) in state.profile_order.iter().zip(["google", "extension:aaa"]) {
+        let target = state
+            .windows
+            .values()
+            .find(|w| w.kind == WindowKind::Main && w.profile_id == *profile)
+            .map(|w| w.id.clone());
+        assert!(target.is_some());
+
+        o.update(|v, _, cx| {
+            v.flow.mode = crate::onboarding::flow::SetupMode::Custom;
+            v.flow.go_to(Step::SearchPrivacy, 0);
+            v.target = target;
+            assert_eq!(v.chosen_engine(&v.context()).id, engine);
+            cx.notify();
+        });
+        assert_eq!(o.has("onboarding-engine-google"), engine == "google");
+        assert_eq!(o.has("onboarding-engine-extension:aaa"), engine != "google");
+    }
 }
 
 #[gpui::test]

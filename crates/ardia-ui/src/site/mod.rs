@@ -1,3 +1,4 @@
+pub mod choices;
 pub mod controls;
 pub mod menus;
 pub mod model;
@@ -339,7 +340,10 @@ impl BrowserWindowView {
                 if query.is_empty() {
                     return;
                 }
-                let url = self.state.default_search_engine().search_url(&query);
+                let url = self
+                    .state
+                    .default_search_engine(&self.state.tab_profile(&tab))
+                    .search_url(&query);
                 let mode = selection_open_mode(*platform, *shift, *alt);
                 crate::pages::bookmarks::open::open_url(&self.host, &self.window_id, &url, mode);
                 return;

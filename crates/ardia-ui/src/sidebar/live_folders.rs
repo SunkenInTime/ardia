@@ -1,5 +1,6 @@
 use crate::primitives::controls::TabControl;
 pub mod glyphs;
+mod recording;
 pub mod rows;
 
 use crate::sidebar::group_list::panel::now_millis;
@@ -27,7 +28,7 @@ use crate::primitives::icons::Icon;
 use crate::primitives::tokens::{line_height, space, type_size};
 use crate::primitives::unread::{UNREAD_DOT, unread_dot};
 use crate::scale::px;
-use crate::sidebar::group_list::motion::group_ui;
+use crate::sidebar::group_list::motion::{group_ui, unhover_on_mount};
 use crate::sidebar::group_list::{
     FoldMember, GroupBlock, TITLE_GAP, TITLE_TRAILING, folder_or_icon, group_surface,
     group_title_color,
@@ -41,6 +42,9 @@ pub use glyphs::{
     Glyph, REFRESH_ARROW_RING_OFFSET, SPINNER_BOX, SPINNER_GLYPH, badge_look, completion_glyph,
     glyph, refresh_arrow_spinner, refresh_spinner, sf,
 };
+pub use recording::has_folders;
+use recording::{FolderBlock, folders, note_drawn};
+pub(super) use recording::{PinnedMark, folding, requires_live_render, take_drawn};
 use rows::{
     Completion, Folder, FolderData, Item, Note, Row, Section, active_live_tab, entry_anchor,
     folder_item_tabs, folder_note, folder_rows, keep_key, place_live, pr_badge, service_icon,
@@ -133,7 +137,7 @@ pub fn live_folder_icon(c: &Chrome, folder: &Folder, open: bool) -> AnyElement {
     let favicon = c.resolve_page_favicon(
         favicon_of(site, None, own.as_deref(), ""),
         site,
-        &c.window.profile_id,
+        &folder.profile_id,
     );
     render_favicon(&favicon, c.look.icon_points(sidebar::ROW_FAVICON), c.p)
 }
@@ -181,10 +185,11 @@ pub(crate) struct HoverSwap {
 
 impl RenderOnce for HoverSwap {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        crate::sidebar::group_list::motion::unhover_on_mount(&self.key, window, cx);
+        unhover_on_mount(&self.key, window, cx);
         let ui = group_ui(window, cx);
         let hovered = ui.innermost(&self.key);
         let (shown, moving) = ui.box_opacity(&self.key, hovered);
+        note_drawn(moving, hovered);
         if moving {
             window.request_animation_frame();
         }
@@ -324,7 +329,7 @@ fn item_icon(x: &Ctx, item: &Item, completion: Option<Completion>) -> AnyElement
             SymbolWeight::Semibold,
         );
     }
-    let profile = &x.c.window.profile_id;
+    let profile = &x.folder.profile_id;
     let favicon = match item.icon.as_deref() {
         Some(url) if url.starts_with("http:") || url.starts_with("https:") => {
             x.c.resolve_favicon(favicon_of(&item.url, Some(url), None, ""), profile)
@@ -1099,7 +1104,7 @@ pub fn live_folder_block(
     let window = c.window.id.as_str();
     let view: Vec<&Tab> = c
         .state
-        .view_tabs(window, None)
+        .view_tabs(window, Some(&folder.profile_id))
         .into_iter()
         .map(|t| t.as_ref())
         .collect();
@@ -1189,7 +1194,7 @@ pub fn live_folder_block(
         push("completed".into(), footer, COMPLETED_HEIGHT);
     }
     let (fill, stroke, at_rest) = group_surface(folder.color, (c.p.group_box, c.p.group_stroke));
-    GroupBlock {
+    let block = GroupBlock {
         window_key: c.window.id.as_str().to_owned(),
         id: GroupId::new(format!("livefolder|{}", folder.id)),
         ancestors: Vec::new(),
@@ -1205,6 +1210,10 @@ pub fn live_folder_block(
         fold_sides: (BOX_PAD, BOX_PAD),
         pad_bottom: Some(PAD),
         pad_y: sidebar::GROUP_BORDER,
+    };
+    FolderBlock {
+        slot: format!("{window}:{}", folder.profile_id),
+        block,
     }
     .into_any_element()
 }
@@ -1219,14 +1228,6 @@ impl PartialEq for LiveFeed {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
     }
-}
-
-fn folders<'a>(c: &Chrome<'a>) -> &'a [(Folder, FolderData)] {
-    c.ui.live_feed.as_ref().map_or(&[], |feed| &feed.folders)
-}
-
-pub fn has_folders(c: &Chrome, profile: &ardia_state::ProfileId) -> bool {
-    folders(c).iter().any(|(f, _)| &f.profile_id == profile)
 }
 
 pub fn pinned_list(

@@ -325,10 +325,12 @@ nonisolated final class FakeWeb: @unchecked Sendable {
 
   private static func rawRoundTrip(to endpoint: NWEndpoint, send text: String) async throws -> String {
     let queue = DispatchQueue(label: "ardia.research.test.tunnel")
-    let connection = NWConnection(to: endpoint, using: .tcp)
+    let parameters = NWParameters.tcp
+    parameters.preferNoProxies = true
+    let connection = NWConnection(to: endpoint, using: parameters)
     return try await withCheckedThrowingContinuation { continuation in
       let reader = RawRoundTripReader(connection: connection, continuation: continuation)
-      queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }
+      queue.asyncAfter(deadline: .now() + 10) { reader.finish(.failure(URLError(.timedOut))) }
       connection.stateUpdateHandler = { state in
         switch state {
         case .ready:
@@ -336,7 +338,7 @@ nonisolated final class FakeWeb: @unchecked Sendable {
             if let error { return reader.finish(.failure(error)) }
             reader.readMore()
           })
-        case .failed(let error): reader.finish(.failure(error))
+        case .waiting(let error), .failed(let error): reader.finish(.failure(error))
         default: break
         }
       }

@@ -1,8 +1,10 @@
+import re
 import unittest
 
 from support import REPO, LINUX
 
-WINDOWS_HOST = REPO / 'scripts/windows/engine/src/ardia/win/host.cc'
+DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop'
+WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 
 
 def body(text, start, end):
@@ -11,36 +13,27 @@ def body(text, start, end):
 
 
 class ExtensionTabActivationTests(unittest.TestCase):
-    host = (LINUX / 'ac_linux_app_host.cc').read_text()
+    hosts = {'linux': (LINUX / 'ac_linux_app_host.cc').read_text(), 'windows': (WIN / 'host.cc').read_text()}
+    shared = (DESKTOP / 'ac_desktop_extension_windows.cc').read_text()
     patch = (REPO / 'engine/patches/chromium-extension-tab-activation.patch').read_text()
 
-    def test_the_host_takes_the_hook_only_while_the_app_runs(self):
-        start = body(self.host, '  bool StartLibrary(', '    if (!browser_observation_.IsObserving()) {')
-        self.assertIn('return TheHost().ShowTabForExtension(contents, std::move(shown));', start)
-        self.assertEqual(self.host.count('g_ardia_show_tab_for_extension = nullptr;'), 2)
+    def test_each_host_takes_the_hook_reports_every_shown_tab_and_answers_the_rest_when_it_stops(self):
+        for name, host in self.hosts.items():
+            with self.subTest(host=name):
+                for call in ('TakeActivations();', 'TabPlaced(key);', 'StopActivations();'):
+                    self.assertEqual(host.count(f'extension_windows_.{call}'), 1)
+                self.assertNotIn('g_ardia_show_tab_for_extension', host)
+                show = host[re.search(r'base::DictValue (?:Host::)?ShowTab\(', host).start():]
+                show = show[:re.search(r'base::DictValue (?:Host::)?CloseTab\(', show).start()]
+                self.assertLess(show.index('hosted.shown = key;'), show.index('extension_windows_.TabPlaced(key);'))
+                self.assertNotIn('Error', show[show.index('extension_windows_.TabPlaced(key);'):])
 
-    def test_a_tab_off_screen_asks_the_app_and_answers_once_shown(self):
-        request = body(self.host, '  bool ShowTabForExtension(', '  void ExpireExtensionTabShow(')
-        self.assertIn('extension_tab_shows_.Ask(key, found->second.parent,', request)
-        self.assertIn('if (!ask) {\n      return false;', request)
-        self.assertIn('if (ask->announce) {\n      Emit("bridge", base::DictValue()\n                         .Set("event", "activation")\n                         .Set("key", key)\n                         .Set("reason", "extension"));', request)
-        self.assertIn('&LinuxAppHost::ExpireExtensionTabShow,\n                       weak_factory_.GetWeakPtr(), ask->id),', request)
-        show = body(self.host, '  base::DictValue ShowTab(const base::DictValue& args, uint64_t parent) {', '  base::DictValue CloseTab(')
-        self.assertTrue(show.rstrip().endswith('FinishExtensionTabShows(key);\n    return OkDict();\n  }'))
-        stopping = body(self.host, '  void StopWatchingBrowsers() {', '  void SetEventSink(')
-        self.assertIn('extension_tab_shows_.TakeAll()', stopping)
-
-    def test_the_windows_host_does_the_same(self):
-        host = WINDOWS_HOST.read_text()
-        start = body(host, 'void Host::Start() {', '\n}\n')
-        self.assertIn('return Host::Get()->ShowTabForExtension(contents, std::move(shown));', start)
-        self.assertIn('extension_windows_.Enable();', start)
-        stop = body(host, 'void Host::Stop() {', '\n}\n')
-        self.assertLess(stop.index('g_ardia_show_tab_for_extension = nullptr;'), stop.index('extension_tab_shows_.TakeAll()'))
-        show = body(host, 'base::DictValue Host::ShowTab(', '\n}\n')
-        self.assertLess(show.index('extension_windows_.TabShown('), show.index('extension_tab_shows_.Finish(key)'))
-        self.assertIn('extension_windows_.TabHidden(shown);', body(host, 'void Host::Hide(', '\n}\n'))
-        self.assertIn('extension_windows_.WindowDetached(ParentId(window));', body(host, 'void Host::DetachWindow(', '\n}\n'))
+    def test_a_tab_off_screen_asks_the_app_and_waits_a_second_at_most(self):
+        activate = body(self.shared, 'bool DesktopExtensionWindows::Activate(', 'void DesktopExtensionWindows::ExpireActivation(')
+        self.assertIn('delegate_->KeyShownIn(browser)', activate)
+        self.assertLess(activate.index('if (!asked) {\n    return false;'), activate.index('delegate_->EmitToApp('))
+        self.assertRegex(activate, r'"event", "activation"\)\s*\.Set\("key", key\)\s*\.Set\("reason", "extension"\)')
+        self.assertRegex(activate, r'ExpireActivation,\s*weak_factory_\.GetWeakPtr\(\), \*asked\),\s*base::Seconds\(1\)\);')
 
     def test_the_patch_hooks_update_and_highlight_on_linux_and_windows(self):
         series = (REPO / 'engine/patches/series').read_text().splitlines()

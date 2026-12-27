@@ -254,7 +254,7 @@ impl Browser {
         Self::show(cx, host, self.window)
     }
 
-    pub(super) fn show(
+    pub(crate) fn show(
         cx: &mut TestAppContext,
         host: Arc<MockUiHost>,
         window: WindowId,
@@ -773,6 +773,12 @@ impl Browser {
             },
         );
         self.redraw(cx);
+    }
+
+    pub fn next_frame(&self, cx: &mut TestAppContext) -> usize {
+        cx.in_window(self.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
     }
 
     pub fn redraw(&self, cx: &mut TestAppContext) {

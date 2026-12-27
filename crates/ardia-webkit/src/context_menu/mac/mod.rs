@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use ardia_state::TabId;
 use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::{Retained, Weak};
@@ -577,6 +578,7 @@ pub(crate) fn present(
     element: &AnyObject,
     handler: &block2::DynBlock<dyn Fn(*mut AnyObject)>,
     emit: Emit,
+    tab: Option<&TabId>,
     tab_can_go_back: bool,
 ) {
     let handler = handler.copy();
@@ -592,7 +594,7 @@ pub(crate) fn present(
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let (mut target, media_point) = target_of(web, proposed, element);
+    let (mut target, media_point) = target_of(web, proposed, element, tab);
     target.can_go_back |= tab_can_go_back;
     let frame = value(element, c"hitTestResult")
         .and_then(|hit| value(&hit, c"frameInfo"))

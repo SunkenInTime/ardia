@@ -100,3 +100,21 @@ fn linux_a_resize_reaches_extensions_once_per_interval(cx: &mut gpui::TestAppCon
     let both = vec![Some((1504, 816)), Some((801, 600))];
     assert_eq!(resize(801., 600., 1), both);
 }
+
+#[test]
+fn only_another_window_of_ardia_in_front_covers_a_window_without_the_keyboard() {
+    let ours = std::process::id();
+    let keyboard = || Some(ardia_state::WindowId::new("w-1"));
+    for (name, keyboard, in_front, covered) in [
+        ("a web app is in front", None, Some(ours), true),
+        ("another program is in front", None, Some(ours + 1), false),
+        ("the desktop doesn't say", None, None, false),
+        ("Ardia has the keyboard", keyboard(), Some(ours), false),
+    ] {
+        assert_eq!(
+            host_window::backend::covered_by_our_own(keyboard, || in_front),
+            covered,
+            "{name}"
+        );
+    }
+}

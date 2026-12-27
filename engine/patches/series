@@ -111,7 +111,7 @@ chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-mac-mouse-move-cursor-check.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
-chromium chromium-embedder-discard-veto.patch mac,win
+chromium chromium-embedder-discard-veto.patch
 chromium chromium-mac-discard-keeps-pagehide.patch mac
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch
@@ -137,6 +137,7 @@ chromium chromium-background-instance-no-default-handlers.patch mac
 chromium chromium-apple-passwords-host-skipped.patch mac
 chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
+chromium chromium-extension-window-asked-bounds.patch mac
 chromium chromium-extension-app-windows.patch linux,win
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
@@ -158,6 +159,7 @@ chromium chromium-linux-background-clipboard.patch linux
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
 chromium chromium-desktop-hosted-closed-tabs.patch linux,win
+chromium chromium-desktop-app-move-no-new-tab.patch
 chromium chromium-linux-page-agent.patch linux,win
 chromium chromium-linux-page-prompts.patch linux,win
 chromium chromium-linux-navigation-hold-hook.patch linux,win
@@ -181,6 +183,7 @@ chromium chromium-linux-ime-password-copies.patch linux
 chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
+chromium chromium-linux-paused-page-capture.patch linux
 chromium chromium-linux-wayland-tab-drag.patch linux
 chromium chromium-linux-wayland-scroll-without-focus.patch linux
 chromium chromium-linux-accessibility-check-never-blocks.patch linux
@@ -201,6 +204,7 @@ chromium chromium-extension-tab-opener.patch
 chromium chromium-extension-tab-activation.patch linux,win
 chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
+chromium chromium-web-app-tab-without-click-stays-behind.patch mac
 chromium chromium-hosted-link-preview.patch linux
 chromium chromium-linux-dma-buf-modifier-bits.patch linux
 chromium chromium-hosted-location-bar-children-on-demand.patch linux,win
@@ -209,11 +213,13 @@ chromium chromium-isolated-world-trusted-events.patch linux,win
 chromium chromium-lazy-subframe-input-hook.patch linux,win
 chromium chromium-link-to-copy.patch linux,win
 chromium chromium-swipe-back-asks-app.patch linux,win
+chromium chromium-new-tab-user-gesture.patch linux,win
 chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win
 chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
 chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
+chromium chromium-viz-keep-undrawn-frames.patch
 chromium chromium-mac-battery-read-off-main.patch mac
 chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-console-flood-limit.patch
@@ -226,6 +232,7 @@ chromium chromium-blank-page-embedded-document.patch
 chromium chromium-desktop-pip-captions.patch linux,win
 chromium chromium-native-hosts-end-after-quit.patch mac,linux
 chromium chromium-mac-page-menu-without-spelling-wait.patch mac
+chromium chromium-restored-form-state-until-restored.patch
 
 layer engine/chromium
 layer engine/ardiacore mac

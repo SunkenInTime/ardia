@@ -61,6 +61,13 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- A sync folder that belongs to another app, such as Nextcloud, is written under the final name, never renamed or
+  replaced, and read back only after that app reports a size (#18486). Nextcloud uploads after the file is closed: a
+  rename before that leaves an empty file on the server, and a read downloads the empty copy over the new one. Only the
+  phone's own storage gets a hidden temporary file and a rename.
+- Once the bytes are handed to such an app, the file stays, also when sync stops or can't confirm it in time: the app
+  finishes the upload. Removing it during the upload makes Nextcloud drop the uploads queued behind it, which leaves
+  those files empty. Only a file that comes back with other contents is removed.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
 - Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
@@ -109,6 +116,17 @@ Retry opens the address in a background tab. `DownloadRetries` remembers which f
 tab asks for the file it closes again and leaves the Archive, unless it showed a page before. The failed row goes when the
 retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
 but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
+
+## Finding a download's file
+
+A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
+`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
+apart would need a new saved field:
+
+- Rows from before #17898 can hold a length the server announced wrongly. If such a row's file is exactly as long as another
+  row with its name says, the other row opens it, whether that row's own length is right or wrong.
+- A file that was edited to exactly the size of another download with its name opens from that download's row.
 
 ## Download addresses
 

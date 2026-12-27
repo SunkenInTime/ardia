@@ -416,9 +416,8 @@ fn check_hosted_chrome_replacement_in_layout() {
     );
 
     drop(second);
-    run_main_queue(0.2);
     assert!(
-        is_opaque(&host),
+        run_main_queue_until(|| is_opaque(&host)),
         "replacement owner must restore original opaque host chrome"
     );
     let background: *mut AnyObject = unsafe { msg_send![&*host, backgroundColor] };
@@ -460,8 +459,7 @@ fn check_hosted_chrome_replacement_in_layout() {
     );
 
     drop(fourth_slot.borrow_mut().take());
-    run_main_queue(0.2);
-    assert!(is_opaque(&host));
+    assert!(run_main_queue_until(|| is_opaque(&host)));
     let background: *mut AnyObject = unsafe { msg_send![&*host, backgroundColor] };
     let restored: Bool = unsafe { msg_send![background, isEqual: &*red] };
     assert!(restored.as_bool());

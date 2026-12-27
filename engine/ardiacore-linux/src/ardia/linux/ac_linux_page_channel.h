@@ -126,6 +126,7 @@ class LinuxPageChannel : public content::WebContentsObserver,
 
   content::RenderFrameHostReceiverSet<ardia::linux_page::mojom::PageHost> receivers_;
   std::optional<LinuxPageChannelHooks> hooks_;
+  bool let_go_ = false;
   const uintptr_t surface_;
   std::set<content::RenderWidgetHost*> widgets_;
   bool shell_ = false;
