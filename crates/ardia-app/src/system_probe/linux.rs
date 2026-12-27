@@ -8,8 +8,31 @@ use crate::platform::linux_login::{
 use crate::system_probe::{LoginItem, is_login_item_isolated};
 
 pub use crate::platform::browser_settings::{
-    SETTINGS_CAN_CHANGE_SYSTEM, app_version, is_default_browser, make_default_browser,
+    app_version, is_default_browser, make_default_browser,
 };
+
+pub fn settings_can_change_system() -> bool {
+    !is_login_item_isolated() && !is_flatpak() && browser_installed()
+}
+
+fn browser_installed() -> bool {
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|dir| PathBuf::from(dir).join(".local/share")));
+    let dirs = std::env::var_os("XDG_DATA_DIRS")
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let entry = Path::new("applications").join(crate::system_setup::desktop_id(None));
+    home.into_iter()
+        .chain(std::env::split_paths(&dirs))
+        .any(|dir| dir.is_absolute() && dir.join(&entry).is_file())
+        && std::env::var_os("PATH").is_some_and(|path| {
+            std::env::split_paths(&path).any(|dir| {
+                crate::platform::linux_login::is_executable_file(&dir.join("xdg-settings"))
+            })
+        })
+}
 
 pub fn login_item_supported() -> bool {
     !is_flatpak()
@@ -71,4 +94,18 @@ pub fn set_open_at_login(on: bool) -> bool {
         return false;
     };
     linux_set_open_at_login_in(&dir, &exe, true)
+}
+
+#[test]
+fn a_flatpak_neither_offers_nor_changes_the_default_browser() {
+    crate::platform::browser_settings::check_browser_settings(
+        "flatpak",
+        Some(("FLATPAK_ID", "dev.ardia.Ardia")),
+    );
+}
+
+#[test]
+fn the_default_browser_needs_a_desktop_entry_and_xdg_settings() {
+    crate::platform::browser_settings::check_browser_settings("missing-entry", None);
+    crate::platform::browser_settings::check_browser_settings("missing-tool", None);
 }

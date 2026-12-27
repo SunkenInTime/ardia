@@ -724,17 +724,11 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             ui.set_selection(next);
             cx.notify();
         }),
-        "a" if crate::keybindings::primary_modifier_on(
-            ardia_state::shortcuts::Platform::current(),
-            &modifiers,
-        ) =>
-        {
-            ctx.ui.update(cx, |ui, cx| {
-                let next = all_rows(&ui.layout.rows, &ui.selection);
-                ui.set_selection(next);
-                cx.notify();
-            })
-        }
+        "a" if crate::keybindings::primary_held(&modifiers) => ctx.ui.update(cx, |ui, cx| {
+            let next = all_rows(&ui.layout.rows, &ui.selection);
+            ui.set_selection(next);
+            cx.notify();
+        }),
         "backspace" | "delete" => ctx.delete_selected(true, cx),
         _ => return,
     }

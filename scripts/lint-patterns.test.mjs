@@ -20,7 +20,7 @@ function lint(t, brokenRule, ...args) {
   mkdirSync(join(tree, "bin"));
   mkdirSync(join(tree, "crates"));
   cpSync(join(root, "scripts/lint-patterns.sh"), join(tree, "scripts/lint-patterns.sh"));
-  cpSync(join(root, "tools/lint-rules/design-system.cjs"), join(tree, "tools/lint-rules/design-system.cjs"));
+  for (const file of ["design-system.cjs", "split-baselines.cjs"]) cpSync(join(root, "tools/lint-rules", file), join(tree, "tools/lint-rules", file));
   execFileSync("git", ["init", "-q", tree]);
   execFileSync("git", ["-C", tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
   writeFileSync(

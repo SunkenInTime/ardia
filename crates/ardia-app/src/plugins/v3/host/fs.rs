@@ -193,9 +193,8 @@ fn rescan(
     move || {
         let (changed, whole) = {
             let mut before = before.lock();
-            let seen = Seen::at(&root);
-            let whole = seen.whole();
-            (before.update(seen, watched::stamp), whole)
+            let changed = before.update(Seen::at(&root), watched::stamp);
+            (changed, before.whole())
         };
         for (path, kind) in changed {
             emit(path, kind);
@@ -222,9 +221,8 @@ fn watch_path(
         Box::new(move |paths| on_change(paths)),
     );
     watcher.watch(vec![root]);
-    let seen = Seen::at(&path);
-    let whole = seen.whole();
-    *initial = Watched::starting_at(seen);
+    *initial = Watched::starting_at(Seen::at(&path));
+    let whole = initial.whole();
     drop(initial);
     if !whole {
         scan(Vec::new());

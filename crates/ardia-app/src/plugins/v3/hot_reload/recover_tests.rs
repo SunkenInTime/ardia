@@ -162,6 +162,41 @@ fn scans_run_on_the_worker_and_stopping_never_waits_for_one() {
     assert!(hot.tracked().is_empty());
 }
 
+#[test]
+fn a_quit_counts_a_scan_as_running_until_it_has_ended() {
+    for in_time in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        plugin(data.path(), json!({}));
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let manager = manager(data.path(), config.path(), &engine, false);
+        started(&manager, PLUGIN);
+        let (entered, inside) = channel();
+        let gate = Arc::new(Gate {
+            closed: Mutex::new(true),
+            opened: Condvar::new(),
+            blocking: Mutex::new(true),
+            entered: Mutex::new(Some(entered)),
+        });
+        let hot = HotReloader::build(&manager, true, gate.scanner());
+        manager.install_hot(Arc::clone(&hot));
+        hot.track(vec![tracked(&manager, PLUGIN)]);
+        inside.recv_timeout(WAIT).expect("the scan starts");
+        if in_time {
+            gate.open();
+        }
+        let limit = if in_time {
+            WAIT
+        } else {
+            Duration::from_millis(300)
+        };
+        let closed = manager.shutdown_by(Instant::now() + limit);
+        assert_eq!(closed.ended, in_time);
+        gate.open();
+        assert!(hot.idle(WAIT));
+    }
+}
+
 const WHOLE: &str = "whole";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

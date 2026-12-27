@@ -39,6 +39,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::shortcuts::{Key, Modifiers, Platform, Shortcut};
 use ardia_state::{Action, BrowserState, Interest, Topics};
 use ardia_theme::layout::lights;
@@ -95,7 +96,7 @@ pub const SETTINGS_SIZE: [f32; 2] = [900., 660.];
 pub const SETTINGS_MIN_SIZE: [f32; 2] = [720.0, 480.0];
 
 pub fn shortcut_of(keystroke: &Keystroke) -> Option<Shortcut> {
-    shortcut_of_on(Platform::current(), keystroke)
+    shortcut_of_on(PlatformProfile::current().platform, keystroke)
 }
 
 pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Shortcut> {
@@ -133,19 +134,12 @@ pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Short
     if !(m.platform || m.control || m.alt || function_key) {
         return None;
     }
-    let (control, command) = if platform.is_mac() {
-        (m.control, m.platform)
-    } else {
-        (m.platform, m.control)
-    };
+    let pressed = keybindings::pressed_modifiers_on(platform, &m);
     Some(Shortcut::new(
         key,
         Modifiers {
-            control,
-            option: m.alt,
-            shift: m.shift,
-            command,
-            function: m.function && !function_key,
+            function: pressed.function && !function_key,
+            ..pressed
         },
     ))
 }
@@ -848,7 +842,8 @@ impl SettingsWindowView {
 
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = reveal_targets::stand_in(id, &self.state);
-        let Some(row) = reveal_targets::target(id, &self.state.settings, &self.system) else {
+        let system = self.rows_system();
+        let Some(row) = reveal_targets::target(id, &self.state.settings, &system) else {
             return;
         };
         let destination = subpages::Preferences::for_row(row).map(subpages::Detail::Preferences);
@@ -867,7 +862,7 @@ impl SettingsWindowView {
         self.flash = Some(row.id);
         self.flash_at = Some(flash_at);
         if let Some(index) =
-            panes::block_index(&self.state.settings, &self.system, row.pane, row.id)
+            panes::block_index(&self.state.settings, &self.rows_system(), row.pane, row.id)
         {
             let room = reveal_highlight::reveal_outset();
             self.scroll.scroll_to_item_with_insets(
@@ -1057,6 +1052,7 @@ impl SettingsWindowView {
                 keep_on_top: crate::window::offers_keep_on_top_button(cx),
             },
             top_tabs: Some(self.shows_top_tabs()),
+            search_controlled: None,
         };
     }
 
@@ -1150,11 +1146,7 @@ impl SettingsWindowView {
                 } else if let Some(row) =
                     panes::result_rows(self).get(self.selected_result.saturating_sub(keys.len()))
                 {
-                    note_search_reveal(
-                        true,
-                        self.selected_result,
-                        !row.shown_in(&self.state.settings, &self.system),
-                    );
+                    note_search_reveal(true, self.selected_result, !self.shows_row(row));
                     self.preview_task = None;
                     self.reveal(row.id, cx);
                 }
@@ -1615,8 +1607,7 @@ impl SettingsWindowView {
         match event {
             InputEvent::Changed { .. } => {
                 self.shortcut_query = input.read(cx).text().to_owned();
-                let typed_keys =
-                    Shortcut::parse_search(&self.shortcut_query, Platform::current()).is_some();
+                let typed_keys = Shortcut::current_search(&self.shortcut_query).is_some();
                 if typed_keys {
                     let empty = panes::shortcut_entries(self).is_empty();
                     count_when_settled(self, cx, "shortcuts_key_searches_typed", empty);
@@ -1791,7 +1782,7 @@ impl SettingsWindowView {
                 return;
             };
             cx.stop_propagation();
-            let keys = shortcut.format(Platform::current());
+            let keys = shortcut.current_format();
             let _ = view.update(cx, |view, cx| {
                 view.key_searching = false;
                 view.interceptor = None;
@@ -2078,8 +2069,7 @@ impl SettingsWindowView {
                 if !self.query.trim().is_empty()
                     && let Some(rank) = panes::result_rows(self).iter().position(|row| row.id == id)
                 {
-                    let shown =
-                        panes::result_rows(self)[rank].shown_in(&self.state.settings, &self.system);
+                    let shown = self.shows_row(panes::result_rows(self)[rank]);
                     note_search_reveal(false, rank + panes::key_hits(self).len(), !shown);
                 }
                 self.preview_task = None;
@@ -2314,10 +2304,10 @@ impl SettingsWindowView {
         let handle = crate::primitives::virtual_list::scroll_handle(RESULTS_LIST);
         if hits.is_empty() && key_hits.is_empty() {
             handle.set_offset(gpui::point(px(0.), px(0.)));
-            let detail = match Shortcut::parse_search(&self.query, Platform::current()) {
+            let detail = match Shortcut::current_search(&self.query) {
                 Some(combo) => crate::i18n::tf(
                     "No command or setting uses {keys}.",
-                    &[("keys", &combo.format(Platform::current()))],
+                    &[("keys", &combo.current_format())],
                 ),
                 None => crate::i18n::tf(
                     "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
@@ -2405,7 +2395,7 @@ impl SettingsWindowView {
             } else {
                 row.pane.label().to_owned()
             };
-            let needs = (!row.shown_in(settings, &self.system) && !row.needs.is_empty())
+            let needs = (!row.shown_in(settings, &self.rows_system()) && !row.needs.is_empty())
                 .then(|| crate::primitives::fade_label::without_orphan(crate::i18n::t(row.needs)));
             div()
                 .debug_selector(move || format!("settings-result:{}", row.id))

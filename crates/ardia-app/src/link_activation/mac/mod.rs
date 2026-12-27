@@ -351,7 +351,9 @@ fn give_opened_the_key() {
     let visible: bool = unsafe { msg_send![&*window, isVisible] };
     let key: bool = unsafe { msg_send![&*window, isKeyWindow] };
     if visible && !key {
-        let _: () = unsafe { msg_send![&*window, makeKeyWindow] };
+        ardia_engine::macos::platform::give_keyboard(ardia_engine::NativeWindowHandle(
+            std::ptr::from_ref(&*window).cast_mut().cast(),
+        ));
     }
 }
 

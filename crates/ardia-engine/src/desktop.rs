@@ -1356,6 +1356,7 @@ impl DesktopShared {
                 .get("popup")
                 .map(|popup| serde_json::from_value(popup.clone()).unwrap_or_default()),
             click: OfferClick::told(flag("fromClick"), flag("mouseClick")),
+            user_gesture: flag("userGesture"),
             target_window,
             before,
         };
@@ -5534,6 +5535,31 @@ mod tests {
         );
         send(&host, "bridge", Value::String("not an object".into()));
         assert!(events.drain().is_empty());
+    }
+
+    #[test]
+    fn an_offered_tab_counts_as_opened_by_a_person_only_when_the_engine_says_so() {
+        let (engine, host, _, _) = desktop();
+        let events = engine.subscribe();
+        for (told, opened) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(null), false),
+        ] {
+            events.drain();
+            let offer = json!({
+                "adopt": "offered:32", "url": "", "foreground": true, "window": false,
+                "profile": "", "opener": "", "parent": "0", "userGesture": told
+            });
+            send(&host, "tab.opened", offer);
+            let gestures: Vec<bool> = (events.drain().into_iter())
+                .filter_map(|event| match event {
+                    EngineEvent::TabOffered { offer } => Some(offer.user_gesture),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gestures, [opened], "{told}");
+        }
     }
 
     #[test]

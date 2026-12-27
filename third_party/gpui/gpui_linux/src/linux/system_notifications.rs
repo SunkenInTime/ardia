@@ -45,11 +45,12 @@ impl SystemNotificationState {
 
         let sender = self.response_sender.clone();
         let tag = notification.tag;
+        let body = notification.body;
         // `show` connects to the session bus and `wait_for_action` blocks
         // until the notification closes, so both run off the UI thread.
         let spawn_result = std::thread::Builder::new()
             .name("system-notification".to_string())
-            .spawn(move || match built.show() {
+            .spawn(move || match show_as_written(built, &body) {
                 Ok(handle) => handle.wait_for_action(|action| {
                     let action_id = match action {
                         // Sent by `notify-rust` when the notification closes
@@ -134,6 +135,34 @@ fn build_notification(
     (builder.finalize(), action_ids)
 }
 
+fn show_as_written(
+    mut built: notify_rust::Notification,
+    body: &str,
+) -> notify_rust::error::Result<notify_rust::NotificationHandle> {
+    if body.contains(['&', '<', '>']) && server_reads_markup() {
+        built.body(&escape_markup(body));
+    }
+    built.show()
+}
+
+fn server_reads_markup() -> bool {
+    match notify_rust::get_capabilities() {
+        Ok(capabilities) => capabilities
+            .iter()
+            .any(|capability| capability == "body-markup"),
+        Err(error) => {
+            log::warn!("failed to read the notification server's capabilities: {error}");
+            true
+        }
+    }
+}
+
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 fn response_action_id(
     transport_id: &str,
     action_ids: &HashMap<String, SharedString>,
@@ -166,6 +195,14 @@ mod tests {
             Some(Some("__closed".into()))
         );
         assert_eq!(response_action_id("unknown", &action_ids), None);
+    }
+
+    #[test]
+    fn escaped_text_reads_as_written() {
+        assert_eq!(
+            escape_markup("a < b & c > d, Tom &amp; Jerry"),
+            "a &lt; b &amp; c &gt; d, Tom &amp;amp; Jerry"
+        );
     }
 
     #[test]

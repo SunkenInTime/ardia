@@ -291,6 +291,26 @@ impl NativeView {
         Ok(attachment.map(|attachment| Self::from_attachment(id, attachment, window, cx)))
     }
 
+    pub(super) fn hosting(
+        host: Rc<dyn crate::PlatformExternalSurface>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Self> {
+        let id = NativeViewId(window.next_native_view_id);
+        let attachment = unsafe {
+            window
+                .platform_window
+                .attach_native_view(id, host.native_view())
+        }
+        .context("this platform cannot show native views")?;
+        Ok(Self::from_attachment(
+            id,
+            Box::new((attachment, host)),
+            window,
+            cx,
+        ))
+    }
+
     fn from_attachment(
         id: NativeViewId,
         attachment: Box<dyn Any>,

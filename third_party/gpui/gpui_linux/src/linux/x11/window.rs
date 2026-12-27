@@ -1873,6 +1873,18 @@ impl PlatformWindow for X11Window {
             .unwrap_or_default()
     }
 
+    fn live_modifiers(&self) -> Modifiers {
+        get_reply(
+            || "X11 QueryPointer failed.",
+            self.0.xcb.query_pointer(self.0.x_window),
+        )
+        .log_err()
+        .map_or_else(
+            || self.modifiers(),
+            |reply| super::event::modifiers_from_state(reply.mask),
+        )
+    }
+
     fn capslock(&self) -> gpui::Capslock {
         self.0
             .state
@@ -2271,6 +2283,10 @@ impl PlatformWindow for X11Window {
         view: NonNull<c_void>,
     ) -> Option<Box<dyn std::any::Any>> {
         self.0.native_views.attach(id, view)
+    }
+
+    fn native_view_frame_shown(&self, id: gpui::NativeViewId) -> Option<bool> {
+        self.0.native_views.frame_shown(id)
     }
 
     fn leave_keys_to_pointer(&self, leaves: bool) {

@@ -53,6 +53,13 @@ impl Shell {
                 crate::window_roles::restack_utilities(&self.coordinator, cx);
             }
             ShellEffect::FocusWindow { window } => self.request_focus(window, None, cx),
+            ShellEffect::FocusWindowBehindWebApp { window } => {
+                if self.coordinator.gpui_window(&window).is_some()
+                    && crate::host_window::behind_an_engine_window(&self.coordinator, &window)
+                {
+                    self.request_focus(window, None, cx);
+                }
+            }
             ShellEffect::FocusWindowWithToken { window, token } => {
                 self.request_focus(window, Some(token), cx)
             }
@@ -169,7 +176,9 @@ impl Shell {
                     },
                 );
             }
-            ShellEffect::ComeForwardToAsk => self.come_forward_to_ask(None, cx),
+            ShellEffect::ComeForwardToAsk { window } => {
+                self.come_forward_to_ask(window.as_ref(), cx);
+            }
             ShellEffect::ConfirmQuitWithDownloads { count, attempt } => {
                 self.come_forward_to_ask(None, cx);
                 self.ask_about_quitting_with_downloads(count, attempt, cx);

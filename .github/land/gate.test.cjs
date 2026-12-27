@@ -1324,6 +1324,7 @@ const METADATA_SCRIPTS = {
     labels: [[metadataScript("gate", "land/gate", "labels")]],
     nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardGeneratedAt: process.env.BOARD_GENERATED_AT"), { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" }]],
   },
+  "land-tables.yml": { verify: [[metadataScript("tables", "land/engine-tables", "run")]] },
   "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]], "cla-comment": [[metadataScript("cla", "cla/cla", "run")]] },
   "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
   "vouch-check-pr.yml": { vouch: [[metadataScript("vouch", "vouch/vouch", "run")]] },
@@ -1427,7 +1428,7 @@ test("every job an event from a pull request, comment, issue, check or another r
     .filter((name) => /\.ya?ml$/.test(name))
     .map((file) => ({ file, doc: YAML.parse(fs.readFileSync(path.join(WORKFLOWS, file), "utf8")) }))
     .filter(({ doc }) => isPrivileged(doc));
-  for (const file of ["land.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
+  for (const file of ["land.yml", "land-tables.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
   assert.deepEqual(workflows.flatMap(({ file, doc }) => privilegeProblems(file, doc)), []);
   const vouchRules = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
   const permissions = {
@@ -1437,6 +1438,7 @@ test("every job an event from a pull request, comment, issue, check or another r
       labels: { issues: "write", contents: "read" },
       nudge: { actions: "write", contents: "read" },
     },
+    "land-tables.yml": { verify: { contents: "read", "pull-requests": "write" } },
     "cla.yml": { cla: { contents: "write", "pull-requests": "write" }, "cla-comment": { actions: "write", contents: "write", "pull-requests": "write" } },
     "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
     "vouch-check-pr.yml": { vouch: vouchRules },

@@ -1010,7 +1010,7 @@ pub fn platform() -> Platform {
     if let Some(platform) = PLATFORM_FOR_TESTS.with(std::cell::Cell::get) {
         return platform;
     }
-    Platform::current()
+    crate::platform::PlatformProfile::current().platform
 }
 
 pub fn maximized_for_buttons(platform: Platform, window: &Window) -> bool {

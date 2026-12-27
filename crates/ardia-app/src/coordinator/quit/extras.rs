@@ -26,7 +26,7 @@ impl AppCoordinator {
             drop(app);
             ended
         });
-        let ended = stops.ended_by(deadline) || self.extras_stop.left_running_by(deadline);
+        let ended = stops.ended_by(deadline) || self.extras_stop.finished_by(deadline);
         if !ended {
             log::warn!(
                 "the quit goes on while plugins, folder watchers or the control socket may still be stopping"
@@ -38,15 +38,21 @@ impl AppCoordinator {
     pub(crate) fn stop_extras_here(&self, deadline: Instant) -> bool {
         self.extras_stop.stop_by(deadline, || {
             during(Step::Extras, || {
-                crate::config_theme::stop();
+                let mut stops = Stops::new();
+                crate::config_theme::stop(&mut stops);
                 let scripts = self.user_scripts.lock().take();
                 if let Some(scripts) = scripts {
-                    scripts.stop();
+                    scripts.stop_for_quit(&mut stops);
+                }
+                let following = self.omnibox_cache.lock().take();
+                if let Some((changes, suggestions)) = following {
+                    drop(changes);
+                    stops.wait_for(suggestions);
                 }
                 let plugins_ended = self.retire_plugins_v3_by(deadline);
                 self.plugin_ui.disconnect();
                 let socket_ended = self.stop_control_socket_by(deadline);
-                plugins_ended && socket_ended
+                plugins_ended && socket_ended && stops.ended_by(deadline)
             })
         })
     }

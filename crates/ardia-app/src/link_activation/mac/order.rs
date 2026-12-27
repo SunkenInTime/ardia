@@ -203,7 +203,9 @@ fn raise_front_window_in(app: &AnyObject, placed: &[Retained<AnyObject>], pickin
     let Some(picked) = pick_key(has_key, &described) else {
         return;
     };
-    let _: () = unsafe { msg_send![&*candidates[picked], makeKeyAndOrderFront: sender] };
+    ardia_engine::macos::platform::show_in_front_with_keyboard(ardia_engine::NativeWindowHandle(
+        std::ptr::from_ref(&*candidates[picked]).cast_mut().cast(),
+    ));
     report(Kept::KeyRestored);
 }
 

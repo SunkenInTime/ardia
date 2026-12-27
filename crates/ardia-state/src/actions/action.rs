@@ -155,6 +155,11 @@ pub enum Action {
         window: WindowId,
         before: Option<TabId>,
     },
+    MoveTabsBehind {
+        tabs: Vec<TabId>,
+        window: WindowId,
+        before: Option<TabId>,
+    },
     SetPin {
         tab: TabId,
         pin: Option<TabPin>,

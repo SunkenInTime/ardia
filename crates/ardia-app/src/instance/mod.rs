@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ardia_engine::LinkActivation;
-use ardia_platform::OsKind;
+use ardia_state::platform::PlatformProfile;
 
 use crate::cli::LaunchConfig;
 
@@ -22,8 +22,6 @@ pub(crate) use platform::finish_queued;
 pub use platform::{claim_queued, discard_queued, enqueue, take_queued};
 #[cfg(unix)]
 pub use unix::SYSTEM_ALIASES;
-#[cfg(unix)]
-pub(crate) use unix::window as forward_window;
 #[cfg(all(test, windows))]
 pub(crate) use windows::forward_pipe_links;
 
@@ -216,18 +214,15 @@ pub fn hand_off_with(
     );
     let folder = config.data_dir.display();
     if config.startup.ipc {
-        #[cfg(unix)]
-        if OsKind::current().is_mac()
-            && let Some(window) = crate::launch_open::launch_window_switch(&config.switches)
-        {
-            return forward_window(config, window, wait, queue, &who).unwrap_or_else(|message| {
-                eprintln!("{message}");
-                1
-            });
+        if let Some(code) = platform::forward_launch_window(config, wait, queue, &who) {
+            return code;
         }
         let asked = config.open_urls.len();
         let mut deliveries = vec![LinkDelivery::Pending; asked];
-        let activation = if OsKind::current().is_linux() {
+        let activation = if PlatformProfile::current()
+            .capabilities
+            .launch_carries_an_activation_token()
+        {
             launch_activation(
                 config.background || config.switches.iter().any(|s| s == "--open-in-background"),
                 |key| std::env::var(key).ok(),
@@ -500,7 +495,7 @@ mod tests {
             .map(|line| crate::control_protocol::parse_request(line).unwrap());
         let first = requests.next().unwrap();
         assert_eq!(first.params, serde_json::json!({"url":"https://a/"}));
-        let expected = if OsKind::current().is_linux() {
+        let expected = if ardia_platform::OsKind::current().is_linux() {
             activation
         } else {
             LinkActivation::Normal

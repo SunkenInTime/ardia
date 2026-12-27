@@ -66,7 +66,7 @@ class DownloadCenter internal constructor(
                 val record = records.remove(identified.id) ?: return@collect
                 val outcome = identified.outcome
                 val done = when (outcome) {
-                    is DownloadOutcome.Finished -> record.copy(fileName = outcome.fileName, state = DownloadState.FINISHED, finishedMs = System.currentTimeMillis(), receivedBytes = maxOf(record.receivedBytes, record.expectedBytes ?: 0L))
+                    is DownloadOutcome.Finished -> record.copy(fileName = outcome.fileName, state = DownloadState.FINISHED, finishedMs = System.currentTimeMillis(), receivedBytes = outcome.bytes ?: maxOf(record.receivedBytes, record.expectedBytes ?: 0L), expectedBytes = outcome.bytes ?: record.expectedBytes)
                     is DownloadOutcome.Failed -> record.copy(state = DownloadState.FAILED, failure = outcome.reason.name, finishedMs = System.currentTimeMillis())
                 }
                 if (!outcome.isPrivate) put(done)

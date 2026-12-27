@@ -1,5 +1,6 @@
 use ardia_engine::{EngineTabId, PipState};
 use ardia_state::TabId;
+use ardia_state::platform::PlatformProfile;
 use ardia_ui::host_data::HostTopics;
 
 use super::MediaState;
@@ -74,7 +75,7 @@ impl AppCoordinator {
     }
 }
 
-const NATIVE_PIP_CAPTIONS: bool = ardia_platform::OsKind::current().is_mac();
+const NATIVE_PIP_CAPTIONS: bool = PlatformProfile::current().capabilities.pip_captions();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CaptionStyle {

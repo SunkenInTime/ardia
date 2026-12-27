@@ -154,6 +154,46 @@ fn a_move_reorders_or_crosses_windows_and_its_target_snapshot_carries_it_last() 
 }
 
 #[test]
+fn a_moved_tab_leaves_the_page_shown_in_its_new_window() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, engine, first) = world(true);
+    let shown = |window: &WindowId| {
+        let state = app.store().snapshot();
+        state.active_tab(window.as_str()).map(|tab| tab.id.clone())
+    };
+    let behind = new_tab(&app, &first, "https://behind.test/");
+    let front = new_tab(&app, &first, "https://front.test/");
+    let second = new_window(&app, "https://second.test/");
+    let reading = shown(&second).unwrap();
+    assert_eq!(shown(&first), Some(front.clone()));
+    let second_ew = app.engine_window(&second).unwrap();
+
+    for (request, moved) in [("b1", &behind), ("b2", &front)] {
+        let tab = engine_tab(&app, moved);
+        ask(
+            &app,
+            &engine,
+            move_tabs(request, vec![tab], second_ew, None),
+        );
+        assert_eq!(tab_ids(&app, &second).last(), Some(moved));
+        assert_eq!(shown(&second), Some(reading.clone()), "{request}");
+    }
+    let left = shown(&first).expect("the first window shows its next tab");
+    assert!(tab_ids(&app, &first).contains(&left));
+    assert!(failures_since(&engine, 0).is_empty());
+
+    act(
+        &app,
+        Action::MoveTabs {
+            tabs: vec![left.clone()],
+            window: second.clone(),
+            before: None,
+        },
+    );
+    assert_eq!(shown(&second), Some(left), "a move by hand shows the tab");
+}
+
+#[test]
 fn a_move_carries_a_whole_group_and_keeps_the_order_across_source_windows() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, first) = world(true);

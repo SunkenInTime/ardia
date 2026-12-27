@@ -10,13 +10,18 @@
 #include <cwctype>
 #include <string>
 
+#include "ardia/win/start_settled.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/win/win_util.h"
 #include "chrome/common/chrome_switches.h"
@@ -55,7 +60,7 @@ struct GuardState {
   bool owns_alive = false;
   HANDLE exiting = nullptr;
   std::wstring exiting_name;
-  bool settled = false;
+  StartSettled<> start_settled;
   LaunchGuardFacts facts;
 };
 
@@ -126,16 +131,25 @@ int ReadUnfinishedStarts(const std::wstring& path) {
   return value < 0 ? 0 : value;
 }
 
-void WriteUnfinishedStarts(const std::wstring& path, int value) {
+bool WriteUnfinishedStarts(const std::wstring& path, int value) {
   const std::wstring temp = path + L".tmp";
   FILE* file = nullptr;
   if (_wfopen_s(&file, temp.c_str(), L"wb") != 0 || !file) {
+    return false;
+  }
+  const bool printed = fprintf(file, "%d\n", value) > 0;
+  return fclose(file) == 0 && printed &&
+         ::MoveFileExW(temp.c_str(), path.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+}
+
+void SettleStart(const std::wstring& data_dir) {
+  if (data_dir.empty()) {
     return;
   }
-  fprintf(file, "%d\n", value);
-  fclose(file);
-  ::MoveFileExW(temp.c_str(), path.c_str(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+  State().start_settled.Finish([&data_dir] {
+    return WriteUnfinishedStarts(Joined(data_dir, kStartsFile), 0);
+  });
 }
 
 std::wstring Stamp() {
@@ -515,16 +529,16 @@ void ClearExiting() {
   state.exiting = nullptr;
 }
 
-void MarkStartSettled() {
-  GuardState& state = State();
-  if (state.settled) {
-    return;
-  }
-  state.settled = true;
-  const std::wstring data_dir = AppDataDirectory();
-  if (!data_dir.empty()) {
-    WriteUnfinishedStarts(Joined(data_dir, kStartsFile), 0);
-  }
+void MarkStartSettledBeforeQuit() {
+  SettleStart(AppDataDirectory());
+}
+
+void MarkStartSettledOnWorker() {
+  base::ThreadPool::PostTask(
+      FROM_HERE,
+      {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
+       base::TaskShutdownBehavior::BLOCK_SHUTDOWN},
+      base::BindOnce(&SettleStart, AppDataDirectory()));
 }
 
 const LaunchGuardFacts& GuardFacts() {

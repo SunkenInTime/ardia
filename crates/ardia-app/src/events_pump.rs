@@ -42,6 +42,7 @@ pub struct EngineFeed {
     ready: Mutex<Option<Ready>>,
     control: Arc<Mutex<crate::control_ops::offscreen::ControlIdle>>,
     pub(crate) clock: crate::clock::Clock,
+    program_in_front: app_links::ProgramInFront,
 }
 
 impl EngineFeed {
@@ -77,6 +78,7 @@ impl EngineFeed {
             ready: Mutex::new(None),
             control: control.clone(),
             clock,
+            program_in_front: app_links::ProgramInFront::default(),
         });
         feed.subscription.set_stamp(crate::counted::stamp);
         feed.subscription.set_tap(move |event| match event {
@@ -1393,6 +1395,9 @@ impl AppCoordinator {
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
+            EngineEvent::MenuCommand { command, .. } if command == "terminateRepeated" => {
+                self.show_open_quit_question();
+            }
             EngineEvent::MenuCommand { command, arg } if command == "terminateUnanswered" => {
                 self.engine_quit_unanswered(arg.as_deref());
                 ardia_telemetry::counts::count("system_quits_unanswered");
@@ -2618,6 +2623,7 @@ impl AppCoordinator {
         };
         self.bind_tab_seen(&state_tab, tab, state_window, &info, page);
         self.forget_new_tab_offer(tab);
+        self.come_forward_for_web_app_link(&state_tab, tab);
         if engine_new_tab {
             self.arrive_on_engine_new_tab(&state_tab, tab, &info, NewTabHome::Opening);
         } else {

@@ -21,6 +21,9 @@ pub enum ShellEffect {
     FocusWindow {
         window: WindowId,
     },
+    FocusWindowBehindWebApp {
+        window: WindowId,
+    },
     FocusWindowWithToken {
         window: WindowId,
         token: String,
@@ -58,7 +61,9 @@ pub enum ShellEffect {
     DismissQuitQuestion {
         attempt: u64,
     },
-    ComeForwardToAsk,
+    ComeForwardToAsk {
+        window: Option<WindowId>,
+    },
     PluginPageMenu(TabId),
     InstallMenu,
     Copy(String),

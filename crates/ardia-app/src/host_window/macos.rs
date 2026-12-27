@@ -276,6 +276,10 @@ pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<
     })
 }
 
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, _: &WindowId) -> bool {
+    coordinator.platform_focus_window().is_none() && crate::main_thread::mac::app_active()
+}
+
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {
     MainThreadMarker::new()?;
     unsafe {

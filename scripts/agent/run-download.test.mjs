@@ -32,7 +32,7 @@ case "$*" in
   "run download"*) ;;
   *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
-  *"actions/runs/5150 --jq"*) echo "completed success" ;;
+  *"actions/runs/5150 --jq"*) echo "completed \${FAKE_CONCLUSION:-success}" ;;
   *"actions/runs/5150/jobs"*) ;;
   *) exit 1 ;;
 esac
@@ -199,6 +199,45 @@ test("an artifact that downloads at once isn't fetched again, and one that doesn
   assert.doesNotMatch(good.stderr, /trying once more/);
   const missing = fetchArtifact('echo "no valid artifacts found to download" >&2; exit 1');
   assert.equal(missing.downloads.length, 1);
+});
+
+test("--no-download leaves the artifact on CI and prints what --download takes", notWindows, () => {
+  const kept = join(repo, "kept.txt");
+  writeFileSync(kept, "mine\n");
+  for (const [FAKE_CONCLUSION, code] of [["success", 0], ["failure", 1]]) {
+    for (const artifact of ["kept.txt", "never-made"]) {
+      const { status, stderr, downloads, dispatch } = agentRun({ FAKE_CONCLUSION }, "--artifact", artifact, "--no-download", "--", "true");
+      assert.equal(status, code, stderr);
+      assert.ok(dispatch.includes(`inputs[artifact]=${artifact} `), dispatch);
+      assert.deepEqual(downloads, []);
+      const nonce = dispatch.match(/inputs\[nonce\]=(\S+)/)[1];
+      assert.ok(stderr.includes(`--download 5150/agent-check-${nonce}\n`), stderr);
+      assert.equal(stderr.includes("artifact left on CI"), code === 0, stderr);
+    }
+  }
+  assert.equal(readFileSync(kept, "utf8"), "mine\n");
+  assert.equal(existsSync(join(repo, "never-made")), false);
+  rmSync(kept);
+});
+
+test("--no-download refuses to go without --artifact, or with --local or --host", notWindows, () => {
+  for (const [args, problem] of [
+    [["--no-download"], /--no-download .* needs --artifact PATH/],
+    [["--ci", "--no-download"], /--no-download .* needs --artifact PATH/],
+    [["--local", "--artifact", "sent", "--no-download"], /--no-download works only on CI/],
+    [["--host", "mini9", "--artifact", "sent", "--no-download"], /--no-download works only on CI/],
+  ]) {
+    const { status, stderr, dispatch } = agentRun(...args, "--", "true");
+    assert.equal(status, 64, `${args}: ${stderr}`);
+    assert.match(stderr, problem);
+    assert.equal(dispatch, undefined);
+  }
+});
+
+test("a built program that stays on CI doesn't need a Mac", notWindows, () => {
+  const build = ["--ci", "--artifact", "target/debug/ardia-app", "--", "cargo", "build", "-p", "ardia-app"];
+  assert.match(agentRun(...build).dispatch, /inputs\[runner\]=macos /);
+  assert.match(agentRun("--no-download", ...build).dispatch, /inputs\[runner\]=ubuntu /);
 });
 
 test("an edit of the same length as what was committed in the same second still reaches CI", notWindows, () => {

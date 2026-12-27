@@ -1,12 +1,13 @@
-use super::{FreshMarker, IdSource, NowSource, SyncJournal};
+use super::{FreshMarker, IdSource, SyncJournal};
 use crate::error::SyncError;
 use crate::folder::FolderError;
 use crate::host::{ChainStatus, Host};
 use crate::keys::{LOCAL_SCOPE_TAG, SyncKeys};
 use crate::store::{LocalFile, LocalStore};
 use crate::vault::{Vault, VaultError};
+use ardia_sync_merge::clocks::ClockSource;
 use ardia_sync_merge::scope::as_float;
-use ardia_sync_merge::{Listing, RecoveryRead, TransportError};
+use ardia_sync_merge::{Listing, Millis, RecoveryRead, TransportError};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -55,7 +56,7 @@ pub(super) struct EngineHost<'a> {
     pub(super) chain_seen: &'a Cell<bool>,
     pub(super) timed_out: Cell<bool>,
     pub(super) file_ids: &'a IdSource,
-    pub(super) now: &'a NowSource,
+    pub(super) clocks: &'a ClockSource,
 }
 
 impl EngineHost<'_> {
@@ -68,6 +69,10 @@ impl EngineHost<'_> {
 }
 
 impl Host for EngineHost<'_> {
+    fn passed_ms(&self) -> Millis {
+        (self.clocks)().passed
+    }
+
     fn chain_status(&self) -> ChainStatus {
         let Ok(entries) = self.vault.folder.list("") else {
             self.timed_out.set(true);
@@ -105,7 +110,7 @@ impl Host for EngineHost<'_> {
         not_after: Option<f64>,
     ) -> Result<Option<String>, TransportError> {
         let id = (self.file_ids)().map_err(|e| TransportError::Failed(e.to_string()))?;
-        let expired = || not_after.is_some_and(|limit| as_float((self.now)()) >= limit);
+        let expired = || not_after.is_some_and(|limit| as_float((self.clocks)().wall) >= limit);
         match self
             .vault
             .write_unless(scope, payload.as_bytes(), &id, &expired)

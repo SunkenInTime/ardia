@@ -13,6 +13,10 @@ doctest = false
 name = "window_zoom"
 harness = false
 
+[[test]]
+name = "question_keeps_keyboard"
+harness = false
+
 [features]
 default = ["gpui/default"]
 bench-support = ["gpui/bench-support", "gpui_apple/bench-support"]

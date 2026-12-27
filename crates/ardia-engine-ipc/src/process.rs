@@ -2,6 +2,11 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+use ardia_platform::process::ExitWatch;
 
 use crate::epoch::EngineEpoch;
 
@@ -9,7 +14,7 @@ use crate::epoch::EngineEpoch;
 #[cfg_attr(windows, path = "process/windows.rs")]
 mod platform;
 
-pub use platform::engine_side_channel;
+pub use platform::{engine_side_channel, handles};
 
 pub const EPOCH_ENV: &str = "ARDIA_ENGINE_EPOCH";
 pub const COMMAND_BUFFER_BYTES: usize = 16 * 1024;
@@ -36,9 +41,23 @@ pub struct EngineChannel {
     pub writer: Box<dyn Write + Send>,
 }
 
+fn unpark_this_thread_on_exit(watch: ExitWatch, exited: Arc<AtomicBool>) -> io::Result<()> {
+    let supervisor = thread::current();
+    thread::Builder::new()
+        .name("ardia-engine-exit".into())
+        .spawn(move || {
+            if let Err(error) = watch.wait() {
+                log::warn!("engine ipc: replacing an engine whose exit can't be watched: {error}");
+            }
+            exited.store(true, Ordering::Release);
+            supervisor.unpark();
+        })?;
+    Ok(())
+}
+
 pub struct EngineProcess {
     child: Child,
-    reaped: bool,
+    exited: Arc<AtomicBool>,
     torn_down: bool,
     tree: platform::Tree,
 }
@@ -55,12 +74,14 @@ impl EngineProcess {
             .env(EPOCH_ENV, epoch.get().to_string())
             .stderr(Stdio::inherit());
         let (child, tree, channel) = platform::spawn(command)?;
+        let exited = Arc::new(AtomicBool::new(false));
         let process = EngineProcess {
             child,
-            reaped: false,
+            exited: Arc::clone(&exited),
             torn_down: false,
             tree,
         };
+        unpark_this_thread_on_exit(ExitWatch::of(&process.child)?, exited)?;
         Ok((process, channel))
     }
 
@@ -68,25 +89,18 @@ impl EngineProcess {
         self.child.id()
     }
 
-    pub fn has_exited(&mut self) -> io::Result<bool> {
-        if self.reaped {
-            return Ok(true);
-        }
-        let exited = self.child.try_wait()?.is_some();
-        self.reaped = exited;
-        Ok(exited)
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::Acquire)
     }
 
     pub fn kill_tree(&mut self) -> io::Result<()> {
         if self.torn_down {
             return Ok(());
         }
-        let signalled = self.tree.signal(&mut self.child, self.reaped);
+        let signalled = self.tree.signal(&mut self.child);
         self.torn_down = true;
-        if !self.reaped {
-            self.child.wait()?;
-            self.reaped = true;
-        }
+        self.child.wait()?;
+        self.exited.store(true, Ordering::Release);
         signalled
     }
 }

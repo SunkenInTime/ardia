@@ -301,8 +301,11 @@ fn settle_focus(generation: u64, came: CameForward) {
         NextFocus::Leave => return,
         NextFocus::LittleArdia => {
             if let Some(little) = little {
-                let nothing: *const AnyObject = std::ptr::null();
-                let _: () = unsafe { msg_send![&*little, makeKeyAndOrderFront: nothing] };
+                ardia_engine::macos::platform::show_in_front_with_keyboard(
+                    ardia_engine::NativeWindowHandle(
+                        std::ptr::from_ref(&*little).cast_mut().cast(),
+                    ),
+                );
             }
             return;
         }
@@ -392,8 +395,9 @@ fn focus_browser_past_pip(ordered: &NSArray<AnyObject>, coordinator: &AppCoordin
     let browser = browsers[picked].clone();
     let consent = crate::counted::token();
     let generation = with(|watch| watch.command_watch);
-    let nothing: *const AnyObject = std::ptr::null();
-    let _: () = unsafe { msg_send![&*browser, makeKeyAndOrderFront: nothing] };
+    ardia_engine::macos::platform::show_in_front_with_keyboard(ardia_engine::NativeWindowHandle(
+        std::ptr::from_ref(&*browser).cast_mut().cast(),
+    ));
     let browser = objc2::rc::Weak::from_retained(&browser);
     main_after(RETURN_CHECK_SECONDS, move || {
         if with(|watch| watch.command_watch != generation) {

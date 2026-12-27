@@ -414,7 +414,9 @@ fn activate_for_drop(this: &AnyObject) {
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
         let window: *mut AnyObject = msg_send![this, window];
         if !window.is_null() {
-            let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+            super::keyboard_holder::show_in_front_with_keyboard(
+                &*window.cast::<objc2_app_kit::NSWindow>(),
+            );
         }
     }
 }

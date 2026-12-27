@@ -120,6 +120,28 @@ fn retire_history_file(
 }
 
 impl AppCoordinator {
+    pub(crate) fn tag_for_restore(&self, tab: &TabId, session: i32) {
+        let state = self.store().snapshot();
+        let Some(listed) = state.tab(tab.as_str()).filter(|tab| !tab.is_incognito()) else {
+            return;
+        };
+        let (Some(engine), Some(folder)) =
+            (self.engine(), self.service_profile_dir(&listed.profile_id))
+        else {
+            return;
+        };
+        let reply = engine.call_service(
+            "ac_tab_restore_tag",
+            &folder,
+            &json!({ "tab": session, "key": tab.as_str() }).to_string(),
+        );
+        self.spawn(async move {
+            if let Err(problem) = reply.await {
+                log::debug!("the page couldn't be tagged for reopening: {problem}");
+            }
+        });
+    }
+
     pub(crate) fn begin_restore(&self, tab: &TabId) -> u64 {
         let mut bridge = self.bridge.lock();
         bridge.next_restore += 1;

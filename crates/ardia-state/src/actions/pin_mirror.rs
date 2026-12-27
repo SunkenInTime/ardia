@@ -813,6 +813,10 @@ pub(crate) fn pins_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
 }
 
 impl Tx<'_> {
+    pub(super) fn tile_copy(&mut self, tile: &Tab, profile: &ProfileId) -> TabId {
+        self.copy_of(tile, &tile.window_id, profile, true)
+    }
+
     fn copy_of(&mut self, src: &Tab, window: &WindowId, profile: &ProfileId, tile: bool) -> TabId {
         let keep_page = super::pin_homes::keeps_last_page(&self.s.settings, src);
         let url = if tile && !keep_page {

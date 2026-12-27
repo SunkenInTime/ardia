@@ -101,6 +101,15 @@ impl Outcome {
             Outcome::Failed => "failed",
         }
     }
+
+    pub(crate) fn exit_code(self) -> u8 {
+        match self {
+            Outcome::Migrated | Outcome::MigratedWithSkips | Outcome::AlreadyMigrated | Outcome::NothingToMigrate => 0,
+            Outcome::Failed => 1,
+            Outcome::Refused => 2,
+            Outcome::Busy => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,12 +239,7 @@ impl Report {
     }
 
     pub fn exit_code(&self) -> u8 {
-        match self.outcome {
-            Outcome::Migrated | Outcome::MigratedWithSkips | Outcome::AlreadyMigrated | Outcome::NothingToMigrate => 0,
-            Outcome::Failed => 1,
-            Outcome::Refused => 2,
-            Outcome::Busy => 3,
-        }
+        self.outcome.exit_code()
     }
 }
 

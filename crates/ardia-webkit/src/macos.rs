@@ -81,6 +81,7 @@ pub mod context_menu {
 
 pub mod page {
     mod first_load;
+    mod fullscreen_retire;
     mod history_step;
     mod picture_queue;
     #[path = "macos/mod.rs"]

@@ -1,11 +1,15 @@
 id: engine-ipc-client-blocking
 language: rust
 severity: error
-message: "the engine IPC client runs on the UI thread and must never wait on the engine, a lock, a thread or a socket"
-note: "Use try_send, try_recv and atomics in EngineClient. Waiting belongs in the host's supervisor, reader and writer threads (crates/ardia-engine-ipc/src/host.rs), so a hung engine process can never stall a 120 Hz frame."
+message: "the engine IPC client and pool run on the UI thread and must never wait on the engine, a lock, a thread or a socket"
+note: "Use try_send, try_recv and atomics in EngineClient and EnginePool. Waiting belongs in the host's supervisor, reader and writer threads (crates/ardia-engine-ipc/src/host.rs) and in the pool's keeper threads (src/pool/keeper.rs), so a hung engine process can never stall a 120 Hz frame."
 files:
   - crates/ardia-engine-ipc/src/client.rs
   - crates/ardia-engine-ipc/src/client/**/*.rs
+  - crates/ardia-engine-ipc/src/pool.rs
+  - crates/ardia-engine-ipc/src/pool/plan.rs
+  - crates/ardia-engine/src/out_of_process.rs
+  - crates/ardia-engine/src/out_of_process/**/*.rs
 rule:
   any:
     - pattern: $R.recv()

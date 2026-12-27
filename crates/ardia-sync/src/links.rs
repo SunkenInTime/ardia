@@ -8,6 +8,7 @@ use ardia_state::actions::{Action, ProfilePatch};
 use ardia_state::ids::DEFAULT_PROFILE_ID;
 use ardia_state::sync::{ProfileLink, SyncDoc};
 use ardia_state::sync_engine::canonical;
+use ardia_state::sync_engine::clocks::Clocks;
 use ardia_state::sync_engine::scope::{ScopeState, SyncRecord, holds_back, pull_settled};
 use ardia_state::{BrowserState, ProfileId};
 use ardia_theme::{ProfileColor, ProfileTheme};
@@ -206,9 +207,10 @@ pub fn shared_data_chain(
 }
 
 mod setup_wait;
+pub use setup_wait::follow_before_saving;
 use setup_wait::{follow_clock, move_setup, pairing_overdue};
 
-pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, now: i64) {
+pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, clocks: Clocks) {
     if !scopes.contains_key(APP_SCOPE) {
         let state = ScopeState {
             await_remote: doc.joining.then_some(true),
@@ -217,8 +219,8 @@ pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, now: i64) {
         scopes.insert(APP_SCOPE.to_owned(), state);
     }
     if let Some(app) = scopes.get_mut(APP_SCOPE) {
-        follow_clock(doc, app, now);
-        if doc.joining && pairing_overdue(doc, app, now) {
+        follow_clock(doc, app, clocks);
+        if doc.joining && pairing_overdue(doc, app, clocks) {
             app.await_remote = None;
         }
     }
@@ -230,18 +232,18 @@ pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, now: i64) {
     }
 }
 
-pub fn ready_to_pair(doc: &SyncDoc, app: &ScopeState, now: i64) -> bool {
+pub fn ready_to_pair(doc: &SyncDoc, app: &ScopeState, clocks: Clocks) -> bool {
     if app.waits_for_lost_files() {
         return false;
     }
-    if !doc.joining || pairing_overdue(doc, app, now) {
+    if !doc.joining || pairing_overdue(doc, app, clocks) {
         return true;
     }
     let synced = app
         .visible(PROFILE)
         .values()
         .any(|v| profile_record(Some(v)).is_some());
-    synced && !holds_back(app, app.waits_now(now), PAIRING_WAIT_MS)
+    synced && !holds_back(app, app.waits_now(clocks), PAIRING_WAIT_MS)
 }
 
 fn new_sync_id() -> String {

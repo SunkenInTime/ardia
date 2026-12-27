@@ -28,6 +28,8 @@ namespace {
 constexpr char kTabHistoryDir[] = "Ardia Tab History";
 constexpr char kTabHistoryCleared[] = "Ardia Tab History Cleared";
 constexpr char kTabHistoryUncleared[] = "Ardia Tab History Uncleared";
+constexpr size_t kMarkerBytes = 64;
+constexpr size_t kNoteBytes = 2 * kMarkerBytes;
 
 struct KnownTabHistory {
   std::string generation;
@@ -49,32 +51,56 @@ KnownTabHistory* LatestTabHistory(const base::FilePath& dir,
 }
 
 struct SavedClear {
-  bool finished() const { return note.empty() || note == marker; }
+  bool counts() const {
+    return note.empty() || note == marker ||
+           (!marker.empty() &&
+            (written || (replaced && *replaced != marker)));
+  }
   std::string marker;
+  bool leftovers = false;
   std::string note;
+  bool written = false;
+  std::optional<std::string> replaced;
 };
+
+std::string Trimmed(const std::string& text) {
+  return std::string(base::TrimWhitespaceASCII(text, base::TRIM_ALL));
+}
 
 bool IsMissing(const base::FilePath& path) {
   return base::File(path, base::File::FLAG_OPEN | base::File::FLAG_READ)
              .error_details() == base::File::FILE_ERROR_NOT_FOUND;
 }
 
-std::optional<std::string> ReadTabHistoryFile(const base::FilePath& path) {
-  std::string generation;
-  if (!base::ReadFileToStringWithMaxSize(path, &generation, 64) &&
+std::optional<std::string> ReadTabHistoryFile(const base::FilePath& path,
+                                              size_t most) {
+  std::string text;
+  if (!base::ReadFileToStringWithMaxSize(path, &text, most) &&
       !IsMissing(path)) {
     return std::nullopt;
   }
-  return std::string(base::TrimWhitespaceASCII(generation, base::TRIM_ALL));
+  return text;
 }
 
 std::optional<SavedClear> ReadSavedClear(TabHistoryPaths paths) {
-  std::optional<std::string> marker = ReadTabHistoryFile(paths.marker);
-  std::optional<std::string> note = ReadTabHistoryFile(paths.note);
+  const std::optional<std::string> marker =
+      ReadTabHistoryFile(paths.marker, kMarkerBytes);
+  const std::optional<std::string> note =
+      ReadTabHistoryFile(paths.note, kNoteBytes);
   if (!marker || !note) {
     return std::nullopt;
   }
-  return SavedClear{std::move(*marker), std::move(*note)};
+  SavedClear saved;
+  saved.marker = Trimmed(*marker);
+  saved.leftovers = saved.marker != *marker;
+  const size_t line = note->find("\n=");
+  saved.note = Trimmed(note->substr(0, line));
+  if (line == std::string::npos) {
+    saved.written = saved.note != *note;
+  } else {
+    saved.replaced = Trimmed(note->substr(line + 2));
+  }
+  return saved;
 }
 
 bool ReplaceTabHistoryFile(const base::FilePath& path,
@@ -107,12 +133,26 @@ ClearProgress ClearTabHistoryFiles(TabHistoryPaths paths,
   if (IsMissing(paths.profile)) {
     return {true, true};
   }
-  bool deleted = true;
-  if (!clear.marked) {
-    const bool noted = ReplaceTabHistoryFile(paths.note, clear.generation);
-    deleted = ReplaceTabHistoryFile(paths.marker, clear.generation) && noted;
+  bool marked = clear.marked;
+  if (!marked) {
+    const std::optional<std::string> marker =
+        ReadTabHistoryFile(paths.marker, kMarkerBytes);
+    ReplaceTabHistoryFile(paths.note,
+                          marker ? clear.generation + "\n=" + Trimmed(*marker)
+                                 : clear.generation);
+    ReplaceTabHistoryFile(paths.marker, clear.generation + "\n");
+    const std::optional<SavedClear> saved = ReadSavedClear(paths);
+    marked = saved && saved->counts() && saved->marker == clear.generation;
   }
-  const bool marked = deleted;
+  if (marked &&
+      !ReplaceTabHistoryFile(paths.note, clear.generation + "\n")) {
+    const std::optional<std::string> marker =
+        ReadTabHistoryFile(paths.marker, kMarkerBytes);
+    if (marker && Trimmed(*marker) != *marker) {
+      base::DeleteFile(paths.note);
+    }
+  }
+  bool deleted = true;
   base::FileEnumerator files(paths.files, false, base::FileEnumerator::FILES,
                              base::FilePath::StringType(),
                              base::FileEnumerator::FolderSearchPolicy::MATCH_ONLY,
@@ -126,10 +166,11 @@ ClearProgress ClearTabHistoryFiles(TabHistoryPaths paths,
     }
   }
   const base::File::Error error = files.GetError();
-  return {marked, deleted &&
+  return {marked, marked && deleted &&
                       (error == base::File::FILE_OK ||
                        error == base::File::FILE_ERROR_NOT_FOUND) &&
-                      base::DeleteFile(paths.note)};
+                      base::DeleteFile(paths.note) &&
+                      ReplaceTabHistoryFile(paths.marker, clear.generation)};
 }
 
 void AfterTabHistoryWait(base::TimeDelta wait,
@@ -230,11 +271,11 @@ void LoadTabHistoryGeneration(base::FilePath dir, base::TimeDelta wait) {
               return AfterTabHistoryWait(
                   wait, base::BindOnce(&LoadTabHistoryGeneration, dir));
             }
-            if (!saved->finished()) {
+            if (!saved->counts()) {
               return ClearTabHistory(dir);
             }
             KnownTabHistories()[dir] = {saved->marker, true};
-            if (!saved->note.empty()) {
+            if (saved->leftovers || !saved->note.empty()) {
               FinishClearingTabHistory(dir, saved->marker, base::TimeDelta());
             }
           },

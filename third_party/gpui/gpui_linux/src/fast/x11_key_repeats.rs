@@ -430,7 +430,11 @@ mod tests {
             assert_eq!(repeats.repeat(&newer), Yes);
             assert_eq!(repeats.repeat(&key(470, as_of.wrapping_sub(1))), No);
             repeats.forget_dispatched();
-            assert_eq!(repeats.repeat(&older), Yes, "a long wait wraps the sequence");
+            assert_eq!(
+                repeats.repeat(&older),
+                Yes,
+                "a long wait wraps the sequence"
+            );
         }
     }
 }

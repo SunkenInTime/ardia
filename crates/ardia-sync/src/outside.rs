@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
+use ardia_state::sync_engine::clocks::{ClockSource, Clocks};
 use ardia_state::sync_engine::sync_core::SyncKeys;
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
@@ -27,6 +28,7 @@ pub struct EngineOutside {
     data_dir: PathBuf,
     active: Mutex<Active>,
     unreachable: Mutex<HashSet<String>>,
+    clocks: Mutex<ClockSource>,
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -50,7 +52,21 @@ impl EngineOutside {
             data_dir: data_dir.to_path_buf(),
             active: Mutex::new(Active::default()),
             unreachable: Mutex::default(),
+            clocks: Mutex::new(Arc::new(Clocks::read)),
         }
+    }
+
+    pub fn clock_source(&self) -> ClockSource {
+        self.clocks.lock().clone()
+    }
+
+    pub fn clocks(&self) -> Clocks {
+        self.clock_source()()
+    }
+
+    #[cfg(test)]
+    pub fn run_on(&self, clocks: ClockSource) {
+        *self.clocks.lock() = clocks;
     }
 
     pub fn using(&self, device: Option<&str>, folder: Option<&str>) {

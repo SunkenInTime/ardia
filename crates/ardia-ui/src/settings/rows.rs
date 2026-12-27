@@ -149,7 +149,6 @@ pub enum Control {
 pub enum When {
     Always,
     Unavailable,
-    MacOnly,
     Sidebar,
     TopTabs,
     GlassAvailable,
@@ -208,6 +207,7 @@ pub struct System {
     pub official_ai: bool,
     pub desktop: DesktopCapabilities,
     pub top_tabs: Option<bool>,
+    pub search_controlled: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,7 +257,6 @@ impl Row {
     pub fn available_in(&self, system: &System) -> bool {
         match self.when {
             When::Unavailable => false,
-            When::MacOnly => ardia_state::platform::Platform::current().is_mac(),
             When::GlassAvailable | When::Glass => crate::look::liquid_glass_available(),
             When::WebKitOffered | When::AutomaticEngine | When::WebKitInUse => system.webkit,
             When::NotDefaultBrowser => system.default_browser.is_some(),
@@ -320,7 +319,6 @@ impl Row {
         match self.when {
             When::Always
             | When::Unavailable
-            | When::MacOnly
             | When::GlassAvailable
             | When::WebKitOffered
             | When::LoginItems
@@ -364,10 +362,7 @@ impl Row {
             When::SharedDownloads => !settings.separate_download_folders,
             When::KeptSites => settings.memory_saver || settings.busy_tab_warnings,
             When::MemorySaver => settings.memory_saver,
-            When::ExtensionSearch => settings
-                .extension_search_engines
-                .iter()
-                .any(|e| e.is_default),
+            When::ExtensionSearch => system.search_controlled == Some(true),
             When::SeparateDownloads => settings.separate_download_folders,
             When::Calendar => system.calendar,
             When::TabHoverMenu => settings.show_tab_hover_menu,
@@ -378,7 +373,10 @@ impl Row {
     }
 }
 
-use super::platform_rows::{ADDRESS_BAR_ACTION, AUTO_UPDATE_EXPLAINS, MAC_ONLY};
+use super::platform_rows::{
+    ADDRESS_BAR_ACTION, APP_LINKS, AUTO_UPDATE_EXPLAINS, MIDDLE_CLICK, PIP_CAPTIONS,
+    VIDEO_UPSCALING,
+};
 pub use super::platform_rows::{
     APP_ICON_PLACES, AUTO_UPDATE_TITLE, DesktopCapabilities, keys_for, shown_keys,
 };
@@ -891,25 +889,25 @@ pub const ROWS: &[Row] = &[
     row("tabs.videoUpscaling", Tabs, "Media", "Video upscaling", Toggle("videoUpscaling"))
         .says("Sharpens low-resolution video in the tab you're watching, on Apple silicon.")
         .keys("super resolution sharpen video quality")
-        .when(When::MacOnly, ""),
+        .when(VIDEO_UPSCALING, ""),
     row("tabs.pipCaptions", Tabs, "Picture in Picture captions", "Preview", Control::Custom(C::CaptionPreview))
         .keys("pip captions subtitles closed captions preview reset defaults")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionSize", Tabs, "Picture in Picture captions", "Text size", Control::Custom(C::CaptionSize))
         .keys("pip captions subtitles closed captions font size scale")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionOpacity", Tabs, "Picture in Picture captions", "Background opacity", Control::Custom(C::CaptionOpacity))
         .keys("pip captions subtitles closed captions transparency background")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionWeight", Tabs, "Picture in Picture captions", "Text weight", Segmented("pipCaptionWeight", &[("regular", "Regular"), ("medium", "Medium"), ("bold", "Bold")]))
         .keys("pip captions subtitles closed captions font weight bold")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionPosition", Tabs, "Picture in Picture captions", "Position", Segmented("pipCaptionPosition", &[("top", "Top"), ("bottom", "Bottom")]))
         .keys("pip captions subtitles closed captions placement top bottom")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionLines", Tabs, "Picture in Picture captions", "Maximum lines", Control::Custom(C::CaptionLines))
         .keys("pip captions subtitles closed captions line limit")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     command_bar::TABS_NEW_TAB_OPENS,
     command_bar::TABS_NEW_TAB_URL,
     row("tabs.newTabPosition", Tabs, "New tabs", "Add new tabs", Control::Custom(C::NewTabPosition))
@@ -943,7 +941,7 @@ pub const ROWS: &[Row] = &[
     row("tabs.openLinksInApps", Tabs, "Links", "Open links in installed apps", Toggle("openLinksInApps"))
         .says("Links to a site you installed as an app open in that app.")
         .keys("installed app pwa web app open links target blank new tab external links site installed")
-        .when(MAC_ONLY, ""),
+        .when(APP_LINKS, ""),
     little_ardia::OPENS_NEW_TAB_LINKS,
     little_ardia::SHORTCUT_FROM_ANY_APP,
     little_ardia::STAYS_ON_TOP,
@@ -1174,7 +1172,7 @@ pub const ROWS: &[Row] = &[
     row("shortcuts.middleClickAutoscroll", Shortcuts, "Clicks", "Middle-click autoscroll", Toggle("middleClickAutoscroll"))
         .explains("Press the middle button on a page, then move the pointer to scroll. Click to stop. Takes effect after you quit and reopen Ardia.")
         .keys("autoscroll auto scroll middle click middle button wheel click scroll pan panning windows linux firefox")
-        .when(MAC_ONLY, ""),
+        .when(MIDDLE_CLICK, ""),
     row("advanced.commandScrollZoom", Advanced, "Browsing", "Zoom pages with ⌘-scroll", Toggle("commandScrollZoom"))
         .says("Sites that use ⌘-scroll themselves, like maps, still get it.")
         .keys("scroll wheel mouse wheel command scroll cmd scroll ctrl scroll mouse zoom wheel zoom accidental zoom page zoom pinch bettermouse"),
@@ -1723,11 +1721,13 @@ mod tests {
                 keep_on_top: true,
             },
             top_tabs: None,
+            search_controlled: None,
         }
     }
 
     fn linux_system() -> System {
         System {
+            default_browser: Some(false),
             app_icons: true,
             sync_on: true,
             updater: true,
@@ -1739,6 +1739,7 @@ mod tests {
 
     fn windows_system() -> System {
         System {
+            default_browser: Some(false),
             app_icons: true,
             sync_on: true,
             updater: true,
@@ -1891,11 +1892,29 @@ mod tests {
     }
 
     #[test]
+    fn default_browser_is_shown_and_found_only_when_another_browser_is_default() {
+        let settings = Settings::default();
+        let browser = row("general.defaultBrowser");
+        for mut system in [mac_system(), linux_system(), windows_system()] {
+            assert!(browser.shown_in(&settings, &system));
+            assert!(found_by_title(browser, &settings, &system));
+
+            system.default_browser = Some(true);
+            assert!(!browser.shown_in(&settings, &system));
+            assert!(!found_by_title(browser, &settings, &system));
+
+            system.default_browser = None;
+            assert!(!browser.available_in(&system));
+            assert!(!browser.shown_in(&settings, &system));
+            assert!(!found_by_title(browser, &settings, &system));
+        }
+    }
+
+    #[test]
     fn rows_for_mac_only_system_features_leave_linux_and_windows() {
         let settings = Settings::default();
         let mac = mac_system();
         for id in [
-            "general.defaultBrowser",
             "general.openAtLogin",
             "tabs.littleArdiaShortcutFromAnyApp",
             "tabs.tabReorderHaptics",

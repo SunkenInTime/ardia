@@ -156,6 +156,35 @@ test("a test file runs only when a command names it, discovers it or enters its 
   assert.ok(runs("python3 -m unittest scripts/tool/test_tool.py", "import unittest\n"));
 });
 
+test("a Python test runs in a loop only while the loop reaches its file", () => {
+  const path = "scripts/tool/test_tool.py";
+  const runs = (...lines) => testFilesNothingRuns(fixture({ [path]: "import unittest\n", ".github/workflows/a.yml": step(`|\n${lines.map((line) => `          ${line}`).join("\n")}`) })).length === 0;
+  const each = 'python3 -m unittest "$file" -v > "$logs/$name.txt" 2>&1 &';
+  const array = "files=(scripts/tool/test_*.py)";
+  assert.ok(runs("for file in scripts/tool/test_*.py; do", each, "done"));
+  assert.ok(runs(`for file in scripts/other/test_*.py ${path}; do ${each.slice(0, -2)}; done`));
+  assert.ok(runs(array, "pids=()", 'for file in "${files[@]}"; do', "name=${file##*/}", each, "done"));
+  assert.ok(runs(array, 'for file in "${files[@]}"; do', "for i in 1 2; do", "true", "done", each, "done"));
+  assert.ok(!runs(each), "nothing sets the name");
+  assert.ok(!runs("for file in scripts/tool/check_*.py; do", each, "done"));
+  assert.ok(!runs("for file in scripts/test_*.py; do", each, "done"));
+  assert.ok(!runs("for other in scripts/tool/test_*.py; do", each, "done"));
+  assert.ok(!runs("for file in scripts/tool/test_*.py; do", "true", "done", each), "after the loop only the last file is left");
+  assert.ok(!runs("for file in scripts/tool/test_*.py; do", 'python3 -m py_compile "$file"', "done"));
+  assert.ok(!runs('for file in "${files[@]}"; do', each, "done"), "nothing fills the array");
+  assert.ok(!runs(array, "files=()", 'for file in "${files[@]}"; do', each, "done"), "the array is emptied again");
+  assert.ok(!runs('for file in "$@"; do', each, "done"));
+});
+
+test("the engine series check's own tests count only while its loop runs them", () => {
+  const workflow = ".github/workflows/engine-series.yml";
+  const own = [...repo.files].filter((path) => /^scripts\/engine\/tests\/test_\w+\.py$/.test(path));
+  const lost = newOrphans(changed(workflow, (text) => text.replace('python3 -m unittest "$file"', 'cat "$file"')));
+  assert.ok(own.length >= 7);
+  assert.deepEqual(own.filter((path) => !lost.includes(path)), ["scripts/engine/tests/test_patch_lifecycle_check.py"], "conventions.yml runs this one, too");
+  assert.deepEqual(lost.filter((path) => path.endsWith("/harness.cc")).length, 2);
+});
+
 test("a Node or shell test runs only when a pull request reaches a command that names it", () => {
   const node = "apps/tool/test/thing.test.ts";
   const shell = "apps/tool/thing.test.sh";

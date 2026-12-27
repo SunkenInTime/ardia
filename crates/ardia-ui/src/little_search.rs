@@ -15,7 +15,7 @@ use crate::host::UiHost;
 use crate::look::{Look, ui_font};
 use crate::omnibox::labels::{clip_row_text, suggestion_labels};
 use crate::omnibox::provider_queries::{
-    discover_providers, query_engine, query_providers, window_profile,
+    discover_providers, query_engine, query_providers, window_profile, window_search_engine,
 };
 use crate::omnibox::{
     CommandPanel, Disposition, IndexReady, Outcome, PanelKey, PanelRequest, SUGGESTION_LIMIT,
@@ -27,6 +27,8 @@ use crate::primitives::suggestion;
 use crate::primitives::text_input::{AcceptCompletion, Backspace, InputEvent, TextInput};
 use crate::scale::px;
 use crate::window::opening_display::OpeningDisplay;
+
+pub(crate) mod own_shortcut;
 
 pub const WINDOW_ID: &str = "little-ardia-search";
 pub const WINDOW_TITLE: &str = "Search with Little Ardia";
@@ -334,7 +336,7 @@ impl LittleSearchView {
                 cx.notify();
             }
             InputEvent::Submit(kind) => {
-                let engine = self.state.default_search_engine();
+                let engine = window_search_engine(&self.state, &self.window_id);
                 let outcome = self.panel.submit_in_place(*kind, &engine, cx);
                 self.run_outcome(outcome, window, cx);
             }
@@ -353,7 +355,7 @@ impl LittleSearchView {
             return;
         }
         let state = Arc::clone(&self.state);
-        let engine = state.default_search_engine();
+        let engine = window_search_engine(&state, &self.window_id);
         let now = ardia_state::store::now_ms();
         let last = self.panel.result.items.len().saturating_sub(1);
         let outcome = match key {
@@ -401,7 +403,7 @@ impl LittleSearchView {
         if self.dismissed {
             return;
         }
-        let engine = self.state.default_search_engine();
+        let engine = window_search_engine(&self.state, &self.window_id);
         let outcome = self
             .panel
             .choose(Some(index), Disposition::Current, &engine, cx);
@@ -567,7 +569,7 @@ impl Render for LittleSearchView {
         div()
             .id("little-search")
             .debug_selector(|| "little-search".into())
-            .key_context("LittleArdiaSearch")
+            .map(|root| own_shortcut::listen(root, cx))
             .capture_action(cx.listener(|this, _: &AcceptCompletion, window, cx| {
                 cx.stop_propagation();
                 this.handle_key(PanelKey::Tab, window, cx);

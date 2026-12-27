@@ -555,6 +555,23 @@ fn teardown_from_another_scope_clears_only_the_servers_own_scope() {
 }
 
 #[test]
+fn a_socket_told_to_stop_accepting_serves_nobody_before_it_is_taken_down() {
+    let dir = crate::test_folders::tempdir().expect("dir");
+    let folder = private_folder(&dir, "data");
+    let socket = folder.join("ArdiaControl.sock");
+    let app = control_app(&folder, "ipc-stop-accepting");
+    let server = ControlServer::start(socket.clone(), &app).expect("a server");
+    drop(std::os::unix::net::UnixStream::connect(&socket).expect("it accepts"));
+    server.stop_accepting();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "it still accepts");
+        std::thread::yield_now();
+    }
+    assert!(!server.healthy());
+}
+
+#[test]
 fn a_quit_leaves_a_control_socket_behind_that_is_still_stopping_at_the_limit() {
     use std::time::{Duration, Instant};
     let owner = crate::control_scope::ControlScope::fresh();

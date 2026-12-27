@@ -256,23 +256,25 @@ The bullets below that name the React Native app describe what it did, for an up
   `app start failed: <reason>`, and quits from inside the run loop, so the process exits 0. It used to call
   `QuitApp()` before the run loop and CHECK-crash at `browser_process_impl.cc:1959` with nothing on screen (#2044).
   The app hands back its reason through `ArdiaAppStartFailure`.
-- A start that crashes or fails before it has run for 15 s counts as unfinished (`launch-starts.txt` in the data
-  folder; a quit before then counts as finished). After two unfinished starts in a row, the next one moves the
-  state Ardia restores at launch (`session.json`, `launch-look.json`, `switches-cache.json`, `bookmarks-cache.json`)
-  to `Recovery\<date-time>` in the data folder, deletes Chromium's graphics caches (`GrShaderCache`,
-  `GraphiteDawnCache`, `ShaderCache`, `GPUPersistentCache` and the profile's `GPUCache`, `DawnGraphiteCache`,
-  `DawnWebGPUCache`: a relaunch differs from a first run in what the first session wrote there), and says so once it
-  has opened, so a profile that crashes Ardia at every start opens again on its own. The app then copies the newest
-  set-aside `session.json` back and opens it with its tabs unloaded (`crates/ardia-state/src/launch_rescue.rs`), since
-  Task Manager or a power cut counts as an unfinished start too. It notes the folder it tried in `launch-rescue.json`
-  first, and forgets it once a start has settled. If the guard fires again before that, the app opens empty, so a session
-  that crashes Ardia every time gets an empty start after at most four crashes. When Windows asks before a sign-out, the
-  app saves and then renames `launch-starts.txt` to `launch-starts-before-sign-out.txt` (`launch_rescue::SignOut`): the
-  guard reads a missing file as 0, so that start doesn't count. If the sign-out is cancelled, the file gets its name back,
-  unless the guard has written a new one because the start has finished meanwhile (#14549). Nothing in `Recovery` is changed or
-  deleted. The other three files are caches or looks that Ardia rebuilds, so they stay there. Chromium's profile (bookmarks,
-  history, passwords, cookies) isn't touched. #2097's recording (the app gone about 4 s after its window appears, at
-  every launch after onboarding) is that shape; the launch log now kept in `Logs` says what ended it.
+- A start that crashes or fails before it has run for 15 s counts as unfinished (`launch-starts.txt` in the data folder;
+  a quit before then counts as finished). The 15 s run on the main thread, so a start that hangs doesn't count as
+  finished, but a worker writes the file. A quit writes it itself, or waits for the worker's write (`start_settled.h`).
+  After two unfinished starts in a row, the next one moves the state Ardia restores at launch (`session.json`,
+  `launch-look.json`, `switches-cache.json`, `bookmarks-cache.json`) to `Recovery\<date-time>` in the data folder,
+  deletes Chromium's graphics caches (`GrShaderCache`, `GraphiteDawnCache`, `ShaderCache`, `GPUPersistentCache` and the
+  profile's `GPUCache`, `DawnGraphiteCache`, `DawnWebGPUCache`: a relaunch differs from a first run in what the first
+  session wrote there), and says so once it has opened, so a profile that crashes Ardia at every start opens again on
+  its own. The app then copies the newest set-aside `session.json` back and opens it with its tabs unloaded
+  (`crates/ardia-state/src/launch_rescue.rs`), since Task Manager or a power cut counts as an unfinished start too. It
+  notes the folder it tried in `launch-rescue.json` first, and forgets it once a start has settled. If the guard fires
+  again before that, the app opens empty, so a session that crashes Ardia every time gets an empty start after at most
+  four crashes. When Windows asks before a sign-out, the app saves and then renames `launch-starts.txt` to
+  `launch-starts-before-sign-out.txt` (`launch_rescue::SignOut`): the guard reads a missing file as 0, so that start
+  doesn't count. If the sign-out is cancelled, the file gets its name back, unless the guard has written a new one
+  because the start has finished meanwhile (#14549). Nothing in `Recovery` is changed or deleted. The other three files
+  are caches or looks that Ardia rebuilds, so they stay there. Chromium's profile (bookmarks, history, passwords,
+  cookies) isn't touched. #2097's recording (the app gone about 4 s after its window appears, at every launch after
+  onboarding) is that shape; the launch log now kept in `Logs` says what ended it.
 - **Crash reports.** The GPUI app reads `<profile>\Crashpad\reports`, where the profile is the one the engine reports (`crates/ardia-telemetry/src/native_crash/dump_folder.rs`), and nothing when `BREAKPAD_DUMP_LOCATION` is set or `host.info` doesn't say `crashesStayInProfile` (#13317). The module and `.ts` files below served the retired shell. `ArdiaApp.crashReports(since)` lists the minidumps Chromium's crash handler (Crashpad) wrote after
   `since` (milliseconds), so the telemetry owner's native-crash report (`reportNativeCrashes`, the same consent as the
   Mac and Linux) can name what ended a run on the next launch. It used to answer an empty list, so a Windows crash left

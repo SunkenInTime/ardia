@@ -572,10 +572,10 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
     theme
 }
 
-pub fn stop() {
+pub(crate) fn stop(stops: &mut crate::quit_stops::Stops) {
     let current = CURRENT.lock().take();
     if let Some(theme) = current {
-        theme.stop();
+        theme.stop_for_quit(stops);
     }
 }
 
@@ -716,10 +716,15 @@ mod tests {
             || reading.load(Ordering::SeqCst),
             "the config folder's change being read",
         );
-        theme.stop();
+        let mut stops = crate::quit_stops::Stops::new();
+        theme.stop_for_quit(&mut stops);
         assert!(
             reading.load(Ordering::SeqCst),
             "stopping waited for the folder's reader"
+        );
+        assert!(
+            !stops.ended_by(std::time::Instant::now()),
+            "a quit counts the folder's reader as ended"
         );
         let _ = release.send(());
         let deadline = std::time::Instant::now() + Duration::from_secs(20);

@@ -296,8 +296,14 @@ pub fn custom_engines_from(engines: &[CustomSearchEngine]) -> Vec<CustomSearchEn
         .collect()
 }
 
+const EXTENSION_ENGINE: &str = "extension:";
+
 pub fn extension_engine_id(extension_id: &str) -> String {
-    format!("extension:{extension_id}")
+    format!("{EXTENSION_ENGINE}{extension_id}")
+}
+
+pub fn is_extension_engine_id(id: &str) -> bool {
+    id.starts_with(EXTENSION_ENGINE)
 }
 
 pub fn all_engines(

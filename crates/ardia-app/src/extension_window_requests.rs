@@ -200,13 +200,13 @@ impl AppCoordinator {
             }
         }
         for (_, arriving) in sources {
-            self.act_for_extension(Action::MoveTabs {
+            self.act_for_extension(Action::MoveTabsBehind {
                 tabs: arriving,
                 window: window.clone(),
                 before: before.clone(),
             })?;
         }
-        self.act_for_extension(Action::MoveTabs {
+        self.act_for_extension(Action::MoveTabsBehind {
             tabs: tabs.to_vec(),
             window: window.clone(),
             before,

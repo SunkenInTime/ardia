@@ -1,18 +1,23 @@
 pub use desktop::DesktopSystem as PlatformSystem;
 
-const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
-const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+use crate::system_setup::{DefaultRequest, SystemCalls, confirm_default_while};
 
 pub(crate) fn confirmed_default(calls: &PlatformSystem) -> bool {
-    use crate::system_setup::SystemCalls;
-    let started = std::time::Instant::now();
-    while started.elapsed() < CONFIRM_WAIT {
-        if calls.is_default_browser() {
-            return true;
-        }
-        std::thread::sleep(CONFIRM_EVERY);
+    confirm_default_while(|| calls.is_default_browser(), &|| true, std::thread::sleep)
+}
+
+pub(crate) fn set_default_from_settings() -> DefaultRequest {
+    if desktop::open_default_apps() {
+        DefaultRequest::Started(Some(|waiting| {
+            confirm_default_while(
+                || PlatformSystem.is_default_browser(),
+                waiting,
+                std::thread::park_timeout,
+            )
+        }))
+    } else {
+        DefaultRequest::Failed
     }
-    false
 }
 
 pub mod desktop {
@@ -86,6 +91,25 @@ pub mod desktop {
         String::from_utf16(&text[..end]).ok()
     }
 
+    pub(super) fn open_default_apps() -> bool {
+        let open = wide("open");
+        let page = wide(WINDOWS_DEFAULT_APPS);
+        let shown = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                open.as_ptr(),
+                page.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (shown as isize) <= 32 {
+            log::warn!("[system] Windows' Default Apps settings didn't open");
+        }
+        (shown as isize) > 32
+    }
+
     pub struct DesktopSystem;
 
     impl SystemCalls for DesktopSystem {
@@ -97,21 +121,7 @@ pub mod desktop {
         }
 
         fn set_default_browser(&self) -> bool {
-            let open = wide("open");
-            let page = wide(WINDOWS_DEFAULT_APPS);
-            let shown = unsafe {
-                ShellExecuteW(
-                    std::ptr::null_mut(),
-                    open.as_ptr(),
-                    page.as_ptr(),
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            if (shown as isize) <= 32 {
-                log::warn!("[system] Windows' Default Apps settings didn't open");
-            }
+            open_default_apps();
             self.is_default_browser()
         }
 

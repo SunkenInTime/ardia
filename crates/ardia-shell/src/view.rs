@@ -315,7 +315,7 @@ impl FailureInks {
     }
 }
 
-fn color(role: RgbaColor) -> Hsla {
+pub(crate) fn color(role: RgbaColor) -> Hsla {
     Hsla::from(gpui::Rgba {
         r: role.r,
         g: role.g,

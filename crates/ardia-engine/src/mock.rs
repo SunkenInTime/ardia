@@ -505,7 +505,7 @@ impl MockBrowserEngine {
         self.set_service_handler("ac_downloads_list", |_, _| Ok(json!({ "downloads": [] })));
         self.set_service_handler("ac_extensions_list", |_, _| Ok(json!({ "extensions": [] })));
         self.set_service_handler("ac_search_engines_list", |_, _| {
-            Ok(json!({ "list": { "engines": [] } }))
+            Ok(json!({ "engines": [] }))
         });
     }
 

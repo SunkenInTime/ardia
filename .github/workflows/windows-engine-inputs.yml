@@ -153,6 +153,8 @@ jobs:
           launch_cc page-theme-cc scripts/windows/engine/tests/page_theme_test.cc "$RUNNER_TEMP/page_theme_test"
           launch_cc launch-features-cc scripts/windows/engine/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
           launch_cc start-failure-cc scripts/windows/engine/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
+          launch start-settled-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_start_settled.py
+          launch_cc start-settled-cc scripts/windows/engine/tests/start_settled_test.cc "$RUNNER_TEMP/start_settled_test"
           launch_cc cli-control-file-policy-cc scripts/windows/engine/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
           launch test-log-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_test_log.py
           launch launch-defaults-test python3 -m unittest discover -s engine/ardiacore/tests

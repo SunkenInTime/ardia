@@ -9,8 +9,10 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 
 #include "ardia/desktop/ac_desktop_extension_view.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
@@ -51,7 +53,8 @@ namespace ardia_win {
 
 class Host : public TabStripModelObserver,
              public BrowserCollectionObserver,
-             public ui::EventHandler {
+             public ui::EventHandler,
+             public ardia::desktop::DesktopExtensionWindowsDelegate {
  public:
   Host(const Host&) = delete;
   Host& operator=(const Host&) = delete;
@@ -85,6 +88,7 @@ class Host : public TabStripModelObserver,
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
   void HoldPagePlace(HWND window, WINDOWPOS& change);
   void PageMoved(HWND window, const WINDOWPOS& change);
+  void PageActivationChanged();
   void PageDestroyed(HWND window);
   bool OpenAsOffer(BrowserWindowInterface* browser,
                    WindowOpenDisposition disposition,
@@ -105,6 +109,18 @@ class Host : public TabStripModelObserver,
   void OnKeyEvent(ui::KeyEvent* event) override;
   void OnMouseEvent(ui::MouseEvent* event) override;
   void OnTouchEvent(ui::TouchEvent* event) override;
+
+  bool HostsBrowser(const BrowserWindowInterface* browser) const override;
+  uint64_t ParentOfBrowser(const BrowserWindowInterface* browser) const override;
+  content::WebContents* TabWithKey(const std::string& key) const override;
+  std::string KeyOfTab(int tab_id) const override;
+  std::optional<std::string> DesktopNameOf(Profile* profile) const override;
+  gfx::Rect WindowBounds(uint64_t app_window,
+                         const gfx::Size& described) const override;
+  uint64_t WindowWithFocus() const override;
+  void EmitToApp(std::string_view topic, base::DictValue payload) override;
+  BrowserWindowInterface* OpenEmptyPage(uint64_t app_window,
+                                        Profile* profile) override;
 
  private:
   friend class base::NoDestructor<Host>;
@@ -226,6 +242,7 @@ class Host : public TabStripModelObserver,
   std::map<std::string, HostedExtensionView> extension_views_;
   std::map<HWND, Browser*> extension_view_browsers_;
   ardia::desktop::DesktopHostCore core_;
+  ardia::desktop::DesktopExtensionWindows extension_windows_{*this};
   std::map<Profile*, std::string> profile_names_;
   std::set<HWND> parents_;
   std::set<HWND> attached_windows_;

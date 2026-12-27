@@ -217,6 +217,11 @@ UI
   Don't end the wait on `isLoading` or the address: both can change while the load still waits. Pass every load `WebTab`
   starts through `requested(_:)`, except the one `repairHistory` asks for and refuses. The site can still get the
   request (#15686).
+- WebKit can lose the page it kept for Back or Forward, through low memory or cleared website data, and then never shows
+  it (#17340). `LostStepWatch` goes to the same entry once more when an allowed step hasn't started after 3 seconds, or
+  its data arrived and it isn't shown a second later. A step within the page never starts either: its new address ends
+  the watch. A swipe or the page's own Back doesn't name its entry, so a second try needs an address that is in the
+  history once. A lost page always has `isLoading` true.
 - After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.

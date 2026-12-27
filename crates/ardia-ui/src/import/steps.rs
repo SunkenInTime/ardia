@@ -322,19 +322,6 @@ pub fn safari_body(view: &ImportWindowView, access: bool, error: Option<&str>) -
         .into_any_element()
 }
 
-pub fn unlock_copy(service: &str, browser_name: &str, many: bool) -> (String, String) {
-    unlock_copy_on(crate::platform_copy::PLATFORM, service, browser_name, many)
-}
-
-pub fn unlock_copy_on(
-    platform: crate::platform_copy::Platform,
-    service: &str,
-    browser_name: &str,
-    many: bool,
-) -> (String, String) {
-    crate::platform_copy::import_unlock_copy(platform, APP, service, browser_name, many)
-}
-
 pub fn unlock_body(
     view: &ImportWindowView,
     browser_id: &str,
@@ -344,7 +331,8 @@ pub fn unlock_body(
     error: Option<&str>,
 ) -> gpui::AnyElement {
     let p = view.look.p;
-    let (lead, detail) = unlock_copy(service, browser_name, many);
+    let (lead, detail) =
+        crate::platform_copy::current_import_unlock_copy(APP, service, browser_name, many);
     div()
         .debug_selector(|| "import-unlock".into())
         .child(title_block(

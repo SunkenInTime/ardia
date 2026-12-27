@@ -84,6 +84,7 @@ match_wildcard_for_single_variants = "deny"
 ardia-theme = { path = "crates/ardia-theme" }
 ardia-state = { path = "crates/ardia-state" }
 ardia-engine = { path = "crates/ardia-engine" }
+ardia-engine-ipc = { path = "crates/ardia-engine-ipc" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
 ardia-flight-recorder = { path = "crates/ardia-flight-recorder" }

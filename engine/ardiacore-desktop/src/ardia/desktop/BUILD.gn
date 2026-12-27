@@ -73,6 +73,8 @@ source_set("host") {
     "ac_desktop_engine_ops.h",
     "ac_desktop_extension_view.cc",
     "ac_desktop_extension_view.h",
+    "ac_desktop_extension_windows.cc",
+    "ac_desktop_extension_windows.h",
     "ac_desktop_host_core.cc",
     "ac_desktop_host_core.h",
     "ac_desktop_page_in_use.cc",

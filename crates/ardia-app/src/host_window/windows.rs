@@ -16,13 +16,14 @@ use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow,
 };
 
 use crate::coordinator::AppCoordinator;
 use crate::host_window::windows_frame::{WindowBorderOffset, client_pixels};
-use crate::host_window::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE, state_geometry};
+use crate::host_window::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE};
 use crate::platform::gpui_window_handle;
 
 const FIRST_ROUNDED_BUILD: u32 = 22000;
@@ -99,6 +100,31 @@ pub fn native_handle(coordinator: &AppCoordinator, window: &WindowId) -> Option<
     let handle = coordinator.registered_app_window(window)?;
     let hwnd: HWND = handle.as_ptr();
     (unsafe { IsWindow(hwnd) != 0 }).then_some(handle)
+}
+
+fn state_geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry> {
+    let state = coordinator.store().snapshot();
+    let row = state.window(window.as_str())?;
+    let frame = row
+        .frame
+        .map(|frame| LogicalRect::new(frame.x, frame.y, frame.width, frame.height))
+        .unwrap_or_default();
+    let full_screen = row.full_screen.is_some();
+    let page_full_screen = state.fullscreen_tab(window.as_str()).is_some();
+    let zoomed = !full_screen && row.maximized;
+    let key = coordinator.platform_focus_window().as_ref() == Some(window);
+    let flags = WindowStateFlags::EMPTY
+        .with(WindowStateFlag::Zoomed, zoomed)
+        .with(WindowStateFlag::FullScreen, full_screen)
+        .with(WindowStateFlag::PageFullScreen, page_full_screen)
+        .with(WindowStateFlag::Visible, true)
+        .with(WindowStateFlag::ShownOnScreen, true)
+        .with(WindowStateFlag::Key, key);
+    Some(WindowGeometry {
+        frame,
+        flags,
+        display: None,
+    })
 }
 
 pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry> {
@@ -223,6 +249,13 @@ pub fn set_zoomed(
 
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     geometry(coordinator, window).map(|geometry| geometry.is_key())
+}
+
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+    process == std::process::id()
+        && geometry(coordinator, window).is_some_and(|geometry| geometry.is_miniaturized())
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {

@@ -140,7 +140,8 @@ class SuggestionFetch : public ProfileObserver {
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = url;
     request->method = "GET";
-    request->credentials_mode = network::mojom::CredentialsMode::kOmit;
+    request->credentials_mode =
+        network::mojom::CredentialsMode::kOmitBug_775438_Workaround;
     request->redirect_mode = network::mojom::RedirectMode::kError;
     request->load_flags = net::LOAD_DISABLE_CACHE;
     loader_ = network::SimpleURLLoader::Create(std::move(request),

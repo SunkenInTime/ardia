@@ -1,6 +1,6 @@
 --- a/components/remote_cocoa/app_shim/bridged_content_view.h
 +++ b/components/remote_cocoa/app_shim/bridged_content_view.h
-@@ -71,6 +71,13 @@
+@@ -71,6 +71,14 @@
  // ends.
  @property(assign, nonatomic) BOOL deferInputContextActivation;
  
@@ -10,6 +10,7 @@
 +// the points it covers reach its views and assistive technologies see its
 +// tree rather than the widget's views underneath.
 +@property(weak, nonatomic) NSView* ardiaEmbeddedView;
++- (NSView*)ardiaEmbeddedSubview;
 +
  // Initialize the NSView -> views::View bridge. |viewToHost| must be non-NULL.
  - (instancetype)initWithBridge:(remote_cocoa::NativeWidgetNSWindowBridge*)bridge
@@ -72,3 +73,34 @@
  - (id)accessibilityFocusedUIElement {
    // This function should almost-never be called because when |self| is the
    // first responder for the key NSWindow, NativeWidgetMacNSWindowHost's
+--- a/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
++++ b/components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm
+@@ -958,7 +958,8 @@
+ 
+   DCHECK(wants_to_be_visible_);
+ 
+-  if (!ca_transaction_sync_suppressed_) {
++  if (!ca_transaction_sync_suppressed_ &&
++      ![bridged_view_ ardiaEmbeddedSubview]) {
+     if (base::FeatureList::IsEnabled(
+             ::features::kAlphaInsteadOfCATransaction)) {
+       // If the window isn't visible and a compositor frame for the window size
+@@ -1917,7 +1918,7 @@
+   if (ca_transaction_sync_suppressed_) {
+     return false;
+   }
+-  if (!bridged_view_) {
++  if (!bridged_view_ || [bridged_view_ ardiaEmbeddedSubview]) {
+     return false;
+   }
+   if (content_dip_size_.IsEmpty()) {
+@@ -2359,7 +2360,8 @@
+   CheckAndNotifyZoomedStateChanged();
+   CheckAndNotifyAllWorkspacesStateChanged();
+ 
+-  if (content_resized && window_.visible && !ca_transaction_sync_suppressed_) {
++  if (content_resized && window_.visible && !ca_transaction_sync_suppressed_ &&
++      ![bridged_view_ ardiaEmbeddedSubview]) {
+     if (!base::FeatureList::IsEnabled(::features::kAsyncLiveResize)) {
+       ui::CATransactionCoordinator::Get().Synchronize();
+     }

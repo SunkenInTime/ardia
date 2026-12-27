@@ -11,10 +11,24 @@ use windows_sys::Win32::System::JobObjects::{
 
 use super::EngineChannel;
 
-pub(super) struct Tree(Job);
+#[path = "windows/handles.rs"]
+pub mod handles;
+#[path = "windows/pipes.rs"]
+mod pipes;
+
+const PIPE_ENV: &str = "ARDIA_ENGINE_PIPE";
+
+pub(super) struct Tree {
+    job: Job,
+    gates: pipes::Gates,
+}
 
 pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Tree, EngineChannel)> {
-    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let pipes = pipes::ShellPipes::create()?;
+    command
+        .env(PIPE_ENV, pipes.name.as_str())
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit());
     let job = Job::new()?;
     let mut child = command.spawn()?;
     if let Err(error) = job.assign(&child) {
@@ -22,38 +36,25 @@ pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Tree, EngineChan
         let _ = child.wait();
         return Err(error);
     }
-    let (Some(writer), Some(reader)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(io::Error::other("engine process has no stdio pipes"));
-    };
-    Ok((
-        child,
-        Tree(job),
-        EngineChannel {
-            reader: Box::new(reader),
-            writer: Box::new(writer),
-        },
-    ))
+    let (channel, gates) = pipes.for_engine(child.id());
+    Ok((child, Tree { job, gates }, channel))
 }
 
 pub fn engine_side_channel() -> io::Result<EngineChannel> {
-    Ok(EngineChannel {
-        reader: Box::new(io::stdin()),
-        writer: Box::new(io::stdout()),
-    })
+    let name = std::env::var(PIPE_ENV)
+        .map_err(|_| io::Error::other(format!("{PIPE_ENV} must name the shell's pipe")))?;
+    pipes::PipeName::given(name).engine_end()
 }
 
 impl Tree {
-    pub(super) fn signal(&self, child: &mut Child, reaped: bool) -> io::Result<()> {
-        if self.0.terminate() {
-            return Ok(());
-        }
-        match child.kill() {
-            Ok(()) => Ok(()),
-            Err(_) if reaped => Ok(()),
-            Err(error) => Err(error),
-        }
+    pub(super) fn signal(&self, child: &mut Child) -> io::Result<()> {
+        let ended = if self.job.terminate() {
+            Ok(())
+        } else {
+            child.kill()
+        };
+        self.gates.release_threads_waiting_for_the_engine();
+        ended
     }
 }
 

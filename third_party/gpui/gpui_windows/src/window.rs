@@ -1004,18 +1004,24 @@ impl PlatformWindow for WindowsWindow {
             return;
         }
 
-        let hwnd = self.0.hwnd;
+        let this = Rc::downgrade(&self.0);
         self.0
             .executor
             .spawn(async move {
+                let Some(this) = this.upgrade() else {
+                    return;
+                };
+                if this.state.fast_teardown.closed() || this.hwnd == unsafe { GetActiveWindow() } {
+                    return;
+                }
                 let info = FLASHWINFO {
                     cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
-                    hwnd,
+                    hwnd: this.hwnd,
                     dwFlags: FLASHW_ALL,
                     uCount: 1,
                     dwTimeout: 0,
                 };
-                unsafe { FlashWindowEx(&info).ok().log_err() };
+                let _ = unsafe { FlashWindowEx(&info) };
             })
             .detach();
     }
@@ -1051,6 +1057,7 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
+        let background_appearance = crate::fast::backdrop::drawn_appearance(background_appearance);
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;
 
@@ -1085,6 +1092,9 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn minimize(&self) {
+        if self.state.fast_teardown.closed() {
+            return;
+        }
         unsafe { ShowWindowAsync(self.0.hwnd, SW_MINIMIZE).ok().log_err() };
     }
 
@@ -1095,11 +1105,17 @@ impl PlatformWindow for WindowsWindow {
                     && !self.state.is_maximized()
                     && !IsIconic(self.0.hwnd).as_bool()
                 {
-                    let hwnd = self.0.hwnd;
+                    let this = Rc::downgrade(&self.0);
                     self.0
                         .executor
                         .spawn(async move {
-                            crate::fast::unfocused_open::maximize_without_activating(hwnd)
+                            let Some(this) = this.upgrade() else {
+                                return;
+                            };
+                            if this.state.fast_teardown.closed() {
+                                return;
+                            }
+                            crate::fast::unfocused_open::maximize_without_activating(this.hwnd)
                                 .log_err();
                         })
                         .detach();
@@ -1283,6 +1299,10 @@ impl PlatformWindow for WindowsWindow {
         view: std::ptr::NonNull<std::ffi::c_void>,
     ) -> Option<Box<dyn std::any::Any>> {
         self.native_views.attach(&self.0, id, view)
+    }
+
+    fn new_external_surface(&self) -> Result<Rc<dyn PlatformExternalSurface>> {
+        Ok(Rc::new(crate::external_surface::CompositionHost::new()?))
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {

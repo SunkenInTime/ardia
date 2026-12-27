@@ -53,6 +53,7 @@ class DownloadOpenerTest {
     internal class SlowMedia : ContentProvider() {
         val files = linkedMapOf("report.pdf" to 7L, "photo.jpg" to 8L)
         val added = mutableMapOf<String, Long>()
+        val sizes = mutableMapOf<String, Long>()
         val askedFrom = java.util.concurrent.CopyOnWriteArrayList<Thread>()
         val asked = CountDownLatch(1)
 
@@ -83,7 +84,7 @@ class DownloadOpenerTest {
             waits()
             val found = MatrixCursor(projection!!)
             for ((name, id) in files) {
-                if (wanted == null || wanted == name) found.addRow(arrayOf(id, name, added[name] ?: 0L))
+                if (wanted == null || wanted == name) found.addRow(arrayOf<Any?>(id, name, added[name] ?: 0L, sizes[name]))
             }
             return found
         }
@@ -279,6 +280,26 @@ class DownloadOpenerTest {
         assertEquals("22", opensAs(right, listOf(right, old)))
         media.files -= "report (1).pdf"
         assertNull("one right after the other", opensAs(old, listOf(right, old)))
+    }
+
+    @Test
+    fun aRestoredFileOpensFromTheRowThatHasItsSize() {
+        media.answer.countDown()
+        val old = downloaded("report.pdf", 100, 110).copy(expectedBytes = 7, receivedBytes = 7)
+        val new = downloaded("report.pdf", 500, 510).copy(expectedBytes = 9, receivedBytes = 9)
+        stored("report.pdf", 20, addedSeconds = 501)
+        showList()
+        assertEquals("without a size the time decides", "20", opensAs(new, listOf(new, old)))
+        assertNull(opensAs(old, listOf(new, old)))
+        media.sizes["report.pdf"] = 7
+        assertEquals("20", opensAs(old, listOf(new, old)))
+        assertNull("the older download's file", opensAs(new, listOf(new, old)))
+        val unsure = new.copy(expectedBytes = null)
+        assertEquals("a size that may be wrong leaves it to the time", "20", opensAs(unsure, listOf(unsure, old)))
+        assertNull(opensAs(old, listOf(unsure, old)))
+        media.sizes["report.pdf"] = 9
+        assertEquals("20", opensAs(new, listOf(new, old)))
+        assertNull("the newer download's file", opensAs(old, listOf(new, old)))
     }
 
     @Test

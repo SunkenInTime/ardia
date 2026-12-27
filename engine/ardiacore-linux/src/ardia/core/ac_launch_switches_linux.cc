@@ -24,6 +24,7 @@
 #include "base/path_service.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"  // nogncheck
 #include "chrome/common/chrome_switches.h"
 #include "content/public/common/content_switches.h"
 
@@ -477,6 +478,9 @@ void InitializeLinuxLaunchConfig() {
             .value_or(""));
     return;
   }
+  if (OutOfProcessEngine()) {
+    ardia::ipc::HoldShellSocket();
+  }
   auto* command = base::CommandLine::ForCurrentProcess();
   AppLaunchArgs() =
       linux_app::LaunchArgsFromProgram(original_args, command->argv().front());
@@ -508,8 +512,9 @@ void InitializeLinuxLaunchConfig() {
         command->GetSwitchValueASCII(std::string(linux_app::kShellSwitch));
     struct stat library_stat = {};
     launch_env.library_exists =
-        ::stat(library_path.value().c_str(), &library_stat) == 0 &&
-        S_ISREG(library_stat.st_mode);
+        OutOfProcessEngine() ||
+        (::stat(library_path.value().c_str(), &library_stat) == 0 &&
+         S_ISREG(library_stat.st_mode));
     if (linux_app::ShouldLoadAppLibrary(launch_env)) {
       AppLibraryStorage().active = true;
       AppLibraryStorage().path = library_path;
@@ -522,7 +527,9 @@ void InitializeLinuxLaunchConfig() {
       command->AppendSwitch(switches::kHideCrashRestoreBubble);
       command->AppendSwitch("keep-old-history");
       const auto data_dir = linux_app::ResolveAppDataDir(
-          cli_data_dir,
+          OutOfProcessEngine() && cli_data_dir.empty()
+              ? command->GetSwitchValueNative(switches::kUserDataDir)
+              : cli_data_dir,
           environment->GetVar("ARDIA_DATA_DIR").value_or(""),
           environment->GetVar("XDG_DATA_HOME").value_or(""),
           environment->GetVar("HOME").value_or(""));
@@ -596,6 +603,10 @@ void InitializeLinuxLaunchConfig() {
 
 bool BackgroundInstance() {
   return CommandLine().HasSwitch(kBackgroundSwitch);
+}
+
+bool OutOfProcessEngine() {
+  return CommandLine().HasSwitch(kOutOfProcessEngineSwitch);
 }
 
 bool LinuxPrivateClipboard() {

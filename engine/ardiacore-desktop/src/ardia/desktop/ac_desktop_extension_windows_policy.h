@@ -113,6 +113,10 @@ class Membership {
   std::set<WindowKey> reserved_;
 };
 
+inline bool HasFocus(uint64_t app_window, uint64_t holder, bool app_says) {
+  return holder == 0 ? app_says : app_window == holder;
+}
+
 inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {
   return opener_window != kNoWindow && opener_window == wanted_window;
 }
@@ -288,6 +292,33 @@ inline std::vector<size_t> LongestIncreasingRun(const std::vector<int>& values) 
   }
   std::reverse(run.begin(), run.end());
   return run;
+}
+
+inline void KeepClosingWindows(const Snapshot& before,
+                               const std::set<int>& closing_tabs,
+                               Snapshot& after) {
+  for (const WindowState& window : before.windows) {
+    if (after.Find(window.id)) {
+      continue;
+    }
+    WindowState leaving = window;
+    std::erase_if(leaving.tabs, [&closing_tabs, &after](int tab) {
+      return !closing_tabs.contains(tab) ||
+             after.Locate(tab).first != kNoWindow;
+    });
+    if (!leaving.tabs.empty()) {
+      after.windows.push_back(std::move(leaving));
+    }
+  }
+}
+
+enum class Removal { kWaiting, kDone, kRefused };
+
+inline Removal RemovalState(bool open, bool announced, bool expired) {
+  if (!open && (!announced || expired)) {
+    return Removal::kDone;
+  }
+  return expired ? Removal::kRefused : Removal::kWaiting;
 }
 
 inline std::vector<Event> Diff(const Snapshot& before,

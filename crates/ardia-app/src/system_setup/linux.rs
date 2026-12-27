@@ -1,7 +1,16 @@
+use crate::system_setup::DefaultRequest;
 pub use desktop::DesktopSystem as PlatformSystem;
 
 pub(crate) fn confirmed_default(_calls: &PlatformSystem) -> bool {
     false
+}
+
+pub(crate) fn set_default_from_settings() -> DefaultRequest {
+    if desktop::set_default() {
+        DefaultRequest::Started(None)
+    } else {
+        DefaultRequest::Failed
+    }
 }
 
 pub mod desktop {
@@ -77,6 +86,14 @@ pub mod desktop {
         desktop_id(std::env::var("FLATPAK_ID").ok().as_deref())
     }
 
+    pub(super) fn set_default() -> bool {
+        let set = xdg_settings(&["set", "default-web-browser", &own_id()]).is_some();
+        if !set {
+            log::warn!("[system] xdg-settings couldn't set Ardia as the default browser");
+        }
+        set
+    }
+
     pub struct DesktopSystem;
 
     impl SystemCalls for DesktopSystem {
@@ -90,8 +107,7 @@ pub mod desktop {
         }
 
         fn set_default_browser(&self) -> bool {
-            xdg_settings(&["set", "default-web-browser", &own_id()]).is_some()
-                && self.is_default_browser()
+            set_default() && self.is_default_browser()
         }
 
         fn in_dock(&self) -> Option<bool> {

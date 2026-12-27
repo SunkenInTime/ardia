@@ -1,4 +1,4 @@
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -9,6 +9,26 @@ pub(crate) struct Stops {
     ended: Sender<()>,
     waiting: Receiver<()>,
     asked: usize,
+    others: Vec<Ends>,
+}
+
+#[derive(Clone)]
+pub(crate) struct StillRuns {
+    _until_dropped: Sender<()>,
+}
+
+pub(crate) struct Ends(Receiver<()>);
+
+pub(crate) fn one_that_runs() -> (StillRuns, Ends) {
+    let (_until_dropped, ends) = channel();
+    (StillRuns { _until_dropped }, Ends(ends))
+}
+
+impl Ends {
+    pub(crate) fn by(&self, deadline: Instant) -> bool {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.0.recv_timeout(left) == Err(RecvTimeoutError::Disconnected)
+    }
 }
 
 impl Stops {
@@ -18,6 +38,7 @@ impl Stops {
             ended,
             waiting,
             asked: 0,
+            others: Vec::new(),
         }
     }
 
@@ -48,33 +69,49 @@ impl Stops {
         }
     }
 
+    pub(crate) fn wait_for(&mut self, one: Ends) {
+        self.others.push(one);
+    }
+
     pub(crate) fn ended_by(self, deadline: Instant) -> bool {
         drop(self.ended);
-        (0..self.asked).all(|_| {
+        let stopped = (0..self.asked).all(|_| {
             let left = deadline.saturating_duration_since(Instant::now());
             self.waiting.recv_timeout(left).is_ok()
-        })
+        });
+        stopped && self.others.iter().all(|one| one.by(deadline))
     }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Stopped {
+    #[default]
+    NotYet,
+    LeftRunning,
+    Everything,
 }
 
 #[derive(Default)]
 pub(crate) struct OneStopAtATime {
-    left_running: Mutex<bool>,
+    stopped: Mutex<Stopped>,
 }
 
 impl OneStopAtATime {
     pub(crate) fn stop_by(&self, deadline: Instant, stop: impl FnOnce() -> bool) -> bool {
-        let Some(mut left_running) = self.left_running.try_lock_until(deadline) else {
+        let Some(mut stopped) = self.stopped.try_lock_until(deadline) else {
             return false;
         };
-        let before = std::mem::replace(&mut *left_running, true);
-        let ended = stop();
-        *left_running = before || !ended;
-        !*left_running
+        let before = std::mem::replace(&mut *stopped, Stopped::LeftRunning);
+        let ended = stop() && before != Stopped::LeftRunning;
+        if ended {
+            *stopped = Stopped::Everything;
+        }
+        ended
     }
 
-    pub(crate) fn left_running_by(&self, deadline: Instant) -> bool {
-        self.stop_by(deadline, || false)
+    pub(crate) fn finished_by(&self, deadline: Instant) -> bool {
+        let stopped = self.stopped.try_lock_until(deadline);
+        stopped.is_some_and(|stopped| *stopped == Stopped::Everything)
     }
 }
 
@@ -194,14 +231,86 @@ mod tests {
                 })
             });
             began.recv().unwrap();
-            assert!(!one.left_running_by(Instant::now()), "no time left");
+            assert!(!one.finished_by(Instant::now()), "no time left");
             finish.send(()).unwrap();
-            assert!(!one.left_running_by(Instant::now() + Duration::from_secs(60)));
+            assert!(one.finished_by(Instant::now() + Duration::from_secs(60)));
             assert!(
                 saved.load(Ordering::Acquire),
                 "it left before the save was done"
             );
         });
+    }
+
+    #[test]
+    fn looking_at_a_stop_that_never_started_changes_nothing() {
+        let one = OneStopAtATime::default();
+        assert!(!one.finished_by(Instant::now()), "nothing was stopped yet");
+        assert!(one.stop_by(Instant::now(), || true));
+        assert!(one.finished_by(Instant::now()));
+        assert!(!one.stop_by(Instant::now(), || false));
+        assert!(!one.finished_by(Instant::now()));
+        assert!(!one.stop_by(Instant::now(), || true), "what is left stays");
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Work {
+        EndsBefore,
+        PanicsBefore,
+        EndsAfter,
+    }
+
+    #[test]
+    fn nothing_counts_as_ended_while_work_that_was_under_way_still_runs() {
+        use Work::{EndsAfter, EndsBefore, PanicsBefore};
+        let works = [EndsBefore, PanicsBefore, EndsAfter];
+        for how in STOPS {
+            for count in 0..=4 {
+                for pick in 0..works.len().pow(count) {
+                    let mut stops = Stops::new();
+                    let mut late = Vec::new();
+                    let picked: Vec<_> = (0..count)
+                        .map(|at| works[pick / works.len().pow(at) % works.len()])
+                        .collect();
+                    for pair in picked.chunks(2) {
+                        let (runs, ends) = one_that_runs();
+                        stops.wait_for(ends);
+                        for work in pair {
+                            let runs = runs.clone();
+                            match work {
+                                EndsBefore => drop(runs),
+                                EndsAfter => late.push(runs),
+                                PanicsBefore => {
+                                    let _ = catch_unwind(AssertUnwindSafe(move || {
+                                        let _runs = runs;
+                                        resume_unwind(Box::new("work that panics"));
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    let runs = AtomicBool::new(true);
+                    let stop = Arc::new(runs);
+                    let stopping = Arc::clone(&stop);
+                    stops.ask(
+                        move || stop_service(how, &stopping),
+                        |job| {
+                            if how == Stop::NeverStarts {
+                                return Err(std::io::Error::other("no thread"));
+                            }
+                            let _ = catch_unwind(AssertUnwindSafe(job));
+                            Ok(())
+                        },
+                    );
+                    let one_runs = stop.load(Ordering::Acquire) || picked.contains(&EndsAfter);
+                    assert_eq!(
+                        stops.ended_by(Instant::now()),
+                        !one_runs,
+                        "{how:?} {picked:?}"
+                    );
+                    drop(late);
+                }
+            }
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +336,7 @@ mod tests {
                         answer
                     };
                     let other_quits = |now: Moment| {
+                        checked(one.finished_by(Instant::now()));
                         for _ in [second, third].iter().filter(|moment| **moment == now) {
                             let answer = one.stop_by(Instant::now(), || {
                                 let first_is_done = !stopping.load(Ordering::Acquire);
@@ -250,6 +360,7 @@ mod tests {
                     other_quits(AfterItAnswered);
                     let last = one.stop_by(Instant::now() + Duration::from_secs(60), || true);
                     assert_eq!(checked(last), how == Stop::Ends, "{case}");
+                    assert_eq!(one.finished_by(Instant::now()), last, "{case}");
                     assert!(!wrong.get(), "{case}");
                 }
             }

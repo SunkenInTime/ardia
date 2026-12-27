@@ -376,6 +376,7 @@ pub fn drop_held(held: &str) {
 }
 
 pub(super) fn retire(page: Page) {
+    let tab = page.delegate.ivars().tab.borrow().clone();
     for decision in page.delegate.ivars().held_decisions.take() {
         decision.cancel();
     }
@@ -387,7 +388,6 @@ pub(super) fn retire(page: Page) {
     if let Some(host) = crate::host::current() {
         host.retired(handle_of(&page.web));
     }
-    page.delegate.unwatch(&page.web);
     unsafe {
         if WKWebView::class_responds_to_find() {
             let _: () = msg_send![&*page.web, _setFindDelegate: None::<&AnyObject>];
@@ -396,24 +396,16 @@ pub(super) fn retire(page: Page) {
         page.web.stopLoading();
     }
     quiet(&page.web);
-    exit_fullscreen_view(&page.web);
-    end_page(&page.web);
-    page.web.removeFromSuperview();
     *page.delegate.ivars().sink.borrow_mut() = None;
-    for waiter in page.delegate.ivars().fullscreen_exit_waiters.take() {
-        waiter();
-    }
+    complete_retire(tab, page);
 }
 
 pub fn is_capturing(tab: &TabId) -> bool {
     with_page(tab, |page| capturing(&page.web)).unwrap_or(false)
 }
 
-fn end_page(web: &WKWebView) {
-    let key = web as *const WKWebView as usize;
-    PLAIN_ESCAPE_PENDING.with(|pending| {
-        pending.borrow_mut().remove(&key);
-    });
+pub(super) fn end_page(web: &WKWebView) {
+    forget_plain_escape(web);
     unsafe {
         if responds(web, sel!(_close)) {
             let _: () = msg_send![web, _close];
@@ -524,6 +516,7 @@ pub fn drain_on_exit() {
     for page in pages.into_iter().chain(held).chain(retiring).chain(left) {
         retire(page);
     }
+    drain_retiring_fullscreen_on_exit();
     let leftover_safety: Vec<Safety> = SAFETY
         .try_with(|safety| {
             std::mem::take(&mut *safety.borrow_mut())
@@ -549,7 +542,6 @@ pub fn drain_on_exit() {
     }
     let _ = PENDING_EXTERNAL.try_with(|pending| pending.borrow_mut().clear());
     let _ = SCHEDULED_HISTORY_SAVES.try_with(|saves| saves.borrow_mut().clear());
-    let _ = PLAIN_ESCAPE_PENDING.try_with(|pending| pending.borrow_mut().clear());
     let _ = COUNTED_OVERLAYS.try_with(|counted| counted.borrow_mut().clear());
     crate::site_gate::drain_on_exit();
     crate::site_settings::drain_on_exit();

@@ -1,8 +1,8 @@
 FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 RUN npm install -g pnpm@12.21.0
 WORKDIR /src/apps/dashboard
-COPY apps/dashboard/package.json apps/dashboard/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --ignore-workspace
+COPY apps/dashboard/package.json apps/dashboard/pnpm-lock.yaml apps/dashboard/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
 COPY . /src/
 RUN pnpm build && pnpm bundle
 

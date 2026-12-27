@@ -42,6 +42,7 @@ chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
 mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
 copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(here, "..", "lib", "runtime-shaders.sh"), join(repo, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(here, "..", "lib", "rust-format.sh"), join(repo, "scripts", "lib", "rust-format.sh"));
 for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs", "unique-blocks.py"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, ".gitignore"), "/target\n");
@@ -1290,6 +1291,43 @@ test("a Rust or film command on a Mac without a Rust cache is sent with a warnin
   assert.match(pick(["--ci", "--runner", "macos-15", "--", "cargo", "test"]).stderr, warning);
   for (const command of [["swift", "test"], ["xcodebuild", "-version"], ["node", "--test", "scripts/ci/signing.test.mjs"], ["cat", "Cargo.toml"], ["node", "--test", "scripts/lib/cargo-path.test.mjs"], ["bash", "lab/ios.sh"], ["lab/reader"]]) {
     assert.doesNotMatch(pick(["--ci", "--runner", "macos-26", "--", ...command]).stderr, /warning/, command.join(" "));
+  }
+});
+
+test("testing gpui_windows without gpui_platform on Windows is sent with a warning that names the command to use", (t) => {
+  const pick = runnerPicker(t);
+  const warning = /run: warning: tests of gpui_windows alone end at once with STATUS_ENTRYPOINT_NOT_FOUND.*cargo test -p gpui_windows -p gpui_platform --features gpui_windows\/test-support --lib/;
+  const alone = [
+    ["windows", "cargo", "test", "-p", "gpui_windows", "-p", "ardia-ui", "--lib"],
+    ["windows-latest", "cargo", "+nightly", "test", "--package=gpui_windows"],
+    ["windows-arm", "cargo", "nextest", "run", "--lib", "-pgpui_windows"],
+    ["windows", "bash", "-c", "cargo test -p 'gpui_windows' --lib window_frame && cargo test -p ardia-app --lib"],
+    ["windows", "bash", "-c", "cargo test -p gpui_platform; cargo test --package gpui_windows"],
+    ["windows", "bash", "-c", "cargo test \\\n  -p gpui_windows --lib"],
+  ];
+  for (const [runner, ...command] of alone) assert.match(pick(["--ci", "--runner", runner, "--", ...command]).stderr, warning, command.join(" "));
+  const fine = [
+    ["cargo", "test", "-p", "gpui_windows", "-p", "gpui_platform", "--features", "gpui_windows/test-support", "--lib"],
+    ["cargo", "test", "-p", "gpui_windows", "-p", "ardia-app"],
+    ["bash", "-c", "cargo test -p gpui_windows \\\n  -p gpui_platform --lib"],
+    ["cargo", "test", "--no-run", "-p", "gpui_windows"],
+    ["cargo", "test", "-p", "ardia-ui", "gpui_windows"],
+    ["cargo", "clippy", "-p", "gpui_windows"],
+    ["scripts/gpui-checks.sh", "--crates", "gpui_windows", "test"],
+  ];
+  for (const command of fine) assert.doesNotMatch(pick(["--ci", "--runner", "windows", "--", ...command]).stderr, /warning/, command.join(" "));
+  assert.doesNotMatch(pick(["--ci", "--runner", "ubuntu", "--", ...alone[0].slice(1)]).stderr, /warning/);
+});
+
+test("the crates that keep the gpui_windows warning quiet all bring gpui_platform in, which turns the manifest on", () => {
+  const listed = readFileSync(join(here, "run"), "utf8").match(/brings_the_manifest="\$package_flag\(([a-z_|-]+)\)/)[1].split("|");
+  assert.ok(listed.includes("gpui_platform"));
+  const manifest = (crate) => [`crates/${crate}/Cargo.toml`, `third_party/gpui/${crate}/Cargo.toml`].map((path) => join(here, "../..", path)).find(existsSync);
+  assert.match(readFileSync(manifest("gpui_platform"), "utf8"), /^gpui = \{[^}]*"windows-manifest"/m);
+  for (const crate of listed.filter((name) => name !== "gpui_platform")) {
+    const sections = readFileSync(manifest(crate), "utf8").split(/^(?=\[)/m);
+    const always = sections.filter((section) => /^\[(dev-)?dependencies\]/.test(section)).join("");
+    assert.match(always, /^gpui_platform(\.workspace = true| = \{(?![^}]*optional = true))/m, crate);
   }
 });
 

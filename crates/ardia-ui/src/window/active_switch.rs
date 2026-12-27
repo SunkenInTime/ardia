@@ -52,7 +52,7 @@ fn differs_only_in_active_tab(
     let (Some(old), Some(new)) = (before.windows.get(window), after.windows.get(window)) else {
         return false;
     };
-    if old.active_tab_ids == new.active_tab_ids || !same_apart_from_active(old, new) {
+    if old.active_tab_ids == new.active_tab_ids || !new.eq_ignoring_active_tabs(old) {
         return false;
     }
     let others_kept = before.windows.len() == after.windows.len()
@@ -66,17 +66,8 @@ fn differs_only_in_active_tab(
     if !others_kept {
         return false;
     }
-    let mut probe = after.clone();
-    probe.windows = Arc::clone(&before.windows);
-    probe.deselected = Arc::clone(&before.deselected);
-    before.same_apart_from_library_and_tabs(&probe)
+    before.same_apart_from_library_tabs_windows_and_deselected(after)
         && before.tabs_differ_only_in_page_details(after)
-}
-
-fn same_apart_from_active(old: &BrowserWindow, new: &BrowserWindow) -> bool {
-    let mut probe = new.clone();
-    probe.active_tab_ids = old.active_tab_ids.clone();
-    probe == *old
 }
 
 pub(crate) fn sections_keep_across(

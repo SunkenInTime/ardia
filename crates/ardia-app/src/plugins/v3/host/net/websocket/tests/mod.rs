@@ -1,4 +1,5 @@
 mod backpressure;
+mod closing;
 
 use std::time::Duration;
 
