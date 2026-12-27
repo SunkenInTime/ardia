@@ -22,7 +22,7 @@ made="$(mktemp -d "${TMPDIR:-/tmp}/ac-carryover.XXXXXX")" || exit 1
 work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 cleanup() {
-  pkill -KILL -f "^$work/" 2>/dev/null || true
+  pkill -KILL -f "$(started_from "$work/")" 2>/dev/null || true
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/Preferences/$test_id.plist"
@@ -63,7 +63,7 @@ crash_reports() {
 if [ "$gpui_update" = 1 ]; then
   touch "$work/start"
   status=0
-  gpui_step() { timeout 330 node "$here/gpui-update-carryover.mjs" "$1" "$work/$2/Ardia.app" "$work/home" "$(free_port)" "$origin" "$3" "$4"; }
+  gpui_step() { timeout 330 node "$here/gpui-update-carryover.mjs" "$1" "$work/$2/Ardia.app" "$work/home" "$(free_port)" "$origin" "$3" "$4" || { end_leftovers "$work" || exit 1; return 1; }; }
   gpui_step create old - "$work/created.json" || status=1
   if [ -f "$work/created.json" ]; then
     gpui_step read new "$work/created.json" "$work/used.json" || status=1
@@ -104,7 +104,7 @@ status=0
 carryover create old "$work/extension" "$work/created.json"
 state "the previous build"
 if [ "$gpui" = 1 ]; then
-  timeout 330 node "$here/gpui-carryover.mjs" "$work/new/Ardia.app" "$work/home" "$(free_port)" "$origin" "$work/created.json" "$work/read.json" "$work/used.json" || status=1
+  timeout 330 node "$here/gpui-carryover.mjs" "$work/new/Ardia.app" "$work/home" "$(free_port)" "$origin" "$work/created.json" "$work/read.json" "$work/used.json" || { status=1; end_leftovers "$work" || exit 1; }
   [ -f "$work/used.json" ] || cp "$work/created.json" "$work/used.json"
 else
   carryover read new "$work/created.json" "$work/read.json" > "$work/read.log" || { grep -v '^PASS' "$work/read.log"; status=1; }

@@ -6,7 +6,7 @@
 //
 // QUESTION is warning ("Warn before quitting"), download (a running download) or page (a page's "Leave site?").
 // QUIT is cli (as `ardia quit` asks, which never shows the quit warning) or dock (as the Dock's Quit asks). KEY is escape or return, pressed at the end. The default is warning:dock,download:dock,page:cli.
-// APP is an Ardia.app, or a .tar or .zip that holds one, such as the Ardia.app.tar that film-macos-app keeps.
+// APP is an Ardia.app, or a .tar, .tar.zst or .zip that holds one, such as the Ardia.app.tar.zst that film-macos-app keeps.
 // ENGINE is a key, or at least its first 7 characters, from packages/ardiacore/prebuilt-engines.tsv, or an ArdiaCore .tar.xz.
 // Without one, the app keeps its own. The engine each app really has is printed.
 //
@@ -18,8 +18,8 @@
 // It takes over the screen, mouse and keyboard, so it runs only on GitHub's own runners, and holds
 // scripts/agent/locked pointer while it films, unless its caller already does. It needs ffmpeg. To film two kept apps:
 //   scripts/agent/run --ci --runner macos-26 --artifact target/film --download RUN/BEFORE --download RUN/AFTER -- bash -c \
-//     'brew install -q ffmpeg && scripts/agent/film-mac-quit --before "$AGENT_DOWNLOADS/RUN/BEFORE/Ardia.app.tar" \
-//       --after "$AGENT_DOWNLOADS/RUN/AFTER/Ardia.app.tar" --out target/film'
+//     'brew install -q ffmpeg && scripts/agent/film-mac-quit --before "$AGENT_DOWNLOADS/RUN/BEFORE/Ardia.app.tar.zst" \
+//       --after "$AGENT_DOWNLOADS/RUN/AFTER/Ardia.app.tar.zst" --out target/film'
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

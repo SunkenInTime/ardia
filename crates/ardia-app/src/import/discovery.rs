@@ -446,7 +446,7 @@ pub(super) fn detect_browsers_at(
                     profile.tabs_need_key = false;
                 }
             }
-            if definition.id == "dia" {
+            if definition.id == "dia" && places.platform == Platform::Mac {
                 for profile in &mut profiles {
                     if Path::new(&profile.path).join("tabs.db").exists() {
                         profile.dia_sidebar = true;

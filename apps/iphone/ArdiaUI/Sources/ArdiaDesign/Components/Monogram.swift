@@ -55,3 +55,13 @@ nonisolated public struct Monogram: Hashable, Sendable {
     [tint.mixed(with: .white, amount: 0.1).snapped, tint.mixed(with: .black, amount: 0.05).snapped]
   }
 }
+
+public enum ReadableHost {
+  public static var name: (String) -> String = { $0 }
+
+  public static func of(_ url: String) -> String? {
+    guard let host = Monogram.host(of: url), host.contains("xn--") else { return Monogram.host(of: url) }
+    let readable = name(host)
+    return readable.isEmpty ? host : readable
+  }
+}

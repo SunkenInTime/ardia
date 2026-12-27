@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ardia_telemetry::engine_process::{EngineProcessEvent, note_engine_process};
 use ardia_telemetry::scope::Carried;
 
 use crate::client::{EngineClient, HostSide, OutboundCommand, connect};
@@ -17,9 +18,12 @@ use crate::process::{EngineChannel, EngineLaunch, EngineProcess};
 use crate::supervisor::{
     KillReason, Supervisor, SupervisorAction, SupervisorConfig, SupervisorInput, SupervisorState,
 };
+use crate::teardown::{KillTree, Teardown, TeardownError};
 
 mod intake;
 mod ledger;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use intake::{Intake, deliver_loop};
 use ledger::{Ledger, locked};
@@ -102,7 +106,7 @@ impl Drop for LiveThread {
 
 pub struct EngineHost {
     shared: Arc<Shared>,
-    driver: Option<JoinHandle<()>>,
+    driver: Option<JoinHandle<Teardown>>,
 }
 
 impl EngineHost {
@@ -112,22 +116,23 @@ impl EngineHost {
     ) -> io::Result<(EngineHost, EngineClient)> {
         let (mut client, side) =
             connect(config.command_capacity.max(1), config.event_capacity.max(1));
-        let shared = Arc::new(Shared::default());
-        let driver_shared = Arc::clone(&shared);
+        let host = Self::supervise(Driver::new(launch, config, side))?;
+        if let Some(driver) = host.driver.as_ref() {
+            client.wake_with(driver.thread().clone());
+        }
+        Ok((host, client))
+    }
+
+    fn supervise(driver: Driver) -> io::Result<EngineHost> {
+        let shared = Arc::clone(&driver.shared);
         let telemetry = Carried::here();
         let driver = thread::Builder::new()
             .name("ardia-engine-supervisor".into())
-            .spawn(move || {
-                telemetry.run(|| Driver::new(launch, config, side, driver_shared).run());
-            })?;
-        client.wake_with(driver.thread().clone());
-        Ok((
-            EngineHost {
-                shared,
-                driver: Some(driver),
-            },
-            client,
-        ))
+            .spawn(move || telemetry.run(|| driver.run()))?;
+        Ok(EngineHost {
+            shared,
+            driver: Some(driver),
+        })
     }
 
     pub fn engine_pid(&self) -> Option<u32> {
@@ -144,20 +149,30 @@ impl EngineHost {
         self.shared.restarts.load(Ordering::Acquire)
     }
 
-    pub fn shutdown(mut self) {
-        self.stop_and_join();
+    pub fn shutdown(mut self) -> Teardown {
+        self.stop_and_join()
     }
 
-    fn stop_and_join(&mut self) {
+    pub fn shutdown_when_released(hosts: Receiver<Self>) -> Teardown {
+        hosts
+            .into_iter()
+            .last()
+            .map(Self::shutdown)
+            .unwrap_or_default()
+    }
+
+    fn stop_and_join(&mut self) -> Teardown {
         self.shared.stop.store(true, Ordering::Release);
         if let Some(driver) = self.driver.as_ref() {
             driver.thread().unpark();
         }
-        if let Some(driver) = self.driver.take()
-            && driver.join().is_err()
-        {
+        let Some(driver) = self.driver.take() else {
+            return Teardown::default();
+        };
+        driver.join().unwrap_or_else(|_| {
             log::error!("engine ipc: the supervisor thread panicked");
-        }
+            Teardown::new(Some(TeardownError::SupervisorPanicked), None)
+        })
     }
 }
 
@@ -175,16 +190,14 @@ struct Generation {
     seen_frame_ms: u64,
     dropped: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
+    delivery: SyncSender<Stamped<EngineEvent>>,
     reader: Option<JoinHandle<()>>,
 }
 
-impl Generation {
-    fn read_its_last_words(&self) {
-        let deadline = Instant::now() + LAST_WORDS;
-        while self.reader.as_ref().is_some_and(|it| !it.is_finished()) && Instant::now() < deadline
-        {
-            thread::park_timeout(DELIVERY_RETRY);
-        }
+fn read_the_last_words(reader: Option<&JoinHandle<()>>) {
+    let deadline = Instant::now() + LAST_WORDS;
+    while reader.is_some_and(|it| !it.is_finished()) && Instant::now() < deadline {
+        thread::park_timeout(DELIVERY_RETRY);
     }
 }
 
@@ -206,10 +219,12 @@ struct Driver {
     last_loss: Option<LossReason>,
     lifecycle: SyncSender<Stamped<EngineEvent>>,
     pending_lifecycle: VecDeque<Stamped<EngineEvent>>,
+    kill_tree: KillTree,
+    old_tree: Teardown,
 }
 
 impl Driver {
-    fn new(launch: EngineLaunch, config: HostConfig, side: HostSide, shared: Arc<Shared>) -> Self {
+    fn new(launch: EngineLaunch, config: HostConfig, side: HostSide) -> Self {
         Self {
             launch,
             config,
@@ -222,7 +237,7 @@ impl Driver {
             published_epoch: side.published_epoch,
             refused: side.refused,
             ledger: Arc::default(),
-            shared,
+            shared: Arc::default(),
             generation: None,
             stalled: None,
             heartbeat_nonce: 0,
@@ -230,10 +245,12 @@ impl Driver {
             last_loss: None,
             lifecycle: side.lifecycle,
             pending_lifecycle: VecDeque::new(),
+            kill_tree: Box::new(EngineProcess::kill_tree_within),
+            old_tree: Teardown::default(),
         }
     }
 
-    fn run(mut self) {
+    fn run(mut self) -> Teardown {
         self.feed(SupervisorInput::Start);
         while !self.supervisor.state().is_terminal() {
             if !self.shutdown_requested && self.shared.stop.load(Ordering::Acquire) {
@@ -246,10 +263,17 @@ impl Driver {
             self.feed(SupervisorInput::Tick);
             self.flush_lifecycle();
         }
-        if let Some(mut generation) = self.generation.take() {
-            self.teardown(&mut generation);
+        if let Some(generation) = self.generation.take() {
+            self.teardown(generation, false);
         }
         self.shared.engine_pid.store(0, Ordering::Release);
+        self.old_tree.attempt(&mut self.kill_tree, Duration::ZERO);
+        self.old_tree
+    }
+
+    fn old_tree_is_gone(&mut self) -> io::Result<()> {
+        self.old_tree.attempt(&mut self.kill_tree, Duration::ZERO);
+        self.old_tree.outcome().map_err(io::Error::other)
     }
 
     fn pump_commands(&mut self) {
@@ -356,11 +380,8 @@ impl Driver {
                     .generation
                     .take_if(|generation| generation.epoch == epoch);
                 health::count_loss(reason, ended.is_some(), self.supervisor.state());
-                if let Some(mut generation) = ended {
-                    self.teardown(&mut generation);
-                    if loss_reason(reason).is_some() {
-                        generation.read_its_last_words();
-                    }
+                if let Some(generation) = ended {
+                    self.teardown(generation, loss_reason(reason).is_some());
                 }
                 self.stalled = None;
                 if let Some(reason) = loss_reason(reason) {
@@ -387,7 +408,8 @@ impl Driver {
     fn spawn(&mut self, epoch: EngineEpoch) {
         self.published_epoch.store(epoch.get(), Ordering::Release);
         self.stalled = None;
-        match EngineProcess::spawn(&self.launch, epoch) {
+        let ready = self.old_tree_is_gone();
+        match ready.and_then(|()| EngineProcess::spawn(&self.launch, epoch)) {
             Ok((process, channel)) => {
                 self.shared
                     .engine_pid
@@ -435,6 +457,7 @@ impl Driver {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (backlog, pending) =
             sync_channel::<Stamped<EngineEvent>>(self.config.backlog_capacity.max(1));
+        let delivery = backlog.clone();
         let intake = Intake {
             epoch,
             backlog,
@@ -482,19 +505,29 @@ impl Driver {
             seen_frame_ms: 0,
             dropped,
             cancelled,
+            delivery,
             reader: reader.ok(),
         }
     }
 
-    fn teardown(&self, generation: &mut Generation) {
+    fn teardown(&mut self, generation: Generation, lost: bool) {
         generation.cancelled.store(true, Ordering::Release);
-        if let Err(error) = generation.process.kill_tree() {
+        let _woken_already_when_full = generation.delivery.try_send(Stamped {
+            epoch: generation.epoch,
+            value: EngineEvent::Ready,
+        });
+        self.old_tree = Teardown::of(generation.process, &mut self.kill_tree);
+        if let Err(error) = self.old_tree.outcome() {
+            note_engine_process(EngineProcessEvent::TeardownFailed);
             log::warn!(
                 "engine ipc: tearing down engine epoch {} failed: {error}",
                 generation.epoch.get()
             );
         }
         self.shared.engine_pid.store(0, Ordering::Release);
+        if lost {
+            read_the_last_words(generation.reader.as_ref());
+        }
     }
 
     fn emit(&mut self, epoch: EngineEpoch, value: EngineEvent) {

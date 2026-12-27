@@ -800,8 +800,13 @@ bool DesktopHostCore::HandleBrowserCreated(BrowserWindowInterface* browser,
     popup_browsers_.insert(static_cast<Browser*>(browser));
     return false;
   }
-  if (creating_browser_ ||
-      browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+  if (creating_browser_) {
+    return false;
+  }
+  if (browser->GetType() == BrowserWindowInterface::TYPE_APP && observer) {
+    browser->GetTabStripModel()->AddObserver(observer);
+  }
+  if (browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
     return false;
   }
   Browser* foreign = static_cast<Browser*>(browser);
@@ -816,6 +821,31 @@ void DesktopHostCore::HandleBrowserClosed(BrowserWindowInterface* browser) {
   Browser* closed = static_cast<Browser*>(browser);
   foreign_.erase(closed);
   popup_browsers_.erase(closed);
+}
+
+void DesktopHostCore::ReleaseTabsInApp(
+    TabStripModel* model,
+    base::RepeatingCallback<void(content::WebContents*, const std::string&)>
+        let_go) {
+  for (int index = 0; model && index < model->count(); ++index) {
+    content::WebContents* contents = model->GetWebContentsAt(index);
+    DesktopTabObserver* observer =
+        DesktopTabObserver::FromWebContents(contents);
+    Browser* app = BrowserOf(contents);
+    if (!observer || observer->key().empty() || !app ||
+        app->GetType() != BrowserWindowInterface::TYPE_APP) {
+      continue;
+    }
+    const std::string key = observer->key();
+    if (FindTab(key) != contents) {
+      continue;
+    }
+    tabs_.erase(key);
+    offers_.erase(DesktopTabObserver::TabIdOf(contents));
+    ardiacore::ForgetTabShownByHost(contents);
+    observer->ReleaseKey(true);
+    let_go.Run(contents, key);
+  }
 }
 
 void DesktopHostCore::HandleTabRemoved(

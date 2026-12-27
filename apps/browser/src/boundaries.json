@@ -855,6 +855,18 @@
       "detected": false
     },
     {
+      "id": "window-bounds:extensionAsked",
+      "source": "extension",
+      "guard": "On the Mac, chrome.windows.create passes the bounds an extension asks for to the app. Chromium refuses bounds that are less than half on a screen and passes whole numbers. AtLeastSmallest raises a size below Ardia's smallest window and keeps the top edge. Only a normal window's bounds are passed, and only when the extension gave some",
+      "checks": [
+        "engine/patches/chromium-extension-window-asked-bounds.patch#create_params.initial_bounds = gfx::Rect();",
+        "engine/ardiacore/src/ardia/core/ac_seams.mm#NSRect AskedFrame(const Browser* browser)",
+        "crates/ardia-engine/src/macos/bridge.mm#NSRect AtLeastSmallest(NSRect asked)",
+        "crates/ardia-app/tests/integration/engine_made_windows.rs#fn a_window_opens_at_the_frame_the_engine_was_asked_for"
+      ],
+      "detected": false
+    },
+    {
       "id": "content-blocker-write:hideElements",
       "source": "page",
       "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",
@@ -1231,6 +1243,17 @@
         "packages/core-rs/crates/ardia-shell-migration/tests/chromium.rs",
         "packages/core-rs/crates/ardia-shell-migration/tests/units.rs",
         "packages/core-rs/crates/ardia-shell-migration/tests/hostile.rs"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-service:ac_secure_dns",
+      "source": "native",
+      "guard": "The Settings editor sends a provider from Chromium or one custom DNS over HTTPS address. The engine checks the effective management mode and both local preferences before each write, and requires a listed preset or a bounded HTTPS address without credentials or a fragment accepted by Chromium's DNS parser. Invalid edits leave the active resolver unchanged.",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc#ValidAddress",
+        "engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc#Managed",
+        "crates/ardia-ui/src/settings/secure_dns.rs#secure_dns_requests_obey_mode_management_and_pending_writes"
       ],
       "detected": false
     },
@@ -4286,6 +4309,25 @@
         "crates/ardia-engine-ipc/src/process/unix/handles.rs#every_handle_count_and_buffer_size_ends_with_one_owner_each_or_none",
         "crates/ardia-engine-ipc/src/process/windows/handles.rs#a_pseudo_handle_from_the_engine_is_never_duplicated",
         "crates/ardia-engine-ipc/tests/windows_handles.rs#every_five_step_sequence_takes_each_given_handle_exactly_once"
+      ],
+      "detected": false
+    },
+    {
+      "id": "page:readableAddress",
+      "source": "page",
+      "guard": "A page's address reaches the address field, labels and prompts as letters only through host_idn::display_host, which keeps a host encoded when it mixes scripts, uses characters a TLD doesn't expect or looks like a well-known site, with or without a port. readable_url changes nothing but the host of an http or https address, and only when the result parses to the same address, so what is shown always leads to the stored page. Enter and Copy on an untouched address use the stored one.",
+      "checks": [
+        "crates/ardia-omnibox/src/readable.rs#pub fn readable_url",
+        "crates/ardia-omnibox/src/readable.rs#fn lookalikes_stay_encoded",
+        "crates/ardia-omnibox/src/readable.rs#fn every_readable_address_leads_to_the_stored_page",
+        "crates/ardia-omnibox/src/host_idn.rs#pub fn display_host",
+        "crates/ardia-omnibox/src/host_idn.rs#fn a_port_or_a_path_never_hides_a_lookalike",
+        "crates/ardia-ui/src/primitives/text_input/stands_for.rs#fn outgoing_selection",
+        "crates/ardia-ui/src/tests/readable_address.rs#fn the_menu_copies_the_stored_address_too",
+        "crates/ardia-ui/src/tests/readable_address.rs#fn a_lookalike_stays_encoded_while_it_is_edited",
+        "apps/iphone/ArdiaUI/Sources/ArdiaShell/Model/AppModel.swift#public func editAddress",
+        "apps/iphone/ArdiaUI/Tests/ArdiaShellTests/AddressEditingTests.swift#every page address reaches search through editAddress",
+        "scripts/gpui-invariants/addresses-are-readable.mjs#no label shows a raw address"
       ],
       "detected": false
     }

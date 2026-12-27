@@ -4,16 +4,26 @@
 #include <utility>
 
 #include "ardia/desktop/ac_desktop_extension_windows_policy.h"
+#include "base/functional/bind.h"
+#include "base/location.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
+
+extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
+                                              base::OnceClosure);
 
 namespace ardia::desktop {
 
 namespace {
+
+DesktopExtensionWindows* g_activations = nullptr;
 
 namespace app_windows = extensions::ardia_app_windows;
 
@@ -172,6 +182,68 @@ void DesktopExtensionWindows::FocusMoved() {
   }
 }
 
+void DesktopExtensionWindows::TakeActivations() {
+  g_activations = this;
+  g_ardia_show_tab_for_extension = [](content::WebContents* contents,
+                                      base::OnceClosure shown) {
+    return g_activations && g_activations->Activate(contents, std::move(shown));
+  };
+}
+
+void DesktopExtensionWindows::TabPlaced(const std::string& key) {
+  Answer(shows_.Shown(key));
+}
+
+void DesktopExtensionWindows::StopActivations() {
+  g_ardia_show_tab_for_extension = nullptr;
+  g_activations = nullptr;
+  Answer(shows_.Stop());
+}
+
+bool DesktopExtensionWindows::Activate(content::WebContents* contents,
+                                       base::OnceClosure shown) {
+  ::tabs::TabInterface* tab =
+      contents ? ::tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  BrowserWindowInterface* browser =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  if (!browser || !delegate_->HostsBrowser(browser)) {
+    return false;
+  }
+  const std::string key =
+      delegate_->KeyOfTab(extensions::ExtensionTabUtil::GetTabId(contents));
+  if (key.empty()) {
+    return false;
+  }
+  const auto asked =
+      shows_.Ask(delegate_->ParentOfBrowser(browser), key,
+                 delegate_->KeyShownIn(browser), std::move(shown));
+  if (!asked) {
+    return false;
+  }
+  delegate_->EmitToApp("bridge", base::DictValue()
+                                     .Set("event", "activation")
+                                     .Set("key", key)
+                                     .Set("reason", "extension"));
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&DesktopExtensionWindows::ExpireActivation,
+                     weak_factory_.GetWeakPtr(), *asked),
+      base::Seconds(1));
+  return true;
+}
+
+void DesktopExtensionWindows::ExpireActivation(uint64_t id) {
+  Answer(shows_.Expire(id));
+}
+
+void DesktopExtensionWindows::Answer(Waiting waiting) {
+  for (base::OnceClosure& shown : waiting) {
+    if (shown) {
+      std::move(shown).Run();
+    }
+  }
+}
+
 bool DesktopExtensionWindows::Hosts(
     const BrowserWindowInterface* browser) const {
   return delegate_->HostsBrowser(browser);
@@ -242,6 +314,7 @@ bool DesktopExtensionWindows::SendCreateWindow(
     const std::vector<std::string>& urls,
     bool focused,
     const std::string& state,
+    const std::optional<gfx::Rect>& bounds,
     Profile* profile) {
   std::optional<base::ListValue> keys = KeysOf(tabs);
   const std::optional<std::string> profile_name =
@@ -262,6 +335,19 @@ bool DesktopExtensionWindows::SendCreateWindow(
   payload.Set("type", "normal");
   payload.Set("profile", *profile_name);
   payload.Set("incognito", profile->IsOffTheRecord());
+  if (bounds) {
+    const AppPlace place = delegate_->PlaceInApp(*bounds);
+    const gfx::Rect& frame = place.frame;
+    base::DictValue sides;
+    sides.Set("x", frame.x());
+    sides.Set("y", frame.y());
+    sides.Set("width", frame.width());
+    sides.Set("height", frame.height());
+    payload.Set("bounds", std::move(sides));
+    if (place.display) {
+      payload.Set("display", HandleText(place.display));
+    }
+  }
   delegate_->EmitToApp("extensionCreateWindow", std::move(payload));
   return true;
 }

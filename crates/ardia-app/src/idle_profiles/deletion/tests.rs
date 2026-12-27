@@ -14,7 +14,8 @@ use ardia_theme::ProfileColor;
 use ardia_ui::settings::DeletedData;
 use serde_json::json;
 
-use super::{DELETE_PROFILE_DATA, container_folder};
+use super::webkit_stores::Stores;
+use super::{DELETE_PROFILE_DATA, STORE_PAUSES, container_folder};
 use crate::control_scope::ControlScope;
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
@@ -785,6 +786,99 @@ fn a_noted_folder_with_an_at_sign_is_asked_for_by_its_whole_name() {
         assert!(state.persisted.data_to_delete.is_empty());
         run.die();
     }
+}
+
+#[test]
+fn a_kill_or_a_busy_webkit_keeps_a_deleted_profiles_store_until_the_next_launch_at_most() {
+    let _scope = ControlScope::isolated();
+    let everyone = ["", "side", "work"];
+    let waits = "Some data of “side” will be deleted when you restart Ardia";
+    for shared in [false, true] {
+        let (mut kept, mut gone, mut waited) = (0, 0, 0);
+        for busy in 0..=STORE_PAUSES.len() + 1 {
+            for steps in 0.. {
+                let case = format!("shared {shared}, busy {busy} times, killed after {steps}");
+                let computer = Computer::new(shared);
+                let stores = Stores::of(&everyone);
+                let life = Life::of(steps);
+                let (alive, refusals) = (life.clone(), Life::of(busy));
+                stores.answer(move || alive.step() && !refusals.step());
+                let run = computer.launch(&life);
+                run.delete();
+                run.live(&life);
+                let told = run.toasts().iter().any(|toast| toast == waits);
+                run.die();
+                let ended = !life.over();
+                let named = check_after_a_kill(&computer, &case);
+                assert!(!(named || shared) || stores.left() == everyone, "{case}");
+                if ended {
+                    let busy = !shared && busy >= STORE_PAUSES.len();
+                    assert_eq!(told, busy, "{case}");
+                    assert_eq!(
+                        stores.left().len(),
+                        2 + usize::from(busy || shared),
+                        "{case}"
+                    );
+                    waited += usize::from(busy);
+                }
+
+                stores.answer(|| true);
+                let run = computer.launch(&Life::of(FOREVER));
+                run.live(&Life::of(FOREVER));
+                assert_eq!(run.toasts(), Vec::<String>::new(), "{case}");
+                run.die();
+                if named || shared {
+                    assert_eq!(stores.left(), everyone, "{case}");
+                    kept += 1;
+                } else {
+                    assert_eq!(stores.left(), ["", "work"], "{case}");
+                    gone += 1;
+                }
+                if ended {
+                    break;
+                }
+            }
+        }
+        assert_eq!((kept > 0, gone > 0, waited > 0), (true, !shared, !shared));
+    }
+}
+
+#[test]
+fn a_launch_removes_only_the_webkit_stores_no_profile_can_use() {
+    let _scope = ControlScope::isolated();
+    let computer = Computer::new(false);
+    let deleted = ["", "Default", "gone", "incognito:@gone", "side", "work"];
+    let fresh = ProfileId::new("fresh");
+    computer.edit(|state| {
+        let mut again = Profile::new(fresh.clone(), "Again", ProfileColor::Blue, 0);
+        again.data_id = Some("work".into());
+        let profiles = Arc::make_mut(&mut state.profiles);
+        profiles.shift_remove(&ProfileId::new("work"));
+        profiles.shift_remove(&side());
+        profiles.insert(fresh.clone(), Arc::new(again));
+        let gone = ["work", "side"].map(ProfileId::new);
+        Arc::make_mut(&mut state.profile_order).retain(|id| !gone.contains(id));
+        Arc::make_mut(&mut state.profile_order).push(fresh.clone());
+        Arc::make_mut(&mut state.persisted).orphaned_profile_data =
+            deleted.map(str::to_owned).to_vec();
+    });
+    let stores = Stores::of(&deleted);
+    stores.answer(|| true);
+    let run = computer.launch(&Life::of(FOREVER));
+    run.live(&Life::of(FOREVER));
+    let kept = ["", "Default", "incognito:@gone", "work"];
+    assert_eq!(stores.left(), kept);
+
+    let mut locked = (*run.app.store().snapshot()).clone();
+    Arc::make_mut(&mut locked.persisted).deletions_wait = true;
+    let gone = || vec!["gone".to_owned()];
+    assert_eq!(run.app.webkit_stores_to_remove(gone()), gone());
+    run.app.store().replace(locked);
+    assert_eq!(
+        run.app.webkit_stores_to_remove(gone()),
+        Vec::<String>::new()
+    );
+    run.die();
 }
 
 #[test]

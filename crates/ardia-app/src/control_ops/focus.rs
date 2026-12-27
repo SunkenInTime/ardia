@@ -19,7 +19,7 @@ fn pin_moving(c: &AppCoordinator, tab: &TabId) -> Option<oneshot::Receiver<()>> 
     c.pin_moving(tab)
 }
 
-async fn settle_pin_move(weak: &std::sync::Weak<AppCoordinator>, tab: &TabId) {
+pub(crate) async fn settle_pin_move(weak: &std::sync::Weak<AppCoordinator>, tab: &TabId) {
     let Some(first) = weak.upgrade().and_then(|c| pin_moving(&c, tab)) else {
         return;
     };

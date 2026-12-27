@@ -127,39 +127,20 @@ pub(crate) fn compile(scene: &mut Scene) {
                 let parent = current(scene, stack);
                 parent.glass_surface_paints += surface_paints;
                 if !has_drawable {
-                    let hoisted_surfaces: Vec<crate::PaintGroup> = child
-                        .groups
-                        .extract_if(.., |group| {
-                            group.surface.is_some() || group.upper_key.is_some()
-                        })
-                        .collect();
-                    if hoisted_surfaces.is_empty() {
-                        let mut inserted_glass = 0;
-                        for mut region in glass {
-                            region.content_mask = region.content_mask.intersect(&shape.bounds);
-                            if !region.visible_bounds().is_empty() {
-                                parent.insert_liquid_glass(region);
-                                inserted_glass += 1;
-                            }
+                    let mut inserted_glass = 0;
+                    for mut region in glass {
+                        region.content_mask = region.content_mask.intersect(&shape.bounds);
+                        if !region.visible_bounds().is_empty() {
+                            parent.insert_liquid_glass(region);
+                            inserted_glass += 1;
                         }
-                        parent.liquid_glass_paints += glass_paints.saturating_sub(inserted_glass);
-                        for mut region in effects {
-                            region.content_mask = region.content_mask.intersect(&shape.bounds);
-                            if !region.visible_bounds().is_empty() {
-                                parent.insert_visual_effect(region);
-                            }
+                    }
+                    parent.liquid_glass_paints += glass_paints.saturating_sub(inserted_glass);
+                    for mut region in effects {
+                        region.content_mask = region.content_mask.intersect(&shape.bounds);
+                        if !region.visible_bounds().is_empty() {
+                            parent.insert_visual_effect(region);
                         }
-                    } else {
-                        hoist_ordered_clip_overlays(
-                            parent,
-                            shape,
-                            hoisted_surfaces,
-                            glass,
-                            effects,
-                            adopted,
-                            holes,
-                            glass_paints,
-                        );
                     }
                     parent.lifted_glass_backings.extend(lifted_backings);
                     parent.lifted_glass.extend(lifted);

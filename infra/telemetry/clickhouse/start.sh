@@ -1,27 +1,22 @@
 #!/bin/bash
 set -u
 
+server=
+stop() {
+  trap '' TERM INT
+  server=${server:-${!:-}}
+  [ -n "$server" ] || exit 143
+  kill -TERM $(jobs -p) 2>/dev/null
+  wait "$server"
+  exit $?
+}
+trap stop TERM INT
+
 rm -rf /data/clickhouse
 mkdir -p /data/ch
 
 ulimit -n 1048576 2>/dev/null || ulimit -Sn "$(ulimit -Hn)"
 echo "[ac] open files: $(ulimit -Sn) (hard $(ulimit -Hn))"
-
-/entrypoint.sh &
-server=$!
-trap 'kill -TERM $server 2>/dev/null' TERM INT
-
-for _ in $(seq 1 120); do
-  clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "SELECT 1" >/dev/null 2>&1 && break
-  sleep 1
-done
-if ! clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" --multiquery < /etc/ac/schema.sql; then
-  echo "[ac] schema FAILED: stopping the server so the deploy fails instead of serving the old schema" >&2
-  kill -TERM $server
-  wait $server
-  exit 1
-fi
-echo "[ac] schema applied"
 
 ch() { clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "$1"; }
 
@@ -39,15 +34,36 @@ backfill_typed_columns() {
   fi
 }
 
-backfill_typed_columns otel_logs Country "$(printf 'MATERIALIZE COLUMN %s, ' ServiceVersion Lib Host Os DeviceType Browser AppVersion Version Pathname ReferringDomain Country | sed 's/, $//')"
-backfill_typed_columns posthog_events country "$(printf 'MATERIALIZE COLUMN %s, ' lib host os device_type browser app_version version pathname referring_domain country | sed 's/, $//')"
+setup() {
+  for _ in $(seq 1 120); do
+    clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "SELECT 1" >/dev/null 2>&1 && break
+    sleep 1
+  done
+  if ! clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" --multiquery < /etc/ac/schema.sql; then
+    echo "[ac] schema FAILED: stopping the server so the deploy fails instead of serving the old schema" >&2
+    return 1
+  fi
+  echo "[ac] schema applied"
 
-for table in $(ch "
-  SELECT DISTINCT table FROM system.parts
-  WHERE active AND database = 'telemetry' AND part_type = 'Wide' AND bytes_on_disk < 1073741824
-    AND table NOT IN (SELECT table FROM system.mutations WHERE database = 'telemetry' AND NOT is_done)"); do
-  clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "OPTIMIZE TABLE telemetry.$table FINAL" \
-    && echo "[ac] telemetry.$table merged into compact parts"
-done
+  backfill_typed_columns otel_logs Country "$(printf 'MATERIALIZE COLUMN %s, ' ServiceVersion Lib Host Os DeviceType Browser AppVersion Version Pathname ReferringDomain Country | sed 's/, $//')"
+  backfill_typed_columns posthog_events country "$(printf 'MATERIALIZE COLUMN %s, ' lib host os device_type browser app_version version pathname referring_domain country | sed 's/, $//')"
 
-wait $server
+  for table in $(ch "
+    SELECT DISTINCT table FROM system.parts
+    WHERE active AND database = 'telemetry' AND part_type = 'Wide' AND bytes_on_disk < 1073741824
+      AND table NOT IN (SELECT table FROM system.mutations WHERE database = 'telemetry' AND NOT is_done)"); do
+    clickhouse client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "OPTIMIZE TABLE telemetry.$table FINAL" \
+      && echo "[ac] telemetry.$table merged into compact parts"
+  done
+  return 0
+}
+
+/entrypoint.sh &
+server=$!
+setup &
+if ! wait "$!"; then
+  kill -TERM "$server"
+  wait "$server"
+  exit 1
+fi
+wait "$server"

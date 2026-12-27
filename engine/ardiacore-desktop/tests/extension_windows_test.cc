@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_extension_tab_shows.h"
 #include "ardia/desktop/ac_desktop_extension_windows_policy.h"
 
 namespace windows = ardia::desktop_extension_windows;
@@ -488,6 +489,24 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
   EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
 }
 
+void AWindowMadeFromAnothersBoundsHasTheSameBounds() {
+  for (int border_width : {0, 14, 15, 21}) {
+    for (int border_height : {0, 7, 8, 11}) {
+      for (int x : {-300, 0, 41}) {
+        const windows::WindowFrame asked{x, 200, 900, 700};
+        const windows::WindowFrame frame =
+            windows::InsideBorder(asked, border_width, border_height);
+        const windows::WindowFrame reported{
+            frame.x - border_width / 2, frame.y - border_height / 2,
+            frame.width + border_width, frame.height + border_height};
+        EXPECT(reported == asked);
+      }
+    }
+  }
+  const windows::WindowFrame tiny = windows::InsideBorder({0, 0, 3, 3}, 14, 8);
+  EXPECT(tiny.width == 1 && tiny.height == 1);
+}
+
 void ThePageInFrontDecidesWhichWindowHasTheFocus() {
   for (uint64_t holder : {0, 7, 8}) {
     for (uint64_t said : {0, 7, 8}) {
@@ -502,7 +521,86 @@ void ThePageInFrontDecidesWhichWindowHasTheFocus() {
   }
 }
 
+using Shows = windows::TabShows<int>;
+
+void AnActivationIsAnsweredOnceItsTabIsShownOrItsOwnTimeIsUp() {
+  Shows shows;
+  const auto first = shows.Ask(7, "tab", "", 1);
+  const auto second = shows.Ask(7, "tab", "", 2);
+  shows.Ask(7, "other", "", 3);
+  EXPECT(first && second);
+  EXPECT((shows.Expire(*first) == std::vector<int>{1}));
+  EXPECT(shows.Expire(*first).empty());
+  EXPECT((shows.Shown("tab") == std::vector<int>{2}));
+  EXPECT(shows.Expire(*second).empty());
+  EXPECT((shows.Stop() == std::vector<int>{3}));
+}
+
+void AskingForTheShownTabCountsUntilTheAppHasSwitchedAway() {
+  Shows shows;
+  EXPECT(!shows.Ask(7, "A", "A", 1));
+  const auto away = shows.Ask(7, "B", "A", 2);
+  EXPECT(away.has_value());
+  EXPECT((shows.Expire(*away) == std::vector<int>{2}));
+  EXPECT(shows.Shown("A").empty());
+  EXPECT(shows.Ask(7, "A", "A", 3).has_value());
+  EXPECT((shows.Shown("A") == std::vector<int>{3}));
+  EXPECT(!shows.Ask(7, "A", "A", 4));
+  EXPECT(shows.Ask(9, "A", "C", 5).has_value());
+}
+
+void EveryActivationIsAnsweredOnceAndTheAppHeadsForTheLatest() {
+  constexpr int kSteps = 6;
+  constexpr int kChoices = 7;
+  int orders = 1;
+  for (int step = 0; step < kSteps; ++step) orders *= kChoices;
+  bool once = true;
+  bool latest = true;
+  for (int order = 0; order < orders; ++order) {
+    Shows shows;
+    std::map<int, int> answers;
+    std::vector<uint64_t> asked;
+    std::string shown = "A";
+    std::string app = "A";
+    int next = 0;
+    const auto count = [&answers](const std::vector<int>& done) {
+      for (int each : done) ++answers[each];
+    };
+    for (int step = 0, rest = order; step < kSteps; ++step, rest /= kChoices) {
+      const int choice = rest % kChoices;
+      if (choice < 2) {
+        const std::string key = choice == 0 ? "A" : "B";
+        const int id = next++;
+        if (const auto ask = shows.Ask(7, key, shown, id)) {
+          asked.push_back(*ask);
+          app = key;
+        } else {
+          ++answers[id];
+        }
+        latest = latest && app == key;
+      } else if (choice == 2) {
+        shown = app;
+        count(shows.Shown(shown));
+      } else if (choice == 3) {
+        count(shows.Shown(shown));
+      } else if (choice == 4) {
+        shown = app = "C";
+        count(shows.Shown(shown));
+      } else if (!asked.empty()) {
+        const auto which = choice == 5 ? asked.begin() : asked.end() - 1;
+        count(shows.Expire(*which));
+        asked.erase(which);
+      }
+    }
+    count(shows.Stop());
+    for (int id = 0; id < next; ++id) once = once && answers[id] == 1;
+  }
+  EXPECT(once);
+  EXPECT(latest);
+}
+
 int main() {
+  AWindowMadeFromAnothersBoundsHasTheSameBounds();
   UnlistedTabsFollowTheirParentInCreationOrder();
   AListOrdersItsTabsAndNewTabsGoAfterIt();
   ANewTabWaitingForTheAppLandsBeforeTheTabItWasPlacedBefore();
@@ -536,6 +634,9 @@ int main() {
   ANewUnpinnedTabAtAPinnedIndexLandsAfterThePinnedTabs();
   FocusOnANativeWindowSaysNothingUntilAnArdiaWindowTakesItBack();
   ThePageInFrontDecidesWhichWindowHasTheFocus();
+  AnActivationIsAnsweredOnceItsTabIsShownOrItsOwnTimeIsUp();
+  AskingForTheShownTabCountsUntilTheAppHasSwitchedAway();
+  EveryActivationIsAnsweredOnceAndTheAppHeadsForTheLatest();
   if (failures) {
     std::cerr << failures << " of " << checks << " checks failed\n";
     return EXIT_FAILURE;

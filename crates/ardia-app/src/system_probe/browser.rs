@@ -160,6 +160,17 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
         return check_browser_settings("normal", None);
     };
     note_instance(case == "scratch");
+    if case == "held-output" {
+        let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
+        let before = threads();
+        for _ in 0..2 {
+            ask_until_taken();
+        }
+        while threads() > before {
+            std::thread::yield_now();
+        }
+        return;
+    }
     let offered = case == "normal";
     assert_eq!(settings_can_change_system(), offered, "{case}");
     assert!(!default_browser_probed());
@@ -192,6 +203,21 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
 }
 
 #[cfg(test)]
+fn ask_until_taken() {
+    loop {
+        let (done, finished) = std::sync::mpsc::channel();
+        make_default_browser_with(
+            move |accepted| done.send(accepted).unwrap(),
+            crate::system_setup::set_default_from_settings,
+        );
+        if let Ok(accepted) = finished.recv() {
+            return assert!(!accepted);
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str)>) {
     let root = tempfile::tempdir().unwrap();
     let applications = root.path().join("applications");
@@ -202,7 +228,9 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
     let exe = std::env::current_exe().unwrap();
     if case != "missing-tool" {
         let tool = root.path().join("xdg-settings");
-        std::fs::write(&tool, "").unwrap();
+        let holds = "#!/bin/sh\nsleep 60 &\necho $! >> \"$ARDIA_TEST_HOLDERS\"\n";
+        let body = if case == "held-output" { holds } else { "" };
+        std::fs::write(&tool, body).unwrap();
         std::fs::set_permissions(&tool, exe.metadata().unwrap().permissions()).unwrap();
     }
     let original = std::env::var_os("PATH").unwrap_or_default();

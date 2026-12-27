@@ -874,6 +874,7 @@ void RelaunchIntoWebUIProfile() {
 
 void InstallWinAgentHooks() {
   g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
+  g_ardia_win_keep_threads_raised = &KeepThreadsRaisedWhileQuitting;
   ardia::InstallCliTabInterceptors();
   ardia::InstallCliVisibleTabs();
   ardia::desktop::SkipAutomationTabsInTabRestore();
@@ -1039,7 +1040,7 @@ void AfterChromeMain(int exit_code) {
   if (!g_ardia_win_add_main_parts) {
     return;
   }
-  RaiseLowThreadsForShutdown();
+  RaiseLowThreadsUntilNoneIsLeft();
   base::Process::TerminateCurrentProcessImmediately(
       exit_code != 0 ? exit_code : RequestedExitCode());
 }

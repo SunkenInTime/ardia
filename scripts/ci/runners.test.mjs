@@ -14,6 +14,7 @@ const GITHUB_MAC_JOBS = {
   "agent-check.yml": ["run"],
   "engine-pgo.yml": ["train"],
   "ios-release.yml": ["upload"],
+  "mac-keyboard.yml": ["test"],
   "macos-scripts.yml": ["test"],
   "release.yml": ["macos-tests", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-sign-package", "intel-appcast-deltas"],
 };

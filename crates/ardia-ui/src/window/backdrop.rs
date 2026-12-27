@@ -544,6 +544,13 @@ impl BackdropDriver {
     }
 
     pub fn fallback(&mut self, window: &mut Window) -> Option<impl IntoElement + use<>> {
+        self.painted_fallback(window)
+            .map(|PanelFallback { image, grain }| {
+                crate::window::backdrop_fallback::element(image, grain)
+            })
+    }
+
+    pub fn painted_fallback(&mut self, window: &mut Window) -> Option<PanelFallback> {
         let backdrop = self.fallback_backdrop(window);
         if self.gradient_override.is_none() || backdrop.is_none() {
             self.flush_swipe_rasters(window);
@@ -569,7 +576,7 @@ impl BackdropDriver {
             }
         };
         let grain = self.grain_paint(&backdrop, window);
-        Some(crate::window::backdrop_fallback::element(image, grain))
+        Some(PanelFallback { image, grain })
     }
 
     fn grain_paint(

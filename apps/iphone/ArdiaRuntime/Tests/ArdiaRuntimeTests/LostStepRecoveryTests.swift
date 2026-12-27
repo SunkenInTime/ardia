@@ -4,6 +4,32 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
+private final class LosesKeptPage: NSObject, WKNavigationDelegate {
+  let tab: WebTab
+  var losesNext = false
+  private(set) var hasLost = false
+
+  init(_ tab: WebTab, in view: WKWebView) {
+    self.tab = tab
+    super.init()
+    view.navigationDelegate = self
+  }
+
+  func webView(
+    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences
+  ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+    if losesNext {
+      losesNext = false
+      await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+      hasLost = true
+    }
+    return await tab.webView(webView, decidePolicyFor: navigationAction, preferences: preferences)
+  }
+
+  nonisolated override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || tab.responds(to: selector) }
+  nonisolated override func forwardingTarget(for selector: Selector!) -> Any? { tab }
+}
+
 @Suite("Back and Forward show the page after WebKit lost the copy it kept", .serialized, .clearsWebsiteData, .timeLimit(.minutes(5)))
 struct LostStepRecoveryTests {
   enum Loss: CaseIterable, Sendable {
@@ -36,6 +62,8 @@ struct LostStepRecoveryTests {
       let first = try server.address("/untitled"), second = try server.address("/titled", host: host)
       try await Self.visit(first, in: tab, view) { tab.load(first) }
       try await Self.visit(second, in: tab, view) { tab.load(second) }
+      let decision = LosesKeptPage(tab, in: view)
+      defer { withExtendedLifetime(decision) {} }
       var losesNext = false
       try #require(tab.session).prepareNavigation = { _, _, _ in
         guard losesNext else { return }
@@ -45,9 +73,10 @@ struct LostStepRecoveryTests {
       let steps: [(page: URL, move: () -> Void, places: [[URL]])] = [
         (first, { tab.goBack() }, [[], [first], [second]]), (second, { tab.goForward() }, [[first], [second], []]),
       ]
-      for step in steps + steps + steps {
+      for (number, step) in (steps + steps + steps).enumerated() {
         let earlier = tab.lostStep.secondTries
-        losesNext = true
+        decision.losesNext = loss == .cleared && number < steps.count
+        losesNext = !decision.losesNext
         try await Self.visit(step.page, in: tab, view, by: step.move)
         #expect(tab.lostStep.secondTries - earlier <= 1, "a step is tried again at most once")
         #expect(StepWhileWaitingTests.history(view) == step.places)
@@ -65,17 +94,15 @@ struct LostStepRecoveryTests {
       for page in (isTwice ? [target, between] : []) + [target, last] {
         try await Self.visit(page, in: tab, view) { tab.load(page) }
       }
-      var losesNext = true
-      try #require(tab.session).prepareNavigation = { _, _, _ in
-        if losesNext { Loss.cleared.happen() }
-        losesNext = false
-      }
+      let decision = LosesKeptPage(tab, in: view)
+      defer { withExtendedLifetime(decision) {} }
+      decision.losesNext = true
       let back = { view.evaluateJavaScript("history.back(); 1") { _, _ in } }
       if isTwice {
         tab.lostStep.patienceToShow = .milliseconds(20)
         tab.lostStep.allowed(try #require(view.backForwardList.backItem))
         back()
-        try await waitForPage("the step to be lost") { !losesNext && view.estimatedProgress > progressBeforeLoadStarts }
+        try await waitForPage("the step to be lost") { decision.hasLost && view.estimatedProgress > progressBeforeLoadStarts }
         try await Task.sleep(for: .seconds(1))
         #expect(view.isLoading, "nothing was lost, so this tested nothing")
         #expect(tab.lostStep.secondTries == 0)

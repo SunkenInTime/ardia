@@ -1012,6 +1012,12 @@ fn repaint(
         handing: RenderDependencies::default(),
         has_paths,
         overlay,
+        max_view_depth: painting
+            .view_layouts
+            .keys()
+            .map(|id| id.len())
+            .max()
+            .unwrap_or(0),
         view_layouts: Rc::new(mem::take(&mut painting.view_layouts)),
         a11y: painting.a11y.take(),
     });

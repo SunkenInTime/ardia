@@ -1,3 +1,4 @@
+pub mod choices;
 pub mod controls;
 pub mod menus;
 pub mod model;

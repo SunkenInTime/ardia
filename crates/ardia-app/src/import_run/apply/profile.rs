@@ -47,6 +47,7 @@ impl AppCoordinator {
     ) {
         let ImportBatch {
             tallies,
+            sidebar_problems,
             groups,
             later,
             addresses_landed,
@@ -180,20 +181,21 @@ impl AppCoordinator {
             }
         }
         if let Some(tabs) = profile.tabs {
-            let tally = tallies.entry("tabs").or_default();
+            tallies.entry("tabs").or_default();
             match tabs {
                 Ok(tabs) if family(plan) == Family::Chromium && !profile.dia.source => {
-                    tally.done +=
-                        self.import_chromium_windows(&destination, &tabs, &profile.tab_groups);
+                    self.import_chromium_windows(&destination, &tabs, &profile.tab_groups);
                 }
-                Ok(tabs) => tally.done += self.import_tabs(&destination, &tabs),
-                Err(problem) => tally.problems.push(problem),
+                Ok(tabs) => self.import_tabs(&destination, &tabs),
+                Err(problem) => sidebar_problems.push(problem),
             }
         }
         if let Some(favorites) = profile.favorites {
             let tally = tallies.entry("favorites").or_default();
             match favorites {
-                Ok(tabs) => tally.done += self.import_favorites(&destination, &tabs),
+                Ok(tabs) => {
+                    self.import_favorites(&destination, &tabs);
+                }
                 Err(problem) => tally.problems.push(problem),
             }
         }

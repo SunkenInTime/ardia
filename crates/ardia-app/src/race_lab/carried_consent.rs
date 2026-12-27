@@ -164,7 +164,7 @@ fn carried_consent_a_timer_whose_coordinator_is_gone_runs_its_fallback() {
         move || gone.lock().push("gone"),
     ));
     drop(app);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + super::GIVE_UP;
     while ran.lock().is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -219,7 +219,7 @@ fn carried_consent_a_cli_call_counts_under_the_consent_it_arrived_under() {
         )
     });
     call_waits
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(super::GIVE_UP)
         .expect("the call never waited on the main thread");
     lab.sharing(true);
     let _ = counted_now("cli_socket_calls_tabs");

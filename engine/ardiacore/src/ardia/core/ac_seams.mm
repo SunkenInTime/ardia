@@ -9,6 +9,7 @@
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
@@ -38,6 +39,8 @@
 #include "ardia/core/ac_session_ending.h"
 #include "ardia/core/ac_windowless_page.h"
 #include "ui/base/cocoa/drag_permission.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/mac/coordinate_conversion.h"
 #import "ardia/core/ardiacore_api_internal.h"
 #import "ardia/core/ardiacore_internal.h"
 
@@ -100,6 +103,11 @@ bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
          !browser_shutdown::IsTryingToQuit();
 }
 
+bool OutlivesItsTabs(const BrowserWindowInterface* browser) {
+  WindowHost* host = WindowHost::ForBrowser(browser);
+  return host && !host->closing();
+}
+
 std::unique_ptr<BrowserWebContentsDelegate> CreateWebContentsDelegate(
     BrowserWindowInterface* browser,
     ExclusiveAccessManager& exclusive_access_manager,
@@ -138,6 +146,15 @@ const char* BrowserTypeName(const BrowserWindowInterface* browser) {
   }
 }
 
+NSRect AskedFrame(const Browser* browser) {
+  const BrowserInitState* init = BrowserInitState::From(browser);
+  if (!init || browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return NSZeroRect;
+  }
+  const gfx::Rect& asked = init->create_params().initial_bounds;
+  return asked.IsEmpty() ? NSZeroRect : gfx::ScreenRectToNSRect(asked);
+}
+
 BrowserWindow* WindowForChromeBrowser(Browser* browser) {
   if (ACBrowserWindow::IsOurs(browser) ||
       DesktopBrowserWindowCapabilities::IsDocumentPictureInPicture(browser)) {
@@ -146,7 +163,8 @@ BrowserWindow* WindowForChromeBrowser(Browser* browser) {
   ArdiaCoreWindow* window = [g_delegate
       engineWindowForNewBrowserOfProfile:[ArdiaCoreProfile
                                              wrapperFor:browser->GetProfile()]
-                                    type:@(BrowserTypeName(browser))];
+                                    type:@(BrowserTypeName(browser))
+                                   frame:AskedFrame(browser)];
   WindowHost* host = window.host;
   return host ? host->HostChromeBrowser(browser) : nullptr;
 }
@@ -194,6 +212,7 @@ void InstallChromeHooks() {
   g_ardia_hidden_from_extensions = &IsHiddenFromExtensions;
   g_ardia_allows_hidden_navigate = &AllowsHiddenNavigate;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
+  g_ardia_outlives_its_tabs = &OutlivesItsTabs;
   g_ardia_devtools_dock_changed = &DevToolsDockChanged;
   g_ardia_create_web_contents_delegate = &CreateWebContentsDelegate;
   g_ardia_initial_main_document_accessed = &InitialMainDocumentAccessed;

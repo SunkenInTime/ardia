@@ -262,6 +262,12 @@ pub enum ExtensionWindowState {
     Fullscreen,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    pub bounds: Rect,
+    pub display: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExtensionWindowRequest {
     MoveTabs {
@@ -277,6 +283,7 @@ pub enum ExtensionWindowRequest {
         focused: bool,
         state: ExtensionWindowState,
         popup: bool,
+        place: Option<WindowPlace>,
         profile: Option<EngineProfileId>,
         incognito: bool,
     },

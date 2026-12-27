@@ -185,8 +185,11 @@ impl KeyRepeats {
     }
 
     fn held_names(&self) -> Vec<String> {
-        let names = self.held.iter().flat_map(|(_, names)| names.clone());
-        names.collect()
+        self.held
+            .iter()
+            .flat_map(|(_, names)| names)
+            .cloned()
+            .collect()
     }
 
     fn stop_watching_when_all_are_up(&self, xcb: &XCBConnection) -> anyhow::Result<()> {

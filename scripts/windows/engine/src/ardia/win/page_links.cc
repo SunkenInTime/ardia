@@ -263,7 +263,16 @@ bool PageLinks::PeeksOtherSites() {
   return !key.empty() && Keys().other_site_pages.contains(key);
 }
 
+void PageLinks::Refresh(content::WebContents* contents) {
+  if (PageLinks* links = PageLinks::FromWebContents(contents)) {
+    links->PushConfig();
+  }
+}
+
 std::string PageLinks::ConfigJson() {
+  if (PageKey().empty()) {
+    return "{}";
+  }
   base::DictValue config;
   config.Set("modifier", Keys().peek);
   config.Set("split", SplitLinkKey());

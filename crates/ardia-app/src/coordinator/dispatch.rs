@@ -177,7 +177,11 @@ impl AppCoordinator {
         if self.side.is_owner() && self.ask_before_closing(&action, &closing) {
             return Ok(Outcome::default());
         }
-        let intent = Intent::of(&action, self);
+        let swiped = self.window_swiped_by(&action);
+        let intent = match &swiped {
+            Some(_) => Intent::None,
+            None => Intent::of(&action, self),
+        };
         let retry_hint = self.profile_retried_by(&action);
         let counted = dispatched_counts(&action);
         let promoting = match &action {
@@ -226,7 +230,10 @@ impl AppCoordinator {
         self.retire_unloaded(&closing.unloaded);
         self.follow_through(intent, &outcome);
         if self.side.is_owner() && self.is_started() {
-            self.reconcile();
+            match swiped {
+                Some(window) => self.reconcile_for_swipe(window),
+                None => self.reconcile(),
+            }
             if let Some(tab) = outcome.tab.as_ref().filter(|_| blank_tab) {
                 self.warm_spare_renderer_for_blank_tab(tab);
             }

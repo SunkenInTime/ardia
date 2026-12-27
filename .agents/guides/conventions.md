@@ -84,7 +84,7 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
   branching on shape.
 - **Session safety and backups**: a damaged, empty, unreadable or partly dropped `session.json` or `downloads.json` is
   never overwritten until its raw bytes have been copied aside (`<name>-unreadable-<ms>-<n>.json`) and synced to disk.
-  Writes wait until that copy lands; recovery falls back to immutable numbered backups (`session-backup-<n>.json` daily,
+  Writes wait until that copy lands; recovery, also from a missing `session.json` (#15861), falls back to immutable numbered backups (`session-backup-<n>.json` daily,
   `session-premigration-<n>.json` before migrations from source versions below `WRITTEN_SESSION_VERSION` (11), per
   `crates/ardia-state/src/persistence/session.rs`), keeping the 7 newest daily backups and 3 newest pre-migration
   snapshots without pruning during recovery.

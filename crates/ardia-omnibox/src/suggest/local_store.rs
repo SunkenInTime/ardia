@@ -19,8 +19,9 @@ const SETUP: &str = "PRAGMA busy_timeout = 250; PRAGMA locking_mode = EXCLUSIVE;
 const SCHEMA: &str = "CREATE TABLE pages (url TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, visit_count INTEGER NOT NULL, typed_count INTEGER NOT NULL, last_visit_ms INTEGER NOT NULL, is_bookmark INTEGER NOT NULL, favicon_url TEXT, host TEXT NOT NULL) STRICT, WITHOUT ROWID";
 const STAMP: &str = "SELECT user_version || ' ' || coalesce((SELECT group_concat(sql) FROM sqlite_schema), '') FROM pragma_user_version";
 const HISTORY: &str = "INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = CASE WHEN is_bookmark OR excluded.title = '' THEN title ELSE excluded.title END, visit_count = excluded.visit_count, typed_count = excluded.typed_count, last_visit_ms = excluded.last_visit_ms, favicon_url = coalesce(excluded.favicon_url, favicon_url)";
+const REPLACE_HISTORY: &str = "INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = CASE WHEN is_bookmark THEN title ELSE excluded.title END, visit_count = excluded.visit_count, typed_count = excluded.typed_count, last_visit_ms = excluded.last_visit_ms, favicon_url = excluded.favicon_url";
 const BOOKMARK: &str = "INSERT INTO pages VALUES (?1, ?2, 0, 0, 0, 1, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = excluded.title, is_bookmark = 1, favicon_url = coalesce(excluded.favicon_url, favicon_url)";
-const UNMARK: &str = "UPDATE pages SET is_bookmark = 0 WHERE is_bookmark = 1 RETURNING url";
+const UNMARK: &str = "UPDATE pages SET is_bookmark = 0, title = '', favicon_url = NULL WHERE is_bookmark = 1 RETURNING url";
 const SWEEP: &str = "DELETE FROM pages WHERE is_bookmark = 0 AND visit_count = 0 RETURNING url";
 const EVICT: &str = "DELETE FROM pages WHERE url IN (SELECT url FROM pages WHERE is_bookmark = 0 ORDER BY typed_count > 0 OR visit_count > 2, last_visit_ms, url LIMIT max(0, (SELECT count(*) FROM pages) - ?1)) RETURNING url";
 const UNVISIT: &str = "UPDATE pages SET visit_count = 0, typed_count = 0, last_visit_ms = 0, favicon_url = NULL WHERE";
@@ -193,8 +194,7 @@ impl LocalStore {
                     touched.extend(urls(tx, &unvisit, [url])?);
                 }
             }
-            let changed: Vec<_> = changed.into_values().cloned().collect();
-            touched.extend(put(tx, HISTORY, &changed)?);
+            touched.extend(put(tx, REPLACE_HISTORY, changed.into_values())?);
             Ok(touched)
         })
     }
@@ -202,7 +202,9 @@ impl LocalStore {
     pub fn replace_bookmarks(&self, bookmarks: &[StorablePage]) -> Result<()> {
         refuse_if(bookmarks.len() > MOST_BOOKMARKS, "too many bookmarks")?;
         self.write(Change::Bookmarks, &|tx| {
-            Ok([urls(tx, UNMARK, [])?, put(tx, BOOKMARK, bookmarks)?].concat())
+            let mut touched = urls(tx, UNMARK, [])?;
+            touched.extend(put(tx, BOOKMARK, bookmarks)?);
+            Ok(touched)
         })
     }
 
@@ -284,8 +286,14 @@ fn commit(conn: &mut Connection, change: Change, work: Work<'_>) -> Result<Refre
     Ok(rows)
 }
 
-fn put(tx: &Transaction<'_>, sql: &str, pages: &[StorablePage]) -> Result<Vec<String>> {
+fn put<'a>(
+    tx: &Transaction<'_>,
+    sql: &str,
+    pages: impl IntoIterator<Item = &'a StorablePage>,
+) -> Result<Vec<String>> {
     let mut insert = tx.prepare_cached(sql)?;
+    let pages = pages.into_iter();
+    let mut touched = Vec::with_capacity(pages.size_hint().0);
     for StorablePage(page) in pages {
         insert.execute(params![
             page.url,
@@ -296,8 +304,9 @@ fn put(tx: &Transaction<'_>, sql: &str, pages: &[StorablePage]) -> Result<Vec<St
             page.favicon_url,
             site_of(&page.url)
         ])?;
+        touched.push(page.url.clone());
     }
-    Ok(pages.iter().map(|page| page.0.url.clone()).collect())
+    Ok(touched)
 }
 
 fn urls(tx: &Transaction<'_>, sql: &str, values: impl Params) -> Result<Vec<String>> {

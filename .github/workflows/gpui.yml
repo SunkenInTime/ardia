@@ -349,6 +349,15 @@ jobs:
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - id: warm-rust
+        name: Load the compiler from disk during checkout
+        background: true
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          cargo --version
+          rustdoc --version
+          echo 'fn main() {}' | rustc --test -o warm-rust -
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with:
@@ -372,13 +381,18 @@ jobs:
             scripts
             third_party
             tools/lint-rules
-      - run: python3 -IB scripts/ci/gpui-plan.test.py
+      - id: plan-tests
+        background: true
+        run: python3 -IB scripts/ci/gpui-plan.test.py
+      - id: metal-tests
+        if: needs.plan.outputs.planner_tests_full == 'true'
+        background: true
+        run: python3 -IB scripts/ci/metal-inputs.test.py
       - if: needs.plan.outputs.planner_tests_full == 'true'
         run: python3 -IB scripts/ci/gpui-tests.test.py
       - if: needs.plan.outputs.planner_tests_full != 'true'
         run: python3 -IB scripts/ci/gpui-tests.test.py --repo-invariants
-      - if: needs.plan.outputs.planner_tests_full == 'true'
-        run: python3 -IB scripts/ci/metal-inputs.test.py
+      - wait: [warm-rust, plan-tests, metal-tests]
 
   lint:
     name: GPUI lint (Linux)
@@ -1884,21 +1898,6 @@ jobs:
           [[ -f "$status" ]] || { echo "::error::Windows source checkout timed out"; exit 1; }
           [[ $(<"$status") == 0 ]] || { echo "::error::Windows source checkout failed"; exit 1; }
           python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
-      - name: Build the tests and run the doctests
-        env:
-          GPUI_WINDOWS_SELECTORS: ${{ steps.selectors.outputs.path }}
-          UNIFY_CRATES: ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || steps.env.outputs.fallback_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
-          FULL_WINDOWS: ${{ needs.plan.outputs.full }}
-          PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
-        run: |
-          if [[ -d target/windows-incremental ]]; then
-            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/windows-incremental target/debug/incremental
-          fi
-          extra=(--in-place)
-          [ -n "$UNIFY_CRATES" ] && extra+=(--unify-crates "$UNIFY_CRATES")
-          [ -n "$PRUNE_STALE" ] && extra+=("$PRUNE_STALE")
-          [ "$FULL_WINDOWS" = true ] && extra+=(--full-windows)
-          python -I scripts/ci/gpui-tests.py windows-build "$RUNNER_TEMP/gpui-windows-tests" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --portable-crates "$PORTABLE_CRATES" "${extra[@]}"
       - name: Tests and harnesses
         timeout-minutes: 26
         env:
@@ -1907,9 +1906,18 @@ jobs:
           GPUI_WINDOWS_SELECTORS: ${{ steps.selectors.outputs.path }}
           REPORT: ${{ runner.temp }}/windows.json
           WINDOWS_CHECKS: ${{ contains(format(',{0},', needs.plan.outputs.windows_test_crates_csv), ',gpui_windows,') }}
+          UNIFY_CRATES: ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || steps.env.outputs.fallback_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
+          FULL_WINDOWS: ${{ needs.plan.outputs.full }}
+          PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
-          args=(windows "$REPORT" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --archive "$RUNNER_TEMP/gpui-windows-tests" --portable-crates "$PORTABLE_CRATES")
+          if [[ -d target/windows-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/windows-incremental target/debug/incremental
+          fi
+          args=(windows "$REPORT" --in-place --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --portable-crates "$PORTABLE_CRATES")
           [ "$WINDOWS_CHECKS" = true ] && args+=(--gpui-windows-checks)
+          [ -n "$UNIFY_CRATES" ] && args+=(--unify-crates "$UNIFY_CRATES")
+          [ -n "$PRUNE_STALE" ] && args+=("$PRUNE_STALE")
+          [ "$FULL_WINDOWS" = true ] && args+=(--full-windows)
           python -I scripts/ci/gpui-tests.py "${args[@]}"
           python -I scripts/ci/gpui-tests.py verify-windows "$REPORT"
       - if: always()

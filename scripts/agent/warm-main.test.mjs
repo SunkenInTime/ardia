@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { killGroup } from "../lib/end-group.mjs";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
 import {
   LAUNCHD_LABEL,
@@ -1020,12 +1021,7 @@ test("killing a sync outright stops its build and removes its temporary folders,
   const sync = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, HOME: base }, stdio: "ignore" });
   t.after(() => {
     sync.kill("SIGKILL");
-    if (!fs.existsSync(pidFile)) return;
-    try {
-      process.kill(-Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
-    } catch (error) {
-      if (error.code !== "ESRCH") throw error;
-    }
+    if (fs.existsSync(pidFile)) killGroup(Number(fs.readFileSync(pidFile, "utf8")));
   });
   await until(() => fs.existsSync(pidFile), "the build starts");
   const builder = Number(fs.readFileSync(pidFile, "utf8"));

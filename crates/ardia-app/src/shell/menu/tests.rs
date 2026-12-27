@@ -35,7 +35,6 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
     let bridge = FakeHostWindowBridge::for_profile(DesktopProfile::MacOs);
     let _bridge = crate::host_window::install_test_bridge(bridge.clone());
     let mut entry = FakeWindowEntry::visible(1, LogicalRect::new(0.0, 0.0, 800.0, 600.0));
-    bridge.set_window(window.clone(), entry.clone());
     let key = shell.menu_sync_key(0, &state);
     with_pager(window.as_str(), |pager| {
         pager.page_to(
@@ -45,13 +44,42 @@ fn a_paused_pager_only_holds_the_menu_while_its_window_is_on_screen(cx: &mut gpu
             true,
         );
     });
-    assert!(cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
-    entry.geometry.flags = entry
-        .geometry
-        .flags
-        .with(WindowStateFlag::ShownOnScreen, false);
-    bridge.set_window(window.clone(), entry);
-    assert!(!cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)));
+    for visible in [false, true] {
+        for minimized in [false, true] {
+            for shown in [false, true] {
+                entry.geometry.flags = entry
+                    .geometry
+                    .flags
+                    .with(WindowStateFlag::Visible, visible)
+                    .with(WindowStateFlag::Miniaturized, minimized)
+                    .with(WindowStateFlag::ShownOnScreen, shown);
+                bridge.set_window(window.clone(), entry.clone());
+                shell.menus.pending = None;
+                let before = bridge.shown_checks();
+                assert_eq!(
+                    cx.update(|cx| shell.menu_waits_for_pager(&key, &state, cx)),
+                    visible && !minimized && shown
+                );
+                assert_eq!(bridge.shown_checks(), before + 1);
+            }
+        }
+    }
+    shell.menus.pending = None;
+    bridge.set_window(
+        window.clone(),
+        FakeWindowEntry::visible(1, entry.geometry.frame),
+    );
+    let before = bridge.shown_checks();
+    shell.presented_browser = true;
+    for _ in 0..8 {
+        cx.update(|cx| {
+            shell.sync_menu_with(cx, Some(true), |_, _, _, _| {
+                panic!("menu installed mid-slide")
+            });
+        });
+        assert!(shell.menu_sync_deferred());
+    }
+    assert_eq!(bridge.shown_checks(), before + 1);
     with_pager(window.as_str(), |pager| *pager = Default::default());
 }
 

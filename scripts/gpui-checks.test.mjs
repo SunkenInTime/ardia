@@ -361,7 +361,7 @@ test("a failed cargo metadata stops the run instead of building without the feat
   assert.deepEqual(result.cargo, []);
 });
 
-const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: hostEnv() });
+const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: { ...hostEnv(), RUSTUP_AUTO_INSTALL: "0" }, timeout: 60_000, killSignal: "SIGKILL" });
 const offlineWorkspace = realCargo.status === 0 ? false : "needs cargo and this workspace's dependencies already fetched";
 
 test("every flag the real workspace gets is one Cargo accepts, and it turns runtime_shaders on wherever gpui_apple builds", { skip: offlineWorkspace }, () => {

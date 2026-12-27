@@ -114,6 +114,22 @@ fn every_order_of_events_ends_only_a_stopped_load_whose_old_process_let_go() {
 }
 
 #[test]
+fn a_stopped_step_that_webkit_forgot_is_dropped_until_the_next_load() {
+    let mut never_started = StoppedLoad::default();
+    never_started.forgotten();
+    let mut started = StoppedLoad::default();
+    started.started();
+    started.stop_pressed();
+    assert!(!started.stop_sent(true));
+    started.forgotten();
+    for mut load in [never_started, started] {
+        assert!(load.dropped() && !load.owes_stop() && !load.unshown());
+        load.started();
+        assert!(!load.dropped() && load.unshown());
+    }
+}
+
+#[test]
 fn a_dropped_load_that_shows_again_after_a_refused_newer_one_is_dropped_again() {
     let mut load = StoppedLoad::default();
     load.started();

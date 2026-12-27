@@ -41,12 +41,20 @@ pub struct RetiringPage {
     pub above: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Opening {
+    #[default]
+    Restored,
+    New,
+    ExactPlace(Option<gpui::DisplayId>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OpenWindowTarget {
     pub window_id: WindowId,
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
-    pub first_opening: bool,
+    pub opening: Opening,
     pub from_link: bool,
 }
 

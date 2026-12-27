@@ -93,6 +93,7 @@ struct FakeState {
     key_occlusion: Option<KeyWindowOcclusion>,
     caller_app: Option<CallerApp>,
     behind_an_engine_window: bool,
+    shown_checks: usize,
 }
 
 pub struct FakeHostWindowBridge {
@@ -111,8 +112,13 @@ impl FakeHostWindowBridge {
                 key_occlusion: None,
                 caller_app: None,
                 behind_an_engine_window: false,
+                shown_checks: 0,
             }),
         })
+    }
+
+    pub fn shown_checks(&self) -> usize {
+        self.state.lock().shown_checks
     }
 
     pub fn profile(&self) -> DesktopProfile {
@@ -189,6 +195,14 @@ impl HostWindowBridge for FakeHostWindowBridge {
     fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
         self.geometry(coordinator, window)
             .is_some_and(|geometry| geometry.is_visible_on_screen())
+    }
+
+    fn is_shown_on_screen(&self, _: &AppCoordinator, window: &WindowId) -> bool {
+        let mut state = self.state.lock();
+        state.shown_checks += 1;
+        state.windows.get(window).is_some_and(|entry| {
+            entry.geometry.is_visible_on_screen() && entry.geometry.is_shown_on_screen()
+        })
     }
 
     fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {

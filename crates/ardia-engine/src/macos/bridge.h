@@ -39,7 +39,7 @@ typedef struct ArdiaBridgeHost {
   void *context;
   void (*event)(void *context, const char *json);
   int32_t (*decide)(void *context, const char *json);
-  uint64_t (*new_window)(void *context, uint64_t profile, const char *kind);
+  uint64_t (*new_window)(void *context, uint64_t profile, const char *kind, bool placed);
   char *(*answer)(void *context, const char *json);
   void (*release_answer)(void *context, char *answer);
   void (*complete)(void *context, uint64_t request, int32_t status, const char *json, const uint8_t *bytes, size_t length);

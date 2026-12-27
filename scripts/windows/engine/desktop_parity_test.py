@@ -14,7 +14,7 @@ RULE = REPO / 'tools/lint-rules/rules/desktop-host-reimplements-shared-op.yml'
 LAYER = REPO / 'engine/chromium/src/chrome/browser/ardia'
 SERIES = REPO / 'engine/patches/series'
 
-EXTENSION_WINDOWS_PATCH = REPO / 'engine/patches/chromium-extension-app-windows.patch'
+EXTENSION_WINDOWS_PATCHES = {'chromium-extension-app-windows.patch': 40, 'chromium-extension-tab-activation.patch': 1}
 WINDOWS_ONLY_WINDOW_OPS = {
     'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
 }
@@ -158,11 +158,28 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertRegex(bounds, r'place = placement\.rcNormalPosition;[^}]*' + shift)
         self.assertEqual(self.win_host.count('rcNormalPosition'), 1)
 
+    def test_a_place_an_extension_asks_for_leaves_out_the_invisible_border(self):
+        frame = body(self.win_host, r'AppPlace Host::PlaceInApp\(')
+        self.assertLess(frame.index('DIPToScreenRect(nullptr, bounds)'), frame.index('InsideBorder('))
+        self.assertIn('MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST)', frame)
+        self.assertEqual(re.findall(r'GetSystemMetricsForMonitor\(monitor, (\w+)\)', frame),
+                         ['SM_CXPADDEDBORDER', 'SM_CXSIZEFRAME', 'SM_CYSIZEFRAME'])
+        self.assertRegex(frame, r'place\.height\(\)\}, 2 \* side, bottom\)')
+        for open_window in ('attached_windows_', 'GetWindowRect', 'GetClientRect'):
+            self.assertNotIn(open_window, frame)
+        self.assertRegex(frame, r'MonitorFromRect\(&opens, MONITOR_DEFAULTTONEAREST\);\s+'
+                                r'const float scale = screen->GetScaleFactorForMonitor\(monitor\);')
+        self.assertRegex(frame, r'ScaleToRoundedRect\(frame, 1\.0f / scale\),\s+\.display =\s[^;]*\(monitor\)')
+        self.assertNotIn('device_scale_factor', frame)
+
     def test_the_extension_windows_patch_is_live_on_every_system_that_applies_it(self):
-        gates = re.findall(r'^\+\s*(?:#if|if) .*\b(?:IS_LINUX|is_linux)\b.*$', EXTENSION_WINDOWS_PATCH.read_text(), re.M)
-        self.assertGreater(len(gates), 40)
-        self.assertEqual([gate for gate in gates if 'IS_WIN' not in gate and 'is_win' not in gate], [])
-        self.assertIn(EXTENSION_WINDOWS_PATCH.name, (HERE / 'accepted-patches.txt').read_text().split())
+        accepted = (HERE / 'accepted-patches.txt').read_text().split()
+        for name, least in EXTENSION_WINDOWS_PATCHES.items():
+            with self.subTest(patch=name):
+                gates = re.findall(r'^\+\s*(?:#if|if) .*\b(?:IS_LINUX|is_linux)\b.*$', (REPO / 'engine/patches' / name).read_text(), re.M)
+                self.assertGreaterEqual(len(gates), least)
+                self.assertEqual([gate for gate in gates if 'IS_WIN' not in gate and 'is_win' not in gate], [])
+                self.assertIn(name, accepted)
 
     def test_windows_sets_the_split_view_preference_before_it_makes_a_window(self):
         page = body(self.win_host, r'Browser\* Host::NewPage\(')

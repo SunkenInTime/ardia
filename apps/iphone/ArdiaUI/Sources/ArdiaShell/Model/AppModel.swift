@@ -171,6 +171,10 @@ public final class AppModel {
     send(.openSearch(session), by: mover)
   }
 
+  public func editAddress(_ url: String, from anchor: SearchAnchorID? = .address, incognito: Bool) {
+    send(.openSearch(SearchSession(anchor: anchor, query: core.readableUrl(url), incognito: incognito)))
+  }
+
   public func handOverSearch(to route: CoverRoute) {
     send(.presentCover(route))
     send(.closeSearch)

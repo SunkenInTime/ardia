@@ -293,8 +293,8 @@ any live ─Shutdown─▶ Stopping ─Exited or Tick(grace)─▶ Kill ─▶ S
   `Overflowed { dropped }` on the lifecycle channel. The intake then puts one `Resynced { acked, pages }` in the event
   stream before anything else it delivers: the newest acknowledged command and every tab's last committed page. It
   retries on each engine frame, so a heartbeat is enough. An event after a gap never reaches the UI ahead of it. Killing the
-  engine's process group ends its intake with EOF, and teardown sets a cancel flag that ends its delivery even when
-  the UI never polls again.
+  engine's process group ends its intake with EOF. Teardown sets a cancel flag and then wakes the delivery, so delivery
+  ends even when the UI never polls again, or when a silent engine survives the kill and keeps its channel open.
 - Backoff doubles from `backoff_base_ms` up to `backoff_max_ms` (shift capped at 16, saturating multiply). After
   `stable_after_ms` of uninterrupted life the consecutive count resets; after `max_consecutive_restarts` crashes in a
   row the supervisor stops in `Failed` and the UI shows the engine error page instead of a restart storm.
@@ -302,16 +302,16 @@ any live ─Shutdown─▶ Stopping ─Exited or Tick(grace)─▶ Kill ─▶ S
 - Every loss is counted in `usage_counts` when sharing is on (`health.rs`, `crates/ardia-telemetry/src/engine_process.rs`):
   `engine_process_crashes`, `_hangs`, `_startup_timeouts` or `_spawn_failures` for the cause, and
   `engine_process_restarts` or `_restarts_given_up` for what the supervisor did next. A requested shutdown counts
-  nothing. They are counts only, with no URL, title or free text.
+  nothing. `engine_process_teardown_failures` counts engines whose processes couldn't be confirmed gone. They are counts only, with no URL, title or free text.
 - `Stopped` and `Failed` are terminal: no input spawns again.
 
 The OS adapters (`process/unix.rs`, `process/windows.rs`) make teardown total:
 
 | OS | Teardown | Engine exit | Shell death |
 |---|---|---|---|
-| macOS | the engine is its own process group (`process_group(0)`); `kill(-pgid, SIGKILL)` then `waitpid` | `kqueue` with `EVFILT_PROC` and `NOTE_EXIT` | the engine watches its parent pid the same way from a thread of its own (`end_with_the_parent`) and kills its process group |
+| macOS | the engine is its own process group (`process_group(0)`); `kill(-pgid, SIGKILL)`, `waitpid`, then wait for the group to be empty | `kqueue` with `EVFILT_PROC` and `NOTE_EXIT` | the engine watches its parent pid the same way from a thread of its own (`end_with_the_parent`) and kills its process group |
 | Linux | same process group teardown | `pidfd_open` and `poll` | `PR_SET_PDEATHSIG(SIGKILL)`, set in the child before `exec` (`spawn_ending_with_this_process`) |
-| Windows | `TerminateJobObject` then `WaitForSingleObject` | `WaitForSingleObject` on a duplicate of the process handle | the shell holds the only handle to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so its death closes the job and kills the tree |
+| Windows | `TerminateJobObject`, then wait for the process and for the job to have no active process | `WaitForSingleObject` on a duplicate of the process handle | the shell holds the only handle to a job with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so its death closes the job and kills the tree |
 
 The exit watch and the parent-death calls live in `ardia_platform::process`. One thread per engine waits for that engine's exit and unparks the thread that spawned it, so the supervisor learns of a
 crash at once and makes no system call per tick. It doesn't reap: the pid stays reserved until teardown has signalled
@@ -322,8 +322,14 @@ Linux sends the parent-death signal when the *thread* that started the engine en
 the supervisor thread itself calls `EngineProcess::spawn` and outlives every engine it starts; never spawn an engine
 from a short-lived thread.
 
-`EngineProcess` reaps its child in `kill_tree` and again in `Drop`, so no engine outlives an `EngineHost`, and no
-zombie survives a restart. The engine also exits on EOF from the shell's channel, which covers a shell crash while
+`kill_tree` succeeds only when the engine is reaped and nothing is left of its tree: no process in the group
+(`kill(-pgid, 0)` gives `ESRCH`), or no active process in the Windows job. It gives up after 5 s with a `TeardownError`.
+The host then starts no replacement until the old tree is gone; each blocked start counts as a failed spawn, so it can
+end in `Failed`. `EngineHost::shutdown` returns the outcome as a `Teardown`, also for an engine that failed on its own. A
+process that moved itself to another process group isn't seen. On Unix a dead descendant that its new parent never
+reaps still counts as running.
+
+`EngineProcess` tears its tree down again in `Drop` if nothing did before. The engine also exits on EOF from the shell's channel, which covers a shell crash while
 the engine is still responsive.
 
 ## Each tab's last page

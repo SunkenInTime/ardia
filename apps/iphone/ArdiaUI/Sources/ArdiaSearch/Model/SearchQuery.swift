@@ -110,7 +110,7 @@ public final class SearchQuery {
   }
 
   public func update(_ newText: String, isDeletion: Bool = false, isPaste: Bool = false) {
-    let clamped = SearchInput.clamp(newText, toUTF8: SearchInput.longestQuery)
+    let clamped = SearchInput.clampQuery(newText)
     if scope == nil, !isDeletion, !isPaste, let keyword = SearchScopeEntry.keywordBySpace(typed: text, next: clamped), let found = omnibox.keywordScope(keyword) {
       enter(found, from: clamped)
       return
@@ -251,7 +251,7 @@ public final class SearchQuery {
     case .browseForMe(let query):
       return .browseForMe(query)
     case .currentPage(let url, _):
-      return .fillField(url)
+      return .fillField(core.readableUrl(url))
     }
   }
 

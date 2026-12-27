@@ -80,9 +80,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           limit() { if command -v timeout >/dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
+          fetch() { limit 600 gh run download "${1%%/*}" -R "$GITHUB_REPOSITORY" -n "${1#*/}" -D "$RUNNER_TEMP/agent-downloads/$1" || [[ "$1" == */film-linux-app-* || "$1" == */film-macos-app-* ]]; }
+          fetching=()
           for wanted in $AGENT_DOWNLOAD_LIST; do
-            limit 600 gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted" || [[ "$wanted" == */film-linux-app-* || "$wanted" == */film-macos-app-* ]]
+            fetch "$wanted" &
+            fetching+=("$!")
           done
+          failed=0
+          for one in ${fetching[@]+"${fetching[@]}"}; do wait "$one" || failed=1; done
+          exit "$failed"
       - name: Line endings as committed
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -325,7 +331,7 @@ jobs:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz
           retention-days: 1
-      - name: Find the before build to keep for later films
+      - name: Find the builds to keep for later films
         id: film
         if: ${{ !cancelled() && !github.event.repository.fork && (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && steps.command.outcome != 'skipped' }}
         timeout-minutes: 5
@@ -333,19 +339,33 @@ jobs:
           for kept in "$RUNNER_TEMP"/film-linux-app/*/manifest.json "$RUNNER_TEMP"/film-macos-app/*/manifest.json; do
             folder=$(dirname "$kept")
             name=$(basename "$folder")
-            if [[ -f "$kept" && "$name" =~ ^film-(linux-app-x64|macos-app-arm64)-[0-9a-f]{40}-[0-9a-f]{16}$ ]]; then printf 'name=%s\npath=%s\n' "$name" "$folder" >> "$GITHUB_OUTPUT"; fi
+            if [[ -f "$kept" && "$name" =~ ^film-(linux-app-x64|macos-app-arm64)-(after-)?[0-9a-f]{40}-[0-9a-f]{16}$ ]]; then
+              side=${BASH_REMATCH[2]:-before-}
+              printf '%sname=%s\n%spath=%s\n' "$side" "$name" "$side" "$folder" >> "$GITHUB_OUTPUT"
+            fi
           done
       - name: Keep the before build for later films
-        if: ${{ !cancelled() && steps.film.outputs.name != '' }}
+        if: ${{ !cancelled() && steps.film.outputs.before-name != '' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         timeout-minutes: 10
         with:
-          name: ${{ steps.film.outputs.name }}
-          path: ${{ steps.film.outputs.path }}
+          name: ${{ steps.film.outputs.before-name }}
+          path: ${{ steps.film.outputs.before-path }}
           if-no-files-found: error
           compression-level: 1
           retention-days: 3
+      - name: Keep the after build for later films
+        if: ${{ !cancelled() && steps.film.outputs.after-name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        timeout-minutes: 10
+        with:
+          name: ${{ steps.film.outputs.after-name }}
+          path: ${{ steps.film.outputs.after-path }}
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
         timeout-minutes: 5

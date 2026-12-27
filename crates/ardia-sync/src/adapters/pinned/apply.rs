@@ -13,7 +13,9 @@ use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use serde_json::{Map, Value, json};
 
 use super::homes::{member_home, row_home};
+use super::ids::{Ids, gid, tid};
 use super::small::arrange_window;
+use super::tree::Tree;
 use super::{
     GROUP_LOOK, PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ORDER, PIN_ROW, PIN_TAB, ROW,
     anchor_in, home_window, looked_color, marked_tile, new_group_id, new_tab_id, pin_sync,
@@ -70,55 +72,6 @@ struct Slot {
     id: String,
     group: bool,
     pos: String,
-}
-
-#[derive(Default)]
-struct Ids {
-    tab_of_key: HashMap<String, String>,
-    group_of_key: HashMap<String, String>,
-    key_of_local: [HashMap<String, String>; 2],
-}
-
-impl Ids {
-    fn local(&mut self, groups: bool, taken: bool, key: &str) -> String {
-        let map = if groups {
-            &mut self.group_of_key
-        } else {
-            &mut self.tab_of_key
-        };
-        if let Some(known) = map.get(key) {
-            return known.clone();
-        }
-        let id = match (taken, groups) {
-            (true, true) => new_group_id().to_string(),
-            (true, false) => new_tab_id().to_string(),
-            (false, _) => key.to_owned(),
-        };
-        map.insert(key.to_owned(), id.clone());
-        if id != key {
-            self.key_of_local[usize::from(groups)].insert(id.clone(), key.to_owned());
-        }
-        id
-    }
-
-    fn key_of<'a>(&'a self, groups: bool, id: &'a str) -> &'a str {
-        self.key_of_local[usize::from(groups)]
-            .get(id)
-            .map_or(id, String::as_str)
-    }
-}
-
-fn tid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> String {
-    let taken = s.tabs.get(key).is_some_and(|t| t.profile_id != *profile);
-    ids.local(false, taken, key)
-}
-
-fn gid(ids: &mut Ids, s: &BrowserState, profile: &ProfileId, key: &str) -> String {
-    let taken = s
-        .groups
-        .get(key)
-        .is_some_and(|g| g.profile_id != *profile || !g.pinned);
-    ids.local(true, taken, key)
 }
 
 pub fn park_window_id(profile: &ProfileId) -> WindowId {
@@ -365,7 +318,7 @@ pub fn pinned_state(
         &super::claims::claim_unsynced(&mut s, profile, visible, records);
     let new_pin_window = if shown { home.clone() } else { park.clone() };
     let scope: HashSet<WindowId> = [home.clone(), park.clone()].into_iter().collect();
-    let mut ids = Ids::default();
+    let mut ids = Ids::new(visible, records);
     let pinned_member: HashSet<TabId> = s
         .groups
         .values()
@@ -490,52 +443,19 @@ pub fn pinned_state(
         .chain(nest_values.keys())
         .cloned()
         .collect();
-    let mut parent_group: HashMap<String, Option<String>> = HashMap::new();
+    let mut parent_of: HashMap<&str, Option<String>> = HashMap::new();
     for id in &all {
-        let p = nest_values.get(id).and_then(|n| n.p.clone());
-        let parent = match p {
-            Some(p) if listed(&p) => Some(gid(&mut ids, &s, profile, &p)),
-            _ => None,
-        };
-        parent_group.insert(id.clone(), parent.filter(|p| p != id && all.contains(p)));
+        let parent = nest_values.get(id).and_then(|nest| nest.p.as_ref());
+        let parent = parent.filter(|parent| listed(parent));
+        let parent = parent.map(|parent| gid(&mut ids, &s, profile, parent));
+        parent_of.insert(id, parent.filter(|p| p != id && all.contains(p)));
     }
-    let mut sorted: Vec<&String> = all.iter().collect();
-    sorted.sort_by_key(|id| ids.key_of(true, id));
-    let mut rooted: HashSet<String> = HashSet::new();
-    for start in sorted {
-        let mut path: Vec<String> = Vec::new();
-        let mut on_path: HashMap<String, usize> = HashMap::new();
-        let mut at = Some(start.clone());
-        while let Some(cur) = at.clone() {
-            if rooted.contains(&cur) {
-                break;
-            }
-            if let Some(&loop_at) = on_path.get(&cur) {
-                let mut cycle: Vec<String> = path[loop_at..].to_vec();
-                cycle.sort_by(|a, b| ids.key_of(true, a).cmp(ids.key_of(true, b)));
-                parent_group.insert(cycle[0].clone(), None);
-                break;
-            }
-            on_path.insert(cur.clone(), path.len());
-            path.push(cur.clone());
-            at = parent_group.get(&cur).cloned().flatten();
-        }
-        rooted.extend(path);
-    }
-    let chain_up = |id: &str| -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut at = Some(id.to_owned());
-        while let Some(g) = at {
-            if out.contains(&g) {
-                break;
-            }
-            out.push(g.clone());
-            at = parent_group.get(&g).cloned().flatten();
-        }
-        out
-    };
+    let parents = parent_of
+        .iter()
+        .map(|(id, parent)| (*id, parent.as_deref()));
+    let tree = Tree::of(&parents.collect(), |id| ids.key_of(true, id));
     let look_of = |id: &str| -> Option<Look> {
-        if parent_group.get(id).cloned().flatten().is_some() {
+        if tree.parent(id).is_some() {
             nest_values
                 .get(id)
                 .or_else(|| group_values.get(id))
@@ -561,7 +481,7 @@ pub fn pinned_state(
             && let Some(g) = &pin.g
             && all.contains(g)
             && all.contains(&inner_id)
-            && chain_up(&inner_id).last() == chain_up(g).last()
+            && tree.root(&inner_id) == tree.root(g)
         {
             pins.insert(
                 id,
@@ -579,7 +499,7 @@ pub fn pinned_state(
     }
     let roots: Vec<String> = all
         .iter()
-        .filter(|id| parent_group.get(*id).cloned().flatten().is_none())
+        .filter(|id| tree.parent(id).is_none())
         .cloned()
         .collect();
     let mut area_slots: Vec<Slot> = pins
@@ -609,40 +529,36 @@ pub fn pinned_state(
     area_slots.sort_by(by_slot);
     let mut kids: HashMap<String, Vec<Slot>> = HashMap::new();
     let mut placed_groups: HashSet<String> = HashSet::new();
-    let mut members: Vec<(Slot, Vec<String>)> = pins
-        .iter()
-        .filter_map(|(id, v)| {
-            let g = v.g.as_ref()?;
-            let mut chain = chain_up(g);
-            chain.reverse();
-            Some((
-                Slot {
-                    id: id.clone(),
-                    group: false,
-                    pos: v.pos.clone(),
-                },
-                chain,
-            ))
-        })
-        .collect();
+    let members = pins.iter().filter_map(|(id, v)| {
+        let slot = Slot {
+            id: id.clone(),
+            group: false,
+            pos: v.pos.clone(),
+        };
+        Some((slot, v.g.as_deref()?))
+    });
+    let mut members: Vec<(Slot, &str)> = members.collect();
     members.sort_by(|a, b| by_slot(&a.0, &b.0));
-    for (slot, chain) in members {
-        for (i, g) in chain.iter().enumerate() {
-            if i == 0 || placed_groups.contains(g) {
-                continue;
-            }
-            placed_groups.insert(g.clone());
-            kids.entry(chain[i - 1].clone()).or_default().push(Slot {
-                id: g.clone(),
+    for (slot, folder) in members {
+        let mut unplaced: Vec<(&str, &str)> = Vec::new();
+        let mut at = folder;
+        while let Some(parent) = tree
+            .parent(at)
+            .filter(|_| placed_groups.insert(at.to_owned()))
+        {
+            unplaced.push((parent, at));
+            at = parent;
+        }
+        for (parent, id) in unplaced.into_iter().rev() {
+            kids.entry(parent.to_owned()).or_default().push(Slot {
+                id: id.to_owned(),
                 group: true,
                 pos: String::new(),
             });
         }
-        if let Some(last) = chain.last() {
-            kids.entry(last.clone()).or_default().push(slot);
-        }
+        kids.entry(folder.to_owned()).or_default().push(slot);
     }
-    let mut tree: Vec<Slot> = Vec::new();
+    let mut slots: Vec<Slot> = Vec::new();
     let mut member_ids: Vec<String> = Vec::new();
     let mut member_range: HashMap<String, (usize, usize)> = HashMap::new();
     let mut visiting: Vec<(Slot, bool)> = area_slots
@@ -657,7 +573,7 @@ pub fn pinned_state(
             }
             continue;
         }
-        tree.push(slot.clone());
+        slots.push(slot.clone());
         if !slot.group {
             member_ids.push(slot.id.clone());
             continue;
@@ -668,7 +584,7 @@ pub fn pinned_state(
             visiting.push((inner.clone(), false));
         }
     }
-    let group_order: Vec<String> = tree
+    let group_order: Vec<String> = slots
         .iter()
         .filter(|x| x.group)
         .map(|x| x.id.clone())
@@ -740,13 +656,7 @@ pub fn pinned_state(
         .map(|id| TabId::new(id.as_str()))
         .collect();
     remove_quietly(&mut s, &removable);
-    for id in &gone_tabs {
-        if let Some(tab) = tab_mut(&mut s, id) {
-            tab.pin = None;
-            tab.pinned_url = None;
-            tab.pin_key = None;
-        }
-    }
+    super::unpin(&mut s, &gone_tabs);
     for k in changed {
         let key = k
             .strip_prefix(PIN_GROUP)
@@ -798,7 +708,7 @@ pub fn pinned_state(
                 g
             }
         };
-        made.parent_id = parent_group.get(id).cloned().flatten().map(GroupId::new);
+        made.parent_id = tree.parent(id).map(GroupId::new);
         Arc::make_mut(&mut s.groups).insert(GroupId::new(id.as_str()), Arc::new(made));
     }
     let mut noted: Map<String, Value> = Map::new();
@@ -945,7 +855,7 @@ pub fn pinned_state(
             None => g
                 .tab_ids
                 .iter()
-                .filter(|id| !in_group.contains(id.as_str()))
+                .filter(|id| !in_group.contains(id.as_str()) && !standalone.contains(*id))
                 .cloned()
                 .collect(),
         };
@@ -956,11 +866,12 @@ pub fn pinned_state(
     merged.retain(|_, g| g.profile_id != *profile || !g.tab_ids.is_empty());
     s.groups = Arc::new(merged);
     let mut copied: HashMap<String, String> = HashMap::new();
+    let depth = groups::depths(&s.groups);
     let mut pinned_here: Vec<(GroupId, usize)> = s
         .groups
         .values()
         .filter(|g| g.profile_id == *profile && g.pinned)
-        .map(|g| (g.id.clone(), groups::depth(&s.groups, g.id.as_str())))
+        .map(|g| (g.id.clone(), depth[g.id.as_str()]))
         .collect();
     pinned_here.sort_by_key(|(_, d)| *d);
     for (group_id, _) in pinned_here {
@@ -1052,7 +963,7 @@ pub fn pinned_state(
             group.tab_ids = tab_ids;
         }
     }
-    let sequence: Vec<String> = tree
+    let sequence: Vec<String> = slots
         .iter()
         .filter(|x| !x.group)
         .map(|x| copied.get(&x.id).cloned().unwrap_or_else(|| x.id.clone()))

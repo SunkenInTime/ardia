@@ -78,6 +78,7 @@ class LinuxPageChannel : public content::WebContentsObserver,
   static LinuxPageChannel* GetOrCreate(content::WebContents* contents);
   void Attach(LinuxPageChannelHooks hooks);
   void Detach();
+  void LetGo();
   base::ListValue SnapshotEvents();
   void PushOptions();
   void RefreshPageConfig();
@@ -125,6 +126,7 @@ class LinuxPageChannel : public content::WebContentsObserver,
 
   content::RenderFrameHostReceiverSet<ardia::linux_page::mojom::PageHost> receivers_;
   std::optional<LinuxPageChannelHooks> hooks_;
+  bool let_go_ = false;
   const uintptr_t surface_;
   std::set<content::RenderWidgetHost*> widgets_;
   bool shell_ = false;

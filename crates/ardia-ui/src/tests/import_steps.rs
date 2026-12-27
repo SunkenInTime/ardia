@@ -9,7 +9,7 @@ use crate::import::{ImportWindowView, PreferredSource, Stage, starting_source};
 use crate::mock::{HostCall, MockUiHost};
 use crate::{UiHost, bind_global_keybindings, open_import_window};
 
-fn open(
+pub(super) fn open(
     cx: &mut TestAppContext,
     browser: ImportBrowser,
 ) -> (Arc<MockUiHost>, WindowHandle<ImportWindowView>) {
@@ -27,7 +27,11 @@ fn open(
     (host, handle)
 }
 
-fn click(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>, selector: &'static str) {
+pub(super) fn click(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<ImportWindowView>,
+    selector: &'static str,
+) {
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
     let at = visual
@@ -284,7 +288,7 @@ fn a_refused_keychain_keeps_the_unlock_step_with_the_old_message(cx: &mut TestAp
     );
 }
 
-fn two_profiles() -> ImportBrowser {
+pub(super) fn two_profiles() -> ImportBrowser {
     let profile = |id: &str, default: bool| ImportBrowserProfile {
         id: id.into(),
         name: id.into(),

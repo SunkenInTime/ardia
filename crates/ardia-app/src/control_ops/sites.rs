@@ -1,5 +1,6 @@
 use ardia_engine::{EngineError, Services};
-use ardia_ui::site::model::ContentBlockerCommand;
+use ardia_ui::site::choices::choices_for;
+use ardia_ui::site::model::{ContentBlockerCommand, SettingValue};
 use serde_json::{Map, Value, json};
 
 use super::kit::{
@@ -98,11 +99,21 @@ fn get(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     });
 }
 
+fn can_hold(kind: &str, value: &str) -> Result<(), ControlError> {
+    if value == SettingValue::Ask.as_str() && !choices_for(kind).contains(&SettingValue::Ask) {
+        return Err(bad(format!(
+            "{kind} can't be set to ask; use allow, block or default."
+        )));
+    }
+    Ok(())
+}
+
 fn set(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     let origin = or_done!(origin_of(p.get("origin")), done);
     let t = or_done!(engine_target(c, &p), done);
     let kind = p["type"].as_str().unwrap_or_default().to_owned();
     let value = p["value"].as_str().unwrap_or_default().to_owned();
+    or_done!(can_hold(&kind, &value), done);
     let write = c.write_site_setting(
         Services::new(t.engine.as_ref(), &t.dir),
         &origin,
@@ -462,5 +473,28 @@ mod tests {
             assert!(checked(kind), "{kind}");
         }
         assert!(!checked("no-such-setting"));
+    }
+
+    #[test]
+    fn ask_is_refused_with_the_values_that_work() {
+        for kind in [
+            "popups",
+            "sound",
+            "autoplay",
+            "javascript",
+            "images",
+            "cookies",
+        ] {
+            assert_eq!(
+                can_hold(kind, "ask").unwrap_err().message,
+                format!("{kind} can't be set to ask; use allow, block or default.")
+            );
+            for value in ["allow", "block", "default"] {
+                assert!(can_hold(kind, value).is_ok(), "{kind} {value}");
+            }
+        }
+        for kind in ["camera", "location", "sensors", "fileSystem"] {
+            assert!(can_hold(kind, "ask").is_ok(), "{kind}");
+        }
     }
 }

@@ -7,6 +7,8 @@ param(
   [string]$Data,
   [string]$EngineHash,
   [string]$Extension,
+  [string]$Session,
+  [switch]$CutLongWaits,
   [switch]$Live
 )
 
@@ -28,6 +30,7 @@ if ($Data) {
     throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
   }
 }
+if ($Data -and $Session) { throw "-Data brings its own session.json, so -Session has no place" }
 if ($Extension) { $Extension = (Resolve-Path -LiteralPath $Extension).Path.TrimEnd("\") }
 $ownTempWithoutShortNames = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Temp"
 $dataDir = Join-Path $(if ($Extension) { $ownTempWithoutShortNames } else { [System.IO.Path]::GetTempPath() }) "ardia-film-$([guid]::NewGuid().ToString('N'))"
@@ -131,6 +134,8 @@ function Say([string]$text) {
 function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
 
 $settings = @{ defaultProfileId = "default"; onboardingCompleted = $true; cliControl = $true; restoreSession = $true; warnBeforeQuitting = $false; warnBeforeClosingWindow = $false; warnBeforeClosingLastTab = $false }
+$scene = if ($Session) { Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+if ($scene.settings) { foreach ($name in $scene.settings.Keys) { $settings[$name] = $scene.settings[$name] } }
 foreach ($step in $steps | Where-Object { $_[0] -eq "setting" }) { $name, $json = $step[1] -split "\s+", 2; $settings[$name] = $json | ConvertFrom-Json -AsHashtable -NoEnumerate }
 $seed = @{
   version = 2; profileOrder = @("default"); windowOrder = @("film-w1"); focusedWindowId = "film-w1"
@@ -138,7 +143,10 @@ $seed = @{
   windows = @(@{ id = "film-w1"; profileId = "default"; incognito = $false; sidebarOpen = $true; frame = @(8, 8, ($screen.Width - 16), ($screen.Height - $strip - 16)); createdAt = 1; tabIds = @(); activeTabIds = @{} })
   tabs = @(); groups = @(); splits = @(); closedTabs = @(); closedWindows = @(); closedGroups = @(); cleanedTabs = @(); settings = $settings
 }
-if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 12), $utf8) }
+$first = $seed.windows[0]
+foreach ($name in $scene.Keys | Where-Object { $_ -ne "settings" }) { $seed[$name] = $scene[$name] }
+foreach ($window in $seed.windows) { foreach ($name in $first.Keys) { if (-not $window.ContainsKey($name)) { $window[$name] = $first[$name] } } }
+if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 20), $utf8) }
 
 function Connect-Control {
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -226,7 +234,48 @@ function Shot([string]$name) {
   $bitmap.Save((Join-Path $outRoot "$name.png")); $bitmap.Dispose()
 }
 
+function Start-Recorder {
+  $name = if ($script:parts.Count) { "$Side-$($script:parts.Count + 1)" } else { $Side }
+  $start = New-Object System.Diagnostics.ProcessStartInfo "ffmpeg", "-hide_banner -loglevel warning -y -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p `"$(Join-Path $outRoot "$name.mp4")`""
+  $start.UseShellExecute = $false; $start.RedirectStandardInput = $true
+  $start.WorkingDirectory = $outRoot; $start.Environment["FFREPORT"] = "file=$name-ffmpeg.log:level=32"
+  $script:recorder = [System.Diagnostics.Process]::Start($start)
+  $script:parts.Add("$name.mp4")
+  Rest 1500
+}
+function Stop-Recorder {
+  $ending = $script:recorder
+  $script:recorder = $null
+  if ($ending) { $ending.StandardInput.Write("q"); $ending.StandardInput.Close(); if (-not $ending.WaitForExit(20000)) { $ending.Kill() } }
+}
+function Join-Parts {
+  if ($script:parts.Count -lt 2) { return }
+  $list = Join-Path $outRoot "parts.txt"
+  [System.IO.File]::WriteAllLines($list, [string[]]($script:parts | ForEach-Object { "file '$_'" }), $utf8)
+  ffmpeg -hide_banner -loglevel warning -y -f concat -i $list -c copy (Join-Path $outRoot "joined.mp4")
+  if ($LASTEXITCODE -ne 0) { throw "the parts of the film didn't join" }
+  Move-Item -LiteralPath (Join-Path $outRoot "joined.mp4") -Destination (Join-Path $outRoot "$Side.mp4") -Force
+  $script:parts | Select-Object -Skip 1 | ForEach-Object { Remove-Item -LiteralPath (Join-Path $outRoot $_) }
+  Remove-Item -LiteralPath $list
+}
+function Wait-Step([double]$seconds) {
+  if (-not $CutLongWaits -or $seconds -le 60) { Rest ([int]($seconds * 1000)); return }
+  $end = (Get-Date).AddSeconds($seconds)
+  $length = [TimeSpan]::FromSeconds($seconds).ToString("h\:mm\:ss")
+  Say "waiting $length, left out here up to its last 5 seconds"
+  Rest 4900
+  Stop-Recorder
+  while (($left = ($end.AddSeconds(-5) - (Get-Date)).TotalMilliseconds) -gt 0) {
+    if ($script:proc.HasExited) { throw "$(State) during a wait of $length" }
+    Rest ([Math]::Min(1000, [Math]::Ceiling($left)))
+  }
+  Say "the last 5 seconds of $length"
+  Start-Recorder
+  Rest ([Math]::Max(0, [int]($end - (Get-Date)).TotalMilliseconds))
+}
+
 $recorder = $null
+$parts = [System.Collections.Generic.List[string]]::new()
 $failure = $null
 try {
   $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
@@ -252,17 +301,13 @@ try {
   }
   Say "window $($rect.Left),$($rect.Top) to $($rect.Right),$($rect.Bottom) on a $($screen.Width)x$($screen.Height) desktop, in front: $([FilmInput]::GetForegroundWindow() -eq $window)"
   Rest 2500
-  $start = New-Object System.Diagnostics.ProcessStartInfo "ffmpeg", "-hide_banner -loglevel warning -y -f gdigrab -framerate 30 -draw_mouse 1 -i desktop -c:v libx264 -preset ultrafast -crf 18 -pix_fmt yuv420p `"$(Join-Path $outRoot "$Side.mp4")`""
-  $start.UseShellExecute = $false; $start.RedirectStandardInput = $true
-  $start.WorkingDirectory = $outRoot; $start.Environment["FFREPORT"] = "file=$Side-ffmpeg.log:level=32"
-  $recorder = [System.Diagnostics.Process]::Start($start)
-  Rest 1500
+  Start-Recorder
   Next-Step | ForEach-Object {
     $verb, $rest = $_
     switch ($verb) {
       "setting" { }
       "note" { Say $rest }
-      "wait" { Rest ([int]([double]$rest * 1000)) }
+      "wait" { Wait-Step ([double]$rest) }
       "open" { $reply = Ask "new_tab" @{ url = $rest }; if ($reply.error) { throw $reply.error.message } }
       "key" { [FilmInput]::Chord((Keys $rest)); Rest 150 }
       "type" { [FilmInput]::Text($rest); Rest 150 }
@@ -286,7 +331,8 @@ try {
 } finally {
   try { [FilmInput]::LetGo() } catch { Say "couldn't let go of the keys: $_" }
   try {
-    if ($recorder) { Rest 800; $recorder.StandardInput.Write("q"); $recorder.StandardInput.Close(); if (-not $recorder.WaitForExit(20000)) { $recorder.Kill() } }
+    if ($recorder) { Rest 800; Stop-Recorder }
+    Join-Parts
   } catch {
     if (-not $failure) { $failure = "ffmpeg ended before the film did: $_" }
   }

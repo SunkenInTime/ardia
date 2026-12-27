@@ -1,8 +1,8 @@
 use ardia_state::commands::Command;
 use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
-use ardia_state::windows::NewTabTarget;
-use ardia_state::{Action, TabId};
+use ardia_state::windows::{NewTabTarget, WindowKind};
+use ardia_state::{Action, ProfileId, TabId};
 use gpui::{TestAppContext, WindowHandle};
 
 use super::support::{Browser, apply_settings as settings, settings_window};
@@ -255,23 +255,78 @@ fn jump_to_selection_asks_the_page(cx: &mut TestAppContext) {
     );
 }
 
+fn work_profile(browser: &Browser, cx: &mut TestAppContext) -> ProfileId {
+    let known = browser.state().profile_order.clone();
+    browser.create_profile(cx, "Work", None);
+    let state = browser.state();
+    let work = state.profile_order.iter().find(|p| !known.contains(p));
+    work.cloned().expect("a work profile")
+}
+
+fn opened_by(browser: &Browser, cx: &mut TestAppContext, id: &str) -> Vec<(WindowKind, ProfileId)> {
+    let before = browser.state();
+    run(browser, cx, id);
+    let state = browser.state();
+    let opened = state
+        .windows
+        .values()
+        .filter(|w| before.window(w.id.as_str()).is_none());
+    opened.map(|w| (w.kind, w.profile_id.clone())).collect()
+}
+
+const COMMANDS_WITH_A_PROFILE: [Command; 4] = [
+    Command::MoveTabToProfile,
+    Command::NewLittleArdia,
+    Command::NewWindow,
+    Command::SwitchProfile,
+];
+
+#[gpui::test]
+fn a_chosen_profile_wins_over_the_front_windows_own(cx: &mut TestAppContext) {
+    for command in COMMANDS_WITH_A_PROFILE {
+        let browser = Browser::open(cx);
+        let tab = browser.new_tab(cx, "https://routes.example/page");
+        let own = browser.profile();
+        let work = work_profile(&browser, cx);
+        assert_eq!(browser.profile(), own, "the window stays in its profile");
+        let opened = opened_by(&browser, cx, &format!("{}:{work}", command.id()));
+        let state = browser.state();
+        let landed = match command {
+            Command::SwitchProfile => Some(browser.profile()),
+            Command::MoveTabToProfile => state.tab(tab.as_str()).map(|t| t.profile_id.clone()),
+            _ => opened.first().map(|(_, profile)| profile.clone()),
+        };
+        assert_eq!(landed, Some(work), "{command:?}");
+    }
+}
+
+#[gpui::test]
+fn little_ardia_opens_in_the_chosen_profile_or_else_the_front_windows(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let own = browser.profile();
+    let work = work_profile(&browser, cx);
+    let little = |profile: &ProfileId| vec![(WindowKind::LittleArdia, profile.clone())];
+    let in_work = format!("newLittleArdia:{work}");
+    opened_by(&browser, cx, &format!("newWindow:{work}"));
+    assert_eq!(browser.state().last_active_profile(), work);
+    assert_eq!(opened_by(&browser, cx, "newLittleArdia"), little(&own));
+    assert_eq!(opened_by(&browser, cx, "newLittleArdia:gone"), little(&own));
+    assert_eq!(opened_by(&browser, cx, &in_work), little(&work));
+    browser.switch_profile(cx, &work);
+    let in_personal = format!("newLittleArdia:{own}");
+    assert_eq!(opened_by(&browser, cx, &in_personal), little(&own));
+
+    let private = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    let work = work_profile(&private, cx);
+    let in_work = format!("newLittleArdia:{work}");
+    assert_eq!(opened_by(&private, cx, &in_work), little(&work));
+}
+
 #[gpui::test]
 fn move_to_profile_from_the_menu_moves_the_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.new_tab(cx, "https://routes.example/page");
-    browser.create_profile(cx, "Work", None);
-    let work = browser
-        .state()
-        .profile_order
-        .iter()
-        .find(|p| {
-            browser
-                .state()
-                .profile(p.as_str())
-                .is_some_and(|p| p.name == "Work")
-        })
-        .cloned()
-        .expect("a work profile");
+    let work = work_profile(&browser, cx);
     browser.set_popover(
         cx,
         Some(ardia_state::windows::Popover::Custom(format!(

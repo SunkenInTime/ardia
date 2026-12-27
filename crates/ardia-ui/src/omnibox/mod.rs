@@ -9,6 +9,7 @@ pub mod key_loss;
 pub mod labels;
 pub mod motion;
 pub mod organize;
+mod page_address;
 pub mod provider_queries;
 pub mod pulse;
 mod selection;
@@ -18,6 +19,7 @@ mod switch_in_this_window_tests;
 #[cfg(test)]
 mod switch_to_tab_tests;
 pub mod view;
+mod word_replacement;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -31,6 +33,7 @@ use ardia_state::omnibox::providers::{
     ExtensionCandidate, ExtensionOpen, PluginProvider, ProviderConfig, ProviderRow,
     ProviderSection, QUERY_SLOT, ROWS_PER_PROVIDER, match_provider_rows, provider_configs,
 };
+use ardia_state::omnibox::readable::readable_url;
 use ardia_state::omnibox::site_search::{
     KeyModifiers, KeywordProvider, ScopeKey, ScopeSources, SearchScope, SiteSearchKey,
     SiteSearchKeyState, keyword_by_space, keyword_scope_with_hosts, offered_site_search_with_hosts,
@@ -260,6 +263,7 @@ pub struct CommandPanel {
     hero_saved: HashMap<TabId, String>,
     session: SuggestionSession<ardia_state::state::TabMap>,
     index: Option<IndexCache>,
+    profile_warmup: Option<gpui::Task<()>>,
     pending_index: Option<index::PendingIndex>,
     hosts: Option<HostsCache>,
     action_window: Option<WindowId>,
@@ -488,6 +492,7 @@ impl CommandPanel {
             TextInput::new("Search or enter address", cx)
                 .folding_pasted_lines()
                 .passing_idle_history()
+                .replacing_words_when_asked()
         }))
     }
 
@@ -528,6 +533,7 @@ impl CommandPanel {
             hero_saved: HashMap::new(),
             session: SuggestionSession::default(),
             index: None,
+            profile_warmup: None,
             pending_index: None,
             hosts: None,
             action_window: None,
@@ -549,17 +555,6 @@ impl CommandPanel {
 
     pub fn is_hero(&self) -> bool {
         self.open && self.variant.hero()
-    }
-
-    pub fn copies_page_url(&self, page_url: Option<&str>, cx: &gpui::App) -> bool {
-        let input = self.input.read(cx);
-        self.open
-            && !self.variant.hero()
-            && self.new_tab.is_none()
-            && !self.initial_text.is_empty()
-            && page_url == Some(self.initial_text.as_str())
-            && input.text() == self.initial_text
-            && input.selection() == (0..input.text().len())
     }
 
     pub fn note_page_url_copied(&mut self) {
@@ -726,7 +721,8 @@ impl CommandPanel {
         self.new_tab = new_tab;
         self.placement = placement;
         self.initial_text = text.to_owned();
-        self.typed = text.to_owned();
+        let shown = readable_url(text);
+        self.typed.clone_from(&shown);
         self.hero_tab = None;
         self.action_window = state.focus_order.first().cloned();
         self.actions.clear();
@@ -734,7 +730,8 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
-            input.set_text(text, select_all, cx);
+            input.stands_for(&shown, text);
+            input.set_text(shown, select_all, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
     }
@@ -764,6 +761,7 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
+            input.stands_for(&saved, &saved);
             input.set_text(saved, false, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
@@ -835,12 +833,10 @@ impl CommandPanel {
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
         self.shown_rows_key = None;
-        let keyword = self
-            .pending_index
-            .take()
-            .and_then(|pending| pending.keyword)
-            .filter(|keyword| next.starts_with(&keyword.from))
-            .or_else(|| keyword_by_space(&before, &next));
+        let (keyword, mut spaces) = self
+            .waiting_keyword(&before, &next)
+            .unwrap_or_else(|| (keyword_by_space(&before, &next), Vec::new()));
+        spaces.extend(self.space_just_typed(&before, &next, edit, cx));
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword
@@ -851,7 +847,8 @@ impl CommandPanel {
                 self.typed = next;
                 self.edited = true;
                 self.defer_rows();
-                self.pending_index.get_or_insert_default().keyword = Some(by_space);
+                let pending = self.pending_index.get_or_insert_default();
+                (pending.keyword, pending.spaces) = (Some(by_space), spaces);
                 return;
             };
             if let Some(scope) = self.space_scope(&by_space.keyword, state, window, &indexed) {
@@ -863,11 +860,13 @@ impl CommandPanel {
                 self.input.update(cx, |input, cx| {
                     input.set_text(self.typed.clone(), false, cx)
                 });
+                self.replace_words_at(&spaces, self.scope_from.len(), cx);
                 self.rebuild(state, window, true, now, cx);
                 return;
             }
         }
         self.typed = next;
+        self.replace_words_at(&spaces, 0, cx);
         self.edited = true;
         self.split_from = state
             .active_tab(window.as_str())
@@ -1090,8 +1089,9 @@ impl CommandPanel {
         if let Some(engine) = &scoped_engine {
             options.engine = engine;
         }
+        let asked = self.asked_text().to_owned();
         self.session.suggest(
-            &self.typed,
+            &asked,
             index,
             &state.tabs,
             index::tab_rows(state, &profile, window),
@@ -1187,9 +1187,9 @@ impl CommandPanel {
                 self.rebuild(state, window, true, now, cx);
             }
             (None, Some(Suggestion::Page { url, .. }))
-                if url != &self.typed && !is_bookmarklet(url) =>
+                if readable_url(url) != self.typed && !is_bookmarklet(url) =>
             {
-                self.leave_scope(state, window, Some(url.clone()), now, cx);
+                self.leave_scope(state, window, Some(readable_url(url)), now, cx);
             }
             _ => self.move_by(1, cx),
         }

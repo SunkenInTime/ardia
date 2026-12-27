@@ -119,7 +119,8 @@ for (const signal of ["SIGTERM", "SIGHUP"]) test(`the check fetches main itself 
   const files = { "scripts/ci/hang.test.mjs": `import { connect } from "node:net"; connect(${server.address().port}, "127.0.0.1").on("close", () => process.exit());` };
   for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) files[`scripts/${file}`] = "";
   const pull = branch("pull", files);
-  for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs"]) copyFileSync(join(source, file), join(repo, "scripts", file));
+  mkdirSync(join(repo, "scripts/lib"), { recursive: true });
+  for (const file of ["agent/merge-check.mjs", "ci/select-root-tests.mjs", "lint-pipefail-readers.mjs", "lib/git-fetch"]) copyFileSync(join(source, file), join(repo, "scripts", file));
   git("remote", "add", "origin", repo);
   git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
   const connected = once(server, "connection");

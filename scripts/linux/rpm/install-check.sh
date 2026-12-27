@@ -211,6 +211,7 @@ for entry in /usr/share/applications/ardia*.desktop; do
   desktop-file-validate "$entry" || fail "$entry does not validate"
   grep -q "^Exec=/usr/bin/ardia\( \|$\)" "$entry" || fail "$entry does not run /usr/bin/ardia"
 done
+grep -q "^MimeType=.*application/pdf;" /usr/share/applications/ardia.desktop || fail "the desktop entry does not take PDFs"
 test -f /usr/share/icons/hicolor/256x256/apps/ardia.png || fail "no icon"
 grep -q dev.ardia.linux.reauthenticate /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "no polkit policy"
 ! grep -q dev.ardia.linux.update /usr/share/polkit-1/actions/dev.ardia.linux.policy || fail "the polkit policy offers the self-update action"

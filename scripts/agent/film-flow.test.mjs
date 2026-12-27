@@ -57,6 +57,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "film-flow");
 
 const EXPECTED_SCENARIOS = [
+  "settings-page",
+  "sidebar-grain",
   "omnibox",
   "sidebar",
   "sidebar-peek",
@@ -70,6 +72,7 @@ const EXPECTED_SCENARIOS = [
   "group-merge",
   "peek",
   "split-view",
+  "profile-switch",
   "swipe-history",
   "page-overlays",
   "update-button",
@@ -150,7 +153,7 @@ test("a scenario that holds its frames pads both sides so a static window still 
   assert.match(held, /\[0:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[left_t\]/);
   assert.match(held, /\[1:v\]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=27,setsar=1\[right_t\]/);
   assert.doesNotMatch(buildSideBySideFilterGraph(), /tpad/);
-  const holds = { "settings-filter-lists": 27, "settings-profile-theme": 2, "close-last-tab-home": 9 };
+  const holds = { "settings-page": 2, "settings-filter-lists": 27, "settings-profile-theme": 2, "close-last-tab-home": 9 };
   for (const [name, seconds] of Object.entries(holds)) assert.equal(SCENARIOS[name].holdSec, seconds);
   for (const name of EXPECTED_SCENARIOS.filter((scenario) => !(scenario in holds))) {
     assert.equal(SCENARIOS[name].holdSec, undefined, `${name} keeps its own length`);
@@ -244,6 +247,43 @@ test("--list and --list --json expose the declarative scenario catalog at 60fps,
     assert.ok(/^(ardia:\/\/|https:\/\/example\.com\/)/.test(item.route), `${item.name} route`);
     assert.ok(item.steps.length > 0, `${item.name} steps`);
     assert.ok(item.keyframes.length >= 2, `${item.name} keyframes`);
+  }
+});
+
+test("settings-page films the page named by --page, from another page and down by --scroll", () => {
+  const fixtureHome = makeShortFixtureHome();
+  try {
+    const sides = ["--before", "/tmp/before/Ardia.app", "--after", "/tmp/after/Ardia.app", "--out", "/tmp/out.mp4", "--dry-run", "--json"];
+    const film = (...args) => runCliProc(["--scenario", ...args, ...sides], { HOME: fixtureHome });
+    const planned = (...args) => {
+      const result = film("settings-page", ...args);
+      assert.equal(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    const steps = (plan) => plan.passes[0].actions.filter((action) => action.type === "rpc").map((action) => action.params.url ?? action.params.actions[0].dy);
+    const engine = planned("--page", "webEngine", "--scroll", "600");
+    assert.equal(engine.scenario.window, "settings");
+    assert.equal(engine.scenario.route, "ardia://settings/webEngine");
+    assert.deepEqual(steps(engine), ["ardia://settings/general", "ardia://settings/webEngine", -600]);
+    assert.equal(engine.passes[0].syncAnchor.label, "open-page");
+    assert.equal(engine.passes[0].sideBySide.holdSec, 2);
+    assert.deepEqual(engine.passes[0].keyframes.map((kf) => kf.label), ["another-page", "page", "scrolled"]);
+    assert.deepEqual(steps(planned("--page", "General")), ["ardia://settings/tabs", "ardia://settings/General"]);
+
+    for (const [args, says] of [
+      [["settings-page"], /needs --page <name>/],
+      [["settings-page", "--page", "../newtab"], /--page is a name such as/],
+      [["settings-page", "--page", "tabs", "--scroll", "0"], /--scroll must be a whole number/],
+      [["settings-page", "--page", "tabs", "--scroll", "far"], /--scroll must be a whole number/],
+      [["omnibox", "--page", "tabs"], /are for scenario "settings-page", not "omnibox"/],
+      [["omnibox", "--scroll", "5"], /are for scenario "settings-page", not "omnibox"/],
+    ]) {
+      const refused = film(...args);
+      assert.equal(refused.status, 64, args.join(" "));
+      assert.match(refused.stderr, says);
+    }
+  } finally {
+    rmSync(fixtureHome, { recursive: true, force: true });
   }
 });
 

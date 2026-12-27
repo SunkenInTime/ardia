@@ -547,7 +547,7 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
 
     use ardia_ui::host::{PendingUpdate, SwitchPhase};
     use parking_lot::Mutex;
@@ -1891,45 +1891,63 @@ pub(super) mod tests {
         assert_eq!(backend.0.lock().install_calls.len(), 1);
     }
 
-    #[test]
-    fn every_order_of_click_reply_timeout_check_and_quit_ends_a_click_once() {
-        const STEPS: u32 = 6;
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        enum Event {
-            Click,
-            Reply,
-            LostReply,
-            Timeout,
-            Deliver,
-            ScheduledCheck,
-            QuitBegins,
-            QuitCancelled,
-            QuitDeclined,
-        }
-        use Event::*;
-        const EVENTS: [Event; 9] = [
-            Click,
-            Reply,
-            LostReply,
-            Timeout,
-            Deliver,
-            ScheduledCheck,
-            QuitBegins,
-            QuitCancelled,
-            QuitDeclined,
-        ];
-        let release = |build: u64| FakeReady {
-            offer: FakeOffer {
-                version: format!("0.2.{build}"),
-                build,
-                managed: false,
-            },
-        };
-        let _guard = ResetGuard;
-        let data = tempfile::tempdir().unwrap();
-        let coordinator = test_coordinator(data.path().to_path_buf());
-        let orders = EVENTS.len().pow(STEPS);
-        for (code, packaged) in (0..orders).flat_map(|code| [(code, true), (code, false)]) {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum ClickEvent {
+        Click,
+        Reply,
+        LostReply,
+        Timeout,
+        Deliver,
+        ScheduledCheck,
+        QuitBegins,
+        QuitCancelled,
+        QuitDeclined,
+    }
+
+    use ClickEvent::*;
+
+    const CLICK_EVENTS: [ClickEvent; 9] = [
+        Click,
+        Reply,
+        LostReply,
+        Timeout,
+        Deliver,
+        ScheduledCheck,
+        QuitBegins,
+        QuitCancelled,
+        QuitDeclined,
+    ];
+
+    #[derive(Debug, PartialEq)]
+    struct ClickState {
+        flags: [(&'static str, bool); 11],
+        gate: crate::updater::lifecycle::Gate,
+        ready: Option<(UpdateChannel, FakeReady)>,
+        fetches: Vec<(UpdateChannel, bool)>,
+        checks: usize,
+        installs: Vec<(UpdateChannel, FakeReady)>,
+        offered: Option<(UpdateChannel, FakeOffer)>,
+        deferred: usize,
+        button: Option<PendingUpdate>,
+        newest: Option<u64>,
+    }
+
+    type ClickStep = (String, ClickEvent, String);
+
+    struct ClickRun<'a> {
+        coordinator: &'a Arc<AppCoordinator>,
+        backend: FakeBackend,
+        sparkle: DesktopSparkle<FakeWindowsDriver>,
+        packaged: bool,
+        owed: bool,
+        limit: Option<Instant>,
+        newest: Option<u64>,
+        order: Vec<ClickEvent>,
+        recorded: Option<Vec<ClickStep>>,
+    }
+
+    impl<'a> ClickRun<'a> {
+        fn start(coordinator: &'a Arc<AppCoordinator>, packaged: bool, records: bool) -> Self {
             reset_fake_env();
             if coordinator.is_shutting_down() {
                 coordinator.quit_cancelled_by_engine();
@@ -1941,90 +1959,268 @@ pub(super) mod tests {
                 })
             });
             let backend = FakeBackend::new("https://example.invalid/");
-            let sparkle = DesktopSparkle::<FakeWindowsDriver>::from_backend(backend.clone());
-            backend.set_ready(UpdateChannel::Stable, release(100));
+            backend.set_ready(UpdateChannel::Stable, Self::release(100));
             set_pending(Some(PendingUpdate::ready("0.2.100")));
-            let order: Vec<Event> = (0..STEPS)
-                .map(|step| EVENTS[code / EVENTS.len().pow(step) % EVENTS.len()])
-                .chain([Deliver, Reply, Deliver])
+            Self {
+                coordinator,
+                sparkle: DesktopSparkle::from_backend(backend.clone()),
+                backend,
+                packaged,
+                owed: false,
+                limit: None,
+                newest: None,
+                order: Vec::new(),
+                recorded: records.then(Vec::new),
+            }
+        }
+
+        fn release(build: u64) -> FakeReady {
+            FakeReady {
+                offer: FakeOffer {
+                    version: format!("0.2.{build}"),
+                    build,
+                    managed: false,
+                },
+            }
+        }
+
+        fn state(&self) -> ClickState {
+            let worker = self.backend.1.0.lock();
+            let inner = self.backend.0.lock();
+            let (offered, installing) = FAKE_WINDOWS.with(|state| {
+                let state = state.borrow();
+                (state.offered.clone(), state.installing)
+            });
+            ClickState {
+                flags: [
+                    ("wanted", worker.check.wanted),
+                    ("has_limit", worker.check.read_until.is_some()),
+                    ("undelivered", worker.check.undelivered),
+                    ("lost", worker.check.lost),
+                    ("installing", installing),
+                    ("refuses_timer", REFUSE_NEXT_TIMER.get()),
+                    ("asked", updater::install_when_ready()),
+                    (
+                        "asked_of_this_session",
+                        updater::install_when_ready_for(Some(worker.gate.session)),
+                    ),
+                    ("quitting", self.coordinator.is_shutting_down()),
+                    ("owed", self.owed),
+                    ("click_has_limit", self.limit.is_some()),
+                ],
+                gate: worker.gate,
+                ready: worker.ready.clone(),
+                fetches: inner.started_fetches.clone(),
+                checks: inner.checks.len(),
+                installs: inner.install_calls.clone(),
+                offered,
+                deferred: DEFERRED_JOBS.with(|jobs| jobs.borrow().len()),
+                button: updater::pending_update(),
+                newest: self.newest,
+            }
+        }
+
+        fn can_act(&self, event: ClickEvent) -> bool {
+            let running = self.backend.active_session().is_some();
+            let quitting = self.coordinator.is_shutting_down();
+            match event {
+                Click | ScheduledCheck => true,
+                Reply | LostReply => running,
+                Timeout => running && self.backend.1.read_until().is_some(),
+                Deliver => DEFERRED_JOBS.with(|jobs| !jobs.borrow().is_empty()),
+                QuitBegins | QuitDeclined => !quitting,
+                QuitCancelled => quitting,
+            }
+        }
+
+        fn step(&mut self, event: ClickEvent) {
+            let before = self.recorded.is_some().then(|| self.state());
+            self.apply(event);
+            if let Some(before) = before {
+                let step = (format!("{before:?}"), event, format!("{:?}", self.state()));
+                self.recorded.get_or_insert_default().push(step);
+            }
+        }
+
+        fn idle_step(&mut self, event: ClickEvent) {
+            let before = (self.state(), self.backend.1.read_until(), self.limit);
+            self.step(event);
+            let after = (self.state(), self.backend.1.read_until(), self.limit);
+            assert_eq!(after, before, "{:?}", self.order);
+        }
+
+        fn finish(&mut self) {
+            for event in [Deliver, Reply, Deliver] {
+                self.step(event);
+            }
+            assert!(!self.owed, "{:?}", self.order);
+        }
+
+        fn apply(&mut self, event: ClickEvent) {
+            let Self {
+                coordinator,
+                backend,
+                sparkle,
+                packaged,
+                owed,
+                limit,
+                newest,
+                order,
+                ..
+            } = self;
+            order.push(event);
+            let _ = take_noted();
+            let reads = backend.0.lock().started_fetches.len();
+            let installs = backend.0.lock().install_calls.len();
+            let quitting = coordinator.is_shutting_down();
+            let running = backend.active_session().is_some();
+            let read_until = || backend.1.read_until();
+            let was_owed = *owed;
+            match event {
+                Click => {
+                    updater::clear_install_when_ready();
+                    assert!(sparkle.install());
+                    *owed = !quitting && installs == 0;
+                    if *owed && !was_owed && backend.active_session().is_some() {
+                        *limit = read_until();
+                        assert!(limit.is_some(), "{order:?}");
+                    }
+                }
+                Reply if running => {
+                    backend.complete_next(if *packaged {
+                        Session::Ready(Self::release(101))
+                    } else {
+                        Session::Found(Self::release(101).offer)
+                    });
+                    *newest = Some(if *packaged { 101 } else { 100 });
+                }
+                LostReply if running => {
+                    REFUSE_NEXT_TIMER.set(true);
+                    backend.complete_next(Session::Found(Self::release(101).offer));
+                    *owed = false;
+                }
+                Timeout if running && read_until().is_some() => {
+                    let late = Failure::Unreachable("no answer in time".to_owned());
+                    backend.complete_next(Session::Failed(late));
+                    let staged = backend.ready(UpdateChannel::Stable);
+                    *newest = staged.map(|ready| ready.offer.build);
+                }
+                Deliver => drain_deferred(),
+                ScheduledCheck => drop(sparkle.begin(false)),
+                QuitBegins if !quitting => {
+                    coordinator.commit_quit_for_test();
+                    coordinator.hold_for_quit();
+                    *owed = false;
+                }
+                QuitCancelled if quitting => coordinator.quit_cancelled_by_engine(),
+                QuitDeclined if !quitting => {
+                    let attempt = coordinator.claim_quit_attempt(false).unwrap();
+                    coordinator.end_quit_attempt(attempt);
+                    *owed = false;
+                }
+                _ => {}
+            }
+            let button = updater::pending_update().expect("a button");
+            assert!(button.downloaded, "{order:?}");
+            assert!(backend.ready(UpdateChannel::Stable).is_some(), "{order:?}");
+            let inner = backend.0.lock();
+            let installed: Vec<u64> = inner.install_calls[installs..]
+                .iter()
+                .map(|(_, ready)| ready.offer.build)
                 .collect();
-            let (mut owed, mut limit, mut newest) = (false, None, None);
-            for event in &order {
-                let _ = take_noted();
-                let reads = backend.0.lock().started_fetches.len();
-                let installs = backend.0.lock().install_calls.len();
-                let quitting = coordinator.is_shutting_down();
-                let running = backend.active_session().is_some();
-                let read_until = || backend.1.read_until();
-                let was_owed = owed;
-                match event {
-                    Click => {
-                        updater::clear_install_when_ready();
-                        assert!(sparkle.install());
-                        owed = !quitting && installs == 0;
-                        if owed && !was_owed && backend.active_session().is_some() {
-                            limit = read_until();
-                            assert!(limit.is_some(), "{order:?}");
-                        }
-                    }
-                    Reply if running => {
-                        backend.complete_next(if packaged {
-                            Session::Ready(release(101))
-                        } else {
-                            Session::Found(release(101).offer)
-                        });
-                        newest = Some(if packaged { 101 } else { 100 });
-                    }
-                    LostReply if running => {
-                        REFUSE_NEXT_TIMER.set(true);
-                        backend.complete_next(Session::Found(release(101).offer));
-                        owed = false;
-                    }
-                    Timeout if running && read_until().is_some() => {
-                        let late = Failure::Unreachable("no answer in time".to_owned());
-                        backend.complete_next(Session::Failed(late));
-                        let staged = backend.ready(UpdateChannel::Stable);
-                        newest = staged.map(|ready| ready.offer.build);
-                    }
-                    Deliver => drain_deferred(),
-                    ScheduledCheck => drop(sparkle.begin(false)),
-                    QuitBegins if !quitting => {
-                        coordinator.commit_quit_for_test();
-                        coordinator.hold_for_quit();
-                        owed = false;
-                    }
-                    QuitCancelled if quitting => coordinator.quit_cancelled_by_engine(),
-                    QuitDeclined if !quitting => {
-                        let attempt = coordinator.claim_quit_attempt(false).unwrap();
-                        coordinator.end_quit_attempt(attempt);
-                        owed = false;
-                    }
-                    _ => {}
-                }
-                let button = updater::pending_update().expect("a button");
-                assert!(button.downloaded, "{order:?}");
-                assert!(backend.ready(UpdateChannel::Stable).is_some(), "{order:?}");
-                let inner = backend.0.lock();
-                let installed: Vec<u64> = inner.install_calls[installs..]
-                    .iter()
-                    .map(|(_, ready)| ready.offer.build)
-                    .collect();
-                if was_owed {
-                    assert_eq!(inner.started_fetches.len(), reads, "{order:?}");
-                    if owed && backend.active_session().is_some() {
-                        assert_eq!(read_until(), limit, "{order:?}");
-                    }
-                }
-                if owed && !updater::install_when_ready() {
-                    owed = false;
-                    assert_eq!(installed, Vec::from_iter(newest), "{order:?}");
-                    let failed = SwitchEvent::finished(true, sparkle.current_session());
-                    assert!(newest.is_some() || take_noted().contains(&failed));
-                } else {
-                    assert!(installed.is_empty(), "{order:?}");
+            if was_owed {
+                assert_eq!(inner.started_fetches.len(), reads, "{order:?}");
+                if *owed && backend.active_session().is_some() {
+                    assert_eq!(read_until(), *limit, "{order:?}");
                 }
             }
-            assert!(!owed, "{order:?}");
+            if *owed && !updater::install_when_ready() {
+                *owed = false;
+                assert_eq!(installed, Vec::from_iter(*newest), "{order:?}");
+                let failed = SwitchEvent::finished(true, sparkle.current_session());
+                assert!(newest.is_some() || take_noted().contains(&failed));
+            } else {
+                assert!(installed.is_empty(), "{order:?}");
+            }
         }
+    }
+
+    fn run_click_orders(steps: usize, records: bool, mut finished: impl FnMut(&ClickRun<'_>)) {
+        let _guard = ResetGuard;
+        let data = tempfile::tempdir().unwrap();
+        let coordinator = test_coordinator(data.path().to_path_buf());
+        for packaged in [true, false] {
+            let mut waiting: Vec<Vec<ClickEvent>> = vec![Vec::new()];
+            while let Some(order) = waiting.pop() {
+                let mut run = ClickRun::start(&coordinator, packaged, records);
+                for event in &order {
+                    run.step(*event);
+                }
+                if order.len() < steps {
+                    for event in CLICK_EVENTS {
+                        if run.can_act(event) {
+                            waiting.push([order.as_slice(), &[event]].concat());
+                        } else {
+                            run.idle_step(event);
+                        }
+                    }
+                }
+                run.finish();
+                finished(&run);
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct ClickCoverage {
+        runs: usize,
+        steps: HashSet<(bool, ClickStep)>,
+        paths: HashSet<(bool, Vec<ClickStep>)>,
+    }
+
+    impl ClickCoverage {
+        fn add(&mut self, run: &ClickRun<'_>) {
+            let steps = run.recorded.as_ref().expect("a recorded run");
+            let changes = steps.iter().filter(|(before, _, after)| before != after);
+            self.runs += 1;
+            self.paths
+                .insert((run.packaged, changes.cloned().collect()));
+            self.steps
+                .extend(steps.iter().map(|step| (run.packaged, step.clone())));
+        }
+    }
+
+    #[test]
+    fn click_orders_without_idle_events_cover_every_full_order() {
+        const STEPS: u32 = 3;
+        let _guard = ResetGuard;
+        let data = tempfile::tempdir().unwrap();
+        let coordinator = test_coordinator(data.path().to_path_buf());
+        let mut full = ClickCoverage::default();
+        let orders = CLICK_EVENTS.len().pow(STEPS);
+        for (code, packaged) in (0..orders).flat_map(|code| [(code, true), (code, false)]) {
+            let mut run = ClickRun::start(&coordinator, packaged, true);
+            for step in 0..STEPS {
+                run.step(CLICK_EVENTS[code / CLICK_EVENTS.len().pow(step) % CLICK_EVENTS.len()]);
+            }
+            run.finish();
+            full.add(&run);
+        }
+        let mut pruned = ClickCoverage::default();
+        run_click_orders(STEPS as usize, true, |run| pruned.add(run));
+        assert_eq!(full.runs, 2 * orders);
+        assert!(pruned.runs < full.runs);
+        assert_eq!(full.steps.symmetric_difference(&pruned.steps).next(), None);
+        assert_eq!(full.paths.symmetric_difference(&pruned.paths).next(), None);
+        for event in CLICK_EVENTS {
+            let changes =
+                |(_, (before, by, after)): &(bool, ClickStep)| *by == event && before != after;
+            assert!(full.steps.iter().any(changes), "{event:?} never acted");
+        }
+    }
+
+    #[test]
+    fn every_order_of_click_reply_timeout_check_and_quit_ends_a_click_once() {
+        run_click_orders(6, false, |_| {});
     }
 }

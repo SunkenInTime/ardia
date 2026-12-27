@@ -354,10 +354,15 @@ int main() {
         functions = '\n'.join(patched_function(text, cc, signature) for signature in (
             'void WaylandHostedWindow::ShowAtSizeNow(', 'void WaylandHostedWindow::CropShownBuffer(',
             'void WaylandHostedWindow::ExpectCommit(', 'void WaylandHostedWindow::NoteCommitted(',
-            'void WaylandHostedWindow::ClipRootSurface('))
+            'void WaylandHostedWindow::ClipRootSurface(', 'bool CutToWholeUnits('))
+        surface = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.cc')
+        request = surface[surface.index('  if (!crop.IsEmpty() &&'):]
+        request = request[:request.index('\n  }\n') + 4]
+        destination = surface[surface.index('          dst_to_set[0] > 0.f'):]
+        destination = destination[:destination.index(');')]
         reapply = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
         fixture = (ROOT / 'tests/fixtures/hosted_page_crop.cc').read_text()
-        source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions)
+        source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions).replace('PATCHED_REQUEST', request).replace('PATCHED_DESTINATION', destination)
         self.assertNotIn('PATCHED_', source)
         with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / 'hosted_page_crop.cc'

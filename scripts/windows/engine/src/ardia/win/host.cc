@@ -16,6 +16,7 @@
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
+#include "ardia/desktop/ac_desktop_extension_windows_policy.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_swipe_back.h"
@@ -661,6 +662,7 @@ void Host::Start() {
   StartRendererEfficiency();
   browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
   extension_windows_.Enable();
+  extension_windows_.TakeActivations();
 }
 
 void Host::Stop() {
@@ -668,6 +670,7 @@ void Host::Stop() {
     ::UnhookWinEvent(move_loop_hook_);
     move_loop_hook_ = nullptr;
   }
+  extension_windows_.StopActivations();
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
@@ -1193,6 +1196,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (appears) {
     extension_windows_.TabShown(ParentId(parent), contents);
   }
+  extension_windows_.TabPlaced(key);
   if (auto front = front_pages_.find(parent);
       front != front_pages_.end() && front->second == key) {
     ActivateFrontPage(parent);
@@ -2454,6 +2458,12 @@ uint64_t Host::ParentOfBrowser(const BrowserWindowInterface* browser) const {
   return found == hosted_.end() ? 0 : ParentId(found->second.parent);
 }
 
+std::string Host::KeyShownIn(const BrowserWindowInterface* browser) const {
+  auto found = hosted_.find(
+      const_cast<Browser*>(static_cast<const Browser*>(browser)));
+  return found == hosted_.end() ? std::string() : found->second.shown;
+}
+
 content::WebContents* Host::TabWithKey(const std::string& key) const {
   return Find(key);
 }
@@ -2489,6 +2499,28 @@ gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
                                                        gfx::Rect(place));
 }
 
+ardia::desktop::AppPlace Host::PlaceInApp(const gfx::Rect& bounds) const {
+  const auto* screen = display::win::GetScreenWin();
+  const gfx::Rect place = screen->DIPToScreenRect(nullptr, bounds);
+  const RECT asked = place.ToRECT();
+  HMONITOR monitor = ::MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST);
+  const int padding =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CXPADDEDBORDER);
+  const int side =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CXSIZEFRAME) + padding;
+  const int bottom =
+      screen->GetSystemMetricsForMonitor(monitor, SM_CYSIZEFRAME) + padding;
+  const auto inside = ardia::desktop_extension_windows::InsideBorder(
+      {place.x(), place.y(), place.width(), place.height()}, 2 * side, bottom);
+  const gfx::Rect frame(inside.x, inside.y, inside.width, inside.height);
+  const RECT opens = frame.ToRECT();
+  monitor = ::MonitorFromRect(&opens, MONITOR_DEFAULTTONEAREST);
+  const float scale = screen->GetScaleFactorForMonitor(monitor);
+  return {.frame = gfx::ScaleToRoundedRect(frame, 1.0f / scale),
+          .display =
+              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(monitor))};
+}
+
 uint64_t Host::WindowWithFocus() const {
   HWND front = ::GetForegroundWindow();
   HWND owner = front ? ::GetAncestor(front, GA_ROOTOWNER) : nullptr;
@@ -2515,11 +2547,31 @@ BrowserWindowInterface* Host::OpenEmptyPage(uint64_t app_window,
   return NewPage(parent, profile);
 }
 
+void Host::ReleaseTabsInApp(TabStripModel* model) {
+  core_.ReleaseTabsInApp(model, base::BindRepeating(&Host::LetGoOfMovedTab,
+                                                    base::Unretained(this)));
+}
+
+void Host::LetGoOfMovedTab(content::WebContents* contents,
+                           const std::string& key) {
+  PageLinks::Refresh(contents);
+  auto left = std::ranges::find_if(hosted_, [&key](const auto& entry) {
+    return entry.second.shown == key;
+  });
+  if (left != hosted_.end()) {
+    extension_windows_.TabHidden(contents);
+    Hide(left->first, left->second);
+  }
+}
+
 void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,
                                   const TabStripModelChange& change,
                                   const TabStripSelectionChange& selection) {
   Browser* browser = OwnerOf(tab_strip_model);
   if (!browser) {
+    if (change.type() == TabStripModelChange::kInserted) {
+      ReleaseTabsInApp(tab_strip_model);
+    }
     return;
   }
   if (change.type() == TabStripModelChange::kInserted) {
@@ -2564,6 +2616,7 @@ void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,
 
 void Host::OnBrowserCreated(BrowserWindowInterface* browser) {
   if (!core_.HandleBrowserCreated(browser, this)) {
+    ReleaseTabsInApp(browser->GetTabStripModel());
     return;
   }
   Browser* foreign = static_cast<Browser*>(browser);

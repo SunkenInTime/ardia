@@ -7,6 +7,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -19,7 +20,8 @@ x64 app that windows.yml already built, with the engine its commit pins, on the 
 and keyboard input. The two recordings come back and are stitched side by side, before on the left, after on the right.
 
   scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF]
-                             [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--dry-run]
+                             [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--session FILE] [--minutes N]
+                             [--dry-run]
 
 --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
 newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
@@ -35,8 +37,20 @@ public repository and can still be found by commit after the branch is gone, so 
 with a dot stay out. Only file types a browser extension is made of are taken, and a file that is named like a secret or
 holds a known kind of key is refused. That can't catch every secret, so read the list of files that --dry-run prints.
 It needs macOS or Linux, because Python on Windows can't read a folder without following its junctions.
+--session starts both sides from a scene you wrote, such as two windows with a folder, with ids the control steps can name.
+It is a JSON file in the form of Ardia's session.json with version, windows and tabs, and where needed profiles,
+profileOrder, windowOrder, focusedWindowId, groups, splits and settings. crates/ardia-state/tests/fixtures/
+film-scene-written.json is an example. What it leaves out is filled in, and a setting step wins over its settings. Never
+use a real session: the file goes on the public branch too. Fields a real one has and a scene doesn't need, such as when
+a tab was last used, are refused. Read its texts, all of which --dry-run prints.
 Before the film starts, each side checks that the running Ardia loaded the chrome.dll of the engine it was given and
 that it lists the extension as on. It stops with the reason when one isn't so.
+
+--minutes lets the scenario wait up to N minutes in all, at most 180, for a change that takes hours. Without it the waits
+may add up to 3 minutes. Such a film leaves out the middle of every wait over a minute: it shows the first and last
+5 seconds, and the strip says how long the wait was. Take a shot or ask the control socket between waits to show what
+happened when. It ends early when Ardia closes during such a wait, and both runners stop soon after the N minutes.
+Stopping this script cancels the film, so start a long one where nothing ends it, such as with nohup.
 
 A scenario is a text file with one step per line:
   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
@@ -62,6 +76,20 @@ ENGINE = "engine-dev-win-x64"
 ENGINE_WORKFLOW = ".github/workflows/engine-ci.yml"
 EXTENSION = "extension.tar.gz"
 LARGEST_EXTENSION = 20_000_000
+SESSION = "session.json"
+LARGEST_SESSION = 200_000
+SCENE_VERSIONS = range(2, 13)
+SCENE_TAKES = {"version", "windows", "tabs", "profiles", "profileOrder", "windowOrder", "focusedWindowId", "groups", "splits", "settings"}
+ROW_TAKES = {
+    "windows": {"id", "kind", "profileId", "frame", "sidebarOpen", "tabIds", "activeTabIds"},
+    "tabs": {"id", "windowId", "profileId", "url", "title", "customTitle", "pin", "pinnedUrl", "pinKey"},
+    "groups": {"id", "windowId", "profileId", "name", "color", "icon", "pinned", "collapsed", "parentId", "tabIds", "pinKey"},
+    "splits": {"id", "windowId", "orientation", "slots"},
+    "profiles": {"id", "name", "color", "icon"},
+}
+SCENE_WORDS = SCENE_TAKES.union(*ROW_TAKES.values()) | {"createdAt", "size", "tabId", "stack", "stackSizes", "as", "tile", "row", "folder", "horizontal", "vertical", "#E8833A", ""}
+REAL_ID = re.compile(r"[a-z]+-[0-9a-z]{9,}-[0-9a-z]+")
+ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*:\S+", re.IGNORECASE)
 EXTENSION_TYPES = set(".json .js .mjs .html .htm .css .png .jpg .jpeg .gif .webp .svg .ico .wasm .woff .woff2 .ttf .otf .mp3 .ogg .wav .txt .md .map".split())
 SECRET_NAME = re.compile(r"secret|credential|passw(or)?d|service[-_ ]?account|private[-_ ]?key|api[-_ ]?key|id_(rsa|dsa|ecdsa|ed25519)", re.IGNORECASE)
 WINDOWS_CANT_HOLD = re.compile(r'^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)|[<>:"\\|?*\x00-\x1f]|[. ]$', re.IGNORECASE)
@@ -78,15 +106,23 @@ VALUES = {
     "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
+MOST_MINUTES = 180
+CUT_ABOVE = 60
+KEPT_OF_A_CUT_WAIT = 11
+LONG_FILMS = "film-windows/long/"
 WORKFLOW = ".github/workflows/film-windows.yml"
 
 
+class Failed(SystemExit):
+    pass
+
+
 def fail(message):
-    sys.exit(f"film-windows: {message}")
+    raise Failed(f"film-windows: {message}")
 
 
-def parse_scenario(text):
-    steps, held = [], 0.0
+def parse_scenario(text, longest=LONGEST_FILM):
+    steps, waits = [], []
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
@@ -102,12 +138,16 @@ def parse_scenario(text):
                 json.loads(match["json"])
             except ValueError as problem:
                 raise ValueError(f"line {number}: {verb} needs JSON after the name ({problem})") from None
-        held += float(value) if verb == "wait" else 0
+        if verb == "wait":
+            waits.append(float(value))
         steps.append((verb, value))
     if all(verb == "setting" for verb, _ in steps):
         raise ValueError("the scenario has no steps to film")
-    if held > LONGEST_FILM:
-        raise ValueError(f"the scenario waits {held:g} s; keep it under {LONGEST_FILM} s")
+    held, shown = sum(waits), sum(KEPT_OF_A_CUT_WAIT if one > CUT_ABOVE else one for one in waits)
+    if held > longest:
+        raise ValueError(f"the scenario waits {held:g} s; keep it under {longest} s, or allow more with --minutes (at most {MOST_MINUTES})")
+    if longest > LONGEST_FILM and shown > LONGEST_FILM:
+        raise ValueError(f"the video would show {shown:g} s of waits; keep that under {LONGEST_FILM} s, with fewer waits that are longer than {CUT_ABOVE} s")
     return steps
 
 
@@ -231,27 +271,163 @@ def pack_extension(folder):
     return packed.getvalue(), names
 
 
+def refuse_other_fields(what, fields, takes):
+    if other := sorted(fields.keys() - takes):
+        raise ValueError(f"{what} has {', '.join(other)}, like a real session, and the film branch is public; write a scene of its own")
+
+
+def without_nulls(value):
+    if isinstance(value, dict):
+        return {key: without_nulls(inner) for key, inner in value.items() if inner is not None}
+    return [without_nulls(inner) for inner in value] if isinstance(value, list) else value
+
+
+def complete_splits(splits, tabs):
+    taken = set()
+    for split in splits:
+        slots = [{"size": 1 / len(split["slots"]), **slot} for slot in split["slots"]]
+        panes = [pane for slot in slots for pane in ([slot["tabId"]] if "tabId" in slot else slot["stack"])]
+        homes = {(tabs[pane]["windowId"], tabs[pane]["profileId"]) for pane in panes}
+        if split.get("orientation") not in ("horizontal", "vertical") or not 2 <= len(panes) <= 3 or len({home[0] for home in homes} | {split["windowId"]}) > 1:
+            raise ValueError(f"{split['id']} needs an orientation, horizontal or vertical, and two or three tabs of its window")
+        if len(homes) > 1 or len({*panes}) < len(panes) or taken & {*panes} or any(len(slot.get("stack", panes[:2])) != 2 or {"tabId", "stack"} <= slot.keys() for slot in slots):
+            raise ValueError(f"{split['id']} needs tabs of one profile, each in one place only, and two in a stack")
+        if not all(type(slot["size"]) in (int, float) and 0 < slot["size"] < float("inf") for slot in slots):
+            raise ValueError(f"{split['id']} has a size that isn't a number above 0")
+        taken |= {*panes}
+        yield {**split, "slots": slots}
+
+
+def check_folders(groups, tabs):
+    folders = {group["id"]: group for group in groups}
+
+    def above(folder):
+        outer = []
+        while (folder := folders.get(folder.get("parentId"))) and folder["id"] not in outer:
+            outer.append(folder["id"])
+        return outer
+
+    for group in groups:
+        home = (group["windowId"], group["profileId"])
+        if any((tabs[tab]["windowId"], tabs[tab]["profileId"]) != home or "pin" in tabs[tab] for tab in group["tabIds"]):
+            raise ValueError(f"{group['id']} holds a pinned tab, or a tab of another window or profile")
+        parent = folders.get(group.get("parentId"))
+        if "parentId" in group and (not parent or (parent["windowId"], parent["profileId"]) != home or group["id"] in above(group)):
+            raise ValueError(f"{group['id']} names a folder that isn't there, is in another window or profile, or is inside it")
+    for tab in tabs:
+        holders = sorted((group for group in groups if tab in group["tabIds"]), key=lambda group: len(above(group)))
+        if holders and not {group["id"] for group in holders[:-1]} <= {*above(holders[-1])}:
+            raise ValueError(f"{tab} is in two folders that aren't inside each other")
+
+
+def complete_scene(scene):
+    scene = {**without_nulls(scene), "settings": scene.get("settings") or {}}
+    refuse_other_fields("it", scene, SCENE_TAKES)
+    if missing := sorted({"version", "windows", "tabs"} - scene.keys()):
+        raise ValueError(f"it needs {', '.join(missing)}")
+    if type(scene["version"]) is not int or scene["version"] not in SCENE_VERSIONS:
+        raise ValueError(f"its version has to be a number from {SCENE_VERSIONS[0]} to {SCENE_VERSIONS[-1]}, the ones Ardia reads")
+    profiles = {"default": {"name": "Personal"}, **scene.get("profiles", {})}
+    if renamed := next((key for key, profile in profiles.items() if profile.get("id", key) != key), None):
+        raise ValueError(f"the profile {renamed} has another id inside it")
+    rows = {"profiles": [{"id": key, **profile} for key, profile in profiles.items()], **{kind: scene.get(kind, []) for kind in ("windows", "tabs", "groups", "splits")}}
+    for kind, takes in ROW_TAKES.items():
+        for row in rows[kind]:
+            refuse_other_fields(f"one of its {kind}", row, takes)
+        ids = [row.get("id") for row in rows[kind]]
+        if copied := next((one for one in ids if isinstance(one, str) and REAL_ID.fullmatch(one)), None):
+            raise ValueError(f"{copied} is an id Ardia made, so this comes from a real session, and the film branch is public; write a scene of its own")
+        if not all(isinstance(one, str) and one for one in ids) or len(set(ids)) < len(ids):
+            raise ValueError(f"each of its {kind} needs an id of its own")
+    if not rows["windows"]:
+        raise ValueError("it needs a window")
+    tabs = {tab["id"]: {"profileId": "default", "url": "", **tab} for tab in rows["tabs"]}
+    windows = []
+    for window in rows["windows"]:
+        here = [tab for tab in tabs.values() if tab.get("windowId") == window["id"]]
+        shown = {}
+        for tab in here:
+            shown.setdefault(tab["profileId"], tab["id"])
+        window = {"profileId": "default", "tabIds": [tab["id"] for tab in here], **window}
+        windows.append({**window, "createdAt": 1, "activeTabIds": {**shown, **window.get("activeTabIds", {})}})
+        if sorted(window["tabIds"]) != sorted(tab["id"] for tab in here) or not set(windows[-1]["activeTabIds"].values()) <= set(window["tabIds"]):
+            raise ValueError(f"{window['id']} names a tab that isn't in it, or leaves one out")
+    groups = [{"windowId": tabs[group["tabIds"][0]]["windowId"], "profileId": tabs[group["tabIds"][0]]["profileId"], "name": "", **group, "createdAt": 1} for group in rows["groups"]]
+    placed = {window["id"] for window in windows}
+    for row in [*tabs.values(), *groups, *rows["splits"]]:
+        if row.get("windowId") not in placed or row.get("profileId", "default") not in profiles:
+            raise ValueError(f"{row['id']} needs the id of one of its windows and profiles")
+    if empty := next((window["id"] for window in windows if not window["tabIds"]), None):
+        raise ValueError(f"{empty} needs a tab")
+    check_folders(groups, tabs)
+    splits = list(complete_splits(rows["splits"], tabs))
+    order = scene.get("windowOrder") or [window["id"] for window in windows]
+    return {
+        "version": scene["version"],
+        "profiles": {row["id"]: {"color": "#E8833A", "icon": None, "name": row["id"], **row, "createdAt": 1} for row in rows["profiles"]},
+        "profileOrder": scene.get("profileOrder") or list(profiles),
+        "windows": windows,
+        "windowOrder": order,
+        "focusedWindowId": scene.get("focusedWindowId") or order[0],
+        "tabs": [{**tab, "createdAt": 1} for tab in tabs.values()],
+        "groups": groups,
+        "splits": splits,
+        "settings": dict(scene.get("settings", {})),
+    }
+
+
+def texts_in(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        for inner in [*value.keys(), *value.values()] if isinstance(value, dict) else value:
+            yield from texts_in(inner)
+
+
+def read_session(path):
+    try:
+        content = path.read_bytes()
+        scene = json.loads(content.decode("utf-8-sig"))
+    except (OSError, ValueError) as problem:
+        raise ValueError(f"no readable session ({problem})") from None
+    if len(content) > LARGEST_SESSION:
+        raise ValueError(f"it is larger than {LARGEST_SESSION // 1000} KB")
+    try:
+        session = complete_scene(scene)
+    except (AttributeError, IndexError, KeyError, TypeError) as problem:
+        raise ValueError(f"it isn't a scene Ardia can start from ({type(problem).__name__}: {problem})") from None
+    public = json.dumps(session).encode()
+    if SECRET_CONTENT.search(content) or SECRET_CONTENT.search(public):
+        raise ValueError("it looks like it holds a secret, and the film branch is public")
+    addresses = {tab[field] for tab in session["tabs"] for field in ("url", "pinnedUrl") if tab.get(field)}
+    addresses |= {found for text in texts_in(session) for found in ADDRESS.findall(text)}
+    shown = sorted(addresses) + sorted(json.dumps(text) for text in {*texts_in(session)} - addresses - SCENE_WORDS)
+    return public + b"\n", shown
+
+
 def trusted_main():
-    out("git", "fetch", "-q", "origin", "main")
+    out("bash", "scripts/lib/git-fetch", "-q", "origin", "main")
     commit = out("git", "rev-parse", "FETCH_HEAD")
     if subprocess.run(["git", "cat-file", "-e", f"{commit}:{WORKFLOW}"], cwd=ROOT, capture_output=True).returncode:
         fail(f"main has no {WORKFLOW} yet, and this never runs another branch's copy")
     return commit
 
 
-def scratch_commit(scenario, plan, extension=None):
+def scratch_commit(scenario, plan, extension=None, minutes=None, session=None):
     main_commit = trusted_main()
     workflow = out("git", "show", f"{main_commit}:{WORKFLOW}")
-    for option, asked, handles in (("engine", any("engine" in build for build in plan.values()), ENGINE), ("extension", extension, EXTENSION)):
+    for option, asked, handles in (("another engine", any("engine" in build for build in plan.values()), ENGINE), ("another extension", extension, EXTENSION), ("a long film", minutes, LONG_FILMS), ("a session", session, SESSION)):
         if asked and handles not in workflow:
-            fail(f"main's {WORKFLOW} can't take another {option} yet, so the film would leave it out; nothing was pushed")
+            fail(f"main's {WORKFLOW} can't take {option} yet, so the film would leave it out; nothing was pushed")
     with tempfile.TemporaryDirectory() as folder:
         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
         env = {**os.environ, **index}
         out("git", "read-tree", main_commit, env=env)
-        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps(plan) + "\n").encode()}
+        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps({**plan, "minutes": minutes} if minutes else plan) + "\n").encode()}
         if extension:
             files[EXTENSION] = extension
+        if session:
+            files[SESSION] = session
         for name, content in files.items():
             written = pathlib.Path(folder) / name
             written.write_bytes(content)
@@ -260,14 +436,45 @@ def scratch_commit(scenario, plan, extension=None):
         return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", main_commit, "-m", "Film Windows")
 
 
-def wait_for(branch, seconds=1800):
-    deadline = time.time() + seconds
+def newest_run(branch):
+    runs = api(f"actions/runs?branch={branch}&per_page=1")["workflow_runs"]
+    return runs[0] if runs else None
+
+
+def wait_for(branch, minutes=0):
+    limit, unread = 40 + minutes if minutes else 30, 0
+    deadline = time.time() + limit * 60
     while time.time() < deadline:
-        time.sleep(60)
-        runs = api(f"actions/runs?branch={branch}&per_page=1")["workflow_runs"]
-        if runs and runs[0]["status"] == "completed":
-            return runs[0]
-    fail(f"the film run on {branch} didn't finish in {seconds // 60} minutes")
+        time.sleep(300 if minutes else 60)
+        try:
+            run, unread = newest_run(branch), 0
+        except Failed as problem:
+            unread += 1
+            if unread == 5:
+                raise
+            print(f"{problem}; trying again", file=sys.stderr, flush=True)
+            continue
+        if run and run["status"] == "completed":
+            return run
+    fail(f"the film run on {branch} didn't finish in {limit} minutes")
+
+
+def cancel(branch):
+    problem = "GitHub lists no run for it"
+    for wait in (0, *[5] * 12):
+        time.sleep(wait)
+        try:
+            if not out("git", "ls-remote", "origin", f"refs/heads/{branch}"):
+                return
+            run = newest_run(branch)
+            if run and run["status"] != "completed":
+                out("gh", "run", "cancel", str(run["id"]), "-R", REPO)
+                print(f"film-windows: cancelled {run['html_url']}", file=sys.stderr)
+            if run:
+                return
+        except Failed as failure:
+            problem = failure
+    print(f"film-windows: the run on {branch} may still be going, so cancel it by hand ({problem})", file=sys.stderr)
 
 
 def stitch(folder, target):
@@ -293,17 +500,25 @@ def main():
     parser.add_argument("--before-engine", type=int)
     parser.add_argument("--after-engine", type=int)
     parser.add_argument("--extension", type=pathlib.Path)
+    parser.add_argument("--session", type=pathlib.Path)
+    parser.add_argument("--minutes", type=int)
     parser.add_argument("--dry-run", action="store_true")
     asked = parser.parse_args()
+    if asked.minutes is not None and not LONGEST_FILM / 60 < asked.minutes <= MOST_MINUTES:
+        fail(f"--minutes is for films that wait longer than {LONGEST_FILM // 60} minutes and takes at most {MOST_MINUTES}, not {asked.minutes}")
     scenario = asked.scenario.read_text()
     try:
-        steps = parse_scenario(scenario)
+        steps = parse_scenario(scenario, asked.minutes * 60 if asked.minutes else LONGEST_FILM)
     except ValueError as problem:
         fail(f"{asked.scenario}: {problem}")
     try:
         extension, public = pack_extension(asked.extension) if asked.extension else (None, [])
     except ValueError as problem:
         fail(f"{asked.extension}: {problem}")
+    try:
+        session, shown = read_session(asked.session) if asked.session else (None, [])
+    except ValueError as problem:
+        fail(f"{asked.session}: {problem}")
     if not asked.dry_run and not shutil.which("ffmpeg"):
         fail("ffmpeg isn't installed (brew install ffmpeg)")
     after = out("git", "rev-parse", f"{asked.after}^{{commit}}")
@@ -313,15 +528,23 @@ def main():
         if engine:
             plan[side]["engine"] = engine_of(engine)
     named = (f"{side} {build['sha'][:10]}" + (f" with the engine of {build['engine']['sha'][:10]}" if "engine" in build else "") for side, build in plan.items())
-    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else ""), flush=True)
+    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else "") + (f"; waits up to {asked.minutes} minutes" if asked.minutes else ""), flush=True)
     if public:
         print(f"on a public branch: {', '.join(public)}", flush=True)
+    if session:
+        print(f"on a public branch: {SESSION} with {', '.join(shown)}", flush=True)
     if asked.dry_run:
         return
-    branch = f"film-windows/{after[:10]}-{secrets.token_hex(3)}"
-    out("git", "push", "origin", f"{scratch_commit(scenario, plan, extension)}:refs/heads/{branch}")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("film-windows: stopped"))
+    branch = f"{LONG_FILMS if asked.minutes else 'film-windows/'}{after[:10]}-{secrets.token_hex(3)}"
+    commit = scratch_commit(scenario, plan, extension, asked.minutes, session)
     try:
-        run = wait_for(branch)
+        try:
+            out("git", "push", "origin", f"{commit}:refs/heads/{branch}")
+            run = wait_for(branch, asked.minutes or 0)
+        except BaseException:
+            cancel(branch)
+            raise
         folder = asked.out.resolve().with_suffix("")
         shutil.rmtree(folder / "film-before", ignore_errors=True)
         shutil.rmtree(folder / "film-after", ignore_errors=True)

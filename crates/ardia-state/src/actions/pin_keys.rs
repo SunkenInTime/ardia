@@ -1,5 +1,7 @@
 use super::*;
 
+mod key_owners;
+
 pub(super) struct ByPinKey<'a>(HashMap<&'a str, Vec<&'a Arc<Tab>>>);
 
 impl<'a> ByPinKey<'a> {

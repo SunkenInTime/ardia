@@ -4370,12 +4370,12 @@ mod tests {
         send(
             &host,
             "extensionCreateWindow",
-            json!({ "request": "c1", "tabs": [], "urls": ["https://x.test/"], "focused": false, "state": "maximized", "type": "popup", "profile": "", "incognito": false }),
+            json!({ "request": "c1", "tabs": [], "urls": ["https://x.test/"], "focused": false, "state": "normal", "type": "popup", "bounds": { "x": -20, "y": 200, "width": 420, "height": 360 }, "display": "65537", "profile": "", "incognito": false }),
         );
         send(
             &host,
             "extensionCreateWindow",
-            json!({ "request": "c2", "tabs": [], "urls": [], "focused": true, "profile": "@", "incognito": true }),
+            json!({ "request": "c2", "tabs": [], "urls": [], "focused": true, "state": "maximized", "bounds": { "x": 5, "width": 900 }, "profile": "@", "incognito": true }),
         );
         send(
             &host,
@@ -4421,8 +4421,12 @@ mod tests {
                     tabs: Vec::new(),
                     urls: vec!["https://x.test/".into()],
                     focused: false,
-                    state: crate::commands::ExtensionWindowState::Maximized,
+                    state: crate::commands::ExtensionWindowState::Normal,
                     popup: true,
+                    place: Some(crate::commands::WindowPlace {
+                        bounds: Rect::new(-20.0, 200.0, 420.0, 360.0),
+                        display: Some(65537),
+                    }),
                     profile: Some(profile),
                     incognito: false,
                 },
@@ -4431,8 +4435,9 @@ mod tests {
                     tabs: Vec::new(),
                     urls: Vec::new(),
                     focused: true,
-                    state: crate::commands::ExtensionWindowState::Normal,
+                    state: crate::commands::ExtensionWindowState::Maximized,
                     popup: false,
+                    place: None,
                     profile: Some(profile),
                     incognito: true,
                 },

@@ -1,4 +1,5 @@
 mod address_rows;
+mod exact_fields;
 
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -158,8 +159,19 @@ impl SubState {
     }
 
     pub(crate) fn open_editor(&mut self, sheet: Sheet) {
-        self.editor += 1;
+        self.renew_editor();
         self.sheet = Some(sheet);
+    }
+
+    pub(crate) fn renew_editor(&mut self) -> u64 {
+        self.editor += 1;
+        self.editor
+    }
+
+    pub(crate) fn finish_reset(&mut self, editor: u64, name: String) {
+        if self.editor == editor && matches!(self.sheet, Some(Sheet::ResetId { .. })) {
+            self.sheet = Some(Sheet::ResetId { done: Some(name) });
+        }
     }
 
     pub fn set_style(
@@ -211,6 +223,7 @@ pub fn prepare_detail(
     view.sub.import_status = None;
     view.sub.export_status = None;
     view.sub.site_status = None;
+    view.recheck(detail);
     if detail == Some(&Detail::Passwords) {
         let search = view
             .sub
@@ -966,8 +979,7 @@ fn site_page(view: &SettingsWindowView, profile: &ProfileId, origin: &str) -> An
             .iter()
             .find(|(v, _)| *v == current)
             .map_or(current, |(_, label)| label);
-        let items = data::SITE_VALUES
-            .iter()
+        let items = crate::site::choices::site_values_for(setting.kind)
             .map(|(v, title)| MenuItem {
                 label: SharedString::new_static(title),
                 checked: *v == current,
@@ -1778,6 +1790,7 @@ fn change_fields(
         .iter()
         .map(|(placeholder, text)| new_field(view, placeholder, text, window, cx))
         .collect();
+    exact_fields::keep_words(&sheet, &made, cx);
     view.sub.fields = made;
     view.sub.sheet = Some(sheet);
     if let Some(first) = view.sub.fields.first().cloned() {
@@ -2339,22 +2352,23 @@ pub fn remove_engine_patch(
 
 pub(crate) struct PasswordRow {
     saved: SavedPassword,
-    origin_lower: String,
+    site_lower: String,
     username_lower: String,
 }
 
 impl PasswordRow {
-    fn new(saved: SavedPassword) -> Self {
+    pub(crate) fn new(saved: SavedPassword) -> Self {
         PasswordRow {
-            origin_lower: saved.origin.to_lowercase(),
+            site_lower: format!("{}\n{}", saved.origin, data::host_label(&saved.origin))
+                .to_lowercase(),
             username_lower: saved.username.to_lowercase(),
             saved,
         }
     }
 
-    fn matches(&self, wanted: &str) -> bool {
+    pub(crate) fn matches(&self, wanted: &str) -> bool {
         wanted.is_empty()
-            || self.origin_lower.contains(wanted)
+            || self.site_lower.contains(wanted)
             || self.username_lower.contains(wanted)
     }
 }

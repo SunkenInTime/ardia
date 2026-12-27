@@ -47,7 +47,7 @@ fn class6_posts_from_workers_during_a_pump_wake_the_shell() {
     lab.settle();
     let before = lab.wakes.load(Ordering::Relaxed);
     let _ = go.send(());
-    let _ = finished.recv_timeout(std::time::Duration::from_secs(5));
+    let _ = finished.recv_timeout(super::GIVE_UP);
     let _ = worker.join();
     assert!(
         lab.wakes.load(Ordering::Relaxed) > before,

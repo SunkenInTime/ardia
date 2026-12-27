@@ -538,6 +538,10 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
+  assert.equal(skipExpected("needs Linux and its X server", "darwin"), true);
+  assert.equal(skipExpected("needs Linux and its X server", "win32"), true);
+  assert.equal(skipExpected("needs Linux and its X server", "linux"), false, "Linux has it");
+  assert.equal(skipExpected("needs Xvfb", "linux"), false, "a Linux job without it stops running the test unnoticed");
   assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
 });
 
@@ -545,13 +549,47 @@ test("a test file that hangs is stopped and named", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "checks-hang-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
+  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
   const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
   assert.equal(status, 1);
   assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
   assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
+  assert.match(stderr, /Still running: "hangs" \(1 finished\)/);
+  assert.match(stderr, /\n  \d+ \S+ \S*node .*hangs\.test\.mjs\n    \d+ \S+ \S*node .*hangs\.test\.mjs\n/);
   assert.match(stderr, /Failed files: hangs\.test\.mjs/);
   assert.equal(isAlive(Number(readFileSync(join(cwd, "pid"), "utf8"))), false, "the hung test itself is stopped too");
+});
+
+test("a test file that hangs while it loads says so and shows the command it waits for", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-load-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "loads.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sleep", ["61"]); test("never starts", () => {});');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /No test had started, so the file itself hangs while it loads \(0 finished\)/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 61\n/);
+});
+
+test("a test that blocks its whole process is still named, with the command it waits for", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-block-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "blocks.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sleep", ["62"]); }); test("never starts", () => {});');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /Still running: "blocks" \(1 finished\)/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 62\n/);
+});
+
+test("a hung test is named with its group when an earlier test with the same name has finished", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "checks-same-name-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
+  writeFileSync(join(cwd, "same.test.mjs"), 'import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => new Promise(() => setInterval(() => {}, 1000))); });');
+  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(status, 1);
+  assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
 });
 
 test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {

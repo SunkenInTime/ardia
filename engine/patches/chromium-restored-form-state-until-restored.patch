@@ -7,9 +7,12 @@ of every field that still waits for one, and the page's own value of a field tha
 has run, the state is the page's own again. An error page shown in place of the page restores nothing, so a tab reopened
 offline keeps its values too.
 
-Chromium also waits a second before it reports a changed field, and doesn't report a changed checkbox or radio button at
-all, so a value changed just before the tab closed would come back as it was. In a page that came back with saved
-values, every change is now reported within 100 ms, and all the changes of that time share one report.
+Chromium also waits a second before it reports a changed field, so a value changed just before the tab closed would come
+back as it was. In a page that came back with saved values, every change is now reported within 100 ms, and all the
+changes of that time share one report.
+
+It didn't report a changed checkbox or radio button at all, in any page: a box ticked last was unticked again after its
+tab was closed and reopened. HTMLInputElement::SetChecked now calls NotifyFormStateChanged, as every other field does.
 
 Each saved value is handed out once: a control that took its saved value before the restore, as a custom element defined
 while the page is parsed does, no longer takes the next one of the same name during it.
@@ -257,7 +260,7 @@ while the page is parsed does, no longer takes the next one of the same name dur
  
    input_type_->WillUpdateCheckedness(now_checked);
    is_checked_ = now_checked;
-+  GetDocument().EnsureFormController().ControlChanged();
++  NotifyFormStateChanged();
  
    if (RadioButtonGroupScope* scope = GetRadioButtonGroupScope())
      scope->UpdateCheckedState(this);

@@ -29,6 +29,7 @@ define_class!(
                 self.track_stop(StoppedLoad::started);
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 let by = drop_waiting_for_page_navigation(self, navigation);
+                note_started(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
                 pass_on_held_stop(self, web, navigation, by);
@@ -46,6 +47,8 @@ define_class!(
                 with_safety(self, |s| {
                     s.strict_url = s.pending_block_pages.committed_strict_url(navigation);
                 });
+                note_settled(self, navigation);
+                note_landed(self, web);
                 compare_with_history(self, web, navigation);
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
                 finish_history_step(self);
@@ -70,6 +73,7 @@ define_class!(
                 error: &NSError,
             ) {
                 self.track_stop(StoppedLoad::settled);
+                note_settled(self, navigation);
                 if let Some(navigation) = navigation {
                     with_safety(self, |s| s.pending_block_pages.failed(navigation));
                 }
@@ -95,6 +99,8 @@ define_class!(
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().early_stop.borrow_mut().process_gone();
                 self.ivars().history_step.take();
+                self.ivars().lost_step.borrow_mut().ended();
+                self.ivars().lost_step.borrow_mut().landed();
                 let listed = unsafe { web.backForwardList().currentItem() }.is_some();
                 if listed && !self.ivars().first_load.waiting() {
                     self.ivars().asked_address.take();
@@ -424,6 +430,7 @@ crate::context_menu::mac::present(
                 let policy = response_policy(response, |hsts| {
                     with_safety(self, |s| s.pending_hsts = hsts);
                 });
+                note_answer(self, response);
                 handler.call((policy,));
             }
 
@@ -448,7 +455,10 @@ crate::context_menu::mac::present(
             }
 
             #[unsafe(method(_webView:willGoToBackForwardListItem:inPageCache:))]
-            fn heading_for(&self, _web: &AnyObject, entry: &WKBackForwardListItem, _cached: Bool) {
+            fn heading_for(&self, _web: &AnyObject, entry: &WKBackForwardListItem, kept: Bool) {
+                let from = self.web().and_then(|web| shown_entry(&web));
+                let mut lost_step = self.ivars().lost_step.borrow_mut();
+                lost_step.heading_for(entry.retain(), from, kept.as_bool());
                 let mut history_step = self.ivars().history_step.borrow_mut();
                 history_step.heading_for(entry.retain());
             }

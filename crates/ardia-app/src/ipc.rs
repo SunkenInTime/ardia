@@ -1,4 +1,5 @@
 use ardia_state::actions::{Action, NewTab};
+use ardia_state::pin_share::page_tab_of;
 use ardia_state::{TabId, WindowId};
 use serde_json::{Value, json};
 
@@ -69,6 +70,21 @@ impl AppCoordinator {
         self.answer_control_with_activation(connection, method, params, Default::default())
     }
 
+    pub(crate) fn control_takes(
+        &self,
+        connection: u64,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), ControlError> {
+        if !params.is_null() && !params.is_object() {
+            return Err(ControlError::new(
+                "bad_request",
+                "params must be an object.",
+            ));
+        }
+        self.control_admits(connection, method)
+    }
+
     pub(crate) fn answer_control_with_activation(
         &self,
         connection: u64,
@@ -76,14 +92,8 @@ impl AppCoordinator {
         params: &Value,
         activation: ardia_engine::LinkActivation,
     ) -> Result<Value, ControlError> {
-        if !params.is_null() && !params.is_object() {
-            return Err(ControlError::new(
-                "bad_request",
-                "params must be an object.",
-            ));
-        }
         let _span = ardia_profile::span(ardia_profile::Span::ControlHandler);
-        self.control_admits(connection, method)?;
+        self.control_takes(connection, method, params)?;
         match method {
             "hello" => {
                 let version = crate::cli::current_app_version();
@@ -328,13 +338,15 @@ impl AppCoordinator {
                     input,
                 })
                 .map_err(|e| ControlError::new("failed", e.to_string()))?;
-                Ok(json!({ "tab": tab.as_str() }))
+                let shown = page_tab_of(&self.store().snapshot(), &tab);
+                Ok(json!({ "tab": shown.as_str() }))
             }
             "activate_tab" => {
                 let tab = self.control_tab(params)?;
                 self.dispatch_action(Action::ActivateTab { tab: tab.clone() })
                     .map_err(|e| ControlError::new("failed", e.to_string()))?;
-                Ok(json!({ "tab": tab.as_str() }))
+                let shown = page_tab_of(&self.store().snapshot(), &tab);
+                Ok(json!({ "tab": shown.as_str() }))
             }
             "close_tab" => {
                 let tab = self.control_tab(params)?;

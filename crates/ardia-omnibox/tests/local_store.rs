@@ -261,6 +261,69 @@ fn a_page_typed_but_never_counted_as_visited_is_deleted_by_time() {
 }
 
 #[test]
+fn replacing_history_drops_obsolete_metadata_even_when_the_address_stays() {
+    let mut before = page("https://a.example/", "Obsolete", 2, 0, 0);
+    before.favicon_url = Some("https://a.example/previous.png".into());
+    for title in ["", "Updated"] {
+        for icon in [None, Some("https://a.example/latest.png")] {
+            for bookmarked in [false, true] {
+                let (folder, store) = with(std::slice::from_ref(&before));
+                let mut next = page(&before.url, title, 1, 0, 1);
+                next.favicon_url = icon.map(str::to_owned);
+                if bookmarked {
+                    let mark = page(&before.url, "Saved", 0, 0, 0);
+                    store.replace_bookmarks(&storable(&[mark])).unwrap();
+                }
+                store
+                    .replace_history(&storable(std::slice::from_ref(&next)))
+                    .unwrap();
+                if bookmarked {
+                    next.is_bookmark = true;
+                    next.title = "Saved".into();
+                }
+                let check = |store: &LocalStore| {
+                    assert_eq!(everything(store)[&next.url], next);
+                    assert!(found(store, "obsolete").is_empty());
+                };
+                check(&store);
+                for removed in ["Obsolete", "previous.png"] {
+                    assert!(!on_disk(folder.path(), removed), "{removed}");
+                }
+                drop(store);
+                check(&opened(folder.path()));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_partial_history_update_still_keeps_the_known_title_and_icon() {
+    let mut before = page("https://a.example/", "Known", 1, 0, 0);
+    before.favicon_url = Some("https://a.example/known.png".into());
+    let (_folder, store) = with(std::slice::from_ref(&before));
+    record(&store, &[page(&before.url, "", 2, 0, 0)]);
+    before.visit_count = 2;
+    assert_eq!(store.query_instant("known", NOW, 9), [before]);
+}
+
+#[test]
+fn removing_a_bookmark_with_visits_erases_its_title_and_icon() {
+    let visit = page("https://a.example/", "", 3, 1, 0);
+    let mut mark = page(&visit.url, "Personal label", 0, 0, 0);
+    mark.favicon_url = Some("https://a.example/mark.png".into());
+    let (folder, store) = with(std::slice::from_ref(&visit));
+    store.replace_bookmarks(&storable(&[mark])).unwrap();
+    assert_eq!(found(&store, "personal").len(), 1);
+    store.replace_bookmarks(&[]).unwrap();
+    assert_eq!(everything(&store)[&visit.url], visit);
+    for removed in ["Personal label", "mark.png"] {
+        assert!(!on_disk(folder.path(), removed), "{removed}");
+    }
+    drop(store);
+    assert_eq!(everything(&opened(folder.path()))[&visit.url], visit);
+}
+
+#[test]
 fn a_removed_bookmark_leaves_the_disk_at_once() {
     let (folder, store) = with(&[]);
     let mark = page("https://mark.example/", "Quiet mark", 0, 0, 0);

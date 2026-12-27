@@ -47,7 +47,11 @@ inline bool CreateDirectory(const FilePath&) {
   return true;
 }
 inline bool WriteFile(const FilePath& path, const std::string& data) {
-  if (!g_disk.profile_exists || (g_disk.writes_left && (*g_disk.writes_left)-- <= 0)) {
+  if (!g_disk.profile_exists) {
+    return false;
+  }
+  if (g_disk.writes_left && (*g_disk.writes_left)-- <= 0) {
+    g_disk.files[path.path] = data.substr(0, data.size() - 1);
     return false;
   }
   g_disk.files[path.path] = data;

@@ -1,5 +1,5 @@
 use ardia_state::model::TabPin;
-use ardia_state::settings::BookmarksBar;
+use ardia_state::settings::{BookmarksBar, SettingsPatch};
 use ardia_state::{Action, GroupId, TabId};
 use gpui::{TestAppContext, point, px};
 
@@ -97,6 +97,24 @@ fn a_top_app_offers_its_pinned_section_and_no_split(cx: &mut TestAppContext) {
     let entries = tab_or_selection(&state, &window_of(&browser, &state), &tab);
     let moves = submenu_titles(&entries, &["Move to"]);
     assert!(moves[0].starts_with("Pinned in "), "{moves:?}");
+}
+
+#[gpui::test]
+fn the_layout_menu_checks_auto_hide_while_the_window_hides_its_tabs(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for layout in ["sidebar", "top"] {
+        browser.patch(cx, SettingsPatch::new().set("tabLayout", layout));
+        for hides in [false, true] {
+            browser.act(cx, Action::SetAutoHideTabs { hides });
+            let state = browser.state();
+            let window = window_of(&browser, &state);
+            let entries = crate::popovers::menu_items::browser_layout_items(&state, &window);
+            let Some(MenuEntry::Item(item)) = find(&entries, &["Auto-Hide Tabs"]) else {
+                panic!("the layout menu offers Auto-Hide Tabs");
+            };
+            assert_eq!(item.checked, hides, "{layout}");
+        }
+    }
 }
 
 #[gpui::test]

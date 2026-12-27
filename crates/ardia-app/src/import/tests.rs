@@ -404,6 +404,72 @@ fn windows_discovery_finds_dia_from_its_installer_folder() {
 }
 
 #[test]
+fn dias_sidebar_is_only_offered_where_it_can_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    for (platform, folder, read) in [
+        (Platform::Windows, "AppData/Local/Dia/User Data", false),
+        (
+            Platform::Mac,
+            "Library/Application Support/Dia/User Data",
+            true,
+        ),
+    ] {
+        copy_tree(&mac_support("Dia/User Data"), &home.path().join(folder));
+        let found = detect_browsers_at(&Places::on(platform, home.path()), &|_| false);
+        let dia = found.iter().find(|browser| browser.id == "dia").unwrap();
+        assert!(
+            dia.profiles
+                .iter()
+                .any(|p| Path::new(&p.path).join("tabs.db").exists())
+        );
+        assert_eq!(
+            dia.profiles.iter().any(|p| p.dia_sidebar),
+            read,
+            "{platform:?}"
+        );
+        for kind in ["pinnedTabs", "favorites"] {
+            assert_eq!(dia.kinds.iter().any(|k| k == kind), read, "{platform:?}");
+        }
+        assert_eq!(ardia_ui::import::dia_tabs_note(dia).is_some(), read);
+        if read {
+            continue;
+        }
+        let plan = ImportPlan {
+            source_id: dia.id.clone(),
+            source_name: dia.name.clone(),
+            profiles: dia.profiles.clone(),
+            kinds: vec!["tabs".to_owned()],
+            ..ImportPlan::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let brought = crate::import_run::read_plan_reading(
+            &plan,
+            Some(home.path()),
+            &cancel,
+            None,
+            false,
+            &|| None,
+        )
+        .unwrap();
+        assert!(brought.iter().all(|read| read.dia_spaces.is_none()));
+        let session: Vec<String> = brought
+            .iter()
+            .filter_map(|read| read.tabs.as_ref())
+            .flat_map(|tabs| tabs.as_ref().unwrap())
+            .map(|tab| tab.url.clone())
+            .collect();
+        let saved = crate::import_readers::chromium_sessions::load(
+            &mac_support("Dia/User Data/Default"),
+            None,
+        )
+        .unwrap();
+        let saved: Vec<String> = saved.tabs.into_iter().map(|tab| tab.url).collect();
+        assert!(!saved.is_empty());
+        assert_eq!(session, saved, "the open tabs come over exactly once");
+    }
+}
+
+#[test]
 fn windows_dia_prefers_the_store_package_that_holds_a_profile() {
     let local = tempfile::tempdir().unwrap();
     let packages = local.path().join("Packages");

@@ -1,5 +1,7 @@
 use super::*;
 
+mod folder_copies;
+
 type Lists = HashSet<(ProfileId, WindowId)>;
 
 #[derive(Default)]
@@ -116,6 +118,7 @@ impl Tx<'_> {
         prev: &BrowserState,
         groups_by_profile: &IndexMap<ProfileId, Vec<WindowId>>,
     ) -> Deduplicated {
+        self.join_folder_copies(prev);
         let mut out = Deduplicated::default();
         for (profile, ids) in groups_by_profile {
             for id in ids {

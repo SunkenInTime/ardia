@@ -92,6 +92,9 @@ source file's count (#18067). Both only shrink:
 - `scripts/gpui-invariants/structure-baselines/`: `<source path>.json` holds `productionLines` for a file over 600
   production lines and `structBools` for its structs with more than three `bool` fields. More fails; when the source file
   or struct goes, delete its entry.
+  Two pull requests can each pass and still go over a limit together. `main` then fails until someone trims the file. A
+  pull request fails only when it adds to that file or struct or lowers its limit, and otherwise prints
+  "main is already over" (#18423).
 
 `process-wide-view-state` flags a mutable `static` in `ardia-ui` (atomics, `Mutex`, `RwLock`, cells, `static mut`, and a `OnceLock` whose `set()` the file calls).
 Every window and every parallel test shares it, so one's write changes another's (#5490). Keep the state on the view,

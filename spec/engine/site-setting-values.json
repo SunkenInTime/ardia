@@ -1,0 +1,28 @@
+{
+  "chromium": "159.0.8154.112",
+  "settings": {
+    "popups": { "type": "POPUPS", "takes": ["allow", "block"] },
+    "camera": { "type": "MEDIASTREAM_CAMERA", "takes": ["allow", "block", "ask"] },
+    "microphone": { "type": "MEDIASTREAM_MIC", "takes": ["allow", "block", "ask"] },
+    "location": { "type": "GEOLOCATION", "takes": ["allow", "block", "ask"] },
+    "notifications": { "type": "NOTIFICATIONS", "takes": ["allow", "block", "ask"] },
+    "sound": { "type": "SOUND", "takes": ["allow", "block"] },
+    "autoplay": { "type": "AUTOPLAY", "takes": ["allow", "block"] },
+    "autoPictureInPicture": { "type": "AUTO_PICTURE_IN_PICTURE", "takes": ["allow", "block", "ask"] },
+    "javascript": { "type": "JAVASCRIPT", "takes": ["allow", "block"] },
+    "images": { "type": "IMAGES", "takes": ["allow", "block"] },
+    "clipboard": { "type": "CLIPBOARD_READ_WRITE", "takes": ["allow", "block", "ask"] },
+    "automaticDownloads": { "type": "AUTOMATIC_DOWNLOADS", "takes": ["allow", "block", "ask"] },
+    "cookies": { "type": "COOKIES", "takes": ["allow", "block"] },
+    "midi": { "type": "MIDI_SYSEX", "takes": ["allow", "block", "ask"] },
+    "sensors": { "type": "SENSORS", "takes": ["allow", "block", "ask"] },
+    "windowManagement": { "type": "WINDOW_MANAGEMENT", "takes": ["allow", "block", "ask"] },
+    "localFonts": { "type": "LOCAL_FONTS", "takes": ["allow", "block", "ask"] },
+    "idleDetection": { "type": "IDLE_DETECTION", "takes": ["allow", "block", "ask"] },
+    "storageAccess": { "type": "STORAGE_ACCESS", "takes": ["allow", "block", "ask"] },
+    "fileSystem": { "type": "FILE_SYSTEM_WRITE_GUARD", "takes": ["allow", "block", "ask"] },
+    "keyboardLock": { "type": "KEYBOARD_LOCK", "takes": ["allow", "block", "ask"] },
+    "pointerLock": { "type": "POINTER_LOCK", "takes": ["allow", "block", "ask"] },
+    "cameraPanTiltZoom": { "type": "CAMERA_PAN_TILT_ZOOM", "takes": ["allow", "block", "ask"] }
+  }
+}

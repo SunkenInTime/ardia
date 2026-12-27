@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { makeBadgePng } from "./film-flow-lib.mjs";
 import {
-  FPS, IN_LOCK, LEAD_MS, SCHEDULE, engineId, engineNamed, filmMs, filmStart, launchOf, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, underPointerLock, verdict, writeInPage,
+  FPS, IN_LOCK, LEAD_MS, SCHEDULE, engineId, engineNamed, filmMs, filmStart, launchOf, markerFrames, parseArgs, quitTwice, recordSeconds, schedule, sideArgs, surprises, testSite, underPointerLock, unpackApp, verdict, writeInPage,
 } from "./film-mac-quit-lib.mjs";
 
 const script = fileURLToPath(new URL("./film-mac-quit", import.meta.url));
@@ -220,4 +220,31 @@ test("the Mac tool answers every question the script asks", () => {
   const asked = new Set([...source("./film-mac-quit-lib.mjs").matchAll(/\bask\("(\w+)"|spawn\(desk, \["(\w+)"/g)].map(([, one, two]) => one ?? two));
   const answered = new Set([...source("./film-mac-quit.mm").matchAll(/\[what isEqual:@"(\w+)"\]/g)].map(([, name]) => name));
   assert.deepEqual([...asked].sort(), [...answered].sort());
+});
+
+test("it opens an app under every name film-macos-app keeps one, and says when a file holds none", { skip: process.platform === "win32" && "drives a shell stub" }, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-mac-quit-"));
+  const path = process.env.PATH;
+  t.after(() => {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin/zstd"), `#!/bin/sh\ncase " $* " in *" -d "*) exec tail -c +5 ;; esac\nprintf '\\050\\265\\057\\375'\nexec cat\n`, { mode: 0o755 });
+  process.env.PATH = `${join(dir, "bin")}:${path}`;
+  mkdirSync(join(dir, "Ardia.app/Contents"), { recursive: true });
+  writeFileSync(join(dir, "Ardia.app/Contents/Info.plist"), "the app");
+  mkdirSync(join(dir, "empty"));
+  const names = readFileSync(fileURLToPath(new URL("./film-macos-app", import.meta.url)), "utf8").match(/"Ardia\.app\.[^"]+"/g).map((name) => name.slice(1, -1));
+  assert.deepEqual(names.toSorted(), ["Ardia.app.tar", "Ardia.app.tar.zst"]);
+  for (const name of names) {
+    const pack = (what) => {
+      const packed = spawnSync("tar", [...(name.endsWith(".zst") ? ["--use-compress-program", "zstd -9 -T0"] : []), "-cf", join(dir, name), "-C", dir, what], { encoding: "utf8" });
+      assert.equal(packed.status, 0, packed.stderr);
+      return mkdtempSync(join(dir, "to-"));
+    };
+    assert.equal(readFileSync(join(unpackApp(join(dir, name), pack("Ardia.app")), "Contents/Info.plist"), "utf8"), "the app", name);
+    const nothing = pack("empty");
+    assert.throws(() => unpackApp(join(dir, name), nothing), /holds no Ardia\.app/);
+  }
 });

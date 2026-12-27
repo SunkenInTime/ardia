@@ -120,6 +120,7 @@ pub struct Outcome {
     pub counts: Vec<(&'static str, u64)>,
     pub reopened: Option<Reopened>,
     pub reopened_tabs: Vec<(TabId, TabId)>,
+    pub kept_pages: HashMap<String, String>,
     pub layout: Option<crate::saved_layout::RestoredLayout>,
 }
 
@@ -561,6 +562,11 @@ impl<'a> Tx<'a> {
                     w.auto_hide_tabs = Some(!hidden)
                 })
                 .map(|_| ())
+            }
+            Action::SetAutoHideTabs { hides } => {
+                self.update_settings(&SettingsPatch::new().set("autoHideTabs", hides), false);
+                self.drop_window_overrides(true, false);
+                Ok(())
             }
             Action::SetLastTabKeepsWindow { keeps } => {
                 self.s.last_tab_keeps_window = keeps;
@@ -1086,7 +1092,7 @@ impl BrowserState {
             }
         }
         tx.window_restore = Some(WindowRestore::Session);
-        tx.settle_pins(&empty, &HashSet::new());
+        tx.settle_pins_at_load(&empty);
         match tx.s.settings.on_launch() {
             OnLaunch::KeepTabsUnloaded => tx.show_fresh_tabs_at_load(),
             OnLaunch::KeepWindowsAndTabs | OnLaunch::StartFresh => tx.activate_shown_at_load(),
@@ -1118,7 +1124,7 @@ impl BrowserState {
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);
-        tx.unshare_tabs(prev);
+        tx.settle_keys(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
         tx.settle_containers(prev);

@@ -106,6 +106,7 @@ chromium-password-store-conditional-writes.patch
 chromium-linux-background-windows.patch
 chromium-linux-companion-browsers.patch
 chromium-desktop-hosted-closed-tabs.patch
+chromium-desktop-app-move-no-new-tab.patch
 chromium-linux-page-agent.patch
 chromium-linux-page-prompts.patch
 chromium-linux-navigation-hold-hook.patch
@@ -126,6 +127,7 @@ chromium-adaptive-dark-web-content.patch
 chromium-hidden-document-pip-focus.patch
 chromium-pip-document-observer-ends-with-its-window.patch
 chromium-extension-tab-opener.patch
+chromium-extension-tab-activation.patch
 chromium-user-script-listener-per-profile.patch
 chromium-hidden-window-navigate.patch
 chromium-hosted-location-bar-children-on-demand.patch
@@ -139,6 +141,7 @@ chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
 chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
+chromium-viz-keep-undrawn-frames.patch
 chromium-regexp-interpreter-fallback.patch
 chromium-console-flood-limit.patch
 chromium-value-store-bloom-filter.patch

@@ -59,6 +59,10 @@ impl StoppedLoad {
         lost
     }
 
+    pub fn forgotten(&mut self) {
+        self.stage = Stage::Dropped;
+    }
+
     pub fn unshown(self) -> bool {
         matches!(self.stage, Stage::Provisional | Stage::HandedOver)
     }

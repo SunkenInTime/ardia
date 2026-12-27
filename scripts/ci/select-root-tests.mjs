@@ -7,9 +7,12 @@ import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const FAILURE_REPORTER = new URL("./failure-reporter.mjs", import.meta.url).href;
+const TEST_PROGRESS = new URL("./root-test-progress.mjs", import.meta.url).href;
 const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
 const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
+const NEEDS_LINUX = /^needs Linux\b/;
 const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs [\w, -]+ \(the Linux workflow installs them\)$/,
   /^runs only as root$/,
@@ -535,7 +538,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
 }
 
 export function skipExpected(reason, platform = process.platform) {
-  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || (platform !== "linux" && NEEDS_LINUX.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
 }
 
 export function macSkipLeftOut(file, source, reason, platform = process.platform) {
@@ -556,33 +559,61 @@ export function knownIssueNotices(output, issues) {
     .map((text) => `::notice::KNOWN ISSUE #${issue}: ${text} has failed before, see https://github.com/ardia-browser/ardia/issues/${issue}`));
 }
 
-function stopWithChildren(child) {
-  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).stdout ?? "";
-  const rows = table.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
-  const family = [child.pid];
-  for (const parent of family) family.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
-  for (const pid of [...family, -child.pid]) {
+function processFamily(pid) {
+  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,etime=,args="], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout ?? "";
+  const rows = [...table.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/gm)].map(([, id, parent, group, age, args]) => ({ pid: Number(id), parent: Number(parent), group: Number(group), age, args, depth: 0 }));
+  const family = [];
+  const add = (row, depth) => {
+    if (family.includes(row)) return;
+    family.push(Object.assign(row, { depth }));
+    for (const child of rows.filter(({ parent }) => parent === row.pid)) add(child, depth + 1);
+  };
+  for (const row of rows.filter((each) => each.pid === pid)) add(row, 0);
+  for (const row of rows.filter(({ group }) => group === pid)) add(row, 1);
+  return family;
+}
+
+export function whatHangs(progress, family) {
+  const events = progress.split("\n").filter((line) => line.endsWith("}")).map((line) => JSON.parse(line));
+  const finished = events.filter((event) => event.finished);
+  const ended = new Set(finished.map((event) => event.finished));
+  const running = events.filter((event) => event.started && !ended.has(event.started));
+  const tests = running.length ? `Still running: ${running.map(({ name }) => `"${name}"`).join(", ")}`
+    : finished.length ? `No test was running, the last one that finished was "${finished.at(-1).name}"`
+      : "No test had started, so the file itself hangs while it loads";
+  return [`${tests} (${finished.length} finished)`, "Its processes, with how long each has run:", ...family.map(({ pid, depth, age, args }) => `  ${"  ".repeat(depth)}${pid} ${age} ${args.length > 200 ? `${args.slice(0, 80)} … ${args.slice(-120)}` : args}`)].join("\n");
+}
+
+function stop(child, family) {
+  for (const pid of [...family.map((row) => row.pid), child.pid, -child.pid]) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
 }
 
-function runTestFile(unit) {
+const jsonLines = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
   const [file, part] = unit.split("#");
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
+    const failed = join(reports, "failed");
+    const progress = join(reports, "progress");
     const child = spawn(process.execPath, [
-      "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--test",
+      "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--import", TEST_PROGRESS, "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
+      `--test-reporter=${FAILURE_REPORTER}`, `--test-reporter-destination=${failed}`,
+      ...names.map((name) => `--test-name-pattern=^${name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}$`),
       file,
     ], {
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
-      env: part ? { ...process.env, ROOT_TEST_PART: part } : process.env,
+      env: { ...process.env, ROOT_TEST_PROGRESS: progress, ...(part ? { ROOT_TEST_PART: part } : {}) },
       detached: true,
     });
     let timedOut = false;
@@ -591,15 +622,18 @@ function runTestFile(unit) {
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
     const deadline = setTimeout(() => {
       timedOut = true;
-      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n`));
-      stopWithChildren(child);
+      const family = processFamily(child.pid);
+      const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
+      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n${whatHangs(seen, family)}\n`));
+      stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
     }, limit);
     child.on("close", (code, signal) => {
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const skips = timedOut ? [] : jsonLines(skipped);
+      const failures = code === 0 || timedOut ? [] : jsonLines(failed);
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
       resolve({
@@ -611,6 +645,8 @@ function runTestFile(unit) {
         output,
         skips,
         surprises,
+        failures,
+        timedOut,
       });
     });
   });
@@ -716,7 +752,8 @@ async function runTests() {
   const started = Date.now();
   const before = cpuTimes();
   const outcomes = await runPool(assigned, concurrency);
-  const failed = outcomes.filter((outcome) => outcome.code !== 0);
+  let failed = outcomes.filter((outcome) => outcome.code !== 0);
+  if (failed.length) failed = await (await import("./main-already-fails.mjs")).withoutMainsFailures(failed, { run: runTestFile });
   const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);

@@ -40,7 +40,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
-        self.without_typed_text(tabs)
+        self.without_unsaved_work(tabs)
     }
 
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
@@ -1417,12 +1417,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        log::debug!("focusing the page of {tab_id}");
-        if crate::webkit::page::has(&tab_id) {
-            return crate::webkit::page::focus(&tab_id);
-        }
-        self.with_engine_tab(&tab_id, "focus", |engine, id| engine.focus(id));
-        None
+        self.focus_page_of(&tab_id)
     }
 
     fn note_usable_window(&self) {
@@ -1798,7 +1793,9 @@ impl UiHost for AppCoordinator {
 
     fn pages_on_screen(&self, window_id: &WindowId, pages: Vec<ardia_engine::ViewToken>) {
         let window_id = window_id.clone();
-        self.post(move |coordinator| coordinator.note_pages_on_screen(&window_id, pages));
+        self.post_effect_under(crate::counted::token(), move |coordinator| {
+            coordinator.note_pages_on_screen(&window_id, pages);
+        });
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {

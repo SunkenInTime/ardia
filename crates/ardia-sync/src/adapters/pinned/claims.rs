@@ -1,14 +1,18 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_state::actions::same_address;
+use ardia_state::groups::MAX_GROUP_DEPTH;
 use ardia_state::sync_engine::IndexMap;
 use ardia_state::sync_engine::scope::{ApplyRecords, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_TAB};
+use super::{
+    PIN_GROUP, PIN_NEST_GROUP, PIN_NEST_TAB, PIN_ROW, PIN_TAB, choice_still_out, choices,
+    place_choice_key,
+};
 use crate::adapters::CycleContext;
 
 pub fn joining(state: &ScopeState) -> bool {
@@ -98,12 +102,184 @@ pub fn claim_unsynced<'v>(
         return Cow::Borrowed(visible);
     }
     claim_keys(s, profile, visible, records);
-    let kept = local_members_of_synced_groups(s, profile, visible, records);
+    let view = with_unsent_moves(s, profile, visible, records);
+    let mut kept = local_members_of_synced_groups(s, profile, &view, records);
+    kept.retain(|(k, _)| {
+        let folder = k.strip_prefix(PIN_NEST_GROUP);
+        let top = folder.map(|folder| format!("{PIN_GROUP}{folder}"));
+        !top.is_some_and(|top| view.contains_key(&top) && !visible.contains_key(&top))
+    });
     if kept.is_empty() {
+        return view;
+    }
+    let pages: Vec<String> = kept
+        .iter()
+        .filter_map(|(k, _)| k.strip_prefix(PIN_NEST_TAB).map(str::to_owned))
+        .collect();
+    let mut view = view.into_owned();
+    view.extend(kept);
+    for page in pages {
+        let inner = view.get(&format!("{PIN_NEST_TAB}{page}"));
+        let root = inner
+            .and_then(|inner| text(inner, "g"))
+            .map(|folder| root_in(&view, folder));
+        let placed = view.get_mut(&format!("{PIN_TAB}{page}"));
+        if let Some((placed, root)) = placed.and_then(Value::as_object_mut).zip(root) {
+            placed.insert("g".into(), Value::String(root));
+        }
+    }
+    Cow::Owned(view)
+}
+
+pub(super) fn shared_rows<'v>(
+    s: &BrowserState,
+    profile: &ProfileId,
+    visible: &'v IndexMap<String, Value>,
+    records: &ApplyRecords,
+) -> HashSet<&'v str> {
+    let chosen = choices(s, profile);
+    let is_newer_here = |key: &str, k: &str| {
+        let stamp = records.record(k).map(|record| record.h.as_str());
+        joining(records.state()) && choice_still_out(&chosen, key, stamp)
+    };
+    let rows = visible.keys().filter_map(|k| {
+        let key = k.strip_prefix(PIN_ROW)?;
+        (!is_newer_here(key, k)).then_some(key)
+    });
+    rows.collect()
+}
+
+struct Folders<'a> {
+    shared: &'a IndexMap<String, Value>,
+    local: &'a IndexMap<String, Value>,
+}
+
+fn records_of(folder: &str) -> [String; 2] {
+    [PIN_GROUP, PIN_NEST_GROUP].map(|prefix| format!("{prefix}{folder}"))
+}
+
+fn root_in(view: &IndexMap<String, Value>, folder: &str) -> String {
+    let mut root = folder;
+    for _ in 0..=MAX_GROUP_DEPTH {
+        let look = view.get(&format!("{PIN_NEST_GROUP}{root}"));
+        let parent = look.and_then(|look| text(look, "p"));
+        let is_live = |parent: &&str| {
+            records_of(parent)
+                .iter()
+                .any(|name| view.contains_key(name))
+        };
+        let Some(parent) = parent.filter(is_live) else {
+            break;
+        };
+        root = parent;
+    }
+    root.to_owned()
+}
+
+impl<'a> Folders<'a> {
+    fn is_shared(&self, folder: &str) -> bool {
+        let names = records_of(folder);
+        names.iter().any(|name| self.shared.contains_key(name))
+    }
+
+    fn stays(&self, folder: &str, is_newer: &dyn Fn(&[String]) -> bool) -> bool {
+        let names = records_of(folder);
+        let is_here = names.iter().any(|name| self.local.contains_key(name));
+        self.is_shared(folder) || (is_here && is_newer(&names))
+    }
+
+    fn parent(&self, folder: &str) -> Option<&'a str> {
+        let looks = if self.is_shared(folder) {
+            self.shared
+        } else {
+            self.local
+        };
+        let look = looks.get(&format!("{PIN_NEST_GROUP}{folder}"))?;
+        text(look, "p")
+    }
+
+    fn brought_back(&self, folder: &str, keeps_parent: bool) -> Vec<(String, Value)> {
+        let [top, nested] = records_of(folder);
+        let own = |name: &String| self.local.get(name).cloned();
+        if keeps_parent {
+            let own = [top, nested].map(|name| own(&name).map(|look| (name, look)));
+            return own.into_iter().flatten().collect();
+        }
+        let look = own(&top).or_else(|| {
+            let mut look = own(&nested)?;
+            look.as_object_mut()?.remove("p");
+            Some(look)
+        });
+        look.map(|look| (top, look)).into_iter().collect()
+    }
+}
+
+fn with_unsent_moves<'v>(
+    s: &BrowserState,
+    profile: &ProfileId,
+    visible: &'v IndexMap<String, Value>,
+    records: &ApplyRecords,
+) -> Cow<'v, IndexMap<String, Value>> {
+    let chosen = choices(s, profile);
+    if chosen.is_empty() {
+        return Cow::Borrowed(visible);
+    }
+    let base = |key: &str| records.base(key);
+    let local = super::extract::pinned_values(s, profile, &base, &HashMap::new(), records.now);
+    let folders = Folders {
+        shared: visible,
+        local: &local,
+    };
+    let mut moves = Vec::new();
+    let mut back: BTreeMap<&str, bool> = BTreeMap::new();
+    for (k, here) in &local {
+        let Some(key) = k.strip_prefix(PIN_TAB).filter(|_| records.known(k)) else {
+            continue;
+        };
+        let is_after = |choice: &str, names: &[String]| {
+            let shared = names.iter().filter_map(|name| records.record(name));
+            let last = shared.map(|record| record.h.as_str()).max();
+            choice_still_out(&chosen, choice, last)
+        };
+        let is_newer = |names: &[String]| is_after(&place_choice_key(key), names);
+        let places = [PIN_TAB, PIN_NEST_TAB, PIN_ROW].map(|prefix| format!("{prefix}{key}"));
+        let is_removed = !visible.contains_key(k);
+        if !is_newer(&places) && !(is_removed && is_after(key, &places)) {
+            continue;
+        }
+        let inner = local.get(&places[1]).and_then(|own| text(own, "g"));
+        let mut around = inner.into_iter().chain(text(here, "g"));
+        let folder = around.find(|folder| folders.stays(folder, &is_newer));
+        let mut at = folder;
+        for _ in 0..=MAX_GROUP_DEPTH {
+            let Some(folder) = at else { break };
+            let parent = folders.parent(folder);
+            at = parent.filter(|parent| folders.stays(parent, &is_newer));
+            if !folders.is_shared(folder) {
+                *back.entry(folder).or_default() |= at.is_some();
+            }
+        }
+        moves.push((k, here, places, folder));
+    }
+    if moves.is_empty() {
         return Cow::Borrowed(visible);
     }
     let mut view = visible.clone();
-    view.extend(kept);
+    for (folder, keeps_parent) in back {
+        view.extend(folders.brought_back(folder, keeps_parent));
+    }
+    for (k, here, [_, nested, _], folder) in moves {
+        let root = folder.map(|folder| root_in(&view, folder));
+        match folder.filter(|folder| root.as_deref() != Some(*folder)) {
+            Some(folder) => view.insert(nested, json!({ "g": folder })),
+            None => view.shift_remove(&nested),
+        };
+        let shared = visible.get(k).unwrap_or(here).as_object();
+        let mut placed = shared.cloned().unwrap_or_default();
+        placed.insert("g".into(), root.map_or(Value::Null, Value::String));
+        placed.insert("pos".into(), here.get("pos").cloned().unwrap_or_default());
+        view.insert(k.clone(), Value::Object(placed));
+    }
     Cow::Owned(view)
 }
 
@@ -139,7 +315,10 @@ fn local_members_of_synced_groups(
     for (k, v) in unseen() {
         let parent = |field: &str| text(v, field).is_some_and(|g| groups.contains(g));
         if let Some(key) = k.strip_prefix(PIN_TAB) {
-            if parent("g") && unsynced(records, PIN_TAB, key) {
+            let inner = local.get(&format!("{PIN_NEST_TAB}{key}"));
+            let inner = inner.and_then(|inner| text(inner, "g"));
+            let is_inside = parent("g") || inner.is_some_and(|g| groups.contains(g));
+            if is_inside && unsynced(records, PIN_TAB, key) {
                 kept_tabs.insert(key.to_owned());
                 kept.push((k.clone(), v.clone()));
             }

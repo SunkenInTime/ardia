@@ -160,8 +160,17 @@ impl AppCoordinator {
                     if node.is_folder() && !role.is_some_and(|r| r.starts_with("live")) =>
                 {
                     flush_rows(&mut row_run, &mut last_pinned, &mut made_rows, &mut count);
+                    let lost_before = self.bridge.lock().import_tabs_lost.open;
                     let (tabs, made, tail) =
                         self.import_folder_tree_after(profile, node, true, &mut skipped, None);
+                    {
+                        let bridge = &mut *self.bridge.lock();
+                        bridge.import_tabs_made.open -= tabs;
+                        bridge.import_tabs_made.pinned += tabs;
+                        bridge.import_tabs_lost.pinned +=
+                            bridge.import_tabs_lost.open - lost_before;
+                        bridge.import_tabs_lost.open = lost_before;
+                    }
                     count += tabs;
                     groups += made;
                     if tail.is_some() {
@@ -223,11 +232,13 @@ impl AppCoordinator {
                 tile
             })
             .collect();
-        let before = self.bridge.lock().import_tabs_lost;
+        let before = self.bridge.lock().import_tabs_lost.pinned;
         let made = self.import_tab_list(profile, &tiles, None, false).len();
-        let mut bridge = self.bridge.lock();
-        bridge.import_favorites_lost += bridge.import_tabs_lost - before;
-        bridge.import_tabs_lost = before;
+        let bridge = &mut *self.bridge.lock();
+        bridge.import_tabs_lost.favorites += bridge.import_tabs_lost.pinned - before;
+        bridge.import_tabs_lost.pinned = before;
+        bridge.import_tabs_made.pinned -= made;
+        bridge.import_tabs_made.favorites += made;
         made
     }
 }

@@ -1,7 +1,9 @@
+import ast
 import contextlib
 import faulthandler
 from fnmatch import fnmatchcase
 import importlib.util
+import inspect
 import io
 import itertools
 import json
@@ -26,6 +28,23 @@ import scratch_git  # noqa: E402, F401
 spec = importlib.util.spec_from_file_location("gpui_tests", Path(__file__).with_name("gpui-tests.py"))
 gpui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gpui)
+
+
+def remember_checkout_selectors(discover, checkout):
+    found = {}
+
+    def remembered(package, root=checkout, *, platform="macos"):
+        if root != checkout:
+            return discover(package, root, platform=platform)
+        key = package, platform, package in gpui.planner_cfg_helpers().MACOS_FILESYSTEM_CRATES
+        if key not in found:
+            found[key] = discover(package, root, platform=platform)
+        return {target: (set(prefixes), set(tests)) for target, (prefixes, tests) in found[key].items()}
+
+    return remembered
+
+
+gpui.discover_selectors = remember_checkout_selectors(gpui.discover_selectors, gpui.REPO)
 
 
 MISSED_INTERRUPT = """
@@ -196,6 +215,12 @@ def macos(wait):
     gpui.run_macos([], None)
 
 
+def windows_in_place():
+    gpui.windows_selectors = lambda *_: {}
+    gpui.build_windows_tests = lambda *_, streaming, **__: gpui.wait_for_result(streaming.on_the_desktop(child))
+    gpui.run_windows_in_place([], None)
+
+
 def interrupt():
     while not (gpui.ACTIVE_PROCESSES or stripped):
         time.sleep(0.01)
@@ -241,6 +266,7 @@ try:
         "failed doctests": lambda: pack(failed_doctests), "failed build": failed_build,
         "cargo": cargo, "captured": captured, "captured beside": lambda: gpui.run_lanes([], beside=captured),
         "macos listed": lambda: macos("listed"), "macos attached": lambda: macos("attached"),
+        "windows in place": windows_in_place,
     }[sys.argv[2]]()
     print("not interrupted")
 except BaseException as error:
@@ -250,8 +276,8 @@ except BaseException as error:
 
 
 ET_EMPTY = SimpleNamespace(iter=lambda tag: [])
-MODULE = re.compile(r"\bmod\s+(\w+)\s*([;{])")
-INCLUDED_SOURCE = re.compile(r"\binclude!\s*\(\s*\"([^\"]+\.rs)\"\s*\)")
+MODULE = re.compile(r"mod(?<!\wmod)\s+(\w+)\s*([;{])")
+INCLUDED_SOURCE = re.compile(r"include!(?<!\winclude!)\s*\(\s*\"([^\"]+\.rs)\"\s*\)")
 
 
 def crate_roots(crate, files):
@@ -399,7 +425,7 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(exe.name, "hotpatch")
             return [] if ignored else ["hotpatch"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(race_limit, 1)
@@ -1610,10 +1636,8 @@ class DiscoveryTest(unittest.TestCase):
             self.assertIn("profile.test.package.ardia-state.opt-level=0", gpui.cargo_test_command(["-p", "ardia-app"], focused=True))
 
     def test_linux_weights_keep_measured_slow_outliers_separated(self):
-        self.assertGreater(
-            gpui.libtest_test_weight(gpui.CONTROL_WRITE_ORDERINGS, "ardia-app"),
-            gpui.libtest_test_weight("race_lab::cold_init::class3_sync_cold_init", "ardia-app"),
-        )
+        self.assertEqual(gpui.libtest_test_weight(gpui.CONTROL_WRITE_ORDERINGS, "ardia-app"), 1420)
+        self.assertEqual(gpui.libtest_test_weight("race_lab::cold_init::class3_sync_cold_init", "ardia-app"), 40)
         self.assertGreaterEqual(
             gpui.libtest_test_weight("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_opens_the_command_bar", "ardia-ui"),
             650,
@@ -1688,6 +1712,299 @@ class DiscoveryTest(unittest.TestCase):
             self.assertTrue(gpui.is_selected(selectors, "ardia_demo", "foo::tests::native::smoke"))
             self.assertTrue(gpui.is_selected(selectors, "ardia_demo", "foo::tests::after_brace_literal"))
             self.assertFalse(gpui.is_selected(selectors, "ardia_demo", "foo::tests::portable_case"))
+
+
+class Resumable(ast.NodeTransformer):
+    def visit_Call(self, node):
+        self.generic_visit(node)
+        call = ast.Call(ast.Name("resume", ast.Load()), [node.func, *node.args], node.keywords)
+        return ast.YieldFrom(call)
+
+    def leave(self, node):
+        return node
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_Lambda = leave
+
+
+def resume(call, *args, **options):
+    result = call(*args, **options)
+    return (yield from result) if inspect.isgenerator(result) else result
+
+
+def resumable_windows_scheduler():
+    methods = {
+        "LibtestQueue": {"work"}, "StreamedTests": {"run"},
+        "WindowsTests": {"run_harness", "run_checks", "start", "work", "finish"},
+    }
+    tree = ast.parse(Path(gpui.__file__).read_text())
+    tree.body = [node for node in tree.body if getattr(node, "name", None) in {*methods, "run_windows_in_place"}]
+    for node in tree.body:
+        parts = [node] if isinstance(node, ast.FunctionDef) else [
+            part for part in node.body if isinstance(part, ast.FunctionDef) and part.name in methods[node.name]
+        ]
+        for part in parts:
+            part.body = [Resumable().visit(line) for line in part.body]
+    return compile(ast.fix_missing_locations(tree), gpui.__file__, "exec")
+
+
+class ScheduledTask:
+    def __init__(self, work, label=""):
+        self.work = work
+        self.label = label
+        self.state = "queued"
+        self.waits_for = self.busy = self.value = self.error = None
+
+    def done(self):
+        return self.state == "done"
+
+    def step(self):
+        self.state, self.waits_for, self.busy = "running", None, None
+        try:
+            pause = next(self.work)
+        except StopIteration as end:
+            self.state, self.value = "done", end.value
+        except BaseException as error:
+            self.state, self.error = "done", error
+        else:
+            if isinstance(pause, ScheduledTask):
+                self.waits_for = pause
+            else:
+                self.busy = pause
+
+    def position(self):
+        lines, frame = [], self.work
+        while inspect.isgenerator(frame):
+            lines.append(frame.gi_frame.f_lasti if frame.gi_frame else -1)
+            frame = frame.gi_yieldfrom
+        return self.label, tuple(lines), self.busy or ""
+
+
+class ScheduledPool:
+    def __init__(self, schedule, size):
+        self.schedule = schedule
+        self.size = size
+        self.jobs = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if kind is not None:
+            self.cancel()
+
+    def submit(self, run, task, *args):
+        subject = args[0][1] if args and isinstance(args[0], tuple) else ""
+        job = ScheduledTask(resume(run, task, *args), f"{task.__qualname__} {subject}")
+        self.jobs.append(job)
+        return job
+
+    def cancel(self):
+        for job in self.jobs:
+            if job.state == "queued":
+                job.state, job.error = "done", gpui.CancelledError()
+
+    def stop(self):
+        self.cancel()
+        return () if self.schedule.abandoned else self.wait_for_jobs()
+
+    def wait_for_jobs(self):
+        for job in self.jobs:
+            if not job.done():
+                yield job
+
+    def ready(self):
+        running = [job for job in self.jobs if job.state == "running"]
+        ready = [job for job in running if job.waits_for is None or job.waits_for.done()]
+        if len(running) < self.size:
+            ready += [job for job in self.jobs if job.state == "queued"][:1]
+        return ready
+
+    def key(self, awaited):
+        jobs = {state: [(job.position(), job is awaited) for job in self.jobs if job.state == state] for state in ("running", "queued")}
+        return tuple(sorted(jobs["running"])), tuple(jobs["queued"])
+
+
+class WindowsSchedule:
+    SWEEPS = tuple(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS)
+    DESKTOP = frozenset({"attached_windows", "checks"})
+    WINDOW_TEST = "opens_a_window"
+
+    def __init__(self, names, sweeps, forget_early):
+        tests = {("ardia-app", "ardia_app"): self.SWEEPS[:sweeps], ("gpui_windows", "gpui_windows"): (self.WINDOW_TEST,)}
+        self.binaries = {
+            (*pair, ("lib",), Path(pair[1]), Path(".")): [
+                gpui.LibtestJob(*pair, Path(pair[1]), Path("."), [name]) for name in listed
+            ] for pair, listed in tests.items()
+        }
+        self.work = self.DESKTOP.union(*tests.values())
+        self.pools, self.started, self.finished = [], set(), set()
+        self.failed = self.streaming = None
+        self.building, self.reported, self.abandoned = True, False, False
+        self.forget_early = forget_early
+        names.update({
+            "WorkerPool": self.pool, "wait_for_result": self.wait, "build_windows_tests": self.build,
+            "finish_portable": self.report, "windows_libtest_jobs": self.listing,
+            "harness_job": lambda _executables, pair, **_: lambda: self.busy(pair[1], ""),
+            "run_gpui_windows_checks": lambda *_, **__: self.busy("checks", []),
+            "run_libtest_job": lambda job, **_: self.busy(job.names[0], {job.identity(job.names[0])}),
+        })
+        self.main = ScheduledTask(names["run_windows_in_place"](["ardia-app", "gpui_windows"], None, gpui_windows_checks=True))
+        self.main.step()
+
+    def jobs(self):
+        return [job for pool in self.pools for job in pool.jobs]
+
+    def pool(self, *, max_workers):
+        self.pools.append(ScheduledPool(self, max_workers))
+        return self.pools[-1]
+
+    def wait(self, job):
+        if not job.done():
+            yield job
+        if job.error is not None:
+            raise job.error
+        return job.value
+
+    def busy(self, name, value):
+        if self.streaming.cancelled.is_set() or name in self.started:
+            raise AssertionError(f"{name} started twice or after a failure")
+        self.started.add(name)
+        yield name
+        if self.failed == name:
+            raise ValueError(f"{name} broke")
+        if self.streaming.cancelled.is_set():
+            raise ValueError(f"{name} was stopped")
+        self.finished.add(name)
+        return value
+
+    def listing(self, entries, *_, **__):
+        yield from self.busy(entries[0][1], None)
+        jobs = self.binaries[entries[0]]
+        return jobs, {job.identity(job.names[0]) for job in jobs}, set()
+
+    def build(self, *_, streaming, **__):
+        self.streaming = streaming
+        if self.forget_early:
+            streaming.early = type("Forgetful", (list,), {"append": lambda *_: None})()
+        attached = (Path("attached"), Path("."))
+        streaming.linked(gpui.WINDOWS_ATTACHED, attached)
+        for entry in self.binaries:
+            streaming.linked(entry[:2], entry[3:], entry[2])
+            yield from self.busy(f"cargo {entry[1]}", None)
+        self.building = False
+        yield from streaming.finish({gpui.WINDOWS_ATTACHED: attached}, list(self.binaries))
+        return 0, 0
+
+    def report(self, _platform, _output, _harnesses, expected, _ignored, passed, *_, **__):
+        self.reported = expected == passed
+
+    def choices(self, failures):
+        ready = [job for pool in self.pools for job in pool.ready()]
+        if self.failed is not None:
+            ready = ready[:1]
+        if not self.main.done() and (self.main.waits_for is None or self.main.waits_for.done()):
+            ready.insert(0, self.main)
+        jobs = [self.main, *self.jobs()]
+        fails = (False, True) if failures and self.failed is None else (False,)
+        return [(jobs.index(job), fail) for job in ready for fail in (fails if job.busy else (False,))]
+
+    def step(self, choice):
+        index, fails = choice
+        job = [self.main, *self.jobs()][index]
+        if fails:
+            self.failed = job.busy
+        job.step()
+
+    def key(self):
+        queue = self.streaming.queue
+        return (
+            self.main.state, self.main.position(), tuple(pool.key(self.main.waits_for) for pool in self.pools), self.failed,
+            self.streaming.cancelled.is_set(), tuple(job.names[0] for job in queue.pending), frozenset(queue.passed),
+            frozenset(self.started), self.reported,
+        )
+
+    def running(self):
+        return {job.busy for job in [self.main, *self.jobs()] if job.busy}
+
+    def abandon(self):
+        self.abandoned = True
+        for job in [*self.jobs(), self.main]:
+            with contextlib.suppress(Exception):
+                job.work.close()
+
+
+class WindowsScheduleTest(unittest.TestCase):
+    def explore(self, *, sweeps=3, failures=False, forget_early=False):
+        names = {
+            **vars(gpui), "resume": resume, "print": lambda *a, **k: None, "os": SimpleNamespace(cpu_count=lambda: 3),
+            "stop_active_processes": lambda: None, "windows_harnesses": lambda *_: [gpui.WINDOWS_ATTACHED],
+            "windows_selectors": lambda *_: {"ardia-app": None, "gpui_windows": None},
+        }
+        exec(resumable_windows_scheduler(), names)
+        seen, paths, ends = set(), [()], set()
+        most = {"early": 0, "beside": 0}
+        while paths:
+            path = paths.pop()
+            schedule = WindowsSchedule(names, sweeps, forget_early)
+            try:
+                for choice in path:
+                    schedule.step(choice)
+                while (key := schedule.key()) not in seen:
+                    seen.add(key)
+                    self.check(schedule, most)
+                    choices = schedule.choices(failures)
+                    if not choices:
+                        self.check_end(schedule)
+                        ends.add(schedule.failed)
+                        break
+                    paths.extend((*path, choice) for choice in choices[1:])
+                    path = (*path, choices[0])
+                    schedule.step(choices[0])
+            finally:
+                schedule.abandon()
+        return len(seen), most, ends
+
+    def check(self, schedule, most):
+        running = schedule.running()
+        desktop, sweeps = running & schedule.DESKTOP, running & set(schedule.SWEEPS)
+        self.assertLessEqual(len(desktop), 1)
+        self.assertFalse(desktop and schedule.WINDOW_TEST in running, "a test that opens a window ran beside a harness")
+        if schedule.building:
+            self.assertLessEqual(len(sweeps), gpui.WINDOWS_EARLY_WORKERS)
+            self.assertNotIn(schedule.WINDOW_TEST, running)
+            most["early"] = max(most["early"], len(sweeps))
+        most["beside"] = max(most["beside"], len(sweeps) if desktop else 0)
+        for job in schedule.jobs():
+            if isinstance(job.error, AssertionError):
+                raise job.error
+        if schedule.main.error is not None and schedule.failed is None:
+            raise schedule.main.error
+        if schedule.reported:
+            self.assertIsNone(schedule.failed)
+            self.assertFalse(running)
+            self.assertLessEqual(schedule.work, schedule.finished)
+
+    def check_end(self, schedule):
+        self.assertTrue(all(job.done() for job in [schedule.main, *schedule.jobs()]), "the run is stuck")
+        self.assertEqual(schedule.reported, schedule.failed is None)
+        if schedule.failed is not None:
+            self.assertEqual(str(schedule.main.error), f"{schedule.failed} broke")
+            self.assertTrue(schedule.streaming.cancelled.is_set())
+
+    def test_every_order_of_the_windows_stream_runs_each_test_once_and_never_shares_the_desktop(self):
+        _, most, ends = self.explore()
+        self.assertEqual((most, ends), ({"early": 2, "beside": 3}, {None}))
+
+    def test_a_failure_at_any_point_of_the_windows_stream_stops_it_and_never_reports_success(self):
+        _, _, ends = self.explore(sweeps=2, failures=True)
+        self.assertEqual(ends, {
+            None, *WindowsSchedule.DESKTOP, *WindowsSchedule.SWEEPS[:2], WindowsSchedule.WINDOW_TEST,
+            "ardia_app", "gpui_windows", "cargo ardia_app", "cargo gpui_windows",
+        })
+
+    def test_the_windows_state_space_finds_a_sweep_nobody_waits_for(self):
+        with self.assertRaisesRegex(ValueError, "windows: missing"):
+            self.explore(forget_early=True)
 
 
 class RunnerTest(unittest.TestCase):
@@ -1948,7 +2265,6 @@ class RunnerTest(unittest.TestCase):
         keys = "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar"
         displays = "tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays"
         placement = "groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks"
-        cold_init = "race_lab::cold_init::class3_sync_cold_init"
         ui = [
             *sweeps, titlebar, folds, displays,
             "tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_above",
@@ -1966,7 +2282,7 @@ class RunnerTest(unittest.TestCase):
             "action_sequences::any_sequence_of_actions_keeps_the_state_consistent",
         ]
         app = [
-            cold_init,
+            "race_lab::cold_init::class3_sync_cold_init",
             "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest",
             "adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced",
             "gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation",
@@ -1977,7 +2293,7 @@ class RunnerTest(unittest.TestCase):
             ("ardia-state", "integration", ("test",), Path("state"), self.scratch),
             ("ardia-ui", "ardia_ui", ("lib",), Path("ui"), self.scratch),
         ]
-        ordinary = [f"store::fast_{n}" for n in range(1600)]
+        ordinary = [f"store::fast_{n}" for n in range(2880)]
         listings = {Path("app"): app, Path("state"): state + ordinary, Path("ui"): ui}
         with patch.object(gpui, "list_libtests", side_effect=lambda exe, _m, *, ignored=False, **_kw: [] if ignored else listings[exe]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, [row[0] for row in standard])
@@ -1985,14 +2301,14 @@ class RunnerTest(unittest.TestCase):
         self.assertCountEqual((j.identity(n) for shard in shards for j in shard for n in j.names), expected)
         weights = [sum(j.weight for j in shard) for shard in shards]
         self.assertLessEqual(max(weights) - min(weights), 4)
-        leaders = {*sweeps, titlebar, folds, keys, cold_init, gpui.CONTROL_WRITE_ORDERINGS}
+        leaders = {*sweeps, titlebar, folds, keys, placement, gpui.CONTROL_WRITE_ORDERINGS}
         for count in (8, 12):
             partitions = [gpui.shard_libtest_jobs(jobs, i, count) for i in range(1, count + 1)]
             self.assertCountEqual((j.identity(n) for shard in partitions for j in shard for n in j.names), expected)
             loads = [sum(j.weight for j in shard) for shard in partitions]
             self.assertLessEqual(max(loads), min(loads) * 1.03)
             if count == 12:
-                slow = leaders | {placement, displays}
+                slow = leaders | {displays}
                 self.assertEqual(sum(any(j.names[0] in slow for j in shard) for shard in partitions), len(slow))
         self.assertEqual(gpui.libtest_test_weight(folds), 1410)
         self.assertEqual(gpui.libtest_test_weight(keys), 880)
@@ -2218,10 +2534,10 @@ class RunnerTest(unittest.TestCase):
     def test_linux_timer_waits_leave_every_cpu_worker_to_other_tests(self):
         waits = [
             "shutdown_exit::a_healthy_quit_logs_no_step_as_unfinished",
-            "content_blocker::tests::a_start_that_fails_or_hangs_lets_the_page_go_in_time",
-            "content_blocker::tests::a_question_that_no_page_followed_is_asked_again",
+            "control_events::tests::a_hook_route_keeps_little_ardia_to_a_single_web_link",
+            "pin_handoff::a_pin_isnt_split_after_all_when_another_tab_is_picked_first",
         ]
-        names = [*waits, "race_lab::cold_init::class3_sync_cold_init", "content_blocker::tests::a_failed_start_is_tried_again_when_a_tab_opens", *(f"ordinary{i}" for i in range(60))]
+        names = [*waits, "race_lab::cold_init::class3_sync_cold_init", "content_blocker::tests::a_start_that_fails_or_hangs_lets_the_page_go_in_time", *(f"ordinary{i}" for i in range(60))]
         standard = [("ardia-app", "ardia_app", ("lib",), Path("app"), self.scratch)]
         with patch.object(gpui, "list_libtests", side_effect=[[], names]):
             jobs, expected, _ = gpui.linux_libtest_jobs(standard, ["ardia-app"])
@@ -2260,7 +2576,6 @@ class RunnerTest(unittest.TestCase):
 
     def test_every_linux_test_built_on_a_fixed_wait_runs_in_a_waiting_lane(self):
         source = gpui.REPO / "crates/ardia-app/src"
-        idle = r"\b(?:blocked_and_idle|blocked_and_idle_on|left_without_pages)\("
         hook = r"wait_for\(\s*(?:&buffer\s*,\s*&app|Duration::from_\w+\([^)]+\))\s*,\s*\|_\|\s*false\b|\bpump_for\(\s*[^,]+,\s*Duration::from_\w+\([^)]+\)\s*\)|\ba_link_waiting_on_a_hook_stays_incognito_after_its_window_closes\("
         regression_children = tuple(
             (
@@ -2272,8 +2587,6 @@ class RunnerTest(unittest.TestCase):
             for child in sorted((source / "control_events/regressions").rglob("*.rs"))
         )
         for path, module, waits, least in (
-            ("content_blocker/mod.rs", "content_blocker::tests::", idle, 10),
-            ("content_blocker/tests/adopted_pages.rs", "content_blocker::tests::adopted_pages::", idle, 3),
             ("control_events.rs", "control_events::tests::", hook, 3),
             ("control_events/regressions.rs", "control_events::regressions::", hook, 1),
             *regression_children,
@@ -2288,13 +2601,12 @@ class RunnerTest(unittest.TestCase):
                     self.assertTrue(gpui.LibtestJob("ardia-app", "ardia_app", Path("app"), self.scratch, [name]).waits)
                     self.assertTrue(gpui.is_singleton_libtest(name))
 
-    def test_linux_adopted_page_waits_start_first_and_slow_ui_tests_leave_their_chunks(self):
-        adopted = "content_blocker::tests::adopted_pages::"
-        longest = f"{adopted}a_page_the_engine_opened_waits_for_the_blocker_its_profile_lost"
+    def test_linux_longest_fixed_wait_starts_first_and_slow_ui_tests_leave_their_chunks(self):
+        longest = "control_events::tests::engine_hooks_and_decide_requests_reach_subscribers_like_the_old_app"
         waits = [
             longest,
-            f"{adopted}a_page_the_engine_opened_joins_and_loads_when_the_blocker_cannot_start",
-            f"{adopted}a_page_added_later",
+            "control_events::tests::a_hook_route_keeps_little_ardia_to_a_single_web_link",
+            "control_events::tests::a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes",
         ]
         slow = [
             "tests::closed_tab_page_focus::no_control_on_an_internal_page_takes_the_keyboard_with_it",
@@ -2311,7 +2623,7 @@ class RunnerTest(unittest.TestCase):
         for name in slow:
             self.assertGreaterEqual(alone[name], 380)
         self.assertEqual(max((job for job in jobs if job.waits), key=lambda job: job.weight).names, [longest])
-        self.assertEqual(max(weight for _, weight in (*gpui.CONTENT_BLOCKER_WAITS, *gpui.FIXED_WAITS)), alone[longest])
+        self.assertEqual(max(weight for _, weight in gpui.FIXED_WAITS), alone[longest])
         shards = [gpui.shard_linux_libtest_jobs(jobs, i, 3, []) for i in (1, 2, 3)]
         self.assertEqual([sum(job.waits for job in shard) for shard in shards], [1, 1, 1])
         self.assertCountEqual([job.identity(n) for shard in shards for job in shard for n in job.names], expected)
@@ -3143,6 +3455,176 @@ class RunnerTest(unittest.TestCase):
             gpui.run_windows_tests(jobs, 2, on_the_desktop)
         self.assertEqual(self.events, [(next(iter(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS)), True)])
 
+    def stream_windows(self, build, *, libtest, harness, checks, listed=None):
+        packages = ["ardia-app", "ardia-app-host", "gpui_windows"]
+        exe = lambda name: self.scratch / f"{name}.exe"
+        executables = {pair: (exe(pair[1]), self.scratch) for pair in gpui.WINDOWS_HARNESSES}
+        executables[gpui.WINDOWS_ATTACHED] = (exe("attached_windows"), gpui.package_dir("gpui_platform"))
+        standard = [(pkg, target, ("lib",), exe(target), self.scratch)
+                    for pkg, target in (("ardia-app", "ardia_app"), ("gpui_windows", "gpui_windows"))]
+        for path in [path for path, _ in executables.values()] + [entry[3] for entry in standard]:
+            path.write_bytes(b"x")
+        names = {"ardia_app.exe": [*gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS, "window::a"], "gpui_windows.exe": ["native::b"]}
+
+        def compile_tests(built_packages, harnesses, *, on_executable, cancelled, **_):
+            self.assertEqual((built_packages, harnesses), (packages, list(gpui.WINDOWS_HARNESSES)))
+            on_executable(gpui.WINDOWS_FOCUSED_ATTACHED, (exe("attached_windows"), self.scratch), ("test",))
+            on_executable(("ardia-theme", "ardia_theme"), (exe("other_crate"), self.scratch), ("lib",))
+            on_executable(("ardia-app", "macos_harnesses"), (exe("other_harness"), self.scratch), ("test",))
+            for pkg, target, kinds, path, folder in standard * 2:
+                on_executable((pkg, target), (path, folder), kinds)
+            for pair in gpui.WINDOWS_HARNESSES[1:] * 2:
+                on_executable(pair, executables[pair], ("test",))
+            build(cancelled)
+            return executables, standard, []
+
+        def listing(path, _folder, *, ignored=False, **_):
+            if listed is not None:
+                listed(path)
+            return [] if ignored else names[path.name]
+
+        output = self.scratch / "in-place.json"
+        output.unlink(missing_ok=True)
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            for name, options in {
+                "windows_selectors": {"return_value": dict.fromkeys(packages)},
+                "package_has_doctests": {"return_value": False},
+                "build_focused_windows_tests": {"side_effect": compile_tests},
+                "list_libtests": {"side_effect": listing},
+                "run_libtest_job": {"side_effect": libtest},
+                "run_harness_binary": {"side_effect": harness},
+                "run_gpui_windows_checks": {"side_effect": checks},
+                "prune_stale_artifacts": {"side_effect": lambda *a, **k: self.note("prune artifacts")},
+                "prune_compiler_outputs": {"side_effect": lambda *a, **k: self.note("prune outputs")},
+            }.items():
+                stack.enter_context(patch.object(gpui, name, **options))
+            gpui.run_windows_in_place(packages, output, gpui_windows_checks=True, prune_stale=True)
+            gpui.verify_shards("windows", [output])
+        return names, json.loads(output.read_text())
+
+    def test_windows_streams_one_desktop_harness_at_a_time_and_two_sweeps_while_cargo_builds(self):
+        two_sweeps, checked, linked, built = (threading.Event() for _ in range(4))
+        ran, folders = [], {}
+
+        def libtest(job, **_):
+            with self.lock:
+                ran.extend(job.names)
+                if len(ran) == gpui.WINDOWS_EARLY_WORKERS:
+                    two_sweeps.set()
+            if gpui.runs_beside_harnesses(job):
+                self.assertTrue(built.wait(20))
+            self.note(("libtest", *job.names))
+            return {job.identity(name) for name in job.names}
+
+        def on_the_desktop(name):
+            with self.lock:
+                self.active += 1
+                self.most_active = max(self.most_active, self.active)
+            self.assertTrue((built if name == "fake_engine.exe" else linked).wait(20))
+            with self.lock:
+                self.active -= 1
+                self.events.append(name)
+
+        def harness(exe, folder, **_):
+            folders[exe.name] = folder
+            on_the_desktop(exe.name)
+            return ""
+
+        def checks(entries, **_):
+            self.assertEqual([entry[:2] for entry in entries], [("gpui_windows", "gpui_windows")])
+            on_the_desktop("checks")
+            checked.set()
+            return ["window icon"]
+
+        def build(cancelled):
+            linked.set()
+            self.assertTrue(two_sweeps.wait(20), "no sweep ran while Cargo was building")
+            self.assertTrue(checked.wait(20), "no desktop harness ran while Cargo was building")
+            self.assertFalse(cancelled.is_set())
+            with self.lock:
+                self.assertEqual(len(ran), gpui.WINDOWS_EARLY_WORKERS)
+                self.assertEqual(self.events, ["attached_windows.exe", "checks"] + self.events[2:])
+                self.assertTrue(set(self.events[2:]) <= {"refusal_dialog_attached.exe"})
+            built.set()
+
+        names, report = self.stream_windows(build, libtest=libtest, harness=harness, checks=checks)
+        listed = [name for group in names.values() for name in group]
+        self.assertCountEqual(ran, listed)
+        self.assertEqual(self.most_active, 1)
+        self.assertEqual(folders["attached_windows.exe"], gpui.package_dir("gpui_platform"))
+        desktop = [event for event in self.events if isinstance(event, str)]
+        self.assertEqual(desktop, [
+            "attached_windows.exe", "checks", "refusal_dialog_attached.exe", "fake_engine.exe", "prune artifacts", "prune outputs",
+        ])
+        self.assertEqual(self.events[-2:], ["prune artifacts", "prune outputs"])
+        for name in ("window::a", "native::b"):
+            self.assertGreater(self.events.index(("libtest", name)), self.events.index("fake_engine.exe"), name)
+        self.assertEqual(len(report["passed"]), len(listed))
+        self.assertEqual((report["passed"], report["checks"]), (report["listed"], ["window icon"]))
+        self.assertEqual(report["harnesses"], [f"{pkg}/{target}" for pkg, target in gpui.WINDOWS_HARNESSES])
+
+    def test_windows_waits_for_an_early_sweep_that_outlasts_every_other_test(self):
+        slow = max(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS, key=gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS.get)
+        started, last = threading.Event(), threading.Event()
+        streams = []
+
+        def tests(*args, **options):
+            streams.append(real_tests(*args, **options))
+            return streams[-1]
+
+        def wait(future):
+            if future in getattr(streams[0], "early", ()) and not future.done():
+                last.set()
+            return real_wait(future)
+
+        def libtest(job, **_):
+            if slow in job.names:
+                started.set()
+                self.assertTrue(last.wait(20))
+            return {job.identity(name) for name in job.names}
+
+        real_tests, real_wait = gpui.WindowsTests, gpui.wait_for_result
+        with patch.object(gpui, "WindowsTests", side_effect=tests), patch.object(gpui, "wait_for_result", side_effect=wait), \
+                patch.object(gpui, "stop_active_processes", side_effect=last.set):
+            _, report = self.stream_windows(
+                lambda _cancelled: self.assertTrue(started.wait(20)), libtest=libtest,
+                harness=lambda *a, **k: "", checks=lambda *a, **k: [],
+            )
+        self.assertTrue(last.is_set())
+        self.assertIn(f"ardia-app/ardia_app/{slow}", report["passed"])
+        self.assertEqual(report["passed"], report["listed"])
+
+    def test_a_streamed_windows_failure_stops_the_build_and_prunes_nothing(self):
+        for failure in ("harness", "check", "list", "sweep", "chunk"):
+            with self.subTest(failure=failure):
+                self.events.clear()
+                stopped = threading.Event()
+
+                def fail(kind, result=None):
+                    if kind == failure:
+                        raise ValueError(f"{kind} broke")
+                    return result
+
+                def build(cancelled):
+                    if failure != "chunk":
+                        self.assertTrue(stopped.wait(20), "the failure never stopped Cargo")
+                        self.assertTrue(cancelled.is_set())
+                        raise ValueError("cargo killed")
+
+                def libtest(job, **_):
+                    kind = "sweep" if gpui.runs_beside_harnesses(job) else "chunk"
+                    return fail(kind, {job.identity(name) for name in job.names})
+
+                with patch.object(gpui, "stop_active_processes", side_effect=stopped.set), \
+                        self.assertRaisesRegex(ValueError, f"^{failure} broke$"):
+                    self.stream_windows(
+                        build, libtest=libtest, harness=lambda *a, **k: fail("harness", ""),
+                        checks=lambda *a, **k: fail("check", []), listed=lambda _path: fail("list"),
+                    )
+                self.assertTrue(stopped.is_set())
+                self.assertEqual(self.events, [])
+                self.assertFalse((self.scratch / "in-place.json").exists())
+
     def test_every_windows_sweep_beside_the_harnesses_is_a_test_in_the_sources(self):
         for name in gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS:
             found = subprocess.run(
@@ -3523,6 +4005,7 @@ class RunnerTest(unittest.TestCase):
         def libtest(*args, **kwargs):
             self.assertFalse(kwargs.pop("cancelled").is_set())
             self.assertEqual(len(kwargs.pop("reserved_lanes")), foreground_lanes)
+            self.assertTrue(callable(kwargs.pop("note")))
             self.assertEqual(kwargs, {"workers": 3, "race_limit": 1})
             headless_started.wait()
             concurrent.wait()
@@ -3596,7 +4079,7 @@ class RunnerTest(unittest.TestCase):
             self.note(exe.name)
             return ["bundle_script::a"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(self.events, [*packages, "clippy"])
@@ -3927,7 +4410,7 @@ class RunnerTest(unittest.TestCase):
                         started.set()
                         self.assertTrue(release.wait(15))
                         if fail:
-                            raise ValueError("attached failed")
+                            raise subprocess.TimeoutExpired("attached", 1)
                         complete.set()
                     elif exe.name == "scale":
                         scales.append(options["env_extra"]["ARDIA_SCALE_PART"])
@@ -3979,7 +4462,7 @@ class RunnerTest(unittest.TestCase):
                 stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=run))
                 output = self.scratch / f"overlap-{first}-{fail}.json"
                 packages = [p for p, *_ in cases]
-                with self.assertRaisesRegex(ValueError, "attached failed") if fail else contextlib.nullcontext():
+                with self.assertRaisesRegex(subprocess.TimeoutExpired, "attached") if fail else contextlib.nullcontext():
                     gpui.run_macos(packages, output, run_visual=True, run_attached=True, all_tests=True)
                 self.assertEqual(output.exists(), not fail)
                 self.assertCountEqual(ran, safe if fail else packages)
@@ -4112,17 +4595,157 @@ class RunnerTest(unittest.TestCase):
                         self.assertTrue(stopped.wait(5))
                         self.assertTrue(cancelled.is_set())
                         return set()
-                    raise ValueError(error)
+                    raise ValueError(error) if failure == "list" else subprocess.TimeoutExpired(error, 1)
 
                 stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
                 stack.enter_context(patch.object(gpui, "list_libtests", side_effect=fail if failure == "list" else [[], ["a"]]))
                 stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=fail))
                 stack.enter_context(patch.object(gpui, "stop_active_processes", side_effect=stopped.set))
-                with self.assertRaisesRegex(ValueError, error):
+                with self.assertRaisesRegex((ValueError, subprocess.SubprocessError), error):
                     gpui.run_macos(["ardia-ui"], output, all_tests=True, run_visual=True)
                 self.assertTrue(stopped.is_set())
                 self.assertFalse(output.exists())
+
+    def macos_run(self, stack, pairs, harness, chunk=None, *, executables=None):
+        built = executables or self.executables(pairs)
+        standard = [("ardia-ui", "integration", ("test",), Path("integration"), self.scratch)] if chunk else []
+
+        def build(*args, on_executable, **kwargs):
+            for pair in pairs:
+                on_executable(pair, built[pair])
+            for package, target, kinds, exe, folder in standard:
+                on_executable((package, target), (exe, folder), kinds)
+            return built, standard
+
+        stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=pairs))
+        stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
+        stack.enter_context(patch.object(gpui, "wait_for_ffmpeg"))
+        stack.enter_context(patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **k: [] if ignored else ["a"]))
+        if harness:
+            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
+        if chunk:
+            stack.enter_context(patch.object(gpui, "run_libtest_job", side_effect=chunk))
+        output = self.scratch / "macos.json"
+        output.unlink(missing_ok=True)
+        try:
+            gpui.run_macos(["ardia-ui"], output, all_tests=True, run_visual=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.assertFalse(output.exists())
+            return str(error)
+        self.assertTrue(output.exists())
+        return ""
+
+    def test_macos_reports_every_failed_test_and_only_a_timeout_stops_the_others(self):
+        attached, headless = ("gpui_platform", "attached_macos"), ("ardia-ui", "shots")
+        names = [attached[1], headless[1], "integration"]
+        for outcomes in itertools.product(("ok", "fails", "hangs"), repeat=3):
+            with self.subTest(outcomes=outcomes), contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+                planned, ran = dict(zip(names, outcomes)), []
+
+                def end(name):
+                    ran.append(name)
+                    if planned[name] == "fails":
+                        raise gpui.TestFailed(f"{name} failed")
+                    if planned[name] == "hangs":
+                        raise subprocess.TimeoutExpired(name, 1)
+
+                def harness(exe, *args, **kwargs):
+                    end(exe.name)
+                    return ""
+
+                def chunk(job, *, cancelled):
+                    end(job.target)
+                    return {job.identity(name) for name in job.names}
+
+                stop = stack.enter_context(patch.object(gpui, "stop_active_processes"))
+                error = self.macos_run(stack, [attached, headless], harness, chunk)
+                failed = {name for name in names if planned[name] == "fails"}
+                self.assertEqual({name for name in names if f"{name} failed" in error}, failed & set(ran))
+                self.assertEqual("timed out" in error, "hangs" in outcomes)
+                if "hangs" in outcomes:
+                    stop.assert_called()
+                else:
+                    self.assertCountEqual(ran, names)
+                    stop.assert_not_called()
+                    self.assertEqual(bool(error), bool(failed))
+
+    def pipe(self, name):
+        path = self.scratch / name
+        os.mkfifo(path)
+        handle = os.open(path, os.O_RDWR)
+        self.addCleanup(os.close, handle)
+        return path, handle
+
+    def script(self, name, body):
+        exe = self.scratch / name
+        exe.write_text(f"#!/bin/sh\n{body}\n")
+        exe.chmod(0o755)
+        return exe, self.scratch
+
+    @unittest.skipIf(os.name == "nt", "runs shell scripts")
+    def test_macos_lets_a_running_harness_finish_and_reports_its_own_failure(self):
+        pairs = sorted(pair for pair in gpui.MACOS_HEADLESS_HARNESSES if pair != gpui.MACOS_RENDERER_FREE_SCALE)[:2]
+        gate, opened = self.pipe("gate")
+        executables = {
+            pairs[0]: self.script(pairs[0][1], "echo first broke; exit 3"),
+            pairs[1]: self.script(pairs[1][1], f"read _ < '{gate}'; echo second broke; exit 4"),
+        }
+        note = gpui.MacosTests.note
+
+        def noted(tests, error):
+            os.write(opened, b"\n")
+            return note(tests, error)
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(gpui.MacosTests, "note", noted))
+            error = self.macos_run(stack, pairs, None, executables=executables)
+        for pair, code, said in zip(pairs, (3, 4), ("first broke", "second broke")):
+            self.assertIn(f"harness {pair[1]} failed (exit {code}):\n{said}", error)
+        self.assertNotIn("exit -9", error)
+
+    def test_an_interrupt_after_a_failed_macos_test_keeps_its_whole_output(self):
+        pair = ("ardia-ui", "shots")
+        noted = threading.Event()
+        note = gpui.MacosTests.note
+
+        def noting(tests, error):
+            result = note(tests, error)
+            noted.set()
+            return result
+
+        def build(*args, on_executable, **kwargs):
+            on_executable(pair, (Path(pair[1]), self.scratch))
+            self.assertTrue(noted.wait(20))
+            raise KeyboardInterrupt
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as said:
+            stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=[pair]))
+            stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
+            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=gpui.TestFailed("shots failed\nthe assertion")))
+            stack.enter_context(patch.object(gpui.MacosTests, "note", noting))
+            with self.assertRaises(KeyboardInterrupt):
+                gpui.run_macos(["ardia-ui"], self.scratch / "macos.json", all_tests=True, run_visual=True)
+        self.assertIn("shots failed\nthe assertion", said.getvalue())
+
+    @unittest.skipIf(os.name == "nt", "runs a shell script")
+    def test_a_harness_killed_by_a_stop_is_not_listed_as_a_failure(self):
+        gate, _ = self.pipe("gate")
+        up, started = self.pipe("up")
+        waits = self.script("waits", f"echo up > '{up}'; read _ < '{gate}'")
+        cancelled = threading.Event()
+
+        def hangs():
+            self.assertTrue(select.select([started], [], [], 20)[0])
+            cancelled.set()
+            gpui.stop_active_processes()
+            raise subprocess.TimeoutExpired("the hung test", 1)
+
+        lane = [gpui.harness_job({("p", "waits"): waits}, ("p", "waits"), cancelled=cancelled)]
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as raised:
+            gpui.run_lanes([lane, [hangs]])
+        self.assertIn("the hung test", str(raised.exception))
+        self.assertNotIn("waits", str(raised.exception))
 
     def test_cancelled_harness_stops_workers_from_taking_more_chunks(self):
         cancelled = threading.Event()
@@ -4136,7 +4759,7 @@ class RunnerTest(unittest.TestCase):
             actual = gpui.run_libtest_jobs(jobs, workers=1, race_limit=1, run_job=run, cancelled=cancelled)
         self.assertEqual(actual, {"p/t/a"})
 
-    def test_streamed_harness_failure_stops_cargo_and_preserves_the_cause(self):
+    def test_a_streamed_harness_timeout_stops_cargo_and_preserves_the_cause(self):
         pair = ("ardia-app", "macos_harnesses")
         output = self.scratch / "failed.json"
         manifest = (self.scratch / "Cargo.toml").resolve()
@@ -4148,9 +4771,9 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "workspace_packages", return_value={pair[0]: {"targets": []}}))
             stack.enter_context(patch.object(gpui, "workspace_manifest_names", return_value={manifest: pair[0]}))
             stack.enter_context(patch.object(gpui, "cargo_test_command", return_value=[sys.executable, "-c", script]))
-            run = stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=ValueError("harness failed")))
+            run = stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=subprocess.TimeoutExpired("the harness", 1)))
             kill = stack.enter_context(patch.object(gpui, "kill_test_tree", wraps=gpui.kill_test_tree))
-            with self.assertRaisesRegex(ValueError, "harness failed"):
+            with self.assertRaisesRegex(subprocess.TimeoutExpired, "the harness"):
                 gpui.run_macos(["ardia-app"], output, all_tests=True)
             self.assertTrue(run.call_args.kwargs["cancelled"].is_set())
             self.assertIsNotNone(kill.call_args.args[0].returncode)
@@ -4383,7 +5006,7 @@ class RunnerTest(unittest.TestCase):
                 gpui.run_macos(["ardia-webkit"], self.scratch / "macos-fail.json", macos_clippy=True)
         self.assertEqual(started, [(["ardia-webkit"], None)])
 
-    def test_macos_cancels_clippy_on_harness_failure(self):
+    def test_macos_cancels_clippy_on_a_harness_timeout(self):
         pairs = [
             ("ardia-ui", "shots"), ("ardia-app", "webkit_native"),
             ("ardia-app", "native_windows"), ("gpui_platform", "attached_macos"),
@@ -4395,7 +5018,7 @@ class RunnerTest(unittest.TestCase):
                 def harness(exe, *args, **kwargs):
                     if exe.name == failing:
                         self.assertTrue(started.wait(5))
-                        raise ValueError(f"{failing} failed")
+                        raise subprocess.TimeoutExpired(failing, 1)
                     return ""
 
                 stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=pairs))
@@ -4404,7 +5027,7 @@ class RunnerTest(unittest.TestCase):
                 finish = stack.enter_context(patch.object(gpui, "finish_clippy", side_effect=KeyboardInterrupt))
                 stack.enter_context(patch.object(gpui, "wait_for_ffmpeg"))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
-                with self.assertRaisesRegex(ValueError, f"{failing} failed"):
+                with self.assertRaisesRegex((ValueError, subprocess.SubprocessError), failing):
                     gpui.run_macos(["ardia-app"], self.scratch / "macos-cancel.json", all_tests=True, macos_clippy=True)
                 finish.assert_called_once_with("lint", cancel=True)
 
@@ -4438,6 +5061,15 @@ class RunnerTest(unittest.TestCase):
                  patch.object(gpui, "capture") as captured:
                 self.assertEqual(gpui.run_doctests(["-p", "ardia-demo"], ["ardia-demo"]), (0, 0))
             captured.assert_not_called()
+
+    def test_a_dead_test_tree_that_answers_permission_error_still_gets_collected(self):
+        if gpui.os.name == "nt":
+            self.skipTest("needs POSIX process groups")
+        for error in (ProcessLookupError(), PermissionError(1, "Operation not permitted")):
+            process = unittest.mock.Mock(pid=456)
+            with patch.object(gpui.os, "killpg", side_effect=error):
+                gpui.kill_test_tree(process)
+            process.wait.assert_called_once_with(timeout=10)
 
     def test_finish_clippy_ignores_permission_error_on_cancel_without_masking_harness_failure(self):
         if gpui.os.name == "nt":
@@ -6520,7 +7152,11 @@ class WindowsArchiveTest(unittest.TestCase):
         self.assertEqual(commands, [[str(exe), selector, *options] for _, selector, options, _ in gpui.GPUI_WINDOWS_CHECKS])
         short = lambda command, **options: (0, "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out;\n")
         with patch.object(gpui, "run_logged", side_effect=short), contextlib.redirect_stdout(io.StringIO()), \
-                self.assertRaisesRegex(ValueError, "window icon: exit 0, wanted 7 passed"):
+                self.assertRaisesRegex(ValueError, r"window icon: 6 tests passed, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests\.py expects 7\. .* under window_icon::, set its count there to 6$"):
+            gpui.run_gpui_windows_checks(standard)
+        none = lambda command, **options: (0, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out;\n")
+        with patch.object(gpui, "run_logged", side_effect=none), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ValueError, r"no test ran for \S+\. Check its selector and ignore options in GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests\.py: .* #\[ignore\]$"):
             gpui.run_gpui_windows_checks(standard)
         failed = lambda command, **options: (101, "test result: FAILED. 6 passed; 1 failed;\n")
         with patch.object(gpui, "run_logged", side_effect=failed), contextlib.redirect_stdout(io.StringIO()), \
@@ -7081,6 +7717,7 @@ class WindowsArchiveTest(unittest.TestCase):
         protected = self.put("cargo/registry/keep")
         stamp = self.put("target/gpui-lock-hash")
         for profile in ("target/debug", "target/x86_64-pc-windows-msvc/debug",
+                        "target/mobile-ci", "target/aarch64-linux-android/mobile-ci",
                         "target/aarch64-unknown-linux-gnu/ci-package", "core-rs-target/aarch64-unknown-linux-musl/release"):
             directory = self.root / profile
             old = self.put(directory / "incremental/old/session")
@@ -7188,6 +7825,35 @@ class WindowsArchiveTest(unittest.TestCase):
                 self.assertFalse(path.exists(), path)
             gpui.prune_sticky(self.root, budget=0)
             self.assertFalse(fresh.exists())
+
+    def test_sticky_budget_evicts_least_recently_read_downloads_before_build_outputs(self):
+        built = self.cargo_unit("one", 1)
+        outside = self.put("outside/data", b"x" * 1000)
+        downloads = [self.put(path, b"x" * 1000) for path in (
+            "cargo/registry/cache/index/old-1.crate", "cargo/registry/src/index/old-1/lib.rs",
+            "cargo-registry/cache/index/older-1.crate", "cargo/git/checkouts/repo/revision/lib.rs",
+            "gradle/caches/modules-2/files-2.1/group/name/1/hash/name.jar",
+            "gradle/caches/modules-2/files-2.1/group/name/2/hash/name.jar",
+        )]
+        for index, path in enumerate(downloads, 1):
+            os.utime(path, (index, 100 - index))
+        link = self.root / "cargo/registry/src/index/link"
+        link.symlink_to(outside.parent, target_is_directory=True)
+
+        def usage(root):
+            return SimpleNamespace(used=sum(path.lstat().st_size for path in root.rglob("*") if path.is_file() and not path.is_symlink()))
+
+        with patch.object(Path, "is_mount", return_value=True), patch.object(gpui.subprocess, "run"):
+            with patch.object(gpui.shutil, "disk_usage", side_effect=usage):
+                gpui.prune_sticky(self.root, budget=5500)
+            self.assertEqual([path.exists() for path in downloads], [False, False, True, True, True, True])
+            self.assertTrue(built.exists())
+            with patch.object(gpui.shutil, "disk_usage", return_value=SimpleNamespace(used=5000)):
+                gpui.prune_sticky(self.root, budget=4000)
+            self.assertEqual([path.exists() for path in downloads], [False] * 5 + [True])
+            self.assertFalse(built.exists())
+        self.assertTrue(link.is_symlink())
+        self.assertTrue(outside.exists())
 
     def test_save_preserves_transitive_dependencies_clippy_profiles_and_all_active_batches(self):
         old_script = self.cargo_unit("core", 1, "build-script-build")
@@ -8462,18 +9128,19 @@ unused = { path = "unused", optional = true }
     def test_an_interrupt_that_does_not_wake_the_main_thread_still_stops_every_wait(self):
         self.check_interrupts((case, "running") for case in (
             "lanes", "beside", "libtests", "heartbeat", "pack", "failed doctests", "stage", "listing", "macos listed",
-            "macos attached", "strips", "failed build", "cargo", "captured", "captured beside", "windows",
+            "macos attached", "strips", "failed build", "cargo", "captured", "captured beside", "windows", "windows in place",
         ))
 
     def test_an_interrupt_while_a_worker_starts_stops_every_child_and_waits_for_every_worker(self):
         self.check_interrupts((case, "starting") for case in (
             "lanes", "two lanes", "beside", "libtests", "heartbeat", "pack", "stage", "strips", "listing", "macos listed",
-            "macos attached", "windows",
+            "macos attached", "windows", "windows in place",
         ))
 
     def test_a_child_that_starts_just_after_an_interrupt_is_stopped_too(self):
         self.check_interrupts((case, "late") for case in (
             "lanes", "two lanes", "beside", "libtests", "pack", "stage", "listing", "macos listed", "macos attached", "windows",
+            "windows in place",
         ))
 
     def test_an_interrupt_while_a_child_starts_stops_that_child(self):
@@ -8679,7 +9346,12 @@ unused = { path = "unused", optional = true }
                 ensure_rust_toolchain()
             self.assertEqual(os.environ.get("RUSTUP_TOOLCHAIN"), "stable-x86_64-unknown-linux-gnu")
             self.assertEqual(run.call_count, 2)
+            self.assertFalse(Path(run.call_args_list[0].kwargs["cwd"]).resolve().is_relative_to(gpui.REPO), "rustup downloads the pinned toolchain when it lists inside the checkout")
             os.environ.pop("RUSTUP_TOOLCHAIN", None)
+            several = SimpleNamespace(returncode=0, stdout="nightly-x86_64-unknown-linux-gnu\nstable-x86_64-unknown-linux-gnu (active, default)\n")
+            with patch.object(sys.modules[__name__], "run_tool", side_effect=[several, ok_probe]):
+                ensure_rust_toolchain()
+            self.assertEqual(os.environ.pop("RUSTUP_TOOLCHAIN"), "stable-x86_64-unknown-linux-gnu")
             with patch.object(sys.modules[__name__], "run_tool", side_effect=[fake_list, fail_probe, ok_probe]) as run:
                 ensure_rust_toolchain()
             self.assertNotIn("RUSTUP_TOOLCHAIN", os.environ)
@@ -8750,7 +9422,7 @@ def ensure_rust_toolchain():
     rustup = shutil.which("rustup")
     if not rustup:
         return
-    listed = run_tool([rustup, "toolchain", "list"], 60)
+    listed = run_tool([rustup, "toolchain", "list"], 60, cwd=tempfile.gettempdir())
     if listed.returncode != 0:
         return
     toolchains = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
@@ -8762,7 +9434,7 @@ def ensure_rust_toolchain():
             channel = found.group(1)
     if channel and any(tc.split()[0] == channel or tc.split()[0].startswith(f"{channel}-") for tc in toolchains):
         return
-    candidate = next((tc.split()[0] for tc in toolchains if "(default)" in tc), "")
+    candidate = next((tc.split()[0] for tc in toolchains if re.search(r"\(.*\bdefault\)", tc)), "")
     if not candidate and toolchains:
         candidate = toolchains[0].split()[0]
     if candidate:
@@ -8844,16 +9516,22 @@ def run_worker():
         protocol.flush()
 
 
+LONGEST_SCANS = (
+    "DiscoveryTest.test_filesystem_sensitive_tests_run_on_macos_without_another_test_binary",
+    "DiscoveryTest.test_tests_that_read_all_sources_run_on_every_system",
+)
+
+
 def run_parallel(selected_ids=None):
+    from collections import deque
     from concurrent.futures import ThreadPoolExecutor
-    import queue
     import time
 
     started = time.monotonic()
     suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
     class_rank = {"WindowsArchiveTest": 0, "RunnerTest": 1, "DiscoveryTest": 2, "ScopeTest": 3}
     all_ids = iter_test_ids(suite) if selected_ids is None else selected_ids
-    test_ids = sorted(all_ids, key=lambda name: (class_rank.get(name.split(".", 1)[0], 4), name))
+    test_ids = sorted(all_ids, key=lambda name: (name in LONGEST_SCANS, class_rank.get(name.split(".", 1)[0], 4), name))
     workers = min(os.cpu_count() or 1, 8, len(test_ids))
     if workers <= 1:
         if selected_ids is None:
@@ -8864,13 +9542,11 @@ def run_parallel(selected_ids=None):
             )
             sys.exit(0 if result.wasSuccessful() else 1)
         return
-    work = queue.SimpleQueue()
-    for test_id in test_ids:
-        work.put(test_id)
+    work = deque(test_ids)
     results = {}
     lock = threading.Lock()
 
-    def run_pool_worker():
+    def run_pool_worker(take):
         proc = subprocess.Popen(
             [sys.executable, "-IB", __file__, "--worker"],
             stdin=subprocess.PIPE,
@@ -8882,8 +9558,8 @@ def run_parallel(selected_ids=None):
         try:
             while True:
                 try:
-                    test_id = work.get_nowait()
-                except queue.Empty:
+                    test_id = take()
+                except IndexError:
                     break
                 proc.stdin.write(test_id + "\n")
                 proc.stdin.flush()
@@ -8908,7 +9584,7 @@ def run_parallel(selected_ids=None):
                 proc.wait()
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(run_pool_worker) for _ in range(workers)]
+        futures = [pool.submit(run_pool_worker, work.pop if index % 2 else work.popleft) for index in range(workers)]
         for future in futures:
             future.result()
 

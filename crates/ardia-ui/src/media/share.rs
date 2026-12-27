@@ -176,7 +176,7 @@ fn display_host(origin: &str) -> String {
     if host.is_empty() {
         origin.to_owned()
     } else {
-        host
+        ardia_state::omnibox::url::display_host(&host)
     }
 }
 

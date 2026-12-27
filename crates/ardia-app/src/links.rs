@@ -1299,6 +1299,7 @@ mod tests {
 
     mod incoming {
         use crate::coordinator::{AppCoordinator, CoordinatorConfig, ShellEffect};
+        use crate::links::admit_incoming_url;
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
         use ardia_state::actions::Action;
@@ -1693,6 +1694,27 @@ mod tests {
             }
         }
 
+        fn has_engine_choices() -> bool {
+            ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .webkit_engine_option()
+        }
+
+        #[test]
+        fn a_control_program_is_told_that_settings_this_platform_lacks_cant_open() {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let app = app(tabs_in_main_windows());
+            for section in ["engines", "webEngine", "captions"] {
+                let url = format!("ardia://settings/{section}");
+                assert_eq!(
+                    admit_incoming_url(&url).is_some(),
+                    has_engine_choices(),
+                    "{url}"
+                );
+                assert_eq!(app.open_url(&url), has_engine_choices(), "{url}");
+            }
+        }
+
         #[test]
         fn settings_links_from_other_apps_open_their_pane() {
             let _scope = crate::control_scope::ControlScope::isolated();
@@ -1706,27 +1728,34 @@ mod tests {
             settle(&app);
             app.open_url("ardia://settings/engines");
             settle(&app);
+            app.open_url("ardia://settings/webEngine");
+            settle(&app);
             assert_eq!(urls(&app), before, "settings links never open a tab");
             let opened: Vec<ShellEffect> = app
                 .take_effects()
                 .into_iter()
                 .filter(|e| matches!(e, ShellEffect::OpenSettings { .. }))
                 .collect();
-            assert_eq!(
-                opened,
-                [
-                    ShellEffect::open_settings(
-                        ardia_ui::settings::SettingsDestination::from_section("passwords", None)
-                    ),
-                    ShellEffect::open_settings(None),
-                    ShellEffect::open_settings(Some(
-                        ardia_ui::settings::SettingsDestination::pane(Pane::Appearance)
-                    )),
-                    ShellEffect::open_settings(
-                        ardia_ui::settings::SettingsDestination::from_section("webEngine", None)
-                    ),
-                ]
-            );
+            let mut expected = vec![
+                ShellEffect::open_settings(ardia_ui::settings::SettingsDestination::from_section(
+                    "passwords",
+                    None,
+                )),
+                ShellEffect::open_settings(None),
+                ShellEffect::open_settings(Some(ardia_ui::settings::SettingsDestination::pane(
+                    Pane::Appearance,
+                ))),
+            ];
+            if has_engine_choices() {
+                let web_engine =
+                    ardia_ui::settings::SettingsDestination::from_section("webEngine", None);
+                assert!(web_engine.is_some());
+                expected.extend([
+                    ShellEffect::open_settings(web_engine.clone()),
+                    ShellEffect::open_settings(web_engine),
+                ]);
+            }
+            assert_eq!(opened, expected);
         }
 
         #[test]

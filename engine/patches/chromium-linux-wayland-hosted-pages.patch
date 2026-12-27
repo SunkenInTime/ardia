@@ -477,7 +477,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,755 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -486,6 +486,8 @@ new file mode 100644
 +
 +#include <wayland-client-core.h>
 +
++#include <algorithm>
++#include <cmath>
 +#include <optional>
 +#include <utility>
 +#include <vector>
@@ -913,6 +915,13 @@ new file mode 100644
 +void WaylandHostedWindow::ClipRootSurface(const gfx::Size& buffer_size_px,
 +                                          gfx::RectF& crop,
 +                                          gfx::SizeF& viewport_px) {
++  gfx::SizeF drawn_px = viewport_px;
++  if (drawn_px.IsEmpty()) {
++    drawn_px = gfx::SizeF(buffer_size_px);
++    if (!crop.IsEmpty()) {
++      drawn_px.Scale(crop.width(), crop.height());
++    }
++  }
 +  gfx::Rect clip = clip_dip_;
 +  if (cropping_shown_buffer_) {
 +    applied_clip_dip_ = clip;
@@ -923,7 +932,17 @@ new file mode 100644
 +      clip = applied_clip_dip_;
 +    }
 +    applied_size_px_ = buffer_size_px;
-+    applied_size_dip_ = latched_state().bounds_dip.size();
++    const auto& latched = latched_state();
++    applied_size_dip_ = latched.bounds_dip.size();
++    if (drawn_px != gfx::SizeF(latched.size_px) &&
++        !latched.size_px.IsEmpty()) {
++      applied_size_dip_ = gfx::ToRoundedSize(gfx::ScaleSize(
++          drawn_px,
++          static_cast<float>(applied_size_dip_.width()) /
++              latched.size_px.width(),
++          static_cast<float>(applied_size_dip_.height()) /
++              latched.size_px.height()));
++    }
 +    applied_clip_dip_ = clip;
 +    if (matches_held) {
 +      const uint64_t seq = expected_commit_seq_;
@@ -958,10 +977,20 @@ new file mode 100644
 +  crop = gfx::RectF(base.x() + base.width() * left,
 +                    base.y() + base.height() * top, base.width() * width,
 +                    base.height() * height);
-+  const gfx::SizeF whole_px =
-+      viewport_px.IsEmpty() ? gfx::SizeF(buffer_size_px) : viewport_px;
 +  viewport_px =
-+      gfx::SizeF(whole_px.width() * width, whole_px.height() * height);
++      gfx::SizeF(drawn_px.width() * width, drawn_px.height() * height);
++}
++
++bool CutToWholeUnits(const gfx::SizeF& shown_size, gfx::RectF& source) {
++  if (std::abs(shown_size.width() - source.width()) > 0.02f ||
++      std::abs(shown_size.height() - source.height()) > 0.02f) {
++    return false;
++  }
++  const auto whole = [](float value) { return std::floor(value + 0.01f); };
++  source = gfx::RectF(whole(source.x()), whole(source.y()),
++                      std::max(1.f, whole(source.width())),
++                      std::max(1.f, whole(source.height())));
++  return true;
 +}
 +
 +uint32_t WaylandHostedWindow::DispatchEvent(const PlatformEvent& native_event) {
@@ -1206,7 +1235,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,161 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1355,6 +1384,7 @@ new file mode 100644
 +void ArdiaWaylandHostedDetach(gfx::AcceleratedWidget widget);
 +void ArdiaWaylandHostedDismissPopups(gfx::AcceleratedWidget widget);
 +void ArdiaWaylandHostedSetKeyboard(gfx::AcceleratedWidget widget, bool wanted);
++bool CutToWholeUnits(const gfx::SizeF& shown_size, gfx::RectF& source);
 +void ArdiaWaylandHostGone(void* host_surface);
 +void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
 +                                 void* parent_toplevel);
@@ -1790,7 +1820,46 @@ new file mode 100644
    if (viewport_px.IsEmpty() && use_viewporter_surface_scaling_) {
      // Force usage of viewporter when needed for fractional scaling.
      viewport_px = bounds;
-@@ -866,6 +888,10 @@
+@@ -767,6 +789,21 @@
+     src_to_set[1] =
+         wl_fixed_from_double(RoundToNearestThousandth(viewport_src_dip.y()));
+   }
++
++  if (!crop.IsEmpty() &&
++      CutToWholeUnits(viewport_px.IsEmpty()
++                          ? viewport_src_dip.size()
++                          : gfx::ScaleSize(viewport_px,
++                                           1.f / GetWaylandScale(pending_state_)),
++                      viewport_src_dip)) {
++    viewport_px = gfx::SizeF();
++    src_to_set[0] = wl_fixed_from_int(static_cast<int>(viewport_src_dip.x()));
++    src_to_set[1] = wl_fixed_from_int(static_cast<int>(viewport_src_dip.y()));
++    src_to_set[2] =
++        wl_fixed_from_int(static_cast<int>(viewport_src_dip.width()));
++    src_to_set[3] =
++        wl_fixed_from_int(static_cast<int>(viewport_src_dip.height()));
++  }
+   // Apply crop (wp_viewport.set_source).
+   if (viewport() && !std::ranges::equal(src_to_set, src_set_)) {
+     wp_viewport_set_source(viewport(), src_to_set[0], src_to_set[1],
+@@ -789,10 +826,12 @@
+     if (viewport()) {
+       wp_viewport_set_destination(
+           viewport(),
+-          dst_to_set[0] > 0.f ? base::ClampRound(viewport_dst_dip.width())
+-                              : static_cast<int>(dst_to_set[0]),
+-          dst_to_set[1] > 0.f ? base::ClampRound(viewport_dst_dip.height())
+-                              : static_cast<int>(dst_to_set[1]));
++          dst_to_set[0] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.width()))
++              : static_cast<int>(dst_to_set[0]),
++          dst_to_set[1] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.height()))
++              : static_cast<int>(dst_to_set[1]));
+       needs_commit = true;
+     }
+     UNSAFE_TODO(memcpy(dst_set_, dst_to_set, 2 * sizeof(*dst_to_set)));
+@@ -866,6 +905,10 @@
      return;
    }
  
@@ -1801,7 +1870,7 @@ new file mode 100644
    auto* wayland_output =
        static_cast<WaylandOutput*>(wl_output_get_user_data(output));
  
-@@ -897,6 +923,10 @@
+@@ -897,6 +940,10 @@
      return;
    }
  

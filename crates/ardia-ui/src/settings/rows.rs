@@ -22,7 +22,7 @@ pub enum Pane {
     Advanced,
 }
 
-const SECTION_ALIASES: [(&str, Pane); 19] = [
+pub(super) const SECTION_ALIASES: [(&str, Pane); 19] = [
     ("people", Pane::Profiles),
     ("manageprofile", Pane::Profiles),
     ("syncsetup", Pane::General),
@@ -234,7 +234,8 @@ impl Row {
             self.control,
             Control::Cards(..)
                 | Control::Custom(
-                    Custom::SyncSection
+                    Custom::SecureDns
+                        | Custom::SyncSection
                         | Custom::ProfileBar
                         | Custom::ProfileColour
                         | Custom::Containers
@@ -737,6 +738,8 @@ pub const ROWS: &[Row] = &[
         .when(When::Updater, ""),
     row("general.version", General, "Updates", "Version", Control::Custom(C::Version))
         .keys("version update about check for updates now engine chromium license"),
+    row("general.secureDns", General, "Privacy", "Use secure DNS", Control::Custom(C::SecureDns))
+        .keys("dns over https doh custom dns provider encrypted cloudflare google quad9 nextdns"),
     row("general.shareDiagnostics", General, "Privacy", crate::settings::data::SHARING_TOGGLE, Control::Custom(C::ShareDiagnostics))
         .keys("telemetry analytics diagnostics crash share anonymous crash reports and usage stats"),
     row("general.crashDetails", General, "Privacy", "What's sent", Link(Act::Command(crate::settings::general_subpages::OPEN_CRASH_DETAILS)))
@@ -1515,6 +1518,19 @@ mod tests {
 
     fn row(id: &str) -> &'static Row {
         find(id).expect(id)
+    }
+
+    #[test]
+    fn secure_dns_search_finds_the_general_privacy_control() {
+        for term in ["secure dns", "dns over https", "doh", "custom dns", "quad9"] {
+            assert_eq!(
+                top_hit(term, &Settings::default()),
+                Some("general.secureDns"),
+                "{term}"
+            );
+        }
+        let dns = row("general.secureDns");
+        assert_eq!((dns.pane, dns.section), (Pane::General, "Privacy"));
     }
 
     #[test]

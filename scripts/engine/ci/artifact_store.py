@@ -297,7 +297,7 @@ def is_retryable_http(code):
 def is_local_fs_error(error):
     if isinstance(error, LocalFilesystemError):
         return True
-    return isinstance(error, OSError) and error.errno in LOCAL_FS_ERRNOS
+    return isinstance(error, OSError) and not isinstance(error, ssl.SSLError) and error.errno in LOCAL_FS_ERRNOS
 
 
 class ArtifactUnavailableError(RuntimeError):

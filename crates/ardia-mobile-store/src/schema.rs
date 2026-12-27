@@ -34,6 +34,7 @@ const MIGRATIONS: &[&[&str]] = &[&[
 ]];
 
 const COMPATIBLE: &[&str] = &[
+    "CREATE TEMP TABLE IF NOT EXISTS removed_downloads (id TEXT PRIMARY KEY) STRICT",
     "CREATE INDEX IF NOT EXISTS visits_url_visited ON visits(url, visited_ms)",
     "DROP INDEX IF EXISTS visits_url",
     "CREATE INDEX IF NOT EXISTS bookmarks_parent_id ON bookmarks(parent_id)",

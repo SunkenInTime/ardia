@@ -28,24 +28,80 @@ fn fullscreen_window_of(web: &WKWebView) -> Option<Retained<AnyObject>> {
     }
 }
 
+static OWNER: u8 = 0;
+
+fn attach(
+    controller: &AnyObject,
+    key: *const c_void,
+    view: &AnyObject,
+    policy: objc2::ffi::objc_AssociationPolicy,
+) {
+    unsafe {
+        objc2::ffi::objc_setAssociatedObject(
+            std::ptr::from_ref(controller).cast_mut(),
+            key,
+            std::ptr::from_ref(view).cast_mut(),
+            policy,
+        );
+    }
+}
+
+pub(super) fn own_controller(controller: &AnyObject, view: &AnyObject) {
+    let key = std::ptr::addr_of!(OWNER).cast();
+    attach(controller, key, view, objc2::ffi::OBJC_ASSOCIATION_ASSIGN);
+}
+
+pub(super) fn outlive_controller(controller: &AnyObject, view: &AnyObject) {
+    let owner = unsafe {
+        objc2::ffi::objc_getAssociatedObject(controller, std::ptr::addr_of!(OWNER).cast())
+    };
+    if owner.is_null() || std::ptr::eq(owner, view) {
+        let key = std::ptr::from_ref(view).cast();
+        attach(
+            controller,
+            key,
+            view,
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+    }
+}
+
+fn controller_of(window: &AnyObject) -> Option<Retained<AnyObject>> {
+    unsafe { msg_send![window, windowController] }
+}
+
+pub(super) fn note_fullscreen_controller(web: &WKWebView) {
+    if let Some(controller) = fullscreen_window_of(web).and_then(|window| controller_of(&window)) {
+        own_controller(&controller, web);
+    }
+}
+
+pub(super) fn outlive_fullscreen_controllers(web: &WKWebView) {
+    let windows: Retained<NSArray<AnyObject>> = unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        msg_send![&*app, windows]
+    };
+    windows
+        .iter()
+        .filter(|window| is_fullscreen_window_class(&window.class().name().to_string_lossy()))
+        .filter_map(|window| controller_of(&window))
+        .for_each(|controller| outlive_controller(&controller, web));
+}
+
 pub(super) fn exit_fullscreen_view(web: &WKWebView) -> bool {
     match fullscreen_state(web) {
         FullscreenState::NotInFullscreen => return false,
         FullscreenState::Exiting => return true,
         FullscreenState::Entering | FullscreenState::InFullscreen => {}
     }
-    if let Some(window) = fullscreen_window_of(web) {
-        let controller: Option<Retained<AnyObject>> =
-            unsafe { msg_send![&*window, windowController] };
-        if let Some(controller) = controller {
-            let can_exit: bool =
-                unsafe { msg_send![&*controller, respondsToSelector: sel!(requestExitFullScreen)] };
-            if can_exit {
-                unsafe {
-                    let _: () = msg_send![&*controller, requestExitFullScreen];
-                }
-                return true;
+    if let Some(controller) = fullscreen_window_of(web).and_then(|window| controller_of(&window)) {
+        let can_exit: bool =
+            unsafe { msg_send![&*controller, respondsToSelector: sel!(requestExitFullScreen)] };
+        if can_exit {
+            unsafe {
+                let _: () = msg_send![&*controller, requestExitFullScreen];
             }
+            return true;
         }
     }
     let script = NSString::from_str(

@@ -51,6 +51,15 @@ int main(int argc, char** argv) {
       fake::power_cut = what == "power";
     } else if (what == "fail") {
       fake::failing.insert(names);
+    } else if (what == "hold") {
+      fake::held.insert(names);
+    } else if (what == "free") {
+      fake::held.erase(names);
+    } else if (what == "wait") {
+      for (const auto& [seconds, task] : std::exchange(fake::later, {})) {
+        std::cout << "after " << seconds << "\n";
+        task();
+      }
     } else {
       return 2;
     }

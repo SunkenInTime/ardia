@@ -16,6 +16,25 @@ inline constexpr int kNoTab = -1;
 inline constexpr int kNoWindow = -1;
 inline constexpr int kCurrentWindow = -2;
 inline constexpr int kFocusElsewhere = -3;
+inline constexpr int kDefaultWidth = 1280;
+inline constexpr int kDefaultHeight = 820;
+
+struct WindowFrame {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+
+  friend bool operator==(const WindowFrame&, const WindowFrame&) = default;
+};
+
+inline WindowFrame InsideBorder(const WindowFrame& outer,
+                                int border_width,
+                                int border_height) {
+  return {outer.x + border_width / 2, outer.y + border_height / 2,
+          std::max(1, outer.width - border_width),
+          std::max(1, outer.height - border_height)};
+}
 
 struct WindowKey {
   uint64_t app_window = 0;

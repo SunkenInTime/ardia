@@ -94,8 +94,8 @@ pub(super) fn target_of(
             .and_then(|u| u.absoluteString())
             .map(|u| u.to_string());
         target.page_title = web.title().map(|t| t.to_string()).unwrap_or_default();
-        target.can_go_back = web.canGoBack();
-        target.can_go_forward = web.canGoForward();
+        target.can_go_back = crate::page::can_go_back(web);
+        target.can_go_forward = crate::page::can_go_forward(web);
         let undo: Option<Retained<AnyObject>> = msg_send![web, undoManager];
         if let Some(undo) = undo {
             target.can_undo = msg_send![&*undo, canUndo];

@@ -32,7 +32,8 @@ While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the 
 reset GitHub names in its refusal, at most 5 minutes at a time, and keeps polling the other. GitHub counts each API twice
 and `gh api rate_limit` shows only one of the two, so neither the pause nor the retry relies on it; it pauses entirely only when both are spent. A wait that needs the spent API keeps
 waiting, since asking GitHub directly would fail too and every fallback would only dig the hole deeper; a plain read
-says when to retry. Once its record has gone unrefreshed for its queue's turns plus two completed polls while the poller
+says when to retry. It asks gh for no debug output, whatever GH_DEBUG says, since it reads the refusal in gh's own words (#18199).
+Once its record has gone unrefreshed for its queue's turns plus two completed polls while the poller
 keeps writing, a wait for a run asks GitHub for that run itself, once per such stretch, and goes on waiting; if the limit
 of its own sign-in is spent, it asks again only after the reset GitHub names, or 5 minutes if that is sooner. A wait for a
 PR, or for a run GitHub doesn't answer for either, gives up on the cache (exit 2) and says what the poller and GitHub answered.
@@ -98,18 +99,21 @@ class Paths:
 
 
 class Refused(RuntimeError):
-    def __init__(self, text, resets_at=None):
+    def __init__(self, text, resets_at=None, limited=False):
         super().__init__(text)
         self.resets_at = resets_at
+        self.limited = limited
 
 
 def ask(*args, timeout=60):
-    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout)
+    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout, env={**os.environ, "GH_DEBUG": "0"})
     text = done.stdout.replace("\r\n", "\n")
     head, _, body = text.partition("\n\n") if text.startswith("HTTP/") else ("", "", text)
     headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in head.split("\n"))}
     spent = headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset")
-    refusal = Refused((done.stderr or body).strip()[:300], float(headers["x-ratelimit-reset"]) if spent else None)
+    resets_at = float(headers["x-ratelimit-reset"]) if spent else None
+    limited = resets_at is not None or "rate limit" in done.stderr.lower()
+    refusal = Refused((done.stderr or body).strip()[:300], resets_at, limited)
     return done.returncode, body, refusal
 
 
@@ -293,7 +297,7 @@ def write_status(paths, status):
 
 def poll(paths, previous):
     now = time.time()
-    resets = {}
+    spent = {}
     finished = []
     previous = previous or {}
     old_prs = previous.get("prs", {})
@@ -326,7 +330,7 @@ def poll(paths, previous):
             if node:
                 status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)), now)
     except Exception as error:
-        resets["graphql"] = getattr(error, "resets_at", None)
+        note_limit(spent, "graphql", error)
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
     lists_failed = False
@@ -338,18 +342,17 @@ def poll(paths, previous):
                 status["runs"][str(run["id"])] = run_entry(run, now)
     except Exception as error:
         lists_failed = True
-        resets["core"] = getattr(error, "resets_at", None)
+        note_limit(spent, "core", error)
         status["errors"].append(f"runs: {error}")
         status["failed"].append("runs")
     try:
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
-        spent = lists_failed and "rate limit" in status["errors"][-1].lower()
-        for run_id in [] if spent or "core" in limited else longest_waiting(older, "run", tried, OLD_RUNS_PER_POLL, now):
+        for run_id in [] if "core" in spent or "core" in limited else longest_waiting(older, "run", tried, OLD_RUNS_PER_POLL, now):
             tried[f"run-{run_id}"] = now
             try:
                 status["runs"][str(run_id)] = run_entry(gh(f"repos/{paths.repo}/actions/runs/{run_id}", timeout=20), now)
             except Exception as error:
-                resets["core"] = getattr(error, "resets_at", None) or resets.get("core")
+                note_limit(spent, "core", error)
                 status["errors"].append(f"run {run_id}: {error}")
                 status["failed"].append(f"run-{run_id}")
                 if lists_failed:
@@ -363,21 +366,18 @@ def poll(paths, previous):
     except Exception as error:
         status["errors"].append(f"runs: {error}")
         status["failed"].append("runs")
-    limited.update(spent_limits(status["errors"], limited, resets))
+    limited.update(pauses(spent))
     return status, finished
 
 
-def spent_limits(errors, already, resets):
-    hit = {
-        kind
-        for kind, prefixes in (("graphql", ("graphql:",)), ("core", ("runs:", "run ")))
-        if any(error.startswith(prefixes) and "rate limit" in error.lower() for error in errors)
-    }
-    hit -= set(already)
-    if not hit:
-        return {}
+def note_limit(spent, api, error):
+    if getattr(error, "limited", False):
+        spent[api] = error.resets_at or spent.get(api)
+
+
+def pauses(spent):
     now = time.time()
-    return {api: min(resets.get(api) or now + 120, now + LONGEST_PAUSE) for api in hit}
+    return {api: min(resets_at or now + 120, now + LONGEST_PAUSE) for api, resets_at in spent.items()}
 
 
 def serve(paths):
@@ -602,9 +602,8 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what, 
             left = deadline_at - time.time()
             answer, refusal = ask_directly(left) if ask_directly and left > 0 else (None, None)
             now = time.time()
-            resets_at = getattr(refusal, "resets_at", None)
-            if resets_at or "rate limit" in str(refusal).lower():
-                ask_after = min(resets_at or now + 120, now + LONGEST_PAUSE)
+            if getattr(refusal, "limited", False):
+                ask_after = min(refusal.resets_at or now + 120, now + LONGEST_PAUSE)
             elif not answer and now < deadline_at:
                 said = [f"poller: {'; '.join(status['errors'])}"] if status.get("errors") else []
                 said += [f"asked directly: {refusal}"] if refusal else []

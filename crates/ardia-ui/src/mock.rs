@@ -2580,11 +2580,8 @@ impl UiHost for MockUiHost {
         call: crate::settings::data::SettingsCall,
     ) -> crate::settings::data::CallReply {
         let variant = format!("{call:?}");
-        let variant = variant
-            .split(['(', ' ', '{'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let variant = variant.split(['(', ' ', '{']).next().unwrap_or_default();
+        let can_wait = variant != "Recheck";
         self.record(HostCall::Settings(call));
         let reply = {
             let mut recorded = self.recorded.lock();
@@ -2595,7 +2592,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        if let Some(held) = &mut self.recorded.lock().settings_held {
+        if can_wait && let Some(held) = &mut self.recorded.lock().settings_held {
             held.push(answer);
             return receiver;
         }

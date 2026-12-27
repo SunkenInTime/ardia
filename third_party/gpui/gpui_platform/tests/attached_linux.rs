@@ -1178,10 +1178,9 @@ mod linux_host {
 
         window.draw(&scene_with_page(page_id, scale));
         host.pump_until(|| is_viewable(engine, page), "the page to show");
-        let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
-        assert_ne!(
-            focus, xid,
-            "a focused window moves its keys when a page shows"
+        host.pump_until(
+            || engine.get_input_focus().unwrap().reply().unwrap().focus != xid,
+            "a focused window to move its keys when a page shows",
         );
         assert_eq!(
             rect_in(engine, page, xid),
@@ -1936,6 +1935,10 @@ mod linux_host {
         );
     }
 
+    fn server_applies_gpuis_requests(window: &dyn PlatformWindow) {
+        window.mouse_position();
+    }
+
     fn outline(engine: &RustConnection, window: xproto::Window) -> Option<Vec<[i32; 4]>> {
         let extents = engine.shape_query_extents(window).unwrap().reply().unwrap();
         extents.bounding_shaped.then(|| {
@@ -1960,7 +1963,7 @@ mod linux_host {
             scene.client_corner_radii = Corners::all(ScaledPixels(radius));
             scene.finish();
             window.draw(&scene);
-            engine.sync().unwrap();
+            server_applies_gpuis_requests(window.as_ref());
         };
         let resize = |size: [i32; 2]| {
             place(engine, xid, [0, 0, size[0], size[1]]);
@@ -1984,7 +1987,7 @@ mod linux_host {
             "GNOME keeps the old outline of a window that drops its own"
         );
         resize([1000, 760]);
-        engine.sync().unwrap();
+        server_applies_gpuis_requests(window.as_ref());
         assert_eq!(
             outline(engine, xid),
             Some(vec![[0, 0, 1000, 760]]),

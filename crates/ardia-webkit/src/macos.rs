@@ -83,6 +83,7 @@ pub mod page {
     mod first_load;
     mod fullscreen_retire;
     mod history_step;
+    mod lost_step;
     mod picture_queue;
     #[path = "macos/mod.rs"]
     mod platform;

@@ -10,6 +10,7 @@ import pathlib
 import shutil
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -302,6 +303,24 @@ class FetchRangeRetryTest(ArtifactStoreTestBase):
         self.assertEqual(seen_ranges, ["bytes=0-1023", "bytes=0-1023", "bytes=300-1023", "bytes=700-1023"])
         self.assertEqual(self.sleeps, [0.5, 1.0, 2.0])
         self.assertEqual(len(redirects), 2)
+
+    def test_every_kind_of_broken_tls_connection_is_resumed(self):
+        payload = b"T" * 256
+        for number in ssl.SSLErrorNumber:
+            with self.subTest(number.name):
+                sleeps = []
+                broken = FakeResponse([payload[:100]], status=206, headers={"Content-Range": "bytes 0-255/256"},
+                                      error=ssl.SSLError(number, "record layer failure"))
+                rest = FakeResponse([payload[100:]], status=206, headers={"Content-Range": "bytes 100-255/256"})
+                url, _ = self.signed_url(["https://blob.example/v1", "https://blob.example/v2"])
+                out_path = self.tmp / f"{number.name}.zip"
+                with open(out_path, "w+b") as handle:
+                    handle.truncate(len(payload))
+                    with mock.patch.object(artifact_store.urllib.request, "urlopen", side_effect=[broken, rest]):
+                        artifact_store.fetch_range(url, handle.fileno(), 0, len(payload) - 1,
+                                                   sleep=sleeps.append, uniform=self.uniform)
+                self.assertEqual(out_path.read_bytes(), payload)
+                self.assertEqual(sleeps, [0.5])
 
     def test_retries_5xx_408_429_and_401_403_with_retry_after_and_url_refresh(self):
         payload = b"C" * 256

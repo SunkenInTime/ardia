@@ -378,7 +378,7 @@ impl Adapter for RowsAdapter {
                 .filter(|(_, v)| v.as_i64() == Some(ROW))
                 .map(|(k, _)| key_of(PIN_ROW, k))
                 .collect();
-            let still: HashSet<&str> = visible.keys().map(|k| key_of(PIN_ROW, k)).collect();
+            let still = super::claims::shared_rows(s, &self.profile, visible, records);
             let touched: HashSet<&str> = changed
                 .iter()
                 .map(|k| key_of(PIN_ROW, k))

@@ -191,7 +191,7 @@ fn the_selected_row_pill_stays_away_while_a_page_redraws_mid_swipe(cx: &mut Test
         );
         crate::sidebar::motion_clock::advance(frame);
         cx.executor().advance_clock(frame);
-        browser.update(cx, |_, window, cx| {
+        cx.in_window(browser.handle.into(), |_, window, cx| {
             window.refresh();
             window.simulate_next_frame(cx)
         });

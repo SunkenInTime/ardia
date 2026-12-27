@@ -583,17 +583,29 @@ mod appkit {
         let (shown, after_showing) = (show(), holder());
         let (given, after_giving) = (give(), holder());
         unsafe { app.endModalSession(session) };
-        ensure(
-            shown == ["window", "question"],
-            format!("{shown:?} asked for the keyboard; the question must be last"),
-        )?;
-        ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
         let held = [after_showing, after_giving];
         ensure(
             !held.contains(&Some(false)),
             format!("macOS says another window has the keyboard ({held:?})"),
         )?;
-        println!("macOS says the question has the keyboard: {held:?}");
+        let checked = held == [Some(true); 2];
+        ensure(
+            checked || std::env::var_os("ARDIA_REQUIRE_KEYBOARD").is_none(),
+            format!("macOS has to say who has the keyboard every time ({held:?})"),
+        )?;
+        println!(
+            "{}",
+            if checked {
+                "macOS says the question has the keyboard"
+            } else {
+                "who has the keyboard wasn't checked, because macOS didn't put this app in front"
+            }
+        );
+        ensure(
+            shown == ["window", "question"],
+            format!("{shown:?} asked for the keyboard; the question must be last"),
+        )?;
+        ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
         question.orderOut(None);
         ensure(give() == ["window"], "the question is answered")?;
         page.orderOut(None);

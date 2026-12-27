@@ -1,0 +1,16 @@
+id: x11-sync-on-another-connection
+language: rust
+severity: error
+message: "sync() waits only for its own X connection, so the server may not have read what GPUI just sent on its connection"
+note: "Before one read, make a round trip on GPUI's own connection (server_applies_gpuis_requests), or wait for the new state with host.pump_until."
+files:
+  - third_party/gpui/gpui_platform/tests/attached_linux.rs
+rule:
+  all:
+    - kind: expression_statement
+    - regex: '^\w+\s*\.sync\(\)\s*\.unwrap\(\);$'
+    - follows:
+        kind: expression_statement
+        regex: '^((\w+\s*\.)?(draw|resize)|\w+\s*\.(activate|zoom|set_\w+|leave_keys_to_pointer))\((.|\n)*\);$'
+        not:
+          regex: '\.unwrap\(\);$'

@@ -125,10 +125,12 @@ public struct CurrentSiteSettings: View {
     .background { Color(.systemGroupedBackground).ignoresSafeArea() }
     .presentationDetents([.large])
     .presentationDragIndicator(.hidden)
-    .confirmationDialog(String(localized: "Translate with Google?"), isPresented: $confirmingTranslate, titleVisibility: .visible) {
-      Button(String(localized: "Translate")) { runTranslate() }
-    } message: {
-      Text("Google will see this page’s address.")
+    .asks {
+      $0.confirmationDialog(String(localized: "Translate with Google?"), isPresented: $confirmingTranslate, titleVisibility: .visible) {
+        Button(String(localized: "Translate")) { runTranslate() }
+      } message: {
+        Text("Google will see this page’s address.")
+      }
     }
   }
 
@@ -628,10 +630,12 @@ struct FilterListsPage: View {
       }
     }
     .refreshable { _ = await actions.runAndWait(.updateLists) }
-    .confirmationDialog(String(localized: "Restore Default Filter Lists?"), isPresented: $restoring, titleVisibility: .visible) {
-      Button(String(localized: "Restore Defaults"), role: .destructive) { actions.run(.restoreDefaultLists) }
-    } message: {
-      Text(SettingsCopy.restoreListsMessage(customCount: services.filterLists.filter(\.isCustom).count))
+    .asks {
+      $0.confirmationDialog(String(localized: "Restore Default Filter Lists?"), isPresented: $restoring, titleVisibility: .visible) {
+        Button(String(localized: "Restore Defaults"), role: .destructive) { actions.run(.restoreDefaultLists) }
+      } message: {
+        Text(SettingsCopy.restoreListsMessage(customCount: services.filterLists.filter(\.isCustom).count))
+      }
     }
     .sheet(isPresented: $adding) { AddListSheet(services: services) }
   }
@@ -769,8 +773,10 @@ struct FilterListPage: View {
           }
         }
         .settingsChrome(list.title)
-        .confirmationDialog(String(localized: "Remove This List?"), isPresented: $removing, titleVisibility: .visible) {
-          Button(String(localized: "Remove List"), role: .destructive) { actions.run(.removeList(id: list.id)) }
+        .asks {
+          $0.confirmationDialog(String(localized: "Remove This List?"), isPresented: $removing, titleVisibility: .visible) {
+            Button(String(localized: "Remove List"), role: .destructive) { actions.run(.removeList(id: list.id)) }
+          }
         }
       } else {
         ContentUnavailableView(String(localized: "List Removed"), systemImage: "list.bullet")
@@ -903,17 +909,19 @@ struct ClearDataPage: View {
     }
     .animation(reduceMotion ? nil : Motion.layout.animation, value: range)
     .settingsChrome(SettingsPage.clearData.title)
-    .confirmationDialog(ClearDataCopy.title(choice, range: range), isPresented: $confirming, titleVisibility: .visible) {
-      Button(String(localized: "Clear Data"), role: .destructive) {
-        Task {
-          if await actions.runAndWait(.clearData(effective, range)) {
-            _ = haptics?.play(.success)
-            if !path.isEmpty { path.removeLast() }
+    .asks {
+      $0.confirmationDialog(ClearDataCopy.title(choice, range: range), isPresented: $confirming, titleVisibility: .visible) {
+        Button(String(localized: "Clear Data"), role: .destructive) {
+          Task {
+            if await actions.runAndWait(.clearData(effective, range)) {
+              _ = haptics?.play(.success)
+              if !path.isEmpty { path.removeLast() }
+            }
           }
         }
+      } message: {
+        Text(ClearDataCopy.message(effective))
       }
-    } message: {
-      Text(ClearDataCopy.message(effective))
     }
   }
 }

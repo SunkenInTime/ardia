@@ -27,6 +27,7 @@ use crate::primitives::reveal_highlight::{RevealFit, reveal_highlight};
 use crate::primitives::tokens::{radius, space};
 use crate::primitives::virtual_list::{VirtualItem, virtual_list};
 use crate::settings::SettingsWindowView;
+use crate::settings::front_window::{shown_auto_hide_tabs, shown_tab_layout};
 use crate::settings::memo::{Listed, Memos, Same, SameArc, group_piece, wrapped};
 use crate::settings::rows::{self, Act, Control, Custom, Pane, Row, rows_for};
 use crate::settings::shortcut_rows::{command_rows, expanded_rows, menu_anchor};
@@ -1524,22 +1525,6 @@ fn bookmark_count(tree: &std::sync::Arc<ardia_state::bookmarks::BookmarkTree>) -
     })
 }
 
-pub fn shown_tab_layout(state: &ardia_state::BrowserState) -> TabLayout {
-    state
-        .focus_order
-        .iter()
-        .chain(state.window_order.iter())
-        .find(|id| {
-            state
-                .windows
-                .get(*id)
-                .is_some_and(|window| window.kind.shows_sidebar())
-        })
-        .map_or(state.settings.tab_layout, |window| {
-            state.tab_layout(window.as_str())
-        })
-}
-
 fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     const LAYOUTS: rows::Cards = &[
         ("sidebar", "Vertical sidebar", ""),
@@ -2315,7 +2300,14 @@ fn auto_hide_tabs_control(view: &SettingsWindowView, key: &'static str) -> AnyEl
                 .map(|entry| shortcut_key_fields(view, entry, "tabs-shortcut"))
                 .unwrap_or_default(),
         )
-        .child(setting_toggle(view, key))
+        .child(toggle_in(
+            view,
+            key,
+            shown_auto_hide_tabs(&view.state),
+            false,
+            Some(crate::press_telemetry::dead_click::SETTINGS_TOGGLE),
+            |hides| Msg::Store(Action::SetAutoHideTabs { hides }),
+        ))
         .into_any_element()
 }
 
@@ -3046,6 +3038,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         | Custom::ShortcutList
         | Custom::PluginList
         | Custom::AppIcon
+        | Custom::SecureDns
         | Custom::SearchControlled
         | Custom::InstalledExtensions => div().into_any_element(),
         Custom::ExportBookmarks => crate::settings::subpages::export_bookmarks_control(view),
@@ -3361,6 +3354,7 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             revealed_block(view, row, div().child(profile_bar(view)))
         }
         Control::Custom(Custom::ProfileColour) => profile_colour(view, row),
+        Control::Custom(Custom::SecureDns) => super::secure_dns::section(view, row),
         Control::Custom(Custom::Containers) => crate::settings::containers::section(view, row),
         Control::Custom(Custom::TabIndicator) => tab_indicator(view, row),
         Control::Custom(Custom::TabLayout) => tab_layout(view, row),
@@ -3486,7 +3480,7 @@ pub fn plan(settings: &Settings, system: &rows::System, pane: Pane) -> Vec<Plann
     page_plan(settings, system, pane, None)
 }
 
-fn page_plan(
+pub(super) fn page_plan(
     settings: &Settings,
     system: &rows::System,
     pane: Pane,

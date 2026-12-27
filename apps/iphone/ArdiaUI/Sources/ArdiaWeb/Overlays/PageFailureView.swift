@@ -49,11 +49,13 @@ public struct PageFailureView: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Color(uiColor: .systemBackground))
-    .alert(String(localized: "Visit This Website?"), isPresented: $confirmsVisit) {
-      Button(String(localized: "Cancel"), role: .cancel) {}
-      Button(String(localized: "Visit Website"), role: .destructive, action: visitAnyway)
-    } message: {
-      Text(String(localized: "Its connection isn’t private, so information you send or see there could be read or changed by others."))
+    .asks {
+      $0.alert(String(localized: "Visit This Website?"), isPresented: $confirmsVisit) {
+        Button(String(localized: "Cancel"), role: .cancel) {}
+        Button(String(localized: "Visit Website"), role: .destructive, action: visitAnyway)
+      } message: {
+        Text(String(localized: "Its connection isn’t private, so information you send or see there could be read or changed by others."))
+      }
     }
     .onChange(of: failure) { showsDetails = false }
     .onChange(of: isRetrying) { was, now in

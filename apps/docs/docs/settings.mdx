@@ -40,8 +40,18 @@ The panes are listed down the left side. To jump straight to an option, type in 
 | Content blocking | **Block ads**, **Block trackers**, **Block cookie banners** and **Filters and exceptions**. See [Site controls](/site-controls). |
 | Sync | Turn on end-to-end encrypted sync and choose **What syncs**. See [Sync](/sync). |
 | Updates | **Install updates automatically** (**Download updates automatically** on Linux), **Update channel** (Stable or Nightly) and **Version**. |
-| Privacy | **Share anonymous crash reports and usage stats** and **What's sent**. See [Privacy](/privacy). |
+| Privacy | **Use secure DNS**, **Share anonymous crash reports and usage stats** and **What's sent**. See [Privacy](/privacy). |
 | Import | **Import from another browser** (Chrome, Arc, Safari, Firefox and more; see [Move from another browser](/import)) and **Set up Ardia again**. |
+
+### Secure DNS
+
+Under **General → Privacy**, turn on **Use secure DNS** and choose a provider. **Automatic** uses your current provider and can fall back to unencrypted DNS. Choosing a specific provider requires encrypted lookups for ordinary browsing, so sites may fail to load if that provider is unavailable.
+
+For your own server, choose **Custom**, enter its DNS over HTTPS URL and select **Save**. Ardia checks the address format before saving. Use the full HTTPS address supplied by your provider.
+
+On networks that require sign-in, Chromium can use unencrypted DNS to detect the sign-in page and open it in a separate window. Your chosen provider still applies to ordinary browsing.
+
+This setting applies to Chromium tabs in all profiles and private windows on this computer. It doesn't sync. WebKit pages on Mac and Ardia's own requests continue to use system DNS. Device policies and parental controls can lock the setting.
 
 ## Profiles
 

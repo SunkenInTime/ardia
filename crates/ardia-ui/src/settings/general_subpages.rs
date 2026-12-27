@@ -786,7 +786,7 @@ pub fn prepare_filters_input(
         .filters_input
         .get_or_insert_with(|| {
             cx.new(|cx| {
-                TextInput::new("example.com##.banner", cx)
+                TextInput::exact("example.com##.banner", cx)
                     .labelled("My filters")
                     .multiline()
                     .max_len(data::USER_FILTERS_LIMIT)
@@ -1352,7 +1352,7 @@ pub fn prepare_list_input(
         .sub
         .list_input
         .get_or_insert_with(|| {
-            cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx).tab_to_next())
+            cx.new(|cx| TextInput::exact("https://example.com/filters.txt", cx).tab_to_next())
         })
         .clone();
     input.update(cx, |input, cx| {
@@ -1510,6 +1510,7 @@ pub fn run(
             view.sub.open_editor(Sheet::ResetId { done: None });
         }
         "crash:reset" => {
+            let editor = view.sub.renew_editor();
             let reply = view.host.settings_call(SettingsCall::ResetAnonymousId);
             cx.spawn(async move |this, cx| {
                 let id = reply.await.ok().and_then(Result::ok).and_then(|v| {
@@ -1520,8 +1521,7 @@ pub fn run(
                 let _ = this.update(cx, |view, cx| {
                     if let Some(id) = id {
                         let name = crate::report::identity::anonymous_identity(&id).name;
-                        view.sub.sheet =
-                            Some(crate::settings::subpages::Sheet::ResetId { done: Some(name) });
+                        view.sub.finish_reset(editor, name);
                     }
                     cx.notify();
                 });

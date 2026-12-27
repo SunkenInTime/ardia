@@ -4,15 +4,22 @@
 //   scripts/agent/film-flow --list [--json]
 //   scripts/agent/film-flow --scenario <name> --before <app-path>|main [--base <ref>] --after <app-path> --out <mp4-path>
 //                           [--mode dark|light|both] [--dry-run] [--json] [--timeout-seconds N]
-//                           [--scratch-root <dir>]
+//                           [--scratch-root <dir>] [--visible] [--page <name> [--scroll <points>]]
 //   scripts/agent/film-flow -h | --help
 //
-// Scenarios: omnibox, sidebar, sidebar-peek, sidebar-peek-corners, sidebar-peek-corners-classic, sidebar-outer-edge, ntp-whats-sent, settings-updates, settings-general, settings-profile-theme, group-merge, peek, split-view, swipe-history, page-overlays, update-button, minimalism-top-tabs, media-marquee, settings-strip-modes, settings-filter-lists, page-loading, page-loading-bursts, tab-clone, tab-hover-card-glass, close-last-tab-home, settings-rule-drag, cmd-t-pinned, close-second-window.
+// Scenarios: settings-page, omnibox, sidebar, sidebar-peek, sidebar-peek-corners, sidebar-peek-corners-classic, sidebar-outer-edge, ntp-whats-sent, settings-updates, settings-general, settings-profile-theme, group-merge, peek, split-view, profile-switch, swipe-history, page-overlays, update-button, minimalism-top-tabs, media-marquee, settings-strip-modes, settings-filter-lists, page-loading, page-loading-bursts, tab-clone, tab-hover-card-glass, close-last-tab-home, settings-rule-drag, cmd-t-pinned, close-second-window.
+//
+// settings-page films any page of Settings: --page is the last part of its ardia://settings/ link, such as advanced,
+// shortcuts or passwords, and --scroll moves down on it. A page that one of the two apps doesn't have stops the film.
 //
 // Launches isolated ad-hoc scratch copies via `open -g -n` with ARDIA_BACKGROUND=1, a short private
 // ARDIA_DATA_DIR under ~, ARDIA_TEST_INPUT=1, and ARDIA_FRAME_TAP=<dir>. Drives each scenario over
 // Ardia's control socket, stitches a 60 fps side-by-side Before | After MP4 plus keyframe PNGs with
 // ffmpeg, and always runs scripts/lib/launchservices.sh forget before removing scratch directories.
+// --visible films what macOS draws too, such as the sidebar's grain, glass and web pages: Ardia runs in a normal window and
+// screencapture records the screen. It takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs, under
+// scripts/agent/locked pointer, which it takes itself:
+//   scripts/agent/run --ci --runner macos-26 --artifact target/film -- bash -c 'brew install -q ffmpeg && scripts/agent/film-flow --visible …'
 // On Linux --before and --after take a .tar.xz package or its extracted folder; each side runs on a private Xvfb
 // screen that ffmpeg records. Blank footage, solid black in light mode and a pair where nothing moves all fail.
 // On Windows they take a -setup.exe with its .sha256 beside it, or a copy of the installed folder; it runs only on a GitHub-hosted
@@ -21,6 +28,7 @@
 //
 // --before main films the prebuilt ~/ardia-warm/main.app (ARDIA_WARM_MAIN_APP moves it) without building anything,
 // when main.app.sha matches --base (default origin/main); scripts/agent/warm-main --sync --app keeps it current.
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import {
@@ -32,6 +40,7 @@ import {
   listScenarios,
   parseArgs,
 } from "./film-flow-lib.mjs";
+import { IN_LOCK, underPointerLock } from "./film-flow-visible.mjs";
 
 function printHelp() {
   const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
@@ -39,7 +48,8 @@ function printHelp() {
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
-  const options = parseArgs(argv);
+  const inLock = argv.at(-1) === IN_LOCK;
+  const options = parseArgs(inLock ? argv.slice(0, -1) : argv);
   if (options.help) {
     printHelp();
     return 0;
@@ -55,6 +65,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     else console.log(formatDryRun(plan));
     return 0;
   }
+  if (options.visible && !inLock) return spawnSync(...underPointerLock(fileURLToPath(import.meta.url), argv), { stdio: "inherit" }).status ?? 1;
   const result = await executePlan(plan);
   if (options.json) console.log(JSON.stringify(result, null, 2));
   else {

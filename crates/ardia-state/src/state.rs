@@ -730,11 +730,13 @@ impl BrowserState {
         profile: Option<&ProfileId>,
         closed_in: Option<&WindowId>,
     ) -> bool {
-        let default = ProfileId::new(&self.settings.default_profile_id);
-        let owner = profile
-            .filter(|p| self.profiles.contains_key(*p))
-            .unwrap_or(&default);
-        w.lists_closed_from(owner, closed_in)
+        match profile.filter(|p| self.profiles.contains_key(*p)) {
+            Some(owner) => w.lists_closed_from(owner, closed_in),
+            None => w.lists_closed_from(
+                &ProfileId::new(&self.settings.default_profile_id),
+                closed_in,
+            ),
+        }
     }
 
     pub fn lists_closed_group_in(

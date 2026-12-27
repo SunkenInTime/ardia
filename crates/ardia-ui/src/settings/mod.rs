@@ -8,6 +8,7 @@ pub mod destination;
 pub mod engines;
 pub mod extras;
 pub mod fitted_menu;
+pub mod front_window;
 pub mod general_subpages;
 pub mod indicator_previews;
 #[cfg(test)]
@@ -25,6 +26,7 @@ pub mod reveal_targets;
 pub mod rows;
 mod search_field;
 pub mod section_telemetry;
+mod secure_dns;
 pub(crate) mod shortcut_rows;
 mod slots;
 pub mod strip_mode_previews;
@@ -222,6 +224,7 @@ pub struct SettingsWindowView {
     pub(crate) container_name: Entity<TextInput>,
     pub(crate) container_sheet: Option<containers::ContainerSheet>,
     pub(crate) people: Entity<crate::profiles::layer::PeopleLayer>,
+    dns: secure_dns::Editor,
     pub(crate) new_tab_url: Entity<TextInput>,
     pub(crate) new_tab_typed: String,
     new_tab_saved: Option<String>,
@@ -279,27 +282,20 @@ impl SettingsWindowView {
                 .tab_to_next()
                 .labelled("Close unused tabs after")
         });
+        let dns = secure_dns::Editor::new(cx);
         let new_tab_url = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Custom address")
         });
         let rename_input = cx.new(|cx| TextInput::new("Profile name", cx).tab_to_next());
         let container_name = cx.new(|cx| TextInput::new("Container name", cx).tab_to_next());
         let site_input = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Site")
         });
         let style = Self::input_style(&look);
-        search.update(cx, |input, cx| input.set_style(style, cx));
-        shortcut_search.update(cx, |input, cx| input.set_style(style, cx));
-        profile_name.update(cx, |input, cx| input.set_style(style, cx));
-        sheet_amount.update(cx, |input, cx| input.set_style(style, cx));
-        new_tab_url.update(cx, |input, cx| input.set_style(style, cx));
-        rename_input.update(cx, |input, cx| input.set_style(style, cx));
-        container_name.update(cx, |input, cx| input.set_style(style, cx));
-        site_input.update(cx, |input, cx| input.set_style(style, cx));
         let automations = automations::Automations::new(style, window, cx);
         let extras = extras::Extras::new(style, window, cx);
         let people = cx.new(|_| {
@@ -330,6 +326,7 @@ impl SettingsWindowView {
             cx.subscribe_in(&shortcut_search, window, Self::on_shortcut_search),
             cx.subscribe_in(&profile_name, window, Self::on_profile_name),
             cx.subscribe_in(&sheet_amount, window, Self::on_sheet_amount),
+            cx.subscribe_in(&dns.input, window, Self::dns_input),
             cx.subscribe_in(&new_tab_url, window, Self::on_new_tab_url),
             cx.subscribe_in(&rename_input, window, Self::on_rename_input),
             cx.subscribe_in(&container_name, window, Self::on_container_name),
@@ -361,6 +358,8 @@ impl SettingsWindowView {
                     this.close_menus_left_open(window, cx);
                 } else {
                     this.refresh_system(cx);
+                    this.dns_action("read", cx);
+                    this.recheck(this.sub.detail.as_ref());
                 }
                 this.sync(Topics::ALL, window, cx)
             }),
@@ -450,6 +449,7 @@ impl SettingsWindowView {
             container_name,
             container_sheet: None,
             people,
+            dns,
             new_tab_url,
             new_tab_typed: String::new(),
             new_tab_saved: None,
@@ -482,6 +482,7 @@ impl SettingsWindowView {
             _host: host_link,
             _subscriptions: subscriptions,
         };
+        view.sync_input_styles(cx);
         view.sync_app_appearance(cx);
         view.backdrop.aim(
             sidebar_material(view.look.backdrop(crate::window::looks_active(window))),
@@ -490,6 +491,7 @@ impl SettingsWindowView {
         );
         view.backdrop.apply(window, motion_clock::now());
         view.refresh_system(cx);
+        view.dns_action("read", cx);
         sync_sheets::start(&mut view, cx);
         window.focus(&view.focus, cx);
         if let Some(destination) = requested {
@@ -899,22 +901,19 @@ impl SettingsWindowView {
     fn sync_input_styles(&self, cx: &mut Context<Self>) {
         let style = Self::input_style(&self.look);
         let field_style = crate::primitives::text_input::text_field_style(&self.look);
-        self.search
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.shortcut_search
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.profile_name
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.sheet_amount
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.new_tab_url
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.rename_input
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.container_name
-            .update(cx, |input, cx| input.set_style(style, cx));
-        self.site_input
-            .update(cx, |input, cx| input.set_style(style, cx));
+        for input in [
+            &self.search,
+            &self.shortcut_search,
+            &self.profile_name,
+            &self.sheet_amount,
+            &self.dns.input,
+            &self.new_tab_url,
+            &self.rename_input,
+            &self.container_name,
+            &self.site_input,
+        ] {
+            input.update(cx, |input, cx| input.set_style(style, cx));
+        }
         self.automations.set_style(style, cx);
         self.extras.set_style(style, cx);
         self.sub.set_style(field_style, cx);
@@ -1057,7 +1056,7 @@ impl SettingsWindowView {
     }
 
     fn shows_top_tabs(&self) -> bool {
-        panes::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
+        front_window::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
     }
 
     fn sync(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
@@ -1901,6 +1900,7 @@ impl SettingsWindowView {
                     cx.notify();
                 }
             }
+            other if other.starts_with(secure_dns::PREFIX) => self.dns_command(other, window, cx),
             other if other.starts_with(containers::COMMAND_PREFIX) => {
                 self.run_container_command(other, window, cx)
             }

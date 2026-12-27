@@ -7,9 +7,10 @@ use crate::extension_windows::tests::{
 };
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, TabOffer, WindowCommand,
+    BrowserEngine, EngineBackend, EngineEvent, MockBrowserEngine, Rect, TabOffer, WindowCommand,
 };
-use ardia_state::model::TabPin;
+use ardia_state::model::{Frame, TabPin};
+use ardia_ui::host::Opening;
 
 fn world(presents: bool) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>, WindowId) {
     world_on(presents, EngineBackend::Mock)
@@ -91,6 +92,7 @@ fn create(
         focused: true,
         state: ExtensionWindowState::Normal,
         popup,
+        place: None,
         profile: None,
         incognito: false,
     }
@@ -551,6 +553,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -572,6 +575,7 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -582,6 +586,75 @@ fn a_new_window_asked_unfocused_leaves_focus_where_it_was() {
             .any(|effect| matches!(effect, crate::coordinator::ShellEffect::FocusWindow { .. })),
         "another app keeps focus"
     );
+}
+
+#[test]
+fn a_new_window_opens_at_the_bounds_an_extension_asked_for() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let asked = |x, y, width, height| {
+        Some(WindowPlace {
+            bounds: Rect::new(x, y, width, height),
+            display: Some(7),
+        })
+    };
+    for (place, expected) in [
+        (None, None),
+        (
+            asked(300.0, 200.0, 900.0, 700.0),
+            Some(Frame::new(300.0, 200.0, 900.0, 700.0)),
+        ),
+        (
+            asked(-40.0, 0.0, 420.0, 360.0),
+            Some(Frame::new(-40.0, 0.0, 500.0, 400.0)),
+        ),
+    ] {
+        for from in ["a url", "nothing", "a tab", "tabs of two windows"] {
+            let (app, engine, first) = world(true);
+            let a = new_tab(&app, &first, "https://a.test/");
+            let second = new_window(&app, "https://b.test/");
+            let b = tab_ids(&app, &second)[0].clone();
+            let (tabs, urls) = match from {
+                "a url" => (Vec::new(), vec!["https://new.test/".to_owned()]),
+                "nothing" => (Vec::new(), Vec::new()),
+                "a tab" => (vec![engine_tab(&app, &a)], Vec::new()),
+                _ => (vec![engine_tab(&app, &a), engine_tab(&app, &b)], Vec::new()),
+            };
+            let known = windows(&app);
+            let since = engine.calls().len();
+            ask(
+                &app,
+                &engine,
+                ExtensionWindowRequest::CreateWindow {
+                    request: "c1".into(),
+                    tabs,
+                    urls,
+                    focused: true,
+                    state: ExtensionWindowState::Normal,
+                    popup: false,
+                    place,
+                    profile: None,
+                    incognito: false,
+                },
+            );
+            assert!(failures_since(&engine, since).is_empty(), "{from}");
+            let made = windows(&app)
+                .into_iter()
+                .find(|window| !known.contains(window))
+                .expect("a new window");
+            let state = app.store().snapshot();
+            assert_eq!(
+                state.window(made.as_str()).unwrap().frame,
+                expected,
+                "{from}"
+            );
+            let exact = Opening::ExactPlace(Some(gpui::DisplayId::new(7)));
+            assert_eq!(
+                app.opening_of(&made) == exact,
+                place.is_some(),
+                "{from}: only a window with a place of its own keeps it, on the screen it names"
+            );
+        }
+    }
 }
 
 #[test]
@@ -603,6 +676,7 @@ fn an_unfocused_create_that_empties_the_focused_window_still_answers() {
             focused: false,
             state: ExtensionWindowState::Normal,
             popup: false,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -636,6 +710,7 @@ fn a_new_window_asked_maximized_answers_once_it_is() {
             focused: true,
             state: ExtensionWindowState::Maximized,
             popup: false,
+            place: None,
             profile: None,
             incognito: false,
         },
@@ -725,6 +800,40 @@ fn a_remove_closes_the_window_as_the_user_would() {
 }
 
 #[test]
+fn a_remove_never_asks_the_question_that_closing_the_window_by_hand_asks() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let warnings = crate::close_warnings::WarningCaptureGuard::new();
+    let (app, engine, _) = world(true);
+    let second = new_window(&app, "https://b.test/");
+    new_tab(&app, &second, "https://c.test/");
+    let window = app.engine_window(&second).unwrap();
+    let is_open = || app.store().snapshot().window(second.as_str()).is_some();
+
+    let by_hand = Action::CloseWindow {
+        window: second.clone(),
+    };
+    app.dispatch_action(by_hand).unwrap();
+    settle(&app);
+    let question = warnings.take_reply().expect("closing it by hand asks");
+    let cancel = crate::close_warnings::WarningAnswer::default();
+    question.send(cancel).unwrap();
+    app.poll_parked();
+    settle(&app);
+    assert!(is_open(), "cancelling keeps it");
+
+    let since = engine.calls().len();
+    let remove = ExtensionWindowRequest::RemoveWindow {
+        request: "r1".into(),
+        window,
+        profile: None,
+    };
+    ask(&app, &engine, remove);
+    assert!(warnings.take_reply().is_none(), "an extension's close asks");
+    assert!(!is_open());
+    assert!(failures_since(&engine, since).is_empty());
+}
+
+#[test]
 fn a_remove_for_one_profile_leaves_a_window_that_holds_another() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, engine, _) = world(true);
@@ -791,6 +900,7 @@ fn an_incognito_create_naming_its_own_profile_opens_an_incognito_window() {
             focused: true,
             state: ExtensionWindowState::Normal,
             popup: false,
+            place: None,
             profile: Some(own),
             incognito: true,
         },
@@ -816,6 +926,7 @@ fn create_private(request: &str, profile: EngineProfileId) -> ExtensionWindowReq
         focused: true,
         state: ExtensionWindowState::Normal,
         popup: false,
+        place: None,
         profile: Some(profile),
         incognito: true,
     }

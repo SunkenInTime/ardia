@@ -122,14 +122,9 @@ impl SectionsMemo {
         }
         let mut changed = false;
         let mut restamped = false;
-        let own = &self.window.tab_ids;
-        let mut moved = state.tabs.changed_ids(&self.tabs);
-        if moved.len() <= FEW_CHANGED {
-            moved.retain(|id| own.contains(id));
-        } else {
-            moved.clone_from(own);
-        }
-        for id in &moved {
+        let mut changed_ids = state.tabs.changed_ids(&self.tabs);
+        let moved = refresh_ids(&self.window.tab_ids, &mut changed_ids);
+        for id in moved {
             let (Some(old), Some(new)) = (self.tabs.get(id), state.tabs.get(id)) else {
                 return false;
             };
@@ -159,14 +154,22 @@ impl SectionsMemo {
                 sections.generation = next_generation();
             }
             for tab in &mut sections.tiles {
-                refresh_tab(state, &moved, tab);
+                refresh_tab(state, moved, tab);
             }
-            refresh_entries(state, &moved, &mut sections.pinned);
-            refresh_entries(state, &moved, &mut sections.unpinned);
+            refresh_entries(state, moved, &mut sections.pinned);
+            refresh_entries(state, moved, &mut sections.unpinned);
         }
         self.tabs = Arc::clone(&state.tabs);
         true
     }
+}
+
+fn refresh_ids<'a>(own: &'a [TabId], changed: &'a mut Vec<TabId>) -> &'a [TabId] {
+    if changed.len() > FEW_CHANGED {
+        return own;
+    }
+    changed.retain(|id| own.contains(id));
+    changed
 }
 
 fn only_restamped(old: &Tab, new: &Tab) -> bool {
@@ -208,6 +211,25 @@ mod tests {
     use super::*;
 
     const KINDS: usize = 16;
+
+    #[test]
+    fn small_changes_filter_in_place_and_large_batches_borrow_the_window() {
+        let own: Vec<_> = (0..20).map(|i| TabId::new(format!("tab-{i}"))).collect();
+        for count in 0..=own.len() {
+            let mut changed = own[..count].to_vec();
+            if let Some(first) = changed.first_mut() {
+                *first = TabId::new("elsewhere");
+            }
+            let original = changed.as_ptr();
+            let ids = refresh_ids(&own, &mut changed);
+            if count <= FEW_CHANGED {
+                assert_eq!(ids, &own[count.min(1)..count]);
+                assert_eq!(ids.as_ptr(), original);
+            } else {
+                assert!(std::ptr::eq(ids, own.as_slice()));
+            }
+        }
+    }
 
     fn change(state: &BrowserState, kind: usize, step: usize) -> Option<Action> {
         let window = state.windows.get_index(step % state.windows.len())?.1;

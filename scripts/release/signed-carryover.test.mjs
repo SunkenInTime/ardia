@@ -420,7 +420,7 @@ test("an app that only comes up during the clean-up can't start and leaves nothi
   cleanedUp(at);
 });
 
-const inCleanUp = (dir, instead) => program(dir, "pgrep", `#!/bin/sh\ncase "$2" in */ac-signed-carry.??????/) ${instead} ;; esac\nexec "${realPath("pgrep")}" "$@"\n`);
+const inCleanUp = (dir, instead) => program(dir, "pgrep", `#!/bin/sh\ncase "$2" in */ac-signed-carry*.??????/) ${instead} ;; esac\nexec "${realPath("pgrep")}" "$@"\n`);
 function leftAlone(run) {
   assert.equal(run.code, 1, run.all);
   assert.ok(!run.state().calls.includes("delete-keychain"), "the test keychain was deleted");

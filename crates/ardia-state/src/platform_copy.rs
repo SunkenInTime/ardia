@@ -154,10 +154,10 @@ pub fn import_unlock_copy(
         ),
         Platform::Windows => (
             format!(
-                "Some data is encrypted. Windows opens it for your user account, so {app} brings it in securely without asking for a password."
+                "Some data is encrypted. Where Windows can open it for your user account, {app} brings it in without asking you for a password."
             ),
             format!(
-                "{app} reads the key {browser_name} keeps in its Local State, sealed to your Windows account: it's the key {browser_name} encrypts passwords, cookies, cards and open tabs with. Your data stays on this PC."
+                "{app} reads the key {browser_name} keeps in its Local State, sealed to your Windows account. Your data stays on this PC."
             ),
         ),
         Platform::Mac => {
@@ -173,6 +173,37 @@ pub fn import_unlock_copy(
                 "macOS may ask whether {app} can use “{service}” from your keychain: it's the key {browser_name} encrypts passwords, cookies, cards and open tabs with. Click Allow. Your data stays on this Mac."
             );
             (lead, detail)
+        }
+    }
+}
+
+pub const fn import_choose_subtitle(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Windows => {
+            "Import once and stay in your flow. Your bookmarks and history come with you, and your passwords where your old browser allows it."
+        }
+        Platform::Mac | Platform::Linux => {
+            "Import once and stay in your flow. Your tabs, passwords, bookmarks and history come with you, and you stay signed in."
+        }
+    }
+}
+
+pub const fn import_unlock_subtitle(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Windows => {
+            "Ardia imports the logins and cards {browser} lets other apps read, so you don't have to enter those passwords again. Newer versions of some browsers keep them locked on Windows."
+        }
+        Platform::Mac | Platform::Linux => {
+            "Ardia can securely import logins, cookies and cards from your previous browser, so you stay signed in and don't have to enter your passwords again."
+        }
+    }
+}
+
+pub const fn import_again_later(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "You can retry the import later from the app menu.",
+        Platform::Windows | Platform::Linux => {
+            "You can import again later in Settings › General › Import from another browser."
         }
     }
 }
@@ -469,6 +500,9 @@ pub const AUTO_UPDATE_EXPLAINS: &str = auto_update_explains(PLATFORM);
 pub const ALT_KEY_LABEL: &str = alt_key_label(PLATFORM);
 pub const OPEN_AT_LOGIN_APPROVAL: &str = open_at_login_approval(PLATFORM);
 pub const SYNC_QR_NOTE: &str = sync_qr_note(PLATFORM);
+pub const IMPORT_CHOOSE_SUBTITLE: &str = import_choose_subtitle(PLATFORM);
+pub const IMPORT_UNLOCK_SUBTITLE: &str = import_unlock_subtitle(PLATFORM);
+pub const IMPORT_AGAIN_LATER: &str = import_again_later(PLATFORM);
 pub const OS_NAME: &str = os_name(PLATFORM);
 pub const RECOVERY_KIT_INTRO: &str = recovery_kit_intro(PLATFORM);
 pub const RECOVERY_KIT_MOVING_TITLE: &str = recovery_kit_moving_title(PLATFORM);
@@ -527,6 +561,9 @@ mod tests {
                 alt_key_label(platform),
                 extension_folder_stays(platform),
                 no_browsers_to_import(platform),
+                import_choose_subtitle(platform),
+                import_unlock_subtitle(platform),
+                import_again_later(platform),
                 found_on_this_computer(platform),
                 open_at_login_approval(platform),
                 os_name(platform),
@@ -563,6 +600,27 @@ mod tests {
                 );
                 assert!(!text.contains("Mac"), "{platform:?}: {text}");
             }
+        }
+    }
+
+    #[test]
+    fn import_on_windows_promises_only_what_browsers_allow_and_names_a_place_that_exists() {
+        for text in [
+            import_choose_subtitle(Platform::Windows),
+            import_unlock_subtitle(Platform::Windows),
+        ] {
+            assert!(
+                !text.contains("signed in") && !text.contains("cookies"),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            import_choose_subtitle(Platform::Windows),
+            "Import once and stay in your flow. Your bookmarks and history come with you, and your passwords where your old browser allows it."
+        );
+        assert!(import_unlock_subtitle(Platform::Windows).contains("lets other apps read"));
+        for platform in OTHERS {
+            assert!(!import_again_later(platform).contains("app menu"));
         }
     }
 
@@ -901,8 +959,8 @@ mod tests {
     fn unlocking_an_import_reads_exactly_as_written_on_each_platform() {
         let mac_detail = "macOS may ask whether Ardia can use “Chrome Safe Storage” from your keychain: it's the key Chrome encrypts passwords, cookies, cards and open tabs with. Click Allow. Your data stays on this Mac.";
         let windows = (
-            "Some data is encrypted. Windows opens it for your user account, so Ardia brings it in securely without asking for a password.",
-            "Ardia reads the key Chrome keeps in its Local State, sealed to your Windows account: it's the key Chrome encrypts passwords, cookies, cards and open tabs with. Your data stays on this PC.",
+            "Some data is encrypted. Where Windows can open it for your user account, Ardia brings it in without asking you for a password.",
+            "Ardia reads the key Chrome keeps in its Local State, sealed to your Windows account. Your data stays on this PC.",
         );
         let linux = (
             "Some data is encrypted, so your keyring may ask you to unlock it to bring the data securely into Ardia.",

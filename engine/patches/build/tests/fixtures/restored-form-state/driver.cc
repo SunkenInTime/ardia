@@ -16,7 +16,7 @@ FormController& Document::EnsureFormController() {
 
 namespace {
 
-enum class Is { kPlain, kReadonly, kDisabled, kNotKept, kLateElement };
+enum class Is { kPlain, kReadonly, kDisabled, kNotKept, kLateElement, kBox };
 
 struct FieldSpec {
   const char* name;
@@ -34,6 +34,11 @@ struct Input : HTMLFormControlElementWithState {
     return value.empty() && !edited ? FormControlState() : FormControlState(String(value));
   }
   void RestoreFormControlState(const FormControlState& state) override { value = state[0].text(); }
+};
+struct Box : HTMLInputElement {
+  Box() { control_type = AtomicString("checkbox"); }
+  FormControlState SaveFormControlState() const override { return FormControlState(String(Checked() ? "on" : "off")); }
+  void RestoreFormControlState(const FormControlState& state) override { SetChecked(state[0] == String("on")); }
 };
 struct CustomField : HTMLElement, ElementInternals {
   std::string value;
@@ -58,6 +63,7 @@ struct TestPage {
     };
   }
   bool IsLate(size_t i) const { return layout.fields[i].is == Is::kLateElement; }
+  bool IsBox(size_t i) const { return layout.fields[i].is == Is::kBox; }
   void ParseNext() {
     const bool form = layout.fields[parsed].in_form;
     do {
@@ -73,6 +79,9 @@ struct TestPage {
     HTMLElement* element;
     if (IsLate(i)) {
       auto* field = new CustomField;
+      control = field, element = field;
+    } else if (IsBox(i)) {
+      auto* field = new Box;
       control = field, element = field;
     } else {
       auto* field = new Input;
@@ -121,22 +130,24 @@ struct TestPage {
   void RunTasks() { Run(document.runner.tasks); }
   void RunReports() { Run(document.reports.tasks); }
   void Load() { document.EnsureFormController().RestoreImmediately(); }
-  void Changed() {
-#if defined(PATCHED)
-    document.EnsureFormController().ControlChanged();
-#endif
-  }
-  std::string& Value(size_t i) {
+  void WaitASecond() { document.frame.client.WaitASecond(); }
+  std::string Value(size_t i) const {
+    if (auto* box = dynamic_cast<Box*>(fields[i])) return box->Checked() ? "on" : "off";
     auto* input = dynamic_cast<Input*>(fields[i]);
     return input ? input->value : dynamic_cast<CustomField*>(fields[i])->value;
   }
   void Script(size_t i, const std::string& value) {
-    Value(i) = value;
-    Changed();
+    if (auto* box = dynamic_cast<Box*>(fields[i])) {
+      box->SetChecked(value == "on");
+      return;
+    }
+    auto* input = dynamic_cast<Input*>(fields[i]);
+    (input ? input->value : dynamic_cast<CustomField*>(fields[i])->value) = value;
+    fields[i]->NotifyFormStateChanged();
   }
   void User(size_t i, const std::string& value) {
     Script(i, value);
-    if (auto* input = dynamic_cast<Input*>(fields[i])) {
+    if (auto* input = dynamic_cast<HTMLFormControlElementWithState*>(fields[i])) {
       input->edited = true;
     } else {
       fields[i]->ToHTMLElement().focused = true;
@@ -152,7 +163,7 @@ struct TestPage {
     field->document = &document;
     document.elements.insert(document.elements.begin() + at, field);
     document.EnsureFormController().InvalidateStatefulFormControlList();
-    Changed();
+    field->NotifyFormStateChanged();
   }
   void Remove(size_t at) {
     document.elements.erase(document.elements.begin() + at);
@@ -203,16 +214,19 @@ struct Tally {
   int states = 0;
   int wrong = 0;
   int late = 0;
+  int extra = 0;
 };
 
 void Walk(const Layout& layout, unsigned typed, Tally& tally) {
   const size_t count = layout.fields.size();
   TestPage first(layout, {}, false);
   first.Open();
+  auto box = [&](size_t i) { return layout.fields[i].is == Is::kBox; };
   std::vector<std::string> saved(count);
   for (size_t i = 0; i < count; ++i) {
+    if (box(i)) saved[i] = "off";
     if (typed >> i & 1) {
-      saved[i] = "saved" + std::to_string(i);
+      saved[i] = box(i) ? "on" : "saved" + std::to_string(i);
       first.User(i, saved[i]);
       if (layout.fields[i].is == Is::kNotKept) saved[i] = "";
     }
@@ -230,6 +244,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
   std::deque<std::pair<Model, std::vector<Step>>> todo;
   Model start;
   start.values.resize(count);
+  for (size_t i = 0; i < count; ++i) start.values[i] = box(i) ? "off" : "";
   start.edited.resize(count);
   start.settled.resize(count);
   todo.push_back({start, {}});
@@ -247,9 +262,9 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
           case 'f': page.Finish(); break;
           case 'r': page.RunTasks(); break;
           case 'l': page.Load(); break;
-          case 'u': page.User(step.field, "user"); break;
-          case 'c': page.User(step.field, ""); break;
-          case 's': page.Script(step.field, "script"); break;
+          case 'u': page.User(step.field, box(step.field) ? "on" : "user"); break;
+          case 'c': page.User(step.field, box(step.field) ? "off" : ""); break;
+          case 's': page.Script(step.field, box(step.field) ? "on" : "script"); break;
           case 'b': page.Blur(step.field); break;
         }
         if (report_each_step) page.RunReports();
@@ -260,6 +275,7 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
     play(page, false);
     TestPage stepped(layout, state);
     play(stepped, true);
+    tally.extra += page.document.frame.client.waiting + stepped.document.frame.client.waiting;
     std::vector<std::string> want(count);
     for (size_t i = 0; i < count; ++i) {
       if (layout.fields[i].is == Is::kNotKept) continue;
@@ -323,7 +339,8 @@ void Walk(const Layout& layout, unsigned typed, Tally& tally) {
       for (const auto& [kind, value] : {std::pair<char, const char*>{'u', "user"}, {'c', ""}, {'s', "script"}}) {
         if (kind != 's' && locked(i)) continue;
         Model next = model;
-        next.values[i] = value;
+        next.values[i] = !box(i) ? value : kind == 'c' ? "off" : "on";
+        if (box(i) && next.values[i] == model.values[i]) continue;
         if (kind != 's') next.edited[i] = true;
         go(next, {kind, i});
       }
@@ -356,11 +373,12 @@ int main() {
       {"form-and-field", {{"q"}, {"who", true}, {"pick", true}}},
       {"locked-and-off", {{"a", false, Is::kReadonly}, {"b", false, Is::kDisabled}, {"c", false, Is::kNotKept}}},
       {"late-elements", {{"w", false, Is::kLateElement}, {"w", false, Is::kLateElement}, {"w"}}},
+      {"boxes", {{"tick", false, Is::kBox}, {"who", true}, {"pick", true, Is::kBox}}},
   };
   for (const Layout& layout : layouts) {
     Tally tally;
     for (unsigned typed = 0; typed < 1u << layout.fields.size(); ++typed) Walk(layout, typed, tally);
-    std::printf("%s states=%d wrong=%d late=%d\n", layout.name, tally.states, tally.wrong, tally.late);
+    std::printf("%s states=%d wrong=%d late=%d extra=%d\n", layout.name, tally.states, tally.wrong, tally.late, tally.extra);
   }
 
   auto holds = [](const Vector<String>& state) {
@@ -461,7 +479,9 @@ int main() {
   TestPage offline(error_page, full.Report());
   offline.document.loader.unreachable.empty = false;
   offline.Open();
-  offline.Changed();
+  Input late_field;
+  late_field.document = &offline.document;
+  late_field.NotifyFormStateChanged();
   offline.RunReports();
   std::printf("error-page %d %d\n", offline.reports, holds(offline.kept));
 
@@ -486,6 +506,33 @@ int main() {
   fresh.User(0, "typed");
   fresh.RunReports();
   std::printf(" fresh %d\n", fresh.reports);
+
+  const Layout choices = {"choices", {{"tick", false, Is::kBox}, {"pick", false, Is::kBox}, {"pick", false, Is::kBox}}};
+  TestPage opened(choices, {});
+  opened.Open();
+  RadioButtonGroupScope group;
+  for (size_t i = 1; i < 3; ++i) {
+    auto* button = dynamic_cast<Box*>(opened.fields[i]);
+    button->group = &group;
+    group.buttons.push_back(button);
+  }
+  opened.User(1, "on");
+  opened.WaitASecond();
+  const int seen = opened.reports;
+  opened.User(0, "on");
+  opened.User(2, "on");
+  opened.WaitASecond();
+  const std::vector<std::string> reopened = TestPage(choices, opened.kept).Open();
+  std::printf("fresh-choices %d [%s %s %s]\n", opened.reports - seen, reopened[0].c_str(), reopened[1].c_str(),
+              reopened[2].c_str());
+  const int waits = opened.document.frame.client.waits;
+  const int reports = opened.reports;
+  for (int turn = 0; turn < 10000; ++turn) opened.Script(0, turn % 2 ? "on" : "off");
+  opened.WaitASecond();
+  std::printf("many-ticks %d %d\n", opened.document.frame.client.waits - waits, opened.reports - reports);
+  opened.document.active = false;
+  opened.Script(0, "off");
+  std::printf("inactive %d\n", opened.document.frame.client.waiting);
   std::printf("nothing-kept %zu\n", TestPage(layouts[0], {}).Report().size());
   return 0;
 }
