@@ -2,15 +2,14 @@ use std::cell::RefCell;
 use std::sync::Weak;
 
 use ardia_engine::EngineTabId;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GA_ROOT, GetAncestor, GetClientRect, IsWindowVisible, MSG, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    GA_ROOT, GetAncestor, GetClientRect, MSG, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE,
 };
-use windows_sys::core::BOOL;
 
 use crate::coordinator::AppCoordinator;
 
@@ -91,24 +90,6 @@ fn screen_point(event: &MSG) -> (i32, i32) {
     (at.x, at.y)
 }
 
-unsafe extern "system" fn collect_page_view(window: HWND, found: LPARAM) -> BOOL {
-    if crate::page_keys::is_page_view(window) && unsafe { IsWindowVisible(window) } != 0 {
-        unsafe { &mut *(found as *mut Vec<HWND>) }.push(window);
-    }
-    1
-}
-
-fn only_page_view(root: HWND) -> Option<HWND> {
-    let mut found: Vec<HWND> = Vec::new();
-    unsafe {
-        EnumChildWindows(root, Some(collect_page_view), &raw mut found as LPARAM);
-    }
-    match found[..] {
-        [view] => Some(view),
-        _ => None,
-    }
-}
-
 fn header_share(point: (i32, i32), size: (i32, i32), scale: f64) -> Option<(f64, f64)> {
     let header = (HEADER_HEIGHT * scale).min(f64::from(size.1));
     let inside = point.0 >= 0 && point.0 < size.0 && point.1 >= 0 && f64::from(point.1) < header;
@@ -128,13 +109,12 @@ fn pressed(event: &MSG, spot: impl FnOnce(&AppCoordinator, &MSG) -> Option<Spot>
     let app = PRESSES.with_borrow(|presses| presses.app.as_ref().and_then(Weak::upgrade))?;
     let spot = spot(&app, event)?;
     let root = unsafe { GetAncestor(event.hwnd, GA_ROOT) };
-    let view = only_page_view(root)?;
     let at = screen_point(event);
     let mut client = RECT::default();
     let mut inside = POINT { x: at.0, y: at.1 };
     unsafe {
-        GetClientRect(view, &mut client);
-        ScreenToClient(view, &mut inside);
+        GetClientRect(root, &mut client);
+        ScreenToClient(root, &mut inside);
     }
     let size = (client.right, client.bottom);
     let (x, y) = header_share((inside.x, inside.y), size, spot.scale)?;
