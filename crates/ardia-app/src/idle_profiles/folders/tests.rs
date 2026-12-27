@@ -30,7 +30,7 @@ struct Work {
 
 impl Work {
     fn on((backend, folder): (EngineBackend, &str)) -> Self {
-        let world = World::on(backend, 1);
+        let world = World::on(backend, 1, |_| {});
         let data = tempfile::tempdir().unwrap();
         world.engine.set_profile_root(data.path().to_string_lossy());
         world.app.bridge.lock().profile_paths.clear();

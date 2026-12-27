@@ -388,6 +388,7 @@ mod tests {
                 width: 2,
                 height: 2,
                 png: vec![1],
+                copied: false,
             }),
             picture: picture(),
         }

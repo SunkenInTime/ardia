@@ -1246,17 +1246,19 @@ fn a_question_raises_its_window_only_while_another_ardia_window_is_active(
     app.register_gpui_window(window.clone(), asks);
     let other: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
     let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
-    let question = crate::ShellEffect::ShowQuestion { window };
+    let question = || crate::ShellEffect::ShowQuestion {
+        window: window.clone(),
+    };
     cx.update(|cx| {
         assert_eq!(cx.active_window(), None, "another program is in front");
-        shell.apply(question.clone(), cx);
+        shell.apply(question(), cx);
         assert_eq!(cx.active_window(), None);
         other
             .update(cx, |_, window, _| window.activate_window())
             .unwrap();
-        shell.apply(question.clone(), cx);
+        shell.apply(question(), cx);
         assert_eq!(cx.active_window(), Some(asks));
-        shell.apply(question, cx);
+        shell.apply(question(), cx);
         assert_eq!(cx.active_window(), Some(asks));
     });
 }
