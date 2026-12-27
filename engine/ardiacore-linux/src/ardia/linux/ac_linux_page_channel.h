@@ -78,6 +78,7 @@ class LinuxPageChannel : public content::WebContentsObserver,
   static LinuxPageChannel* GetOrCreate(content::WebContents* contents);
   void Attach(LinuxPageChannelHooks hooks);
   void Detach();
+  void LetGo();
   base::ListValue SnapshotEvents();
   void PushOptions();
   void RefreshPageConfig();

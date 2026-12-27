@@ -3914,7 +3914,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
           browser, *change.GetRemove(),
           base::BindRepeating(
               [](LinuxAppHost* host, Browser* target, const std::string& key) {
-                host->DetachPageChannel(host->FindTab(key));
+                content::WebContents* contents = host->FindTab(key);
+                if (auto* channel =
+                        contents ? LinuxPageChannel::FromWebContents(contents)
+                                 : nullptr) {
+                  channel->LetGo();
+                }
                 if (auto found = host->hosted_.find(target);
                     found != host->hosted_.end() && found->second.shown == key) {
                   host->HidePage(target, found->second, false);

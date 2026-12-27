@@ -282,6 +282,14 @@ void LinuxPageChannel::Detach() {
     Call(main, "peekConfig", Json(base::Value(Options().PeekConfig())));
 }
 
+void LinuxPageChannel::LetGo() {
+  if (!hooks_) return;
+  Detach();
+  GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
+    if (frame->GetPage().IsPrimary()) Call(frame, "peekConfig", Json(base::Value(base::DictValue())));
+  });
+}
+
 bool LinuxPageChannel::PeeksOtherSites() const {
   return hooks_ && hooks_->peeks_other_sites && hooks_->peeks_other_sites.Run();
 }
