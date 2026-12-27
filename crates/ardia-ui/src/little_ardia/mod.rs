@@ -1826,7 +1826,12 @@ fn little_bar(
                             emit.open_url_bar_menu(menu_tab.clone(), event.position, window, cx);
                         })
                     })
-                    .child(page_label(c, tab, false)),
+                    .child(page_label(
+                        c,
+                        tab,
+                        false,
+                        Some(c.layout.width - field_left(c.layout.window_frame) - field_right),
+                    )),
             )
         })
         .child(

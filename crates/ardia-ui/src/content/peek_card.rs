@@ -132,7 +132,7 @@ pub fn card_chrome(c: &Chrome, tab: &Tab, card: Rect, look: CardLook) -> gpui::S
                                 .right(px(field_right))
                                 .top(px((PEEK_BAR - SMALL_FIELD_HEIGHT) / 2.0))
                                 .h(px(SMALL_FIELD_HEIGHT))
-                                .child(page_label(c, tab, false)),
+                                .child(page_label(c, tab, false, None)),
                         )
                         .when(bar_buttons > 0, |this| {
                             this.child(

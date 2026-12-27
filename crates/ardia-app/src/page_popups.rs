@@ -1,0 +1,341 @@
+use ardia_engine::{EngineTabId, EngineWindowId, PopupBounds, TabInfo};
+use ardia_platform::LogicalRect;
+use ardia_state::actions::{Action, PageUpdate};
+use ardia_state::model::Frame;
+use ardia_state::windows::WindowKind;
+use ardia_theme::layout::{
+    LITTLE_ARDIA_BAR_HEIGHT, LITTLE_ARDIA_DEFAULT_SIZE, LITTLE_ARDIA_MIN_SIZE,
+};
+
+use crate::coordinator::AppCoordinator;
+
+fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
+    let side = |asked: Option<f64>, axis: usize, around: f32| {
+        let usable = asked.filter(|side| side.is_finite() && *side > 0.0);
+        usable
+            .map_or(f64::from(LITTLE_ARDIA_DEFAULT_SIZE[axis]), |side| {
+                side + f64::from(around)
+            })
+            .max(f64::from(LITTLE_ARDIA_MIN_SIZE[axis]))
+    };
+    let width = side(asked.width, 0, 2.0 * inset);
+    let height = side(asked.height, 1, LITTLE_ARDIA_BAR_HEIGHT + inset);
+    let place = |asked: Option<f64>, start: f64, room: f64, own: f64| {
+        asked
+            .filter(|at| at.is_finite())
+            .unwrap_or_else(|| start + ((room - own) / 2.0).max(0.0))
+            .round()
+    };
+    Frame::new(
+        place(asked.x, home.x, home.width, width),
+        place(asked.y, home.y, home.height, height),
+        width,
+        height,
+    )
+}
+
+impl AppCoordinator {
+    pub(crate) fn opens_page_popup(
+        &self,
+        tab: EngineTabId,
+        asked: PopupBounds,
+        home: EngineWindowId,
+        opener: Option<EngineTabId>,
+        info: &TabInfo,
+    ) -> bool {
+        let Some(home) = self.state_window(home) else {
+            return false;
+        };
+        let state = self.store().snapshot();
+        if state
+            .window(home.as_str())
+            .is_none_or(|window| window.kind == WindowKind::Incognito)
+        {
+            return false;
+        }
+        let opener = opener.and_then(|opener| self.state_tab(opener));
+        let profile = opener
+            .as_ref()
+            .and_then(|opener| state.tab(opener.as_str()))
+            .map(|opener| opener.profile_id.clone())
+            .or_else(|| {
+                let known = self.profile_owner(info.profile?)?;
+                Some(known.owner.original().clone())
+            });
+        let around = crate::host_window::geometry(self, &home)
+            .map(|geometry| geometry.frame)
+            .unwrap_or_default();
+        let inset = state.settings.page_frame_inset(false, false);
+        let opened = self.store().dispatch(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile,
+            url: None,
+            frame: Some(popup_frame(asked, around, inset)),
+        });
+        let Some((popup, Some(placeholder))) = opened
+            .ok()
+            .and_then(|outcome| outcome.window.map(|window| (window, outcome.tab)))
+        else {
+            return false;
+        };
+        self.give_opener_container(&placeholder, opener.as_ref());
+        {
+            let mut bridge = self.bridge.lock();
+            bridge
+                .placeholders
+                .insert(popup.clone(), placeholder.clone());
+            bridge.strays.insert(popup, tab);
+        }
+        self.dispatch_quietly(Action::UpdatePage {
+            tab: placeholder.clone(),
+            update: PageUpdate {
+                opened_by_page: Some(true),
+                url: (!info.url.is_empty()).then(|| info.url.clone()),
+                title: (!info.title.is_empty()).then(|| info.title.clone()),
+                ..PageUpdate::default()
+            },
+        });
+        self.note_page_made_tab(&placeholder, ardia_state::model::PageEngine::Chromium);
+        ardia_telemetry::counts::count("popup_windows_opened");
+        self.mark_dirty();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use crate::extension_windows::tests::{act, engine_tab, new_tab, settle, world_on};
+    use ardia_engine::{
+        Adoption, BrowserEngine as _, EngineBackend, EngineEvent, MockBrowserEngine, TabOffer,
+    };
+    use ardia_state::windows::BrowserWindow;
+    use ardia_state::{TabId, WindowId};
+
+    const SIGN_IN: &str = "https://sign-in.test/";
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum AddressArrives {
+        WithTheOffer,
+        BeforeItIsListed,
+        WhileItsWindowGetsReady,
+        OnceItIsShown,
+    }
+
+    struct Popup {
+        app: Arc<AppCoordinator>,
+        engine: Arc<MockBrowserEngine>,
+        page: EngineTabId,
+        home: WindowId,
+        opener: TabId,
+        windows: usize,
+    }
+
+    impl Popup {
+        fn window(&self) -> Option<Arc<BrowserWindow>> {
+            let state = self.app.store().snapshot();
+            let tab = self.app.state_tab(self.page)?;
+            let listed = state.tab(tab.as_str())?;
+            state.windows.get(&listed.window_id).cloned()
+        }
+
+        fn windows_opened(&self) -> usize {
+            self.app.store().snapshot().window_order.len() - self.windows
+        }
+
+        fn let_it_move(&self) {
+            self.engine.force_adoption(self.page, None);
+            self.app.mark_dirty();
+            settle(&self.app);
+        }
+    }
+
+    fn offered(backend: EngineBackend, as_tabs: bool, home: WindowKind, url: &str) -> Popup {
+        let (app, engine, first) = world_on(true, backend);
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("popupsOpenAsTabs", as_tabs),
+            from_sync: false,
+        });
+        let home = match home {
+            WindowKind::Main => first,
+            kind => {
+                act(
+                    &app,
+                    Action::OpenWindow {
+                        kind,
+                        profile: None,
+                        url: None,
+                        frame: None,
+                    },
+                );
+                app.store().snapshot().window_order.last().unwrap().clone()
+            }
+        };
+        let opener = new_tab(&app, &home, "https://page.test/");
+        settle(&app);
+        let opener_page = engine_tab(&app, &opener);
+        let profile = engine.tab_info(opener_page).unwrap().profile.unwrap();
+        let windows = app.store().snapshot().window_order.len();
+        let offer = TabOffer {
+            id: "offered:9".into(),
+            url: url.into(),
+            foreground: true,
+            profile_id: Some(profile),
+            opener: Some(opener_page),
+            window: app.engine_window(&home),
+            wants_window: true,
+            popup: Some(asked(None, None, Some([500.0, 600.0]))),
+            ..TabOffer::default()
+        };
+        engine.offer_tab(offer.clone(), profile);
+        app.take_tab_offer(offer);
+        let page = *app.bridge.lock().popup_offers.keys().next().unwrap();
+        engine.force_adoption(page, Some(Adoption::Busy));
+        Popup {
+            app,
+            engine,
+            page,
+            home,
+            opener,
+            windows,
+        }
+    }
+
+    const DESKTOPS: [EngineBackend; 2] = [EngineBackend::Linux, EngineBackend::Windows];
+
+    #[test]
+    fn a_popup_shows_its_address_and_no_search_bar_whenever_the_address_arrives() {
+        for backend in DESKTOPS {
+            for arrives in [
+                AddressArrives::WithTheOffer,
+                AddressArrives::BeforeItIsListed,
+                AddressArrives::WhileItsWindowGetsReady,
+                AddressArrives::OnceItIsShown,
+            ] {
+                let _scope = crate::control_scope::ControlScope::isolated();
+                let first = if arrives == AddressArrives::WithTheOffer {
+                    SIGN_IN
+                } else {
+                    ""
+                };
+                let popup = offered(backend, false, WindowKind::Main, first);
+                let load = || popup.engine.load_url(popup.page, SIGN_IN, false).unwrap();
+                if arrives == AddressArrives::BeforeItIsListed {
+                    load();
+                }
+                settle(&popup.app);
+                if arrives == AddressArrives::WhileItsWindowGetsReady {
+                    load();
+                    settle(&popup.app);
+                }
+                popup.let_it_move();
+                if arrives == AddressArrives::OnceItIsShown {
+                    load();
+                    settle(&popup.app);
+                }
+                let window = popup.window().expect("the pop-up is listed");
+                let state = popup.app.store().snapshot();
+                let shown = state.active_tab(window.id.as_str()).unwrap();
+                assert_eq!(shown.url, SIGN_IN, "{backend:?} {arrives:?}");
+                assert_eq!(popup.app.engine_tab(&shown.id), Some(popup.page));
+                assert!(!window.chrome.command_bar.open, "{arrives:?}");
+                assert_eq!(window.kind, WindowKind::LittleArdia);
+                assert!(window.frame.is_some_and(|frame| frame.width >= 500.0));
+                assert_eq!(popup.windows_opened(), 1);
+                assert!(popup.app.bridge.lock().popup_offers.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_popup_opens_as_the_selected_tab_where_the_person_wants_tabs() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let popup = offered(backend, true, WindowKind::Main, SIGN_IN);
+            settle(&popup.app);
+            let window = popup.window().expect("the pop-up is listed");
+            assert_eq!((&window.id, popup.windows_opened()), (&popup.home, 0));
+            let shown = popup.app.store().snapshot();
+            let shown = shown.active_tab(window.id.as_str()).unwrap().id.clone();
+            assert_eq!(popup.app.engine_tab(&shown), Some(popup.page));
+            assert!(popup.app.bridge.lock().popup_offers.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_private_pages_popup_stays_in_its_private_window() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let popup = offered(backend, false, WindowKind::Incognito, SIGN_IN);
+            settle(&popup.app);
+            let window = popup.window().expect("the pop-up is listed");
+            assert_eq!((&window.id, popup.windows_opened()), (&popup.home, 0));
+            assert_eq!(window.kind, WindowKind::Incognito);
+        }
+    }
+
+    #[test]
+    fn a_popup_that_closes_at_any_moment_takes_its_window_along_and_leaves_its_opener() {
+        for backend in DESKTOPS {
+            for moment in 0..3 {
+                let _scope = crate::control_scope::ControlScope::isolated();
+                let popup = offered(backend, false, WindowKind::Main, "");
+                if moment > 0 {
+                    settle(&popup.app);
+                }
+                if moment > 1 {
+                    popup.let_it_move();
+                }
+                popup.engine.close_now(popup.page).unwrap();
+                popup
+                    .engine
+                    .emit(EngineEvent::TabWillClose { tab: popup.page });
+                settle(&popup.app);
+                assert_eq!(popup.windows_opened(), 0, "{backend:?} {moment}");
+                assert!(popup.app.engine_tab(&popup.opener).is_some());
+                let bridge = popup.app.bridge.lock();
+                assert!(bridge.popup_offers.is_empty() && bridge.strays.is_empty());
+            }
+        }
+    }
+
+    fn asked(x: Option<f64>, y: Option<f64>, size: Option<[f64; 2]>) -> PopupBounds {
+        PopupBounds {
+            x,
+            y,
+            width: size.map(|size| size[0]),
+            height: size.map(|size| size[1]),
+        }
+    }
+
+    #[test]
+    fn a_popup_gets_the_room_its_page_asked_for_below_the_bar() {
+        let home = LogicalRect::new(100.0, 50.0, 1200.0, 800.0);
+        let bar = f64::from(LITTLE_ARDIA_BAR_HEIGHT);
+        let placed = popup_frame(
+            asked(Some(30.0), Some(40.0), Some([500.0, 600.0])),
+            home,
+            9.0,
+        );
+        assert_eq!(placed, Frame::new(30.0, 40.0, 518.0, 609.0 + bar));
+        let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0);
+        assert_eq!(centered, Frame::new(441.0, 127.0, 518.0, 609.0 + bar));
+    }
+
+    #[test]
+    fn a_popup_never_opens_too_small_to_use() {
+        let home = LogicalRect::new(0.0, 0.0, 400.0, 200.0);
+        let [width, height] = LITTLE_ARDIA_MIN_SIZE.map(f64::from);
+        for size in [[1.0, 1.0], [f64::NAN, -4.0]] {
+            let frame = popup_frame(asked(None, None, Some(size)), home, 9.0);
+            assert!(frame.width >= width && frame.height >= height);
+            assert_eq!([frame.x, frame.y], [0.0, 0.0]);
+        }
+        let [width, height] = LITTLE_ARDIA_DEFAULT_SIZE.map(f64::from);
+        let unsized_popup = popup_frame(asked(None, None, None), home, 9.0);
+        assert_eq!([unsized_popup.width, unsized_popup.height], [width, height]);
+    }
+}
