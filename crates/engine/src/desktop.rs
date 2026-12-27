@@ -1138,7 +1138,14 @@ impl DesktopShared {
         let event = if private || asked("newWindow") || urls.as_array().is_some_and(Vec::is_empty) {
             json!({ "event": "openWindow", "private": private, "urls": urls })
         } else {
-            json!({ "event": "openUrls", "urls": urls })
+            let opened_by = payload.as_ref().and_then(|payload| payload.get("openedBy"));
+            let named = |field: &str| opened_by.and_then(|app| app.get(field)).cloned();
+            json!({
+                "event": "openUrls",
+                "urls": urls,
+                "bundleId": named("bundleId"),
+                "appName": named("appName"),
+            })
         };
         self.deliver_bridge(&event.to_string());
     }
@@ -1904,6 +1911,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
             .map(str::to_owned)
+    }
+
+    pub fn host_opened_by(&self) -> Option<crate::events::UrlSender> {
+        crate::bridge_event::url_sender(self.host_info().ok()?.get("openedBy")?)
     }
 
     pub fn host_keeps_crashes_in_profile(&self) -> bool {
@@ -5468,6 +5479,38 @@ mod tests {
                 sender: None,
                 pointer: None,
             }]
+        );
+    }
+
+    #[test]
+    fn a_relaunch_names_the_app_its_links_came_from() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        let opened_by = |bundle: &str, name: &str| {
+            json!({
+                "urls": ["https://ardia.dev/"],
+                "openedBy": { "bundleId": bundle, "appName": name },
+            })
+        };
+        send(&host, "relaunch", opened_by("slack.exe", "Slack"));
+        send(&host, "relaunch", opened_by("", ""));
+        let senders: Vec<_> = events
+            .drain()
+            .into_iter()
+            .map(|event| match event {
+                EngineEvent::OpenUrls { sender, .. } => sender,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            senders,
+            [
+                Some(crate::events::UrlSender {
+                    bundle_id: Some("slack.exe".to_owned()),
+                    app_name: Some("Slack".to_owned()),
+                }),
+                None,
+            ]
         );
     }
 

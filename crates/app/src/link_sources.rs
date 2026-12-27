@@ -34,6 +34,22 @@ pub fn remember(urls: &[String], source: &LinkSource) {
     }
 }
 
+pub fn remember_sender(urls: &[String], sender: Option<engine::UrlSender>) {
+    if let Some(engine::UrlSender {
+        bundle_id,
+        app_name,
+    }) = sender
+    {
+        remember(
+            urls,
+            &LinkSource {
+                bundle_id,
+                app_name,
+            },
+        );
+    }
+}
+
 pub fn take(url: &str) -> LinkSource {
     let mut senders = SENDERS.lock();
     let at = senders

@@ -29,6 +29,7 @@
 #include "ardia/win/extension_view_policy.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
@@ -1372,6 +1373,8 @@ base::DictValue Host::Info() {
   result.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
   result.Set("keepAlive", KeepAliveActive());
   result.Set("pageInFront", true);
+  result.Set("openedBy",
+             LinkSender(*base::CommandLine::ForCurrentProcess()));
   result.Set("capabilities",
              base::ListValue().Append(
                  ardia::desktop::kExtensionWindowsCapability));

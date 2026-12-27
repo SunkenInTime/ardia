@@ -1637,6 +1637,20 @@
       "detected": false
     },
     {
+      "id": "windows-second-launch:openedBy",
+      "source": "other-app",
+      "guard": "Windows GPUI app: the Ardia.exe a link starts names its parent process (NoteLinkSender) by file name and file description and hands both to the running Ardia on its command line. Another program can claim any name there, so the name only picks an Air Traffic rule, fills the list of recent apps and reaches approved link.opening hooks as the source they document; the link itself passes admit_incoming_url like every other link. A parent that started after its child is a reused process id and names no app, and neither do Ardia itself and the programs that open links for others (AppThatSent). An empty name is no sender (url_sender).",
+      "checks": [
+        "engine/windows/src/ardia/win/link_sender.cc#NoteLinkSender",
+        "engine/windows/src/ardia/win/link_sender_policy.h#AppThatSent",
+        "engine/windows/tests/link_sender_policy_test.cc#AppThatSent",
+        "crates/engine/src/bridge_event.rs#fn url_sender(",
+        "crates/engine/src/desktop.rs#a_relaunch_names_the_app_its_links_came_from",
+        "crates/app/src/links.rs#pub fn admit_incoming_url("
+      ],
+      "detected": false
+    },
+    {
       "id": "windows-webui-relaunch:openUrls",
       "source": "other-app",
       "guard": "Windows WebUI host (--ardia-shell=webui): a second launch of Ardia hands its command-line arguments to the running browser (WebUIRelaunched); WebUIRelaunchUrls keeps only arguments that parse as valid URLs (a relative file path is fixed up against the caller's folder first) whose scheme is http, https or file, each at most 32 KiB and at most 64 of them (RelaunchUrlAccepted); the registry queues them and delivers them only as ArdiaShell onOpenURLs to the most recently active browser window that is not private, not a utility window, not closing, and whose live shell document called ArdiaShell.listenForOpenURLs for its current renderer generation (DeliverOpenUrls, OpenUrlsListening); engine/windows/tests/webui_window_policy_test.cc runs the hostile corpus through the scheme and size rules",

@@ -1343,15 +1343,7 @@ impl AppCoordinator {
                 mut activation,
                 pointer,
             } => {
-                if let Some(sender) = sender {
-                    crate::link_sources::remember(
-                        &urls,
-                        &state::air_traffic::LinkSource {
-                            bundle_id: sender.bundle_id,
-                            app_name: sender.app_name,
-                        },
-                    );
-                }
+                crate::link_sources::remember_sender(&urls, sender);
                 let len = urls.len();
                 let id = self.new_link_batch();
                 let front_incognito = crate::links::front_incognito(&self.store.snapshot());

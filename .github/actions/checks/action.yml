@@ -150,6 +150,7 @@ runs:
         launch_cc page-theme-cc engine/windows/tests/page_theme_test.cc "$RUNNER_TEMP/page_theme_test"
         launch_cc launch-features-cc engine/windows/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
         launch_cc start-failure-cc engine/windows/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
+        launch_cc link-sender-policy-cc engine/windows/tests/link_sender_policy_test.cc "$RUNNER_TEMP/link_sender_policy_test"
         launch start-settled-test python3 -m unittest discover -s engine/windows/tests -p test_start_settled.py
         launch_cc start-settled-cc engine/windows/tests/start_settled_test.cc "$RUNNER_TEMP/start_settled_test"
         launch_cc cli-control-file-policy-cc engine/windows/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"

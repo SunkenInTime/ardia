@@ -32,13 +32,10 @@
       "title": "Air Traffic Control link routing",
       "core": "browsing",
       "macos": "shared",
-      "windows": "tracked:#13148",
+      "windows": "shared",
       "linux": "tracked:#13148",
       "iphone": "shared",
-      "android": "shared",
-      "needs": [
-        "stub:app.link_sources#current_sender"
-      ]
+      "android": "shared"
     },
     "auto-archive-tabs": {
       "title": "Auto-archive inactive tabs",
