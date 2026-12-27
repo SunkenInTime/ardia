@@ -74,6 +74,8 @@ mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
 mod drag_frame_tests;
+#[allow(missing_docs, clippy::missing_safety_doc)]
+mod external_surface;
 mod frame_shown;
 #[cfg(test)]
 mod input_frame_tests;
@@ -88,6 +90,10 @@ mod visual_effect;
 
 pub use a11y::A11ySubtreeBuilder;
 pub use control_click::ControlClick;
+pub use external_surface::{
+    DmaBufPlane, ExternalSurface, ExternalSurfaceFrame, ExternalSurfaceHandle, ExternalSurfaceSlot,
+    ExternalSurfaceView, PlatformExternalSurface,
+};
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
 use native_view::NativeViewState;
@@ -6131,6 +6137,11 @@ impl Window {
     pub fn modifiers(&self) -> Modifiers {
         crate::fast::dependencies::read_keys(self);
         self.modifiers
+    }
+
+    #[allow(missing_docs)]
+    pub fn live_modifiers(&self) -> Modifiers {
+        self.platform_window.live_modifiers()
     }
 
     #[allow(missing_docs)]

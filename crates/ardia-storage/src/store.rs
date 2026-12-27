@@ -13,16 +13,6 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const BOOT_META: [&str; 7] = [
-    "version",
-    "focusedWindowId",
-    "windowOrder",
-    "profileOrder",
-    "lastProfileId",
-    "settings",
-    "settingsMeta",
-];
-
 const BOOT_META_SQL: &str = "('version','focusedWindowId','windowOrder','profileOrder','lastProfileId','settings','settingsMeta')";
 
 #[derive(Clone, Debug, PartialEq)]

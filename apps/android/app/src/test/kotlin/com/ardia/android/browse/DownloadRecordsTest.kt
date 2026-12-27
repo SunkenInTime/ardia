@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class DownloadRecordsTest {
-    private class Transfer(val name: String, val beforePublish: () -> Unit = {}) {
+    private class Transfer(val name: String, private var bytes: Int = 0, val announced: Long = 0L, val beforePublish: () -> Unit = {}) {
         val reading = CountDownLatch(1)
         val release = CountDownLatch(1)
 
@@ -42,7 +42,7 @@ class DownloadRecordsTest {
             override fun read(): Int {
                 reading.countDown()
                 release.await(10, TimeUnit.SECONDS)
-                return -1
+                return if (bytes-- > 0) 0 else -1
             }
         }
 
@@ -50,7 +50,7 @@ class DownloadRecordsTest {
             url = "https://files.example/$name",
             fileName = name,
             mimeType = "application/octet-stream",
-            contentLength = 0L,
+            contentLength = announced,
             userAgent = null,
             contentDisposition = null,
             referer = null,
@@ -234,6 +234,19 @@ class DownloadRecordsTest {
         }
         finishAnotherAfter(id)
         assertEquals(listOf(DownloadState.RUNNING, DownloadState.FINISHED), states("a.bin"))
+    }
+
+    @Test
+    fun aFinishedDownloadIsSavedWithTheSizeOfItsFile() {
+        for (announced in listOf(0L, 5L, 900L)) {
+            val transfer = Transfer("size-$announced.bin", bytes = 5, announced = announced)
+            start(transfer)
+            transfer.release.countDown()
+            waitUntil { states(transfer.name).size == 2 }
+            val done = saved.last()
+            assertEquals(DownloadState.FINISHED, done.state)
+            assertEquals("$announced", 5L to 5L, done.receivedBytes to done.expectedBytes)
+        }
     }
 
     @Test

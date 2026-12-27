@@ -1385,6 +1385,9 @@ impl AppCoordinator {
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
+            EngineEvent::MenuCommand { command, .. } if command == "terminateRepeated" => {
+                self.show_open_quit_question();
+            }
             EngineEvent::MenuCommand { command, arg } if command == "terminateUnanswered" => {
                 self.engine_quit_unanswered(arg.as_deref());
                 ardia_telemetry::counts::count("system_quits_unanswered");

@@ -167,6 +167,7 @@
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
@@ -9133,6 +9134,7 @@ void StartLinuxHost() {
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
   ardia::desktop::Platform().InstallLocationProvider();
+  if (StartIpcHost(base::BindOnce(&chrome::ExitIgnoreUnloadHandlers))) return;
   if (ardiacore::StartLinuxAppHost()) return;
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {

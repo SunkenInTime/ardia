@@ -3,7 +3,7 @@
 # Cheap static checks for the GPUI app, meant to finish in about a minute on a warm target dir:
 #   1. ast-grep pattern rules (scripts/lint-patterns.sh --test) and the render-reach pass (scripts/lint-render-reach.mjs)
 #   2. cargo clippy on our crates with the workspace lints, --all-targets, -D warnings (third_party is not linted)
-#   3. rustfmt --check on .rs files under crates/ changed since the last run, plus last run's failures (--all-files checks every file)
+#   3. rustfmt --check on .rs files under crates/ and third_party/ changed since the last run, plus last run's failures (--all-files checks every file)
 # Outside CI, on a Mac whose `xcrun -sdk macosx metal` fails, clippy adds `--features <dep>/runtime_shaders` for the crates
 # that build GPUI's Metal shaders (scripts/lib/runtime-shaders.sh, shared with gpui-checks.sh). GPUI_CHECKS_RUNTIME_SHADERS=1|0 forces it.
 # On a Mac outside CI, clippy also selects ardia-test-features, so it reuses what a workspace build or gpui-checks.sh compiled.
@@ -60,7 +60,7 @@ touch "$scratch/fmt-stamp-next"
 
 fmt_check() {
   local status=0
-  rustfmt --edition 2024 --check "$@" >"$scratch/fmt-output" 2>&1 || status=$?
+  rustfmt --edition 2024 --check -- "$@" >"$scratch/fmt-output" 2>&1 || status=$?
   cat "$scratch/fmt-output"
   sed -n 's|^Diff in \(.*\):[0-9]*:$|\1|p' "$scratch/fmt-output" | sed "s|^$root/||" | sort -u >"$fmt_failed"
   mv "$scratch/fmt-stamp-next" "$fmt_stamp"
@@ -69,9 +69,9 @@ fmt_check() {
 
 if [ "$fmt" -eq 1 ]; then
   if [ "$all_files" -eq 1 ]; then
-    git ls-files 'crates/*.rs' >"$scratch/fmt-files"
+    git ls-files --cached --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs' >"$scratch/fmt-files"
   else
-    { git diff --name-only HEAD -- 'crates/*.rs'; git ls-files --others --exclude-standard -- 'crates/*.rs'; } | sort -u >"$scratch/fmt-files"
+    { git diff --name-only HEAD -- 'crates/*.rs' 'third_party/*.rs'; git ls-files --others --exclude-standard -- 'crates/*.rs' 'third_party/*.rs'; } | sort -u >"$scratch/fmt-files"
   fi
   : >"$scratch/fmt-wanted"
   while IFS= read -r file; do

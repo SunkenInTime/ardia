@@ -164,6 +164,7 @@ pub const TAB_TOPIC_EVENTS: &[&str] = &[
     "popupBlocked",
     "unresponsive",
     "responsive",
+    "questionShown",
     "fullscreen",
     "tabInserted",
     "tabRemoved",
@@ -579,6 +580,7 @@ fn decode_tab_event(name: &str, tab: EngineTabId, event: &Value) -> Option<Engin
         },
         "unresponsive" => EngineEvent::Unresponsive { tab },
         "responsive" => EngineEvent::Responsive { tab },
+        "questionShown" => EngineEvent::PageQuestionShown { tab },
         "mediaAccess" => EngineEvent::MediaAccessChanged {
             tab,
             access: typed(event, "access")?,
@@ -755,6 +757,10 @@ mod tests {
     #[test]
     fn tab_events_decode_every_delegate_callback() {
         let cases = [
+            (
+                json!({"event": "questionShown", "tab": 1}),
+                EngineEvent::PageQuestionShown { tab: tab(1) },
+            ),
             (
                 json!({"event": "title", "tab": 1, "title": "Hi"}),
                 EngineEvent::TitleChanged {

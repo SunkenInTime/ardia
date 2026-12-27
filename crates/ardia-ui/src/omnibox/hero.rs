@@ -182,7 +182,9 @@ impl BrowserWindowView {
                 self.request_providers(window, cx);
                 Outcome::Stay
             }
-            InputEvent::Submit(SubmitKind::Alternate) if crate::platform::current(cx).is_mac() => {
+            InputEvent::Submit(SubmitKind::Alternate)
+                if crate::platform::capabilities(cx).command_return_opens_a_new_tab() =>
+            {
                 self.panel.enter(true, false, false, false, &engine, cx)
             }
             InputEvent::Submit(kind @ (SubmitKind::Plain | SubmitKind::Alternate)) => {

@@ -290,6 +290,7 @@ ARDIACORE_EXPORT
 - (void)tabDidChangeDiscarded:(ArdiaCoreTab*)tab;
 - (void)tabBecameUnresponsive:(ArdiaCoreTab*)tab;
 - (void)tabBecameResponsive:(ArdiaCoreTab*)tab;
+- (void)tabDidShowQuestion:(ArdiaCoreTab*)tab;
 - (void)tab:(ArdiaCoreTab*)tab didChangeMediaAccess:(NSDictionary<NSString*, NSNumber*>*)access;
 - (nullable NSArray<NSString*>*)tab:(ArdiaCoreTab*)tab
                   answerFileChooser:(NSDictionary<NSString*, id>*)chooser;

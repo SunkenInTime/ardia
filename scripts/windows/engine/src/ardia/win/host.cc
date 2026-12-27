@@ -880,7 +880,7 @@ void Host::Call(const std::string& verb,
     result = Ok();
   } else if (verb == "app.quit") {
     std::move(reply).Run(base::Value(Ok()));
-    QuitApp();
+    QuitAppAfterItAsked();
     return;
   } else {
     result = Error("unknown verb");

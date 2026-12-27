@@ -17,7 +17,10 @@
 # lint starts with the file and struct size rule of scripts/gpui-invariants.test.mjs, which takes seconds; in CI only the
 # Agent check runs it here, since a pull request's own checks run that whole file.
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
-# Linux and Windows run check, clippy and test; fmt and bundle run on macOS. On Windows the test groups
+# fmt checks every tracked or new .rs file, whatever --crates says: all workspace members, then the files cargo fmt can't
+# reach (crates outside the workspace, proofs, modules declared in a macro). packages/core-rs has its own check, and the
+# vendored PDF engine in extras/plugins/pdf-viewer/engine keeps its upstream format.
+# Linux and Windows run check, clippy and test; bundle runs on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # Outside CI, on a Mac whose `xcrun -sdk macosx metal` fails (Command Line Tools only, or no Metal Toolchain), check,
@@ -40,6 +43,31 @@ rust_inputs=(crates third_party/gpui Cargo.toml Cargo.lock rust-toolchain.toml r
 package_flags() {
   local name
   for name in "$@"; do printf -- '-p\n%s\n' "$name"; done
+}
+
+check_format() {
+  local scratch file status=0
+  scratch="$(mktemp -d "${TMPDIR:-/tmp}/gpui-fmt.XXXXXX")"
+  cargo fmt --check -- --verbose >"$scratch/log" 2>&1 || status=1
+  grep -Ev '^(Formatting|Spent|Using rustfmt config file) ' "$scratch/log" || true
+  sed -n "s|^Formatting $repo/||p" "$scratch/log" | sed -e :up -e 's|[^/][^/]*/\.\./||' -e 't up' | LC_ALL=C sort -u >"$scratch/reached"
+  git ls-files -z --cached --others --exclude-standard -- '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' | tr '\0' '\n' | LC_ALL=C sort -u >"$scratch/files"
+  LC_ALL=C comm -13 "$scratch/reached" "$scratch/files" >"$scratch/unreached"
+  while IFS= read -r file; do
+    if [ -f "$file" ]; then
+      cat <"$file" >"$scratch/source"
+    elif [[ "$(git --literal-pathspecs ls-files -t -- "$file")" == "S "* ]]; then
+      git cat-file blob ":$file" >"$scratch/source"
+    else
+      continue
+    fi
+    rustfmt --edition 2024 --check <"$scratch/source" >"$scratch/diff" 2>&1 || echo "rustfmt failed on $file" >>"$scratch/diff"
+    [ -s "$scratch/diff" ] || continue
+    SHOWN="$repo/$file" awk '{ at = index($0, "<stdin>"); if (at) $0 = substr($0, 1, at - 1) ENVIRON["SHOWN"] substr($0, at + 7); print }' "$scratch/diff"
+    status=1
+  done <"$scratch/unreached"
+  rm -rf "$scratch"
+  return $status
 }
 
 structure_rule="^Rust files stay within 600 production lines and structs within three bool fields$"
@@ -219,7 +247,7 @@ done
 for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
-    fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
+    fmt) check_format ;;
     check)
       set_shader_flags --workspace
       cargo check --locked --workspace --all-targets ${shader_flags[@]+"${shader_flags[@]}"}

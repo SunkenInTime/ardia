@@ -3424,7 +3424,7 @@ function sparseSelections(jobId, job) {
   let rules = null;
   let cone = true;
   for (const step of job.steps ?? []) {
-    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"]) {
+    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"] && !step.with.path) {
       rules = step.with["sparse-checkout"];
       cone = step.with["sparse-checkout-cone-mode"] !== false;
     }
@@ -4686,6 +4686,14 @@ test("gpui.yml runs a main push only on its pull request paths and every release
   }
   for (const path of ["crates/ardia-app/src/probe.rs", "crates/ardia-mobile-sync/tests/vectors/crypto.json", "third_party/gpui/gpui/src/probe.rs", "Cargo.lock", ".github/workflows/gpui.yml", "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py", "scripts/linux/linux_formats.py", "scripts/linux/rpm/ardia.repo", "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh"]) assert.ok(matched(triggers, path), `${path} starts gpui.yml`);
   for (const path of ["version.env", "apps/site/src/content/release-notes/0.0.0-nightly.1.md", "apps/phone/src/lib/probe.ts", "crates/ardia-mobile/src/lib.rs", "crates/ardia-mobile/resources/icon.png", "crates/ardia-mobile-store/src/lib.rs", "crates/ardia-uniffi-bindgen/src/main.rs", "scripts/linux/build-gpui.sh", "scripts/windows/make-installer.ps1", "scripts/windows/engine/accepted-patches.txt", "scripts/release/windows-installer.sh"]) assert.ok(!matched(triggers, path), `${path} leaves gpui.yml alone, and release preflight carries the run over`);
+  assert.ok(readFileSync(join(REPO, "scripts/gpui-checks.sh"), "utf8").includes("-- '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' |"), "the fmt step leaves out only what gpui.yml leaves out");
+  const mobileFormat = YAML.parse(workflow("mobile-core.yml")).jobs;
+  const mobileFiles = Object.values(mobileFormat).flatMap((job) => job.steps ?? []).find((step) => step.name === "Format").run.match(/git ls-files -z (.+) \| xargs -0 rustfmt --edition 2024 --check --$/m)[1];
+  const mobileTriggers = triggerPaths(workflow("mobile-core.yml"), "pull_request");
+  for (const path of [...tracked().filter((path) => path.endsWith(".rs")), "probe.rs", "scripts/format_probe.rs", "apps/site/probe.rs", "extras/plugins/probe/src/lib.rs"]) {
+    if (/^(packages\/core-rs|extras\/plugins\/pdf-viewer\/engine)\//.test(path) || matched(triggers, path)) continue;
+    assert.ok(mobileFiles.includes(`'${path.split("/").slice(0, 2).join("/")}/*.rs'`) && matched(mobileTriggers, path), `${path} starts no workflow that checks its format, so its drift would fail a later pull request`);
+  }
   const plannerCheck = spawnSync("python3", ["-IB", "-c", `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("gpui_plan", sys.argv[1])
@@ -6156,6 +6164,23 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   assert.equal(conv.filter, "blob:none");
 });
 
+test("every series-base cache key changes with every table the engine series check downloads from (#17932)", (t) => {
+  const folder = "~/.cache/ardia/series-base";
+  const tables = readdirSync(new URL("../engine/", import.meta.url)).filter((name) => /^series-.*\.tsv$/.test(name)).map((name) => `scripts/engine/${name}`);
+  assert.ok(tables.includes("scripts/engine/series-extensions.tsv") && tables.includes("scripts/engine/series-bases.tsv"));
+  const cached = readdirSync(new URL("../../.github/workflows/", import.meta.url)).filter((name) => name.endsWith(".yml")).flatMap((name) =>
+    Object.values(YAML.parse(workflow(name)).jobs ?? {}).flatMap(({ steps = [] }) =>
+      steps.filter((step) => step.uses?.startsWith("actions/cache") && String(step.with?.path).includes(folder)).map((step) => ({ name, step, steps }))));
+  assert.ok(cached.length >= 2, "engine-series.yml restores and saves the cache");
+  for (const { name, step, steps } of cached) {
+    const hashed = [...(step.with.key.match(/hashFiles\(([^)]*)\)/)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((match) => match[1]);
+    assert.deepEqual(tables.filter((table) => !hashed.includes(table)), [], `${name}: a file pinned in a table that the key leaves out is downloaded again on every run`);
+    const checkout = steps.find((other) => other.uses?.startsWith("actions/checkout@")).with;
+    assert.deepEqual(sparseSelection(t, () => checkout)(name, hashed), hashed, `${name}: hashFiles skips a file that isn't checked out`);
+    if (!step.uses.startsWith("actions/cache/save@")) assert.equal(step.with["restore-keys"], "series-base-", `${name}: a new key starts from the newest files`);
+  }
+});
+
 test("Linux dev packages default to compile-only while agent-check opts into runtime packages", (t) => {
   const script = repoFile("scripts/ci/gpui-linux-dev-packages.sh");
   assert.match(script, /--runtime\)/);
@@ -6678,7 +6703,7 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
   }
   const fmtClippy = jobs["core-linux"].steps.find((s) => s.name === "Format and Clippy");
   assert.ok(fmtClippy, "core-linux combines Format and Clippy");
-  assert.match(fmtClippy.run, /cargo fmt --check >"\$fmt_log" 2>&1 &/);
+  assert.match(fmtClippy.run, /\{ cargo fmt --check && git ls-files -z 'tests\/boringssl\/\*\.rs' \| xargs -0 rustfmt --edition 2021 --check --; \} >"\$fmt_log" 2>&1 &/, "tests/boringssl is a workspace of its own, which cargo fmt never opens");
   assert.match(fmtClippy.run, /cargo clippy --locked --all-targets --all-features -- -D warnings \|\| clippy_rc=\$\?/);
   assert.match(fmtClippy.run, /\[ "\$fmt_rc" -eq 0 \] \|\| exit "\$fmt_rc"/);
   assert.match(fmtClippy.run, /\[ "\$clippy_rc" -eq 0 \] \|\| exit "\$clippy_rc"/);
@@ -6978,9 +7003,33 @@ test("linux-update-verify restores core-rs rustup cache read-only and skips rust
   );
 });
 
+test("of all labels only full-ci starts linux.yml, and any other uses no runner", () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const started = (event, repository = "o/r") => {
+    const results = {};
+    const starts = (id) => {
+      if (id in results) return results[id] === "success";
+      const needs = Object.fromEntries([jobs[id].needs ?? []].flat().map((need) => [need, { result: (starts(need), results[need]), outputs: { run: "true", package_build: "true", arm64_build: "true", full: "true", main_thread_waits: "true" } }]));
+      const github = { event_name: "pull_request", repository: "o/r", event: { pull_request: { head: { repo: { full_name: repository } } }, ...event } };
+      const condition = String(jobs[id].if ?? "true").replace(/^\$\{\{|\}\}$/g, "");
+      const inputs = new Proxy({}, { get: () => "" });
+      const runs = new Function("github", "needs", "inputs", "cancelled", "always", `return ${condition}`)(github, needs, inputs, () => false, () => true);
+      results[id] = runs ? "success" : "skipped";
+      return Boolean(runs);
+    };
+    return Object.keys(jobs).filter(starts);
+  };
+  const pushed = started({ action: "synchronize" });
+  for (const job of ["identity", "gpui-x64", "gpui-arm64", "gpui-verify", "gpui-verify-arm64"]) assert.ok(pushed.includes(job), job);
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }), pushed, "full-ci starts what a push starts");
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }, "fork/r"), ["gate", ...pushed], "a fork's pull request still passes the vouch gate first");
+  for (const name of ["land", "vouch:trusted", "ui-approved", "ready", "bug", "run-ci", "full-ci-later"]) {
+    for (const repository of ["o/r", "fork/r"]) assert.deepEqual(started({ action: "labeled", label: { name } }, repository), [], `${name} from ${repository}`);
+  }
+});
+
 test("ignored label events on labeled desktop workflows use isolated concurrency groups and never replace Land results", () => {
   const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
-  assert.ok(!YAML.parse(workflow("linux.yml")).on.pull_request.types.includes("labeled"));
   const evalGroup = (file, action, labelName, id) => {
     const doc = YAML.parse(workflow(file));
     const github = {
@@ -6993,12 +7042,11 @@ test("ignored label events on labeled desktop workflows use isolated concurrency
     };
     return String(doc.concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => new Function("github", "inputs", `return ${expr}`)(github, {}));
   };
-  for (const file of ["gpui.yml", "windows.yml"]) {
+  for (const [file, starting, ignoredLabels] of [["gpui.yml", ["land", "full-ci"], ["bug"]], ["windows.yml", ["land", "full-ci"], ["bug"]], ["linux.yml", ["full-ci"], ["bug", "land"]]]) {
+    assert.ok(YAML.parse(workflow(file)).on.pull_request.types.includes("labeled"), `${file} hears about labels`);
     const active = evalGroup(file, "synchronize", null, 100);
-    const ignored = evalGroup(file, "labeled", "bug", 200);
-    const land = evalGroup(file, "labeled", "land", 300);
-    assert.notEqual(ignored, active, `${file} isolates unrelated labels from active PR concurrency`);
-    assert.equal(land, active, `${file} keeps land label in the active PR concurrency group`);
+    for (const label of ignoredLabels) assert.notEqual(evalGroup(file, "labeled", label, 200), active, `${file}: ${label} never cancels the run in progress`);
+    for (const label of starting) assert.equal(evalGroup(file, "labeled", label, 300), active, `${file}: ${label} replaces the run in progress`);
     const workflowName = YAML.parse(workflow(file)).name;
     const verdict = gate.evaluate({
       labels: ["vouch:trusted", gate.LAND],

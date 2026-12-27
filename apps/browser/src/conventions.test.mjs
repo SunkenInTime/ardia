@@ -25,6 +25,7 @@ import {
   swiftSkipMarkers,
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
+import { unusedScripts } from "../scripts/conventions/unusedScripts.mjs";
 
 const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
@@ -37,6 +38,7 @@ const ENGINE_ENV_READS = {
     "std::string EnvironmentThatOpensTheProfile(base::Environment& env) {",
     "std::unique_ptr<base::Environment> env = base::Environment::Create();",
   ],
+  "engine/chromium/src/chrome/browser/ardia/ac_ipc_host.cc": ["std::unique_ptr<base::Environment> env = base::Environment::Create();"],
   "engine/chromium/src/chrome/browser/ardia/ac_scripts_policy.cc": ['if (const char* home = getenv("HOME")) {'],
 };
 
@@ -1713,6 +1715,34 @@ if (ARGS.includes("--expired")) {
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
+  });
+  test("something names every script, so a script nothing runs or documents is deleted or written down", () => {
+    const sample = {
+      "scripts/called.sh": "",
+      "scripts/imported_helper.py": "",
+      "scripts/runner.py": "from imported_helper import go\n",
+      "scripts/documented.mjs": "",
+      "scripts/orphan.mjs": "usage: node scripts/orphan.mjs\n",
+      "scripts/orphan.test.sh": "",
+      "scripts/linux/test_runner.py": "import runner\n",
+      "scripts/gpui-invariants/one.mjs": "",
+      ".github/workflows/a.yml": "run: scripts/called.sh\n",
+      "spec/a.md": "`scripts/documented.mjs`, and not-orphan.mjs or orphan.mjs-old\n",
+    };
+    const unusedIn = (files) => unusedScripts(Object.keys(files), (path) => files[path]);
+    assert.deepEqual(unusedIn(sample), ["scripts/orphan.mjs"]);
+    assert.deepEqual(unusedIn({ ...sample, "README.md": "Run `scripts/orphan.mjs`." }), []);
+    assert.deepEqual(unusedIn({ ...sample, "spec/a.md": "" }), ["scripts/documented.mjs", "scripts/orphan.mjs"]);
+    const twins = { "scripts/a/tool.sh": "usage: tool.sh, or scripts/a/tool.sh\n", "scripts/b/tool.sh": "" };
+    const twinsWith = (path, text) => unusedIn({ ...twins, [path]: text });
+    assert.deepEqual(twinsWith("README.md", "Run `scripts/a/tool.sh`."), ["scripts/b/tool.sh"], "a path names one of two scripts that share a file name");
+    assert.deepEqual(twinsWith("README.md", "Run a/tool.sh, not other/tool.sh."), ["scripts/b/tool.sh"]);
+    assert.deepEqual(twinsWith("scripts/b/run.test.sh", "./tool.sh; tool.sh"), ["scripts/a/tool.sh"], "a script's neighbour comes first");
+    assert.deepEqual(twinsWith("scripts/c/run.test.sh", '"$here/../b/tool.sh"'), ["scripts/a/tool.sh"]);
+    assert.deepEqual(twinsWith("scripts/c/run.test.sh", '"$root/scripts/a/tool.sh"'), ["scripts/b/tool.sh"]);
+    assert.deepEqual(twinsWith("scripts/c/run.test.sh", '"$here/tool.sh"'), [], "a folder known only at run time could be either");
+    const files = [...new Set(git(["ls-files", "-z"]).toString().split("\0"))].filter((path) => path && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
+    assert.deepEqual(unusedScripts(files, (path) => readFileSync(REPO + path, "utf8")), [], "nothing in the repository names these: delete them, or say in a guide or README when to run them");
   });
   test("NOTICE names existing repository paths, a wrapped one included", () => {
     const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];

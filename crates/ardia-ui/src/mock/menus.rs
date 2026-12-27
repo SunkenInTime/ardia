@@ -17,7 +17,7 @@ pub(super) struct Menus {
 impl MockUiHost {
     #[cfg(feature = "preview")]
     pub fn enable_preview_popups(&self) {
-        self.recorded.lock().menus.preview_popups = crate::platform::Platform::current().is_mac();
+        self.recorded.lock().menus.preview_popups = platform::SHOWS_POPUPS;
     }
 
     pub fn set_menu_pick(&self, pick: Option<Option<String>>) {

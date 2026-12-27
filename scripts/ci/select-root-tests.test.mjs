@@ -337,6 +337,17 @@ test("a pull request that changes a file any root test names runs that test", ()
   assert.deepEqual(gaps, []);
 });
 
+test("a pull request that changes a root test or one of its checks runs this contract", () => {
+  const checks = globSync("scripts/gpui-invariants/*.mjs").map((file) => file.replace(/\\/g, "/"));
+  assert.ok(checks.includes("scripts/gpui-invariants/plugin-watch-short-reads.mjs"));
+  const picks = (file) => {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    return full || globs.includes(CONTRACT_TEST);
+  };
+  assert.deepEqual([...rootTests(), ...checks, "scripts/gpui-invariants/new.mjs"].filter((file) => !picks(file)), []);
+  assert.ok(!picks("scripts/gpui-checks.sh") && !picks("crates/ardia-ui/src/lib.rs"));
+});
+
 function scannedFiles(source, tracked) {
   const corpus = source.match(/const corpusPaths = tracked\(([^)]*)\)\s*\.filter\(\(path\) => \/(.+?)\/\.test\(path\)/);
   const appKit = source.match(/"ls-files", "-z", "--", ((?:"\*\.\w+",?\s*)+)\]/);

@@ -6,7 +6,7 @@ the first two in about a minute on a warm target dir; the third runs inside debu
 ```sh
 scripts/check-fast.sh              # pattern rules, render reach, clippy, rustfmt on files changed since the last run
 scripts/check-fast.sh --no-clippy  # the pattern layers only (a few seconds)
-scripts/check-fast.sh --all-files  # rustfmt every .rs file under crates/, not only changed ones
+scripts/check-fast.sh --all-files  # rustfmt every .rs file under crates/ and third_party/, not only changed ones
 scripts/lint-patterns.sh           # the ast-grep rules alone, after their own snippet tests
 node scripts/lint-render-reach.mjs # main-thread code that can reach a blocking call
 ```

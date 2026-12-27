@@ -249,6 +249,7 @@ impl AppCoordinator {
             let Some(server) = self.take_control_server() else {
                 return true;
             };
+            server.stop_accepting();
             let server = ManuallyDrop::new(server);
             let mut stops = Stops::new();
             stops.stop_on_a_thread("ardia-control-stop", move || {

@@ -162,6 +162,41 @@ fn scans_run_on_the_worker_and_stopping_never_waits_for_one() {
     assert!(hot.tracked().is_empty());
 }
 
+#[test]
+fn a_quit_counts_a_scan_as_running_until_it_has_ended() {
+    for in_time in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        plugin(data.path(), json!({}));
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let manager = manager(data.path(), config.path(), &engine, false);
+        started(&manager, PLUGIN);
+        let (entered, inside) = channel();
+        let gate = Arc::new(Gate {
+            closed: Mutex::new(true),
+            opened: Condvar::new(),
+            blocking: Mutex::new(true),
+            entered: Mutex::new(Some(entered)),
+        });
+        let hot = HotReloader::build(&manager, true, gate.scanner());
+        manager.install_hot(Arc::clone(&hot));
+        hot.track(vec![tracked(&manager, PLUGIN)]);
+        inside.recv_timeout(WAIT).expect("the scan starts");
+        if in_time {
+            gate.open();
+        }
+        let limit = if in_time {
+            WAIT
+        } else {
+            Duration::from_millis(300)
+        };
+        let closed = manager.shutdown_by(Instant::now() + limit);
+        assert_eq!(closed.ended, in_time);
+        gate.open();
+        assert!(hot.idle(WAIT));
+    }
+}
+
 const WHOLE: &str = "whole";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -510,4 +545,74 @@ fn an_extension_works_however_its_folder_is_spelled() {
             manager.shutdown();
         }
     }
+}
+
+#[test]
+fn a_page_style_inside_an_extension_is_refreshed_with_it() {
+    for declared in ["ext/page.css", "Ext/page.css"] {
+        for first_look_done in [false, true] {
+            let case = format!("{declared}, first look done: {first_look_done}");
+            let data = tempfile::tempdir().unwrap();
+            let config = tempfile::tempdir().unwrap();
+            let engine = FakeEngine::with_profiles(&["Default"]);
+            let manager = manager(data.path(), config.path(), &engine, false);
+            let dir = whole_plugin(data.path());
+            let style = dir.join("ext/page.css");
+            std::fs::write(&style, "body { color: red; }").unwrap();
+            if !dir.join(declared).exists() {
+                continue;
+            }
+            let manifest = whole_manifest("1.0.0").replace("page.css", declared);
+            std::fs::write(dir.join("plugin.json"), manifest).unwrap();
+            started(&manager, WHOLE);
+            let first = manager.running(WHOLE).unwrap();
+            let hot = first_look_done.then(|| watched(&manager));
+            std::fs::write(&style, "body { color: teal; }").unwrap();
+            let hot = hot.unwrap_or_else(|| watched(&manager));
+            if first_look_done {
+                let plan = hot.rescan(WHOLE).expect(&case);
+                assert_eq!(apply(&manager, WHOLE, &plan), Ok(()), "{case}");
+            }
+            assert!(manager.settle_extensions(WAIT), "{case}");
+            let shown = manager.pillars(WHOLE).unwrap().scripts.lock().styles[0]
+                .css
+                .clone();
+            let copy = copied(data.path()).with_file_name("page.css");
+            let copy = std::fs::read_to_string(copy).unwrap();
+            assert!(shown.contains("teal"), "{case}: the page has {shown}");
+            assert!(copy.contains("teal"), "{case}: the extension has {copy}");
+            assert!(Arc::ptr_eq(&first, &manager.running(WHOLE).unwrap()));
+            manager.shutdown();
+        }
+    }
+}
+
+#[test]
+fn an_edit_is_noticed_after_the_extension_was_renamed_only_in_case() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    let dir = whole_plugin(data.path());
+    declare_extension(&dir, ".ext", ".ext");
+    started(&manager, WHOLE);
+    let hot = watched(&manager);
+    std::fs::rename(dir.join(".ext"), dir.join(".Ext")).unwrap();
+    if !dir.join(".ext").exists() {
+        manager.shutdown();
+        return;
+    }
+    let plan = hot.rescan(WHOLE).expect("the rename is seen");
+    assert_eq!(apply(&manager, WHOLE, &plan), Ok(()));
+    hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
+    assert!(manager.settle_extensions(WAIT));
+    std::fs::write(dir.join(".Ext/icon.png"), "second").unwrap();
+    let plan = hot.rescan(WHOLE).expect("the edit is seen");
+    assert!(!plan.restarts_runtime());
+    assert_eq!(apply(&manager, WHOLE, &plan), Ok(()));
+    assert!(manager.settle_extensions(WAIT));
+    let icon = copied(data.path()).with_file_name("icon.png");
+    assert_eq!(std::fs::read_to_string(icon).unwrap(), "second");
+    manager.shutdown();
 }

@@ -73,11 +73,9 @@ impl Stroke {
                 "cmd" | "command" | "super" | "meta" | "win" | "platform" => mods.command = true,
                 "fn" | "function" => mods.function = true,
                 "mod" | "secondary" => {
-                    if ardia_state::platform::Platform::current().is_mac() {
-                        mods.command = true
-                    } else {
-                        mods.control = true
-                    }
+                    let main = super::primary_modifiers();
+                    mods.command |= main.platform;
+                    mods.control |= main.control;
                 }
                 _ => return Err(KeymapError::Invalid(clip_invalid(text))),
             }
@@ -161,13 +159,13 @@ pub enum ReservedKey {
 }
 
 pub fn safe_mode_stroke() -> Stroke {
-    let mac = ardia_state::shortcuts::Platform::current().is_mac();
+    let main = super::primary_modifiers();
     Stroke {
         mods: Modifiers {
-            control: !mac,
+            control: main.control,
             option: true,
             shift: true,
-            command: mac,
+            command: main.platform,
             function: false,
         },
         key: "r".to_owned(),
@@ -1098,6 +1096,23 @@ mod tests {
             press(&mut higher_chord, "g", &[], now),
             vec![KeyOutcome::Pending]
         );
+    }
+
+    #[test]
+    fn mod_and_safe_mode_hold_command_on_macos_and_control_elsewhere() {
+        let (main, safe_mode) = if ardia_state::platform::Platform::current().is_mac() {
+            ("cmd+k", "alt+shift+cmd+r")
+        } else {
+            ("ctrl+k", "ctrl+alt+shift+r")
+        };
+        for keys in ["mod+k", "secondary+k"] {
+            assert_eq!(Stroke::parse(keys).unwrap().to_string(), main, "{keys}");
+        }
+        assert_eq!(
+            Stroke::parse("mod+ctrl+cmd+k").unwrap().to_string(),
+            "ctrl+cmd+k"
+        );
+        assert_eq!(safe_mode_stroke().to_string(), safe_mode);
     }
 
     #[test]

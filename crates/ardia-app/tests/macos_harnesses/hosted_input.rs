@@ -86,6 +86,7 @@ mod macos {
 
     fn window_server_layer(window: &AnyObject) -> Result<i64, String> {
         unsafe {
+            let _: () = msg_send![class!(CATransaction), flush];
             let number: isize = msg_send![window, windowNumber];
             let id = u32::try_from(number).map_err(|_| format!("its number is {number}"))?;
             let list = CGWindowListCopyWindowInfo(1 << 3, id);
@@ -1492,6 +1493,16 @@ mod macos {
         Ok(())
     }
 
+    fn the_window_server_lists_a_window_as_soon_as_it_is_shown() -> Result<(), String> {
+        let host = host_window(class!(NSWindow));
+        unsafe {
+            let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
+        }
+        let shown: Bool = unsafe { msg_send![&*host, isVisible] };
+        ensure(shown.as_bool(), "the window is shown")?;
+        window_server_layer(&host).map(drop)
+    }
+
     fn a_check_that_fails_leaves_no_window_behind() -> Result<(), String> {
         ensure(shown_windows() == 0, "the earlier checks hid their windows")?;
         let fails = || -> Result<(), String> {
@@ -1575,7 +1586,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 14] = [
+        let checks: [(&str, Check); 15] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1615,6 +1626,10 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
+            ),
+            (
+                "the window server lists a window as soon as it is shown",
+                the_window_server_lists_a_window_as_soon_as_it_is_shown,
             ),
             (
                 "a check that fails leaves no window behind",

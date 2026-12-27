@@ -33,7 +33,10 @@ struct StoreEnv {
     stalled: AtomicBool,
     held_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     held_change: AtomicBool,
+    holds_next_update: Arc<Mutex<Option<UpdateHold>>>,
 }
+
+type UpdateHold = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 
 impl StoreEnv {
     fn hold_if_stalled(&self) {
@@ -65,9 +68,15 @@ impl V3Env for StoreEnv {
 
     fn watch_updates(&self, changed: super::env::UpdateWatcher) -> Option<Guard> {
         self.watches.fetch_add(1, Ordering::SeqCst);
+        let holds = Arc::clone(&self.holds_next_update);
         let subscription = self.store.subscribe(
             ardia_state::Interest::Topics(ardia_state::Topics::ALL),
             move |update| {
+                let hold = holds.lock().take();
+                if let Some((began, finish)) = hold {
+                    let _ = began.send(());
+                    let _ = finish.recv();
+                }
                 changed(super::env::StateUpdate {
                     state: Arc::clone(&update.state),
                     history_deleted_profiles: update.changes.history_deleted_profiles.clone(),
@@ -184,6 +193,7 @@ impl World {
             stalled: AtomicBool::new(false),
             held_until: Mutex::new(None),
             held_change: AtomicBool::new(false),
+            holds_next_update: Arc::default(),
         });
         let sink = Arc::new(Recorded::default());
         let data = tempfile::tempdir().unwrap();
@@ -1458,6 +1468,52 @@ fn closing_says_when_a_save_still_runs_at_the_limit() {
     drop(saving);
     assert!(!answer.unwrap().ended);
     assert!(world.manager.shutdown_by(Instant::now() + WAIT).ended);
+}
+
+#[test]
+fn closing_counts_an_update_that_is_already_on_its_way_and_saves_what_it_adds() {
+    for in_time in [false, true] {
+        let world = World::new();
+        let (inside, began) = std::sync::mpsc::channel();
+        let (finish, finishing) = std::sync::mpsc::channel::<()>();
+        world.manager.shutdown();
+        let manager = Manager::new(
+            ManagerConfig::isolated(world.data.path(), world.config.path(), true),
+            world.env.clone(),
+            world.sink.clone(),
+        );
+        *world.env.holds_next_update.lock() = Some((inside, finishing));
+        let store = Arc::clone(world.host.store());
+        let before = manager.journal().latest_cursor();
+        let tab = world.active();
+        let updating = std::thread::spawn(move || {
+            let update = PageUpdate {
+                title: Some("Late".to_owned()),
+                ..PageUpdate::default()
+            };
+            store.dispatch(Action::UpdatePage { tab, update }).unwrap();
+        });
+        began.recv_timeout(WAIT).unwrap();
+        let quitting = Arc::clone(&manager);
+        let limit = if in_time {
+            WAIT
+        } else {
+            Duration::from_millis(300)
+        };
+        let closing = std::thread::spawn(move || quitting.shutdown_by(Instant::now() + limit));
+        if in_time {
+            finish.send(()).unwrap();
+        }
+        assert_eq!(closing.join().unwrap().ended, in_time);
+        drop(finish);
+        updating.join().unwrap();
+        let journal = manager.journal();
+        assert!(journal.latest_cursor() > before, "the update was recorded");
+        if in_time {
+            let saved = super::event_journal::EventJournal::open(world.data.path(), true);
+            assert_eq!(saved.latest_cursor(), journal.latest_cursor());
+        }
+    }
 }
 
 #[test]

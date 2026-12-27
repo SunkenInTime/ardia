@@ -123,6 +123,12 @@ ardia_sources = [
   "ac_favicon_touch_throttle.h",
   "ac_favicons.cc",
   "ac_history.cc",
+  "ac_ipc_frame.cc",
+  "ac_ipc_frame.h",
+  "ac_ipc_host.cc",
+  "ac_ipc_host.h",
+  "ac_ipc_router.cc",
+  "ac_ipc_router.h",
   "ac_load_signals.h",
   "ac_memory.cc",
   "ac_memory_saver.cc",
@@ -178,9 +184,14 @@ if (is_mac) {
   ]
 }
 
+if (is_win) {
+  ardia_sources += [ "ac_ipc_pipe_win.h" ]
+}
+
 if (!is_win) {
   ardia_sources += [
     "ac_extension_grants.cc",
+    "ac_ipc_channel.h",
     "ac_local_storage.cc",
     "ac_native_hosts.h",
     "ac_passwords_page.cc",

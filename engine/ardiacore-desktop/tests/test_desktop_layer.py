@@ -65,11 +65,11 @@ class DesktopLayerTests(unittest.TestCase):
         self.assertNotIn('ToggleDevToolsWindow(', calls)
         self.assertIn('tools->CloseWindow();', calls)
 
-    def test_one_class_takes_chromiums_only_page_question_observer(self):
+    def test_one_class_in_each_engine_takes_chromiums_only_page_question_observer(self):
         takers = [path.name for root in (REPO / 'engine', REPO / 'scripts/windows/engine/src')
                   for path in root.rglob('*') if path.suffix in ('.cc', '.h', '.mm')
                   and re.search(r'public (javascript_dialogs::)?AppModalDialogObserver\b', path.read_text())]
-        self.assertEqual(['ac_desktop_tab_observer.cc'], takers)
+        self.assertEqual(['ac_desktop_tab_observer.cc', 'ac_tab_bridge.mm'], sorted(takers))
 
     def test_every_source_is_built_exactly_once(self):
         listed = gn_sources((DESKTOP / 'BUILD.gn').read_text())
@@ -1806,6 +1806,12 @@ std::unique_ptr<ScopedKeepAlive>& KeepAlive() {
 void Emit(std::string_view, base::DictValue payload) { emitted.push_back(payload.event); }
 void ClearExiting() { exiting_marked = false; }
 
+namespace ardia {
+bool app_asked_about_downloads = false;
+void SetLinuxQuitAsksAboutDownloads(bool asks) { app_asked_about_downloads = asks; }
+bool LinuxQuitAsksAboutDownloads() { return app_asked_about_downloads; }
+}
+
 namespace ardia::desktop {
 struct CommittedQuitWatch {
   CommittedQuitState Read(bool host_asks_about_downloads) const {
@@ -1900,6 +1906,18 @@ int main() {
   assert(exits_ignoring_unload == 3);
 
   for (bool asked : reads_asked) assert(!asked);
+  dialog_waiting = false;
+  trying_to_quit = true;
+  blocking_downloads = 2;
+  ardia::SetLinuxQuitAsksAboutDownloads(true);
+  WatchQuitCancelled();
+  Tick(kTicksToBound - 1);
+  assert(exits_ignoring_unload == 3 && reads_asked.back());
+  Tick(1);
+  assert(exits_ignoring_unload == 4);
+  trying_to_quit = false;
+  Tick(1);
+  assert(!ardia::LinuxQuitAsksAboutDownloads());
   std::printf("windows quit watch passed\\n");
   return 0;
 }
@@ -1926,7 +1944,7 @@ class CommittedQuitStallTests(unittest.TestCase):
             self.build_and_run(scratch, 'quit_stall_test', ['-O1'])
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
-    def test_windows_waits_out_its_native_downloads_prompt_and_ends_a_stalled_quit(self):
+    def test_windows_waits_for_chromiums_downloads_question_unless_the_app_asked(self):
         win = (WIN / 'main.cc').read_text()
         start = win.index('constexpr base::TimeDelta kQuitCheckEvery =')
         end = win.index('\n}\n\nvoid QuitApp() {', start)
@@ -1941,6 +1959,13 @@ class CommittedQuitStallTests(unittest.TestCase):
             ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn('windows quit watch passed', ran.stdout)
+
+    def test_the_linux_app_host_leaves_the_downloads_question_to_the_app(self):
+        linux = (LINUX / 'ac_linux_app_host.cc').read_text()
+        hosts = linux.count('g_ardia_linux_hosts_normal_windows = true;')
+        self.assertGreater(hosts, 0)
+        self.assertEqual(linux.count('ardia::SetLinuxQuitAsksAboutDownloads(true);'), hosts,
+                         "Chromium's own downloads prompt can't be seen here, and the quit waits for it")
 
     def test_both_hosts_bound_their_committed_quit_and_drop_it_when_the_quit_ends(self):
         linux = (LINUX / 'ac_linux_app_host.cc').read_text()
@@ -1967,11 +1992,17 @@ class CommittedQuitStallTests(unittest.TestCase):
             body = linux[linux.index(name):]
             self.assertIn('StopWatchingCommittedQuit();', body[:body.index('\n  }\n')], name)
         watch = win[win.index('void WatchQuitCancelled() {'):]
-        self.assertIn('QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));', watch[:watch.index('\n}\n')])
-        self.assertIn('constexpr bool kWindowsAsksAboutDownloadsItself = false;', win)
+        self.assertIn('QuitStall().Commit(QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()));', watch[:watch.index('\n}\n')])
+        asks = 'ardia::SetLinuxQuitAsksAboutDownloads(true);'
+        sources = [path.read_text() for path in WIN.rglob('*.cc')]
+        self.assertEqual(sum(source.count(asks) for source in sources), 1)
+        self.assertIn(asks + '\n  QuitApp();', win[win.index('void QuitAppAfterItAsked() {'):])
+        self.assertEqual(sum(source.count('QuitAppAfterItAsked') for source in sources), 2,
+                         'only the app itself may quit without the engine asking about downloads')
+        self.assertRegex((WIN / 'host.cc').read_text(), r'verb == "app\.quit"\) \{\s*[^}]*?QuitAppAfterItAsked\(\);')
         still = win[win.index('void CheckQuitStillGoing() {'):]
         still = still[:still.index('\n}\n')]
-        self.assertRegex(still, r'QuitStall\(\)\.Advance\(elapsed_ms,\s*QuitWatch\(\)->Read\(kWindowsAsksAboutDownloadsItself\)\)')
+        self.assertRegex(still, r'QuitStall\(\)\.Advance\(\s*elapsed_ms,\s*QuitWatch\(\)->Read\(ardia::LinuxQuitAsksAboutDownloads\(\)\)\)')
         self.assertIn('chrome::ExitIgnoreUnloadHandlers();', still)
         cancelled = win[win.index('void QuitWasCancelled() {'):]
         self.assertIn('QuitStall().Stop();', cancelled[:cancelled.index('\n}\n')])
@@ -3606,6 +3637,20 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         page = page[:page.index('\n  }\n')]
         self.assertIn('browser->GetTabStripModel()->empty()', page)
         self.assertIn('return NewPage(parent, profile);', page)
+
+    def test_a_closing_window_keeps_its_tabs_until_they_are_gone(self):
+        text = self.patch
+        forget = text[text.index('+  void Forget(uint64_t app_window) {'):]
+        forget = forget[:forget.index('\n+  }\n+\n')]
+        self.assertIn('leaving_[tab] = {place, contents->second};', forget)
+        for keyed_by_handle in ('closing_.erase(app_window)', 'std::erase_if(window_ids_', 'std::erase_if(placed_in_'):
+            self.assertIn(keyed_by_handle, forget)
+        self.assertGreater(forget.index('Invalidate();'), forget.index('app_windows_.erase(app_window);'))
+        refresh = text[text.index('+  void Refresh() {'):text.index('+  void ScheduleRefresh(')]
+        self.assertLess(refresh.index('policy::KeepClosingWindows(announced_, leaving_tabs, after);'),
+                        refresh.index('policy::Diff(announced_, after, arrived_);'))
+        removed = text[text.index('ardia_closing ='):]
+        self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
 
     def test_window_bounds_are_dips_on_the_screen(self):
         bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]

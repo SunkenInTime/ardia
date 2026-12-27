@@ -477,7 +477,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                     == ardia_state::settings::AddressBarButtons::Always;
                 let actions_hovered = crate::window::hover_hold::address_field_buttons_hovered(c);
                 let extras = empty_field_buttons(
-                    ardia_state::shortcuts::Platform::current(),
+                    crate::platform::PlatformProfile::current().platform,
                     c.state.settings.show_bookmarks,
                 );
                 let has_accessories =

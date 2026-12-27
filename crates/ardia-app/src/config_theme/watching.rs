@@ -1,8 +1,10 @@
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::{ConfigTheme, ThemeName};
 use crate::folder_watch::FolderWatcher;
+use crate::quit_stops::Stops;
 
 #[derive(Default)]
 pub(super) enum Watch {
@@ -79,10 +81,25 @@ impl ConfigTheme {
         }
     }
 
+    fn stop_watching(&self) -> UsedWatcher {
+        match std::mem::replace(&mut *self.watch.lock(), Watch::Stopped) {
+            Watch::Live(watcher) => Some(watcher),
+            Watch::Idle | Watch::Stopped => None,
+        }
+    }
+
     pub fn stop(&self) {
-        let watch = std::mem::replace(&mut *self.watch.lock(), Watch::Stopped);
-        if let Watch::Live(watcher) = watch {
+        if let Some(watcher) = self.stop_watching() {
             watcher.stop_by(Instant::now());
+        }
+    }
+
+    pub(super) fn stop_for_quit(&self, stops: &mut Stops) {
+        if let Some(watcher) = self.stop_watching() {
+            let watcher = ManuallyDrop::new(watcher);
+            stops.stop_on_a_thread("ardia-theme-unwatch", move || {
+                ManuallyDrop::into_inner(watcher).stop()
+            });
         }
     }
 }

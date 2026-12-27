@@ -15,10 +15,12 @@
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
+#include "ardia/linux/ac_linux_close_hooks.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
 #include "ardia/win/api.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
@@ -218,6 +220,7 @@ void AddDiskCacheSizeSwitch(base::CommandLine* command_line) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
+    "ardia-out-of-process-engine",
     "auto-open-devtools-for-tabs",
     "custom-devtools-frontend",
     "devtools-flags",
@@ -545,7 +548,7 @@ void ShowStartFailureAndQuit(const std::wstring& reason,
 
 void FailStart(const std::wstring& reason,
                const std::wstring& advice = start_failure::kInstallAgain) {
-  MarkStartSettled();
+  MarkStartSettledBeforeQuit();
   LOG(ERROR) << "Ardia: the app did not start: " << base::WideToUTF8(reason);
   WriteLaunchLog("app start failed: " + base::WideToUTF8(reason));
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -683,11 +686,15 @@ class MainParts : public ChromeBrowserMainExtraParts {
     ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     WatchEngineEvents();
+    if (ardia::StartIpcHost(base::BindOnce(&QuitApp))) {
+      MarkStartSettledOnWorker();
+      return;
+    }
     if (!StartApp()) {
       return;
     }
     base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE, base::BindOnce(&MarkStartSettled),
+        FROM_HERE, base::BindOnce(&MarkStartSettledOnWorker),
         base::Seconds(kStartSettlesAfterSeconds));
     const std::wstring recovered = GuardFacts().recovered_to;
     if (!recovered.empty()) {
@@ -1007,7 +1014,8 @@ void BeforeChromeMain() {
     return;
   }
   if (command_line->HasSwitch(kHeadlessSwitch) ||
-      !install_static::ReactNativeAppLibraryBesideExe()) {
+      (!ardiacore::OutOfProcessEngine() &&
+       !install_static::ReactNativeAppLibraryBesideExe())) {
     return;
   }
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
@@ -1078,8 +1086,6 @@ std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
   return *watch;
 }
 
-constexpr bool kWindowsAsksAboutDownloadsItself = false;
-
 base::TimeTicks& QuitStallChecked() {
   static base::TimeTicks checked;
   return checked;
@@ -1090,6 +1096,7 @@ void QuitWasCancelled() {
     return;
   }
   QuitPending() = false;
+  ardia::SetLinuxQuitAsksAboutDownloads(false);
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
@@ -1118,8 +1125,9 @@ void CheckQuitStillGoing() {
   const int64_t elapsed_ms =
       (now - std::exchange(QuitStallChecked(), now)).InMilliseconds();
   if (!QuitWatch() ||
-      !QuitStall().Advance(elapsed_ms,
-                           QuitWatch()->Read(kWindowsAsksAboutDownloadsItself))) {
+      !QuitStall().Advance(
+          elapsed_ms,
+          QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()))) {
     return;
   }
   QuitWatch().reset();
@@ -1139,7 +1147,7 @@ void WatchQuitCancelled() {
   QuitPending() = true;
   QuitStallChecked() = base::TimeTicks::Now();
   QuitWatch() = std::make_unique<ardia::desktop::CommittedQuitWatch>();
-  QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));
+  QuitStall().Commit(QuitWatch()->Read(ardia::LinuxQuitAsksAboutDownloads()));
   QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
                               base::BindRepeating(&CheckQuitStillGoing));
 }
@@ -1148,11 +1156,16 @@ void WatchQuitCancelled() {
 
 void QuitApp() {
   MarkExiting();
-  MarkStartSettled();
+  MarkStartSettledBeforeQuit();
   WatchQuitCancelled();
   KeepAlive().reset();
   ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   chrome::CloseAllBrowsersAndQuit();
+}
+
+void QuitAppAfterItAsked() {
+  ardia::SetLinuxQuitAsksAboutDownloads(true);
+  QuitApp();
 }
 
 void QuitAppWithExitCode(int exit_code) {

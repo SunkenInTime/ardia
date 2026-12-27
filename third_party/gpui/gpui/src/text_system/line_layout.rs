@@ -143,8 +143,11 @@ impl LineLayout {
         let mut right_runs = Vec::new();
 
         for run in &self.runs {
-            let (left_glyphs, right_glyphs): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) =
-                run.glyphs.iter().cloned().partition(|g| g.index < byte_index);
+            let (left_glyphs, right_glyphs): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) = run
+                .glyphs
+                .iter()
+                .cloned()
+                .partition(|g| g.index < byte_index);
 
             if !left_glyphs.is_empty() {
                 left_runs.push(ShapedRun {

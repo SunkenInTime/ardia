@@ -567,6 +567,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    ardia::SetLinuxQuitAsksAboutDownloads(true);
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
@@ -643,6 +644,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_frame_view = &CreateLinuxHostedFrameView;
     g_ardia_linux_before_shutdown = &StopLinuxAppHost;
     g_ardia_linux_defer_quit = []() { return TheHost().DeferQuitIfAsked(); };
+    ardia::SetLinuxQuitAsksAboutDownloads(true);
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
@@ -1685,6 +1687,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     std::optional<PagePlacement> placement;
     gfx::RoundedCornersF corners;
     uint64_t placement_seq = 0;
+    bool placement_shown_now = false;
     uint64_t focus_generation = 0;
     std::unique_ptr<ardia::LinuxExtensionKeybindings> extension_keybindings;
   };
@@ -2882,11 +2885,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
          whole("clipHeight")});
     const uint64_t seq =
         ParseDecimalUint64(StringArg(args, "seq")).value_or(0);
+    const bool shown_now = args.FindBool("now").value_or(false);
     if (HostedExtensionView* extension_view =
             view ? ExtensionViewWithSurface(*view) : nullptr) {
       return placement ? PlaceExtensionView(*extension_view, *placement,
                                             PageCornersArg(args, *placement),
-                                            seq, window_handle)
+                                            seq, shown_now, window_handle)
                        : ErrorDict("bad arguments");
     }
     Browser* browser = view ? HostedBrowserWithSurface(*view) : nullptr;
@@ -2902,6 +2906,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted.placement = placement;
     hosted.corners = PageCornersArg(args, *placement);
     hosted.placement_seq = seq;
+    hosted.placement_shown_now = shown_now;
     if (!WaylandPageAttachedTo(browser, window_handle)) {
       return ErrorDict("the page is not attached to this window yet");
     }
@@ -2923,7 +2928,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!PlaceWaylandPage(
             browser, window_handle,
             gfx::Rect(anchor_x, anchor_y, placement.width, placement.height),
-            clip, hosted.placement_seq)) {
+            clip, hosted.placement_seq, hosted.placement_shown_now)) {
       return false;
     }
     linux_app::RoundWaylandPage(
@@ -3609,6 +3614,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                      const PagePlacement& placement,
                                      const gfx::RoundedCornersF& corners,
                                      uint64_t seq,
+                                     bool shown_now,
                                      uint64_t window_handle) {
     if (window_handle == 0 || hosted.parent != window_handle) {
       return ErrorDict("the extension view belongs to another window");
@@ -3622,7 +3628,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
             gfx::Rect(anchor_x, anchor_y, placement.width, placement.height),
             gfx::Rect(placement.clip_x, placement.clip_y, placement.clip_width,
                       placement.clip_height),
-            seq)) {
+            seq, shown_now)) {
       return ErrorDict("the extension view could not be placed");
     }
     hosted.attached = true;

@@ -717,8 +717,25 @@ void SetAppDelegateAskingHost(id app, SEL cmd, id delegate) {
     NSLog(@"[ardia-engine] the new app delegate couldn't be made to ask Ardia before a system quit");
 }
 
+IMP gTerminate = nullptr;
+
+void TerminateReportingRepeats(id app, SEL cmd, id sender) {
+  const uint64_t asks = gTerminateAsks;
+  reinterpret_cast<void (*)(id, SEL, id)>(gTerminate)(app, cmd, sender);
+  if (gTerminateAsks == asks) Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRepeated"});
+}
+
+void InstallTerminateHook() {
+  if (!NSApp || gTerminate) return;
+  Class app = [NSApp class];
+  const SEL cmd = @selector(terminate:);
+  gTerminate = class_getMethodImplementation(app, cmd);
+  class_replaceMethod(app, cmd, reinterpret_cast<IMP>(TerminateReportingRepeats), "v@:@");
+}
+
 bool AskBeforeTerminating() {
   InstallReplyToTerminateHook();
+  InstallTerminateHook();
   if (!gSetAppDelegate) {
     Class app = [NSApp class];
     gSetAppDelegate = class_getMethodImplementation(app, @selector(setDelegate:));
@@ -2041,6 +2058,10 @@ static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
 
 - (void)tabBecameResponsive:(ArdiaCoreTab *)tab {
   Emit(@{@"event" : @"responsive", @"tab" : @(TabIdent(tab))});
+}
+
+- (void)tabDidShowQuestion:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"questionShown", @"tab" : @(TabIdent(tab))});
 }
 
 - (void)tab:(ArdiaCoreTab *)tab didChangeMediaAccess:(NSDictionary<NSString *, NSNumber *> *)access {

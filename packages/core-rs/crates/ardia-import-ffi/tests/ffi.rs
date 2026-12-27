@@ -1,3 +1,4 @@
+mod buffers;
 #[path = "../../ardia-import-core/tests/support/mod.rs"]
 mod support;
 
@@ -9,6 +10,7 @@ use ardia_import::{
     ardia_import_chromium_bookmarks, ardia_import_status, ARDIA_IMPORT_ABI_VERSION, ARDIA_IMPORT_MAX_INPUT_BYTES,
 };
 use ardia_import_core::{chromium_bookmarks, ProfileFile};
+use buffers::{bytes, take};
 use serde_json::{json, Value};
 
 const SIMPLE: &[u8] =
@@ -16,13 +18,6 @@ const SIMPLE: &[u8] =
 
 fn file(data: &Option<Vec<u8>>) -> ProfileFile<'_> {
     data.as_deref().map_or(ProfileFile::Missing, ProfileFile::Bytes)
-}
-
-fn bytes(data: &[u8]) -> ardia_import_bytes {
-    ardia_import_bytes {
-        ptr: data.as_ptr(),
-        len: data.len(),
-    }
 }
 
 fn call(
@@ -38,15 +33,6 @@ fn call(
         )
     };
     (status, unsafe { out.assume_init() })
-}
-
-fn take(mut buf: ardia_import_buf) -> Vec<u8> {
-    assert!(!buf.ptr.is_null() && buf.len > 0);
-    let copy = unsafe { std::slice::from_raw_parts(buf.ptr, buf.len) }.to_vec();
-    unsafe { ardia_import_buf_free(&mut buf) };
-    assert!(buf.ptr.is_null());
-    assert_eq!(buf.len, 0);
-    copy
 }
 
 fn error(status: ardia_import_status, buf: ardia_import_buf) -> (ardia_import_status, Value) {

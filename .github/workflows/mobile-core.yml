@@ -349,6 +349,7 @@ jobs:
         run: |
           read -ra crates <<< "$MOBILE_CRATES"
           cargo fmt --check "${crates[@]}"
+          git ls-files -z 'crates/ardia-mobile/*.rs' 'crates/ardia-mobile-store/*.rs' 'crates/ardia-uniffi-bindgen/*.rs' | xargs -0 rustfmt --edition 2024 --check --
       - name: Clippy
         run: |
           read -ra crates <<< "$MOBILE_CRATES"

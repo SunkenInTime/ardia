@@ -130,6 +130,11 @@ installers smoke tests the x64 app inside `Windows GPUI (x64 build)`, so `Window
 build and test what it changed. A job is skipped only when `identity` clearly answers `false`, and never in a release: without a
 clear answer it runs and fails.
 
+Adding `full-ci` to an open pull request that changes a file in `linux.yml`'s `paths` starts it again (#17704).
+For any other pull request, start it by hand twice, because one run covers one CPU:
+`gh workflow run linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
+and marking such a draft ready starts it anyway.
+
 Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
 the same head passed with the same scope. Every pull request run records that scope as a hash per job in a `Windows job scopes`
 notice on `identity`. The build number isn't part of it, since it changes with every commit on main. A build runs again whenever
@@ -138,6 +143,12 @@ old, from before a base change or without a readable notice don't count, and a f
 everything. A job that reads a new `needs.identity.outputs` value needs it in `JOBS` in that script
 (`windows-reuse.test.mjs` checks). `vouch.cjs` tells a fork's fully reused run from one its gate held back by `identity`,
 which succeeds only in the first, so keep that job running.
+
+`scripts/ci/linux-reuse.mjs` does the same for `full-ci` on `linux.yml`, with a `Linux job scopes` notice and a check per
+install suite (#17755). After a green run that already packaged everything, `full-ci` adds arm64 and the four other
+distros. Those installs wait for `linux-ci-bins-x64`, so `Linux GPUI (x64)` builds again, while the scripts, the verify jobs
+and the suites that passed don't run again. After a run without installers only the scripts are kept: its x64 build uses the
+runner's own glibc, so it can't stand in for one that other distros install. `linux-reuse.test.mjs` checks each job's scope.
 
 A manual `windows.yml` run without a version on a branch other than main cancels the one before it on that branch. Start one
 with `build=everything` if you need both the x64 and arm64 apps.

@@ -72,12 +72,12 @@ private fun viewing(resolver: ContentResolver, record: DownloadRecord, listed: L
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 
-private data class FoundFile(val uri: Uri, val name: String, val addedMs: Long)
+private data class FoundFile(val uri: Uri, val name: String, val addedMs: Long, val bytes: Long?)
 
 private val numbered = Regex("^(.*) \\(\\d+\\)(\\.[^.]*)?$")
 
 private fun locate(resolver: ContentResolver, record: DownloadRecord, listed: List<DownloadRecord>): Uri? = runCatching {
-    fun mine(files: List<FoundFile>) = savedFile(record, listed, files.map { StoredFile(it.name, it.addedMs) })?.let { files[it.toInt()].uri }
+    fun mine(files: List<FoundFile>) = savedFile(record, listed, files.map { StoredFile(it.name, it.addedMs, it.bytes) })?.let { files[it.toInt()].uri }
     mine(savedFiles(resolver, "${MediaStore.MediaColumns.DISPLAY_NAME} = ?", arrayOf(record.fileName)))
         ?: mine(savedFiles(resolver, null, null).filter { it.isCalled(record.fileName) })
 }.getOrNull()
@@ -90,11 +90,11 @@ private fun FoundFile.isCalled(saved: String): Boolean {
 
 private fun savedFiles(resolver: ContentResolver, selection: String?, arguments: Array<String>?): List<FoundFile> {
     val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_ADDED)
+    val columns = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE)
     return resolver.query(collection, columns, selection, arguments, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                add(FoundFile(ContentUris.withAppendedId(collection, cursor.getLong(0)), cursor.getString(1).orEmpty(), cursor.getLong(2) * 1000))
+                add(FoundFile(ContentUris.withAppendedId(collection, cursor.getLong(0)), cursor.getString(1).orEmpty(), cursor.getLong(2) * 1000, if (cursor.isNull(3)) null else cursor.getLong(3)))
             }
         }
     }.orEmpty()

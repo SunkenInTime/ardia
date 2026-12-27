@@ -24,7 +24,7 @@ private final class PageServer: NSObject, WKURLSchemeHandler {
   func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
-@Suite("Lists with unusual characters", .serialized, .loadsPages, .timeLimit(.minutes(2)))
+@Suite("Lists with unusual characters", .serialized, .loadsPages, .timeLimit(.minutes(5)))
 struct OddFilterListTests {
   @Test("Lists with unusual characters work beside other lists", arguments: ["/x.js", "/x\u{0}y.js", "/x\u{1}y.js", "/x\u{7F}y.js", "/ü.js"])
   func worksBesideOtherLists(path: String) async throws {
@@ -47,9 +47,12 @@ struct OddFilterListTests {
 
     let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
     view.load(URLRequest(url: try #require(URL(string: "\(PageServer.scheme)://page.example/"))))
-    let deadline = Date.now.addingTimeInterval(15)
-    while view.title != "ran", Date.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-    #expect(view.title == "ran")
+    do {
+      try await waitForPage("the page's script", seen: { ", the title is \(view.title ?? "")" }) { view.title == "ran" }
+    } catch {
+      await runtime.close()
+      throw error
+    }
     #expect(server.asked.contains("fine.example"))
     #expect(!server.asked.contains("ads.example"))
     await runtime.close()

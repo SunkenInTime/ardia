@@ -103,7 +103,11 @@ fn may_copy_screenshot_with_capture(
 }
 
 pub fn may_copy_screenshot(state: &BrowserState, tab: &TabId) -> bool {
-    may_copy_screenshot_on(ardia_state::platform::Platform::current(), state, tab)
+    may_copy_screenshot_on(
+        ardia_state::platform::PlatformProfile::current().platform,
+        state,
+        tab,
+    )
 }
 
 pub fn may_copy_screenshot_on(

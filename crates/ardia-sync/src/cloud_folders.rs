@@ -3,6 +3,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::vault;
+use platform::normalized_dedup_key;
+
+#[cfg_attr(unix, path = "cloud_folders/unix.rs")]
+#[cfg_attr(windows, path = "cloud_folders/windows.rs")]
+pub(crate) mod platform;
 
 const DROPBOX_INFO_LIMIT: u64 = 64 * 1024;
 const MAX_CANDIDATE_PATH_BYTES: usize = 4096;
@@ -10,7 +15,8 @@ const MAX_CANDIDATE_PATH_BYTES: usize = 4096;
 fn drivefs_roots(configured: Vec<PathBuf>, default_mount: PathBuf) -> Vec<PathBuf> {
     let mut roots = configured;
     roots.retain(|root| may_be_dir(root));
-    if !roots.iter().any(|root| vault::is_dir(root)) && vault::is_dir(&default_mount) {
+    let listed = roots.iter().any(|root| std::fs::read_dir(root).is_ok());
+    if !listed && vault::is_dir(&default_mount) {
         roots.push(default_mount);
     }
     roots
@@ -153,150 +159,11 @@ pub(crate) fn validated_cloud_root(raw: &str) -> Option<PathBuf> {
     .then_some(path)
 }
 
-fn normalized_dedup_key(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if cfg!(windows) {
-        text.replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
-    } else {
-        text.trim_end_matches('/').to_owned()
-    }
-}
-
 pub(crate) fn is_inside(folder: &Path, root: &Path) -> bool {
     let (folder, root) = (normalized_dedup_key(folder), normalized_dedup_key(root));
     folder
         .strip_prefix(&root)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
-}
-
-#[cfg(windows)]
-pub(crate) fn discover_windows_candidates() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    let mut push = |raw: PathBuf| {
-        if let Some(valid) = validated_cloud_root(&raw.to_string_lossy()) {
-            candidates.push(valid);
-        }
-    };
-
-    if let Ok(accounts) =
-        windows_registry::CURRENT_USER.open(r"Software\Microsoft\OneDrive\Accounts")
-        && let Ok(subkeys) = accounts.keys()
-    {
-        let mut names: Vec<String> = subkeys.collect();
-        names.sort_by(|a, b| {
-            let a_personal = a.eq_ignore_ascii_case("Personal");
-            let b_personal = b.eq_ignore_ascii_case("Personal");
-            b_personal.cmp(&a_personal).then_with(|| a.cmp(b))
-        });
-        for account in names {
-            if let Ok(key) = accounts.open(&account)
-                && let Ok(folder) = key.get_string("UserFolder")
-            {
-                push(PathBuf::from(folder));
-            }
-        }
-    }
-    if let Some(skydrive) = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_SkyDrive) {
-        push(skydrive);
-    }
-
-    if let Some(folder) = crate::host::icloud_drive_from_registry() {
-        push(folder);
-    }
-    let mut drivefs_found = false;
-    let mut drivefs_configured = Vec::new();
-    for (hive, subkey, value) in [
-        (
-            windows_registry::LOCAL_MACHINE,
-            r"Software\Policies\Google\DriveFS",
-            "DefaultMountPoint",
-        ),
-        (
-            windows_registry::CURRENT_USER,
-            r"Software\Google\DriveFS",
-            "DefaultMountPoint",
-        ),
-        (
-            windows_registry::LOCAL_MACHINE,
-            r"Software\Google\DriveFS",
-            "DefaultMountPoint",
-        ),
-        (
-            windows_registry::CURRENT_USER,
-            r"Software\Google\DriveFS\Share",
-            "MountPoint",
-        ),
-    ] {
-        if let Ok(key) = hive.open(subkey) {
-            drivefs_found = true;
-            if let Ok(mount) = key.get_string(value) {
-                drivefs_configured.extend(google_drive_mount_candidates(&mount));
-            }
-        }
-    }
-    if drivefs_found {
-        for root in drivefs_roots(drivefs_configured, PathBuf::from(r"G:\My Drive")) {
-            push(root);
-        }
-    }
-    if let Some(profile) = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Profile) {
-        for name in ["iCloudDrive", "Dropbox", "Google Drive"] {
-            let dir = profile.join(name);
-            if name == "Google Drive" {
-                let my_drive = dir.join("My Drive");
-                if may_be_dir(&my_drive) {
-                    push(my_drive);
-                }
-            }
-            if may_be_dir(&dir) {
-                push(dir);
-            }
-        }
-    }
-    for folder_id in [
-        &windows_sys::Win32::UI::Shell::FOLDERID_RoamingAppData,
-        &windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData,
-    ] {
-        if let Some(app_data) = known_folder(folder_id) {
-            for root in read_dropbox_info_roots(&app_data.join("Dropbox").join("info.json")) {
-                push(root);
-            }
-        }
-    }
-    candidates
-}
-
-#[cfg(windows)]
-pub(crate) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::System::Com::CoTaskMemFree;
-    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
-
-    let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();
-    let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
-    if hr < 0 || raw.is_null() {
-        return None;
-    }
-    let path = unsafe {
-        let mut len = 0usize;
-        while *raw.add(len) != 0 && len < MAX_CANDIDATE_PATH_BYTES {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(raw, len);
-        let value = PathBuf::from(OsString::from_wide(slice));
-        CoTaskMemFree(raw.cast());
-        value
-    };
-    (!path.as_os_str().is_empty()).then_some(path)
-}
-
-#[cfg(windows)]
-pub(crate) fn default_windows_sync_folder() -> Option<PathBuf> {
-    let candidates = discover_windows_candidates();
-    pick_default_sync_folder(&candidates, vault::has_sync_data)
 }
 
 #[cfg(test)]
@@ -358,6 +225,60 @@ mod tests {
                 assert_eq!(pick(root, false), ours(&empty), "{root:?}, flip {flip}");
             }
         }
+    }
+
+    #[cfg(unix)]
+    fn unlisted(folder: &Path) -> impl FnOnce() + use<> {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = folder.to_path_buf();
+        let allow = move |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o311);
+        move || allow(0o755)
+    }
+
+    #[cfg(windows)]
+    fn unlisted(folder: &Path) -> impl FnOnce() + use<> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder)
+            .unwrap();
+        move || drop(held)
+    }
+
+    #[test]
+    fn a_google_drive_mount_that_cant_be_listed_never_hides_the_usual_one() {
+        use ardia_state::sync_engine::sync_core::SyncKeys;
+        let tmp = tempfile::tempdir().unwrap();
+        let [locked, usual, set] =
+            ["H", "G", "I"].map(|drive| tmp.path().join(drive).join("My Drive"));
+        for mount in [&locked, &usual, &set] {
+            std::fs::create_dir_all(mount).unwrap();
+        }
+        let roots = |configured: &[&PathBuf]| {
+            drivefs_roots(configured.iter().copied().cloned().collect(), usual.clone())
+        };
+        let pick = || pick_default_sync_folder(&roots(&[&locked]), vault::has_sync_data);
+        assert_eq!(roots(&[&locked]), std::slice::from_ref(&locked));
+        let list_again = unlisted(&locked);
+        if cfg!(unix) && std::fs::read_dir(&locked).is_ok() {
+            return list_again();
+        }
+        let (alone, beside_a_good_one) = (roots(&[&locked]), roots(&[&locked, &set]));
+        let without_data = pick();
+        let synced = usual.join(vault::FOLDER_NAME);
+        std::fs::create_dir_all(synced.join(SyncKeys::new(&[7; 32]).chain_tag())).unwrap();
+        let with_data = pick();
+        list_again();
+        assert_eq!(alone, [locked.clone(), usual.clone()]);
+        assert_eq!(beside_a_good_one, [locked.clone(), set]);
+        assert_eq!(without_data, Some(locked.join(vault::FOLDER_NAME)));
+        assert_eq!(with_data, Some(synced));
     }
 
     #[test]

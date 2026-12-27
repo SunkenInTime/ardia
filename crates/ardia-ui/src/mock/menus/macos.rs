@@ -3,6 +3,8 @@ use gpui::{Bounds, Pixels};
 
 use crate::host::NativeMenuItem;
 
+pub(in crate::mock) const SHOWS_POPUPS: bool = true;
+
 pub(in crate::mock) fn show_popup(
     items: Vec<NativeMenuItem>,
     bounds: Bounds<Pixels>,

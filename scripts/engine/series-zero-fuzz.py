@@ -53,9 +53,9 @@ packer = importlib.import_module("series-base-pack")
 
 DEFAULT_REPO = os.environ.get("ARDIA_SERIES_BASE_REPO", "ardia-browser/ardia")
 REPACK = "re-run scripts/engine/series-base-pack.py on the builder (spec/engine/build.md, \"The series base archive\")"
-FETCH_ATTEMPTS = 4
-FETCH_BACKOFF_BASE = 1.0
-FETCH_BACKOFF_CAP = 15.0
+FETCH_ATTEMPTS = 7
+FETCH_BACKOFF_BASE = 2.0
+FETCH_BACKOFF_CAP = 60.0
 FETCH_RETRY_CODES = {408, 429}
 SLEEP = time.sleep
 

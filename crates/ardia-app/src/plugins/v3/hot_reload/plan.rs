@@ -60,28 +60,43 @@ fn extension_of(relative: &str) -> Option<String> {
     (!stem.is_empty()).then(|| extension.to_ascii_lowercase())
 }
 
+fn page_assets(manifest: &ManifestV3) -> impl Iterator<Item = &str> {
+    let contributions = &manifest.contributions;
+    let styles = contributions.styles.iter().flat_map(|decl| &decl.css);
+    let scripts = contributions.scripts.iter().flat_map(|decl| &decl.js);
+    styles.chain(scripts).map(|path| tidy(path))
+}
+
+fn extension_with<'a>(manifest: &'a ManifestV3, relative: &str) -> Option<&'a str> {
+    let extensions = &manifest.contributions.extensions;
+    let decl = extensions.iter().find(|decl| {
+        beneath(relative, &decl.stored_as).is_some_and(|rest| rest.is_empty() || !hidden(rest))
+    })?;
+    Some(&decl.name)
+}
+
+fn respelled(manifest: &ManifestV3, relative: &str, changed: &[String]) -> bool {
+    changed.iter().any(|other| {
+        let other = tidy(other);
+        other != relative
+            && other.eq_ignore_ascii_case(relative)
+            && extension_with(manifest, other).is_none()
+    })
+}
+
 pub fn classify(manifest: &ManifestV3, relative: &str) -> Change {
     let relative = tidy(relative);
     if relative == MANIFEST_FILE {
         return Change::Manifest;
     }
-    let contributions = &manifest.contributions;
-    let extension = contributions
-        .extensions
-        .iter()
-        .find_map(|decl| Some((decl, beneath(relative, &decl.stored_as)?)));
-    let page_asset = contributions
-        .styles
-        .iter()
-        .flat_map(|decl| decl.css.iter())
-        .chain(contributions.scripts.iter().flat_map(|decl| decl.js.iter()))
-        .any(|path| tidy(path) == relative);
-    match extension {
-        Some((_, rest)) if !rest.is_empty() && hidden(rest) => return Change::Ignored,
-        Some((decl, _)) => return Change::Extension(decl.name.clone()),
-        None if page_asset => return Change::PageAssets,
-        None if hidden(relative) => return Change::Ignored,
-        None => {}
+    if let Some(name) = extension_with(manifest, relative) {
+        return Change::Extension(name.to_owned());
+    }
+    if page_assets(manifest).any(|path| path == relative) {
+        return Change::PageAssets;
+    }
+    if hidden(relative) {
+        return Change::Ignored;
     }
     match extension_of(relative).as_deref() {
         Some("css") => Change::PageAssets,
@@ -98,7 +113,11 @@ pub fn plan(manifest: &ManifestV3, changed: &[String]) -> Plan {
             Change::Runtime => plan.runtime = true,
             Change::PageAssets => plan.page_assets = true,
             Change::Extension(name) => {
+                let relative = tidy(relative);
                 plan.extensions.insert(name);
+                plan.page_assets |=
+                    page_assets(manifest).any(|path| path.eq_ignore_ascii_case(relative));
+                plan.manifest |= respelled(manifest, relative, changed);
             }
             Change::Ignored => continue,
         }
@@ -172,6 +191,40 @@ mod tests {
         assert_eq!(plan.files, vec!["styles/page.css", "ext/content.js"]);
         assert!(super::plan(&manifest, &["notes.txt".to_owned()]).is_empty());
         assert!(super::plan(&manifest, &["src/panel.tsx".to_owned()]).restarts_runtime());
+    }
+
+    #[test]
+    fn a_page_asset_inside_an_extension_refreshes_both() {
+        let mut manifest = kitchen_sink();
+        manifest.contributions.styles[0].css = vec!["Ext/page.css".into()];
+        manifest.contributions.scripts[0].js = vec!["ext/.page/inject.js".into()];
+        for (file, page_assets, extension) in [
+            ("ext/page.css", true, true),
+            ("ext/other.css", false, true),
+            ("ext/.page/inject.js", true, false),
+            ("ext/.page/other.js", false, false),
+        ] {
+            let plan = plan(&manifest, &[file.to_owned()]);
+            let found = (plan.page_assets, plan.extensions.contains("companion"));
+            assert_eq!(found, (page_assets, extension), "{file}");
+            assert!(!plan.restarts_runtime(), "{file}");
+        }
+    }
+
+    #[test]
+    fn an_extension_renamed_only_in_case_is_looked_up_again() {
+        let mut manifest = kitchen_sink();
+        for (stored_as, changed, again) in [
+            (".Ext", [".Ext/icon.png", ".ext/icon.png"], true),
+            ("Tool.crx", ["Tool.crx", "tool.crx"], true),
+            (".Ext", [".Ext/Icon.png", ".Ext/icon.png"], false),
+            (".Ext", [".Ext/icon.png", ".ext/other.png"], false),
+            (".Ext", [".ext/Icon.png", ".ext/icon.png"], false),
+        ] {
+            manifest.contributions.extensions[0].stored_as = stored_as.into();
+            let plan = plan(&manifest, &changed.map(str::to_owned));
+            assert_eq!(plan.restarts_runtime(), again, "{changed:?}");
+        }
     }
 
     #[test]

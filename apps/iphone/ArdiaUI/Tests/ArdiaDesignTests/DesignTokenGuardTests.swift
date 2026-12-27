@@ -77,6 +77,13 @@ nonisolated struct DesignTokenGuardTests {
     #expect(offenders.isEmpty, "Unexpected raw color literals in: \(offenders.joined(separator: ", "))")
   }
 
+  @Test func `an alert with a default button drops the Space's tint`() throws {
+    let marked = try Self.sourceFiles().filter { $0.text.contains(".keyboardShortcut(.defaultAction)") }
+    #expect(!marked.isEmpty)
+    let tinted = marked.filter { !$0.text.contains(".tint(nil)") }.map(\.relativePath)
+    #expect(tinted.isEmpty, "iOS draws the default button blue and its text in the tint: \(tinted.joined(separator: ", "))")
+  }
+
   @Test func `no hardcoded token corner radii outside ArdiaDesign`() throws {
     let files = try Self.sourceFiles()
     #expect(!files.isEmpty)

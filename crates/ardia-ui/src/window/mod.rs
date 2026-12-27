@@ -70,6 +70,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, point, px, size,
 };
 
+use crate::platform::{PlatformCapabilities, PlatformProfile};
 use crate::window::browser_window::BrowserWindowView;
 
 pub const DEFAULT_SIZE: [f32; 2] = [1280.0, 820.0];
@@ -223,11 +224,11 @@ pub fn looks_active_in(window: &gpui::Window, cx: &App) -> bool {
 }
 
 pub const fn chrome_background() -> WindowBackgroundAppearance {
-    crate::platform::chrome_background_for(ardia_state::platform::Platform::current())
+    crate::platform::current_chrome_background()
 }
 
 pub const fn floating_kind() -> gpui::WindowKind {
-    floating_kind_on(ardia_state::shortcuts::Platform::current())
+    crate::platform::current_floating_kind()
 }
 
 pub const fn floating_kind_on(platform: ardia_state::shortcuts::Platform) -> gpui::WindowKind {
@@ -260,7 +261,7 @@ pub const fn little_ardia_kind_on(
 
 pub fn offers_keep_on_top_button(cx: &App) -> bool {
     offers_keep_on_top_button_on(
-        ardia_state::shortcuts::Platform::current(),
+        PlatformProfile::current().platform,
         cx.compositor_name() == WAYLAND_COMPOSITOR,
     )
 }
@@ -269,10 +270,7 @@ pub const fn offers_keep_on_top_button_on(
     platform: ardia_state::shortcuts::Platform,
     wayland: bool,
 ) -> bool {
-    match platform {
-        ardia_state::shortcuts::Platform::Mac | ardia_state::shortcuts::Platform::Windows => true,
-        ardia_state::shortcuts::Platform::Linux => !wayland,
-    }
+    PlatformCapabilities::for_os(platform).keeps_windows_on_top(wayland)
 }
 
 pub fn window_options(spec: WindowSpec) -> WindowOptions {

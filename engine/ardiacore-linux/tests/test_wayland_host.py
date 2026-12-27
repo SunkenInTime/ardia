@@ -205,7 +205,7 @@ class WaylandHostTests(unittest.TestCase):
         for signature in ('bool PlaceWaylandPage(', 'bool PlaceWaylandNative('):
             body = source[source.index(signature):]
             body = body[:body.index('\n}\n')]
-            self.assertIn('ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame);', body, signature)
+            self.assertIn('ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame,', body, signature)
             self.assertNotIn('SetBoundsInPixels(', body, signature)
             self.assertNotIn('scale', body, signature)
         geometry = patched_function(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
@@ -337,8 +337,24 @@ int main() {
         clip = patched_function(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc', 'void WaylandHostedWindow::ClipRootSurface(')
         self.assertIn('const bool matches_held = held && buffer_size_px == expected_commit_size_px_;', clip)
         self.assertIn('if (held && !matches_held) {\n      clip = applied_clip_dip_;', clip)
-        self.assertIn('const gfx::Rect visible = gfx::IntersectRects(clip, gfx::Rect(size_dip));', clip)
-        self.assertNotIn('IntersectRects(clip_dip_', clip)
+        self.assertIn('visible.Intersect(clip);', clip)
+        self.assertNotIn('Intersect(clip_dip_', clip)
+
+    def test_a_page_never_shows_more_than_the_size_its_window_has_now(self):
+        text = PATCH.read_text()
+        cc = 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc'
+        functions = '\n'.join(patched_function(text, cc, signature) for signature in (
+            'void WaylandHostedWindow::ShowAtSizeNow(', 'void WaylandHostedWindow::CropShownBuffer(',
+            'void WaylandHostedWindow::ExpectCommit(', 'void WaylandHostedWindow::NoteCommitted(',
+            'void WaylandHostedWindow::ClipRootSurface('))
+        reapply = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
+        fixture = (ROOT / 'tests/fixtures/hosted_page_crop.cc').read_text()
+        source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions)
+        self.assertNotIn('PATCHED_', source)
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / 'hosted_page_crop.cc'
+            path.write_text(source)
+            self.assertEqual(compile_and_run(self, 'hosted-page-crop', [path]), 'ok\n')
 
     def test_chrome_links_one_wayland_util_through_the_shared_library(self):
         gn = added_lines(PATCH.read_text(), 'third_party/wayland/BUILD.gn')

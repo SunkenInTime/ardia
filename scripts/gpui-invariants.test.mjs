@@ -4779,7 +4779,9 @@ test("Wayland external links forward the launch token to the routed surface", ()
 test("the Wayland smoke gets its keyboard acknowledgement only after GPUI dispatches modifiers to the focused window", () => {
   const source = withoutComments(read(waylandClient));
   const modifiers = source.slice(source.indexOf("wl_keyboard::Event::Modifiers"), source.indexOf("wl_keyboard::Event::Key {"));
-  assert.match(modifiers, /update_keyboard_modifiers\([\s\S]*if let Some\(focused_window\) = focused_window \{\s*focused_window\.handle_input\(input\);\s*log::debug!\(target: "gpui_wayland_keyboard", "focused keyboard received modifiers"\);/);
+  assert.match(modifiers, /state\.keymap\.set_modifiers\([\s\S]*this\.handle_modifiers_changed\(\);/);
+  assert.match(functionBody(source, "handle_modifiers_changed"), /if let Some\(focused_window\) = focused_window \{\s*focused_window\.handle_input\(input\);\s*log::debug!\(target: "gpui_wayland_keyboard", "focused keyboard received modifiers"\);/);
+  assert.equal(source.match(/"focused keyboard received modifiers"/g).length, 1);
 });
 
 function sharedSeatDeviceBreaks(source) {
@@ -7309,7 +7311,7 @@ test("typed text reaches a suggestion endpoint only as a SuggestRequest", () => 
   assert.deepEqual(callers, [`${app}/ntp_extras.rs`], "one function talks to the engine's suggestion service");
   assert.match(production(read(callers[0])), /pub fn fetch_search_suggestions\(\s*&self,\s*profile: &ProfileId,\s*request: SuggestRequest,/);
   const type = production(read("crates/ardia-omnibox/src/suggest_request.rs"));
-  assert.match(type, /pub struct SuggestRequest\(String\);/, "the address stays private to the module that checks it");
+  assert.match(type, /pub struct SuggestRequest \{\s*url: String,\s*cookies: bool,\s*\}/, "the address, and whether cookies go with it, stay private to the module that checks it");
   assert.doesNotMatch(type, /pub(?:\([^)]*\))?\s+fn new\b|impl\s+(?:From|FromStr|TryFrom|Deserialize)/, "nothing outside the module builds one from an address");
   assert.doesNotMatch(type, /\bDeserialize\b/);
 });
@@ -7404,7 +7406,7 @@ test("nothing between the engine and the first window waits for the control pipe
   assert.doesNotMatch(decide, /save_launch|\.save\(|schedule_under/, "deciding on Safe Mode writes nothing");
   const start = plugins.split("pub fn start_in_background(")[1]?.split("\n}\n")[0] ?? "";
   assert.match(start, /thread_under\([\s\S]*if !begin_launch\(&manager, decision\) \{\s*return;\s*\}\s*manager\.start\(\)/, "the launch is saved on the start thread, before any plugin starts");
-  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("pub fn shutdown_by(")[1]?.split("\n    }\n")[0] ?? "";
+  const shutdown = production(read(`${app}/plugins/v3/manager_ops.rs`)).split("fn close_by(")[1]?.split("\n    }\n")[0] ?? "";
   assert.match(shutdown, /self\.clear_launches_by\(deadline\)/, "quitting waits for that save only within its own budget");
   const visible = production(read(`${app}/coordinator/launch.rs`)).split("fn start_plugins_v3(")[1]?.split("\n    }\n")[0] ?? "";
   assert.match(visible, /manager\.hold_until_launch_is_saved\(\);[\s\S]*\.replace\(Arc::clone\(&manager\)\)/, "no plugin can start before the launch is saved, however early the app reaches the manager (#13770)");

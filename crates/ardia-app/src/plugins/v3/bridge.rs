@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -226,8 +227,7 @@ impl Drop for HandshakeSlot {
 }
 
 pub struct Bridge {
-    #[cfg(unix)]
-    close: Mutex<Option<std::io::PipeWriter>>,
+    close: Mutex<Option<readiness::Closer>>,
     shared: Arc<Shared>,
 }
 
@@ -243,25 +243,16 @@ impl Bridge {
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
-        #[cfg(unix)]
-        let (closing, close) = std::io::pipe().map_err(|error| error.to_string())?;
+        let (closing, close) = readiness::close_signal().map_err(|error| error.to_string())?;
         let accepting = Arc::clone(&shared);
         crate::counted::thread_under(
             &format!("ardia-plugin-bridge-{plugin_id}"),
             crate::counted::token(),
-            move || {
-                accept_all(
-                    &listener,
-                    &accepting,
-                    #[cfg(unix)]
-                    &closing,
-                )
-            },
+            move || accept_all(&listener, &accepting, &closing),
         )
         .map_err(|error| error.to_string())?;
         Ok(Arc::new(Bridge {
             shared,
-            #[cfg(unix)]
             close: Mutex::new(Some(close)),
         }))
     }
@@ -375,7 +366,6 @@ impl Bridge {
         if self.shared.closed.swap(true, Ordering::AcqRel) {
             return self.wait_idle();
         }
-        #[cfg(unix)]
         self.close.lock().take();
         let clients = std::mem::take(&mut *self.shared.clients.lock());
         for client in clients.values() {
@@ -447,43 +437,37 @@ pub(super) fn accept_blocking(listener: &TcpListener) -> std::io::Result<(TcpStr
     Ok((stream, peer))
 }
 
-#[cfg(unix)]
-#[path = "bridge_poll.rs"]
+#[cfg_attr(unix, path = "bridge/unix.rs")]
+#[cfg_attr(not(unix), path = "bridge/windows.rs")]
 mod readiness;
 
 #[cfg(test)]
 #[path = "bridge_slot_tests.rs"]
 mod slot_tests;
 
-fn accept_all(
-    listener: &TcpListener,
-    shared: &Arc<Shared>,
-    #[cfg(unix)] closing: &std::io::PipeReader,
-) {
+fn pause_accepting(shared: &Shared, deadline: Option<Instant>) {
+    let wait = deadline.map_or(ACCEPT_WAIT, |at| {
+        at.saturating_duration_since(Instant::now())
+            .min(ACCEPT_WAIT)
+    });
+    let mut count = shared.handshakes.lock();
+    if !shared.closed.load(Ordering::Acquire) {
+        shared.handshake_freed.wait_for(&mut count, wait);
+    }
+}
+
+fn accept_all(listener: &TcpListener, shared: &Arc<Shared>, closing: &readiness::Closing) {
     while !shared.closed.load(Ordering::Acquire) {
         let deadline = expire(shared);
         let (stream, peer) = match accept_blocking(listener) {
             Ok(connection) => connection,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(_error) => {
-                #[cfg(unix)]
-                if _error.kind() == ErrorKind::WouldBlock {
-                    match readiness::wait_for_accept(listener, closing, deadline) {
-                        Ok(true) => continue,
-                        Ok(false) => break,
-                        Err(error) if readiness::temporary(&error) => {}
-                        Err(_) => break,
-                    }
+            Err(error) => {
+                let pause = || pause_accepting(shared, deadline);
+                match readiness::after_refusal(&error, listener, closing, deadline, pause) {
+                    ControlFlow::Continue(()) => continue,
+                    ControlFlow::Break(()) => break,
                 }
-                let wait = deadline.map_or(ACCEPT_WAIT, |at| {
-                    at.saturating_duration_since(Instant::now())
-                        .min(ACCEPT_WAIT)
-                });
-                let mut count = shared.handshakes.lock();
-                if !shared.closed.load(Ordering::Acquire) {
-                    shared.handshake_freed.wait_for(&mut count, wait);
-                }
-                continue;
             }
         };
         if shared.closed.load(Ordering::Acquire) {

@@ -300,6 +300,15 @@ impl DataDir {
         Ok(self.root.join(plain_name(name)?))
     }
 
+    pub(crate) fn folder(&self, name: &str) -> Result<DataDir, PersistError> {
+        Ok(DataDir {
+            root: self.path(name)?,
+            fence: std::sync::Arc::clone(&self.fence),
+            locks: self.locks.clone(),
+            profile_folders: None,
+        })
+    }
+
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn read(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PersistError> {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);

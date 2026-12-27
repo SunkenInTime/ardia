@@ -6,9 +6,12 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_cha
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use ardia_telemetry::scope::Carried;
+
 use crate::client::{EngineClient, HostSide, OutboundCommand, connect};
 use crate::epoch::{EngineEpoch, Stamped};
 use crate::frame::FrameReader;
+use crate::health;
 use crate::message::{EngineEvent, EngineMessage, LossReason, ShellMessage};
 use crate::process::{EngineChannel, EngineLaunch, EngineProcess};
 use crate::supervisor::{
@@ -104,10 +107,11 @@ impl EngineHost {
             connect(config.command_capacity.max(1), config.event_capacity.max(1));
         let shared = Arc::new(Shared::default());
         let driver_shared = Arc::clone(&shared);
+        let telemetry = Carried::here();
         let driver = thread::Builder::new()
             .name("ardia-engine-supervisor".into())
             .spawn(move || {
-                Driver::new(launch, config, side, driver_shared).run();
+                telemetry.run(|| Driver::new(launch, config, side, driver_shared).run());
             })?;
         client.wake_with(driver.thread().clone());
         Ok((
@@ -282,7 +286,7 @@ impl Driver {
         let alive = last_frame_ms > generation.seen_frame_ms;
         generation.seen_frame_ms = last_frame_ms;
         let dropped = generation.dropped.swap(0, Ordering::AcqRel);
-        let exited = generation.process.has_exited().unwrap_or(true);
+        let exited = generation.process.has_exited();
         if dropped > 0 {
             self.emit(epoch, EngineEvent::Overflowed { dropped });
         }
@@ -319,10 +323,11 @@ impl Driver {
                 self.send_control(epoch, &ShellMessage::Shutdown)
             }
             SupervisorAction::Kill { epoch, reason } => {
-                if let Some(mut generation) = self
+                let ended = self
                     .generation
-                    .take_if(|generation| generation.epoch == epoch)
-                {
+                    .take_if(|generation| generation.epoch == epoch);
+                health::count_loss(reason, ended.is_some(), self.supervisor.state());
+                if let Some(mut generation) = ended {
                     self.teardown(&mut generation);
                 }
                 self.stalled = None;
@@ -492,6 +497,9 @@ fn loss_reason(reason: KillReason) -> Option<LossReason> {
 }
 
 fn write_loop(inbox: Receiver<Vec<u8>>, mut writer: Box<dyn Write + Send>) {
+    if writer.flush().is_err() {
+        return;
+    }
     while let Ok(bytes) = inbox.recv() {
         if writer
             .write_all(&bytes)

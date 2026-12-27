@@ -110,6 +110,17 @@ tab asks for the file it closes again and leaves the Archive, unless it showed a
 retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
 but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
 
+## Finding a download's file
+
+A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
+`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
+apart would need a new saved field:
+
+- Rows from before #17898 can hold a length the server announced wrongly. If such a row's file is exactly as long as another
+  row with its name says, the other row opens it, whether that row's own length is right or wrong.
+- A file that was edited to exactly the size of another download with its name opens from that download's row.
+
 ## Download addresses
 
 Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only

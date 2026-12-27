@@ -321,6 +321,11 @@ pub fn windows_data_path(id: &str) -> Option<&'static str> {
         "brave" => "BraveSoftware/Brave-Browser/User Data",
         "braveBeta" => "BraveSoftware/Brave-Browser-Beta/User Data",
         "braveNightly" => "BraveSoftware/Brave-Browser-Nightly/User Data",
+        "braveOrigin" => "BraveSoftware/Brave-Origin/User Data",
+        "braveOriginBeta" => "BraveSoftware/Brave-Origin-Beta/User Data",
+        "braveOriginNightly" => "BraveSoftware/Brave-Origin-Nightly/User Data",
+        "helium" => "imput/Helium/User Data",
+        "aside" => "Aside/User Data",
         "vivaldi" => "Vivaldi/User Data",
         _ => return None,
     })
@@ -330,6 +335,8 @@ pub fn windows_roaming_path(id: &str) -> Option<&'static str> {
     Some(match id {
         "firefox" => "Mozilla/Firefox",
         "zen" => "zen",
+        "opera" => "Opera Software/Opera Stable",
+        "operaGX" => "Opera Software/Opera GX Stable",
         _ => return None,
     })
 }

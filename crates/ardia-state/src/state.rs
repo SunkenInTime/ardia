@@ -115,6 +115,7 @@ fn sort_sections(ids: &mut [TabId], tabs: &TabMap, pinned: &HashSet<TabId>) {
     ids.sort_by_key(|id| tabs.get(id).map_or(2, |t| section_rank(t, pinned)));
 }
 
+mod compare;
 mod persisted;
 mod relisted;
 mod restore_order;
@@ -214,71 +215,6 @@ impl BrowserState {
             closed: self.closed.clone(),
             ..EMPTY.clone()
         }
-    }
-
-    pub fn same_apart_from_library(&self, other: &BrowserState) -> bool {
-        self.same_apart_from(other, false, false)
-    }
-
-    pub fn same_apart_from_library_and_tabs(&self, other: &BrowserState) -> bool {
-        self.same_apart_from(other, true, false)
-    }
-
-    pub fn tabs_differ_only_in_page_details(&self, other: &BrowserState) -> bool {
-        self.tabs.len() == other.tabs.len()
-            && other.tabs.changed_ids(&self.tabs).iter().all(|id| {
-                self.tabs
-                    .get(id)
-                    .zip(other.tabs.get(id))
-                    .is_some_and(|(before, next)| before.differs_only_in_page_details(next))
-            })
-    }
-
-    pub(crate) fn same_apart_from(&self, other: &Self, any_tabs: bool, any_windows: bool) -> bool {
-        let BrowserState {
-            profiles,
-            profile_order,
-            windows,
-            window_order,
-            focus_order,
-            tabs,
-            groups,
-            splits,
-            closed,
-            settings,
-            settings_meta,
-            last_profile_id,
-            downloads: _,
-            history: _,
-            bookmarks,
-            typed_redirects: _,
-            air_traffic: _,
-            cleared,
-            private_site_mutes,
-            persisted,
-            deselected,
-            lookups: _,
-            frozen_count: _,
-            last_tab_keeps_window,
-        } = self;
-        Arc::ptr_eq(profiles, &other.profiles)
-            && Arc::ptr_eq(profile_order, &other.profile_order)
-            && (any_windows || Arc::ptr_eq(windows, &other.windows))
-            && Arc::ptr_eq(window_order, &other.window_order)
-            && Arc::ptr_eq(focus_order, &other.focus_order)
-            && (any_tabs || Arc::ptr_eq(tabs, &other.tabs))
-            && Arc::ptr_eq(groups, &other.groups)
-            && Arc::ptr_eq(splits, &other.splits)
-            && Arc::ptr_eq(closed, &other.closed)
-            && Arc::ptr_eq(settings, &other.settings)
-            && Arc::ptr_eq(settings_meta, &other.settings_meta)
-            && *last_profile_id == other.last_profile_id
-            && Arc::ptr_eq(bookmarks, &other.bookmarks)
-            && Arc::ptr_eq(cleared, &other.cleared)
-            && Arc::ptr_eq(private_site_mutes, &other.private_site_mutes)
-            && Arc::ptr_eq(persisted, &other.persisted)
-            && Arc::ptr_eq(deselected, &other.deselected)
-            && *last_tab_keeps_window == other.last_tab_keeps_window
     }
 
     pub fn from_session(data: SessionData, now: Millis) -> BrowserState {

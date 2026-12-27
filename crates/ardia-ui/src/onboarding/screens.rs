@@ -2,7 +2,7 @@ use crate::primitives::controls::flow_buttons;
 use std::collections::HashSet;
 
 use ardia_state::omnibox::url::host_of;
-use ardia_state::{BrowserState, WindowId};
+use ardia_state::{BrowserState, WindowId, platform_copy::FOUND_ON_THIS_COMPUTER};
 use ardia_theme::tokens::space;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, img,
@@ -745,7 +745,7 @@ impl OnboardingWindowView {
                     .flex()
                     .flex_col()
                     .gap(px(space::M))
-                    .child(parts::section_label(super::source::found_label(), &ink))
+                    .child(parts::section_label(FOUND_ON_THIS_COMPUTER, &ink))
                     .child(self.source_grid(&found, selected, false, cx))
                     .into_any_element(),
             );

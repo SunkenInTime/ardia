@@ -114,6 +114,7 @@ pub(super) fn open_stream(
         if let Some(handle) = kept.remove(id) {
             close(handle, true);
         }
+        drop(reader);
         ctx.emit_waiting(MODULE, "closed", &json!({ "id": id }), &|| true);
     });
     if !started {

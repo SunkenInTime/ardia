@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_state::TabId;
+use ardia_state::platform::PlatformProfile;
 use ardia_ui::host_data::HostTopics;
 use ardia_ui::window::page_overlays::HandoffCard;
 use futures::channel::oneshot;
@@ -415,7 +416,10 @@ impl AppCoordinator {
             return false;
         };
         let keyed = self.platform_window() == Some(window);
-        keyed && (!ardia_platform::OsKind::current().is_mac() || self.web_notifier().app_active())
+        let asks_notifier = PlatformProfile::current()
+            .capabilities
+            .notifier_knows_app_activity();
+        keyed && (!asks_notifier || self.web_notifier().app_active())
     }
 
     fn post_handoff_notice(&self, tab: &TabId, id: &str, asked: u64) {

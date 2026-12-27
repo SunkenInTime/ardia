@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 ENGINE = pathlib.Path(__file__).resolve().parents[1]
@@ -1395,7 +1396,7 @@ class FetchRetry(unittest.TestCase):
                 return False
 
         msg = email.message.Message()
-        msg["Retry-After"] = "3"
+        msg["Retry-After"] = "30"
         outcomes = [
             urllib.error.HTTPError("https://example/base.tar.xz", 503, "Unavailable", email.message.Message(), io.BytesIO(b"")),
             urllib.error.HTTPError("https://example/base.tar.xz", 429, "Too Many", msg, io.BytesIO(b"")),
@@ -1414,7 +1415,7 @@ class FetchRetry(unittest.TestCase):
                     mock.patch("sys.stderr", new_callable=io.StringIO):
                 got = checker.fetch(row, cache, "o/r", sleep=sleeps.append)
             self.assertEqual(pathlib.Path(got).read_bytes(), payload)
-            self.assertEqual(sleeps, [1.0, 3.0, 4.0])
+            self.assertEqual(sleeps, [2.0, 30.0, 8.0])
 
         sleeps.clear()
         with tempfile.TemporaryDirectory() as cache:
@@ -1424,6 +1425,36 @@ class FetchRetry(unittest.TestCase):
                     checker.fetch(row, cache, "o/r", sleep=sleeps.append)
             self.assertEqual(sleeps, [])
             self.assertEqual(os.listdir(cache), [])
+
+    def fetch_through_an_outage(self, seconds):
+        payload = b"archive-bytes"
+        clock = [0.0]
+
+        def busy_server(url, timeout=None):
+            if clock[0] < seconds:
+                raise urllib.error.HTTPError(url, 503, "Backend.max_conn reached", {}, io.BytesIO(b""))
+            return contextlib.closing(io.BytesIO(payload))
+
+        def sleep(delay):
+            clock[0] += delay
+
+        with tempfile.TemporaryDirectory() as cache, contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("urllib.request.urlopen", side_effect=busy_server):
+            path = checker.fetch_pinned("https://example/f", "f", hashlib.sha256(payload).hexdigest(), cache, sleep)
+            self.assertEqual(pathlib.Path(path).read_bytes(), payload)
+        return clock[0]
+
+    def test_a_download_outlasts_a_file_server_that_is_busy_for_two_minutes(self):
+        for outage in (1, 7, 30, 60, 90, 120):
+            with self.subTest(outage=outage):
+                self.assertGreaterEqual(self.fetch_through_an_outage(outage), outage)
+
+    def test_a_download_gives_up_on_a_file_server_that_stays_busy(self):
+        with self.assertRaisesRegex(series_base.Problem, "couldn't download .*Backend.max_conn reached"):
+            self.fetch_through_an_outage(float("inf"))
+        waits = [checker.fetch_retry_delay(OSError(), attempt) for attempt in range(checker.FETCH_ATTEMPTS - 1)]
+        self.assertLessEqual(sum(waits), 150)
+        self.assertEqual(waits, sorted(waits))
 
 
 if __name__ == "__main__":

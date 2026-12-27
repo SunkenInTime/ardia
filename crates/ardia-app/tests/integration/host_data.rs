@@ -1927,6 +1927,41 @@ fn sync_status_probing_and_checklist_persistence() {
 }
 
 #[test]
+fn an_extensions_suggestions_are_asked_for_without_cookies() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        engine.set_service_handler("ac_search_suggest", |_, _| {
+            Ok(json!({ "status": 200, "body": "[\"a\", []]" }))
+        });
+    });
+    let queued = h.attach_queue();
+    let profile = h.app.store().snapshot().last_active_profile();
+    let added = serde_json::from_value(json!({
+        "profile": profile.as_str(), "extensionId": "ext", "extensionName": "Ext", "name": "Ext",
+        "keyword": "ex", "url": "https://ext.example/?q=%s",
+        "suggestUrl": "https://ext.example/suggest?q=%s", "isDefault": true
+    }))
+    .expect("an extension's engine");
+    let engines = ardia_state::omnibox::all_engines(&[], &[added], "");
+    let built_in = engines.iter().find(|e| e.id == "google").expect("google");
+    let added = engines
+        .iter()
+        .find(|e| e.extension.is_some())
+        .expect("added");
+    for engine in [built_in, added] {
+        let request = engine.suggest_request("a").expect("a request");
+        let reply = h.app.search_suggestions(profile.clone(), request);
+        poll_queue(&queued, None, 2);
+        assert!(futures::executor::block_on(reply).is_ok());
+    }
+    let asked: Vec<_> = h
+        .service_calls("ac_search_suggest")
+        .iter()
+        .map(|call| call["cookies"].clone())
+        .collect();
+    assert_eq!(asked, [json!(true), json!(false)]);
+}
+
+#[test]
 fn dropped_suggestions_stop_and_devtools_notifies_page_layout() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         engine.set_service_handler("ac_search_suggest", |_, _| {

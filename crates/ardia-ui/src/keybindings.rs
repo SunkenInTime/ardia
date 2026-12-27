@@ -7,12 +7,16 @@ use std::rc::Rc;
 use ardia_state::BrowserState;
 use ardia_state::commands::Command;
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
+use ardia_state::platform::{PlatformCapabilities, PlatformProfile, PrimaryModifier};
 use ardia_state::shortcuts::{
     Key, Modifiers, Platform, ShiftLayer, Shortcut, ShortcutMap, ShortcutSource, default_sources,
 };
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
 use crate::primitives::text_input;
+
+mod contexts;
+use contexts::{contexts_for, predicates};
 
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
 #[action(namespace = ardia_ui, no_json)]
@@ -43,17 +47,16 @@ const RESERVED_OVER_A_FULL_SCREEN_PAGE: &[&str] = &["std:toggleFullScreen:"];
 pub const COPY_URL_COMMAND: &str = Command::CopyUrl.key();
 pub const SAFE_MODE_COMMAND: &str = "chromeSafeMode";
 pub const PAGE_ESCAPE_COMMAND: &str = "chromePageEscape";
-pub const SAFE_MODE_KEYS: &str = safe_mode_keys_on(Platform::current());
+pub const SAFE_MODE_KEYS: &str = safe_mode_keys_on(PlatformProfile::current().platform);
 
 pub fn is_devtools_picker(map: &ShortcutMap, shortcut: &Shortcut) -> bool {
     map.defaults(COPY_URL_COMMAND).contains(shortcut)
 }
 
 pub const fn safe_mode_keys_on(platform: Platform) -> &'static str {
-    if platform.is_mac() {
-        "cmd-alt-shift-r"
-    } else {
-        "ctrl-alt-shift-r"
+    match PlatformCapabilities::for_os(platform).primary_modifier() {
+        PrimaryModifier::Command => "cmd-alt-shift-r",
+        PrimaryModifier::Control => "ctrl-alt-shift-r",
     }
 }
 
@@ -242,30 +245,27 @@ pub fn key_name(key: Key) -> Option<String> {
 }
 
 pub fn primary_modifier_on(platform: Platform, modifiers: &gpui::Modifiers) -> bool {
-    if platform.is_mac() {
-        modifiers.platform
-    } else {
-        modifiers.control
+    match PlatformCapabilities::for_os(platform).primary_modifier() {
+        PrimaryModifier::Command => modifiers.platform,
+        PrimaryModifier::Control => modifiers.control,
     }
 }
 
 pub fn primary_held(modifiers: &gpui::Modifiers) -> bool {
-    primary_modifier_on(Platform::current(), modifiers)
+    primary_modifier_on(PlatformProfile::current().platform, modifiers)
 }
 
 pub fn primary_modifiers() -> gpui::Modifiers {
-    if Platform::current().is_mac() {
-        gpui::Modifiers::command()
-    } else {
-        gpui::Modifiers::control()
+    match PlatformProfile::current().capabilities.primary_modifier() {
+        PrimaryModifier::Command => gpui::Modifiers::command(),
+        PrimaryModifier::Control => gpui::Modifiers::control(),
     }
 }
 
 pub fn pressed_modifiers_on(platform: Platform, pressed: &gpui::Modifiers) -> Modifiers {
-    let (control, command) = if platform.is_mac() {
-        (pressed.control, pressed.platform)
-    } else {
-        (pressed.platform, pressed.control)
+    let (control, command) = match PlatformCapabilities::for_os(platform).primary_modifier() {
+        PrimaryModifier::Command => (pressed.control, pressed.platform),
+        PrimaryModifier::Control => (pressed.platform, pressed.control),
     };
     Modifiers {
         control,
@@ -277,24 +277,23 @@ pub fn pressed_modifiers_on(platform: Platform, pressed: &gpui::Modifiers) -> Mo
 }
 
 pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
-    keystroke_on(Platform::current(), shortcut)
+    keystroke_on(PlatformProfile::current().platform, shortcut)
 }
 
 pub fn keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
     let key = key_name(shortcut.key)?;
     let modifiers = shortcut.modifiers;
-    let (primary, secondary) = if platform.is_mac() {
-        (modifiers.control, modifiers.command)
-    } else {
-        (modifiers.command, modifiers.control)
-    };
-    let secondary_name = if platform.is_mac() { "cmd-" } else { "super-" };
+    let (control, system, system_name) =
+        match PlatformCapabilities::for_os(platform).primary_modifier() {
+            PrimaryModifier::Command => (modifiers.control, modifiers.command, "cmd-"),
+            PrimaryModifier::Control => (modifiers.command, modifiers.control, "super-"),
+        };
     let mut out = String::with_capacity(24);
     for (on, name) in [
-        (primary, "ctrl-"),
+        (control, "ctrl-"),
         (modifiers.option, "alt-"),
         (modifiers.shift, "shift-"),
-        (secondary, secondary_name),
+        (system, system_name),
         (modifiers.function, "fn-"),
     ] {
         if on {
@@ -387,10 +386,10 @@ pub fn shift_layer_mark(cx: &App) -> u64 {
 }
 
 pub fn default_shift_layer(platform: Platform) -> ShiftLayer {
-    if platform.is_mac() {
-        ShiftLayer::us()
-    } else {
+    if PlatformCapabilities::for_os(platform).keyboard_layout_lists_shifted_symbols() {
         ShiftLayer::default()
+    } else {
+        ShiftLayer::us()
     }
 }
 
@@ -401,10 +400,10 @@ pub fn platform_shift_layer(cx: &App) -> ShiftLayer {
 pub fn shift_layer(cx: &App) -> ShiftLayer {
     cx.try_global::<ActiveShiftLayer>().map_or_else(
         || {
-            if crate::platform::current(cx).is_mac() {
-                default_shift_layer(Platform::Mac)
-            } else {
+            if crate::platform::capabilities(cx).keyboard_layout_lists_shifted_symbols() {
                 platform_shift_layer(cx)
+            } else {
+                ShiftLayer::us()
             }
         },
         |active| active.0.clone(),
@@ -412,7 +411,8 @@ pub fn shift_layer(cx: &App) -> ShiftLayer {
 }
 
 pub fn follow_platform_shift_layer(cx: &mut App) {
-    if Platform::current().is_mac() {
+    let capabilities = PlatformProfile::current().capabilities;
+    if !capabilities.keyboard_layout_lists_shifted_symbols() {
         return;
     }
     let layer = platform_shift_layer(cx);
@@ -480,21 +480,23 @@ pub fn is_reserved_on(platform: Platform, id: &str) -> bool {
         .strip_prefix("std:")
         .and_then(|rest| rest.strip_suffix(':'))
         .unwrap_or(base);
-    !platform.is_mac() && MENU_RESERVED.contains(&menu_name)
+    PlatformCapabilities::for_os(platform).reserves_menu_shortcuts_from_pages()
+        && MENU_RESERVED.contains(&menu_name)
 }
 
 pub fn handled_by_platform(id: &str) -> bool {
-    handled_by_platform_on(Platform::current(), id)
+    handled_by_platform_on(PlatformProfile::current().platform, id)
 }
 
 fn handled_by_platform_on(platform: Platform, id: &str) -> bool {
-    let ardia_runs_undo = !platform.is_mac() && UNDO_HISTORY.contains(&id);
+    let capabilities = PlatformCapabilities::for_os(platform);
+    let ardia_runs_undo = capabilities.app_handles_undo_redo() && UNDO_HISTORY.contains(&id);
     (LEFT_TO_THE_PLATFORM.contains(&id) && !ardia_runs_undo)
-        || (id == Command::Quit.id() && platform.is_mac())
+        || (id == Command::Quit.id() && capabilities.menu_handles_quit())
 }
 
 pub fn action_for(id: &str) -> Box<dyn Action> {
-    action_for_on(Platform::current(), id)
+    action_for_on(PlatformProfile::current().platform, id)
 }
 
 fn action_for_on(platform: Platform, id: &str) -> Box<dyn Action> {
@@ -528,34 +530,12 @@ pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
     })
 }
 
-fn contexts_for(id: &str) -> &'static [&'static str] {
-    match Command::parse_id(id) {
-        Some((command, _)) if command.is_app_wide() => &[APP_CONTEXT],
-        Some((command, _)) if command.allowed_in_little_ardia() => {
-            &[BROWSER_CONTEXT, LITTLE_CONTEXT]
-        }
-        Some(_) => &[BROWSER_CONTEXT],
-        None => &[],
-    }
-}
-
-fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
-        .into_iter()
-        .filter_map(|name| {
-            KeyBindingContextPredicate::parse(name)
-                .ok()
-                .map(|predicate| (name, Rc::new(predicate)))
-        })
-        .collect()
-}
-
 pub fn command_bindings(
     sources: &[ShortcutSource],
     map: &ShortcutMap,
     cx: &App,
 ) -> Vec<KeyBinding> {
-    command_bindings_on(Platform::current(), sources, map, cx)
+    command_bindings_on(PlatformProfile::current().platform, sources, map, cx)
 }
 
 fn command_bindings_on(
@@ -564,6 +544,7 @@ fn command_bindings_on(
     map: &ShortcutMap,
     cx: &App,
 ) -> Vec<KeyBinding> {
+    let capabilities = PlatformCapabilities::for_os(platform);
     let predicates = predicates();
     let owners = shifted_press_owners(platform, sources, map);
     let mut out = Vec::with_capacity(sources.len() * 2);
@@ -594,13 +575,13 @@ fn command_bindings_on(
                 bound.push(keys.clone());
                 let modifiers = shortcut.modifiers;
                 let reserved = is_reserved_on(platform, &source.id)
-                    || (platform.is_mac()
+                    || (capabilities.reserves_switcher_chords_from_pages()
                         && switcher
                         && (modifiers.option
                             || modifiers.control
                             || modifiers.command
                             || modifiers.function));
-                let modified_text = platform.is_mac()
+                let modified_text = capabilities.option_types_characters()
                     && switcher
                     && shortcut.modifiers.option
                     && matches!(shortcut.key, Key::Char(c) if !c.is_ascii());
@@ -657,13 +638,16 @@ fn scoped(name: &str, page_full_screen: bool) -> Option<Rc<KeyBindingContextPred
 }
 
 pub fn fixed_bindings() -> Vec<KeyBinding> {
-    fixed_bindings_for(Platform::current())
+    fixed_bindings_for(PlatformProfile::current().platform)
 }
 
 pub fn fixed_bindings_for(platform: Platform) -> Vec<KeyBinding> {
     let mut list = text_input::bindings_for(platform);
     let safe = safe_mode_keys_on(platform);
-    let find = if platform.is_mac() { "cmd-f" } else { "ctrl-f" };
+    let find = match PlatformCapabilities::for_os(platform).primary_modifier() {
+        PrimaryModifier::Command => "cmd-f",
+        PrimaryModifier::Control => "ctrl-f",
+    };
     let key_id = SharedString::new_static(crate::sidebar::tab_switcher::KEY_ID);
     list.extend([
         KeyBinding::new(
@@ -955,7 +939,7 @@ pub(crate) fn with_hint_map<R>(
         static RESOLVED: std::cell::RefCell<Option<(u64, ShortcutMap)>> =
             const { std::cell::RefCell::new(None) };
     }
-    let platform = Platform::current();
+    let platform = PlatformProfile::current().platform;
     let layer = hint_layer(platform);
     let key = hint_key(state, platform, &layer);
     let resolve = || {
@@ -1412,6 +1396,24 @@ mod tests {
         }
         let mac = pressed_modifiers_on(Platform::Mac, &ctrl);
         assert!(mac.control && !mac.command);
+    }
+
+    #[test]
+    fn safe_mode_and_find_hold_the_primary_modifier_of_each_os() {
+        for (platform, safe_mode, find) in [
+            (Platform::Mac, "cmd-alt-shift-r", "cmd-f"),
+            (Platform::Windows, "ctrl-alt-shift-r", "ctrl-f"),
+            (Platform::Linux, "ctrl-alt-shift-r", "ctrl-f"),
+        ] {
+            assert_eq!(safe_mode_keys_on(platform), safe_mode, "{platform:?}");
+            let expected = KeyBinding::new(find, Dismiss, None);
+            let bound = fixed_bindings_for(platform).into_iter().any(|binding| {
+                let command = binding.action().as_any().downcast_ref::<RunCommand>();
+                command.is_some_and(|run| run.id == "findInPage")
+                    && binding.keystrokes() == expected.keystrokes()
+            });
+            assert!(bound, "{platform:?}");
+        }
     }
 
     #[test]

@@ -475,17 +475,18 @@ index 7f03306..44e3b43 100644
  
    auto args = base::MakeRefCounted<EventArgs>();
    int tab_id = ExtensionTabUtil::GetTabId(tab_contents);
-@@ -529,6 +557,17 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
+@@ -529,6 +557,18 @@ void TabsEventRouter::OnTabRemoved(TabListInterface& tab_list,
    UpdateTabIndices(tab_list,
                     removed_entry ? removed_entry->last_known_index() : 0);
  
 +#if BUILDFLAG(IS_LINUX)
-+  if (ardia_app_windows::HidesTabList(tab_list)) {
++  const bool ardia_closing = ardia_app_windows::IsWindowClosing(web_contents);
++  if (ardia_closing || ardia_app_windows::HidesTabList(tab_list)) {
 +    if (TabRemoveReasonUtils::WillDeleteTab(removed_reason)) {
-+      DispatchTabRemovedEvent(
-+          *web_contents, tab_list.IsClosingAllTabs() ||
-+                             ardia_app_windows::IsWindowClosing(web_contents));
++      DispatchTabRemovedEvent(*web_contents,
++                              tab_list.IsClosingAllTabs() || ardia_closing);
 +    }
++    ardia_app_windows::TabGone(web_contents);
 +    ardia_app_windows::TabListChanged(nullptr);
 +    return;
 +  }
@@ -493,7 +494,7 @@ index 7f03306..44e3b43 100644
    if (TabRemoveReasonUtils::WillDeleteTab(removed_reason)) {
      DispatchTabRemovedEvent(*web_contents, tab_list.IsClosingAllTabs());
    } else {
-@@ -554,6 +593,12 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
+@@ -554,6 +594,12 @@ void TabsEventRouter::OnTabMoved(TabListInterface& tab_list,
    // Moving a tab shifts every tab between its old and new positions; the
    // tabs before both keep their indices.
    UpdateTabIndices(tab_list, std::min(from_index, to_index));
@@ -506,7 +507,7 @@ index 7f03306..44e3b43 100644
  
    auto args = base::MakeRefCounted<EventArgs>();
    args->data.Append(ExtensionTabUtil::GetTabId(web_contents));
-@@ -584,6 +629,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
+@@ -584,6 +630,11 @@ void TabsEventRouter::OnHighlightedTabsChanged(
      // the whole tab list is empty. Bail in this case.
      return;
    }
@@ -923,7 +924,7 @@ new file mode 100644
 index 0000000..64fdc13
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1512 @@
+@@ -0,0 +1,1567 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1019,6 +1020,11 @@ index 0000000..64fdc13
 +  int window = policy::kNoWindow;
 +  uint64_t app_window = 0;
 +  base::WeakPtr<Profile> profile;
++};
++
++struct LeavingTab {
++  Place place;
++  base::WeakPtr<content::WebContents> contents;
 +};
 +
 +uint64_t ProfileKey(const Profile* profile) {
@@ -1190,6 +1196,9 @@ index 0000000..64fdc13
 +      const WindowRecord& window = model.windows[where->second.first];
 +      return Place{window.id, window.app_window, window.profile};
 +    }
++    if (auto leaving = leaving_.find(tab); leaving != leaving_.end()) {
++      return leaving->second.place;
++    }
 +    if (auto last = last_place_.find(tab); last != last_place_.end()) {
 +      return last->second;
 +    }
@@ -1348,9 +1357,25 @@ index 0000000..64fdc13
 +  }
 +
 +  void Forget(uint64_t app_window) {
++    if (closing_.erase(app_window) > 0) {
++      const Model& model = Current();
++      for (const auto& [tab, place] : last_place_) {
++        auto contents = model.contents.find(tab);
++        if (place.app_window == app_window && contents != model.contents.end()) {
++          leaving_[tab] = {place, contents->second};
++        }
++      }
++      std::erase_if(window_ids_, [app_window](const auto& entry) {
++        return entry.first.first == app_window;
++      });
++      std::erase_if(placed_in_, [app_window](const auto& entry) {
++        return entry.second == app_window;
++      });
++    }
 +    membership_.Forget(app_window);
 +    app_windows_.erase(app_window);
 +    std::erase(focus_order_, app_window);
++    Invalidate();
 +    ScheduleRefresh(base::TimeDelta());
 +  }
 +
@@ -1420,6 +1445,16 @@ index 0000000..64fdc13
 +    Broadcast(ProfileOfAnnounced(window_id), events::TABS_ON_DETACHED,
 +              api::tabs::OnDetached::kEventName, std::move(args));
 +    Changed(std::nullopt);
++  }
++
++  void TabGone(int tab) {
++    if (leaving_.erase(tab) > 0) {
++      Changed(std::nullopt);
++    }
++  }
++
++  bool Leaving(int tab) {
++    return leaving_.contains(tab) && !Current().where.contains(tab);
 +  }
 +
 +  bool Closing(uint64_t app_window) const {
@@ -1522,6 +1557,14 @@ index 0000000..64fdc13
 +          {.id = window.id, .tabs = window.tabs, .active = window.active});
 +      profiles[window.id] = window.profile;
 +    }
++    std::erase_if(leaving_, [&model](const auto& entry) {
++      return !entry.second.contents || model.where.contains(entry.first);
++    });
++    std::set<int> leaving_tabs;
++    for (const auto& [tab, leaving] : leaving_) {
++      leaving_tabs.insert(tab);
++    }
++    policy::KeepClosingWindows(announced_, leaving_tabs, after);
 +    after.focused = model.focused;
 +    if (after.focused == policy::kNoWindow && FrontUnhostedBrowser(host_)) {
 +      after.focused = policy::kFocusElsewhere;
@@ -1546,6 +1589,9 @@ index 0000000..64fdc13
 +    std::map<int, base::WeakPtr<Profile>> window_profiles;
 +    for (const WindowRecord& window : model.windows) {
 +      window_profiles[window.id] = window.profile;
++    }
++    for (const policy::WindowState& window : after.windows) {
++      window_profiles.try_emplace(window.id, profiles[window.id]);
 +    }
 +    announced_ = std::move(after);
 +    announced_profiles_ = window_profiles;
@@ -1924,6 +1970,7 @@ index 0000000..64fdc13
 +  policy::Snapshot announced_;
 +  std::map<int, base::WeakPtr<Profile>> announced_profiles_;
 +  std::map<int, Place> last_place_;
++  std::map<int, LeavingTab> leaving_;
 +  std::set<int> arrived_;
 +  base::OneShotTimer refresh_timer_;
 +  base::WeakPtrFactory<Registry> weak_factory_{this};
@@ -2067,9 +2114,18 @@ index 0000000..64fdc13
 +  if (!Active() || !contents) {
 +    return false;
 +  }
-+  std::optional<Place> place =
-+      TheRegistry().PlaceOf(ExtensionTabUtil::GetTabId(contents));
++  const int tab = ExtensionTabUtil::GetTabId(contents);
++  if (TheRegistry().Leaving(tab)) {
++    return true;
++  }
++  std::optional<Place> place = TheRegistry().PlaceOf(tab);
 +  return place && TheRegistry().Closing(place->app_window);
++}
++
++void TabGone(content::WebContents* contents) {
++  if (Active() && contents) {
++    TheRegistry().TabGone(ExtensionTabUtil::GetTabId(contents));
++  }
 +}
 +
 +void WillAnnounceTab(content::WebContents* contents) {
@@ -2441,7 +2497,7 @@ new file mode 100644
 index 0000000..bbc1dcc
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.h
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,154 @@
 +#ifndef CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +#define CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +
@@ -2541,6 +2597,7 @@ index 0000000..bbc1dcc
 +std::optional<int> WindowIdOfTab(const content::WebContents* contents);
 +std::optional<bool> IsActiveTab(content::WebContents* contents);
 +bool IsWindowClosing(content::WebContents* contents);
++void TabGone(content::WebContents* contents);
 +void WillAnnounceTab(content::WebContents* contents);
 +void TabListChanged(content::WebContents* arrived);
 +void WillLeave(content::WebContents* contents);

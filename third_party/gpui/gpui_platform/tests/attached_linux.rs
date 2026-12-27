@@ -597,6 +597,7 @@ mod linux_host {
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
+        a_late_answer_for_one_page_leaves_the_focus_on_the_next(&host, &platform, &engine);
         a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
         a_release_waits_for_what_the_server_sends_after_it(&host, &platform, &engine);
@@ -2862,6 +2863,87 @@ mod linux_host {
         engine.destroy_window(other_app).unwrap();
         engine.sync().unwrap();
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn a_late_answer_for_one_page_leaves_the_focus_on_the_next(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 45);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        focus_window(host, engine, xid);
+        let scale = window.scale_factor();
+        let focused = Rc::new(RefCell::new(Vec::new()));
+        window.on_native_view_focused(Box::new({
+            let focused = focused.clone();
+            move |id| focused.borrow_mut().push(id)
+        }));
+        let attach = |id: u64| {
+            let page = create_page(engine);
+            let id = NativeViewId::for_test(id);
+            let view = NonNull::new(page as usize as *mut c_void).unwrap();
+            let attachment =
+                unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
+            (id, page, attachment)
+        };
+        let (first, first_page, _first) = attach(45);
+        let (second, second_page, _second) = attach(46);
+        window.draw(&scene_with_page(first, scale));
+        host.pump_until(|| is_viewable(engine, first_page), "the first page to show");
+        focused.borrow_mut().clear();
+
+        let wake_ardia = || {
+            engine
+                .change_property8(
+                    xproto::PropMode::REPLACE,
+                    xid,
+                    xproto::AtomEnum::WM_CLIENT_MACHINE,
+                    xproto::AtomEnum::STRING,
+                    b"localhost",
+                )
+                .unwrap();
+            engine.sync().unwrap();
+        };
+        window.set_focused_native_view(Some(first));
+        window.set_focused_native_view(Some(second));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            first_page,
+            "the second page isn't on screen, so the first still has the keys"
+        );
+        wake_ardia();
+        host.pump_for(Duration::from_millis(100));
+        assert!(
+            focused.borrow().is_empty(),
+            "X answered Ardia's own request, nobody chose the first page"
+        );
+        window.draw(&scene_with_page(second, scale));
+        host.pump_until(
+            || is_viewable(engine, second_page),
+            "the second page to show",
+        );
+        host.pump_for(Duration::from_millis(100));
+        assert_eq!(
+            engine.get_input_focus().unwrap().reply().unwrap().focus,
+            second_page,
+            "the second page gets the keys once it shows"
+        );
+
+        window.set_focused_native_view(Some(first));
+        window.set_focused_native_view(None);
+        host.pump_for(Duration::from_millis(100));
+        focused.borrow_mut().clear();
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, second_page, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(100));
+        assert_eq!(
+            *focused.borrow(),
+            [second],
+            "a page that takes the keys itself still gets GPUI's focus"
+        );
     }
 
     fn keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(
