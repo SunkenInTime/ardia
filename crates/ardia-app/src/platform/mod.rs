@@ -96,7 +96,8 @@ pub mod menu_catalog;
 pub(crate) mod menu_pick;
 #[path = "../menu_swatch.rs"]
 pub mod menu_swatch;
-#[path = "../mouse_gestures/platform.rs"]
+#[cfg_attr(windows, path = "../mouse_gestures/windows.rs")]
+#[cfg_attr(not(windows), path = "../mouse_gestures/platform.rs")]
 pub(crate) mod mouse_gestures;
 #[path = "../mouse_shortcuts/platform.rs"]
 pub(crate) mod mouse_shortcuts;
