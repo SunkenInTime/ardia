@@ -173,6 +173,7 @@ class LinuxAppHostTests(unittest.TestCase):
                 'const char* Disposition(LinuxLinkOutcome outcome)',
                 'void LinuxPageChannel::Attach(LinuxPageChannelHooks hooks)',
                 'void LinuxPageChannel::Detach()',
+                'void LinuxPageChannel::LetGo()',
                 'bool LinuxPageChannel::PeeksOtherSites() const',
                 'LinuxLinkTabMatch LinuxPageChannel::MatchLinkTab(',
                 'uint64_t LinuxPageChannel::PlainClick() const',
@@ -1185,6 +1186,7 @@ class LinuxPageChannel : public content::WebContentsObserver {
   void SetCurrentFrame(content::RenderFrameHost* f) { receivers_.current = f; }
   void Attach(LinuxPageChannelHooks hooks);
   void Detach();
+  void LetGo();
   void PushOptions();
   void RefreshPageConfig() {}
   void Post(const std::string& kind, const std::string& json);
@@ -1438,6 +1440,7 @@ static void TestRemoveMoveDetachReattachAndTeardown() {
   assert(LinuxPageChannel::FromWebContents(&app_page)->has_hooks() && host.hosted_[&b2].shown == "k-app");
   host.core_.let_go(&b2, "k-app");
   assert(!LinuxPageChannel::FromWebContents(&app_page)->has_hooks() && host.hosted_[&b2].shown.empty());
+  assert(LastCall(app_page.frame, "peekConfig") == "{}");
   content::WebContents reentrant_tab(&profile);
   host.RegisterTab(&b3, &reentrant_tab, "k3", true);
   host.on_event_hook = [&](const SentTabEvent&) { host.DetachPageChannel(&reentrant_tab); reentrant_tab.InvalidateWeakPtrsForTest(); };
