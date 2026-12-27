@@ -163,8 +163,7 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
         delegate.emit(WebKitEvent::Zoom(zoom));
     }
     let plan = FirstLoad {
-        history: history_to_restore(&web, &spec)
-            .filter(|_| spec.history == crate::page::OpeningHistory::Saved),
+        history: history_to_restore(&spec),
         url: spec.url.clone(),
     };
     let ticket = (!plan.url.is_empty()).then(|| {

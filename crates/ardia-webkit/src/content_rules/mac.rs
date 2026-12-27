@@ -32,8 +32,10 @@ mod submission;
 use compiling::compile_lists;
 pub use helper::enter_if_requested;
 use isolation::isolate_uncompiled;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use saves::use_user_filters;
 use saves::{remove_marker, save_marker, save_rejected, save_settings};
-pub use saves::{unfinished_saves, use_user_filters, user_filters_text};
+pub use saves::{unfinished_saves, user_filters_text};
 use submission::Gather;
 
 type Job = Box<dyn FnOnce() + Send>;

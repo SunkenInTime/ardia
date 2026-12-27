@@ -106,6 +106,7 @@ chromium-password-store-conditional-writes.patch
 chromium-linux-background-windows.patch
 chromium-linux-companion-browsers.patch
 chromium-desktop-hosted-closed-tabs.patch
+chromium-desktop-app-move-no-new-tab.patch
 chromium-linux-page-agent.patch
 chromium-linux-page-prompts.patch
 chromium-linux-navigation-hold-hook.patch

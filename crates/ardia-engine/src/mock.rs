@@ -135,6 +135,7 @@ struct MockState {
     going_tabs: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
     agreed_closes: Vec<(EngineTabId, i32)>,
+    keep_alive: Option<&'static str>,
     unlistable_windows: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
@@ -881,10 +882,6 @@ impl MockBrowserEngine {
         self.state.lock().refuses_popup_windows = refuse;
     }
 
-    pub fn refuse_terminate_answers(&self, refuse: bool) {
-        self.state.lock().refuses_terminate_answers = refuse;
-    }
-
     pub fn refuse_prompt_answers(&self, refuse: bool) {
         self.state.lock().refuses_prompt_answers = refuse;
     }
@@ -1204,7 +1201,7 @@ impl BrowserEngine for MockBrowserEngine {
         let state = self.state.lock();
         Ok(match query {
             EngineQuery::ChromiumVersion => json!("0.0.0.0-mock"),
-            EngineQuery::KeepAliveState => json!(if state.started { "mock" } else { "" }),
+            EngineQuery::KeepAliveState => json!(state.keep_alive_state()),
             EngineQuery::PictureInPictureCloses => json!(""),
             EngineQuery::VideoUpscalingState => json!({ "enabled": state.video_upscaling }),
             EngineQuery::DesktopCaptureAudio => json!({ "system": false, "application": false }),

@@ -26,6 +26,8 @@ scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles();
 
 bool WriteTabHistory(base::FilePath path, std::string data);
 
+bool DeleteTabHistoryFile(const base::FilePath& path);
+
 std::optional<std::string> TabHistoryGeneration(const base::FilePath& dir);
 
 void AskTabHistoryGeneration(

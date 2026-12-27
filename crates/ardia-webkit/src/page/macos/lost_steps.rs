@@ -7,32 +7,29 @@ fn is(asked: &Retained<WKNavigation>, navigation: Option<&WKNavigation>) -> bool
     navigation.is_some_and(|navigation| std::ptr::eq(&**asked, navigation))
 }
 
-pub(super) fn note_question(
+pub(super) fn note_history_step(
     delegate: &PageDelegate,
     action: &WKNavigationAction,
 ) -> Option<Retained<WKNavigation>> {
-    let steps = unsafe { action.navigationType() } == WKNavigationType::BackForward;
     let navigation = main_frame_navigation(action)
-        .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) });
-    let mut lost_step = delegate.ivars().lost_step.borrow_mut();
-    if !steps {
-        if main_frame_url(action).is_some() {
-            lost_step.ended();
-        }
-        return None;
-    }
+        .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) })?;
     let request = unsafe { action.request() };
     let (asked, method) = (request.URL(), request.HTTPMethod());
     let sends_nothing = method.is_none_or(|method| method.to_string() == "GET");
-    if let Some(navigation) = navigation.clone() {
-        lost_step.asked(
-            navigation,
-            sends_nothing,
-            |one, other| std::ptr::eq(&**one, &**other),
-            |item| asked == Some(unsafe { item.URL() }),
-        );
-    }
-    navigation
+    let same = |one: &Retained<WKNavigation>, other: &Retained<WKNavigation>| {
+        Retained::as_ptr(one) == Retained::as_ptr(other)
+    };
+    let leads_to = |item: &Retained<WKBackForwardListItem>| asked == Some(unsafe { item.URL() });
+    let ivars = delegate.ivars();
+    ivars
+        .history_step
+        .borrow_mut()
+        .asked(navigation.clone(), same, leads_to);
+    ivars
+        .lost_step
+        .borrow_mut()
+        .asked(navigation.clone(), sends_nothing, same, leads_to);
+    Some(navigation)
 }
 
 pub(super) fn note_allowed(web: &WKWebView, asked: Option<&WKNavigation>) {

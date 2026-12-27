@@ -19,6 +19,7 @@ WINDOWS_H = r'''
 using BOOL = int;
 using DWORD = std::uint32_t;
 using LONG = std::int32_t;
+using ULONGLONG = std::uint64_t;
 using HANDLE = void*;
 constexpr BOOL FALSE = 0;
 constexpr DWORD THREAD_SET_LIMITED_INFORMATION = 0x0400;
@@ -30,6 +31,8 @@ constexpr DWORD ABOVE_NORMAL_PRIORITY_CLASS = 0x8000;
 constexpr DWORD HIGH_PRIORITY_CLASS = 0x80;
 constexpr DWORD REALTIME_PRIORITY_CLASS = 0x100;
 constexpr int THREAD_PRIORITY_NORMAL = 0;
+constexpr DWORD WAIT_OBJECT_0 = 0;
+constexpr DWORD WAIT_TIMEOUT = 258;
 inline const HANDLE INVALID_HANDLE_VALUE = reinterpret_cast<HANDLE>(-1);
 struct Thread {
   DWORD id;
@@ -37,6 +40,7 @@ struct Thread {
   LONG base;
   bool refuses = false;
   DWORD opened_process = 0;
+  int lowers_again = 0;
 };
 inline std::vector<Thread> threads;
 inline std::map<DWORD, int> raised;
@@ -46,7 +50,86 @@ inline std::size_t next_thread = 0;
 inline DWORD priority_class = NORMAL_PRIORITY_CLASS;
 inline DWORD GetCurrentProcessId() { return 7; }
 inline HANDLE GetCurrentProcess() { return INVALID_HANDLE_VALUE; }
-inline DWORD GetPriorityClass(HANDLE) { return priority_class; }
+inline DWORD other_class = NORMAL_PRIORITY_CLASS;
+inline const HANDLE other_process = reinterpret_cast<HANDLE>(0x2000);
+inline ULONGLONG now = 0;
+inline ULONGLONG exits_at = ~0ull;
+inline ULONGLONG exited = ~0ull;
+inline bool no_duplicate = false;
+inline bool no_thread = false;
+inline int keepers = 0;
+inline int thread_priority = 0;
+constexpr DWORD DUPLICATE_SAME_ACCESS = 2;
+constexpr int THREAD_PRIORITY_HIGHEST = 2;
+#define WINAPI
+inline BOOL DuplicateHandle(HANDLE, HANDLE from, HANDLE, HANDLE* to, DWORD, BOOL, DWORD how) {
+  if (no_duplicate || how != DUPLICATE_SAME_ACCESS) return 0;
+  ++open_handles;
+  *to = from;
+  return 1;
+}
+inline HANDLE CreateThread(void*, std::size_t, DWORD (*run)(void*), void* with, DWORD, DWORD*) {
+  if (no_thread) return nullptr;
+  ++open_handles;
+  ++keepers;
+  run(with);
+  return reinterpret_cast<HANDLE>(0x3000);
+}
+inline DWORD GetPriorityClass(HANDLE process) { return process == other_process ? other_class : priority_class; }
+inline DWORD GetProcessId(HANDLE process) { return process == other_process ? 9 : process == GetCurrentProcess() ? 7 : 0; }
+inline LONG Normal(DWORD process) {
+  switch (process == 9 ? other_class : priority_class) {
+    case IDLE_PRIORITY_CLASS: return 4;
+    case BELOW_NORMAL_PRIORITY_CLASS: return 6;
+    case ABOVE_NORMAL_PRIORITY_CLASS: return 10;
+    case HIGH_PRIORITY_CLASS: return 13;
+    case REALTIME_PRIORITY_CLASS: return 24;
+    default: return 8;
+  }
+}
+inline bool no_class = false;
+inline BOOL SetPriorityClass(HANDLE process, DWORD to) {
+  if (no_class || process != GetCurrentProcess()) return 0;
+  const LONG before = Normal(7);
+  priority_class = to;
+  for (Thread& thread : threads) {
+    if (thread.process == 7) thread.base += Normal(7) - before;
+  }
+  return 1;
+}
+inline ULONGLONG GetTickCount64() { return now; }
+inline bool AnyLow(DWORD process) {
+  for (const Thread& thread : threads) {
+    if (thread.process == process && thread.base < Normal(process) && !thread.refuses) return true;
+  }
+  return false;
+}
+inline void Turn(ULONGLONG ms) {
+  now += ms;
+  for (Thread& thread : threads) {
+    if (thread.lowers_again > 0 && thread.base >= Normal(thread.process)) {
+      --thread.lowers_again;
+      thread.base = Normal(thread.process) - 2;
+    }
+  }
+}
+inline void Sleep(DWORD ms) { Turn(ms); }
+inline DWORD WaitForSingleObject(HANDLE process, DWORD ms) {
+  if (process == GetCurrentProcess()) {
+    Turn(ms);
+    return WAIT_TIMEOUT;
+  }
+  if (process != other_process) return ~0u;
+  if (now + ms >= exits_at && !AnyLow(9)) {
+    now = now > exits_at ? now : exits_at;
+    exited = now;
+    std::erase_if(threads, [](const Thread& thread) { return thread.process == 9; });
+    threads.push_back({50, 9, 4});
+    return WAIT_OBJECT_0;
+  }
+  Turn(ms);
+  return WAIT_TIMEOUT;
+}
 inline HANDLE OpenThread(DWORD access, BOOL, DWORD id) {
   if (access != (THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION)) return nullptr;
   for (const Thread& thread : threads) {
@@ -66,7 +149,15 @@ inline DWORD GetProcessIdOfThread(HANDLE handle) {
   return 0;
 }
 inline BOOL SetThreadPriority(HANDLE thread, int priority) {
-  raised[static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread))] = priority;
+  const DWORD id = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread));
+  if (id == 0x3000) {
+    thread_priority = priority;
+    return 1;
+  }
+  raised[id] = priority;
+  for (Thread& one : threads) {
+    if (one.id == id) one.base = Normal(one.process) + priority;
+  }
   return 1;
 }
 inline BOOL CloseHandle(HANDLE) {
@@ -111,8 +202,14 @@ CHECKS = r'''
 #include "ardia/win/shutdown_threads.h"
 int main() {
   const std::map<DWORD, int> none;
+  threads = {{1, 7, 8}, {2, 7, 7, false, 0, 3}, {3, 9, 4}};
   ardia_win::RaiseLowThreadsForShutdown();
-  assert(raised == none && open_handles == 0);
+  assert(keepers == 1 && now >= 30'000 && !AnyLow(7) && AnyLow(9) && threads[1].lowers_again == 0 && open_handles == 0);
+  now = 0;
+  raised.clear();
+  threads.clear();
+  ardia_win::RaiseLowThreadsForShutdown();
+  assert(raised == none && open_handles == 0 && now == 0 && keepers == 1 && "a second call raises, but starts no second thread");
   threads = {{1, 7, 8}, {2, 7, 4}, {3, 9, 4}, {4, 7, 7, true}, {5, 7, 7}, {6, 7, 15}, {8, 7, 1}};
   ardia_win::RaiseLowThreadsForShutdown();
   assert((raised == std::map<DWORD, int>{{2, 0}, {5, 0}, {8, 0}}) && open_handles == 0);
@@ -135,7 +232,82 @@ int main() {
   raised.clear();
   no_snapshot = true;
   ardia_win::RaiseLowThreadsForShutdown();
-  assert(raised == none && open_handles == 0);
+  ardia_win::RaiseLowThreadsUntilNoneIsLeft();
+  assert(raised == none && open_handles == 0 && now == 0);
+  no_snapshot = false;
+
+  for (int first = 0; first <= 3; ++first) {
+    for (int second = 0; second <= 3; ++second) {
+      for (LONG base : {4, 6, 8}) {
+        for (bool class_fails : {false, true}) {
+          now = 0;
+          no_class = class_fails;
+          priority_class = NORMAL_PRIORITY_CLASS;
+          threads = {{1, 7, base, false, 0, first}, {2, 7, 4, false, 0, second}, {3, 7, 4, true}, {4, 9, 4}};
+          ardia_win::RaiseLowThreadsUntilNoneIsLeft();
+          assert(!AnyLow(7) && AnyLow(9) && now <= 10 && open_handles == 0);
+          if (class_fails) continue;
+          threads[0].lowers_again = threads[1].lowers_again = 1;
+          Turn(0);
+          assert(AnyLow(7) && threads[0].base > 8 && threads[1].base > 8 && "a thread that lowers itself after the last look still gets its turn");
+        }
+      }
+    }
+  }
+  no_class = false;
+  now = 0;
+  priority_class = NORMAL_PRIORITY_CLASS;
+  threads = {{1, 7, 4, false, 0, 1 << 30}};
+  ardia_win::RaiseLowThreadsUntilNoneIsLeft();
+  assert(now == 200 && "a thread that keeps lowering itself can't hold up the end");
+
+  priority_class = NORMAL_PRIORITY_CLASS;
+  for (ULONGLONG exits_after : {0ull, 5ull, 95ull, 9'999ull, 60'000ull}) {
+    for (int own = 0; own <= 3; ++own) {
+      for (int other = 0; other <= 3; ++other) {
+        for (bool duplicate_fails : {false, true}) {
+          now = 5'000;
+          exits_at = now + exits_after;
+          exited = ~0ull;
+          no_duplicate = duplicate_fails;
+          threads = {{1, 7, 4, false, 0, own}, {2, 9, 4, false, 0, other}, {3, 9, 7}, {4, 5, 4}};
+          ardia_win::KeepThreadsRaisedWhileQuitting(other_process);
+          for (const Thread& thread : threads) assert(thread.process != 5 || thread.base == 4);
+          assert(threads[0].base == 4 && open_handles == 0 && "Ardia's own threads have their own thread");
+          if (duplicate_fails) {
+            assert(AnyLow(9) && exited == ~0ull && now == 5'000);
+            continue;
+          }
+          assert(thread_priority == THREAD_PRIORITY_HIGHEST && now <= 35'010 && "it doesn't go on for ever");
+          if (exits_after < 30'000) {
+            assert(now == exited && "it ends with the network process");
+            assert(threads.back().id == 50 && threads.back().base == 4 && "a later process with the same number is left alone");
+            assert(exited <= 5'000 + exits_after + 10ull * (other + 1) && "the network process never waits for more than its own turns");
+          }
+        }
+      }
+    }
+  }
+  no_duplicate = false;
+  for (int first = 0; first <= 3; ++first) {
+    for (int second = 0; second <= 3; ++second) {
+      now = 0;
+      threads = {{1, 7, 4, false, 0, first}, {2, 7, 7, false, 0, second}, {3, 9, 4}};
+      ardia_win::KeepThreadsRaisedWhileQuitting(GetCurrentProcess());
+      assert(!AnyLow(7) && AnyLow(9) && now >= 30'000 && now <= 30'010 && open_handles == 0);
+    }
+  }
+  no_thread = true;
+  now = 0;
+  ardia_win::KeepThreadsRaisedWhileQuitting(other_process);
+  assert(now == 0 && open_handles == 0 && "without a thread the quit goes on as Chromium's does");
+  no_thread = false;
+  exits_at = 20;
+  threads = {{1, 9, 3}, {2, 9, 4}, {3, 0, 1}};
+  other_class = IDLE_PRIORITY_CLASS;
+  raised.clear();
+  ardia_win::KeepThreadsRaisedWhileQuitting(other_process);
+  assert((raised == std::map<DWORD, int>{{1, 0}}) && "each process has its own normal, and the idle process isn't touched");
 }
 '''
 
@@ -245,7 +417,20 @@ class EndsAtOnceTests(unittest.TestCase):
         self.assertLess(start.index(call), start.index('Start flushing cookies'))
         main = live((APP / 'main.cc').read_text())
         quit_end = body(main, 'void AfterChromeMain(')
-        self.assertLess(quit_end.index('RaiseLowThreadsForShutdown();'), quit_end.index('TerminateCurrentProcessImmediately('))
+        self.assertRegex(quit_end, r'\n  RaiseLowThreadsUntilNoneIsLeft\(\);\n  base::Process::TerminateCurrentProcessImmediately\(')
+
+    def test_a_quit_keeps_the_network_process_s_threads_raised_while_it_waits(self):
+        main = live((APP / 'main.cc').read_text())
+        install = body(main, 'void InstallWinAgentHooks() {')
+        self.assertTrue(always_reached(install, 'g_ardia_win_keep_threads_raised = &KeepThreadsRaisedWhileQuitting;'))
+        wait = live(new_text('content/browser/browser_process_io_thread.cc'))
+        call = 'g_ardia_win_keep_threads_raised(process.Handle());'
+        self.assertEqual(wait.count(call), 1)
+        self.assertLess(wait.index('if (!process.IsValid())'), wait.index(call))
+        self.assertLess(wait.index(call), wait.index('process.WaitForExitWithTimeout('))
+        self.assertRegex(' '.join(wait.split()), r'#if BUILDFLAG\(IS_WIN\) if \(g_ardia_win_keep_threads_raised\) \{ ' + re.escape(call) + r' \} #endif')
+        removed = [line for line in (WINDOWS / 'patches' / NAME).read_text().splitlines() if line.startswith('-') and not line.startswith('---')]
+        self.assertEqual(removed, [], "Chromium's own wait and its limit stay")
 
     @unittest.skipUnless(COMPILER, 'needs a C++ compiler')
     def test_only_the_process_s_own_low_threads_are_raised(self):

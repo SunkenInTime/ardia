@@ -34,6 +34,7 @@
     "chromium-desktop-capture-window-audio.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Window audio is refused on the desktop capture path"},
     "chromium-desktop-devtools-lifecycle.patch": {"class": "permanent-core", "area": "automation", "why": "DevTools open and close events"},
     "chromium-desktop-hosted-closed-tabs.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "Closed tabs keep their history; needs its own flag before phase 4"},
+    "chromium-desktop-app-move-no-new-tab.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "A page moved to its web app's window leaves no New Tab; needs its own flag before phase 4"},
     "chromium-device-chooser-hook.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Device chooser in Ardia's UI"},
     "chromium-device-emulation-size-reset.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Emulated size survives when the page has no view"},
     "chromium-devtools-control-token.patch": {"class": "permanent-core", "area": "automation", "why": "Control server of the ardia command"},

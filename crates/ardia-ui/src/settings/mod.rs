@@ -8,6 +8,7 @@ pub mod destination;
 pub mod engines;
 pub mod extras;
 pub mod fitted_menu;
+pub mod front_window;
 pub mod general_subpages;
 pub mod indicator_previews;
 #[cfg(test)]
@@ -283,14 +284,14 @@ impl SettingsWindowView {
         });
         let dns = secure_dns::Editor::new(cx);
         let new_tab_url = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Custom address")
         });
         let rename_input = cx.new(|cx| TextInput::new("Profile name", cx).tab_to_next());
         let container_name = cx.new(|cx| TextInput::new("Container name", cx).tab_to_next());
         let site_input = cx.new(|cx| {
-            TextInput::new("example.com", cx)
+            TextInput::exact("example.com", cx)
                 .tab_to_next()
                 .labelled("Site")
         });
@@ -1055,7 +1056,7 @@ impl SettingsWindowView {
     }
 
     fn shows_top_tabs(&self) -> bool {
-        panes::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
+        front_window::shown_tab_layout(&self.state) == ardia_state::model::TabLayout::Top
     }
 
     fn sync(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {

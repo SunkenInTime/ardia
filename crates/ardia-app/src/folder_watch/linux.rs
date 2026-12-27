@@ -1,7 +1,9 @@
+use super::rescan;
 use crate::folder_watch::paths::{Root, paths_touch};
 use crate::folder_watch::streams::{StreamWatch, WatchMode};
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
-use notify::event::{CreateKind, Flag, MetadataKind, ModifyKind, RemoveKind, RenameMode};
+pub(super) use notify::RecommendedWatcher as Folders;
+use notify::event::{CreateKind, MetadataKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Event, EventKind};
 use std::collections::HashMap;
 use std::os::fd::AsRawFd;
@@ -16,6 +18,10 @@ impl Root {
     pub(super) fn needs_refresh(&self, path: &Path) -> bool {
         paths_touch(path, &self.real)
     }
+}
+
+pub(super) fn live(_: &Folders) -> bool {
+    true
 }
 
 struct Stop {
@@ -107,10 +113,6 @@ impl Ancestors {
         )?;
         Ok((Some(Ancestors(stop)), unwatched))
     }
-}
-
-fn rescan() -> Event {
-    Event::new(EventKind::Other).set_flag(Flag::Rescan)
 }
 
 fn relay(

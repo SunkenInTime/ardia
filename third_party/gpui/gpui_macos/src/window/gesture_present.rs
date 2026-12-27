@@ -200,18 +200,15 @@ pub(super) fn schedule_immediate(
     window_state: &Rc<Mutex<MacWindowState>>,
     metal_frames: &Rc<MetalFrames>,
 ) {
-    let lock = window_state.lock();
-    let foreground_executor = lock.foreground_executor.clone();
-    drop(lock);
-    let window_state = Rc::downgrade(window_state);
-    let metal_frames = Rc::clone(metal_frames);
-    foreground_executor
-        .spawn(async move {
-            if let Some(window_state) = window_state.upgrade() {
+    let window = Rc::downgrade(window_state);
+    metal_frames.schedule_immediate(
+        || window_state.lock().foreground_executor.clone(),
+        move |metal_frames| {
+            if let Some(window_state) = window.upgrade() {
                 present_for(&window_state, &metal_frames, Asker::Motion);
             }
-        })
-        .detach();
+        },
+    );
 }
 
 pub(super) fn refresh_interval(state: &MacWindowState) -> f64 {

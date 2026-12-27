@@ -125,15 +125,17 @@ diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc b/com
  
    if (frame_counter_) {
      frame_counter_->AddFrameSink(frame_sink_id, support->is_root(),
-@@ -1323,6 +1326,31 @@ void FrameSinkManagerImpl::Throttle(const std::vector<FrameSinkId>& ids,
+@@ -1323,6 +1326,33 @@ void FrameSinkManagerImpl::Throttle(const std::vector<FrameSinkId>& ids,
    UpdateThrottling();
  }
  
 +void FrameSinkManagerImpl::KeepUndrawnFrames(
 +    const std::vector<FrameSinkId>& ids) {
 +  frame_sink_ids_kept_undrawn_ = base::flat_set<FrameSinkId>(ids);
-+  for (auto& [id, support] : support_map_) {
-+    support->SetKeepUndrawnFrames(false);
++  if (ids.empty()) {
++    for (auto& [id, support] : support_map_) {
++      support->SetKeepUndrawnFrames(false);
++    }
 +  }
 +  ApplyKeptUndrawnFrames();
 +}

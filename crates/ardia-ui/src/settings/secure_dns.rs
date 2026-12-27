@@ -63,7 +63,7 @@ pub(super) struct Editor {
 impl Editor {
     pub fn new(cx: &mut impl gpui::AppContext) -> Self {
         let input = cx.new(|cx| {
-            let mut input = TextInput::new("https://dns.example/dns-query", cx)
+            let mut input = TextInput::exact("https://dns.example/dns-query", cx)
                 .tab_to_next()
                 .labelled(LABEL)
                 .max_len(4096);

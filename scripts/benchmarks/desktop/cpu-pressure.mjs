@@ -8,6 +8,7 @@ import { parseArgs, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { launch, session, sleep } from "../../lib/instance.mjs";
 import { GpuiControl, writeGpuiAccess } from "./gpui-driver.mjs";
+import { pressureVerdict, swipeLaps, swipeSeed, switchTimes, typingText } from "./pressure-ratchet.mjs";
 
 const budget = 1000 / 120;
 
@@ -78,7 +79,7 @@ async function pressure(run) {
   }
 }
 
-async function measure(ctl, window) {
+async function measure(ctl, window, mode) {
   const ranges = [];
   const profile = () => ctl.must("profile");
   const input = action => ctl.must("input", { actions: [action] });
@@ -103,12 +104,24 @@ async function measure(ctl, window) {
     await sleep(150);
   }
   await sleep(500);
+  if (mode === "swipes") {
+    await swipeLaps(ctl, phase);
+    await phase("newTab", 1, 0, () => key("cmd-t"));
+    await key("escape");
+    await sleep(350);
+    await phase("collapse", 1, 0, () => key("cmd-s"));
+    await phase("expand", 1, 0, () => key("cmd-s"));
+    return ranges;
+  }
   await phase("hover", 120, budget, i => input({ type: "move", x: 120, y: 180 + (i * 9 % 470) }));
   await phase("sidebar", 180, budget, i => scroll(i === 0 ? "began" : i === 179 ? "ended" : "changed", i === 179 ? 0 : -9));
   await phase("switch", 20, 90, i => ctl.must("activate_tab", { tab: window.tabs[1 - i % 2].id }));
-  await key("cmd-l");
-  await sleep(300);
-  await phase("typing", 20, 75, i => input({ type: "text", text: "abcdefghijklmnopqrst"[i] }));
+  if (mode) await phase("commandBar", 1, 0, () => key("cmd-l"));
+  else {
+    await key("cmd-l");
+    await sleep(300);
+  }
+  await phase("typing", typingText.length, 75, i => input({ type: "text", text: typingText[i] }));
   await key("escape");
   await sleep(350);
   await phase("resize", 30, 35, i => ctl.must("windows.setFrame", { window: window.id, frame: [80, 80, 1280 - i * 4, 800] }));
@@ -137,17 +150,21 @@ export function nextCaptureMs(requests, captures) {
   return stats(delays);
 }
 
-async function trial(app, sample, tabs, recorder) {
+async function trial(app, sample, tabs, recorder, mode) {
   const data = mkdtempSync(join(homedir(), ".ardia-cpu-"));
   console.log(app, data);
   writeGpuiAccess(data);
   const tap = join(data, "tap");
   mkdirSync(tap);
+  const seed = mode === "swipes" ? swipeSeed(tabs) : null;
   const instance = await launch(app, {
     data, cast: true, onboarded: true,
-    files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
+    files: {
+      "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 },
+      ...(seed && { "live.json": seed.live }),
+    },
     session: session({
-      profiles: [{ name: "Personal", theme: {
+      profiles: seed?.profiles ?? [{ name: "Personal", theme: {
         stops: [
           { color: { r: .55, g: .72, b: 1 }, x: .2, y: .2 },
           { color: { r: 1, g: .72, b: .85 }, x: .8, y: .8 },
@@ -155,7 +172,7 @@ async function trial(app, sample, tabs, recorder) {
         intensity: 1, translucency: 0,
       } }],
       settings: { cliControl: true, restoreSession: true, warnBeforeQuitting: false, appearance: "light", interfaceStyle: "classic", tabLayout: "sidebar", autoHideTabs: false, searchSuggestions: false },
-      tabs: Array.from({ length: tabs }, (_, i) => ({ id: "t" + i, title: "Reading list " + (i + 1), url: "about:blank#" + i })),
+      tabs: seed?.tabs ?? Array.from({ length: tabs }, (_, i) => ({ id: "t" + i, title: "Reading list " + (i + 1), url: "about:blank#" + i })),
     }),
     env: { ARDIA_TEST_INPUT: "1", ARDIA_PROFILE: "trace", ARDIA_FRAME_TAP: tap },
   });
@@ -169,7 +186,7 @@ async function trial(app, sample, tabs, recorder) {
     ranges = await pressure(async () => {
       const sampler = sample && spawn("/usr/bin/sample", [String(instance.pid), "7", "1", "-file", join(data, "sample.txt")], { stdio: "inherit" });
       const completed = sampler && once(sampler, "exit");
-      const measured = await measure(ctl, window);
+      const measured = await measure(ctl, window, mode);
       if (completed && (await completed)[0] !== 0) throw Error("sample failed");
       return measured;
     });
@@ -188,6 +205,10 @@ async function trial(app, sample, tabs, recorder) {
   const path = readdirSync(data).find(name => /^profile-\d+\.json$/.test(name));
   const events = JSON.parse(readFileSync(join(data, path), "utf8")).traceEvents;
   const result = { app, data, tabs, ranges, summary: summarize(events, ranges), phases: Object.fromEntries(ranges.map(r => [r.name, summarize(events, [r])])) };
+  if (mode && !events.some(e => e.name === "frame.main.draw" && e.ts < ranges[0].start * 1000)) {
+    throw Error("pressure trace missing the start of the trial");
+  }
+  if (seed) result.switches = switchTimes(data);
   if (recorder) {
     const { discarded, frames } = JSON.parse(readFileSync(join(data, "capture.json"), "utf8"));
     result.discarded = discarded;
@@ -197,6 +218,7 @@ async function trial(app, sample, tabs, recorder) {
   writeFileSync(join(data, "pressure.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({ data, busy: ranges.map(r => r.busy), ...result.summary }));
   if (!result.summary.submitMs.n) throw Error("no frames measured");
+  return result;
 }
 
 export async function withPagePressure(host, gestures) {
@@ -229,23 +251,49 @@ async function snapshotTrial(binary) {
   });
 }
 
-if (import.meta.main) {
-  const { values: { host, arm, rounds, sample, tabs, page, snapshot, record } } = parseArgs({ options: {
-    host: { type: "string" }, arm: { type: "string", multiple: true }, rounds: { type: "string", default: "2" },
-    record: { type: "boolean" }, page: { type: "boolean" }, snapshot: { type: "boolean" }, sample: { type: "boolean" }, tabs: { type: "string", default: "400" },
-  } });
-  if ([page, snapshot, sample, record].filter(Boolean).length > 1 || process.platform !== "darwin" || host !== hostname() || !arm?.length || !/^[1-9]\d?$/.test(rounds) || !/^[1-9]\d{1,3}$/.test(tabs))
-    throw Error("Pass --host <test Mac hostname> --arm <app> [--arm <app>] [--rounds N] [--tabs N] [--sample | --page | --snapshot | --record]");
-  let recorder;
-  if (record) {
-    recorder = join(mkdtempSync(join(homedir(), ".ardia-rec-")), "record");
-    const source = fileURLToPath(new URL("./cpu-pressure-capture.swift", import.meta.url));
-    await promisify(execFile)("swiftc", ["-parse-as-library", "-O", source, "-o", recorder]);
-  }
-  for (let i = 0; i < Number(rounds); i++)
-    for (const app of i % 2 ? arm.toReversed() : arm) {
-      if (page) await pageTrial(app, host);
-      else if (snapshot) await snapshotTrial(app);
-      else await trial(app, sample, Number(tabs), recorder);
+export async function runPressureRatchet(arms, rounds, tabs, run = trial) {
+  const pairs = [];
+  for (let i = 0; i < rounds; i++) {
+    const pair = [];
+    for (const app of i % 2 ? arms.toReversed() : arms) {
+      const ui = await run(app, false, tabs, null, "ui");
+      const swipe = await run(app, false, tabs, null, "swipes");
+      pair.push({ app, phases: { ...ui.phases, ...swipe.phases }, switches: swipe.switches });
     }
+    pairs.push(pair);
+  }
+  return pressureVerdict(arms, pairs);
+}
+
+if (import.meta.main) {
+  const { values: { host, arm, rounds, sample, tabs, page, snapshot, record, ratchet } } = parseArgs({ options: {
+    host: { type: "string" }, arm: { type: "string", multiple: true }, rounds: { type: "string", default: "2" },
+    ratchet: { type: "boolean" }, record: { type: "boolean" }, page: { type: "boolean" }, snapshot: { type: "boolean" }, sample: { type: "boolean" }, tabs: { type: "string", default: "400" },
+  } });
+  if ([page, snapshot, sample, record, ratchet].filter(Boolean).length > 1 || process.platform !== "darwin" || host !== hostname() || !arm?.length || !/^[1-9]\d?$/.test(rounds) || !/^[1-9]\d{1,3}$/.test(tabs))
+    throw Error("Pass --host <test Mac hostname> --arm <app> [--arm <app>] [--rounds N] [--tabs N] [--sample | --page | --snapshot | --record | --ratchet]");
+  if (ratchet) {
+    if (arm.length !== 2 || Number(rounds) < 2) throw Error("--ratchet needs two arms and at least two rounds");
+    try {
+      const verdict = await runPressureRatchet(arm, Number(rounds), Number(tabs));
+      console.log(JSON.stringify(verdict));
+      process.exitCode = verdict.pass ? 0 : 1;
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 2;
+    }
+  } else {
+    let recorder;
+    if (record) {
+      recorder = join(mkdtempSync(join(homedir(), ".ardia-rec-")), "record");
+      const source = fileURLToPath(new URL("./cpu-pressure-capture.swift", import.meta.url));
+      await promisify(execFile)("swiftc", ["-parse-as-library", "-O", source, "-o", recorder]);
+    }
+    for (let i = 0; i < Number(rounds); i++)
+      for (const app of i % 2 ? arm.toReversed() : arm) {
+        if (page) await pageTrial(app, host);
+        else if (snapshot) await snapshotTrial(app);
+        else await trial(app, sample, Number(tabs), recorder);
+      }
+  }
 }

@@ -113,7 +113,7 @@ jobs:
         shell: pwsh
         env:
           LONG: ${{ steps.limit.outputs.long }}
-        run: scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film" -EngineHash $env:ENGINE_HASH -Extension "$env:EXTENSION" -CutLongWaits:($env:LONG -eq "true")
+        run: scripts/windows/film-gpui.ps1 -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film" -EngineHash $env:ENGINE_HASH -Extension "$env:EXTENSION" -Session $(if (Test-Path film-windows/session.json) { "film-windows/session.json" } else { "" }) -CutLongWaits:($env:LONG -eq "true")
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

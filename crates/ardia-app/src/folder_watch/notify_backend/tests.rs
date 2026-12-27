@@ -51,6 +51,10 @@ fn to_s(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+fn reports(watcher: &FolderWatcher) -> impl Fn(notify::Result<notify::Event>) + use<> {
+    noticing(&watcher.shared, &watcher.shared.state.lock())
+}
+
 thread_local! {
     pub(super) static REFUSES_THREADS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -186,10 +190,6 @@ fn a_watcher_without_a_thread_starts_by_itself_and_reports_what_it_missed() {
     assert!(watcher.watching());
 }
 
-fn rescan_event() -> notify::Event {
-    notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)
-}
-
 fn watch_channel(paths: &[PathBuf]) -> (FolderWatcher, mpsc::Receiver<Vec<String>>, Vec<String>) {
     let roots: Vec<String> = paths.iter().map(|p| to_s(p)).collect();
     let (tx, rx) = mpsc::channel();
@@ -256,7 +256,7 @@ fn a_watcher_whose_delivery_thread_died_is_not_live() {
     watcher.watch(vec![to_s(&root)]);
     assert!(watcher.watching());
     armed.store(true, Ordering::Release);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     let deadline = Instant::now() + Duration::from_secs(10);
     while watcher.watching() {
         assert!(Instant::now() < deadline, "dead thread still reported live");
@@ -271,7 +271,7 @@ fn rescan_and_partial_registration_retry() {
     let second = dir.path().join("themes");
     mkdir(&second);
     let (watcher, rx, roots) = watch_channel(&[first.clone(), second.clone()]);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     expect_hit(&rx, &roots, "rescan");
     drop(watcher);
 
@@ -363,6 +363,49 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
 }
 
 #[test]
+fn a_late_rescan_leaves_folders_watched_since_then_alone() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let (dir, one) = tmp_sub("one");
+    let two = dir.path().join("two");
+    mkdir(&two);
+    let choices = [vec![one.clone()], vec![two.clone()], vec![one, two]];
+    for (before, after) in choices
+        .iter()
+        .flat_map(|a| choices.iter().map(move |b| (a, b)))
+    {
+        let kept: Vec<_> = before.iter().filter(|was| after.contains(was)).collect();
+        for already_queued in [false, true] {
+            let case = format!("{before:?} then {after:?}, queued: {already_queued}");
+            let (watcher, rx) = changed_paths_channel(before);
+            let late = reports(&watcher);
+            let mut state = watcher.shared.state.lock();
+            let was = state.roots.clone();
+            if already_queued {
+                late(Ok(rescan()));
+            }
+            let next = after
+                .iter()
+                .map(|folder| Root::new(folder.clone()))
+                .collect();
+            FolderWatcher::set_roots(&watcher.shared, &mut state, next, false);
+            if !already_queued {
+                late(Ok(rescan()));
+            }
+            drop(state);
+            watcher.flush();
+            let rebuilt = watcher.shared.state.lock().backoff.rebuilt.is_some();
+            assert_eq!(rebuilt, !kept.is_empty(), "{case}");
+            let look_again = rx.try_iter().filter(Vec::is_empty).count();
+            assert_eq!(look_again, usize::from(!kept.is_empty()), "{case}");
+            let (told, missed) = FolderWatcher::refresh(&watcher.shared, false, &was);
+            assert_eq!(missed, !kept.is_empty(), "{case}");
+            assert!(kept.iter().all(|folder| told.contains(folder)), "{case}");
+            assert_eq!(told.is_empty(), kept.is_empty(), "{case}");
+        }
+    }
+}
+
+#[test]
 fn repeated_rescans_rebuild_the_watch_at_a_growing_gap() {
     let _guard = WATCH_REBUILD_STRESS.lock();
     let (_dir, folder) = tmp_sub("plugins");
@@ -374,7 +417,7 @@ fn repeated_rescans_rebuild_the_watch_at_a_growing_gap() {
         let before = rebuilt();
         *offset.lock() = Duration::from_secs(second);
         for _ in 0..3 {
-            noticed(&watcher.shared, Ok(rescan_event()));
+            reports(&watcher)(Ok(rescan()));
         }
         watcher.flush();
         if rebuilt() != before {
@@ -399,12 +442,12 @@ fn a_held_back_rescan_repairs_the_watch_at_its_deadline() {
     let nested = fs::canonicalize(nested).unwrap();
     let (watcher, rx) = changed_paths_channel(&[nested.parent().unwrap().to_path_buf()]);
     let offset = held_clock(&watcher);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     watcher.flush();
     let mut state = watcher.shared.state.lock();
     state.watcher.as_mut().unwrap().unwatch(&nested).unwrap();
     drop(state);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     watcher.flush();
     *offset.lock() = Duration::from_secs(2);
     let file = nested.join("plugin.json");
@@ -413,6 +456,55 @@ fn a_held_back_rescan_repairs_the_watch_at_its_deadline() {
         || rx.try_iter().flatten().any(|hit| hit == to_s(&file)),
         "nested write once the held back rescan is due",
     );
+}
+
+#[test]
+fn missed_changes_are_reported_every_time_even_when_the_folder_looks_the_same() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let (_dir, folder) = tmp_sub("vault");
+    let (watcher, rx) = changed_paths_channel(&[folder]);
+    let offset = held_clock(&watcher);
+    let look_again = || {
+        watcher.flush();
+        rx.try_iter().filter(Vec::is_empty).count()
+    };
+    for round in 1..=3 {
+        reports(&watcher)(Ok(rescan()));
+        assert_eq!(look_again(), 1, "rescan {round}");
+    }
+    *offset.lock() = Duration::from_secs(2);
+    watcher.flush();
+    assert_eq!(look_again(), 1, "the repair after a rescan came too soon");
+    assert_eq!(look_again(), 0, "nothing was missed since the repair");
+}
+
+#[test]
+fn a_late_rescan_leaves_the_repair_of_the_next_folder_scheduled() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let (dir, one) = tmp_sub("one");
+    let two = dir.path().join("two");
+    mkdir(&two);
+    let (watcher, rx) = changed_paths_channel(&[one]);
+    let offset = held_clock(&watcher);
+    let late = reports(&watcher);
+    watcher.watch_paths(vec![two]);
+    let hour = Duration::from_secs(3600);
+    let repair = Some(watcher.shared.clock.now() + hour);
+    let mut state = watcher.shared.state.lock();
+    state.gaps = 1;
+    state.backoff.repair = repair;
+    drop(state);
+    late(Ok(rescan()));
+    watcher.flush();
+    let state = watcher.shared.state.lock();
+    assert_eq!((state.gaps, state.backoff.repair), (1, repair));
+    drop(state);
+    assert!(rx.try_iter().all(|hits| !hits.is_empty()));
+    *offset.lock() = hour;
+    watcher.flush();
+    watcher.flush();
+    assert!(watcher.shared.state.lock().covered());
+    assert_eq!(rx.try_iter().filter(Vec::is_empty).count(), 1);
 }
 
 #[cfg(not(windows))]
@@ -441,12 +533,12 @@ fn an_overdue_repair_runs_even_while_ordinary_writes_are_queued() {
     );
     watcher.watch_paths(vec![root.clone()]);
     let offset = held_clock(&watcher);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     watcher.flush();
     let mut state = watcher.shared.state.lock();
     state.watcher.as_mut().unwrap().unwatch(&nested).unwrap();
     drop(state);
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     watcher.flush();
     while hits_rx.try_recv().is_ok() {}
     let gate = root.join("gate.txt");
@@ -456,7 +548,7 @@ fn an_overdue_repair_runs_even_while_ordinary_writes_are_queued() {
             hits: vec![gate],
             refresh: false,
             reopen: false,
-            rescan: false,
+            rescan: Vec::new(),
         }),
     );
     entered_rx
@@ -470,24 +562,21 @@ fn an_overdue_repair_runs_even_while_ordinary_writes_are_queued() {
                 hits: vec![noise.clone()],
                 refresh: false,
                 reopen: false,
-                rescan: false,
+                rescan: Vec::new(),
             }),
         );
     }
     *offset.lock() = Duration::from_secs(2);
     let _ = release_tx.send(());
     watcher.flush();
-    let mut seen = Vec::new();
-    while let Ok(batch) = hits_rx.try_recv() {
-        seen.extend(batch);
-    }
+    let seen: Vec<_> = hits_rx.try_iter().collect();
     let repair_pos = seen
         .iter()
-        .position(|h| h == &to_s(&root))
+        .position(Vec::is_empty)
         .expect("root repair reported");
     let noise_pos = seen
         .iter()
-        .position(|h| h == &to_s(&noise))
+        .position(|batch| batch.contains(&to_s(&noise)))
         .expect("queued noise reported");
     assert!(
         repair_pos < noise_pos,
@@ -694,7 +783,7 @@ fn a_partial_watch_retries_no_sooner_than_the_rescan_gap() {
         restarted
     };
     let overflow = || {
-        noticed(&watcher.shared, Ok(rescan_event()));
+        reports(&watcher)(Ok(rescan()));
         watcher.flush();
         restarted()
     };
@@ -767,7 +856,7 @@ fn a_watcher_callback_flushes_other_watchers_after_their_delivery() {
             hits: vec!["changed".into()],
             refresh: false,
             reopen: false,
-            rescan: false,
+            rescan: Vec::new(),
         };
         w.shared
             .deliveries
@@ -872,7 +961,7 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
         let stream = state.roots[0].stream.clone();
         state.watcher.as_mut().unwrap().unwatch(&stream).unwrap();
     }
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     expect_hit(&rx, &roots, "rescan");
     fs::write(child.join("plugin.json"), "{}").unwrap();
     expect_hit(&rx, &roots, "write under rearmed root");
@@ -932,7 +1021,7 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
     }));
     watcher.watch(roots.clone());
     assert!(watcher.watching());
-    noticed(&watcher.shared, Ok(rescan_event()));
+    reports(&watcher)(Ok(rescan()));
     expect_hit(&rx, &roots, "rescan");
     fs::remove_dir(&folder).unwrap();
     mkdir(&folder);

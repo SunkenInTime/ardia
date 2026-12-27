@@ -244,7 +244,7 @@ pub fn load_state(
     state.bookmarks = Arc::new(bookmarks);
     let mut files = loaded.files;
     files.downloads_aside = refused;
-    files.note_profiles_at_launch(&state.profiles);
+    files.note_profiles_at_launch(&state.profiles, state.persisted.deletions_wait);
     (state, loaded.report, files)
 }
 

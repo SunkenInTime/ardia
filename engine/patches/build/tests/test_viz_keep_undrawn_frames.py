@@ -33,7 +33,11 @@ using FrameSinkId = int;
 
 struct Support {
   bool kept = false;
-  void SetKeepUndrawnFrames(bool keep) { kept = keep; }
+  int cleared = 0;
+  void SetKeepUndrawnFrames(bool keep) {
+    kept = keep;
+    cleared += !keep;
+  }
 };
 
 struct FrameSinkManagerImpl {
@@ -75,7 +79,14 @@ struct World {
       named.clear();
       for (int i = 0; i < kSinks; ++i)
         if (step & (1 << i)) named.push_back(i);
+      for (Support& sink : sinks) sink.cleared = 0;
       viz.KeepUndrawnFrames(named);
+      for (int i = 0; i < kSinks; ++i) {
+        if (sinks[i].cleared != alive[i]) {
+          std::printf("naming %zu sinks cleared sink %d %d times\n", named.size(), i, sinks[i].cleared);
+          std::exit(1);
+        }
+      }
       return true;
     }
     step -= 8;

@@ -762,6 +762,31 @@ fn type_in_the_first_field(
     cx.update(|cx| fields[0].update(cx, |input, cx| input.set_text(name, false, cx)));
 }
 
+fn replacing(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) -> Vec<bool> {
+    handle.read_view(cx, |view, cx| {
+        let fields = view.sub.fields.iter();
+        fields
+            .map(|field| field.read(cx).substitutions().replacement)
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn text_replacements_reach_names_and_streets_but_no_card_login_or_address(cx: &mut TestAppContext) {
+    let services = std::sync::Arc::new(super::people::SmartServices);
+    cx.update(|cx| crate::primitives::text_editing::TextServices::install(services, cx));
+    let (_, street) = address_editor(cx);
+    let streets = replacing(cx, street);
+    assert!(streets.len() > 5 && streets.iter().all(|on| *on));
+    let (_, card) = saved_cards(cx);
+    let cards = replacing(cx, card);
+    assert!(!cards.is_empty() && cards.iter().all(|on| !on));
+    let site = card.read_view(cx, |view, cx| view.site_input.read(cx).substitutions());
+    assert!(!site.replacement);
+    let name = card.read_view(cx, |view, cx| view.rename_input.read(cx).substitutions());
+    assert!(name.replacement);
+}
+
 fn open_address(
     cx: &mut TestAppContext,
     handle: WindowHandle<SettingsWindowView>,

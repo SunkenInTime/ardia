@@ -1,4 +1,5 @@
 mod address_rows;
+mod exact_fields;
 
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -1789,6 +1790,7 @@ fn change_fields(
         .iter()
         .map(|(placeholder, text)| new_field(view, placeholder, text, window, cx))
         .collect();
+    exact_fields::keep_words(&sheet, &made, cx);
     view.sub.fields = made;
     view.sub.sheet = Some(sheet);
     if let Some(first) = view.sub.fields.first().cloned() {

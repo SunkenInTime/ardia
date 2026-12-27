@@ -562,6 +562,11 @@ impl<'a> Tx<'a> {
                 })
                 .map(|_| ())
             }
+            Action::SetAutoHideTabs { hides } => {
+                self.update_settings(&SettingsPatch::new().set("autoHideTabs", hides), false);
+                self.drop_window_overrides(true, false);
+                Ok(())
+            }
             Action::SetLastTabKeepsWindow { keeps } => {
                 self.s.last_tab_keeps_window = keeps;
                 self.out.changes.note(Topics::LIVE, true);

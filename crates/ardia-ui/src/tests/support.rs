@@ -254,7 +254,7 @@ impl Browser {
         Self::show(cx, host, self.window)
     }
 
-    pub(super) fn show(
+    pub(crate) fn show(
         cx: &mut TestAppContext,
         host: Arc<MockUiHost>,
         window: WindowId,

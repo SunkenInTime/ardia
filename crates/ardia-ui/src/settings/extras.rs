@@ -86,7 +86,7 @@ impl Extras {
         cx: &mut Context<SettingsWindowView>,
     ) -> Extras {
         let placeholder = format!("{}…", setup_code::SETUP_CODE_PREFIX);
-        let setup_input = cx.new(|cx| TextInput::new(placeholder, cx).tab_to_next());
+        let setup_input = cx.new(|cx| TextInput::exact(placeholder, cx).tab_to_next());
         setup_input.update(cx, |input, cx| input.set_style(style, cx));
         let subscription = cx.subscribe_in(
             &setup_input,

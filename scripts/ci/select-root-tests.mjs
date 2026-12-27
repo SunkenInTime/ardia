@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const FAILURE_REPORTER = new URL("./failure-reporter.mjs", import.meta.url).href;
 const TEST_PROGRESS = new URL("./root-test-progress.mjs", import.meta.url).href;
 const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
@@ -590,20 +591,26 @@ function stop(child, family) {
   }
 }
 
-function runTestFile(unit) {
+const jsonLines = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
   const [file, part] = unit.split("#");
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
+    const failed = join(reports, "failed");
     const progress = join(reports, "progress");
     const child = spawn(process.execPath, [
       "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--import", TEST_PROGRESS, "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
+      `--test-reporter=${FAILURE_REPORTER}`, `--test-reporter-destination=${failed}`,
+      ...names.map((name) => `--test-name-pattern=^${name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}$`),
       file,
     ], {
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ROOT_TEST_PROGRESS: progress, ...(part ? { ROOT_TEST_PART: part } : {}) },
       detached: true,
@@ -624,7 +631,8 @@ function runTestFile(unit) {
     child.on("close", (code, signal) => {
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const skips = timedOut ? [] : jsonLines(skipped);
+      const failures = code === 0 || timedOut ? [] : jsonLines(failed);
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
       resolve({
@@ -636,6 +644,8 @@ function runTestFile(unit) {
         output,
         skips,
         surprises,
+        failures,
+        timedOut,
       });
     });
   });
@@ -741,7 +751,8 @@ async function runTests() {
   const started = Date.now();
   const before = cpuTimes();
   const outcomes = await runPool(assigned, concurrency);
-  const failed = outcomes.filter((outcome) => outcome.code !== 0);
+  let failed = outcomes.filter((outcome) => outcome.code !== 0);
+  if (failed.length) failed = await (await import("./main-already-fails.mjs")).withoutMainsFailures(failed, { run: runTestFile });
   const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);

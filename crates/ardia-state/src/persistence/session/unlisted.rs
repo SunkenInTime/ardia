@@ -1,39 +1,90 @@
 use super::{SESSION, SessionData, SessionFiles};
+use crate::downloads::saved_profile_folder;
 use crate::ids::ProfileId;
 use crate::json::Fields;
 use crate::persistence::documents::{DocRead, read_versioned, write_versioned};
-use crate::persistence::{DataDir, PersistError};
+use crate::persistence::{DataDir, JsonProblem, PersistError};
 use crate::profiles::Profile;
 use crate::state::ProfileMap;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) const UNLISTED_PROFILES: &str = "unlisted-profiles.json";
+const ADDITIONAL_PROFILES: &str = "unlisted-profiles-additional.json";
 const UNLISTED_PROFILES_VERSION: u64 = 1;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Unlisted {
     noting: bool,
+    additional: bool,
     pub(super) on_disk: bool,
     had_folder: HashMap<ProfileId, bool>,
     noted: Option<Fields>,
 }
 
 pub(super) fn noted(dir: &DataDir) -> Result<Option<Fields>, PersistError> {
-    match read_versioned(dir, UNLISTED_PROFILES, "version", UNLISTED_PROFILES_VERSION) {
-        DocRead::Usable { mut doc, .. } => Ok(Some(match doc.shift_remove("profiles") {
-            Some(Value::Object(rows)) => rows,
-            _ => Fields::new(),
-        })),
+    let primary = read_notes(dir, UNLISTED_PROFILES);
+    let additional = read_notes(dir, ADDITIONAL_PROFILES)?;
+    let Some(rows) = additional else {
+        return primary.map(|notes| notes.map(|rows| document(rows, false)));
+    };
+    let incomplete = primary.is_err();
+    let mut all = primary.ok().flatten().unwrap_or_default();
+    for (id, row) in rows {
+        if all
+            .get(&id)
+            .is_some_and(|existing| existing.get("dataId") != row.get("dataId"))
+        {
+            return Err(PersistError::Json(JsonProblem::Invalid));
+        }
+        all.insert(id, row);
+    }
+    Ok(Some(document(all, incomplete)))
+}
+
+fn document(rows: Fields, incomplete: bool) -> Fields {
+    Fields::from_iter([
+        ("profiles".into(), Value::Object(rows)),
+        ("incomplete".into(), Value::Bool(incomplete)),
+    ])
+}
+
+fn valid_rows(notes: Fields) -> Result<Fields, PersistError> {
+    for (id, row) in &notes {
+        let data = row.get("dataId").map_or(Some(id.as_str()), Value::as_str);
+        if !Profile::has_saved_identity(id, row) || data.and_then(saved_profile_folder).is_none() {
+            return Err(PersistError::Json(JsonProblem::Invalid));
+        }
+    }
+    Ok(notes)
+}
+
+fn read_notes(dir: &DataDir, name: &str) -> Result<Option<Fields>, PersistError> {
+    match read_versioned(dir, name, "version", UNLISTED_PROFILES_VERSION) {
+        DocRead::Usable {
+            mut doc,
+            from: UNLISTED_PROFILES_VERSION,
+        } => match doc.shift_remove("profiles") {
+            Some(Value::Object(rows)) => valid_rows(rows).map(Some),
+            _ => Err(PersistError::Json(JsonProblem::Invalid)),
+        },
         DocRead::Unusable("unreadable") => Err(PersistError::Io(std::io::Error::other(
             "the profiles noted earlier can't be read",
         ))),
-        DocRead::Missing | DocRead::Newer | DocRead::Unusable(_) => Ok(None),
+        DocRead::Missing => Ok(None),
+        DocRead::Newer | DocRead::Usable { .. } | DocRead::Unusable(_) => {
+            Err(PersistError::Json(JsonProblem::Invalid))
+        }
     }
 }
 
 impl SessionData {
-    pub(super) fn list_used_again(&mut self, noted: Fields, dir: &DataDir) {
+    pub(super) fn list_used_again(&mut self, mut doc: Fields, dir: &DataDir) {
+        self.deletions_wait = doc.get("incomplete").and_then(Value::as_bool) != Some(false);
+        let Some(Value::Object(noted)) = doc.shift_remove("profiles") else {
+            self.deletions_wait = true;
+            return;
+        };
         let place = |data: &str| {
             let folder = dir.profile_folder(data)?;
             Some(std::fs::canonicalize(&folder).unwrap_or(folder))
@@ -66,7 +117,8 @@ impl SessionData {
 }
 
 impl SessionFiles {
-    pub(crate) fn note_profiles_at_launch(&mut self, listed: &ProfileMap) {
+    pub(crate) fn note_profiles_at_launch(&mut self, listed: &ProfileMap, deletions_wait: bool) {
+        self.unlisted.additional = deletions_wait;
         self.unlisted.noting = self.target_unusable && self.dir.profile_folder("").is_some();
         if !self.unlisted.noting {
             return;
@@ -87,7 +139,10 @@ impl SessionFiles {
         let replaced = session_saved && self.target == SESSION && !self.target_unusable;
         if !self.unlisted.noting {
             if replaced && self.unlisted.on_disk {
-                self.dir.remove(UNLISTED_PROFILES)?;
+                self.dir.remove(ADDITIONAL_PROFILES)?;
+                if !self.unlisted.additional {
+                    self.dir.remove(UNLISTED_PROFILES)?;
+                }
                 self.unlisted.on_disk = false;
             }
             return Ok(());
@@ -95,7 +150,13 @@ impl SessionFiles {
         let before = match self.unlisted.noted.clone() {
             Some(rows) => rows,
             None => {
-                let saved = noted(&self.dir)?;
+                let saved = match read_notes(&self.dir, UNLISTED_PROFILES) {
+                    Err(PersistError::Json(_)) => {
+                        self.unlisted.additional = true;
+                        read_notes(&self.dir, ADDITIONAL_PROFILES)?
+                    }
+                    saved => saved?,
+                };
                 self.unlisted.on_disk |= saved.is_some();
                 saved.unwrap_or_default()
             }
@@ -114,12 +175,17 @@ impl SessionFiles {
                 !had_folder.contains_key(&id) || (!replaced && listed.contains_key(&id))
             });
         }
+        let name = if self.unlisted.additional {
+            ADDITIONAL_PROFILES
+        } else {
+            UNLISTED_PROFILES
+        };
         if replaced && rows.is_empty() && self.unlisted.on_disk {
-            self.dir.remove(UNLISTED_PROFILES)?;
+            self.dir.remove(name)?;
         } else if rows != before {
             self.unlisted.on_disk |= write_versioned(
                 &self.dir,
-                UNLISTED_PROFILES,
+                name,
                 "version",
                 UNLISTED_PROFILES_VERSION,
                 json!({ "profiles": rows }),

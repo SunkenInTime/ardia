@@ -290,7 +290,7 @@ function markerLibrary() {
   const src = join(here, "acmark.m");
   if (!existsSync(lib) || readFileSync(src, "utf8") !== (existsSync(lib + ".src") ? readFileSync(lib + ".src", "utf8") : "")) {
     mkdirSync(toolDir, { recursive: true });
-    execFileSync("clang", ["-dynamiclib", "-fobjc-arc", "-framework", "AppKit", "-framework", "QuartzCore", "-framework", "Metal", "-arch", "arm64", src, "-o", lib], { stdio: "inherit" });
+    execFileSync("clang", ["-dynamiclib", "-fobjc-arc", "-framework", "AppKit", "-framework", "ApplicationServices", "-framework", "QuartzCore", "-framework", "Metal", "-arch", "arm64", src, "-o", lib], { stdio: "inherit" });
     execFileSync("codesign", ["--force", "--sign", "-", lib]);
     writeFileSync(lib + ".src", readFileSync(src, "utf8"));
   }

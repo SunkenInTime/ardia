@@ -51,6 +51,7 @@ extern bool g_ardia_win_hosts_normal_windows;
 extern bool g_ardia_win_shell_frame;
 
 extern void (*g_ardia_win_raise_low_threads)();
+extern void (*g_ardia_win_keep_threads_raised)(void* process);
 
 extern bool (*g_ardia_win_dispatch_reserved_shortcut)(
     const views::FocusManager* focus,

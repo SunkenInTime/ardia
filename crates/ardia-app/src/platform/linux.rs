@@ -1,5 +1,8 @@
 #[path = "../secrets/linux.rs"]
 pub(crate) mod account_secrets;
+#[cfg(test)]
+#[path = "../capture/memory_tests.rs"]
+mod capture_memory_tests;
 #[path = "../child_cpu/counters.rs"]
 pub(crate) mod child_counters;
 #[path = "../child_cpu/linux.rs"]

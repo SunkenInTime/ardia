@@ -419,7 +419,7 @@ GPUI_WINDOWS_CHECKS = (
     ("window frame", "window_frame::", ("--test-threads=1",), 15),
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
     ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 14),
-    ("real clipboard", "clipboard::native_tests::", ("--ignored", "--test-threads=1"), 4),
+    ("real clipboard", "clipboard::native_tests::", ("--ignored", "--test-threads=1"), 5),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
 )
 

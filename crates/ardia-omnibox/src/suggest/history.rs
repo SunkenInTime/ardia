@@ -126,31 +126,26 @@ impl SuggestionIndex {
             .iter()
             .filter(|r| !old_by_url.get(r.url).is_some_and(|old| same_row(old, r)))
             .collect();
-        if changed.is_empty() {
+        let reordered = old_rows
+            .iter()
+            .map(|row| row.url)
+            .ne(new_rows.iter().map(|row| row.url));
+        if changed.is_empty() && !reordered {
             return Some(());
         }
-        let mut key_counts: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::with_capacity(new_rows.len());
-        for row in new_rows {
-            *key_counts.entry(super::page_key(row.url)).or_insert(0) += 1;
+        let keys: indexmap::IndexSet<_> = new_rows
+            .iter()
+            .map(|row| super::page_key(row.url))
+            .collect();
+        if keys.len() != new_rows.len() {
+            return None;
         }
         let mut pending = Vec::with_capacity(changed.len());
-        let has_mark_suffix = self.suffix.iter().flat_map(|r| r.clone()).any(|i| {
-            self.pages
-                .get(i)
-                .is_some_and(|p| !self.redirect_keys.contains(p.key.as_ref()))
-        });
         for row in changed {
             let saved = SavedRow::of(row);
             let key = saved.key();
-            if key_counts.get(key.as_ref()).copied().unwrap_or(0) > 1 {
-                return None;
-            }
             let slash = saved.slash();
             let at = self.by_key.get(&key).copied();
-            if at.is_none() && has_mark_suffix {
-                return None;
-            }
             let in_history = at.is_some_and(|i| self.history.iter().any(|r| r.contains(&i)));
             if in_history {
                 let i = at?;
@@ -185,6 +180,21 @@ impl SuggestionIndex {
             }
             pending.push((at, false, Some(c), key, slash, saved));
         }
+        let mut marks = Vec::new();
+        if reordered {
+            marks = std::mem::take(&mut self.suffix);
+            for range in &mut marks {
+                while range.start < range.end
+                    && self
+                        .pages
+                        .get(range.start)
+                        .is_some_and(|page| self.redirect_keys.contains(&page.key))
+                {
+                    range.start += 1;
+                }
+            }
+            marks.retain(|range| !range.is_empty());
+        }
         for (at, in_history, candidate, key, slash, saved) in pending {
             self.redirect_keys.insert(key);
             if in_history {
@@ -193,14 +203,25 @@ impl SuggestionIndex {
             }
             let c = candidate?;
             if let Some(i) = at {
+                if c.bookmarked {
+                    take_slot(&mut marks, i);
+                }
                 self.filters.set(i, &c, false);
                 *self.pages.get_mut(i)? = c;
                 self.visits_at.insert(slash, saved);
             } else {
-                let idx = self.push(c);
-                self.append_suffix(idx);
+                self.push(c);
                 self.visits_at.entry(slash).or_insert(saved);
             }
+        }
+        if reordered {
+            for key in keys {
+                let at = *self.by_key.get(key.as_str())?;
+                if !self.history.iter().any(|range| range.contains(&at)) {
+                    self.append_suffix(at);
+                }
+            }
+            self.suffix.extend(marks);
         }
         Some(())
     }
@@ -454,13 +475,8 @@ mod tests {
                 redirects.push(step);
             }
             let full = build(&redirects);
-            if step.url == "https://new-r.test/" {
-                assert!(index.refresh_redirect_rows(&prev, &redirects).is_none());
-                index = full.clone();
-            } else {
-                assert!(index.refresh_redirect_rows(&prev, &redirects).is_some());
-                assert_eq!(index, full);
-            }
+            assert!(index.refresh_redirect_rows(&prev, &redirects).is_some());
+            assert_eq!(index, full);
             for q in ["r", "new", "marked", "hist", "both", "updated"] {
                 assert_eq!(
                     build_suggestions(q, &index, &[], &options),

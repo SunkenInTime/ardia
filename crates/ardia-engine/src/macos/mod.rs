@@ -1467,6 +1467,7 @@ impl BrowserEngine for MacEngine {
                     width: field(&reply, "width")?,
                     height: field(&reply, "height")?,
                     png,
+                    copied: true,
                 })
             },
             || EngineError::BadReply("the capture's frame is gone".into()),
@@ -1486,6 +1487,7 @@ impl BrowserEngine for MacEngine {
                 width: field(&reply, "width")?,
                 height: field(&reply, "height")?,
                 png: encoded,
+                copied: true,
             })
         });
         let status = unsafe {

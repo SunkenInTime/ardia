@@ -87,6 +87,9 @@ extern bool g_ardia_background_instance;
 
 extern BrowserWindow* (*g_ardia_browser_window_factory)(Browser*);
 
+extern bool (*g_ardia_outlives_its_tabs)(
+    const BrowserWindowInterface* browser);
+
 extern bool (*g_ardia_keeps_window_without_tabs)(
     const BrowserWindowInterface* browser);
 

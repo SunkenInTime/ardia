@@ -103,13 +103,15 @@ std::optional<SavedClear> ReadSavedClear(TabHistoryPaths paths) {
   return saved;
 }
 
+base::FilePath UnfinishedTabHistoryFile(const base::FilePath& path) {
+  return path.AddExtensionASCII("new");
+}
+
 bool ReplaceTabHistoryFile(const base::FilePath& path,
                            const std::string& data) {
-  const base::FilePath temp = path.AddExtensionASCII("new");
-  if (!base::WriteFile(temp, data)) {
-    return false;
-  }
-  if (!base::ReplaceFile(temp, path, nullptr)) {
+  const base::FilePath temp = UnfinishedTabHistoryFile(path);
+  if (!base::WriteFile(temp, data) ||
+      !base::ReplaceFile(temp, path, nullptr)) {
     base::DeleteFile(temp);
     return false;
   }
@@ -223,6 +225,11 @@ scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles() {
 bool WriteTabHistory(base::FilePath path, std::string data) {
   return base::CreateDirectory(path.DirName()) &&
          ReplaceTabHistoryFile(path, data);
+}
+
+bool DeleteTabHistoryFile(const base::FilePath& path) {
+  const bool deleted = base::DeleteFile(path);
+  return base::DeleteFile(UnfinishedTabHistoryFile(path)) && deleted;
 }
 
 std::optional<std::string> TabHistoryGeneration(const base::FilePath& dir) {

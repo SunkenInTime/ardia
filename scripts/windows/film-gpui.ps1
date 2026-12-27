@@ -7,6 +7,7 @@ param(
   [string]$Data,
   [string]$EngineHash,
   [string]$Extension,
+  [string]$Session,
   [switch]$CutLongWaits,
   [switch]$Live
 )
@@ -29,6 +30,7 @@ if ($Data) {
     throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
   }
 }
+if ($Data -and $Session) { throw "-Data brings its own session.json, so -Session has no place" }
 if ($Extension) { $Extension = (Resolve-Path -LiteralPath $Extension).Path.TrimEnd("\") }
 $ownTempWithoutShortNames = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Temp"
 $dataDir = Join-Path $(if ($Extension) { $ownTempWithoutShortNames } else { [System.IO.Path]::GetTempPath() }) "ardia-film-$([guid]::NewGuid().ToString('N'))"
@@ -132,6 +134,8 @@ function Say([string]$text) {
 function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
 
 $settings = @{ defaultProfileId = "default"; onboardingCompleted = $true; cliControl = $true; restoreSession = $true; warnBeforeQuitting = $false; warnBeforeClosingWindow = $false; warnBeforeClosingLastTab = $false }
+$scene = if ($Session) { Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+if ($scene.settings) { foreach ($name in $scene.settings.Keys) { $settings[$name] = $scene.settings[$name] } }
 foreach ($step in $steps | Where-Object { $_[0] -eq "setting" }) { $name, $json = $step[1] -split "\s+", 2; $settings[$name] = $json | ConvertFrom-Json -AsHashtable -NoEnumerate }
 $seed = @{
   version = 2; profileOrder = @("default"); windowOrder = @("film-w1"); focusedWindowId = "film-w1"
@@ -139,7 +143,10 @@ $seed = @{
   windows = @(@{ id = "film-w1"; profileId = "default"; incognito = $false; sidebarOpen = $true; frame = @(8, 8, ($screen.Width - 16), ($screen.Height - $strip - 16)); createdAt = 1; tabIds = @(); activeTabIds = @{} })
   tabs = @(); groups = @(); splits = @(); closedTabs = @(); closedWindows = @(); closedGroups = @(); cleanedTabs = @(); settings = $settings
 }
-if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 12), $utf8) }
+$first = $seed.windows[0]
+foreach ($name in $scene.Keys | Where-Object { $_ -ne "settings" }) { $seed[$name] = $scene[$name] }
+foreach ($window in $seed.windows) { foreach ($name in $first.Keys) { if (-not $window.ContainsKey($name)) { $window[$name] = $first[$name] } } }
+if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 20), $utf8) }
 
 function Connect-Control {
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value

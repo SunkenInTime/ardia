@@ -151,10 +151,7 @@ impl BrowserWindowView {
         let view = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
             cx.defer(move |cx| {
-                let _ = view.update(cx, |view, cx| {
-                    view.panel
-                        .warm_active_index(&view.state, &view.window_id, cx);
-                });
+                let _ = view.update(cx, |view, cx| view.warm_active_index(false, cx));
             });
         });
     }

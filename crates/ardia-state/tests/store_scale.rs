@@ -744,3 +744,100 @@ fn tab_picks_visit_every_tab_before_repeating_at_any_tab_count() {
         }
     }
 }
+
+#[test]
+fn clearing_a_full_history_queue_only_copies_the_returned_keys() {
+    use ardia_state::closed::{
+        LeftHistory, MAX_CLEARED_HISTORIES, history_keys_to_clear, without_left_histories,
+    };
+
+    let mut world = World::new();
+    let window = world.open();
+    let profile = world.state.windows[&window].profile_id.clone();
+    let rows = (0..MAX_CLEARED_HISTORIES).map(|at| LeftHistory {
+        profile_id: profile.clone(),
+        key: format!("key-{at:05}"),
+        cleared: true,
+    });
+    Arc::make_mut(&mut world.state.closed).left_histories = rows.collect();
+    let before = allocated_on_this_thread().0;
+    let keys = history_keys_to_clear(&world.state, Some(&window));
+    let collected = allocated_on_this_thread().0 - before;
+    assert_eq!(keys.len(), MAX_CLEARED_HISTORIES);
+    assert!(
+        keys.iter()
+            .zip(&world.state.closed.left_histories)
+            .all(|((id, key), row)| { id == &row.profile_id && key == &row.key })
+    );
+    let before = allocated_on_this_thread().0;
+    let next = without_left_histories(&world.state, &keys).unwrap();
+    let removed = allocated_on_this_thread().0 - before;
+    assert!(next.closed.left_histories.is_empty());
+    assert_eq!(world.state.closed.left_histories.len(), keys.len());
+    eprintln!(
+        "{} rows, {collected} allocations collecting, {removed} removing",
+        keys.len()
+    );
+    assert!(collected <= keys.len() as u64 + 100);
+    assert!(removed < 100);
+}
+
+#[test]
+fn clearing_history_matches_profile_and_key_and_preserves_the_remaining_order() {
+    use ardia_state::closed::{LeftHistory, without_left_histories};
+
+    let mut state = BrowserState::default();
+    let rows = ["a", "b"].into_iter().flat_map(|id| {
+        ["first", "second"].map(|key| LeftHistory {
+            profile_id: ProfileId::new(id),
+            key: key.to_owned(),
+            cleared: true,
+        })
+    });
+    Arc::make_mut(&mut state.closed).left_histories = rows.collect();
+    for mask in 0..16 {
+        let mut gone = Vec::new();
+        let mut kept = Vec::new();
+        for (at, row) in state.closed.left_histories.iter().enumerate() {
+            if mask & (1 << at) == 0 {
+                kept.push(row.clone());
+            } else {
+                gone.push((row.profile_id.clone(), row.key.clone()));
+            }
+        }
+        gone.extend_from_within(..);
+        let next = without_left_histories(&state, &gone);
+        assert_eq!(next.is_none(), mask == 0);
+        if let Some(next) = next {
+            assert_eq!(*next.closed.left_histories, kept);
+        }
+    }
+}
+
+#[test]
+fn clearing_history_lists_closed_entries_first_without_copying_repeated_keys() {
+    use ardia_state::closed::{LeftHistory, history_keys_to_clear};
+
+    let mut world = World::new();
+    let window = world.open();
+    let profile = world.state.windows[&window].profile_id.clone();
+    let tab = world.open_tab(&window, "https://closed.example/");
+    world.close(&[&tab]);
+    let left = ["second", tab.as_str(), "third", "second"];
+    Arc::make_mut(&mut world.state.closed).left_histories = left
+        .into_iter()
+        .cycle()
+        .take(512)
+        .map(|key| LeftHistory {
+            profile_id: profile.clone(),
+            key: key.to_owned(),
+            cleared: true,
+        })
+        .collect();
+    let before = allocated_on_this_thread().0;
+    let keys = history_keys_to_clear(&world.state, Some(&window));
+    let allocated = allocated_on_this_thread().0 - before;
+    let names: Vec<_> = keys.iter().map(|(_, key)| key.as_str()).collect();
+    assert_eq!(names, [tab.as_str(), "second", "third"]);
+    assert!(allocated < 100, "{allocated} allocations");
+}

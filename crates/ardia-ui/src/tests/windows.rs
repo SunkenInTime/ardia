@@ -24,8 +24,9 @@ use crate::mock::{HostCall, MockUiHost};
 use crate::onboarding::flow::Source;
 use crate::onboarding::plugins_step::Phase;
 use crate::onboarding::{OnboardingWindowView, Step};
+use crate::settings::front_window::{shown_auto_hide_tabs, shown_tab_layout};
 use crate::settings::panes::{
-    ShortcutEntry, conflict_names, description, key_hits, shortcut_entries, shown_tab_layout,
+    ShortcutEntry, conflict_names, description, key_hits, shortcut_entries,
 };
 use crate::settings::rows::{self, Pane};
 use crate::settings::{SettingsWindowView, request_pane};
@@ -678,6 +679,32 @@ fn tab_layout_shows_the_front_window_and_private_window_drives_previews(cx: &mut
     s.reveal("tabs.buttons");
     assert!(s.has("check:showSidebarButton"));
     assert!(!s.has("check:showClearButton"));
+}
+
+#[gpui::test]
+fn auto_hide_tabs_shows_the_front_window_and_sets_every_window(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    let front = s.state().main_window_for(None).cloned().expect("main");
+    let other = s.host.open_window(WindowKind::Main, None).expect("other");
+    for default in [false, true] {
+        s.dispatch(Action::SetAutoHideTabs { hides: default });
+        for window in [&front, &other] {
+            let window = window.clone();
+            s.dispatch(Action::FocusWindow {
+                window: window.clone(),
+            });
+            s.dispatch(Action::ToggleSidebar { window });
+            assert_eq!(s.cfg().auto_hide_tabs, default);
+            assert_eq!(s.read(|v| shown_auto_hide_tabs(v.state())), !default);
+            s.reveal("tabs.autoHideTabs");
+            s.click("toggle:autoHideTabs");
+            let state = s.state();
+            assert_eq!(state.settings.auto_hide_tabs, default);
+            for window in [&front, &other] {
+                assert_eq!(state.auto_hides_tabs(window.as_str()), default);
+            }
+        }
+    }
 }
 
 #[gpui::test]

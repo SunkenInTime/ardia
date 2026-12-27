@@ -153,6 +153,14 @@ impl EngineHost {
         self.stop_and_join()
     }
 
+    pub fn shutdown_when_released(hosts: Receiver<Self>) -> Teardown {
+        hosts
+            .into_iter()
+            .last()
+            .map(Self::shutdown)
+            .unwrap_or_default()
+    }
+
     fn stop_and_join(&mut self) -> Teardown {
         self.shared.stop.store(true, Ordering::Release);
         if let Some(driver) = self.driver.as_ref() {

@@ -27,6 +27,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub use super::text_input_event::{Edit, InputEvent, SubmitKind};
 mod limits;
+mod replacements;
 mod selection_drag;
 
 actions!(
@@ -477,6 +478,7 @@ struct TextInputOptions {
     max_len: Option<usize>,
     accepts: Option<fn(&str) -> bool>,
     substitutions: Substitutions,
+    replaces_words: replacements::ReplacesWords,
 }
 
 #[derive(Default)]
@@ -1198,22 +1200,6 @@ impl TextInput {
             return Some((caret - 1..caret, "\u{2014}".to_owned()));
         }
         None
-    }
-
-    fn replacement_before(&self, typed: &str, cx: &App) -> Option<(Range<usize>, String)> {
-        if !self.options.substitutions.replacement
-            || self.options.secure
-            || self.inline.marked().is_some()
-            || !self.selection.is_empty()
-            || !editing::ends_word(typed)
-        {
-            return None;
-        }
-        let word = editing::word_before(&self.text, self.selection.start)?;
-        let key = &self.text[word.clone()];
-        let table = TextServices::get(cx)?.text_replacements();
-        let (_, to) = table.iter().find(|(from, _)| from == key)?;
-        Some((word, format!("{to}{typed}")))
     }
 
     pub fn folding_pasted_lines(mut self) -> Self {
@@ -3235,8 +3221,9 @@ impl EntityInputHandler for TextInput {
             Some(EditKind::Typing)
         };
         if kind == Some(EditKind::Typing) && range_utf16.is_none() {
-            if let Some((range, text)) = self.replacement_before(new_text, cx) {
-                self.edit_as(Some(EditKind::Discrete), range, &text, false, cx);
+            if let Some((range, text)) = self.replacement_before(new_text, cx)
+                && self.edit_as(Some(EditKind::Discrete), range, &text, false, cx)
+            {
                 return;
             }
             if let Some((range, text)) = self.typed_substitution(new_text) {
@@ -6482,6 +6469,29 @@ mod tests {
             text_of(&input, cx),
             "say \u{201C}hi\u{201D} \u{2014} it\u{2019}s omw"
         );
+        input.update(cx, |i, cx| i.set_text("", false, cx));
+        cx.simulate_input("omw.com omw/a omw, ");
+        assert_eq!(text_of(&input, cx), "omw.com omw/a On my way!, ");
+        input.update(cx, |i, cx| {
+            i.set_text("", false, cx);
+            i.options.max_len = Some(6);
+        });
+        cx.simulate_input("omw go");
+        assert_eq!(text_of(&input, cx), "omw go", "no room to replace");
+        input.update(cx, |i, cx| {
+            i.set_text("", false, cx);
+            i.options.max_len = None;
+            i.keep_words();
+        });
+        cx.simulate_input("omw ");
+        assert_eq!(text_of(&input, cx), "omw ");
+        input.update(cx, |i, cx| {
+            i.set_text("", false, cx);
+            i.options.substitutions.replacement = true;
+            i.set_secure(true, cx);
+        });
+        cx.simulate_input("omw ");
+        assert_eq!(text_of(&input, cx), "omw ", "a password stays as typed");
     }
 
     #[gpui::test]

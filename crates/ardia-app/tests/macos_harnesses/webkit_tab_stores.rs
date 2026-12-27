@@ -21,6 +21,7 @@ mod macos {
     use ardia_state::{BrowserState, BrowserStore, ProfileId, TabId, WindowId};
     use ardia_ui::UiHost;
     use ardia_ui::host::HostCommand;
+    use objc2::rc::autoreleasepool;
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
@@ -1243,6 +1244,104 @@ mod macos {
         }
     }
 
+    fn removed(profile: &str) -> bool {
+        let mut answer = page::remove_stores(vec![profile.to_owned()]);
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < give_up {
+            if let Ok(Some(left)) = answer.try_recv() {
+                return left.is_empty();
+            }
+            run_loop(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn saved_stores() -> Vec<String> {
+        let found = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let answer = found.clone();
+        let listed = block2::RcBlock::new(
+            move |ids: std::ptr::NonNull<objc2_foundation::NSArray<objc2_foundation::NSUUID>>| {
+                let ids = unsafe { ids.as_ref() };
+                answer.replace(Some(
+                    ids.iter().map(|id| id.UUIDString().to_string()).collect(),
+                ));
+            },
+        );
+        let _: () = unsafe {
+            msg_send![class!(WKWebsiteDataStore), fetchAllDataStoreIdentifiers: &*listed]
+        };
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while found.borrow().is_none() && std::time::Instant::now() < give_up {
+            run_loop(Duration::from_millis(20));
+        }
+        found.take().expect("WebKit's stores")
+    }
+
+    fn settles(h: &Harness, seconds: u64, done: impl Fn() -> bool) -> bool {
+        let give_up = std::time::Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let ended = autoreleasepool(|_| {
+                run_loop(Duration::from_millis(50));
+                h.pump();
+                done()
+            });
+            if ended || std::time::Instant::now() >= give_up {
+                return ended;
+            }
+        }
+    }
+
+    fn deleting_a_profile_removes_its_webkit_store(run: &mut Run, held: bool) {
+        let h = Harness::new();
+        h.engine
+            .set_service_handler("ac_profile_data_delete", |_, _| {
+                Ok(serde_json::json!({ "deleted": true }))
+            });
+        let work = h.profile("Work");
+        let key = h.state().engine_profile(&work);
+        let (id, web) = autoreleasepool(|_| {
+            let base = serve();
+            h.app.set_website_engine(&base, Some(PageEngine::Webkit));
+            let tab = NewTab {
+                url: Some(format!("{base}/live")),
+                profile: Some(work.clone()),
+                ..NewTab::default()
+            };
+            let window = h.window();
+            let tab = h.act(Action::NewTab { window, tab }).tab.expect("tab");
+            settles(&h, 15, || title_of(&tab).as_deref() == Some("Live"));
+            let web = page::web_of(&tab).expect("a page");
+            let id = unsafe { web.configuration().websiteDataStore().identifier() };
+            let id = id.expect("a saved store").UUIDString().to_string();
+            (id, held.then_some(web))
+        });
+        let saved = || saved_stores().contains(&id);
+        run.check("a WebKit page saves its data on disk", saved());
+        let says_later = || {
+            h.state().windows.values().any(|window| {
+                let mut toasts = window.chrome.toasts.iter();
+                toasts.any(|toast| toast.message.contains("when you restart Ardia"))
+            })
+        };
+        autoreleasepool(|_| h.act(Action::DeleteProfile { profile: work }));
+        if held {
+            settles(&h, 15, says_later);
+            run.check(
+                "a store that is still open stays, and Ardia says its data goes at the next launch",
+                says_later() && saved(),
+            );
+            drop(web);
+            settles(&h, 10, || removed(&key));
+            run.check("it can be removed once it is let go", !saved());
+        } else {
+            settles(&h, 15, || !saved() || says_later());
+            run.check(
+                "deleting a profile removes the data its WebKit pages left",
+                !saved() && !says_later(),
+            );
+        }
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -1252,6 +1351,12 @@ mod macos {
             failures: Vec::new(),
             passed: 0,
         };
+        run.check(
+            "asking to remove a store before anything used WebKit is safe",
+            removed("never-made"),
+        );
+        deleting_a_profile_removes_its_webkit_store(&mut run, false);
+        deleting_a_profile_removes_its_webkit_store(&mut run, true);
         a_moved_tab_reopens_in_the_new_profiles_store(&mut run);
         an_unloaded_pinned_tab_closes_its_page_and_reopens_at_its_pinned_url(&mut run);
         an_audible_pinned_webkit_tab_retires_when_closed(&mut run);

@@ -18,6 +18,7 @@ const step = (name) => job.steps.find((candidate) => candidate.name === name);
 const SHA = "a".repeat(40);
 const OTHER = "b".repeat(40);
 const [OWN, OLDER, SHARED, NEWEST] = ["1", "2", "3", "4"].map((digit) => digit.repeat(40));
+const HEADER = "engine/ardiacore/src/ardia/core/public/ArdiaCore.h";
 const MAC = ["Darwin", "arm64", "macos", "27"];
 
 function python(body, { file = script, env = {} } = {}) {
@@ -114,7 +115,8 @@ echo "==> ready: $2/Ardia.app"
 `;
   writeFileSync(join(repo, "scripts/build-gpui-macos.sh"), builder, { mode: 0o755 });
   writeFileSync(join(repo, "steady"), "steady");
-  mkdirSync(join(repo, "engine"));
+  mkdirSync(join(repo, dirname(HEADER)), { recursive: true });
+  writeFileSync(join(repo, HEADER), "calls 1\n");
   mkdirSync(join(repo, "packages/ardiacore"), { recursive: true });
   writeFileSync(join(repo, "engine/engine-key.sh"), `#!/bin/bash\ncat "${dir}/key"\n`, { mode: 0o755 });
   writeFileSync(join(dir, "key"), OWN);
@@ -129,6 +131,7 @@ echo "==> ready: $2/Ardia.app"
     return git("rev-parse", "HEAD");
   };
   const base = commit("base");
+  git("tag", "engine-newest");
   writeFileSync(join(repo, "my-film.sh"), "film\n");
   const head = commit("head");
   git("remote", "add", "origin", repo);
@@ -253,6 +256,34 @@ test("an app gets its commit's own engine, or the newest one its commit lists, n
   writeFileSync(table, `${readFileSync(table, "utf8")}${SHA}\tengine-listed\tsum-listed\n`);
   assert.deepEqual(engineFor(SHA), [`${SHA}\tengine-listed\tsum-listed\t${SHA}\n`, false]);
   assert.match(readFileSync(join(films.dir, "bundled"), "utf8"), /engine-listed/, "an engine listed since isn't taken from the older one's download");
+});
+
+test("the newest engine isn't used by an app whose engine calls have changed since", (t) => {
+  const films = lab(t);
+  writeFileSync(join(films.repo, HEADER), "calls 2\n");
+  films.git("commit", "-qam", "another call");
+  const after = () => films.run(["after", "--out", films.out]);
+  assert.equal(after().status, 0, "its own engine still fits");
+  const builds = films.built().length;
+  writeFileSync(join(films.dir, "key"), SHA);
+  writeFileSync(join(films.repo, "source"), "newer");
+  films.git("commit", "-qam", "newer");
+  const refused = after();
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /engine 444444444444 was built with another ArdiaCore\.h.*pass --engine/);
+  assert.equal(films.built().length, builds, "nothing was built with it");
+});
+
+test("the newest engine is also checked when a numbered release holds it", (t) => {
+  const films = lab(t);
+  const table = join(films.repo, "packages/ardiacore/prebuilt-engines.tsv");
+  writeFileSync(table, `${readFileSync(table, "utf8")}${OTHER}\t0.2.43-nightly.3\tsum-numbered\n`);
+  films.git("commit", "-qam", "a numbered release");
+  films.git("tag", "v0.2.43-nightly.3");
+  writeFileSync(join(films.dir, "key"), SHA);
+  const after = films.run(["after", "--out", films.out]);
+  assert.equal(after.status, 0, after.stderr);
+  assert.match(readFileSync(join(films.dir, "engine"), "utf8"), /\t0\.2\.43-nightly\.3\t/);
 });
 
 test("the after app bundles the engine of a run only when it is whole and built from this checkout's engine sources", (t) => {

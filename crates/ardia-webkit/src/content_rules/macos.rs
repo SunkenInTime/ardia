@@ -1,4 +1,5 @@
 pub mod extras;
+#[deny(unused_imports)]
 mod mac;
 mod scripts;
 

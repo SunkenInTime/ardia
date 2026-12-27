@@ -5732,7 +5732,7 @@ test("every sparse checkout holding a script that sources scripts/lib/cargo-path
   assert.deepEqual(sparseCheckoutsMissingCargoPath(allWorkflows(), dir), [], "add scripts/lib (cone) or /scripts/lib/cargo-path.sh (no-cone) to the sparse-checkout");
 });
 
-test("every path filter naming a script that sources scripts/lib/cargo-path.sh also watches the helper", () => {
+test("every path filter naming a script that sources the cargo helper also watches the helper", () => {
   assert.deepEqual(pathListsMissingCargoPath(allWorkflows()), [], `add "${CARGO_PATH}" next to the script in the paths or filters`);
 });
 

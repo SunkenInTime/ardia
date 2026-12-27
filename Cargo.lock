@@ -321,6 +321,7 @@ dependencies = [
  "objc2-web-kit",
  "oo7",
  "parking_lot",
+ "png",
  "proptest",
  "qrcodegen",
  "raw-window-handle",

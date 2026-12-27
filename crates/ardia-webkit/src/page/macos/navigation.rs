@@ -194,26 +194,33 @@ pub(super) fn decide_navigation(
         }
         return;
     }
-    note_history_step(delegate, action);
-    let step = note_question(delegate, action);
+    let url = main_frame_url(action);
+    let step = if unsafe { action.navigationType() } == WKNavigationType::BackForward {
+        note_history_step(delegate, action)
+    } else {
+        if url.is_some() {
+            delegate.ivars().lost_step.borrow_mut().ended();
+        }
+        None
+    };
     let bound = delegate.ivars().tab.borrow().is_some();
-    if let Some(url) = main_frame_url(action)
-        && parks_until_adopted(&url, bound)
-    {
-        delegate
-            .ivars()
-            .held_decisions
-            .borrow_mut()
-            .push(HeldDecision {
-                action: action.retain(),
-                preferences: preferences.retain(),
-                handler: Some(handler.copy()),
-            });
-        return;
-    }
+    let url = match url {
+        Some(url) if parks_until_adopted(&url, bound) => {
+            delegate
+                .ivars()
+                .held_decisions
+                .borrow_mut()
+                .push(HeldDecision {
+                    action: action.retain(),
+                    preferences: preferences.retain(),
+                    handler: Some(handler.copy()),
+                });
+            return;
+        }
+        other => other,
+    };
     let policy = delegate.policy_for(web, action, preferences);
-    let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
-    else {
+    let Some(url) = url.filter(|_| policy == WKNavigationActionPolicy::Allow) else {
         handler.call((policy, NonNull::from(preferences)));
         return;
     };

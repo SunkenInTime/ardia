@@ -57,6 +57,7 @@ UI update still happens.
   Turning control off closes every program's connection, so a client whose request was still running sees the stream
   end rather than a reply and has to treat the outcome as unknown. `tab.sleep` answers `outcomes` per tab: `asleep`,
   `asking` (its page asks before it unloads), `shown`, `already`, `refused` or `gone`; `tab.wake` answers `loading`, `already`, `failed` or `gone`.
+  A pinned copy whose page is awake in another window is `already`: the page stays where it is and isn't loaded again.
 - **A request lives only while its connection and consent do.** While a request runs, `answer_parsed` (`ipc_wire.rs`)
   looks every 100 ms whether its connection is still live and its peer still there (`peer_hung_up`), and abandons the
   request when either is gone (`usage_counts.cli_socket_left_while_served`, which also counts a subscriber found gone
@@ -135,6 +136,10 @@ UI update still happens.
   `incognito:Work`) resolves by name, while a real private profile ID stays `no_window`. When `profile` is omitted,
   `apply` uses the window's profile or the default profile, `tabs.list` does not filter by profile, and `workspace`
   includes every non-incognito space.
+- **The tab with the page.** A pinned tab open in several windows has one page; the other windows hold a copy of it.
+  Given a copy, `tabs.navigate`, `navigate`, `activate_tab`, `tabs.setPinnedUrl` and `tabs.returnToPinnedUrl` answer
+  with the tab that has the page, which can be another id than the one sent. `apply`'s `tab.activate` does too
+  (`spec/automation.md`).
 - **Errors** are a `ControlError` (`ipc.rs`): `bad_request` (params don't match the schema, or a value is wrong),
   `unknown_method`, `no_window` (no such window, tab, profile, group, split, bookmark or download the command may use),
   `refused` (Ardia won't do that, with the reason), `failed` (it tried and it didn't happen), `password_manager_plugin`

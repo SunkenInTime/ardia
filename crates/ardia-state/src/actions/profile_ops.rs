@@ -418,7 +418,7 @@ impl Tx<'_> {
         }
     }
 
-    fn drop_window_overrides(&mut self, auto_hide: bool, tab_layout: bool) {
+    pub(super) fn drop_window_overrides(&mut self, auto_hide: bool, tab_layout: bool) {
         let overrides = |hides: &Option<bool>, layout: &Option<TabLayout>| {
             (auto_hide && hides.is_some()) || (tab_layout && layout.is_some())
         };

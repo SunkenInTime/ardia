@@ -18,6 +18,7 @@ mod switch_in_this_window_tests;
 #[cfg(test)]
 mod switch_to_tab_tests;
 pub mod view;
+mod word_replacement;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -260,6 +261,7 @@ pub struct CommandPanel {
     hero_saved: HashMap<TabId, String>,
     session: SuggestionSession<ardia_state::state::TabMap>,
     index: Option<IndexCache>,
+    profile_warmup: Option<gpui::Task<()>>,
     pending_index: Option<index::PendingIndex>,
     hosts: Option<HostsCache>,
     action_window: Option<WindowId>,
@@ -488,6 +490,7 @@ impl CommandPanel {
             TextInput::new("Search or enter address", cx)
                 .folding_pasted_lines()
                 .passing_idle_history()
+                .replacing_words_when_asked()
         }))
     }
 
@@ -528,6 +531,7 @@ impl CommandPanel {
             hero_saved: HashMap::new(),
             session: SuggestionSession::default(),
             index: None,
+            profile_warmup: None,
             pending_index: None,
             hosts: None,
             action_window: None,
@@ -835,12 +839,10 @@ impl CommandPanel {
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
         self.shown_rows_key = None;
-        let keyword = self
-            .pending_index
-            .take()
-            .and_then(|pending| pending.keyword)
-            .filter(|keyword| next.starts_with(&keyword.from))
-            .or_else(|| keyword_by_space(&before, &next));
+        let (keyword, mut spaces) = self
+            .waiting_keyword(&before, &next)
+            .unwrap_or_else(|| (keyword_by_space(&before, &next), Vec::new()));
+        spaces.extend(self.space_just_typed(&before, &next, edit, cx));
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword
@@ -851,7 +853,8 @@ impl CommandPanel {
                 self.typed = next;
                 self.edited = true;
                 self.defer_rows();
-                self.pending_index.get_or_insert_default().keyword = Some(by_space);
+                let pending = self.pending_index.get_or_insert_default();
+                (pending.keyword, pending.spaces) = (Some(by_space), spaces);
                 return;
             };
             if let Some(scope) = self.space_scope(&by_space.keyword, state, window, &indexed) {
@@ -863,11 +866,13 @@ impl CommandPanel {
                 self.input.update(cx, |input, cx| {
                     input.set_text(self.typed.clone(), false, cx)
                 });
+                self.replace_words_at(&spaces, self.scope_from.len(), cx);
                 self.rebuild(state, window, true, now, cx);
                 return;
             }
         }
         self.typed = next;
+        self.replace_words_at(&spaces, 0, cx);
         self.edited = true;
         self.split_from = state
             .active_tab(window.as_str())

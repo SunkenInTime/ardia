@@ -58,6 +58,10 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `FILLS_A_RUNNER`, which spreads those over the shards. Refresh `HEAVY_SECONDS` in `scripts/ci/select-root-tests.mjs` from
   the median per-file timings in several full runs. Each shard computes the whole partition independently, so the
   shard 1 allowance uses fixed weights for four workers per runner, independent of local CPU availability.
+- **A rule `main` already fails**: when a rule in `scripts/ci/main-already-fails.json` fails on a pull request, `--run` runs
+  it on the `main` it is merged into, too. The same findings there, in files the pull request doesn't touch, don't fail it
+  (#18436). `main` stays strict, so fix it at once. List only a rule whose last assertion compares its whole list of
+  findings: a rule that stops at its first one would hide a second.
 - **Mac-only root tests**: `macos-scripts.yml` runs them on a Mac when a pull request changes the test, its script, a
   file the test names or a folder it names at least three levels deep. `select-root-tests.mjs` finds the tests by their
   `process.platform` comparison with `"darwin"`, so there is no list to update. Files it reads any other way run only

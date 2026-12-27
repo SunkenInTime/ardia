@@ -114,22 +114,6 @@ impl StepTarget for OpeningPage {
     }
 }
 
-pub(super) fn note_history_step(delegate: &PageDelegate, action: &WKNavigationAction) {
-    if unsafe { action.navigationType() } != WKNavigationType::BackForward {
-        return;
-    }
-    let asked = unsafe { action.request() }.URL();
-    let navigation = main_frame_navigation(action)
-        .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) });
-    if let Some(navigation) = navigation {
-        delegate.ivars().history_step.borrow_mut().asked(
-            navigation,
-            |one, other| std::ptr::eq(&**one, &**other),
-            |item| asked == Some(unsafe { item.URL() }),
-        );
-    }
-}
-
 pub(super) fn compare_with_history(
     delegate: &PageDelegate,
     web: &WKWebView,
@@ -267,6 +251,9 @@ pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) ->
 }
 
 pub(super) fn refuse_stopped_load(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    if !delegate.ivars().early_stop.borrow().holding() {
+        return false;
+    }
     main_frame_navigation(action).is_some_and(|asked| {
         delegate
             .ivars()

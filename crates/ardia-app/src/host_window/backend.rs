@@ -154,6 +154,8 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
     Some(geometry)
 }
 
+pub use self::is_visible as is_shown_on_screen;
+
 pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
     geometry(coordinator, window).is_some_and(|geometry| geometry.is_visible_on_screen())
 }

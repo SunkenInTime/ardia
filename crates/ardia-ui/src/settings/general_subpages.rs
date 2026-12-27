@@ -786,7 +786,7 @@ pub fn prepare_filters_input(
         .filters_input
         .get_or_insert_with(|| {
             cx.new(|cx| {
-                TextInput::new("example.com##.banner", cx)
+                TextInput::exact("example.com##.banner", cx)
                     .labelled("My filters")
                     .multiline()
                     .max_len(data::USER_FILTERS_LIMIT)
@@ -1352,7 +1352,7 @@ pub fn prepare_list_input(
         .sub
         .list_input
         .get_or_insert_with(|| {
-            cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx).tab_to_next())
+            cx.new(|cx| TextInput::exact("https://example.com/filters.txt", cx).tab_to_next())
         })
         .clone();
     input.update(cx, |input, cx| {

@@ -1740,7 +1740,8 @@ classify_actions! {
         OpenPeekAt
     }
     not_layout {
-        SetWindowFrame SetFullScreen ToggleSidebar SetSidebarPeeking SetLastTabKeepsWindow
+        SetWindowFrame SetFullScreen ToggleSidebar SetAutoHideTabs SetSidebarPeeking
+        SetLastTabKeepsWindow
         SetTabLayout RenameTab SetTileLetters SetTabLiveItem SetTabIcon SetMuted SetSiteMuted
         SetZoom SetEngine MarkPageMade RequestAgain SetPrompts ForgetPages ReturnToPinnedUrl
         ToggleReopenAtPinnedUrl SetSyncMark RememberFolderLooks ForgetFolderLooks
@@ -2892,4 +2893,25 @@ fn turning_sharing_off_leaves_no_key_shared_by_blank_tabs_or_split_panes() {
         let checked = keeps_the_state_consistent(&ops);
         assert!(checked.is_ok(), "{ops:?}: {checked:?}");
     }
+}
+
+#[test]
+fn a_reopened_folder_joins_its_copy_in_a_window_that_still_has_it() {
+    let ops = [
+        Op::Settings(4),
+        Op::Group(vec![0]),
+        Op::OpenWindow(1, false),
+        Op::Commit(62, false),
+        Op::Duplicate(162),
+        Op::Close(vec![198, 91], true),
+        Op::Reopen(None),
+        Op::TearOff(vec![0]),
+        Op::Close(vec![30, 43, 61], false),
+        Op::NewNestedGroup(187),
+        Op::DropPinnedRows(vec![90], None),
+        Op::Reopen(None),
+        Op::Reopen(None),
+    ];
+    let checked = keeps_the_state_consistent(&ops);
+    assert!(checked.is_ok(), "{checked:?}");
 }
