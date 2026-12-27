@@ -714,10 +714,15 @@ impl AppCoordinator {
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
                     let seen = engine.tab_info(stray).unwrap_or_default();
-                    let unnamed = state
+                    let moved_on = !crate::events_pump::is_blank_link(&seen.url)
+                        && !self.has_stray_rewrite(stray)
+                        && state
+                            .window(window.as_str())
+                            .is_some_and(|window| window.kind != WindowKind::Incognito);
+                    let outdated = state
                         .tab(placeholder.as_str())
-                        .is_some_and(|tab| tab.url.is_empty());
-                    if unnamed && !seen.url.is_empty() {
+                        .is_some_and(|tab| tab.url.is_empty() || (moved_on && tab.url != seen.url));
+                    if outdated && !seen.url.is_empty() {
                         self.bind_listed_tab(&placeholder, stray, &window, seen);
                     } else {
                         self.bind_tab(&placeholder, stray, &window);
