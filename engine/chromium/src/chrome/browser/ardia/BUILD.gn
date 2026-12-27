@@ -342,8 +342,6 @@ source_set("ardia") {
     "//url",
   ]
 
-  deps += [ "//extensions/browser/api/permissions" ]
-
   if (!is_mac) {
     deps += [ "//chrome/browser:shell_integration" ]
   }

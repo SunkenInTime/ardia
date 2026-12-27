@@ -82,8 +82,7 @@ pub(crate) mod layout_write_counts;
 pub(crate) mod layout_write_counts_fields;
 #[path = "../link_activation/platform.rs"]
 pub(crate) mod link_activation;
-#[cfg_attr(windows, path = "../link_sources/windows.rs")]
-#[cfg_attr(not(windows), path = "../link_sources/platform.rs")]
+#[path = "../link_sources/platform.rs"]
 pub(crate) mod link_sources;
 #[path = "../main_thread.rs"]
 pub mod main_thread;

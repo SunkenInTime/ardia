@@ -30,6 +30,7 @@
 #include "ardia/win/frame_view.h"
 #include "ardia/win/external_apps.h"
 #include "ardia/win/hooks.h"
+#include "ardia/win/link_sender.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_keyboard.h"
 #include "ardia/win/page_links.h"
@@ -1380,6 +1381,8 @@ base::DictValue Host::Info() {
              base::ListValue().Append(
                  ardia::desktop::kExtensionWindowsCapability));
   result.Set("pageInFront", true);
+  result.Set("openedBy",
+             LinkSender(*base::CommandLine::ForCurrentProcess()));
   result.Set("crashesStayInProfile", true);
   return result;
 }
