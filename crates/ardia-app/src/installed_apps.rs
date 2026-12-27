@@ -405,6 +405,9 @@ pub(crate) fn captured_profile(
     pending: &crate::events_pump::PendingLink,
     opener_profile: &ardia_state::ProfileId,
 ) -> Option<ardia_state::ProfileId> {
+    if pending.container.is_some() {
+        return None;
+    }
     match pending.profile.as_ref() {
         Some(profile) if profile == opener_profile => Some(profile.clone()),
         Some(_) => None,

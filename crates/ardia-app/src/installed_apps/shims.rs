@@ -1217,6 +1217,16 @@ mod tests {
     }
 
     #[test]
+    fn a_link_clicked_in_a_container_stays_there() {
+        let profile = ardia_state::ProfileId::new("work");
+        let clicked_in_a_container = crate::events_pump::PendingLink {
+            container: Some(ardia_state::ContainerId::new("bank")),
+            ..pending_link(Some("work"))
+        };
+        assert_eq!(captured_profile(&clicked_in_a_container, &profile), None);
+    }
+
+    #[test]
     fn a_launch_for_a_loading_profile_waits_until_the_load_settles() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
