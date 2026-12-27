@@ -15,7 +15,8 @@
   const scrollbar = 16;
   const viewport = { box: { left: 0, right: innerWidth, bottom: innerHeight }, clientWidth: innerWidth, clientHeight: innerHeight };
   const onScrollbar = (element) => {
-    const { direction, overflowX, overflowY } = getComputedStyle(element);
+    const { direction, overflowX, overflowY, scrollbarWidth } = getComputedStyle(element);
+    if (scrollbarWidth === "none") return false;
     const root = element === page;
     const { box, clientWidth, clientHeight } = root ? viewport : { box: element.getBoundingClientRect(), clientWidth: element.clientWidth, clientHeight: element.clientHeight };
     const { scrollWidth, scrollHeight } = root ? (document.scrollingElement ?? page) : element;
