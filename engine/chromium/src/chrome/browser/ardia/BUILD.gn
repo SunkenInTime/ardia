@@ -320,6 +320,7 @@ source_set("ardia") {
     "//content/public/common",
     "//crypto",
     "//extensions/browser",
+    "//extensions/browser/api/permissions",
     "//extensions/browser/api/storage",
     "//extensions/common",
     "//extensions/common/api",
