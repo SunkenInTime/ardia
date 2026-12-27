@@ -13,12 +13,15 @@
     return page.clientWidth > 0 && box.left < 1 && box.right > page.clientWidth - 1;
   };
   const scrollbar = 16;
+  const viewport = { box: { left: 0, right: innerWidth, bottom: innerHeight }, clientWidth: innerWidth, clientHeight: innerHeight };
   const onScrollbar = (element) => {
     const { direction, overflowX, overflowY } = getComputedStyle(element);
-    const box = element === page ? { left: 0, right: page.clientWidth, bottom: page.clientHeight } : element.getBoundingClientRect();
-    const scrolls = (overflow, content, seen) => content > seen && (element === page ? !/hidden|clip/.test(overflow) : /auto|scroll/.test(overflow));
-    const down = scrolls(overflowY, element.scrollHeight, element.clientHeight);
-    const across = scrolls(overflowX, element.scrollWidth, element.clientWidth);
+    const root = element === page;
+    const { box, clientWidth, clientHeight } = root ? viewport : { box: element.getBoundingClientRect(), clientWidth: element.clientWidth, clientHeight: element.clientHeight };
+    const { scrollWidth, scrollHeight } = root ? (document.scrollingElement ?? page) : element;
+    const scrolls = (overflow) => (root ? !/hidden|clip/.test(overflow) : /auto|scroll/.test(overflow));
+    const down = scrolls(overflowY) && scrollHeight > clientHeight;
+    const across = scrolls(overflowX) && scrollWidth > clientWidth;
     return (down && (x >= box.right - scrollbar || (direction === "rtl" && x < box.left + scrollbar))) || (across && y >= box.bottom - scrollbar);
   };
   for (let element = node; element; element = element.parentElement) {

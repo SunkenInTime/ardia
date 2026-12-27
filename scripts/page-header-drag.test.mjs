@@ -66,10 +66,10 @@ test("controls, widgets, custom gestures, editable text and words keep the press
 
 const listeners = readFileSync(fileURLToPath(new URL("../crates/ardia-engine/src/page_drag_listeners.js", import.meta.url)), "utf8");
 
-const lets = (path, { x = 500, y = 10, clientWidth = 1000, scrollHeight = 700 } = {}) => {
+const lets = (path, { x = 500, y = 10, clientWidth = 1000, scrollHeight = 700, quirks = false } = {}) => {
   const root = { box: { left: 0, right: 1000 }, heard: {} };
   const body = { box: { left: 0, right: 1000 }, heard: {}, parentElement: root };
-  Object.assign(root, { clientWidth, clientHeight: 700, scrollHeight });
+  Object.assign(root, { clientWidth, clientHeight: quirks ? scrollHeight : 700, scrollHeight });
   let node = root;
   for (const step of path) {
     if (step.root) Object.assign(root, step.root);
@@ -79,7 +79,9 @@ const lets = (path, { x = 500, y = 10, clientWidth = 1000, scrollHeight = 700 } 
   for (const element of [root, body, node]) for (let at = element; at; at = at.parentElement) at.getBoundingClientRect ??= () => at.box;
   return vm.runInNewContext(listeners.replace("__HIT__", "hit"), {
     hit: path.length ? [node, x, y] : null,
-    document: { documentElement: root, body },
+    innerWidth: 1000,
+    innerHeight: 700,
+    document: { documentElement: root, body, scrollingElement: root },
     getComputedStyle: (element) => ({ display: "block", direction: "ltr", overflowX: "visible", overflowY: "visible", ...element.style }),
     getEventListeners: (element) => Object.fromEntries(element.heard.map?.((kind) => [kind, [{}]]) ?? []),
   });
@@ -108,6 +110,7 @@ test("a web component and the page's own scrollbar keep the press", () => {
 
 test("a scrollbar that floats over the page or a panel in it keeps the press", () => {
   assert.equal(lets([{ body: {} }, {}], { x: 990, scrollHeight: 4000 }), false, "the page's own scrollbar");
+  assert.equal(lets([{ body: {} }, {}], { x: 990, scrollHeight: 4000, quirks: true }), false, "without a doctype, where the page's height isn't the window's");
   assert.equal(lets([{ body: {} }, {}], { x: 980, scrollHeight: 4000 }), true, "beside it");
   assert.equal(lets([{ body: {} }, {}], { x: 990 }), true, "a page with nothing to scroll");
   assert.equal(lets([{ root: { style: { overflowY: "hidden" } } }, { body: {} }, {}], { x: 990, scrollHeight: 4000 }), true, "a page that can't scroll");
