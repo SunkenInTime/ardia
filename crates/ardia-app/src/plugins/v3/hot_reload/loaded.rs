@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ardia_fs::settled_times::AskedAt;
 use ardia_shell::{DirectorySource, ModuleSource};
@@ -10,6 +10,7 @@ use super::super::discovery;
 use super::super::manifest::{MANIFEST_FILE, ManifestV3};
 use super::super::scripts::read_source;
 use super::fingerprint::{MAX_ENTRIES, fnv};
+use crate::plugins::official::Pinned;
 
 const MAX_NOTED: usize = MAX_ENTRIES * 16;
 
@@ -22,6 +23,7 @@ enum Kind {
 struct Noted {
     began: AskedAt,
     manifest: Option<ManifestV3>,
+    checked: OnceLock<Arc<Pinned>>,
     files: Mutex<BTreeMap<(Kind, String), Option<u64>>>,
 }
 
@@ -48,6 +50,7 @@ impl Loaded {
         Loaded(Arc::new(Noted {
             began: AskedAt::now(),
             manifest,
+            checked: OnceLock::new(),
             files: Mutex::default(),
         }))
     }
@@ -98,6 +101,24 @@ impl Loaded {
             changed.push(MANIFEST_FILE.to_owned());
         }
         changed
+    }
+
+    pub fn passed_its_check(&self, pinned: &Arc<Pinned>) {
+        self.0.checked.get_or_init(|| Arc::clone(pinned));
+    }
+
+    pub fn checked(&self) -> Option<Arc<Pinned>> {
+        self.0.checked.get().cloned()
+    }
+
+    pub fn changed_since_its_check(&self, dir: &Path) -> Vec<String> {
+        let mut left = MAX_ENTRIES;
+        match self.0.checked.get() {
+            Some(checked) if !settled(dir, self.0.began, &mut left) => checked
+                .changed_in("", dir)
+                .unwrap_or_else(|| vec![MANIFEST_FILE.to_owned()]),
+            _ => Vec::new(),
+        }
     }
 
     pub fn is_the_same_start(&self, other: &Loaded) -> bool {
@@ -167,6 +188,23 @@ mod tests {
             loaded.changed_since("plugin", dir.path(), None),
             vec!["main.ts"]
         );
+    }
+
+    #[test]
+    fn a_file_changed_between_the_check_and_its_first_read_counts_as_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("main.ts");
+        std::fs::write(&file, "checked").unwrap();
+        let loaded = Loaded::default();
+        assert!(loaded.changed_since_its_check(dir.path()).is_empty());
+        let pinned = crate::plugins::official::tree_pinned(dir.path()).unwrap();
+        loaded.passed_its_check(&Arc::new(pinned));
+        assert!(loaded.changed_since_its_check(dir.path()).is_empty());
+        std::fs::write(&file, "swapped").unwrap();
+        let read = loaded.source(dir.path()).read("main.ts");
+        assert_eq!(read.as_deref(), Some("swapped"));
+        assert!(loaded.changed_since("plugin", dir.path(), None).is_empty());
+        assert_eq!(loaded.changed_since_its_check(dir.path()), vec!["main.ts"]);
     }
 
     #[test]

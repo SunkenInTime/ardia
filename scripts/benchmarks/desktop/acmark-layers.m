@@ -52,6 +52,12 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     if (argc != 2) return 64;
     NSString *way = @(argv[1]);
+    if ([way isEqualToString:@"policy"]) {
+      NSApplicationActivationPolicy policy = NSApplication.sharedApplication.activationPolicy;
+      puts(policy == NSApplicationActivationPolicyProhibited ? "prohibited" :
+           policy == NSApplicationActivationPolicyAccessory ? "accessory" : "regular");
+      return 0;
+    }
     [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 64, 64) styleMask:NSWindowStyleMaskBorderless
                                                      backing:NSBackingStoreBuffered defer:NO];

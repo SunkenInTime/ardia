@@ -382,6 +382,131 @@ utils:
                       not:
                         kind: function_item
                       matches: the-list-is-the-folders
+  opens-a-folder:
+    any:
+      - kind: call_expression
+        has:
+          field: function
+          regex: ^(\w+::)*read_dir$
+      - kind: try_expression
+        has:
+          matches: opens-a-folder
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(expect|into_iter|map_err|unwrap)$
+            - has:
+                field: value
+                matches: opens-a-folder
+  collects-the-entries:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+          has:
+            kind: field_expression
+            has:
+              field: value
+              any:
+                - matches: opens-a-folder
+                - matches: still-the-listing
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(inspect|inspect_err|map|map_err)$
+            - has:
+                field: value
+                matches: collects-the-entries
+  after-an-open-folder:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
+            - has:
+                field: value
+                matches: opens-a-folder
+        - all:
+            - not:
+                matches: rebinds-the-listing
+            - matches: after-an-open-folder
+  under-an-open-folder:
+    any:
+      - matches: after-an-open-folder
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
+          - not:
+              inside:
+                field: value
+                kind: match_arm
+                matches: names-the-listing
+          - inside:
+              not:
+                kind: function_item
+              matches: under-an-open-folder
+  keeps-the-entries:
+    all:
+      - has:
+          field: pattern
+          regex: ^(mut\s+)?\w+$
+      - any:
+          - has:
+              field: value
+              matches: collects-the-entries
+          - all:
+              - matches: names-a-result
+              - has:
+                  field: value
+                  has:
+                    field: function
+                    has:
+                      field: value
+                      matches: still-the-listing
+      - any:
+          - has:
+              field: value
+              regex: ^(\w+::)*read_dir\(
+          - matches: under-an-open-folder
+  after-the-kept-entries:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-list
+            - matches: keeps-the-entries
+        - all:
+            - not:
+                matches: rebinds-the-list
+            - matches: after-the-kept-entries
+  under-the-kept-entries:
+    any:
+      - matches: after-the-kept-entries
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-list
+          - not:
+              matches: starts-a-new-list
+          - not:
+              inside:
+                field: value
+                kind: match_arm
+                matches: names-the-list
+          - inside:
+              not:
+                kind: function_item
+              matches: under-the-kept-entries
 rule:
   all:
     - any:
@@ -403,6 +528,14 @@ rule:
                       kind: identifier
                     - pattern: $LIST.into_iter()
             - matches: the-list-is-the-folders
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  pattern: $LIST.into_iter()
+            - matches: under-the-kept-entries
         - all:
             - matches: skips-an-error
             - has:

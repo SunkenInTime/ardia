@@ -47,7 +47,7 @@ pub(crate) fn chrome(kinds: &[&str]) -> ImportPlan {
     )
 }
 
-fn begin(app: &AppCoordinator, plan: &ImportPlan) -> u64 {
+pub(super) fn begin(app: &AppCoordinator, plan: &ImportPlan) -> u64 {
     app.begin_import(
         &plan.source_name,
         stages_for(&ImportRequest {
@@ -80,7 +80,7 @@ pub(crate) fn apply_counted(
     }
 }
 
-fn settle(app: &AppCoordinator) {
+pub(super) fn settle(app: &AppCoordinator) {
     for _ in 0..80 {
         app.pump();
         app.poll_parked();
@@ -92,7 +92,7 @@ pub(crate) fn stage(app: &AppCoordinator, key: &str) -> ardia_ui::host_data::Imp
     app.import_progress().unwrap().stage(key).cloned().unwrap()
 }
 
-fn history_rows(rows: usize) -> ReadProfile {
+pub(super) fn history_rows(rows: usize) -> ReadProfile {
     ReadProfile {
         history: Some(Ok((0..rows)
             .map(|n| HistoryEntry {
@@ -325,6 +325,200 @@ fn history_counts_only_rows_the_engine_keeps_and_a_failed_batch_shows() {
     let history = stage(&app, "history");
     assert_eq!(history.done, HISTORY_BATCH);
     assert!(matches!(history.state, StageState::Failed(_)));
+}
+
+#[test]
+fn pinned_tabs_that_failed_never_borrow_the_count_of_the_open_tabs() {
+    let app = coordinator(|_| {});
+    let read = ReadProfile {
+        tabs: Some(Ok(vec![ImportedTab {
+            url: "https://open.example/".into(),
+            ..Default::default()
+        }])),
+        refused: vec!["pinnedTabs"],
+        ..ReadProfile::default()
+    };
+    apply(&app, chrome(&["tabs", "pinnedTabs"]), vec![read]);
+    assert_eq!(stage(&app, "tabs").done, 1);
+    let pinned = stage(&app, "pinnedTabs");
+    assert!(matches!(pinned.state, StageState::Failed(_)));
+    assert_eq!(pinned.done, 0);
+}
+
+fn dia_sidebar_read(kinds: &[&str]) -> ReadProfile {
+    let tab = |url: &str| ImportedTab {
+        url: url.into(),
+        ..ImportedTab::default()
+    };
+    let mut space = SpaceSuggestion {
+        id: "home".into(),
+        ..SpaceSuggestion::default()
+    };
+    if kinds.contains(&"tabs") {
+        space.tabs = vec![tab("https://open.example/")];
+    }
+    if kinds.contains(&"pinnedTabs") {
+        space.pinned = vec![
+            link("https://row-a.example/"),
+            link("https://row-b.example/"),
+            PinNode {
+                title: "Folder".into(),
+                children: vec![link("https://nested.example/")],
+                ..PinNode::default()
+            },
+        ];
+    }
+    if kinds.contains(&"favorites") {
+        space.favorites = vec![tab("https://fav-a.example/"), tab("https://fav-b.example/")];
+    }
+    ReadProfile {
+        name: "Home".into(),
+        dia_spaces: Some((vec![space], None)),
+        ..ReadProfile::default()
+    }
+}
+
+#[test]
+fn every_kind_of_tab_keeps_its_own_count_when_a_second_dia_profile_is_refused() {
+    let counts = [("tabs", 1), ("pinnedTabs", 3), ("favorites", 2)];
+    let choices: [&'static [&'static str]; 6] = [
+        &["pinnedTabs"],
+        &["favorites"],
+        &["tabs"],
+        &["tabs", "pinnedTabs"],
+        &["pinnedTabs", "favorites"],
+        &["tabs", "pinnedTabs", "favorites"],
+    ];
+    for kinds in choices {
+        for refused in [true, false] {
+            let mut read = vec![dia_sidebar_read(kinds)];
+            if refused {
+                read.push(ReadProfile {
+                    name: "Work".into(),
+                    refused: kinds.to_vec(),
+                    ..ReadProfile::default()
+                });
+            }
+            let app = coordinator(|_| {});
+            apply(&app, plan_for("dia", "home", kinds), read);
+            for (kind, count) in counts.into_iter().filter(|(kind, _)| kinds.contains(kind)) {
+                let stage = stage(&app, kind);
+                assert_eq!(stage.done, count, "{kind} of {kinds:?}");
+                assert_eq!(matches!(stage.state, StageState::Failed(_)), refused);
+            }
+            let progress = app.import_progress().unwrap();
+            let shown = [
+                ("tabs", "1 tab"),
+                ("pinnedTabs", "3 pinned tabs"),
+                ("favorites", "2 favorites"),
+            ]
+            .into_iter()
+            .filter(|(kind, _)| !refused && kinds.contains(kind))
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>();
+            assert_eq!(ardia_ui::import::summary(&progress), shown, "{kinds:?}");
+        }
+    }
+}
+
+#[test]
+fn pinned_tabs_that_arrived_are_not_credited_to_the_open_tabs_that_failed() {
+    let app = coordinator(|_| {});
+    let mut read = dia_sidebar_read(&["pinnedTabs"]);
+    read.refused = vec!["tabs"];
+    apply(
+        &app,
+        plan_for("dia", "home", &["tabs", "pinnedTabs"]),
+        vec![read],
+    );
+    assert_eq!(stage(&app, "tabs").done, 0);
+    let pinned = stage(&app, "pinnedTabs");
+    assert_eq!((pinned.done, pinned.state), (3, StageState::Done));
+    let progress = app.import_progress().unwrap();
+    assert_eq!(ardia_ui::import::summary(&progress), ["3 pinned tabs"]);
+}
+
+#[test]
+fn a_refused_batch_of_tabs_fails_only_the_kind_it_held() {
+    let kinds = ["tabs", "pinnedTabs"];
+    let run = |app: &AppCoordinator, kinds: &[&str]| {
+        apply(
+            app,
+            plan_for("dia", "home", kinds),
+            vec![dia_sidebar_read(kinds)],
+        );
+    };
+    for (already, lost, kept) in [
+        (None, "pinnedTabs", "tabs"),
+        (Some("pinnedTabs"), "tabs", "pinnedTabs"),
+    ] {
+        let app = coordinator(|_| {});
+        if let Some(kind) = already {
+            run(&app, &[kind]);
+        }
+        app.bridge.lock().import_batches_refused = 1;
+        run(&app, &kinds);
+        assert_eq!(app.bridge.lock().import_batches_refused, 0);
+        let state = stage(&app, lost).state;
+        assert!(matches!(state, StageState::Failed(_)), "{lost}: {state:?}");
+        assert_eq!(stage(&app, kept).state, StageState::Done, "{kept}");
+    }
+}
+
+#[test]
+fn spaces_without_tabs_count_as_brought_over_when_the_rest_failed() {
+    let space = |id: &str| SpaceSuggestion {
+        id: id.into(),
+        name: id.into(),
+        ..SpaceSuggestion::default()
+    };
+    let app = coordinator(|_| {});
+    let read = ReadProfile {
+        name: "Default".into(),
+        spaces: Some(Ok(vec![space("Reading"), space("Travel")])),
+        history: Some(Err("damaged".into())),
+        ..ReadProfile::default()
+    };
+    apply(
+        &app,
+        plan_for("arc", "home", &["spaces", "history"]),
+        vec![read],
+    );
+    assert!(matches!(
+        stage(&app, "history").state,
+        StageState::Failed(_)
+    ));
+    let names = |name: &str| {
+        let state = app.store().snapshot();
+        state.profiles.values().any(|p| p.name == name)
+    };
+    assert!(names("Reading") && names("Travel"));
+    assert_eq!(stage(&app, "spaces").done, 2);
+}
+
+#[test]
+fn pins_from_a_browser_without_a_pinned_choice_count_as_its_tabs() {
+    for grouped in [false, true] {
+        let app = coordinator(|_| {});
+        let tab = |url: &str, pinned: bool| ImportedTab {
+            url: url.into(),
+            pinned,
+            ..ImportedTab::default()
+        };
+        let read = ReadProfile {
+            tabs: Some(Ok(vec![
+                tab("https://pin.example/", true),
+                tab("https://open.example/", false),
+            ])),
+            tab_groups: grouped
+                .then(ImportedTabGroup::default)
+                .into_iter()
+                .collect(),
+            ..ReadProfile::default()
+        };
+        apply(&app, chrome(&["tabs"]), vec![read]);
+        assert_eq!(stage(&app, "tabs").done, 2, "grouped: {grouped}");
+    }
 }
 
 #[test]

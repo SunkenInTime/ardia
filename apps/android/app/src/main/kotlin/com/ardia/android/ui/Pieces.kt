@@ -48,6 +48,7 @@ import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
 import com.ardia.mobile.ListedIcons
+import com.ardia.mobile.displayUrl
 import com.ardia.mobile.sharedAppIcon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -337,5 +338,6 @@ fun Monogram(pageUrl: String?, size: Dp) {
 fun shownHost(url: String?): String {
     if (url.isNullOrBlank()) return ""
     val host = BrowserUrl.host(url) ?: return url
-    return host.removePrefix("www.")
+    val readable = if ("xn--" in host) runCatching { displayUrl(url).hostUnicode }.getOrNull()?.ifEmpty { null } else null
+    return (readable ?: host).removePrefix("www.")
 }

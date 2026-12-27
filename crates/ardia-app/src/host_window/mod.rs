@@ -50,6 +50,8 @@ pub trait HostWindowBridge: Send + Sync {
 
     fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
+    fn is_shown_on_screen(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
+
     fn set_frame(
         &self,
         coordinator: &AppCoordinator,
@@ -65,6 +67,8 @@ pub trait HostWindowBridge: Send + Sync {
     ) -> Result<WindowGeometry, FrameOpError>;
 
     fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool>;
+
+    fn behind_an_engine_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion>;
 
@@ -103,6 +107,10 @@ impl HostWindowBridge for NativeHostWindowBridge {
         backend::is_visible(coordinator, window)
     }
 
+    fn is_shown_on_screen(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
+        backend::is_shown_on_screen(coordinator, window)
+    }
+
     fn set_frame(
         &self,
         coordinator: &AppCoordinator,
@@ -123,6 +131,10 @@ impl HostWindowBridge for NativeHostWindowBridge {
 
     fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
         backend::is_key_window(coordinator, window)
+    }
+
+    fn behind_an_engine_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
+        backend::behind_an_engine_window(coordinator, window)
     }
 
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion> {
@@ -182,36 +194,6 @@ impl AppCoordinator {
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn state_geometry(
-    coordinator: &AppCoordinator,
-    window: &WindowId,
-) -> Option<WindowGeometry> {
-    use ardia_platform::{WindowStateFlag, WindowStateFlags};
-    let state = coordinator.store().snapshot();
-    let row = state.window(window.as_str())?;
-    let frame = row
-        .frame
-        .map(|frame| LogicalRect::new(frame.x, frame.y, frame.width, frame.height))
-        .unwrap_or_default();
-    let full_screen = row.full_screen.is_some();
-    let page_full_screen = state.fullscreen_tab(window.as_str()).is_some();
-    let zoomed = !full_screen && row.maximized;
-    let key = coordinator.platform_focus_window().as_ref() == Some(window);
-    let flags = WindowStateFlags::EMPTY
-        .with(WindowStateFlag::Zoomed, zoomed)
-        .with(WindowStateFlag::FullScreen, full_screen)
-        .with(WindowStateFlag::PageFullScreen, page_full_screen)
-        .with(WindowStateFlag::Visible, true)
-        .with(WindowStateFlag::ShownOnScreen, true)
-        .with(WindowStateFlag::Key, key);
-    Some(WindowGeometry {
-        frame,
-        flags,
-        display: None,
-    })
-}
-
 #[cfg(test)]
 thread_local! {
     static TEST_BRIDGE: RefCell<Option<Arc<dyn HostWindowBridge>>> = const { RefCell::new(None) };
@@ -265,6 +247,10 @@ pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
     with_bridge(|bridge| bridge.is_visible(coordinator, window))
 }
 
+pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    with_bridge(|bridge| bridge.is_shown_on_screen(coordinator, window))
+}
+
 pub fn set_frame(
     coordinator: &AppCoordinator,
     window: &WindowId,
@@ -283,6 +269,10 @@ pub fn set_zoomed(
 
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     with_bridge(|bridge| bridge.is_key_window(coordinator, window))
+}
+
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    with_bridge(|bridge| bridge.behind_an_engine_window(coordinator, window))
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {

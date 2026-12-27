@@ -1,7 +1,8 @@
 use gpui::{ParentElement, Styled, div};
 
 use super::ImportWindowView;
-use crate::platform_copy::{PLATFORM, Platform, import_part_not_answered};
+use crate::platform::{Platform, PlatformProfile};
+use crate::platform_copy::import_part_not_answered;
 use crate::primitives::controls::{Notice, NoticeTone};
 use crate::scale::px;
 use ardia_theme::tokens::space;
@@ -25,7 +26,7 @@ pub(super) fn notice(
     p: &crate::look::Palette,
 ) -> Option<gpui::Div> {
     let quiet = view.progress()?.quiet?;
-    let note = quiet_note(browser, quiet, PLATFORM);
+    let note = quiet_note(browser, quiet, PlatformProfile::current().platform);
     Some(
         div()
             .mb(px(space::L))

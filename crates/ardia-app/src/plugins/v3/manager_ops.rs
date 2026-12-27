@@ -1,3 +1,4 @@
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -8,6 +9,8 @@ use ardia_ui::chrome_slots::SlotId;
 use ardia_ui::plugins::disclosure::{AccessDisclosure, AccessToggle, ToggleState};
 use serde_json::json;
 
+use crate::quit_stops::{Ends, Stops};
+
 use super::super::discovery;
 use super::super::grants;
 use super::super::host::{self, PluginCtx, ThemeInfo};
@@ -17,6 +20,17 @@ use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
 use super::{
     Manager, PushedPalette, Running, SHUTDOWN_BUDGET, STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed {
+    pub plugins: usize,
+    pub ended: bool,
+}
+
+struct UnderWay {
+    updates: Option<Ends>,
+    scans: Option<Ends>,
+}
 
 impl Manager {
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
@@ -173,27 +187,33 @@ impl Manager {
     }
 
     pub fn shutdown(&self) -> usize {
+        let (closed, _) = self.close_by(Instant::now() + SHUTDOWN_BUDGET);
+        closed.plugins
+    }
+
+    pub fn shutdown_by(&self, deadline: Instant) -> Closed {
+        let (mut closed, under_way) = self.close_by(deadline);
+        if let Some(updates) = under_way.updates {
+            closed.ended &= updates.by(deadline) && self.journal.finish_by(deadline);
+        }
+        closed.ended &= under_way.scans.is_none_or(|scans| scans.by(deadline));
+        closed
+    }
+
+    fn close_by(&self, deadline: Instant) -> (Closed, UnderWay) {
         self.stopped.store(true, Ordering::Release);
-        let deadline = Instant::now() + SHUTDOWN_BUDGET;
-        self.stop_hot_reload();
-        let _ = self.journal_watch.lock().take();
-        self.journal.finish_by(deadline);
-        self.clear_launches_by(deadline);
+        let mut stops = Stops::new();
+        let scans = self.stop_hot_reload(&mut stops);
+        let watch = self.journal_watch.lock().take();
+        let updates = watch.map(|(_, updates)| updates);
+        let mut saved = self.journal.finish_by(deadline);
+        saved &= self.clear_launches_by(deadline);
         let watcher = self.folder_watch.lock().take();
-        let (stopped, waiting) = std::sync::mpsc::channel();
-        let mut stopping = 0;
         if let Some(watcher) = watcher {
-            let stopped = stopped.clone();
-            let started = crate::counted::thread_under(
-                "ardia-plugins-v3-unwatch",
-                crate::counted::token(),
-                move || {
-                    watcher.stop();
-                    drop(watcher);
-                    let _ = stopped.send(());
-                },
-            );
-            stopping += usize::from(started.is_ok());
+            let watcher = ManuallyDrop::new(watcher);
+            stops.stop_on_a_thread("ardia-plugins-v3-unwatch", move || {
+                ManuallyDrop::into_inner(watcher).stop()
+            });
         }
         let serial = self.lifecycle.try_lock_until(deadline);
         if serial.is_none() {
@@ -208,36 +228,31 @@ impl Manager {
         let count = all.len();
         for Running { ctx, runtime, .. } in all {
             let ui = Arc::clone(&self.ui);
-            let stopped = stopped.clone();
-            let started = crate::counted::thread_under(
-                "ardia-plugins-v3-stop",
-                crate::counted::token(),
-                move || {
-                    ctx.teardown.close();
-                    ui.send(UiOp::Release { owner: ctx.owner() });
-                    ctx.detach();
-                    runtime.shutdown(STOP_TIMEOUT);
-                    let _ = stopped.send(());
-                },
-            );
-            stopping += usize::from(started.is_ok());
+            stops.stop_on_a_thread("ardia-plugins-v3-stop", move || {
+                ctx.teardown.close();
+                ui.send(UiOp::Release { owner: ctx.owner() });
+                ctx.detach();
+                runtime.shutdown(STOP_TIMEOUT)
+            });
         }
-        drop(stopped);
-        for _ in 0..stopping {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if waiting.recv_timeout(left).is_err() {
-                log::warn!(target: "ardia_app::plugins::v3", "a plugin was still stopping when Ardia closed");
-                #[cfg(test)]
-                self.work.gave_up_waiting.store(true, Ordering::Release);
-                break;
-            }
+        let stopped = stops.ended_by(deadline);
+        if !stopped {
+            log::warn!(target: "ardia_app::plugins::v3", "a plugin was still stopping when Ardia closed");
+            #[cfg(test)]
+            self.work.gave_up_waiting.store(true, Ordering::Release);
         }
+        let nothing_starts = serial.is_some();
         drop(serial);
-        self.pillar_shared.stop();
+        let copied = self.pillar_shared.stop();
+        let ended = saved && stopped && nothing_starts && copied;
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }
-        count
+        let closed = Closed {
+            plugins: count,
+            ended,
+        };
+        (closed, UnderWay { updates, scans })
     }
 
     pub fn route_cdp(&self, payload: &serde_json::Value) -> bool {

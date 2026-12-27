@@ -2393,7 +2393,7 @@ impl App {
         self.power_mode = power_mode;
     }
 
-    /// Writes data to the platform clipboard. Returns whether it is there now.
+    #[allow(missing_docs)]
     pub fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         match &self.private_clipboard {
             Some(private) => {

@@ -4,6 +4,12 @@ use std::path::Path;
 use base64::Engine as _;
 use sha2::{Digest as _, Sha256};
 
+#[cfg_attr(unix, path = "crx/unix.rs")]
+#[cfg_attr(windows, path = "crx/windows.rs")]
+mod platform;
+
+pub use platform::install_path_bytes;
+
 pub const MAGIC: &[u8; 4] = b"Cr24";
 pub const VERSION: u32 = 3;
 pub const MAX_HEADER_BYTES: u32 = 256 * 1024;
@@ -141,40 +147,6 @@ pub fn id_from_manifest_key(dir: &Path) -> Result<Option<String>, String> {
     }
     let digest = Sha256::digest(&der);
     Ok(Some(encode_id(&digest[..ID_BYTES])))
-}
-
-#[cfg(unix)]
-fn resolved(path: &Path) -> Result<std::path::PathBuf, String> {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return Ok(real);
-    }
-    let name = path.file_name().ok_or("the extension folder has no name")?;
-    let parent = path
-        .parent()
-        .ok_or("the extension folder has no parent folder")?;
-    std::fs::canonicalize(parent)
-        .map(|parent| parent.join(name))
-        .map_err(|error| error.to_string())
-}
-
-#[cfg(unix)]
-pub fn install_path_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    use std::os::unix::ffi::OsStrExt as _;
-    Ok(resolved(path)?.as_os_str().as_bytes().to_vec())
-}
-
-#[cfg(windows)]
-pub fn install_path_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    use std::os::windows::ffi::OsStrExt as _;
-    let absolute = std::path::absolute(path).map_err(|error| error.to_string())?;
-    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-    if wide.get(1) == Some(&u16::from(b':'))
-        && let Some(drive) = wide.first_mut()
-        && (u16::from(b'a')..=u16::from(b'z')).contains(drive)
-    {
-        *drive -= u16::from(b'a' - b'A');
-    }
-    Ok(wide.iter().flat_map(|unit| unit.to_le_bytes()).collect())
 }
 
 pub fn id_for_path(path: &Path) -> Result<String, String> {

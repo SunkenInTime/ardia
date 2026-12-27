@@ -6,6 +6,7 @@ use crate::state::BrowserState;
 mod clock;
 mod failed_write;
 mod links;
+mod missing;
 mod orders;
 mod sign_out;
 mod walk;

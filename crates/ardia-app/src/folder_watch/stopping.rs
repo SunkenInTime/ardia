@@ -15,10 +15,7 @@ impl FolderWatcher {
             crate::counted::token(),
             move || {
                 let watcher = taken.lock().take();
-                if let Some(watcher) = watcher {
-                    watcher.stop();
-                }
-                let _ = stopped.send(());
+                let _ = stopped.send(watcher.is_none_or(|watcher| watcher.stop()));
             },
         );
         if let Err(problem) = started {
@@ -28,6 +25,6 @@ impl FolderWatcher {
             return false;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        !left.is_zero() && finished.recv_timeout(left).is_ok()
+        !left.is_zero() && finished.recv_timeout(left) == Ok(true)
     }
 }

@@ -132,6 +132,13 @@ impl ControlServer {
         copies
     }
 
+    pub fn stop_accepting(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(wake) = &self.wake {
+            let _ = wake.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
     pub fn healthy(&self) -> bool {
         !self.stop.load(Ordering::Acquire)
             && !self.exited.load(Ordering::Acquire)

@@ -420,9 +420,8 @@ impl DirectWriteTextSystem {
         used_write: &mut bool,
     ) -> Result<LineLayout> {
         if !text.contains(is_line_separator) {
-            return self.shape_line_without_separators(
-                text, font_size, font_runs, text_wide, used_write,
-            );
+            return self
+                .shape_line_without_separators(text, font_size, font_runs, text_wide, used_write);
         }
 
         // DirectWrite honors mandatory breaks even without wrapping. Keep each

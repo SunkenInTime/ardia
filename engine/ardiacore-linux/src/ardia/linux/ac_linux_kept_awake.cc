@@ -5,6 +5,7 @@
 #include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -62,6 +63,14 @@ std::optional<PageUse> PageUseOf(content::WebContents* contents) {
   return use;
 }
 
+bool KeepsPage(const performance_manager::PageNode* page) {
+  if (page->UsesWebRTC()) {
+    return true;
+  }
+  base::WeakPtr<content::WebContents> contents = page->GetWebContents();
+  return contents && !LinuxTabKeptAwakeCodesNow(contents.get()).empty();
+}
+
 }
 
 LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
@@ -74,6 +83,7 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
       .before_unload =
           contents->NeedToFireBeforeUnload() && (!use || use->used),
       .download = ardia::desktop::PageRunsDownload(contents),
+      .cli_hold = ardia::HasOwnVisibleCapture(contents),
       .live_connection = HasLiveConnection(contents),
       .web_lock = use && use->web_lock,
       .indexed_db_lock = use && use->indexed_db_lock,
@@ -82,6 +92,11 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
 
 std::vector<int> LinuxTabKeptAwakeCodesNow(content::WebContents* contents) {
   return LinuxKeptAwakeCodes(LinuxTabKeptAwakeNow(contents));
+}
+
+void AskBeforeLinuxDiscards() {
+  performance_manager::policies::g_ardia_keeps_page = &KeepsPage;
+  performance_manager::policies::g_ardia_memory_saver_keeps_page = &KeepsPage;
 }
 
 }

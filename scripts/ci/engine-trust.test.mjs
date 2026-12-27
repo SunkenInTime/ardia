@@ -171,6 +171,20 @@ test("only main's engine jobs publish, each in the main-only engine-publish envi
   assert.doesNotMatch(readFileSync(join(REPO, "scripts/linux/publish_engine.py"), "utf8"), /--clobber/);
 });
 
+test("Engine CI's only App token opens the tables pull request, and can't write anything else", () => {
+  const holders = [...jobs(read("engine-ci.yml"))].filter(([, body]) => /create-github-app-token|LAND_APP_|TABLES_PR_TOKEN/.test(body));
+  assert.deepEqual(holders.map(([job]) => job), ["tables"]);
+  const steps = holders[0][1].split(/\n      - /);
+  const minted = steps.findIndex((step) => step.includes("actions/create-github-app-token@"));
+  assert.match(steps[minted], /^        if: \$\{\{ steps\.ready\.outputs\.open == 'true' && vars\.LAND_APP_ID != '' \}\}$/m, "without the App the job works as before");
+  assert.match(steps[minted], /^        continue-on-error: true$/m, "an App that can't open pull requests falls back too");
+  assert.deepEqual([...steps[minted].matchAll(/^          (permission-[a-z-]+): (\w+)$/gm)].map(([, name, level]) => [name, level]), [["permission-contents", "read"], ["permission-pull-requests", "write"]]);
+  assert.doesNotMatch(steps[minted], /^          (owner|repositories):/m, "the token reaches this repository only");
+  const users = steps.filter((step) => step.includes("steps.app.outputs.token"));
+  assert.equal(users.length, 1);
+  assert.match(users[0], /TABLES_PR_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}\n        run: scripts\/engine\/ci\/commit-tables\.sh /);
+});
+
 test("main's engine runs start only from main or a dispatch", () => {
   const text = read("engine-ci.yml");
   const on = text.slice(text.indexOf("\non:"), text.indexOf("\npermissions:"));

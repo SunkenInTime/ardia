@@ -2,6 +2,7 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+mod external_surface;
 mod native_views;
 mod popup;
 mod seats;

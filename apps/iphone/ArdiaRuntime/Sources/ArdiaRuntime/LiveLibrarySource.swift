@@ -240,7 +240,7 @@ public nonisolated final class LiveLibrarySource: LibrarySource {
   }
 
   static func items(_ records: [DownloadRecord], savedIn directory: URL?) -> [DownloadItem] {
-    let saved = SavedDownloads(directory: directory)
+    let saved = SavedDownloads(directory: directory, listed: records)
     return records.map { item($0, saved: saved) }
   }
 

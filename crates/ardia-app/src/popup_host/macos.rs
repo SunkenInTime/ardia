@@ -23,6 +23,10 @@ impl PopupHostBridge for NativePopupHostBridge {
 
     fn hold_page(&self, _: &AppCoordinator, _: &WindowId, _: PageHold) {}
 
+    fn page_may_focus(&self, _: &AppCoordinator, _: &TabId) -> bool {
+        true
+    }
+
     fn pointer_from_bottom(&self, app: &AppCoordinator, tab: &TabId) -> Option<f64> {
         let view = app.tab_views(tab)?.page_view?;
         pointer_from_bottom(view.as_ptr().cast())
@@ -32,7 +36,11 @@ impl PopupHostBridge for NativePopupHostBridge {
         observe();
     }
 
-    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
+    fn switcher_keys_held(
+        &self,
+        binding: ardia_state::shortcuts::Modifiers,
+        _: gpui::Modifiers,
+    ) -> bool {
         use objc2_app_kit::{NSEvent, NSEventModifierFlags};
         let flags = NSEvent::modifierFlags_class();
         ardia_ui::sidebar::tab_switcher::keys_held(

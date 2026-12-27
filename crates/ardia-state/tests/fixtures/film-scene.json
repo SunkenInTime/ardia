@@ -1,0 +1,151 @@
+{
+  "version": 12,
+  "profiles": {
+    "default": {
+      "color": "#E8833A",
+      "icon": null,
+      "name": "Personal",
+      "id": "default",
+      "createdAt": 1
+    },
+    "work": {
+      "color": "#E8833A",
+      "icon": null,
+      "name": "Work",
+      "id": "work",
+      "createdAt": 1
+    }
+  },
+  "profileOrder": [
+    "default",
+    "work"
+  ],
+  "windows": [
+    {
+      "profileId": "default",
+      "tabIds": [
+        "t-home",
+        "t-page",
+        "t-one",
+        "t-two"
+      ],
+      "id": "w-left",
+      "frame": [
+        4,
+        4,
+        506,
+        692
+      ],
+      "createdAt": 1,
+      "activeTabIds": {
+        "default": "t-home",
+        "work": "t-two"
+      }
+    },
+    {
+      "profileId": "default",
+      "tabIds": [
+        "t-new",
+        "t-mail"
+      ],
+      "id": "w-right",
+      "frame": [
+        514,
+        4,
+        506,
+        692
+      ],
+      "activeTabIds": {
+        "default": "t-new"
+      },
+      "createdAt": 1
+    }
+  ],
+  "windowOrder": [
+    "w-left",
+    "w-right"
+  ],
+  "focusedWindowId": "w-left",
+  "tabs": [
+    {
+      "profileId": "default",
+      "url": "https://example.com/",
+      "id": "t-home",
+      "windowId": "w-left",
+      "title": "Example Domain",
+      "createdAt": 1
+    },
+    {
+      "profileId": "default",
+      "url": "https://example.org/",
+      "id": "t-page",
+      "windowId": "w-left",
+      "createdAt": 1
+    },
+    {
+      "profileId": "default",
+      "url": "https://example.net/",
+      "id": "t-one",
+      "windowId": "w-left",
+      "createdAt": 1
+    },
+    {
+      "profileId": "work",
+      "url": "https://example.net/two",
+      "id": "t-two",
+      "windowId": "w-left",
+      "createdAt": 1
+    },
+    {
+      "profileId": "default",
+      "url": "",
+      "id": "t-new",
+      "windowId": "w-right",
+      "createdAt": 1
+    },
+    {
+      "profileId": "default",
+      "url": "https://example.com/mail",
+      "id": "t-mail",
+      "windowId": "w-right",
+      "pin": {
+        "as": "tile"
+      },
+      "pinnedUrl": "https://mail.example/",
+      "createdAt": 1
+    }
+  ],
+  "groups": [
+    {
+      "windowId": "w-left",
+      "profileId": "default",
+      "name": "Travel",
+      "id": "g-travel",
+      "tabIds": [
+        "t-page",
+        "t-one"
+      ],
+      "createdAt": 1
+    }
+  ],
+  "splits": [
+    {
+      "id": "s-pair",
+      "windowId": "w-left",
+      "orientation": "horizontal",
+      "slots": [
+        {
+          "size": 0.5,
+          "tabId": "t-page"
+        },
+        {
+          "size": 0.5,
+          "tabId": "t-one"
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "shareTabsAcrossWindows": true
+  }
+}

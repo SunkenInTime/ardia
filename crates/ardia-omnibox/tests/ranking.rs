@@ -183,3 +183,97 @@ fn more_visits_or_a_later_visit_never_lower_a_page() {
         }
     }
 }
+
+#[test]
+fn redirect_visits_keep_tied_suggestions_in_the_same_order_as_a_fresh_index() {
+    use ardia_omnibox::typed_redirects::{RedirectVisit, TypedRedirect, TypedRedirects};
+
+    let mut redirects = TypedRedirects::default();
+    let mut index = SuggestionIndex::default();
+    let engines = built_in_engines();
+    let mut options = SuggestOptions::new(&engines[0], NOW);
+    options.prevent_inline = true;
+    options.website_first = false;
+    for (url, at) in [
+        ("https://apple.test/", NOW - 1),
+        ("https://apply.test/", NOW - 1),
+        ("https://apple.test/", NOW),
+    ] {
+        let old = redirects.clone();
+        assert!(redirects.upsert(
+            "",
+            RedirectVisit {
+                url,
+                target_url: "https://destination.example/",
+                title: "Atlas",
+                favicon: None,
+                at,
+                counts_visit: true,
+            }
+        ));
+        let before: Vec<_> = old.of("").iter().map(TypedRedirect::row).collect();
+        let after: Vec<_> = redirects.of("").iter().map(TypedRedirect::row).collect();
+        assert_eq!(after[0].url, url);
+        index.refresh_redirect_rows(&before, &after).unwrap();
+        let full = SuggestionIndex::build_with_redirects([], after, []);
+        for query in ["appl", "atlas"] {
+            let fresh = build_suggestions(query, &full, &[], &options);
+            if old.of("").len() == 1 {
+                assert_eq!(
+                    page_urls(&fresh.items),
+                    ["https://apply.test/", "https://apple.test/"]
+                );
+            }
+            assert_eq!(build_suggestions(query, &index, &[], &options), fresh);
+        }
+        assert_eq!(index, full);
+    }
+}
+
+#[test]
+fn redirect_permutations_leave_history_first_and_unused_bookmarks_last() {
+    let [a, b, c, d, e] = [
+        "https://apple.test/",
+        "https://apply.test/",
+        "https://apron.test/",
+        "https://angle.test/",
+        "https://arrow.test/",
+    ]
+    .map(|url| PageRow {
+        url,
+        title: "Atlas",
+        favicon: None,
+        visits: 1,
+        last_visit: NOW,
+    });
+    let orders = [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+    ];
+    for history in [&[][..], &[b][..]] {
+        for marks in [&[][..], &[d, c, e][..]] {
+            let build = |rows: &[PageRow<'_>]| {
+                SuggestionIndex::build_with_redirects(
+                    history.iter().copied(),
+                    rows.iter().copied(),
+                    marks.iter().copied(),
+                )
+            };
+            for before in orders {
+                for after in orders {
+                    for size in 0..=before.len() {
+                        let mut index = build(&before[..size]);
+                        index
+                            .refresh_redirect_rows(&before[..size], &after)
+                            .unwrap();
+                        assert_eq!(index, build(&after));
+                    }
+                }
+            }
+        }
+    }
+}

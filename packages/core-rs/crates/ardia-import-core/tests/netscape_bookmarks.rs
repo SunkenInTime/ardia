@@ -18,15 +18,6 @@ fn tree(node: &BookmarkNode) -> Value {
     support::unbounded(&node.to_json())
 }
 
-fn node_count(node: &Value) -> usize {
-    node["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|child| 1 + node_count(child))
-        .sum()
-}
-
 fn limited(max_nodes: usize, max_folder_depth: usize) -> Limits {
     Limits {
         max_nodes,
@@ -58,7 +49,7 @@ fn every_shared_vector_gives_the_expected_answer() {
             case["name"]
         );
         if let Ok(node) = result {
-            assert!(node_count(&tree(&node)) <= MAX_NODES, "{}", case["name"]);
+            assert!(support::node_count(&tree(&node)) <= MAX_NODES, "{}", case["name"]);
             assert!(support::shape(&tree(&node))["depth"].as_u64().unwrap() <= MAX_FOLDER_DEPTH as u64);
         }
     }
@@ -112,7 +103,11 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders_and_lists() {
     html.push_str("<DT><A HREF=\"https://deepest/\">deepest</A>");
     for max_nodes in [1, 2, 5, 6, 7, 13, 30, 60, 61, 62, 63, 100] {
         let node = parse_with(&html, &limited(max_nodes, MAX_FOLDER_DEPTH)).unwrap();
-        assert_eq!(node_count(&tree(&node)), max_nodes.min(61), "max_nodes {max_nodes}");
+        assert_eq!(
+            support::node_count(&tree(&node)),
+            max_nodes.min(61),
+            "max_nodes {max_nodes}"
+        );
     }
     assert_eq!(
         parse_with(&html, &limited(0, MAX_FOLDER_DEPTH)),
@@ -150,7 +145,7 @@ fn folders_past_the_depth_cap_hand_their_links_to_the_deepest_folder() {
         json!({"type":"folder","title":"Bookmarks","children":[{"type":"folder","title":"One","children":[
             {"type":"folder","title":"Two","children":[link("a"),link("b"),link("c"),link("d")]},link("e")]}]})
     );
-    assert_eq!(node_count(&tree(&node)), 7);
+    assert_eq!(support::node_count(&tree(&node)), 7);
 }
 
 #[test]
@@ -176,7 +171,7 @@ fn a_heading_without_a_list_past_the_depth_cap_is_not_kept() {
         support::shape(&tree(&node)),
         json!({"links": 1, "folders": MAX_FOLDER_DEPTH, "depth": MAX_FOLDER_DEPTH})
     );
-    assert_eq!(node_count(&tree(&node)), MAX_FOLDER_DEPTH + 1);
+    assert_eq!(support::node_count(&tree(&node)), MAX_FOLDER_DEPTH + 1);
     let budget = parse_with(&deep, &limited(MAX_FOLDER_DEPTH + 1, MAX_FOLDER_DEPTH)).unwrap();
     assert_eq!(support::shape(&tree(&budget))["links"], 1);
 }

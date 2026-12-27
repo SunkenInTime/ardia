@@ -35,6 +35,7 @@ test("at the deadline the command and the helpers it left behind are stopped, wi
   assert.ifError(run.error);
   assert.equal(run.status, 124);
   assert.match(run.stderr, /stopped bash and everything it started at the 1 s deadline/);
+  assert.match(run.stderr, /still running after 1 s \(pid, age, CPU time, state, command\):\n(  .*\n)*  +\d+ .*sleep 600\n/, "it says what hung");
   assert.ok(stopped(Number(readFileSync(pidFile, "utf8"))));
 });
 

@@ -4,11 +4,13 @@ use std::sync::Arc;
 use ardia_state::actions::{Action, GroupPatch, Outcome};
 use ardia_state::groups::{self, GroupColor, TabGroup};
 use ardia_state::model::TabPin;
+use ardia_state::pin_share::page_tab_of;
 use ardia_state::{BrowserState, GroupId, ProfileId, TabId, WindowId};
 use serde_json::{Map, Value, json};
 
 use crate::control_apply_closes as closes;
 
+mod batch;
 mod open_tabs;
 mod top_level;
 use crate::control_methods::{eligible_kind, eligible_tab, last_focused_eligible};
@@ -76,6 +78,7 @@ pub struct OpResult {
     pub label: Option<String>,
     pub icon: Option<Value>,
     pub outcomes: Option<Map<String, Value>>,
+    left: Option<TabId>,
 }
 
 impl OpResult {
@@ -305,9 +308,13 @@ struct Expect {
     patch: GroupPatch,
 }
 
+type Places = [Option<(WindowId, ProfileId)>; 2];
+
 pub struct Runner<'a> {
     c: &'a AppCoordinator,
+    stand_ins: Vec<(TabId, TabId, Places)>,
     pub results: Vec<OpResult>,
+    more_to_come: bool,
     folders: Option<Arc<crate::shared_folders::SharedFolders>>,
 }
 
@@ -315,7 +322,9 @@ impl<'a> Runner<'a> {
     pub fn new(c: &'a AppCoordinator) -> Self {
         Runner {
             c,
+            stand_ins: Vec::new(),
             results: Vec::new(),
+            more_to_come: false,
             folders: crate::sync_engine::ui_bridge::shared_folders(c),
         }
     }
@@ -389,11 +398,39 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    fn places(&self, copy: &TabId, page: &TabId) -> Places {
+        let state = self.s();
+        [copy, page].map(|id| {
+            let tab = state.tab(id.as_str())?;
+            Some((tab.window_id.clone(), tab.profile_id.clone()))
+        })
+    }
+
+    fn ran(&mut self, result: OpResult) {
+        let mut notes = std::mem::take(&mut self.stand_ins);
+        notes.retain(|(copy, page, places)| self.places(copy, page) == *places);
+        let page = result.tabs.as_ref().and_then(|ids| ids.first());
+        let page = page.map(TabId::new);
+        if let Some((copy, page)) = result.left.clone().zip(page) {
+            let places = self.places(&copy, &page);
+            notes.push((copy, page, places));
+        }
+        self.stand_ins = notes;
+        self.results.push(result);
+    }
+
+    fn brought_over(&self, named: &str) -> TabId {
+        let mut notes = self.stand_ins.iter().rev();
+        notes
+            .find(|(copy, ..)| copy.as_str() == named)
+            .map_or_else(|| TabId::new(named), |(_, page, _)| page.clone())
+    }
+
     fn tab_refs(&self, refs: &[String]) -> Done<Vec<TabId>> {
         let mut ids: Vec<TabId> = Vec::new();
         for r in refs {
             match result_ref(r) {
-                None => ids.push(TabId::new(r.as_str())),
+                None => ids.push(self.brought_over(r)),
                 Some(at) => {
                     let tabs = self
                         .results
@@ -401,7 +438,7 @@ impl<'a> Runner<'a> {
                         .and_then(|res| res.tabs.as_ref())
                         .filter(|t| !t.is_empty())
                         .ok_or_else(|| err("bad_request", format!("{r} made no tabs.")))?;
-                    ids.extend(tabs.iter().map(|t| TabId::new(t.as_str())));
+                    ids.extend(tabs.iter().map(|t| self.brought_over(t)));
                 }
             }
         }
@@ -2139,6 +2176,7 @@ impl<'a> Runner<'a> {
             let outcome = match state.tab(id.as_str()) {
                 None => "gone",
                 Some(t) if t.page.has_page() || t.url.is_empty() => "already",
+                Some(_) if ardia_state::pin_share::holder_of(&state, id).is_some() => "already",
                 Some(t) => {
                     let url = t.url.clone();
                     match self.act(Action::Navigate {
@@ -2359,8 +2397,17 @@ impl<'a> Runner<'a> {
             "tab.unpin" => self.unpin(op),
             "tab.activate" => {
                 let id = self.tab_ref(op.text("tab").unwrap_or_default())?;
-                self.act(Action::ActivateTab { tab: id.clone() });
-                Ok(OpResult::tabs(std::slice::from_ref(&id)))
+                let activate = || self.act(Action::ActivateTab { tab: id.clone() });
+                if self.more_to_come {
+                    self.c.moving_pin_at_once(&id, activate);
+                } else {
+                    activate();
+                }
+                let shown = page_tab_of(&self.s(), &id);
+                Ok(OpResult {
+                    left: (shown != id).then_some(id),
+                    ..OpResult::tabs(std::slice::from_ref(&shown))
+                })
             }
             "tab.mute" => self.mute(op, true),
             "tab.unmute" => self.mute(op, false),
@@ -2385,6 +2432,12 @@ impl<'a> Runner<'a> {
                 if !tab_ids.contains(tab) && eligible_tab(&state, tab) {
                     tab_ids.push(tab.clone());
                 }
+            }
+            if let Some(left) = result.left.as_ref().map(ToString::to_string)
+                && !tab_ids.contains(&left)
+                && eligible_tab(&state, &left)
+            {
+                tab_ids.push(left);
             }
             if let Some(group) = &result.group
                 && !group_ids.contains(group)
@@ -2440,84 +2493,5 @@ impl<'a> Runner<'a> {
             Value::Array(groups),
             Value::Array(windows),
         )
-    }
-}
-
-impl AppCoordinator {
-    pub(crate) fn control_apply(&self, params: &Value) -> Result<Value, crate::ipc::ControlError> {
-        if let Some(fields) = params.as_object() {
-            let unknown: Vec<&str> = fields
-                .keys()
-                .map(String::as_str)
-                .filter(|key| *key != "ops")
-                .collect();
-            if !unknown.is_empty() {
-                return Err(crate::ipc::ControlError::new(
-                    "bad_request",
-                    format!("apply takes ops, not {}.", unknown.join(", ")),
-                ));
-            }
-        }
-        let mut ops = match crate::control_ops::parse_ops(params.get("ops")) {
-            Ok(ops) => ops,
-            Err(problem) => {
-                ardia_telemetry::counts::count("cli_edit_failures");
-                return Err(crate::ipc::ControlError::new(problem.code, problem.message));
-            }
-        };
-        let mut runner = Runner::new(self);
-        let mut error: Option<Value> = None;
-        for (index, op) in ops.iter_mut().enumerate() {
-            if !self.program_control_on() {
-                error = Some(
-                    json!({ "index": index, "code": "failed", "message": crate::ipc::CONTROL_OFF }),
-                );
-                break;
-            }
-            match runner.run_op(op) {
-                Ok(result) => runner.results.push(result),
-                Err(problem) => {
-                    let mut detail = json!({
-                        "index": index,
-                        "code": problem.code,
-                        "message": format!("Operation {index} ({}): {}", op.name, problem.message),
-                    });
-                    if let Some(changed) = problem.changed.filter(|c| !c.is_empty()) {
-                        detail["changed"] = changed.to_value();
-                    }
-                    error = Some(detail);
-                    break;
-                }
-            }
-        }
-        let applied = &ops[..runner.results.len()];
-        let group_edits = applied
-            .iter()
-            .filter(|op| op.name.starts_with("group."))
-            .count();
-        ardia_telemetry::counts::add("cli_tab_edits", (applied.len() - group_edits) as u64);
-        ardia_telemetry::counts::add("cli_group_edits", group_edits as u64);
-        if error.is_some() {
-            ardia_telemetry::counts::count("cli_edit_failures");
-        }
-        let (tabs, groups, windows) = runner.settled(&ops);
-        let results: Vec<Value> = runner
-            .results
-            .iter()
-            .zip(&ops)
-            .map(|(result, op)| result.to_value(op.name))
-            .collect();
-        let mut out = json!({
-            "ok": error.is_none(),
-            "applied": runner.results.len(),
-            "results": results,
-        });
-        if let Some(error) = error {
-            out["error"] = error;
-        }
-        out["tabs"] = tabs;
-        out["groups"] = groups;
-        out["windows"] = windows;
-        Ok(out)
     }
 }

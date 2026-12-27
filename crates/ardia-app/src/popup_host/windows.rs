@@ -43,7 +43,11 @@ impl PopupHostBridge for NativePopupHostBridge {
         }
     }
 
-    fn switcher_keys_held(&self, binding: Modifiers) -> bool {
+    fn page_may_focus(&self, app: &AppCoordinator, tab: &TabId) -> bool {
+        page_keys::page_may_focus(app, tab).is_some()
+    }
+
+    fn switcher_keys_held(&self, binding: Modifiers, _: gpui::Modifiers) -> bool {
         let down = |key: u16| unsafe { GetKeyState(i32::from(key)) < 0 };
         ardia_ui::sidebar::tab_switcher::keys_held_in(
             Platform::Windows,
@@ -74,7 +78,7 @@ impl PopupHostBridge for NativePopupHostBridge {
         if unsafe { GetCursorPos(&mut point) == 0 || ScreenToClient(hwnd, &mut point) == 0 } {
             return None;
         }
-        crate::popup_host::slot_distance(frame, (point.x, point.y), scale)
+        crate::popup_host::page_slot::slot_distance(frame, (point.x, point.y), scale)
     }
 }
 

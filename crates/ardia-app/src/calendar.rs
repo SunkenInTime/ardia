@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -83,6 +83,7 @@ pub struct CalendarHub {
     refreshes: Mutex<RefreshOrder>,
     wake: Arc<CalendarWake>,
     store_watch: Mutex<Option<Subscription>>,
+    groups_asked_at: Mutex<HashMap<ardia_state::GroupId, i64>>,
 }
 
 #[derive(Default)]
@@ -123,6 +124,7 @@ impl CalendarHub {
             refreshes: Mutex::new(RefreshOrder::default()),
             wake: Arc::default(),
             store_watch: Mutex::new(None),
+            groups_asked_at: Mutex::default(),
         })
     }
 
@@ -1002,7 +1004,7 @@ mod tests {
         assert!(hub.view().events.iter().all(|e| e.calendar_id != "work"));
     }
 
-    fn setup_meeting_tabs(
+    pub(super) fn setup_meeting_tabs(
         dir: &std::path::Path,
     ) -> (Arc<CalendarHub>, Arc<BrowserStore>, WindowId) {
         setup_meeting_tabs_with(dir, Arc::new(crate::notifications::Silent))
@@ -1033,7 +1035,7 @@ mod tests {
         (hub, store, window)
     }
 
-    fn open_meeting_tab(
+    pub(super) fn open_meeting_tab(
         store: &BrowserStore,
         window: &WindowId,
         url: &str,

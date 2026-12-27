@@ -10,7 +10,7 @@ use crate::windows::{BrowserWindow, WindowKind};
 mod leaving_pages;
 mod on_screen;
 pub use leaving_pages::leave_shared_pages;
-use on_screen::{on_screen_in_front, pictures_of_pages_elsewhere, shown_in};
+use on_screen::{let_go_of_page, on_screen_in_front, pictures_of_pages_elsewhere, shown_in};
 
 pub fn holder_of_page(tab: Option<&Tab>) -> Option<&TabId> {
     match &tab?.page.kind {
@@ -191,6 +191,10 @@ pub fn holder_of<'a>(s: &'a BrowserState, id: &TabId) -> Option<&'a Arc<Tab>> {
         }
     }
     best
+}
+
+pub fn page_tab_of(s: &BrowserState, id: &TabId) -> TabId {
+    holder_of(s, id).map_or_else(|| id.clone(), |holder| holder.id.clone())
 }
 
 pub fn live_page_of(s: &BrowserState, id: &TabId) -> TabId {
@@ -449,6 +453,7 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
             groups.insert(g.id.clone(), g);
         }
     }
+    crate::split_origins::swap_places_in_splits(&mut next.splits, &a, &b);
     Some(a)
 }
 
@@ -629,15 +634,7 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
             continue;
         }
         if !holds(s, holder.as_deref(), &t) || !shares(s, Some(&t)) {
-            let shown = shown_in(s, &t) && !t.url.is_empty();
-            out.frozen_count -= 1;
-            let mut freed = (*t).clone();
-            freed.page = if shown {
-                woken_page(&t)
-            } else {
-                asleep_from(&t)
-            };
-            Arc::make_mut(&mut out.tabs).insert(t.id.clone(), Arc::new(freed));
+            let_go_of_page(s, &mut out, &t);
             edited = true;
             continue;
         }
@@ -650,7 +647,11 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
             edited = true;
         }
     }
-    if edited { Some(out) } else { owned }
+    if edited {
+        pictures_of_pages_elsewhere(&out).or(Some(out))
+    } else {
+        owned
+    }
 }
 
 pub fn return_shared_pages(s: &BrowserState, window: &WindowId) -> BrowserState {
@@ -1162,5 +1163,113 @@ pub(crate) mod tests {
         assert!(top_apps_shared(&s, &ProfileId::default_profile(), &work));
         let prev = two_windows();
         assert!(sharing_changed(&s, &prev));
+    }
+
+    fn waiting_for_a_page(greyed: i64, empty: i64) -> BrowserState {
+        let mut s = two_windows();
+        let tabs = Arc::make_mut(&mut s.tabs);
+        let a = Arc::make_mut(tabs.get_mut(&TabId::new("a")).unwrap());
+        a.page = frozen_on(a, &TabId::new("gone"));
+        a.last_active_at = greyed;
+        let b = Arc::make_mut(tabs.get_mut(&TabId::new("b")).unwrap());
+        b.page = TabPage::IDLE;
+        b.last_active_at = empty;
+        s.frozen_count = 1;
+        s
+    }
+
+    fn assert_page(s: &BrowserState, owner: &str, greyed: &[&str]) {
+        assert!(s.tabs[&TabId::new(owner)].page.has_page(), "{owner}");
+        let holder = TabId::new(owner);
+        for id in greyed {
+            let on = holder_of_page(Some(&s.tabs[&TabId::new(id)]));
+            assert_eq!(on, Some(&holder), "{id} is a picture of {owner}");
+        }
+        assert_eq!(s.frozen_count, greyed.len());
+    }
+
+    #[test]
+    fn a_page_given_out_again_goes_to_the_tab_in_front_that_was_used_last() {
+        for (greyed, empty, front, owner, other) in [
+            (10, 20, "w1", "b", "a"),
+            (20, 10, "w2", "a", "b"),
+            (10, 10, "w2", "b", "a"),
+            (10, 10, "w1", "a", "b"),
+        ] {
+            let mut next = waiting_for_a_page(greyed, empty);
+            let order = Arc::make_mut(&mut next.focus_order);
+            order.sort_by_key(|w| w.as_str() != front);
+            let settled = settle_shared_pins(&next, &two_windows()).unwrap();
+            assert_page(&settled, owner, &[other]);
+        }
+    }
+
+    #[test]
+    fn an_empty_tab_its_window_does_not_show_gets_no_page() {
+        let mut next = waiting_for_a_page(10, 20);
+        let windows = Arc::make_mut(&mut next.windows);
+        let w2 = Arc::make_mut(windows.get_mut(&WindowId::new("w2")).unwrap());
+        w2.profile_id = ProfileId::new("work");
+        let settled = settle_shared_pins(&next, &two_windows()).unwrap();
+        assert_page(&settled, "a", &[]);
+        assert_eq!(page(&settled, "b"), PageKind::Idle);
+    }
+
+    #[test]
+    fn one_of_three_windows_gets_the_page_and_the_others_show_it_greyed() {
+        let profile = ProfileId::default_profile();
+        for (kind, last) in [("greyed", 5), ("empty", 5), ("greyed", 30), ("empty", 30)] {
+            let mut next = waiting_for_a_page(10, 20);
+            let mut d = pinned("d", "w3", &profile, "a", TabPage::IDLE);
+            d.last_active_at = last;
+            if kind == "greyed" {
+                d.page = frozen_on(&d, &TabId::new("gone"));
+                next.frozen_count += 1;
+            }
+            Arc::make_mut(&mut next.tabs).insert(d.id.clone(), Arc::new(d));
+            let third = window("w3", &profile, &["d"]);
+            Arc::make_mut(&mut next.focus_order).push(third.id.clone());
+            Arc::make_mut(&mut next.window_order).push(third.id.clone());
+            Arc::make_mut(&mut next.windows).insert(third.id.clone(), Arc::new(third));
+            let settled = settle_shared_pins(&next, &two_windows()).unwrap();
+            let (owner, others) = if last == 30 {
+                ("d", ["a", "b"])
+            } else {
+                ("b", ["a", "d"])
+            };
+            assert_page(&settled, owner, &others);
+        }
+    }
+
+    #[test]
+    fn greyed_tabs_without_an_empty_one_each_get_a_page_of_their_own() {
+        for (first, second) in [(10, 20), (20, 10), (10, 10)] {
+            let mut next = waiting_for_a_page(first, second);
+            let tabs = Arc::make_mut(&mut next.tabs);
+            let b = Arc::make_mut(tabs.get_mut(&TabId::new("b")).unwrap());
+            b.page = frozen_on(b, &TabId::new("gone"));
+            next.frozen_count = 2;
+            let settled = settle_shared_pins(&next, &two_windows()).unwrap();
+            assert_page(&settled, "a", &[]);
+            assert_page(&settled, "b", &[]);
+        }
+    }
+
+    #[test]
+    fn a_greyed_tab_that_enters_a_split_gets_a_page_of_its_own() {
+        use crate::ids::SplitId;
+        use crate::splits::{SplitSide, SplitView};
+
+        let mut next = waiting_for_a_page(10, 20);
+        let split = SplitView::paired(
+            SplitId::new("split"),
+            WindowId::new("w1"),
+            &TabId::new("a"),
+            &TabId::new("e"),
+            SplitSide::Right,
+        );
+        Arc::make_mut(&mut next.splits).insert(split.id.clone(), Arc::new(split));
+        let settled = settle_shared_pins(&next, &two_windows()).unwrap();
+        assert_page(&settled, "a", &[]);
     }
 }

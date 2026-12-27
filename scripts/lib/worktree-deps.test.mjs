@@ -1237,7 +1237,7 @@ test("--if-missing --install builds the cached tree when nothing matches, only i
   const { main, worktree } = mainWithWorktree();
   const cacheRoot = fresh("installed-cache");
   const builds = [];
-  const options = { cacheRoot, runtime: RUNTIME, log: quiet, mainInstall: () => null, ownInstalls: [], home: fresh("home"), build: ({ worktree: from, cacheRoot: cache, runtime }) => builds.push(from) && buildCache({ worktree: from, cacheRoot: cache, runtime, install: fakeInstall }) };
+  const options = { env: {}, cacheRoot, runtime: RUNTIME, log: quiet, mainInstall: () => null, ownInstalls: [], home: fresh("home"), build: ({ worktree: from, cacheRoot: cache, runtime }) => builds.push(from) && buildCache({ worktree: from, cacheRoot: cache, runtime, install: fakeInstall }) };
   assert.match(linkIfMissing(worktree, options).reason, /no cached install/);
   fs.rmSync(path.join(main, "node_modules"), { recursive: true });
   assert.match(linkIfMissing(main, { ...options, install: true }).reason, /no cached install/);
@@ -1245,6 +1245,22 @@ test("--if-missing --install builds the cached tree when nothing matches, only i
   assert.equal(linkIfMissing(worktree, { ...options, install: true }).source, "install");
   assert.deepEqual(builds, [worktree]);
   assert.equal(fs.readFileSync(path.join(worktree, "node_modules", "react", "index.js"), "utf8"), "module.exports = 'react from the tree';\n");
+});
+
+test("--if-missing --install installs the root packages on an Agent check machine, and in no other main checkout", () => {
+  const { main } = mainWithWorktree();
+  fs.rmSync(path.join(main, "node_modules"), { recursive: true });
+  const installed = [];
+  const run = (env, install = true) => linkIfMissing(main, { cacheRoot: fresh("no-cache"), runtime: RUNTIME, log: quiet, install, env, installRoot: (at) => installed.push(at), build: () => assert.fail("built a cache") });
+  const machine = { GITHUB_ACTIONS: "true", AGENT_NONCE: "n" };
+  for (const env of [{}, { GITHUB_ACTIONS: "true" }, { AGENT_NONCE: "n" }, { ...machine, AGENT_NONCE: "" }]) assert.match(run(env).reason, /no cached install/, JSON.stringify(env));
+  assert.match(run(machine, false).reason, /no cached install/, "without --install");
+  assert.deepEqual(installed, []);
+  assert.equal(run(machine).source, "root install");
+  assert.deepEqual(installed, [fs.realpathSync(main)]);
+  fs.mkdirSync(path.join(main, "node_modules", "yaml"), { recursive: true });
+  assert.match(run(machine).reason, /already there/);
+  assert.equal(installed.length, 1);
 });
 
 test("--if-missing prefers the read-only cache, refuses a main install whose inputs differ, and plain setup moves a main-linked worktree onto the cache", () => {

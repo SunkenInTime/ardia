@@ -1,10 +1,46 @@
-use super::{MockBrowserEngine, MockCall};
+use super::{MockBrowserEngine, MockCall, MockProfile, Mutex};
 use crate::error::{EngineError, EngineResult};
 use crate::services::{ServiceArgs, ServiceName, parse_service_reply, wipe_value};
 use crate::types::{EngineProfileId, EngineTabId};
 use serde_json::{Value, json};
+use std::path::Path;
+
+impl MockProfile {
+    pub(super) fn is_at(&self, path: &str) -> bool {
+        Path::new(&self.info.path) == Path::new(path)
+    }
+}
 
 impl MockBrowserEngine {
+    pub(super) fn install_builtin_services(&self) {
+        let dns = Mutex::new(json!({
+            "mode": "automatic", "address": "", "managed": false,
+            "providers": [{"name":"Example DNS","value":"https://resolver.example/dns-query"}]
+        }));
+        self.set_service_handler("ac_secure_dns", move |_, args| {
+            let mut config = dns.lock();
+            let address = args["address"].as_str().unwrap_or_default();
+            let invalid = args["mode"] == "secure" && !address.starts_with("https://");
+            if args["mode"].is_string() && !invalid {
+                config["mode"] = args["mode"].clone();
+                config["address"] = json!(address);
+            }
+            config["invalid"] = json!(invalid);
+            Ok(config.clone())
+        });
+        let empty_folder = |title: &str| json!({ "id": title, "title": title, "children": [] });
+        let tree = json!({ "bar": empty_folder("Bookmarks Bar"), "other": empty_folder("Other Bookmarks") });
+        self.set_service_handler("ac_bookmarks_tree", move |_, _| Ok(tree.clone()));
+        self.set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
+        self.set_service_handler("ac_history_query", |_, _| Ok(json!({ "entries": [] })));
+        self.set_service_handler("ac_history_watch", |_, _| Ok(json!({ "ok": true })));
+        self.set_service_handler("ac_downloads_list", |_, _| Ok(json!({ "downloads": [] })));
+        self.set_service_handler("ac_extensions_list", |_, _| Ok(json!({ "extensions": [] })));
+        self.set_service_handler("ac_search_engines_list", |_, _| {
+            Ok(json!({ "engines": [] }))
+        });
+    }
+
     pub(super) fn run_service(
         &self,
         name: &str,
@@ -68,7 +104,7 @@ impl MockBrowserEngine {
         let entry = state.profiles.values().find(|p| {
             !p.info.off_the_record
                 && !p.info.destroyed
-                && (p.info.path == profile_dir || p.info.name == profile_dir)
+                && (p.is_at(profile_dir) || p.info.name == profile_dir)
         });
         let ids = args["ids"].as_array().into_iter().flatten();
         let grants: Vec<Value> = ids

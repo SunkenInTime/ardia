@@ -99,7 +99,7 @@ fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
             let mut font = window.text_style().font();
             font.weight = FontWeight::SEMIBOLD;
             let font_id = window.text_system().resolve_font(&font);
-            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, &texts));
+            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, texts));
             if missing.is_empty() {
                 return;
             }

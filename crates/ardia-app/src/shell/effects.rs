@@ -53,6 +53,13 @@ impl Shell {
                 crate::window_roles::restack_utilities(&self.coordinator, cx);
             }
             ShellEffect::FocusWindow { window } => self.request_focus(window, None, cx),
+            ShellEffect::FocusWindowBehindWebApp { window } => {
+                if self.coordinator.gpui_window(&window).is_some()
+                    && crate::host_window::behind_an_engine_window(&self.coordinator, &window)
+                {
+                    self.request_focus(window, None, cx);
+                }
+            }
             ShellEffect::FocusWindowWithToken { window, token } => {
                 self.request_focus(window, Some(token), cx)
             }
@@ -155,6 +162,9 @@ impl Shell {
                 count,
                 quitting,
             } => {
+                if quitting {
+                    self.come_forward_to_ask(window.as_ref(), cx);
+                }
                 let coordinator = self.coordinator.clone();
                 self.ask_about_downloads(
                     window,
@@ -166,7 +176,11 @@ impl Shell {
                     },
                 );
             }
+            ShellEffect::ComeForwardToAsk { window } => {
+                self.come_forward_to_ask(window.as_ref(), cx);
+            }
             ShellEffect::ConfirmQuitWithDownloads { count, attempt } => {
+                self.come_forward_to_ask(None, cx);
                 self.ask_about_quitting_with_downloads(count, attempt, cx);
             }
             ShellEffect::DismissQuitQuestion { attempt } => Self::dismiss_quit_question(attempt),
@@ -193,10 +207,7 @@ impl Shell {
                 let graphics = crate::graphics_report::lines(cx);
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("{text}\n{graphics}")));
             }
-            ShellEffect::CopyImage(png) => {
-                let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, png);
-                cx.write_to_clipboard(ClipboardItem::new_image(&image));
-            }
+            ShellEffect::CopyImage(copy) => copy.write(|item| cx.write_to_clipboard(item)),
             ShellEffect::SyntheticInput { window, steps } => {
                 let found = if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
                     cx.windows().into_iter().find(|handle| {
@@ -476,7 +487,7 @@ impl Shell {
 }
 
 impl Shell {
-    fn ask_confirm(&self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
+    fn ask_confirm(&mut self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
         let id = request.id;
         let coordinator = self.coordinator.clone();
         if !coordinator.confirm_wanted(id) {
@@ -508,10 +519,12 @@ impl Shell {
         let Some((handle, prompt, drawn)) = prompt else {
             return coordinator.unanswered_confirm(id);
         };
+        let asking = named.is_none().then(|| self.quit_asks_in(Some(handle)));
         let carried = crate::counted::carried();
         cx.spawn(async move |cx| {
             let unwanted = coordinator.confirm_unwanted(id);
             let answered = select(prompt, unwanted).await;
+            drop(asking);
             let _counting = carried.enter();
             match answered {
                 Either::Left((Ok(choice), _)) => coordinator.answer_confirm(id, choice == 0),

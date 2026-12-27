@@ -6,28 +6,46 @@ use gpui::{Action, AnyWindowHandle, App};
 #[derive(Debug, Default)]
 pub struct PageHolds {
     next: u64,
-    held: BTreeMap<u64, Modifiers>,
+    held: BTreeMap<u64, PageHold>,
     active: Option<u64>,
+    press: u64,
+    ran_in: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PageHold {
+    modifiers: Modifiers,
+    press: u64,
 }
 
 impl PageHolds {
     pub fn take(&mut self, modifiers: Modifiers) -> u64 {
         self.next += 1;
-        self.held.insert(self.next, modifiers.chord());
+        self.held.insert(
+            self.next,
+            PageHold {
+                modifiers: modifiers.chord(),
+                press: self.press,
+            },
+        );
         self.next
     }
 
     pub fn release(&mut self, released: Modifiers) {
         for held in self.held.values_mut() {
-            *held = Modifiers(held.0 & !released.0);
+            held.modifiers = Modifiers(held.modifiers.0 & !released.0);
+        }
+        if released != Modifiers::SHIFT {
+            self.press += 1;
         }
     }
 
     pub fn activate(&mut self, hold: u64, window_active: bool) {
         if let Some(held) = self.held.get_mut(&hold) {
             if !window_active {
-                *held = Modifiers::NONE;
+                held.modifiers = Modifiers::NONE;
             }
+            self.ran_in = held.press;
             self.active = Some(hold);
         }
     }
@@ -40,7 +58,26 @@ impl PageHolds {
     }
 
     pub fn active(&self) -> Option<Modifiers> {
-        self.held.get(&self.active?).copied()
+        Some(self.held.get(&self.active?)?.modifiers)
+    }
+
+    pub fn step(&mut self, hold: u64, step: HoldStep) -> bool {
+        match step {
+            HoldStep::Activate { window_active } => {
+                self.activate(hold, window_active);
+                false
+            }
+            HoldStep::Finish => {
+                self.finish(hold);
+                !self.more_from_this_press()
+            }
+        }
+    }
+
+    pub fn more_from_this_press(&self) -> bool {
+        self.held
+            .iter()
+            .any(|(hold, held)| Some(*hold) != self.active && held.press == self.ran_in)
     }
 }
 
@@ -432,6 +469,36 @@ mod tests {
         cx.update(|cx| dispatch_page_shortcut(window, Box::new(Probe), cx, stepper(&holds, hold)));
         cx.run_until_parked();
         assert_eq!(*seen.borrow(), [Some(Modifiers::NONE)]);
+    }
+
+    #[test]
+    fn only_shortcuts_from_the_same_press_are_waited_for() {
+        for before in 1..=4_u64 {
+            for after in 0..=3_u64 {
+                for ran in 1..=before {
+                    let mut holds = PageHolds::default();
+                    for _ in 0..before {
+                        holds.take(Modifiers::CONTROL);
+                    }
+                    holds.release(Modifiers::SHIFT);
+                    holds.release(Modifiers::CONTROL);
+                    for _ in 0..after {
+                        holds.take(Modifiers::CONTROL);
+                    }
+                    for hold in 1..=ran {
+                        holds.activate(hold, true);
+                        assert_eq!(holds.active(), Some(Modifiers::NONE));
+                        assert_eq!(holds.more_from_this_press(), hold < before);
+                        holds.finish(hold);
+                        assert_eq!(
+                            holds.more_from_this_press(),
+                            hold < before,
+                            "{ran} of {before} ran, {after} pressed again"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

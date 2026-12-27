@@ -20,6 +20,14 @@ impl LeaveAsker {
 }
 
 impl MockState {
+    pub(super) fn keep_alive_state(&self) -> &'static str {
+        if self.started {
+            self.keep_alive.unwrap_or("mock")
+        } else {
+            ""
+        }
+    }
+
     pub(super) fn closes_after_answer(&mut self, tab: EngineTabId) -> bool {
         let Some(LeaveAsker::Tab(asked)) = self.leave_prompts.get_mut(&tab) else {
             return false;
@@ -30,6 +38,14 @@ impl MockState {
 }
 
 impl MockBrowserEngine {
+    pub fn refuse_terminate_answers(&self, refuse: bool) {
+        self.state.lock().refuses_terminate_answers = refuse;
+    }
+
+    pub fn begin_quitting(&self) {
+        self.state.lock().keep_alive = Some("trying_to_quit=1");
+    }
+
     pub fn agreed_closes(&self) -> Vec<(EngineTabId, i32)> {
         self.state.lock().agreed_closes.clone()
     }

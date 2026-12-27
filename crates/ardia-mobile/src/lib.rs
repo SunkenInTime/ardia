@@ -55,6 +55,7 @@ use std::path::Path;
 
 pub use ardia_core as core_ffi;
 pub use ardia_import as import_ffi;
+use ardia_mobile_store::downloads::{self, DownloadRecord, StoredFile};
 use ardia_mobile_store::outbox::{self, OutboxAction};
 use ardia_omnibox::safety::{self, DisplayUrl, UrlSource, ValidatedUrl};
 use ardia_sync_core::phrase;
@@ -142,6 +143,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn readable_url(url: String) -> String {
+    ardia_omnibox::readable::readable_url(&url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn shared_app_icon(url: String) -> Option<String> {
     ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
 }
@@ -150,6 +157,16 @@ pub fn shared_app_icon(url: String) -> Option<String> {
 #[must_use]
 pub fn clean_file_name(name: String) -> String {
     safety::clean_file_name(&name)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn saved_file(
+    record: DownloadRecord,
+    listed: Vec<DownloadRecord>,
+    files: Vec<StoredFile>,
+) -> Option<u32> {
+    downloads::saved_file(&record, &listed, &files)
 }
 
 #[uniffi::export]

@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+mod map;
 mod rows;
+
+pub use map::HistoryMap;
 
 pub use ardia_browsing_core::history::MAX_VISIT_TIMES;
 

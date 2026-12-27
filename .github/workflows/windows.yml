@@ -154,8 +154,6 @@ jobs:
           sparse-checkout: |
             version.env
             scripts/ci/gpui-plan.py
-            scripts/ci/check-reuse.mjs
-            scripts/ci/windows-reuse.mjs
           sparse-checkout-cone-mode: false
       - id: identity
         env:
@@ -274,13 +272,28 @@ jobs:
               : full ? "Full run: build ArdiaApp.dll, package, smoke test and build installers."
               : build ? "Fast run: build ArdiaApp.dll with ci-package profile, assemble and smoke test."
               : "No Windows packaging, platform, engine or dependency file changed, so Windows GPUI skips the build, smoke test and installer.");
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/windows-reuse.mjs
       - name: Record what each job covers
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           SCOPE: ${{ toJSON(steps.depth.outputs) }}
           VERSION: ${{ steps.identity.outputs.version }}
-        run: node scripts/ci/windows-reuse.mjs --record
+        run: node default-branch/scripts/ci/windows-reuse.mjs --record
       - id: reuse
         name: Find jobs that already passed on this commit
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
@@ -293,7 +306,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SCOPE: ${{ toJSON(steps.depth.outputs) }}
           VERSION: ${{ steps.identity.outputs.version }}
-        run: node scripts/ci/windows-reuse.mjs
+        run: node default-branch/scripts/ci/windows-reuse.mjs
 
   source:
     needs: identity
@@ -564,7 +577,8 @@ jobs:
           target: ${{ env.TARGET }}
           use_lld: "true"
           restore_times: "false"
-          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
+          fallback_artifact: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          fallback_workflow: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
       - &restore-windows-crates
         id: crates-cache
         if: env.PACKAGE_BUILD == 'true'
@@ -774,25 +788,31 @@ jobs:
           overwrite: true
           retention-days: 1
       - &name-cache-copy
-        name: Name main's copy of the Cargo cache
+        name: Name main's copy of the Cargo cache unless a fresh one exists
         id: cache-copy
-        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && inputs.version == '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && github.ref == 'refs/heads/main' && (inputs.version == '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') || inputs.version != '' && github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@', github.repository))) }}
         continue-on-error: true
         shell: bash
         env:
-          COPY: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-        run: mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
+          COPY: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          WORKFLOW_PATH: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
+          MATCHED_KEY: ${{ steps.env.outputs.matched_key }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ARTIFACT="$COPY" timeout 30 bash .github/actions/rust-env/windows-cache.sh copy-is-fresh; then exit 0; fi
+          mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       - &share-cache-copy
-        if: steps.cache-copy.outcome == 'success'
+        if: steps.cache-copy.outputs.ready == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-          path: ${{ runner.temp }}/windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          name: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          path: ${{ runner.temp }}/windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
           archive: false
           overwrite: true
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ inputs.version != '' && 7 || 3 }}
       - &save-windows-crates
         if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.crates-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1567,7 +1587,8 @@ jobs:
           target: aarch64-pc-windows-msvc
           use_lld: "true"
           restore_times: "false"
-          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
+          fallback_artifact: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          fallback_workflow: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
       - *restore-windows-crates
       - *probe-windows-python
       - *windows-python

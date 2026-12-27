@@ -1,24 +1,24 @@
-use ardia_state::platform::{Platform, PlatformProfile};
-use ardia_state::shortcuts::key_text;
+use ardia_state::platform::{PlatformCapabilities, PlatformProfile};
 
 use super::rows::{Options, When};
+
+pub use crate::platform_copy::keys_for;
 
 pub const APP_ICON_PLACES: &str = crate::platform_copy::APP_ICON_PLACES;
 
 pub const AUTO_UPDATE_TITLE: &str = crate::platform_copy::AUTO_UPDATE_TITLE;
 pub(super) const AUTO_UPDATE_EXPLAINS: &str = crate::platform_copy::AUTO_UPDATE_EXPLAINS;
 
-pub(super) const MAC_ONLY: When = if PlatformProfile::current().platform.is_mac() {
+const CAPABILITIES: PlatformCapabilities = PlatformProfile::current().capabilities;
+
+pub(super) const APP_LINKS: When = if CAPABILITIES.opens_links_in_installed_apps() {
     When::Always
 } else {
     When::Unavailable
 };
 
-pub(super) const fn address_bar_action_for(platform: Platform) -> Options {
-    if PlatformProfile::for_os(platform)
-        .capabilities
-        .address_bar_share()
-    {
+pub(super) const fn address_bar_action_for(capabilities: PlatformCapabilities) -> Options {
+    if capabilities.address_bar_share() {
         &[
             ("copyLink", "Copy Link"),
             ("bookmark", "Bookmark"),
@@ -34,7 +34,25 @@ pub(super) const fn address_bar_action_for(platform: Platform) -> Options {
     }
 }
 
-pub(super) const ADDRESS_BAR_ACTION: Options = address_bar_action_for(Platform::current());
+pub(super) const ADDRESS_BAR_ACTION: Options = address_bar_action_for(CAPABILITIES);
+
+pub(super) const MIDDLE_CLICK: When = if CAPABILITIES.offers_middle_click_autoscroll() {
+    When::Always
+} else {
+    When::Unavailable
+};
+
+pub(super) const PIP_CAPTIONS: When = if CAPABILITIES.pip_captions() {
+    When::Always
+} else {
+    When::Unavailable
+};
+
+pub(super) const VIDEO_UPSCALING: When = if CAPABILITIES.video_upscaling() {
+    When::Always
+} else {
+    When::Unavailable
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DesktopCapabilities {
@@ -43,30 +61,20 @@ pub struct DesktopCapabilities {
     pub keep_on_top: bool,
 }
 
-pub fn keys_for(text: &str, platform: Platform) -> String {
-    if platform.is_mac() {
-        return text.to_owned();
-    }
-    let text = text
-        .replace("⌃Tab", "Ctrl+Tab")
-        .replace("⌃1–⌃9", "⌥1–⌥9")
-        .replace("⌘Q", "Ctrl+Shift+Q");
-    key_text(&text, platform).into_owned()
-}
-
 pub fn shown_keys(text: &str) -> gpui::SharedString {
-    keys_for(crate::i18n::tr(text), Platform::current()).into()
+    crate::platform_copy::current_keys_for(crate::i18n::tr(text)).into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ardia_state::commands::Command;
+    use ardia_state::platform::Platform;
 
     #[test]
     fn the_address_bar_offers_share_only_where_the_command_runs() {
         for platform in Platform::ALL {
-            let offered = address_bar_action_for(platform)
+            let offered = address_bar_action_for(PlatformCapabilities::for_os(platform))
                 .iter()
                 .any(|(value, _)| *value == "share");
             assert!(

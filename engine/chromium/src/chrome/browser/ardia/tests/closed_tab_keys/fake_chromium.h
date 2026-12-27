@@ -35,34 +35,38 @@ class flat_set {
   std::set<T> items_;
 };
 
-class OnceClosure {
+template <typename Signature>
+class OnceCallback;
+template <typename Result, typename... Args>
+class OnceCallback<Result(Args...)> {
  public:
-  OnceClosure() = default;
+  OnceCallback() = default;
   template <typename F>
-    requires(!std::is_same_v<std::decay_t<F>, OnceClosure>)
-  OnceClosure(F f) : held_(std::make_unique<Held<F>>(std::move(f))) {}
-  void Run() && {
+    requires(!std::is_same_v<std::decay_t<F>, OnceCallback>)
+  OnceCallback(F f) : held_(std::make_unique<Held<F>>(std::move(f))) {}
+  Result Run(Args... args) && {
     auto held = std::move(held_);
-    held->Run();
+    return held->Run(std::move(args)...);
   }
 
  private:
   struct Base {
     virtual ~Base() = default;
-    virtual void Run() = 0;
+    virtual Result Run(Args... args) = 0;
   };
   template <typename F>
   struct Held : Base {
     explicit Held(F f) : f(std::move(f)) {}
-    void Run() override { f(); }
+    Result Run(Args... args) override { return f(std::move(args)...); }
     F f;
   };
   std::unique_ptr<Base> held_;
 };
+using OnceClosure = OnceCallback<void()>;
 
 template <typename F, typename... Bound>
 auto BindOnce(F function, Bound... bound) {
-  return [function, ... bound = std::move(bound)]() mutable { function(std::move(bound)...); };
+  return [function, ... bound = std::move(bound)](auto... args) mutable { return function(std::move(bound)..., std::move(args)...); };
 }
 template <typename F, typename Bound>
 auto BindRepeating(F function, std::reference_wrapper<Bound> bound) {
@@ -352,7 +356,7 @@ class Call {
 namespace tab_restore_internal {
 inline constexpr char kTabKey[] = "ac_tab";
 std::string PackNavigations(int selected, base::span<const sessions::SerializedNavigationEntry> navigations);
-void ForgetTabHistories(Profile* profile, const base::flat_set<std::string>& keys);
+void ForgetTabHistories(Profile* profile, const base::flat_set<std::string>& keys, base::OnceCallback<void(bool)> then);
 }
 
 }

@@ -109,18 +109,20 @@ struct SearchStage: View {
     .ignoresSafeArea(.keyboard)
     .accessibilityAddTraits(.isModal)
     .accessibilityAction(.escape) { close(fromDrag: false) }
-    .confirmationDialog(
-      "Delete This Search?",
-      isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-      titleVisibility: .visible,
-      presenting: pendingDelete
-    ) { text in
-      Button("Delete", role: .destructive) {
-        model.haptics.play(.warning)
-        Task { await query.forget(text) }
+    .asks {
+      $0.confirmationDialog(
+        "Delete This Search?",
+        isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+        titleVisibility: .visible,
+        presenting: pendingDelete
+      ) { text in
+        Button("Delete", role: .destructive) {
+          model.haptics.play(.warning)
+          Task { await query.forget(text) }
+        }
+      } message: { text in
+        Text("“\(text)” will be removed from your history on this iPhone.")
       }
-    } message: { text in
-      Text("“\(text)” will be removed from your history on this iPhone.")
     }
     .onAppear(perform: open)
     .onChange(of: model.searchResumeRequests) {

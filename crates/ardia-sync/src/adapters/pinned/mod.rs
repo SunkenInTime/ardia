@@ -3,9 +3,17 @@ pub mod area;
 pub mod claims;
 pub mod extract;
 mod homes;
+mod ids;
+#[cfg(test)]
+mod old_key_tests;
 pub mod open_tabs;
+#[cfg(test)]
+mod shared_key_tests;
 pub mod small;
 mod told_pages;
+mod tree;
+#[cfg(test)]
+mod unsent_move_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -414,6 +422,21 @@ pub(super) fn tab_mut<'a>(
     id: &str,
 ) -> Option<&'a mut ardia_state::tabs::Tab> {
     Arc::make_mut(&mut s.tabs).get_mut(id).map(Arc::make_mut)
+}
+
+fn unpin(s: &mut BrowserState, gone: &IndexSet<String>) {
+    if gone.is_empty() {
+        return;
+    }
+    for id in gone {
+        if let Some(tab) = tab_mut(s, id) {
+            tab.pin = None;
+            tab.pinned_url = None;
+            tab.pin_key = None;
+        }
+    }
+    let gone = gone.iter().map(ardia_state::TabId::new).collect();
+    s.groups = Arc::new(ardia_state::groups::leave_groups(&s.groups, &gone));
 }
 
 pub fn new_tab_id() -> ardia_state::TabId {

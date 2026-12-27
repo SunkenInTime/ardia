@@ -30,7 +30,7 @@ function runBlock(text, id, indent) {
 }
 
 function stepEnv(text, id) {
-  const found = text.match(new RegExp(`- id: ${id}\\n(?: {8}if: .*\\n)? {8}env:\\n((?: {10}.*\\n)+)`));
+  const found = text.match(new RegExp(`- id: ${id}\\n(?: {8}if: .*\\n)?(?: {8}timeout-minutes: \\d+\\n)? {8}env:\\n((?: {10}.*\\n)+)`));
   assert.ok(found, `step ${id} has an env block`);
   return Object.fromEntries([...found[1].matchAll(/^ {10}([A-Z_]+): (.+)$/gm)].map(([, key, value]) => [key, value]));
 }
@@ -65,7 +65,7 @@ function outputs(script, env) {
   }
 }
 
-const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)? {8}with:\n((?: {10}.*\n)+)/)?.[1];
+const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)?(?: {8}timeout-minutes: \d+\n)? {8}with:\n((?: {10}.*\n)+)/)?.[1];
 
 test("the Agent check run restores the cache key the GPUI job saves on main for macOS and mounts the read-only sticky disk for Ubuntu", () => {
   assert.ok(restore, "agent-check.yml restores the Cargo cache right after the cargo-cache step");
@@ -89,7 +89,7 @@ test("the Agent check run restores the cache key the GPUI job saves on main for 
   const gpuiLinux = job(gpui, "linux");
   const gpuiStickyKey = gpuiLinux.match(/useblacksmith\/stickydisk@\S+\n\s+with:\n\s+key: (\S+)\n\s+path: (\S+)/);
   assert.ok(gpuiStickyKey, "gpui.yml's linux job mounts a sticky disk");
-  const agentSticky = agentCheck.match(/useblacksmith\/stickydisk@\S+\n\s+with:\n\s+key: (\S+)\n\s+path: (\S+)\n\s+commit: "false"/);
+  const agentSticky = agentCheck.match(/useblacksmith\/stickydisk@\S+\n(?:\s+timeout-minutes: \d+\n)?\s+with:\n\s+key: (\S+)\n\s+path: (\S+)\n\s+commit: "false"/);
   assert.ok(agentSticky, "agent-check.yml mounts the Linux sticky disk strictly read-only (commit: false)");
   assert.equal(agentSticky[1], gpuiStickyKey[1], "agent-check.yml reads the same sticky disk key gpui.yml writes on main");
   assert.equal(agentSticky[2], gpuiStickyKey[2], "agent-check.yml mounts the sticky disk at the same path so Cargo paths stay identical");

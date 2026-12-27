@@ -470,8 +470,8 @@ pub fn parse_color(value: &str, palette: &ThemePalette) -> Option<Hsla> {
         None => (value, None),
     };
     let color = match name {
-        "white" => gpui::white(),
-        "black" => gpui::black(),
+        "white" => crate::view::color(ardia_theme::RgbaColor::WHITE),
+        "black" => crate::view::color(ardia_theme::RgbaColor::BLACK),
         "transparent" => gpui::transparent_black(),
         _ => palette.get(name)?,
     };
@@ -1081,7 +1081,7 @@ fn apply_text(body: &str, palette: &ThemePalette, style: &mut StyleRefinement) -
 
 fn shadow(value: &str) -> Option<Vec<BoxShadow>> {
     let layer = |y: f32, blur: f32, spread: f32, alpha: f32| BoxShadow {
-        color: hsla(0.0, 0.0, 0.0, alpha),
+        color: crate::view::color(ardia_theme::RgbaColor::BLACK.with_alpha(alpha)),
         offset: point(px(0.0), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
@@ -1557,6 +1557,23 @@ mod tests {
             Some(Fill::from(accent.opacity(0.5)))
         );
         assert_eq!(compiled.unknown.len(), 2);
+    }
+
+    #[test]
+    fn css_white_black_and_shadows_are_the_exact_fixed_colors() {
+        let palette = ThemePalette::dark();
+        assert_eq!(parse_color("white", &palette), Some(gpui::white()));
+        assert_eq!(parse_color("black", &palette), Some(gpui::black()));
+        assert_eq!(
+            parse_color("black/50", &palette),
+            Some(gpui::black().opacity(0.5))
+        );
+        for size in SHADOW_SIZES {
+            for layer in shadow(size).expect("a documented size") {
+                assert_eq!(layer.color, hsla(0.0, 0.0, 0.0, layer.color.a));
+            }
+        }
+        assert_eq!(shadow("2xl").expect("a size")[0].color.a, 0.25);
     }
 
     #[test]

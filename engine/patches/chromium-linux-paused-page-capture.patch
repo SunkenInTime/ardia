@@ -1,0 +1,84 @@
+On Linux, a hidden tab can be captured although its page doesn't draw.
+
+The Linux host stops a hidden page's compositor, so the page can't show Chromium's plain background when its window comes
+back (#10930, #16668). A compositor that doesn't draw never answers a copy request, so a screenshot of a hidden tab hung.
+A minimized window already draws while something captures it: a video capture lock turns its compositor on and the last one
+turns it off. SetPagePaused() stops a page's compositor and follows the same count.
+
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -1000,29 +1000,41 @@
+ }
+ 
+ gfx::Rect DesktopWindowTreeHostPlatform::GetBoundsInDIP() const {
+   return platform_window()->GetBoundsInDIP();
+ }
+ 
++void DesktopWindowTreeHostPlatform::SetPagePaused(bool paused) {
++  if (page_paused_ == paused || !compositor() ||
++      (paused && !compositor()->IsVisible())) {
++    return;
++  }
++  page_paused_ = paused;
++  compositor()->SetVisible(!paused || video_capture_count_ > 0);
++  if (!paused) {
++    compositor()->ScheduleFullRedraw();
++  }
++}
++
+ void DesktopWindowTreeHostPlatform::OnVideoCaptureLockCreated() {
+   WindowTreeHostPlatform::OnVideoCaptureLockCreated();
+   ++video_capture_count_;
+ 
+-  if (IsMinimized()) {
++  if (IsMinimized() || page_paused_) {
+     if (compositor()) {
+       compositor()->SetVisible(true);
+     }
+   }
+ }
+ 
+ void DesktopWindowTreeHostPlatform::OnVideoCaptureLockDestroyed() {
+   WindowTreeHostPlatform::OnVideoCaptureLockDestroyed();
+   CHECK_GT(video_capture_count_, 0, base::NotFatalUntil::M163);
+   --video_capture_count_;
+ 
+-  if (IsMinimized() && video_capture_count_ == 0) {
++  if ((IsMinimized() || page_paused_) && video_capture_count_ == 0) {
+     if (compositor()) {
+       compositor()->SetVisible(false);
+     }
+   }
+ }
+ 
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h
+@@ -68,12 +68,14 @@
+   static void CleanUpWindowList(void (*func)(aura::Window* window));
+ 
+   // Accessor for DesktopNativeWidgetAura::content_window().
+   aura::Window* GetContentWindow();
+   const aura::Window* GetContentWindow() const;
+ 
++  void SetPagePaused(bool paused);
++
+   // DesktopWindowTreeHost:
+   void Init(const Widget::InitParams& params) override;
+   void OnNativeWidgetCreated(const Widget::InitParams& params) override;
+   void OnWidgetInitDone() override;
+   void OnActiveWindowChanged(bool active) override;
+   std::unique_ptr<corewm::Tooltip> CreateTooltip() override;
+@@ -264,12 +266,13 @@
+ 
+   // Holds the platform window's paint-as-active hint. Null on platforms that
+   // do not fire OnPaintAsActiveChanged.
+   std::unique_ptr<Widget::PaintAsActiveLock> paint_as_active_lock_;
+ 
+   int video_capture_count_ = 0;
++  bool page_paused_ = false;
+ 
+   std::u16string window_title_;
+ 
+   // We can optionally have a parent which can order us to close, or own
+   // children who we're responsible for closing when we CloseNow().
+   raw_ptr<DesktopWindowTreeHostPlatform> window_parent_ = nullptr;

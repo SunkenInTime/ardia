@@ -85,6 +85,15 @@ pub(super) fn leave_for_later(
     None
 }
 
+pub(super) fn forward_launch_window(
+    _config: &LaunchConfig,
+    _wait: Duration,
+    _queue: Option<&Path>,
+    _who: &str,
+) -> Option<i32> {
+    None
+}
+
 pub(super) fn is_pipe_disconnected_os(problem: &io::Error) -> bool {
     use windows_sys::Win32::Foundation::{
         ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED,

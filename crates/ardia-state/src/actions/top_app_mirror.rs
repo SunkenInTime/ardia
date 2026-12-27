@@ -5,6 +5,9 @@ use super::pin_mirror::{
 use super::*;
 use crate::closed::{ParkedPins, ParkedTab};
 
+mod brought;
+mod set_aside;
+
 #[derive(Clone, Copy)]
 pub(super) enum WindowRestore {
     Session,
@@ -179,13 +182,19 @@ impl Tx<'_> {
     }
 
     fn restore_shared_top_apps(&mut self, prev: &BrowserState) -> Vec<ProfileId> {
-        if self.window_restore.is_none() || self.s.persisted.parked_pins.is_empty() {
+        let restoring = self.window_restore.is_some();
+        if self.s.persisted.parked_pins.is_empty()
+            || !(restoring || super::pin_mirror::pins_may_differ(self.s, prev))
+        {
             return Vec::new();
         }
         let mut restored = Vec::new();
         let sharing = top_app_circles(self.s);
         let order = Arc::clone(&self.s.window_order);
-        for window in order.iter().filter(|id| !prev.windows.contains_key(*id)) {
+        for window in order
+            .iter()
+            .filter(|id| !restoring || !prev.windows.contains_key(*id))
+        {
             let Some(w) = regular(self.s.windows.get(window)).cloned() else {
                 continue;
             };
@@ -314,7 +323,6 @@ impl Tx<'_> {
                 order.push(id.clone());
             }
         }
-        let had_place = |p: &ProfileId| shown_anywhere(prev, p);
         for circle in &circles {
             let turned_on = joining.contains(&circle_key(circle));
             if !turned_on && writing {
@@ -373,9 +381,7 @@ impl Tx<'_> {
                     {
                         return Some(section_of(prev, win, &member.profile));
                     }
-                    (!had_place(&member.profile)
-                        && prev.persisted.parked_pins.contains_key(&member.profile))
-                    .then(|| parked_section(prev, &member.profile))
+                    set_aside::before(prev, authored, member)
                 })
                 .collect();
             let old: Vec<_> = previous
@@ -388,6 +394,8 @@ impl Tx<'_> {
                 let after = top_app_items(&section_now(authored, &members[i]));
                 (tiles_sig(&before) != tiles_sig(&after)).then_some((i, before, after))
             });
+            let restoring = self.window_restore.is_some();
+            let brought = || brought::top_app(prev, &sections, &members, &previous);
             let edit = if turned_on {
                 None
             } else {
@@ -401,6 +409,7 @@ impl Tx<'_> {
                             .any(|item| !present.contains(item.tab.pin_key()))
                     })
                     .or_else(|| edits.next())
+                    .or_else(|| brought().filter(|_| !restoring))
             };
             let source = edit.as_ref().map(|(i, _, _)| *i);
             let in_restored_window = |m: &Member| {

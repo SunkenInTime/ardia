@@ -8,6 +8,7 @@
 #include <sstream>
 #include <utility>
 
+#include "ardia/desktop/ac_desktop_launch_links.h"
 #include "ardia/linux/ac_linux_hand_off.h"
 #include "base/command_line.h"
 #include "base/environment.h"
@@ -45,7 +46,7 @@ std::vector<std::string> CandidateUrls() {
   base::GetCurrentDirectory(&current);
   std::vector<std::string> urls;
   for (const std::string& arg : linux_hand_off::LaunchArgs(command.GetArgs(), Launch().argv)) {
-    if (arg.starts_with("? ")) {
+    if (arg.starts_with("? ") || ardia::desktop_launch_links::OpensInTheApp(arg)) {
       urls.push_back(arg);
       continue;
     }

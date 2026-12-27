@@ -5,6 +5,7 @@ use ardia_state::TabId;
 use gpui::{App, Context, Subscription, Window};
 
 use crate::content::toolbar::shows_extension_new_tab_page;
+use crate::platform::{PlatformCapabilities, PlatformProfile};
 use crate::primitives::text_input::{Edit, InputEvent, SubmitKind, TextInput};
 use crate::window::browser_window::BrowserWindowView;
 
@@ -39,7 +40,7 @@ pub(crate) fn paste_extension_key_on(
     if key.key != "v" || key.modifiers.function {
         return false;
     }
-    if platform.is_mac() {
+    if PlatformCapabilities::for_os(platform).mac_text_field_keys() {
         key.modifiers.platform
             && !key.modifiers.control
             && (!key.modifiers.alt || key.modifiers.shift)
@@ -115,7 +116,7 @@ fn plain_enter(key: &gpui::Keystroke) -> bool {
 fn keeps_a_pending_paste(key: &gpui::Keystroke) -> bool {
     key.is_modifier_key()
         || plain_enter(key)
-        || paste_extension_key_on(ardia_state::shortcuts::Platform::current(), key)
+        || paste_extension_key_on(PlatformProfile::current().platform, key)
 }
 
 pub(crate) fn pending_paste_interceptor(
@@ -163,10 +164,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let paste = paste_extension_key_on(
-            ardia_state::shortcuts::Platform::current(),
-            &event.keystroke,
-        );
+        let paste = paste_extension_key_on(PlatformProfile::current().platform, &event.keystroke);
         let typed = typeable_extension_key(&event.keystroke);
         if plain_enter(&event.keystroke) && self.extension_paste.holds_pending() {
             if let Some(tab) = self.extension_new_tab_taking_keys(window)

@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <libproc.h>
@@ -252,13 +253,25 @@ static void MarkMetalFrames(void) {
   }
 }
 
+static void MatchHiddenLaunchPolicy(void) {
+  const char *background = getenv("ARDIA_BACKGROUND");
+  if (!background || strcmp(background, "1")) return;
+  const ProcessSerialNumber own = {0, kCurrentProcess};
+  OSStatus status = TransformProcessType(&own, kProcessTransformToBackgroundApplication);
+  if (status != noErr && NSRunningApplication.currentApplication.activationPolicy != NSApplicationActivationPolicyProhibited) {
+    fprintf(stderr, "acmark: failed to start the benchmark as a background app (%d)\n", (int)status);
+    _exit(1);
+  }
+}
+
 __attribute__((constructor)) static void Start(void) {
   const char *dir = getenv("ARDIA_DATA_DIR");
   if (!dir) return;
   if (![NSBundle.mainBundle.bundlePath hasSuffix:@".app"] || [NSBundle.mainBundle.bundlePath containsString:@"Helper"]) return;
   gOut = fopen([NSString stringWithFormat:@"%s/bench-marks.jsonl", dir].UTF8String, "a");
+  if (gOut) MarkPremain();
+  MatchHiddenLaunchPolicy();
   if (!gOut) return;
-  MarkPremain();
   if (getenv("AC_MARK_METAL")) MarkMetalFrames();
   if (getenv("AC_BENCH_TURNS")) RecordTurns(dir);
   if (getenv("AC_BENCH_KEYLOG")) {

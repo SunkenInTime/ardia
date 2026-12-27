@@ -29,6 +29,7 @@ mod macos {
     use raw_window_handle::RawWindowHandle;
 
     use crate::common::native::{drain_main_queue, pump_until};
+    use crate::common::window_server::{layer_once_listed, not_listed_yet};
 
     type Check = fn() -> Result<(), String>;
 
@@ -77,40 +78,6 @@ mod macos {
     unsafe impl objc2::Encode for Extent {
         const ENCODING: objc2::Encoding =
             objc2::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
-    }
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" {
-        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
-    }
-
-    fn window_server_layer(window: &AnyObject) -> Result<i64, String> {
-        unsafe {
-            let number: isize = msg_send![window, windowNumber];
-            let id = u32::try_from(number).map_err(|_| format!("its number is {number}"))?;
-            let list = CGWindowListCopyWindowInfo(1 << 3, id);
-            if list.is_null() {
-                return Err("the window server gave no list".into());
-            }
-            let count: usize = msg_send![list, count];
-            let layer = if count == 0 {
-                Err(format!("the window server doesn't list window {number}"))
-            } else {
-                let info: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
-                let key = ns_string(c"kCGWindowLayer");
-                let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
-                if value.is_null() {
-                    Err(format!(
-                        "the window server lists window {number} without a layer"
-                    ))
-                } else {
-                    let layer: i64 = msg_send![value, longLongValue];
-                    Ok(layer)
-                }
-            };
-            let _: () = msg_send![list, release];
-            layer
-        }
     }
 
     fn text_of(string: *mut AnyObject) -> String {
@@ -1460,6 +1427,16 @@ mod macos {
     }
 
     fn in_the_background_an_activated_hosted_window_stays_lowered() -> Result<(), String> {
+        let unguarded = host_window(class!(NSWindow));
+        unsafe {
+            let _: () = msg_send![&*unguarded, orderBack: ptr::null_mut::<AnyObject>()];
+        }
+        let normal = layer_once_listed(&unguarded)?;
+        ensure(
+            normal == 0,
+            format!("without the guard a window sits at layer {normal}, not the normal one"),
+        )?;
+        drop(unguarded);
         ardia_engine::macos::platform::install_background_guard().map_err(|e| e.to_string())?;
         let platform = MacPlatform::new_attached();
         let host = host_window(class!(NSWindow));
@@ -1471,7 +1448,7 @@ mod macos {
             shown.as_bool()
         });
         ensure(visible, "activating the hosted window ordered it in")?;
-        let layer = window_server_layer(&host);
+        let layer = layer_once_listed(&host);
         ensure(
             layer.as_ref().is_ok_and(|layer| *layer < 0),
             match &layer {
@@ -1490,6 +1467,28 @@ mod macos {
         drop(window);
         drain_main_queue();
         Ok(())
+    }
+
+    fn a_window_handed_over_late_is_judged_once_the_window_server_lists_it() -> Result<(), String> {
+        let host = host_window(class!(NSWindow));
+        let unknown = not_listed_yet(&host);
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
+        }
+        let shown: Bool = unsafe { msg_send![&*host, isVisible] };
+        let early = not_listed_yet(&host);
+        dispatch2::DispatchQueue::main().exec_async(|| unsafe {
+            let _: () = msg_send![class!(CATransaction), commit];
+        });
+        let layer = layer_once_listed(&host);
+        ensure(
+            unknown.is_err(),
+            "a window without a number can't be looked up, so it isn't called missing",
+        )?;
+        ensure(shown.as_bool(), "AppKit calls the window shown")?;
+        early?;
+        layer.map(drop)
     }
 
     fn a_check_that_fails_leaves_no_window_behind() -> Result<(), String> {
@@ -1575,7 +1574,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 14] = [
+        let checks: [(&str, Check); 15] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1615,6 +1614,10 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
+            ),
+            (
+                "a window handed over late is judged once the window server lists it",
+                a_window_handed_over_late_is_judged_once_the_window_server_lists_it,
             ),
             (
                 "a check that fails leaves no window behind",

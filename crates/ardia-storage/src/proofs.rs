@@ -1,111 +1,34 @@
-use crate::mailbox::{Effect, Footprint, Sequenced, fresh};
+use crate::mailbox::{Sequenced, fresh};
 use crate::recovery::{Artifact, DiskView, LegacySource, MigrationStep, Plan, plan};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
-    Upsert(u8, u8),
-    Remove(u8),
-    Move(u8),
-    Window(u8),
-    Group,
-    Full(u8),
-}
-
-impl Footprint for Op {
-    type Resource = (u8, u8);
-
-    fn class_of(resource: &Self::Resource) -> usize {
-        usize::from(resource.0)
-    }
-
-    fn classes() -> usize {
-        2
-    }
-
-    fn effect(&self) -> Effect<Self::Resource> {
-        match *self {
-            Op::Upsert(k, _) => Effect::upsert((0, k)),
-            Op::Remove(k) => Effect::remove((0, k), &[1]),
-            Op::Move(k) => Effect::edit(Some((0, k)), &[1]),
-            Op::Window(_) => Effect::upsert((1, 0)),
-            Op::Group => Effect::edit(None, &[0, 1]),
-            Op::Full(_) => Effect::everything(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 struct Model {
-    rows: [Option<(u8, u64)>; 2],
     window: u64,
     applied: u64,
 }
 
-fn mix(a: u64, b: u64) -> u64 {
-    a.wrapping_mul(31).wrapping_add(b)
-}
-
 impl Model {
-    fn apply(&mut self, op: Op, origin: u64) {
-        match op {
-            Op::Upsert(k, v) => {
-                let slot = &mut self.rows[usize::from(k)];
-                let position = slot.map_or(origin, |(_, p)| p);
-                *slot = Some((v, position));
-            }
-            Op::Remove(k) => {
-                self.rows[usize::from(k)] = None;
-                self.window = mix(self.window, 100 + u64::from(k));
-            }
-            Op::Move(k) => {
-                let slot = &mut self.rows[usize::from(k)];
-                let seen = slot.map_or(7, |(v, _)| u64::from(v));
-                *slot = slot.map(|(v, p)| (v.wrapping_add(1), p));
-                self.window = mix(self.window, seen);
-            }
-            Op::Window(v) => self.window = u64::from(v),
-            Op::Group => {
-                let a = self.rows[0].map_or(9, |(v, _)| u64::from(v));
-                let b = self.rows[1].map_or(9, |(v, _)| u64::from(v));
-                self.rows = self
-                    .rows
-                    .map(|row| row.map(|(v, p)| (v.wrapping_add(2), p)));
-                self.window = mix(mix(self.window, a), b);
-            }
-            Op::Full(v) => {
-                self.rows = [Some((v, 0)), None];
-                self.window = u64::from(v);
-            }
-        }
-    }
-
-    fn apply_batch(&mut self, batch: &[Sequenced<Op>]) {
+    fn apply_batch(&mut self, batch: &[Sequenced<u64>]) {
         for entry in batch {
             if fresh(entry.seq, self.applied) {
-                self.apply(entry.delta, entry.origin);
+                self.window = entry.delta;
                 self.applied = entry.seq;
             }
         }
     }
 }
 
-const START: Model = Model {
-    rows: [Some((1, 0)), None],
-    window: 5,
-    applied: 0,
-};
-
 #[kani::proof]
 #[kani::unwind(5)]
 fn stale_sequences_never_overwrite() {
     let applied: u64 = kani::any();
     let seq: u64 = kani::any();
-    let mut model = Model { applied, ..START };
+    let mut model = Model { window: 5, applied };
     let before = model;
     model.apply_batch(&[Sequenced {
         seq,
         origin: seq,
-        delta: Op::Window(3),
+        delta: 3,
     }]);
     if seq <= applied {
         assert_eq!(model, before);

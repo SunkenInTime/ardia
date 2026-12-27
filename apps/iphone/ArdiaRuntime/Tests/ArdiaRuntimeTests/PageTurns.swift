@@ -1,10 +1,10 @@
 import Testing
 
 final class PageTurns {
-  static let shared = PageTurns(slots: 2)
+  static let shared = PageTurns(slots: 6)
   let slots: Int
   private var free: Int
-  private var waiting: [(needs: Int, start: () -> Void)] = []
+  private var waiting: [(isAlone: Bool, start: () -> Void)] = []
 
   init(slots: Int) {
     self.slots = slots
@@ -12,7 +12,7 @@ final class PageTurns {
   }
 
   func enter(alone: Bool, start: @escaping () -> Void) {
-    waiting.append((alone ? slots : 1, start))
+    waiting.append((alone, start))
     startWaiting()
   }
 
@@ -22,10 +22,11 @@ final class PageTurns {
   }
 
   private func startWaiting() {
-    while let next = waiting.first, free >= next.needs {
-      waiting.removeFirst()
-      free -= next.needs
-      next.start()
+    while let next = waiting.firstIndex(where: { !$0.isAlone }) ?? waiting.indices.first {
+      let needs = waiting[next].isAlone ? slots : 1
+      guard free >= needs else { return }
+      free -= needs
+      waiting.remove(at: next).start()
     }
   }
 

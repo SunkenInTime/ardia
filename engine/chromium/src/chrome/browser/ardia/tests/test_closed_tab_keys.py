@@ -10,6 +10,7 @@ from sanitized_scenarios import build_and_run
 TESTS = pathlib.Path(__file__).resolve().parent
 SOURCE = TESTS.parent / "ac_tab_restore.cc"
 HISTORY = TESTS.parent / "ac_tab_restore_history.cc"
+FILES = TESTS.parent / "ac_tab_history_files.cc"
 STUBS = TESTS / "closed_tab_keys"
 
 
@@ -31,7 +32,10 @@ class ClosedTabKeysTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang++"), "clang++ is required")
     def test_only_the_files_of_tabs_that_arent_open_are_deleted(self):
-        body = section(HISTORY.read_text(), "void ForgetTabHistories(", "\n}\n") + "\n}\n"
+        history, files = HISTORY.read_text(), FILES.read_text()
+        body = "".join(section(source, start, "\n}\n") + "\n}\n" for source, start in (
+            (files, "base::FilePath UnfinishedTabHistoryFile("), (files, "bool DeleteTabHistoryFile("),
+            (history, "void DeleteTabHistory("), (history, "bool DeleteTabHistories("), (history, "void ForgetTabHistories(")))
         with tempfile.TemporaryDirectory(prefix="ardia-closed-tab-files-") as scratch:
             source = pathlib.Path(scratch) / "files.cc"
             source.write_text((STUBS / "files.cc").read_text().replace("FORGET_TAB_HISTORIES\n", body))

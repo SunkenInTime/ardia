@@ -199,11 +199,16 @@ fn default_flag(key: &str, fallback: bool) -> bool {
     }
 }
 
+fn replaces_text() -> bool {
+    MainThreadMarker::new().is_some()
+        && unsafe { msg_send![class!(NSSpellChecker), isAutomaticTextReplacementEnabled] }
+}
+
 pub fn substitution_defaults() -> Substitutions {
     Substitutions {
         quotes: default_flag("NSAutomaticQuoteSubstitutionEnabled", false),
         dashes: default_flag("NSAutomaticDashSubstitutionEnabled", false),
-        replacement: false,
+        replacement: replaces_text(),
         smart_insert: default_flag("NSSmartInsertDeleteEnabled", true),
         links: false,
         data: false,

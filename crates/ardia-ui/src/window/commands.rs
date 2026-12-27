@@ -52,7 +52,7 @@ impl BrowserWindowView {
         );
     }
 
-    fn window_profile(&self) -> Option<ProfileId> {
+    pub(super) fn window_profile(&self) -> Option<ProfileId> {
         self.state
             .window(self.window_id.as_str())
             .map(|w| w.profile_id.clone())
@@ -147,29 +147,6 @@ impl BrowserWindowView {
             self.host.settle_new_tab_home(&self.window_id, &tab);
         }
         self.open_panel(false, Some(String::new()), window, cx);
-    }
-
-    fn open_window(&mut self, kind: WindowKind, window: &mut Window, cx: &mut Context<Self>) {
-        let profile = self
-            .state
-            .window(self.window_id.as_str())
-            .map(|w| w.profile_id.clone())
-            .filter(|p| !p.is_incognito());
-        if kind == WindowKind::Main {
-            self.host.open_home_window(profile);
-            self.on_store(ardia_state::Topics::ALL, window, cx);
-            return;
-        }
-        self.dispatch(
-            Action::OpenWindow {
-                kind,
-                profile,
-                url: None,
-                frame: None,
-            },
-            window,
-            cx,
-        );
     }
 
     fn selected_tabs(&self) -> Vec<TabId> {
@@ -810,21 +787,11 @@ impl BrowserWindowView {
         };
         match command {
             Command::NewTab => self.new_tab(window, cx),
-            Command::NewWindow => match arg.map(ProfileId::new) {
-                Some(profile) if self.state.profile(profile.as_str()).is_some() => self.dispatch(
-                    Action::OpenWindow {
-                        kind: WindowKind::Main,
-                        profile: Some(profile),
-                        url: None,
-                        frame: None,
-                    },
-                    window,
-                    cx,
-                ),
-                _ => self.open_window(WindowKind::Main, window, cx),
-            },
-            Command::NewIncognitoWindow => self.open_window(WindowKind::Incognito, window, cx),
-            Command::NewLittleArdia => self.open_window(WindowKind::LittleArdia, window, cx),
+            Command::NewWindow => self.open_window(WindowKind::Main, arg, window, cx),
+            Command::NewIncognitoWindow => {
+                self.open_window(WindowKind::Incognito, None, window, cx)
+            }
+            Command::NewLittleArdia => self.open_window(WindowKind::LittleArdia, arg, window, cx),
             Command::ReopenClosedTab => self.dispatch(
                 Action::ReopenClosed {
                     window: Some(window_id),
@@ -1061,14 +1028,10 @@ impl BrowserWindowView {
                                 .primary(binding)
                                 .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers)
                         });
-                        let modifiers = self.switcher_modifiers;
                         let can_track_release =
                             shortcut_modifiers.is_none() || window.is_window_active();
-                        if !can_track_release
-                            || !(modifiers.control || modifiers.command || modifiers.option)
-                            || !self.host.switcher_keys_held(modifiers)
+                        if self.commit_switcher_opened_after_release(can_track_release, window, cx)
                         {
-                            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
                             return;
                         }
                         if self.state.settings.tab_switcher_view

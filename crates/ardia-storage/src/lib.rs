@@ -28,5 +28,5 @@ pub use recovery::MigrationStep;
 pub use schema::SCHEMA_VERSION;
 pub use search::{SearchHit, SearchIndex, Visit};
 pub use snapshot::{Row, Shape, Slot, SlotKind, Snapshot, Table};
-pub use store::{ApplyReport, BOOT_META, BootSlice, Hydration, Pragmas, Store};
+pub use store::{ApplyReport, BootSlice, Hydration, Pragmas, Store};
 pub use tiers::BootTarget;

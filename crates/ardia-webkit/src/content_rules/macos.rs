@@ -1,4 +1,5 @@
 pub mod extras;
+#[deny(unused_imports)]
 mod mac;
 mod scripts;
 
@@ -8,6 +9,7 @@ pub use mac::{
     user_filters_text,
 };
 
+pub(crate) use mac::on_main_after;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use mac::use_user_filters;
 

@@ -1104,7 +1104,7 @@ impl SyncStore {
                 });
             }
             let data_dir = self.root.parent().unwrap_or(&self.root).to_path_buf();
-            if migrate::sealed_legacy_left(self.fs.as_ref(), &data_dir) {
+            if migrate::keys_wait(self.fs.as_ref(), &data_dir).unwrap_or(false) {
                 self.writable(base)?;
                 migrate::hold_key(self.fs.as_ref(), &data_dir, &device).map_err(io)?;
                 held = true;
@@ -1250,20 +1250,12 @@ impl SyncStore {
         let data_dir = self.root.parent().map(Path::to_path_buf);
         let fs = self.fs.clone();
         let holds = std::cell::OnceCell::new();
-        let held = |device: &str| {
-            let Some(data_dir) = &data_dir else {
-                return false;
-            };
-            let (keys, sealed) = holds.get_or_init(|| {
-                (
-                    migrate::read_held_keys(fs.as_ref(), data_dir),
-                    migrate::sealed_legacy_left(fs.as_ref(), data_dir),
-                )
-            });
-            *sealed
-                || keys
-                    .as_ref()
-                    .map_or(true, |keys| keys.iter().any(|key| key == device))
+        let held = |_: &str| {
+            *holds.get_or_init(|| {
+                data_dir.as_ref().is_some_and(|data_dir| {
+                    migrate::keys_wait(fs.as_ref(), data_dir).unwrap_or(true)
+                })
+            })
         };
         let ran = run_listed(
             &listed,

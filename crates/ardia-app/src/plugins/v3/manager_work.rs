@@ -171,6 +171,10 @@ impl Manager {
 
 #[cfg(test)]
 impl Manager {
+    pub(in super::super) fn extension_lane(&self) -> Arc<super::super::lane::Lane> {
+        Arc::clone(&self.pillar_shared.lane)
+    }
+
     pub(in super::super) fn reads_plugin_files(&self) -> bool {
         self.work.reads.0.load(Ordering::Acquire) != 0
     }

@@ -1,4 +1,5 @@
 use ardia_state::commands::Command;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use gpui::{TestAppContext, WindowHandle};
 
@@ -89,4 +90,25 @@ fn new_window_pressed_in_settings_still_opens_one_when_no_browser_window_is_open
     press(settings, cx, "newWindow");
     assert_eq!(mains(&browser), before + 1);
     assert_eq!(sent_to_the_app(&browser), Vec::new());
+}
+
+#[gpui::test]
+fn a_new_window_or_tab_pressed_in_settings_opens_the_new_tab_page_address(cx: &mut TestAppContext) {
+    let start = "https://start.example/";
+    for id in ["newWindow", "newTab"] {
+        let browser = Browser::open(cx);
+        browser.patch(cx, SettingsPatch::new().set("newTabUrl", start));
+        let settings = settings_window(cx, browser.host.clone());
+        cx.run_until_parked();
+        browser.remove_window(cx);
+        let before = browser.state();
+        press(settings, cx, id);
+        let state = browser.state();
+        let fresh = state
+            .tabs
+            .values()
+            .filter(|t| before.tab(t.id.as_str()).is_none());
+        let pages: Vec<_> = fresh.map(|t| t.url.as_str()).collect();
+        assert_eq!(pages, [start], "{id}");
+    }
 }

@@ -1,15 +1,19 @@
 #[cfg(unix)]
+#[path = "control_approvals/unix.rs"]
+mod platform;
+#[cfg(not(unix))]
+#[path = "control_approvals/non_unix.rs"]
+mod platform;
+
 use std::collections::HashMap;
 use std::io::Write as _;
-use std::path::Path;
-#[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ardia_fs::fs_modes::UnixMode as _;
 use ardia_fs::settled_times::AskedAt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-#[cfg(unix)]
 use crate::control_scope::PerScope;
 
 pub const FILE_NAME: &str = "ArdiaControlApprovals.json";
@@ -56,59 +60,23 @@ pub struct Loaded {
     pub problem: Option<String>,
 }
 
-#[cfg(unix)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: (i64, i64),
-    changed: (i64, i64),
-    uid: u32,
-    mode: u32,
-}
-
-#[cfg(unix)]
-impl FileStamp {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.size(),
-            modified: (meta.mtime(), meta.mtime_nsec()),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-            uid: meta.uid(),
-            mode: meta.mode(),
-        }
-    }
-}
-
-#[cfg(unix)]
 struct CachedApprovals {
-    stamp: FileStamp,
+    stamp: platform::FileStamp,
     entries: Vec<StoredApproval>,
 }
 
-#[cfg(unix)]
 const APPROVALS_CACHE_LIMIT: usize = 32;
 
-#[cfg(unix)]
 static APPROVALS_CACHE: PerScope<HashMap<PathBuf, CachedApprovals>> = PerScope::new();
 
-#[cfg(unix)]
 fn evict_cache(path: &Path) {
     APPROVALS_CACHE.with(|cache| {
         cache.remove(path);
     });
 }
 
-#[cfg(not(unix))]
-fn evict_cache(_path: &Path) {}
-
-#[cfg(unix)]
 fn cached_entries(path: &Path, meta: &std::fs::Metadata) -> Option<Vec<StoredApproval>> {
-    let stamp = FileStamp::of(meta);
+    let stamp = platform::stamp_of(meta)?;
     APPROVALS_CACHE.with(|cache| {
         cache
             .get(path)
@@ -117,19 +85,15 @@ fn cached_entries(path: &Path, meta: &std::fs::Metadata) -> Option<Vec<StoredApp
     })
 }
 
-#[cfg(not(unix))]
-fn cached_entries(_path: &Path, _meta: &std::fs::Metadata) -> Option<Vec<StoredApproval>> {
-    None
-}
-
-#[cfg(unix)]
 fn remember_entries(
     path: &Path,
     meta: &std::fs::Metadata,
     entries: &[StoredApproval],
     asked_at: AskedAt,
 ) {
-    let stamp = FileStamp::of(meta);
+    let Some(stamp) = platform::stamp_of(meta) else {
+        return;
+    };
     if !asked_at.sees_every_later_change_to(meta) {
         evict_cache(path);
         return;
@@ -146,15 +110,6 @@ fn remember_entries(
             },
         );
     });
-}
-
-#[cfg(not(unix))]
-fn remember_entries(
-    _path: &Path,
-    _meta: &std::fs::Metadata,
-    _entries: &[StoredApproval],
-    _asked_at: AskedAt,
-) {
 }
 
 fn filter_live(entries: Vec<StoredApproval>, now_seconds: f64) -> Loaded {
@@ -198,7 +153,7 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
             };
         }
     };
-    if !private_file(&meta) || meta.len() > MAX_BYTES {
+    if !platform::private_file(&meta) || meta.len() > MAX_BYTES {
         evict_cache(&path);
         return Loaded {
             entries: Vec::new(),
@@ -225,18 +180,6 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
             }
         }
     }
-}
-
-#[cfg(unix)]
-fn private_file(meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let me = unsafe { libc::getuid() };
-    meta.file_type().is_file() && meta.uid() == me && meta.mode() & 0o077 == 0
-}
-
-#[cfg(not(unix))]
-fn private_file(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_file()
 }
 
 pub fn read_wire(dir: &Path, now_seconds: f64, doorbell: bool) -> Value {
@@ -287,12 +230,7 @@ fn save(dir: &Path, entries: &[StoredApproval]) -> Result<(), String> {
     let data = serde_json::to_vec(entries).map_err(|e| e.to_string())?;
     let temporary = dir.join(format!(".{FILE_NAME}.{}", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    options.write(true).create_new(true).unix_mode(0o600);
     let written = options
         .open(&temporary)
         .and_then(|mut file| {

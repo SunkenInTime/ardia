@@ -47,8 +47,12 @@ impl<I: Copy + PartialEq, V> Pages<I, V> {
         self.may_show.iter().any(|(_, shown)| *shown == view)
     }
 
+    fn submit(&mut self) {
+        self.submitted.clone_from(&self.drawn);
+    }
+
     fn settle(&mut self) -> Vec<(I, V)> {
-        self.may_show = self.submitted.clone();
+        self.may_show.clone_from(&self.submitted);
         for (page, view) in &self.drawn {
             if !self.may_show.iter().any(|(_, shown)| shown == view) {
                 self.may_show.push((*page, *view));
@@ -62,6 +66,12 @@ impl<I: Copy + PartialEq, V> Pages<I, V> {
             .collect()
     }
 
+    fn waits(&self) -> bool {
+        self.may_show
+            .iter()
+            .any(|page| !self.submitted.contains(page) && !self.drawn.contains(page))
+    }
+
     fn give_up(&mut self, view: I) -> Vec<(I, V)> {
         self.leaving
             .extract_if(.., |(leaving, _)| *leaving == view)
@@ -69,12 +79,14 @@ impl<I: Copy + PartialEq, V> Pages<I, V> {
     }
 
     fn report(&mut self) -> Option<Vec<ViewToken>> {
-        let mut shown: Vec<ViewToken> = self.may_show.iter().map(|(page, _)| *page).collect();
+        let mut shown: smallvec::SmallVec<[ViewToken; 4]> =
+            self.may_show.iter().map(|(page, _)| *page).collect();
         shown.sort_unstable();
         shown.dedup();
-        (self.told != shown).then(|| {
-            self.told = shown.clone();
-            shown
+        (self.told.as_slice() != shown.as_slice()).then(|| {
+            self.told.clear();
+            self.told.extend_from_slice(&shown);
+            shown.into_vec()
         })
     }
 }
@@ -93,8 +105,9 @@ impl DrawnPages {
         tab: Option<&TabId>,
         view: Option<&NativeView>,
     ) {
-        let page = tab.and_then(|tab| natives.page_token(tab));
-        if let Some((page, view)) = page.zip(view) {
+        if let Some(view) = view
+            && let Some(page) = tab.and_then(|tab| natives.page_token(tab))
+        {
             self.0.borrow_mut().add(page, view.id());
         }
     }
@@ -139,10 +152,7 @@ impl DrawnPages {
     ) -> Subscription {
         let (pages, host, id) = (self.clone(), Arc::clone(host), id.clone());
         window.on_frame_presented(move |_, window, _| {
-            {
-                let mut pages = pages.0.borrow_mut();
-                pages.submitted = pages.drawn.clone();
-            }
+            pages.0.borrow_mut().submit();
             pages.check(&host, &id, window);
         })
     }
@@ -155,11 +165,14 @@ impl DrawnPages {
         if let Some(pages) = report {
             host.pages_on_screen(id, pages);
         }
-        if shown || std::mem::replace(&mut self.0.borrow_mut().checking, true) {
+        if shown || !self.0.borrow().waits() {
+            return;
+        }
+        if std::mem::replace(&mut self.0.borrow_mut().checking, true) {
             return;
         }
         let (pages, host, id) = (self.clone(), Arc::clone(host), id.clone());
-        window.on_next_frame(move |window, _| {
+        window.watch_next_frame(move |window, _| {
             pages.0.borrow_mut().checking = false;
             pages.check(&host, &id, window);
         });
@@ -209,6 +222,44 @@ mod tests {
         ViewToken::from_raw(view.into()).expect("views count from one")
     }
 
+    #[test]
+    fn repeated_presentations_reuse_the_page_lists_and_only_report_changes() {
+        let mut pages = Pages::<u32, ()>::default();
+        pages.add(page(2), 2);
+        pages.add(page(1), 1);
+        pages.submit();
+        assert!(pages.settle().is_empty());
+        assert_eq!(pages.report(), Some(vec![page(1), page(2)]));
+        let buffers = (
+            pages.submitted.as_ptr(),
+            pages.may_show.as_ptr(),
+            pages.told.as_ptr(),
+        );
+        for order in [[2, 1], [1, 2], [2, 1]] {
+            pages.drawn.clear();
+            for view in order {
+                pages.add(page(view), view);
+            }
+            pages.submit();
+            assert!(pages.settle().is_empty());
+            assert_eq!(pages.report(), None);
+            assert_eq!(
+                buffers,
+                (
+                    pages.submitted.as_ptr(),
+                    pages.may_show.as_ptr(),
+                    pages.told.as_ptr()
+                )
+            );
+        }
+        pages.drawn.clear();
+        pages.add(page(2), 2);
+        pages.submit();
+        assert!(pages.settle().is_empty());
+        assert_eq!(pages.report(), Some(vec![page(2)]));
+        assert_eq!(pages.told.as_ptr(), buffers.2);
+    }
+
     impl Screen {
         fn open(&mut self, index: usize) {
             if self.open[index].is_none() {
@@ -235,6 +286,7 @@ mod tests {
             if let Some(told) = self.pages.report() {
                 self.told = told;
             }
+            self.pages.checking = self.waiting.is_some() && self.pages.waits();
         }
 
         fn take(&mut self, step: Step) {
@@ -258,7 +310,7 @@ mod tests {
                 Step::Draw => {
                     let drawn = self.draw();
                     self.waiting = Some(drawn);
-                    self.pages.submitted = self.pages.drawn.clone();
+                    self.pages.submit();
                     self.check();
                 }
                 Step::DrawFails => {
@@ -269,7 +321,11 @@ mod tests {
                         self.visible = newest;
                     }
                 }
-                Step::Check => self.check(),
+                Step::Check => {
+                    if self.pages.checking {
+                        self.check();
+                    }
+                }
             }
         }
 
@@ -287,7 +343,9 @@ mod tests {
             }
             let active = self.active.and_then(|index| self.open[index]);
             let shown: Vec<ViewToken> = active.map(page).into_iter().collect();
-            self.pages.leaving.is_empty() && self.told == shown
+            let settled = self.pages.leaving.is_empty() && self.told == shown;
+            self.take(Step::Draw);
+            settled && !self.pages.checking
         }
     }
 

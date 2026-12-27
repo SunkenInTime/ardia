@@ -111,7 +111,7 @@ fn forwarded_window_reports_progress_after_a_failed_second_batch() {
         let mut config = launch(dir.path(), "--new-window");
         config.open_urls = (0..65).map(|i| format!("https://a.test/{i}")).collect();
         let server = serve(&config, [Some(Value::Null), reply].into_iter());
-        let error = crate::instance::forward_window(
+        let error = crate::instance::unix::window(
             &config,
             crate::launch_open::LaunchWindow::New,
             Duration::ZERO,
@@ -144,7 +144,7 @@ fn launch_handoff_older_instance_explains_how_to_restart_without_retrying() {
             json!({"error":{"code":"bad_request","message":message}}),
         )),
     );
-    let error = crate::instance::forward_window(
+    let error = crate::instance::unix::window(
         &config,
         crate::launch_open::LaunchWindow::Private,
         Duration::ZERO,

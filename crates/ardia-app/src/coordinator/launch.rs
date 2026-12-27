@@ -87,12 +87,16 @@ impl AppCoordinator {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn retire_plugins_v3(&self) {
+        self.retire_plugins_v3_by(std::time::Instant::now() + crate::boot::QUIT_DRAIN.total);
+    }
+
+    pub(super) fn retire_plugins_v3_by(&self, deadline: std::time::Instant) -> bool {
         let programmable = self.plugins_v3.lock().take();
-        if let Some(programmable) = programmable {
-            programmable.shutdown();
-        }
+        let ended = programmable.is_none_or(|manager| manager.shutdown_by(deadline).ended);
         self.theme_stale();
+        ended
     }
 
     pub(crate) fn theme_bell(&self) -> &Arc<crate::plugins::v3::ThemeBell> {
@@ -182,6 +186,7 @@ impl AppCoordinator {
         }
         self.schedule_release_notes_after_update();
         self.finish_profile_deletions();
+        self.sweep_webkit_stores();
         self.mark_dirty();
     }
 }

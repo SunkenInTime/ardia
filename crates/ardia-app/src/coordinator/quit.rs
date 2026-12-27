@@ -1,9 +1,13 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{AppCoordinator, QuitAttempt, ShellEffect};
+use extras::quit_limits;
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
+mod extras;
+#[cfg(any(windows, test))]
+mod held_update;
 pub(crate) mod saving;
 mod updates;
 #[cfg(windows)]
@@ -29,36 +33,22 @@ impl AppCoordinator {
 
     pub fn begin_shutdown_with_a_drain_to_follow(&self) -> bool {
         self.hold_for_quit();
-        let deadline = std::time::Instant::now() + crate::sync_engine::QUIT_WAIT;
-        let stopped = crate::sync_engine::ui_bridge::stop_with_another_to_follow_by(self, deadline);
-        self.stop_extras();
+        let (sync_by, extras_by) = quit_limits(crate::sync_engine::QUIT_WAIT);
+        let stopped = crate::sync_engine::ui_bridge::stop_with_another_to_follow_by(self, sync_by);
+        self.stop_extras_by(extras_by);
         stopped.succeeded
     }
 
     pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
         self.hold_for_quit();
-        self.finish_shutdown_by(std::time::Instant::now() + sync_wait)
-    }
-
-    pub fn finish_shutdown_by(&self, deadline: std::time::Instant) -> bool {
-        let sync_settled = self.stop_sync_by(deadline);
-        self.stop_extras();
+        let (sync_by, extras_by) = quit_limits(sync_wait);
+        let sync_settled = self.stop_sync_by(sync_by);
+        self.stop_extras_by(extras_by);
         sync_settled.succeeded
     }
 
     pub fn stop_sync_by(&self, deadline: std::time::Instant) -> ardia_state::settled::Settled {
         crate::sync_engine::ui_bridge::shutdown_by(self, deadline)
-    }
-
-    pub fn stop_extras(&self) {
-        crate::config_theme::stop();
-        let scripts = self.user_scripts.lock().take();
-        if let Some(scripts) = scripts {
-            scripts.stop();
-        }
-        self.retire_plugins_v3();
-        self.plugin_ui.disconnect();
-        self.stop_control_socket();
     }
 
     pub fn request_quit(&self) {
@@ -104,8 +94,36 @@ impl AppCoordinator {
         if fresh {
             self.drop_held_update_if(|held_for, _| held_for != id, "a new quit began");
             crate::updater::drop_install_queued_on_a_check();
+        } else {
+            self.show_open_quit_question();
         }
         fresh.then_some(id)
+    }
+
+    pub(crate) fn show_open_quit_question(&self) {
+        let Some(attempt) = *self.quit_attempt.lock() else {
+            return;
+        };
+        let mut window = None;
+        let open = if attempt.handed_to_engine {
+            let (asked, asking) = {
+                let bridge = self.bridge.lock();
+                (
+                    bridge.prompts.quitting_downloads(),
+                    bridge.asking_tab.clone(),
+                )
+            };
+            window = asking.and_then(|tab| self.window_of(&tab));
+            window.is_some()
+                || self.engine().is_some_and(|engine| {
+                    asked.iter().any(|key| engine.events().has_open_prompt(key))
+                })
+        } else {
+            attempt.update_hold_until.is_none()
+        };
+        if open {
+            self.effect(ShellEffect::ComeForwardToAsk { window });
+        }
     }
 
     pub(crate) fn mark_quit_relaunches(&self) {
@@ -227,7 +245,10 @@ impl AppCoordinator {
     pub(crate) fn continue_quit(&self, attempt: u64) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
-        let engine_wont_ask = windowless || self.webkit_downloads_in_progress() > 0;
+        let engine_asks = self
+            .engine()
+            .is_none_or(|engine| engine.backend().asks_about_downloads_before_quitting());
+        let engine_wont_ask = windowless || !engine_asks || self.webkit_downloads_in_progress() > 0;
         if downloading > 0 && engine_wont_ask && !self.config.background && !self.is_shutting_down()
         {
             self.effect(ShellEffect::ConfirmQuitWithDownloads {
@@ -586,39 +607,5 @@ impl AppCoordinator {
     pub fn session_goes_on(&self) {
         *self.waited_for_session_end.lock() = std::time::Duration::ZERO;
         saving::after_the_session_goes_on(self);
-    }
-}
-
-#[cfg(any(windows, test))]
-impl AppCoordinator {
-    pub(crate) fn drop_held_update_off_channel(&self, channel: ardia_ui::host::UpdateChannel) {
-        self.drop_held_update_if(
-            |_, held| held.channel() != channel,
-            "the update channel changed",
-        );
-    }
-
-    pub(crate) fn show_update_notice(&self, message: String) -> bool {
-        const NOTICE_MS_PER_CHARACTER: i64 = 60;
-        const SHORTEST_NOTICE_MS: i64 = 10_000;
-        let state = self.store().snapshot();
-        let Some(window) = crate::approval_notices::notice_window(&state) else {
-            return false;
-        };
-        let now = ardia_state::store::now_ms();
-        let reading_time = message.chars().count() as i64 * NOTICE_MS_PER_CHARACTER;
-        self.dispatch_quietly(ardia_state::Action::PushToast {
-            window,
-            toast: ardia_state::windows::Toast {
-                id: ardia_ui::popovers::toast::next_toast_id(),
-                kind: ardia_state::windows::ToastKind::Error,
-                message,
-                action: None,
-                icon: None,
-                created_at: now,
-                expires_at: Some(now + reading_time.max(SHORTEST_NOTICE_MS)),
-            },
-        });
-        true
     }
 }

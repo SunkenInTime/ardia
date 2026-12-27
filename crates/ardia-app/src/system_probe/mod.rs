@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 pub(crate) mod windows_login;
 
 pub use crate::platform::system_probe::{
-    SETTINGS_CAN_CHANGE_SYSTEM, app_version, is_default_browser, login_item, login_item_supported,
-    make_default_browser, set_open_at_login,
+    app_version, is_default_browser, login_item, login_item_supported, make_default_browser,
+    set_open_at_login, settings_can_change_system,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,17 +117,29 @@ impl<T: Copy + PartialEq + Send + 'static> ProbeCache<T> {
         );
     }
 
-    pub fn forget(&self) -> u64 {
+    #[cfg(test)]
+    fn forget(&self) {
         let mut known = self.known.lock();
-        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.generation.fetch_add(1, Ordering::AcqRel);
         *known = None;
-        generation
     }
 
-    pub fn reprobe(&self, probe: fn() -> T) -> T {
-        let generation = self.forget();
+    pub fn reprobe(&self, probe: impl FnOnce() -> T) -> T {
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         let value = probe();
-        self.store_if_current(value, generation);
+        let mut known = self.known.lock();
+        if self
+            .generation
+            .compare_exchange(
+                generation,
+                generation + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            Self::replace(&mut known, value);
+        }
         value
     }
 
@@ -247,21 +259,32 @@ pub fn set_open_at_login_now(enabled: bool) -> bool {
 
 const DEFAULT_BROWSER_FRESH_FOR: Duration = Duration::from_secs(2);
 
-static DEFAULT_BROWSER: ProbeCache<bool> = ProbeCache::new(DEFAULT_BROWSER_FRESH_FOR);
+static DEFAULT_BROWSER: ProbeCache<Option<bool>> = ProbeCache::new(DEFAULT_BROWSER_FRESH_FOR);
+
+fn default_browser_status() -> Option<bool> {
+    settings_can_change_system().then(is_default_browser)
+}
 
 pub fn cached_default_browser(on_change: impl FnOnce() + Send + 'static) -> Option<bool> {
-    if !SETTINGS_CAN_CHANGE_SYSTEM {
-        return None;
-    }
-    DEFAULT_BROWSER.peek(is_default_browser, on_change)
+    DEFAULT_BROWSER
+        .peek(default_browser_status, on_change)
+        .flatten()
 }
 
 pub fn prewarm_default_browser_then(on_ready: impl FnOnce(bool) + Send + 'static) {
-    DEFAULT_BROWSER.prewarm_with(is_default_browser, on_ready);
+    DEFAULT_BROWSER.prewarm_with(default_browser_status, move |status| {
+        if let Some(is_default) = status {
+            on_ready(is_default);
+        }
+    });
 }
 
 pub fn reprobe_default_browser() -> bool {
-    DEFAULT_BROWSER.reprobe(is_default_browser)
+    reprobe_default_browser_status().unwrap_or(false)
+}
+
+pub(crate) fn reprobe_default_browser_status() -> Option<bool> {
+    DEFAULT_BROWSER.reprobe(default_browser_status)
 }
 
 #[cfg(test)]

@@ -226,6 +226,7 @@ struct PageSnapKey {
     header: u32,
     edge_lift: u32,
     folding: Option<u32>,
+    pinned: live_folders::PinnedMark,
     docked: bool,
     player_height: u32,
     top_apps_anchored: bool,
@@ -477,7 +478,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                     == ardia_state::settings::AddressBarButtons::Always;
                 let actions_hovered = crate::window::hover_hold::address_field_buttons_hovered(c);
                 let extras = empty_field_buttons(
-                    ardia_state::shortcuts::Platform::current(),
+                    crate::platform::PlatformProfile::current().platform,
                     c.state.settings.show_bookmarks,
                 );
                 let has_accessories =
@@ -1562,6 +1563,7 @@ impl Element for CachedSlidingPage {
             gpui::AvailableSpace::Definite(bounds.size.height),
         );
         let assets_before = window.pending_asset_loads();
+        live_folders::take_drawn();
         element.layout_as_root(available, window, cx);
         if a11y_active {
             element.prepaint_at(bounds.origin, window, cx);
@@ -1577,8 +1579,11 @@ impl Element for CachedSlidingPage {
                 })
             })
         });
-        page_snapshots::stage_places(&self.slot_key, places);
+        let drawn = live_folders::take_drawn();
+        page_snapshots::stage(&self.slot_key, places, drawn.hovered);
         let cacheable = !dropped_deferred
+            && !drawn.moving
+            && !live_folders::folding(window, cx)
             && crate::primitives::virtual_list::settle_generation() == settle_before
             && window.pending_asset_loads() == assets_before
             && !motion_busy(window_key);
@@ -1779,7 +1784,7 @@ fn pages(
             && !motion_busy(c.window.id.as_str())
             && !crate::sidebar::drag::active(c)
             && !crate::sidebar::hover_card::has_overlay(c.window.id.as_str())
-            && !crate::sidebar::live_folders::has_folders(c, &profile);
+            && !live_folders::requires_live_render(c, &profile);
         let docked = docked_for(&slot_key);
         let player_height = if can_snapshot {
             crate::media::sidebar_player::player_height(chrome, &profile, docked)
@@ -1811,6 +1816,7 @@ fn pages(
                 header: c.layout.header.to_bits(),
                 edge_lift: edge_lift(c).to_bits(),
                 folding,
+                pinned: live_folders::PinnedMark::now(c, &profile),
                 docked,
                 player_height: player_height.to_bits(),
                 top_apps_anchored,

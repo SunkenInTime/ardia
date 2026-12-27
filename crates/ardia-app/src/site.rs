@@ -659,7 +659,7 @@ impl AppCoordinator {
         let (Some(engine), Some((origin, dir))) = (self.engine(), self.origin_and_dir(tab)) else {
             return;
         };
-        let host = ardia_state::omnibox::url::host_of(&origin);
+        let host = ardia_state::omnibox::readable::readable_host(&origin);
         let carry_profile = state.engine_profile(&current.profile_id);
         let asked = self.ask_in_window(
             &current.window_id,

@@ -146,7 +146,7 @@ export class Ardia {
     Object.assign(this, { home, child, asked: 0, waiting: new Map(), ended: false });
     if (child.pid) note(child.pid, true);
     child.once("error", (problem) => { this.ended = true; this.problem = problem; });
-    child.once("exit", () => { this.ended = true; if (child.pid) note(child.pid, false); });
+    child.once("exit", (code, signal) => { this.ended = true; this.exit = signal ?? code; if (child.pid) note(child.pid, false); });
   }
   async connect() {
     const path = socketOf(this.home.root);

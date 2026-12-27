@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { forgetApps } from "../../lib/launchservices.mjs";
-import { evaluate } from "../perf-ratchet.mjs";
+import { scoreCapture } from "../perf-ratchet.mjs";
 import { cloneTree } from "./template-cache.mjs";
 import { isArdia, positiveInteger, rotation, serve, wholeSeconds } from "./speedometer.mjs";
 import { selectBrowsers } from "./vitals/browsers.mjs";
@@ -27,7 +27,7 @@ const help = `Core Browser Vitals · desktop
   --settle S            Seconds after opening 20 pages (default 20)
   --idle S              One quiet sample per round (default 30)
   --power               macOS billed power in mW
-  --ratchet             Gate two browsers on all six paired metrics (requires --suite and 120 Hz)
+  --ratchet             Gate two browsers on paired metrics (requires --suite and 120 Hz)
   --include-web         Run Speedometer 3.1 with --suite <local checkout>
   --out DIR             vitals.json and vitals.md (default target/vitals)
   --dry-run             Check fixture and browser discovery without launching apps
@@ -70,16 +70,9 @@ async function run(fixture, selected, options, scratch, apps, web) {
   const snapshot = processProbe({ acperf });
   const browsers = {}, samples = [];
   const save = (final = false) => {
-    const result = report(browsers, samples, options);
-    if (final && values.ratchet && result.valid) {
-      try {
-        result.ratchet = evaluate(result);
-      } catch (error) {
-        result.valid = false;
-        result.warnings.push(error.message);
-        console.error(error.message);
-      }
-    }
+    const capture = report(browsers, samples, options);
+    const result = final && values.ratchet && capture.valid ? scoreCapture(capture) : capture;
+    if (result.ratchetError) console.error(result.ratchetError);
     writeFileSync(join(out, "vitals.json"), JSON.stringify(result, null, 2) + "\n");
     writeFileSync(join(out, "vitals.md"), markdown(result));
     return result;
@@ -140,7 +133,7 @@ async function run(fixture, selected, options, scratch, apps, web) {
   }
   const result = save(true);
   process.stdout.write(markdown(result));
-  if (!result.valid) process.exitCode = 2;
+  if (!result.valid || result.ratchetError) process.exitCode = 2;
   else if (result.ratchet && !result.ratchet.pass) {
     for (const row of result.ratchet.rows) if (row.regression) console.error(`Regression in ${row.metric} · 95% CI [${row.ci95.join(", ")}]`);
     process.exitCode = 1;

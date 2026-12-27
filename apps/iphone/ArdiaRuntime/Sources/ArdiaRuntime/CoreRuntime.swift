@@ -387,6 +387,10 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     CoreMapping.display(mobileDisplay(url))
   }
 
+  public func readableUrl(_ url: String) -> String {
+    mobileReadableUrl(url)
+  }
+
   public func cleanUrl(_ url: String) -> String {
     mobileCleanUrl(url)
   }

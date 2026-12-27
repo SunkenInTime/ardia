@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use ardia_state::WindowId;
-use ardia_state::actions::Action;
 use ardia_state::commands::Command;
-use ardia_state::windows::WindowKind;
 use gpui::{App, Context, InteractiveElement, Window};
 
 use super::WindowRegistry;
@@ -97,12 +95,7 @@ pub(crate) fn pass_on(
             .is_ok();
     }
     if id == "newWindow" || id == "newTab" {
-        host.dispatch(Action::OpenWindow {
-            kind: WindowKind::Main,
-            profile: None,
-            url: None,
-            frame: None,
-        });
+        host.open_home_window(None);
         return true;
     }
     let runs = id_runs_without_a_window(id);

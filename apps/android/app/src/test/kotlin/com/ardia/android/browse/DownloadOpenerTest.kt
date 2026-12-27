@@ -53,6 +53,7 @@ class DownloadOpenerTest {
     internal class SlowMedia : ContentProvider() {
         val files = linkedMapOf("report.pdf" to 7L, "photo.jpg" to 8L)
         val added = mutableMapOf<String, Long>()
+        val sizes = mutableMapOf<String, Long>()
         val askedFrom = java.util.concurrent.CopyOnWriteArrayList<Thread>()
         val asked = CountDownLatch(1)
 
@@ -83,7 +84,7 @@ class DownloadOpenerTest {
             waits()
             val found = MatrixCursor(projection!!)
             for ((name, id) in files) {
-                if (wanted == null || wanted == name) found.addRow(arrayOf(id, name, added[name] ?: 0L))
+                if (wanted == null || wanted == name) found.addRow(arrayOf<Any?>(id, name, added[name] ?: 0L, sizes[name]))
             }
             return found
         }
@@ -148,8 +149,8 @@ class DownloadOpenerTest {
         assertTrue("the list is gone before it has faded out", listIsAlive)
     }
 
-    private fun tap(record: DownloadRecord) {
-        opener.tap(record)
+    private fun tap(record: DownloadRecord, listed: List<DownloadRecord> = listOf(record)) {
+        opener.tap(record, listed)
         settle()
     }
 
@@ -215,8 +216,8 @@ class DownloadOpenerTest {
         assertEquals("image/jpeg", opened().single().type)
     }
 
-    private fun opensAs(record: DownloadRecord): String? {
-        tap(record)
+    private fun opensAs(record: DownloadRecord, listed: List<DownloadRecord> = listOf(record)): String? {
+        tap(record, listed)
         threads.submit {}.get(20, TimeUnit.SECONDS)
         settle()
         return opened().singleOrNull()?.data?.lastPathSegment
@@ -253,6 +254,52 @@ class DownloadOpenerTest {
         showList()
         assertEquals("20", opensAs(downloaded("two spaces.txt", 100, 110)))
         assertEquals("21", opensAs(downloaded("two spaces.txt", 200, 210)))
+    }
+
+    @Test
+    fun aDeletedDownloadsRowDoesNotOpenANewerFileWithItsName() {
+        media.answer.countDown()
+        val old = downloaded("report.pdf", 100, 110)
+        val new = downloaded("report.pdf", 500, 510)
+        stored("report.pdf", 20, addedSeconds = 501)
+        showList()
+        assertEquals("20", opensAs(new, listOf(new, old)))
+        assertEquals(emptyList<String>(), notices)
+        assertNull(opensAs(old, listOf(new, old)))
+        assertEquals(listOf("This file isn\u2019t in Downloads anymore"), notices)
+        stored("report (1).pdf", 21, addedSeconds = 101)
+        assertEquals("its own file wins", "21", opensAs(old, listOf(new, old)))
+        val next = downloaded("report (1).pdf", 98, 105)
+        assertNull("the file of another row", opensAs(old, listOf(new, next, old)))
+        val restored = downloaded("report (1).pdf", 700, 710)
+        assertNull("the file of another row, whose time changed", opensAs(old, listOf(new, restored, old)))
+        stored("report.pdf", 20, addedSeconds = 9_000)
+        assertEquals("a file whose time changed still opens", "20", opensAs(old, listOf(new, next, old)))
+        val right = downloaded("report.pdf", 111, 115)
+        stored("report.pdf", 22, addedSeconds = 110)
+        assertEquals("22", opensAs(right, listOf(right, old)))
+        media.files -= "report (1).pdf"
+        assertNull("one right after the other", opensAs(old, listOf(right, old)))
+    }
+
+    @Test
+    fun aRestoredFileOpensFromTheRowThatHasItsSize() {
+        media.answer.countDown()
+        val old = downloaded("report.pdf", 100, 110).copy(expectedBytes = 7, receivedBytes = 7)
+        val new = downloaded("report.pdf", 500, 510).copy(expectedBytes = 9, receivedBytes = 9)
+        stored("report.pdf", 20, addedSeconds = 501)
+        showList()
+        assertEquals("without a size the time decides", "20", opensAs(new, listOf(new, old)))
+        assertNull(opensAs(old, listOf(new, old)))
+        media.sizes["report.pdf"] = 7
+        assertEquals("20", opensAs(old, listOf(new, old)))
+        assertNull("the older download's file", opensAs(new, listOf(new, old)))
+        val unsure = new.copy(expectedBytes = null)
+        assertEquals("a size that may be wrong leaves it to the time", "20", opensAs(unsure, listOf(unsure, old)))
+        assertNull(opensAs(old, listOf(unsure, old)))
+        media.sizes["report.pdf"] = 9
+        assertEquals("20", opensAs(new, listOf(new, old)))
+        assertNull("the newer download's file", opensAs(old, listOf(new, old)))
     }
 
     @Test

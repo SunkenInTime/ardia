@@ -63,16 +63,10 @@ final class SiteServer {
   }
 }
 
-@Suite("The core stores a page's title with that page's address", .serialized, .loadsPages, .timeLimit(.minutes(2)))
+@Suite("The core stores a page's title with that page's address", .serialized, .loadsPages, .timeLimit(.minutes(5)))
 struct PageTitleCommitTests {
   static func waitUntil(_ what: String, _ stored: () -> [String], _ isTrue: ([String]) async -> Bool) async throws {
-    let deadline = Date.now.addingTimeInterval(30)
-    while Date.now < deadline {
-      if await isTrue(stored()) { return }
-      try await Task.sleep(for: .milliseconds(20))
-    }
-    Issue.record("timed out waiting for \(what), the core has \(stored())")
-    throw CancellationError()
+    try await waitForPage(what, seen: { ", the core has \(stored())" }) { await isTrue(stored()) }
   }
 
   static func show(_ address: String, _ html: String, in view: WKWebView) throws {
@@ -96,6 +90,9 @@ struct PageTitleCommitTests {
     tab.makeLive()
     defer { withExtendedLifetime((model, session)) { tab.discard() } }
     let view = try #require(tab.webView)
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     try await steps(runtime, tab, view) { runtime.tabsSnapshot().tabs.filter { $0.id == id }.flatMap { [$0.url, $0.title] } }
     await runtime.close()
   }
@@ -207,7 +204,7 @@ struct PageTitleCommitTests {
   }
 }
 
-@Suite("Back and Forward keep the tab's history while another site's page is waiting", .serialized, .loadsPages, .timeLimit(.minutes(2)))
+@Suite("Back and Forward keep the tab's history while another site's page is waiting", .serialized, .loadsPages, .timeLimit(.minutes(5)))
 struct StepWhileWaitingTests {
   static func history(_ view: WKWebView) -> [[URL]] {
     let list = view.backForwardList

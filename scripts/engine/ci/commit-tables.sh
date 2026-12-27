@@ -4,8 +4,9 @@
 # to prebuilt-engines-linux.tsv, row-linux-arm64 to prebuilt-engines-linux-arm64.tsv), and rewrites
 # scripts/windows/engine/prebuilt.json once a key's windows-engine-<key:12> release holds finished x64 and arm64 engines
 # (windows_pin.py; a row-win-x64 or row-win-arm64 alone only names the release), on the branch engine-tables/<run>,
-# opens an issue for it and a pull request that closes it. Where the organization doesn't let Actions open pull requests,
-# the issue says which branch a maintainer opens one from. A row already on main is skipped; nothing left to add opens
+# opens an issue for it and a pull request that closes it and lists its rows. TABLES_PR_TOKEN, a token of our GitHub App,
+# opens that pull request and does nothing else, so its checks start; GH_TOKEN opens it when that is empty. Where neither
+# may open pull requests, the issue has the command a maintainer opens it with. A row already on main is skipped; nothing left to add opens
 # nothing. Once the new issue is open, each earlier open one superseded_tables.py finds superseded (every row it names
 # is on main, in the new branch, or no longer main's key) is closed with a pointer to the new issue, as is any open
 # pull request from its branch; an earlier issue still holding a row main needs stays open, and a failed close only warns.
@@ -125,7 +126,7 @@ git -C "$repo" config user.email "41898282+github-actions[bot]@users.noreply.git
 for attempt in $(seq 1 "$retries"); do
   git -C "$repo" fetch -q origin main
   git -C "$repo" checkout -q -B "$branch" origin/main
-  added=() windows="" pinned_windows=""
+  added=() listed=() windows="" pinned_windows=""
   while IFS=$'\t' read -r platform key tag sha built; do
     row=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")
     [ -z "$built" ] || row=$(printf '%s\t%s' "$row" "$built")
@@ -161,6 +162,9 @@ for attempt in $(seq 1 "$retries"); do
         if grep -qx 'written=true' <<<"$pinned"; then
           git -C "$repo" add scripts/windows/engine/prebuilt.json
           added+=("windows ${key:0:12}")
+          for cpu in x64 arm64; do
+            listed+=("| windows $cpu | \`$key\` | \`$(jq -r ".$cpu.sha256" "$repo/scripts/windows/engine/prebuilt.json")\` |")
+          done
           pinned_windows=$key windows=""
         else
           echo "commit-tables: prebuilt.json waits: $(sed -n 's/^reason=//p' <<<"$pinned")"
@@ -172,6 +176,7 @@ for attempt in $(seq 1 "$retries"); do
     printf '%s\n' "$row" >>"$repo/$table"
     git -C "$repo" add "$table"
     added+=("$platform ${key:0:12}")
+    listed+=("| $platform | \`$key\` | \`$sha\` |")
   done <<<"$parsed"
   [ ${#added[@]} -gt 0 ] || { echo "commit-tables: every row is on main already"; exit 0; }
   git -C "$repo" commit -q -m "Prebuilt engines: ${added[*]}" -m "Published by Engine CI run $run."
@@ -196,11 +201,13 @@ pr_err=$(mktemp)
 pr_open=""
 [ -z "$twin" ] || pr_open=$(gh_retry_read gh pr list -R "$gh_repo" --head "$branch" --state open --json number --jq '.[].number') ||
   pr_open=unknown
-if [ -z "$pr_open" ] && ! gh_retry_write gh pr create -R "$gh_repo" --head "$branch" --base main --title "Prebuilt engines: ${added[*]}" \
-  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run.$note" 2>"$pr_err"; then
+title="Prebuilt engines: ${added[*]}"
+table=$(printf '%s\n' '| Target | Key | SHA-256 |' '| --- | --- | --- |' "${listed[@]}")
+if [ -z "$pr_open" ] && ! GH_TOKEN=${TABLES_PR_TOKEN:-$GH_TOKEN} gh_retry_write gh pr create -R "$gh_repo" --head "$branch" --base main --title "$title" \
+  --body "Closes #$number"$'\n\n'"Rows published by Engine CI run $run."$'\n\n'"$table$note" 2>"$pr_err"; then
   cat "$pr_err" >&2
-  if grep -q 'not permitted to create or approve pull requests' "$pr_err"; then
-    gh_retry_write gh issue comment "$number" -R "$gh_repo" --body "GitHub Actions may not open pull requests in this organization, so a maintainer opens one: \`gh pr create --head $branch --base main --fill\` with \`Closes #$number\` in its description." >&2
+  if grep -qE 'not permitted to create or approve pull requests|Resource not accessible by integration' "$pr_err"; then
+    gh_retry_write gh issue comment "$number" -R "$gh_repo" --body "Engine CI may not open pull requests here, so a maintainer opens this one:"$'\n\n```sh\n'"gh pr create --head $branch --base main --title \"$title\" --body \"Closes #$number\""$'\n```\n\n'"Open the branch as it is: don't rebase, re-author or push to it. The bot's commit passes the CLA check." >&2
     echo "::warning::opened #$number for $branch; Actions can't open its pull request here, so a maintainer does"
   else
     pr_failed=1

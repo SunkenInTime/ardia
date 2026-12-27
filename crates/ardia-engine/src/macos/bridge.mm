@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "answers.h"
 #import "code_range.h"
+#import "keyboard_holder.h"
 #import "link_event.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
@@ -717,8 +718,25 @@ void SetAppDelegateAskingHost(id app, SEL cmd, id delegate) {
     NSLog(@"[ardia-engine] the new app delegate couldn't be made to ask Ardia before a system quit");
 }
 
+IMP gTerminate = nullptr;
+
+void TerminateReportingRepeats(id app, SEL cmd, id sender) {
+  const uint64_t asks = gTerminateAsks;
+  reinterpret_cast<void (*)(id, SEL, id)>(gTerminate)(app, cmd, sender);
+  if (gTerminateAsks == asks) Emit(@{@"event" : @"menuCommand", @"command" : @"terminateRepeated"});
+}
+
+void InstallTerminateHook() {
+  if (!NSApp || gTerminate) return;
+  Class app = [NSApp class];
+  const SEL cmd = @selector(terminate:);
+  gTerminate = class_getMethodImplementation(app, cmd);
+  class_replaceMethod(app, cmd, reinterpret_cast<IMP>(TerminateReportingRepeats), "v@:@");
+}
+
 bool AskBeforeTerminating() {
   InstallReplyToTerminateHook();
+  InstallTerminateHook();
   if (!gSetAppDelegate) {
     Class app = [NSApp class];
     gSetAppDelegate = class_getMethodImplementation(app, @selector(setDelegate:));
@@ -1316,6 +1334,11 @@ void StyleBrowserWindow(NSWindow *window) {
   window.tabbingMode = NSWindowTabbingModeDisallowed;
 }
 
+NSRect AtLeastSmallest(NSRect asked) {
+  const CGFloat height = MAX(NSHeight(asked), 400);
+  return NSMakeRect(NSMinX(asked), NSMaxY(asked) - height, MAX(NSWidth(asked), 500), height);
+}
+
 ArdiaCoreWindow *MakeWindow(NSRect rect) {
   Class windowClass = WindowClass();
   if (!windowClass) return nil;
@@ -1440,9 +1463,9 @@ bool Listening() {
   Emit(@{@"event" : @"quitCancelled"});
 }
 
-- (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type {
+- (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type frame:(NSRect)frame {
   const uint64_t profileId = ProfileIdent(profile);
-  const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "") : 0;
+  const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "", !NSIsEmptyRect(frame)) : 0;
   if (!answer && [type isEqualToString:@"app"] && Hosted()) {
     NSWindow *opener = nil;
     for (ArdiaCoreWindow *core in [Windows() liveObjects]) {
@@ -1460,7 +1483,14 @@ bool Listening() {
   }
   ArdiaCoreWindow *window = MakeWindow(NSMakeRect(0, 0, 1360, 860));
   if (!window) return nil;
-  Emit(@{@"event" : @"windowCreatedByEngine", @"window" : @(WindowIdent(window)), @"profile" : @(profileId), @"kind" : type ?: @""});
+  NSMutableDictionary *made =
+      [@{@"event" : @"windowCreatedByEngine", @"window" : @(WindowIdent(window)), @"profile" : @(profileId), @"kind" : type ?: @""} mutableCopy];
+  if (!NSIsEmptyRect(frame)) {
+    const NSRect asked = AtLeastSmallest(frame);
+    [window.window setFrame:asked display:NO];
+    made[@"frame"] = @{@"x" : @(asked.origin.x), @"y" : @(asked.origin.y), @"width" : @(asked.size.width), @"height" : @(asked.size.height)};
+  }
+  Emit(made);
   return window;
 }
 
@@ -2043,6 +2073,10 @@ static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
   Emit(@{@"event" : @"responsive", @"tab" : @(TabIdent(tab))});
 }
 
+- (void)tabDidShowQuestion:(ArdiaCoreTab *)tab {
+  Emit(@{@"event" : @"questionShown", @"tab" : @(TabIdent(tab))});
+}
+
 - (void)tab:(ArdiaCoreTab *)tab didChangeMediaAccess:(NSDictionary<NSString *, NSNumber *> *)access {
   Emit(@{@"event" : @"mediaAccess", @"tab" : @(TabIdent(tab)), @"access" : access ?: @{}});
 }
@@ -2420,7 +2454,7 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
     if (opener.visible && opener.level >= NSFloatingWindowLevel)
       [window orderWindow:NSWindowAbove relativeTo:opener.windowNumber];
   } else {
-    [window makeKeyAndOrderFront:nil];
+    ardia_keyboard::ShowInFront(window);
   }
   [_tab focus];
   for (NSDictionary *request in early) [self askExternalApp:request];
@@ -5092,4 +5126,12 @@ extern "C" bool ardia_bridge_test_lost_panel_sessions(char **out_error) {
     if (problem && out_error) *out_error = strdup(problem);
     return !problem;
   }
+}
+
+extern "C" void ardia_bridge_show_in_front_with_keyboard(void *window) {
+  if (window) ardia_keyboard::ShowInFront((__bridge NSWindow *)window);
+}
+
+extern "C" void ardia_bridge_give_keyboard(void *window) {
+  if (window) ardia_keyboard::Give((__bridge NSWindow *)window);
 }

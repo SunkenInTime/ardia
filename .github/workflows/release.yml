@@ -560,7 +560,7 @@ jobs:
             release) set -- scripts/release/!(appcast|gpui-smoke|preflight|publish|signed-carryover).test.mjs ;;
             signed) set -- scripts/release/signed-carryover.test.mjs ;;
             tools)
-              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid,worktree-deps},symbols/symbols,test-lab/test-lab}.test.mjs \
+              set -- scripts/{agent/{build-folders,film-flow-visible,locked,reclaim-folders,remote-check,run,warm-main},lib/{app-copy,cargo-path,ci-status-watchers,pid,worktree-deps},symbols/symbols,test-lab/test-lab}.test.mjs \
                 scripts/benchmarks/desktop/{acmark,pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
             desktop)
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
@@ -1664,6 +1664,7 @@ jobs:
             /packages/ardiacore/prebuilt-engines-linux.tsv
             /packages/ardiacore/scripts/engine-match.sh
             /packages/ardiacore/scripts/fetch-engine.sh
+            /scripts/lib/git-fetch
             /scripts/linux/fetch-engine.sh
             /scripts/linux/glibc_baseline.py
             /scripts/linux/runtime_files.py
@@ -2205,6 +2206,7 @@ jobs:
     if: ${{ inputs.linux && needs.preflight.outputs.promoted != 'true' }}
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/linux.yml
@@ -2216,6 +2218,7 @@ jobs:
     if: ${{ inputs.linux && needs.preflight.outputs.promoted != 'true' }}
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/linux.yml

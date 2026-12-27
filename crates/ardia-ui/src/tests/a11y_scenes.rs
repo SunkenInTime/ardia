@@ -73,7 +73,7 @@ pub fn frames(browser: &Browser, cx: &mut TestAppContext, for_ms: u64) {
     for _ in 0..for_ms.div_ceil(FRAME_MS).max(1) {
         motion_clock::advance(frame);
         cx.executor().advance_clock(frame);
-        browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        browser.next_frame(cx);
         cx.run_until_parked();
     }
 }

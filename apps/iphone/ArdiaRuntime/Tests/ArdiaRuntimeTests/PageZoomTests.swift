@@ -9,7 +9,9 @@ struct PageZoomTests {
   func pinchWorksWhereThePageForbidsIt(limit: String) async throws {
     let session = WebSession(
       snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
-    let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 800), configuration: session.configuration(isPrivate: true))
+    let window = try PageWindow()
+    defer { window.close() }
+    let webView = try window.show(WKWebView(frame: .zero, configuration: session.configuration(isPrivate: true)))
     webView.loadHTMLString(
       "<meta name=viewport content='width=device-width, initial-scale=1, \(limit)'><body style='height:3000px'>Fixed</body>", baseURL: nil)
     while webView.isLoading || webView.scrollView.contentSize.height < 3000 {

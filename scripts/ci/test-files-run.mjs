@@ -16,6 +16,7 @@ const NATIVE = /\.(?:cc|cpp|cxx|c|mm|m)$/;
 const NATIVE_NAMES = /[\w./+-]+\.(?:cc|cpp|cxx|c|mm|m)\b/g;
 const NODE_NAMES = /[\w./+-]+\.test\.[cm]?[jt]sx?\b/g;
 const CARGO_RUNNER = "scripts/ci/gpui-tests.py";
+const PARALLEL_RUNNER = "scripts/engine/ci/parallel_tests.py";
 const PREFIX = String.raw`^\s*(?:[{!]\s*|(?:if|elif|then|else|while|until|do|exec|env)\s+|timeout(?:\s+-k\s+\S+)?\s+\S+\s+|\w+=(?:"[^"]*"|'[^']*'|\$\(\)|[^\s"'(])*\s+|(?:launch|run_task)\s+\S+\s+)*`;
 const SHELL = String.raw`(?:bash|sh|zsh)\s+(?:-[eux]+\s+)*`;
 const INLINE_SHELL = new RegExp(`${PREFIX}(?:bash|sh|zsh)\\s+-[eux]*c\\s+(?:'([^']*)'|"([^"]*)")`);
@@ -34,11 +35,12 @@ export const KNOWN_WAYS = [
   "a Rust or Python test already run this way that names the Node test and starts node --test",
   "a .test.sh file invoked by name, or a shell or Python test that a Node test already run this way starts",
   "any of these in a run step of a workflow that pull requests start, or in a shell script that such a step or script invokes or sources by name",
-  "python3 <file> when the file calls unittest.main(), python3 -m unittest <file or module>, or python3 -m unittest discover -s <its folder>",
+  "python3 <file> when the file calls unittest.main(), python3 -m unittest <file or module>, python3 -m unittest discover -s <its folder>, or scripts/engine/ci/parallel_tests.py <its folder>",
+  'python3 -m unittest "$file" inside a for loop over files or globs, or over an array of them',
   "a compiler command with -o <binary>, then <binary> itself later in the same script",
   "launch and launch_cc, while the wrapper's own body runs what it is given or built",
   "a Python or Rust test already run this way that names the C++ file and starts a compiler",
-  `cargo test or cargo nextest run -p <crate> without --no-run, or ${CARGO_RUNNER} macos, linux or windows, for a C++ file a crate's test names`,
+  `cargo test or cargo nextest run -p <crate> without --no-run or --test, or ${CARGO_RUNNER} macos, linux or windows, for a C++ file a crate's test names`,
 ];
 
 const STARTS_A_PROCESS = /\bsubprocess\.(?:run|Popen|check_call|check_output)\b|\bCommand::new\b/;
@@ -331,12 +333,31 @@ function packageCommands(entry, { files, read }, seen) {
   });
 }
 
+function loopedGlobs({ block, at }, name) {
+  let closed = 0;
+  for (let from = at - 1; from >= 0; from--) {
+    const { command } = block[from];
+    if (/^\s*done\b/.test(command)) closed++;
+    else if (/^\s*(?:do\s+)?(?:for|while|until)\b/.test(command) && closed-- === 0) {
+      closed = 0;
+      const [, looped, list] = command.match(/^\s*(?:do\s+)?for\s+(\w+)\s+in\s+(.*)$/) ?? [];
+      if (looped !== name) continue;
+      const array = list.match(/^"\$\{(\w+)\[@\]\}"\s*$/)?.[1];
+      const items = array ? block.slice(0, from).findLast((other) => new RegExp(`^\\s*${array}\\+?=`).test(other.command))?.command.match(/^\s*\w+=\(([^)]*)\)\s*$/)?.[1] : list;
+      return words(items ?? "").filter((item) => !item.includes("$"));
+    }
+  }
+  return [];
+}
+
 function pythonTestsRunBy(entry, tests, read) {
   const { command, dir } = entry;
   const python = command.match(PYTHON);
   if (!python || dropsItsCommand(entry)) return [];
   const args = [...words(python[1])];
   while (/^-[A-Zuv]+$/.test(args[0])) args.shift();
+  const inFolder = (folder, pattern) => tests.filter((path) => posix.dirname(path) === posix.join(dir, folder) && globMatches(pattern, posix.basename(path)));
+  if (posix.join(dir, args[0] ?? "") === PARALLEL_RUNNER) return args[1] ? inFolder(args[1], "test*.py") : [];
   if (args[0] !== "-m") {
     const path = named(args[0] ?? "", dir, new Set(tests));
     return path && /\bunittest\.main\(/.test(read(path)) ? [path] : [];
@@ -344,11 +365,13 @@ function pythonTestsRunBy(entry, tests, read) {
   if (args[1] !== "unittest") return [];
   if (args[2] === "discover") {
     const option = (flag) => args[args.indexOf(flag) + 1];
-    const start = posix.join(dir, args.includes("-s") ? option("-s") : ".");
-    const pattern = args.includes("-p") ? option("-p") : "test*.py";
-    return tests.filter((path) => posix.dirname(path) === start && globMatches(pattern, posix.basename(path)));
+    return inFolder(args.includes("-s") ? option("-s") : ".", args.includes("-p") ? option("-p") : "test*.py");
   }
   return args.slice(2).flatMap((word) => {
+    if (/^\$\w+$/.test(word)) {
+      const globs = loopedGlobs(entry, word.slice(1)).map((glob) => posix.join(dir, glob));
+      return tests.filter((path) => globs.some((glob) => posix.dirname(glob) === posix.dirname(path) && globMatches(posix.basename(glob), posix.basename(path))));
+    }
     const module = posix.join(dir, `${word.split(".")[0]}.py`);
     return named(word, dir, new Set(tests)) ?? (tests.includes(module) ? [module] : []);
   });
@@ -365,7 +388,7 @@ function platformsTestingCrate(crate, commands, read) {
       return passed.filter((subcommand) => ["macos", "linux", "windows"].includes(subcommand));
     }
     const args = words(command);
-    const runs = CARGO_TEST.test(command) && !/--(?:no-run|doc)\b/.test(command);
+    const runs = CARGO_TEST.test(command) && !/\s--(?:no-run|doc|test)(?=[\s=]|$)/.test(command.split(/\s--(?=\s|$)/)[0]);
     return runs && args.some((word, at) => word === name && args[at - 1] === "-p") ? ["any"] : [];
   }));
 }

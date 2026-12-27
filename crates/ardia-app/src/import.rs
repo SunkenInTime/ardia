@@ -24,6 +24,7 @@ use crate::import_run::read::patience::{NO_ANSWER, PROFILES, Patience};
 mod browsers;
 mod discovery;
 mod paths;
+mod platform;
 
 pub use browsers::{BROWSERS, windows_data_path, windows_roaming_path};
 pub use discovery::*;
@@ -81,22 +82,20 @@ pub fn resolve_source(source: &str, home: Option<&Path>) -> Result<ImportSource,
 }
 
 fn profile_to_import(browser: &BrowserDefinition, root: PathBuf) -> PathBuf {
-    if browser.root_is_profile {
-        return root;
-    }
-    let usual = root.join("Default");
     let found = chromium_profiles(browser, &root);
-    if found
-        .iter()
-        .any(|profile| Path::new(&profile.path) == usual)
-    {
-        return usual;
-    }
-    found
-        .iter()
-        .find(|profile| profile.is_default)
+    let with_id = |id: &str| found.iter().find(|profile| profile.id == id);
+    with_id("Default")
+        .or(with_id("."))
+        .or(found.iter().find(|profile| profile.is_default))
         .or(found.first())
-        .map_or(usual, |profile| PathBuf::from(&profile.path))
+        .map(|profile| PathBuf::from(&profile.path))
+        .unwrap_or_else(|| {
+            if browser.root_is_profile {
+                root
+            } else {
+                root.join("Default")
+            }
+        })
 }
 
 pub fn read_source(source: &ImportSource) -> Result<BookmarkNode, String> {

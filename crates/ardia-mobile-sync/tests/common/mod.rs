@@ -126,6 +126,7 @@ pub struct Folder {
     pub counter: u64,
     pub chain: bool,
     pub now: i64,
+    pub corrected_by: i64,
 }
 
 impl Folder {
@@ -190,6 +191,11 @@ pub struct ReplayHost {
 }
 
 impl Host for ReplayHost {
+    fn passed_ms(&self) -> i64 {
+        let folder = self.folder.borrow();
+        folder.now - folder.corrected_by
+    }
+
     fn chain_status(&self) -> ChainStatus {
         if self.folder.borrow().chain {
             ChainStatus::Ok

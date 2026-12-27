@@ -36,6 +36,9 @@ use crate::reply::{Completion, CompletionStatus, Finally, PendingRequests, Reply
 use crate::services::{SecretValue, ServiceArgs, ServiceName};
 use crate::types::*;
 
+pub use self::validation::{
+    ClassCheck, SLEEP_IF_UNUSED_SELECTOR, class_check, missing_classes, parse_class_check,
+};
 pub use crate::bridge_event::decode_bridge_event;
 pub use hosted::{
     HostedWindowHooks, HostedWindowRoutes, SuperCall, hosted_hooks_installed,
@@ -126,14 +129,20 @@ unsafe extern "C" fn host_decide(_: *mut c_void, json: *const c_char) -> i32 {
     })
 }
 
-unsafe extern "C" fn host_new_window(_: *mut c_void, profile: u64, kind: *const c_char) -> u64 {
+unsafe extern "C" fn host_new_window(
+    _: *mut c_void,
+    profile: u64,
+    kind: *const c_char,
+    placed: bool,
+) -> u64 {
     shielded(0, || {
         let Some(shared) = HOST.current() else {
             return 0;
         };
         let kind = NewBrowserKind::parse(&text_of(kind).unwrap_or_default());
         let policy = shared.policy.read().clone();
-        match policy.new_browser_window(EngineProfileId::from_raw(profile), kind) {
+        let profile = EngineProfileId::from_raw(profile);
+        match crate::policy::window_for_new_browser(&*policy, profile, kind, placed) {
             NewBrowserWindow::Refuse => 0,
             NewBrowserWindow::Create => ffi::CREATE_WINDOW,
             NewBrowserWindow::Use(window) => window.get(),
@@ -359,52 +368,6 @@ pub fn is_main_thread() -> bool {
     unsafe { ffi::ardia_bridge_is_main_thread() }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-pub struct ClassCheck {
-    pub missing: Vec<String>,
-    pub foreign: Vec<String>,
-    #[serde(default)]
-    pub optional: Vec<String>,
-}
-
-impl ClassCheck {
-    pub fn is_clean(&self) -> bool {
-        self.missing.is_empty() && self.foreign.is_empty()
-    }
-
-    pub fn sleeps_unused_natively(&self) -> bool {
-        self.optional
-            .iter()
-            .any(|name| name == SLEEP_IF_UNUSED_SELECTOR)
-    }
-}
-
-pub fn parse_class_check(text: Option<&str>) -> Result<ClassCheck, String> {
-    let text = text.ok_or_else(|| "class check returned no response".to_owned())?;
-    let value: Value = serde_json::from_str(text)
-        .map_err(|error| format!("class check returned invalid JSON: {error}"))?;
-    if !value.is_object() {
-        return Err("class check returned non-object JSON".to_owned());
-    }
-    serde_json::from_value(value)
-        .map_err(|error| format!("class check returned invalid JSON: {error}"))
-}
-
-pub fn class_check(library: Option<&EngineLibrary>) -> Result<ClassCheck, String> {
-    let image = library
-        .and_then(|library| CString::new(library.path().as_os_str().as_encoded_bytes()).ok());
-    let text = take_text(unsafe {
-        ffi::ardia_bridge_check_classes(
-            image
-                .as_ref()
-                .map_or(std::ptr::null(), |path| path.as_ptr()),
-        )
-    });
-    parse_class_check(text.as_deref())
-}
-
-pub const SLEEP_IF_UNUSED_SELECTOR: &str = "sleepIfUnused";
-
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn sleep_tab_object_if_unused(tab: *mut c_void, seconds: f64) -> EngineResult<Vec<i32>> {
     let seconds = checked_sleep_seconds(seconds)?;
@@ -449,13 +412,6 @@ pub unsafe fn tab_object_at(
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn wake_tab_object_if_sleeping(tab: *mut c_void) -> bool {
     unsafe { ffi::ardia_bridge_tab_object_wake_if_sleeping(tab) }
-}
-
-pub fn missing_classes() -> Vec<String> {
-    match class_check(None) {
-        Ok(check) => check.missing,
-        Err(error) => vec![error],
-    }
 }
 
 #[allow(clippy::missing_safety_doc)]
@@ -1461,6 +1417,7 @@ impl BrowserEngine for MacEngine {
                     width: field(&reply, "width")?,
                     height: field(&reply, "height")?,
                     png,
+                    copied: true,
                 })
             },
             || EngineError::BadReply("the capture's frame is gone".into()),
@@ -1480,6 +1437,7 @@ impl BrowserEngine for MacEngine {
                 width: field(&reply, "width")?,
                 height: field(&reply, "height")?,
                 png: encoded,
+                copied: true,
             })
         });
         let status = unsafe {
@@ -2410,7 +2368,7 @@ mod tests {
         });
         *HOST.shared.write() = Some(shared);
         let popup = CString::new("popup").unwrap();
-        let answer = unsafe { host_new_window(std::ptr::null_mut(), 1, popup.as_ptr()) };
+        let answer = unsafe { host_new_window(std::ptr::null_mut(), 1, popup.as_ptr(), false) };
         *HOST.shared.write() = None;
         assert_eq!(answer, ffi::CREATE_WINDOW);
     }
@@ -2424,7 +2382,7 @@ mod tests {
             host_event(std::ptr::null_mut(), std::ptr::null());
             assert_eq!(host_decide(std::ptr::null_mut(), garbage.as_ptr()), -1);
             assert_eq!(
-                host_new_window(std::ptr::null_mut(), 1, std::ptr::null()),
+                host_new_window(std::ptr::null_mut(), 1, std::ptr::null(), false),
                 0
             );
             let answer = host_answer(std::ptr::null_mut(), garbage.as_ptr());

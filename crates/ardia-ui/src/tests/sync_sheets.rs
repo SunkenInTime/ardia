@@ -96,7 +96,7 @@ fn turning_on_shows_the_recovery_kit(cx: &mut TestAppContext) {
     run(cx, handle, "turnOn");
     assert_eq!(sheet(cx, handle), Some("recoveryKit"));
     assert!(
-        matches!(host.sync_actions().iter().find(|a| matches!(a, SyncAction::TurnOn { .. })), Some(SyncAction::TurnOn { folder }) if folder == "/tmp/sync-test/Ardia Sync")
+        matches!(host.sync_actions().iter().find(|a| matches!(a, SyncAction::TurnOn { .. })), Some(SyncAction::TurnOn { folder, data_shown: false }) if folder == "/tmp/sync-test/Ardia Sync")
     );
     assert!(
         host.sync_actions()
@@ -138,6 +138,32 @@ fn a_failed_turn_on_shows_the_reason_under_the_row(cx: &mut TestAppContext) {
         Some("Couldn’t use that folder: denied")
     );
     assert!(shown(cx, handle, "sync-failure"));
+}
+
+#[gpui::test]
+fn a_folder_that_turns_out_to_hold_data_asks_for_the_phrase(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    host.queue_sync_answer(SyncAnswer::Folder(Some(folder())));
+    let handle = open(cx, &host);
+    let found = FolderInfo {
+        has_sync_data: true,
+        ..folder()
+    };
+    host.queue_sync_answer(SyncAnswer::Failed("it already holds synced data".into()));
+    host.queue_sync_answer(SyncAnswer::Folder(Some(found)));
+    run(cx, handle, "turnOn");
+    assert!(shown(cx, handle, "sync-failure") && shown(cx, handle, "sync-phrase"));
+    assert!(!shown(cx, handle, "sync-turn-on"));
+    run(cx, handle, "menu:new");
+    let sent: Vec<bool> = host
+        .sync_actions()
+        .iter()
+        .filter_map(|action| match action {
+            SyncAction::TurnOn { data_shown, .. } => Some(*data_shown),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [false, true]);
 }
 
 #[gpui::test]

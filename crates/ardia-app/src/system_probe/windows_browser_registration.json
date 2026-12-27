@@ -1,0 +1,6 @@
+[
+  ["Software\\Classes\\ArdiaHTM\\shell\\open\\command", "", "\"{app}\\Ardia.exe\" --single-argument %1"],
+  ["Software\\Clients\\StartMenuInternet\\Ardia\\Capabilities\\URLAssociations", "http", "ArdiaHTM"],
+  ["Software\\Clients\\StartMenuInternet\\Ardia\\Capabilities\\URLAssociations", "https", "ArdiaHTM"],
+  ["Software\\RegisteredApplications", "Ardia", "Software\\Clients\\StartMenuInternet\\Ardia\\Capabilities"]
+]

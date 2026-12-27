@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { comparableMemory, useRssFor } from "./desktop/vitals/report.mjs";
 import { pairedBootstrap } from "./desktop/vitals/stats.mjs";
 
-const metrics = ["speedometer31", "coldLaunchMs", "tabSwitchMs", "browserRssMb", "idleWakeupsPerSec", "frameDrop120HzPct"];
+const metrics = [
+  "speedometer31", "coldLaunchMs", "tabSwitchMs", "browserRssMb", "idleWakeupsPerSec", "frameDrop120HzPct",
+  "newTabFcpMs", "linkClickFcpMs", "slowestTabSwitchMs", "idleCpuPct", "twentyTabsMiB", "afterCloseMiB", "worstGapMs", "powerMw",
+];
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const policyFile = new URL("./perf-ratchet.json", import.meta.url);
 
@@ -46,7 +50,7 @@ export function checkPolicy(policy, previous, names = metrics) {
   }
 }
 
-function measurements({ metrics, frames, memory, idle, error, name, round }) {
+function measurements({ metrics, frames, memory, idle, error, name, round, switches }, rss, power) {
   const label = `${name} round ${round + 1}`;
   if (error || memory?.afterClose?.valid !== true) throw new Error(`invalid session for ${label}`);
   if (!Number.isSafeInteger(idle?.matched) || idle.matched < 1 || idle.matched !== idle.processes ||
@@ -56,8 +60,19 @@ function measurements({ metrics, frames, memory, idle, error, name, round }) {
       !Number.isSafeInteger(frames.droppedFrames) || frames.droppedFrames < 0) {
     throw new Error(`invalid 120 Hz frame sample for ${label}`);
   }
+  if (!Array.isArray(switches) || switches.length !== 8 || !switches.every(validAmount)) {
+    throw new Error(`incomplete tab switches for ${label}`);
+  }
   const values = {
     speedometer31: metrics.speedometer31,
+    newTabFcpMs: metrics.newTabFcp,
+    linkClickFcpMs: metrics.linkClickFcp,
+    slowestTabSwitchMs: Math.max(...switches),
+    idleCpuPct: metrics.idleCpuPct,
+    twentyTabsMiB: comparableMemory(memory.twentyTabs, rss.twentyTabs)?.totalMB,
+    afterCloseMiB: comparableMemory(memory.afterClose, rss.afterClose)?.totalMB,
+    worstGapMs: frames.worstGapMs,
+    ...(power ? { powerMw: metrics.powerMw } : {}),
     coldLaunchMs: metrics.windowOnScreen,
     tabSwitchMs: metrics.tabSwitchShown,
     browserRssMb: metrics.browserRssMb,
@@ -65,7 +80,7 @@ function measurements({ metrics, frames, memory, idle, error, name, round }) {
     frameDrop120HzPct: 100 * frames.droppedFrames / (frames.frames + frames.droppedFrames),
   };
   for (const [key, value] of Object.entries(values)) {
-    if (!validAmount(value) || (value === 0 && ["speedometer31", "browserRssMb"].includes(key))) {
+    if (!validAmount(value) || (value === 0 && ["speedometer31", "browserRssMb", "twentyTabsMiB", "afterCloseMiB", "worstGapMs"].includes(key))) {
       throw new Error(`invalid ${key} for ${label}`);
     }
   }
@@ -80,16 +95,30 @@ export function evaluate(run, policy = read(policyFile)) {
       !Number.isSafeInteger(rounds) || rounds < 2 || rounds > 100 || run.samples.length !== 2 * rounds) {
     throw new Error("expected complete Core Browser Vitals with two browsers, Speedometer and at least two rounds");
   }
+  const rss = { twentyTabs: useRssFor(run.samples, "twentyTabs"), afterClose: useRssFor(run.samples, "afterClose") };
   const [control, candidate] = names.map((name) => {
     const samples = run.samples.filter((s) => s.name === name).sort((a, b) => a.round - b.round);
     if (samples.length !== rounds || samples.some((s, i) => s.round !== i)) throw new Error(`missing or duplicate round for ${name}`);
-    return samples.map(measurements);
+    return samples.map((s) => measurements(s, rss, run.options.power));
   });
-  const rows = metrics.map((metric) => {
+  return pairedVerdict(names, control, candidate, policy.ceilings);
+}
+
+export function scoreCapture(capture) {
+  try {
+    return { ...capture, ratchet: evaluate(capture) };
+  } catch (error) {
+    return { ...capture, ratchetError: error.message, warnings: [...capture.warnings, error.message] };
+  }
+}
+
+export function pairedVerdict(names, control, candidate, ceilings) {
+  const rows = Object.keys(control[0]).map((metric) => {
     const lowerIsBetter = metric !== "speedometer31";
     const value = (sample) => sample[metric];
     const { n, delta, ci95 } = pairedBootstrap(control.map(value), candidate.map(value), { lowerIsBetter });
-    const ceiling = policy.ceilings[metric];
+    const ceiling = ceilings[metric];
+    if (!validAmount(ceiling) || n !== control.length || n < 2) throw new Error(`invalid pairs for ${metric}`);
     const regression = (lowerIsBetter ? ci95[0] : -ci95[1]) > ceiling;
     return { metric, n, delta, ci95, ceiling, regression };
   });

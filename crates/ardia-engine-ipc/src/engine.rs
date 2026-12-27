@@ -1,12 +1,11 @@
 use std::io::{self, Read, Write};
 
-use ardia_platform::OsKind;
-
 use crate::epoch::EngineEpoch;
 use crate::frame::{FrameReader, ReadError};
 use crate::message::{Command, EngineMessage, ShellMessage};
 use crate::process::{EPOCH_ENV, EngineChannel, engine_side_channel};
-use crate::surface::SurfaceHandle;
+
+mod platform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServeEnd {
@@ -40,35 +39,10 @@ impl<W: Write> EngineEndpoint<W> {
     fn surface_for(&mut self, tab: u64, width: u32, height: u32, scale_bits: u32) -> EngineMessage {
         let frame_seq = self.next_frame_seq;
         self.next_frame_seq = self.next_frame_seq.saturating_add(1);
-        let context_id = u32::try_from(tab & u64::from(u32::MAX)).unwrap_or(0);
-        let handle = match OsKind::current() {
-            OsKind::Windows => SurfaceHandle::WindowsDxgiHandle {
-                shared_handle: tab,
-                adapter_luid: 0,
-                width,
-                height,
-                scale_bits,
-            },
-            OsKind::Linux => SurfaceHandle::LinuxDmaBuf {
-                fourcc: u32::from_le_bytes(*b"AR24"),
-                modifier: 0,
-                width,
-                height,
-                stride: width.saturating_mul(4),
-                offset: 0,
-                scale_bits,
-            },
-            OsKind::Mac => SurfaceHandle::MacOsCaContext {
-                context_id,
-                width,
-                height,
-                scale_bits,
-            },
-        };
         EngineMessage::Surface {
             tab,
             frame_seq,
-            handle,
+            handle: platform::surface_handle(tab, width, height, scale_bits),
         }
     }
 }

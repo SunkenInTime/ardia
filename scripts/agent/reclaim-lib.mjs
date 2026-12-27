@@ -5,9 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, DEFAULT_IDLE_HOURS, agentFolderRoots, formatGiB, lastUsedMs, measureBlocks, openPaths, withIdleTarget } from "./build-folders-lib.mjs";
+import { freeBytesOn } from "./free-space.mjs";
 import { warmPaths } from "./warm-main-lib.mjs";
 
 const MIN_IDLE_HOURS = 3;
+const WARM_CHECK = "agent-run-warm-check";
+const WARM_CHECK_IDLE_HOURS = 24;
 const HOUR_MS = 3_600_000;
 const ASIDE = /^\.reclaiming-[0-9a-f]{8}-(.+)$/;
 const SLOT = /^agent-run-(cargo-(?:build|check)-\d{1,2})$/;
@@ -105,11 +108,28 @@ function foldersIn(home, wanted, log) {
   });
 }
 
-export function reclaimFolders({ home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now, open = openPaths, measure = measureBlocks, log = console.log } = {}) {
+function allocatedBytesOf(dir) {
+  return Number.parseInt(spawnSync("du", ["-sk", dir], { encoding: "utf8" }).stdout, 10) * 1024;
+}
+
+export function capWarmCheck({ home = os.homedir(), env = process.env, now = Date.now, freeBytes = freeBytesOn, sizeOf = allocatedBytesOf, log = console.log, ...rest } = {}) {
+  const dir = path.join(home, "ardia", "target", WARM_CHECK);
+  if (!fs.existsSync(dir)) return null;
+  const bytes = (name, fallback) => Number(env[name] || fallback) * 1024 ** 3;
+  let why = null;
+  if (now() - lastUsedMs(dir) >= WARM_CHECK_IDLE_HOURS * HOUR_MS) why = `unused for ${WARM_CHECK_IDLE_HOURS} h`;
+  else if (freeBytes(dir) < bytes("ARDIA_WARM_CHECK_FREE_GB", 40)) why = `only ${formatGiB(freeBytes(dir))} is free`;
+  else if (sizeOf(dir) > bytes("ARDIA_WARM_CHECK_MAX_GB", 15)) why = "it is over its size limit";
+  if (!why) return null;
+  log(`build-folders: deleting ${dir}, so the next check there starts cold: ${why}`);
+  return reclaimFolders({ home, env, now, log, idleHours: 0, only: WARM_CHECK, ...rest });
+}
+
+export function reclaimFolders({ only = null, home = os.homedir(), env = process.env, idleHours = DEFAULT_IDLE_HOURS, now = Date.now, open = openPaths, measure = measureBlocks, log = console.log } = {}) {
   const kept = [];
   const keep = (dir, why) => kept.push({ path: dir, why }) && log(`build-folders: kept ${dir}: ${why}`);
   const options = { home, env, open, usedBeforeMs: now() - idleHours * HOUR_MS };
-  for (const dir of foldersIn(home, (name, root) => root.accepts(name), log)) {
+  for (const dir of foldersIn(home, (name, root) => root.accepts(name) && (!only || name === only), log)) {
     if (lastUsedMs(dir) >= options.usedBeforeMs) continue;
     const slot = SLOT.exec(path.basename(dir))?.[1];
     try {
@@ -119,7 +139,7 @@ export function reclaimFolders({ home = os.homedir(), env = process.env, idleHou
       keep(dir, error.message);
     }
   }
-  const asides = foldersIn(home, (name) => ASIDE.test(name), () => {});
+  const asides = foldersIn(home, (name) => ASIDE.test(name) && (!only || ASIDE.exec(name)[1] === only), () => {});
   const sizes = asides.length ? measure(asides) : null;
   const removed = [];
   for (const aside of asides) {

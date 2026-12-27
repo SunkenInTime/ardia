@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { disposableIdentity, idleHoursFrom, moveAside, movedByReclaim, reclaimFolders } from "./reclaim-lib.mjs";
+import { capWarmCheck, disposableIdentity, idleHoursFrom, moveAside, movedByReclaim, reclaimFolders } from "./reclaim-lib.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "reclaim-")));
@@ -248,6 +248,35 @@ test("a root that can't be read is named and skipped, and the other one is still
     fs.chmodSync(unreadable, 0o700);
   }
   assert.ok(lines.some((line) => line.startsWith(`build-folders: skipped ${unreadable}: EACCES`)), lines.join("\n"));
+});
+
+test("the folder of the kept checks goes when it is old, too large or the disk is short, and nothing else goes with it", { skip }, () => {
+  const GIB = 1024 ** 3;
+  const home = fresh();
+  const [kept, slot] = ["agent-run-warm-check", "agent-run-cargo-build-1"].map((name) => path.join(home, "ardia", "target", name));
+  marked(slot);
+  const cap = (options) => {
+    if (!exists(kept)) marked(kept);
+    const lines = [];
+    capWarmCheck({ home, env: {}, now: () => Date.now() + 60_000, open: () => [], freeBytes: () => 100 * GIB, sizeOf: () => 3 * GIB, log: (line) => lines.push(line), ...options });
+    return [exists(kept), lines.join("\n")];
+  };
+  assert.deepEqual(cap({}), [true, ""]);
+  assert.deepEqual(cap({ now: () => Date.now() + 23 * 3_600_000 }), [true, ""]);
+  for (const [options, why] of [
+    [{ now: () => Date.now() + 25 * 3_600_000 }, /unused for 24 h/],
+    [{ freeBytes: () => 39 * GIB }, /only 39\.0 GiB is free/],
+    [{ sizeOf: () => 16 * GIB }, /over its size limit/],
+    [{ sizeOf: () => 3 * GIB, env: { ARDIA_WARM_CHECK_MAX_GB: "2" } }, /over its size limit/],
+  ]) {
+    const [stays, said] = cap(options);
+    assert.equal(stays, false, String(why));
+    assert.match(said, why);
+  }
+  const busy = cap({ freeBytes: () => 0, open: () => [path.join(kept, "debug", "build", "ui", "out")] });
+  assert.equal(busy[0], true, "a check that uses it keeps it");
+  assert.ok(exists(slot));
+  assert.equal(capWarmCheck({ home: fresh() }), null);
 });
 
 test("the idle limit is 6 h, never under 3, and 0 in the environment turns the sweep off", () => {

@@ -242,7 +242,8 @@ impl AppCoordinator {
             let call = engine.call_service(
                 "ac_search_suggest",
                 &folder,
-                &json!({ "url": request.url(), "id": id }).to_string(),
+                &json!({ "url": request.url(), "id": id, "cookies": request.sends_cookies() })
+                    .to_string(),
             );
             let finished = {
                 let dropped = answer.cancellation();

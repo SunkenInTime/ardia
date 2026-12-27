@@ -23,7 +23,8 @@ export const KEYRING_SESSION = fileURLToPath(new URL("./keyring-session", import
 export const SETTINGS_SPOTS = { search: [100, 25], firstResult: [100, 75], turnOn: [829, 586], kitClose: [573, 446], connect: [673, 586], showCode: [334, 352] };
 export const CANCEL_AT = { x: 0.61, y: 0.82 };
 export const CHKPWD_PATHS = ["/usr/sbin/unix_chkpwd", "/sbin/unix_chkpwd", "/usr/bin/unix_chkpwd", "/run/wrappers/bin/unix_chkpwd"];
-export const FIELD_BOX = { x: 0.08, y: 0.44, width: 0.84, height: 0.15 };
+export const FIELD_SHARE = 0.8;
+export const COLUMNS_PER_CHARACTER = 2;
 export const CODE_BOX = { x: 241, y: 259, width: 188, height: 188 };
 export const OWNER_CHECK = /\[sync\] device owner check[^\n]*/g;
 export const ENGINE_ANSWER = /the engine answered (\w+)/;
@@ -149,17 +150,41 @@ export function codeDrawn({ width, pixels }, origin) {
   return bright / area > 0.15 && dark / area > 0.15;
 }
 
-export function fieldChanges(before, after, window) {
+export function findField({ width, pixels }, window) {
+  const at = (x, y) => (y * width + x) * 3;
+  const apart = (a, b) => Math.max(...[0, 1, 2].map((channel) => Math.abs(pixels[a + channel] - pixels[b + channel])));
+  const right = window.x + window.width;
+  const rows = [];
+  for (let y = window.y; y < window.y + window.height; y += 1) {
+    for (let start = window.x, x = start + 1; x <= right; x += 1) {
+      if (x < right && apart(at(start, y), at(x, y)) === 0) continue;
+      if (x - start >= window.width * FIELD_SHARE && x - start < window.width && apart(at(start, y), at(window.x, y)) > 3) rows.push({ y, x: start, width: x - start });
+      start = x;
+    }
+  }
+  if (rows.length < 3) return null;
+  const x = Math.min(...rows.map((row) => row.x));
+  return { x, y: rows[0].y, width: Math.max(...rows.map((row) => row.x + row.width)) - x, height: rows.at(-1).y - rows[0].y + 1 };
+}
+
+export const middleOf = ({ x, y, width, height }) => ({ x: x + Math.round(width / 2), y: y + Math.round(height / 2) });
+
+export function columnsTyped(before, after, field) {
   let changed = 0;
-  const left = window.x + Math.round(window.width * FIELD_BOX.x);
-  const top = window.y + Math.round(window.height * FIELD_BOX.y);
-  for (let y = top; y < top + Math.round(window.height * FIELD_BOX.height); y += 1) {
-    for (let x = left; x < left + Math.round(window.width * FIELD_BOX.width); x += 1) {
+  for (let x = field.x; x < field.x + field.width; x += 1) {
+    for (let y = field.y; y < field.y + field.height; y += 1) {
       const at = (y * before.width + x) * 3;
-      if ([0, 1, 2].some((channel) => Math.abs(before.pixels[at + channel] - after.pixels[at + channel]) > 40)) changed += 1;
+      if (![0, 1, 2].some((channel) => Math.abs(before.pixels[at + channel] - after.pixels[at + channel]) > 40)) continue;
+      changed += 1;
+      break;
     }
   }
   return changed;
+}
+
+export function typingProblem(text, columns) {
+  const wanted = text.length * COLUMNS_PER_CHARACTER;
+  return columns < wanted ? `the typed password never reached the field (${columns} columns of it changed, not the ${wanted} that ${text.length} characters need)` : null;
 }
 
 export function noWindow(newChecks) {
@@ -306,6 +331,13 @@ export async function runCheck(options, env = process.env) {
         const dialog = () => viewableWindow(xwininfo(display, ["-name", CONFIRM_TITLE]));
         const checks = () => output.match(OWNER_CHECK) ?? [];
         const answers = () => checks().map((line) => ENGINE_ANSWER.exec(line)?.[1]).filter(Boolean);
+        const clickField = async (window) => {
+          const field = await until(Date.now() + WAIT_MS, () => findField(captureX11Frame(display, framePath), window) ?? (dialog()?.id === window.id ? null : "gone"), alive);
+          if (!field) throw new Error(`"${CONFIRM_TITLE}" shows no password field (see the last capture)`);
+          if (field === "gone") return null;
+          clickX11(display, middleOf(field), 1);
+          return field;
+        };
         const type = (text) => [...text].forEach((key) => keysX11(display, key));
         const drawn = (label) => {
           const origin = settingsOrigin(xwininfo(display, ["-root", "-tree"]));
@@ -338,15 +370,14 @@ export async function runCheck(options, env = process.env) {
           const window = await until(Date.now() + WAIT_MS, () => dialog() ?? (checks().length > before ? "answered" : null), alive);
           capture(`${label}-asked`);
           if (!window || window === "answered") throw new Error(noWindow(checks().slice(before)));
-          clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
-          return { answered, window };
+          return { answered, window, field: await clickField(window) };
         };
         const failIfDropped = async (answered, label, secondDialog) => {
           if (!questionDropped({ checks: checks(), answers: answers(), answered })) return;
           const asked = await sawSecondDialog(secondDialog, (probe) => until(Date.now() + WAIT_MS, probe, alive));
           const left = dialog();
           if (left) {
-            clickX11(display, { x: left.x + Math.round(left.width / 2), y: left.y + Math.round(left.height * 0.55) }, 1);
+            await clickField(left);
             keysX11(display, "Escape");
             if (!(await until(Date.now() + WAIT_MS, () => !dialog(), alive))) throw new Error(`${label}: "${CONFIRM_TITLE}" stayed open over the code`);
           }
@@ -367,12 +398,12 @@ export async function runCheck(options, env = process.env) {
           const held = Math.round((Date.now() - started) / 1000);
           if (answers().length > answered) throw new Error(`${label}: nobody answered the open question, but after ${held} s the engine answered ${answers()[answered]}`);
           if (dialog()?.id !== window.id) throw new Error(`${label}: the open question closed by itself within ${held} s`);
-          clickX11(display, { x: window.x + Math.round(window.width / 2), y: window.y + Math.round(window.height * 0.55) }, 1);
+          await clickField(window);
           return `; the question stayed open and unanswered for ${held} s first`;
         };
 
         try {
-          await step({ display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages, framePath });
+          await step({ display, alive, call, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages, framePath, clickField });
         } catch (error) {
           const gap = gapLine(error, allowGap);
           if (!gap) throw error;
@@ -389,18 +420,21 @@ export async function runCheck(options, env = process.env) {
     const { results: launchResults, failures } = await runReauthLaunches({
       hasLogin: Boolean(login),
       runFirst: (firstResults, onDisplayBound) =>
-        withLaunch(1, firstResults, onDisplayBound, async ({ display, alive, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages, framePath }) => {
-          let { answered, window } = await ask("cancel");
+        withLaunch(1, firstResults, onDisplayBound, async ({ display, alive, capture, dialog, answers, type, ask, settle, failIfDropped, outlivePages, framePath, clickField }) => {
+          let { answered, window, field } = await ask("cancel");
           clickX11(display, { x: window.x + Math.round(window.width * CANCEL_AT.x), y: window.y + Math.round(window.height * CANCEL_AT.y) }, 1);
           await settle(answered, "cancel", "Denied");
           firstResults.push(`PASS  cancel: "${CONFIRM_TITLE}" opened; its Cancel button closed it, the engine answered Denied, no code drawn`);
 
-          ({ answered, window } = await ask("wrong-password"));
+          ({ answered, window, field } = await ask("wrong-password"));
           const empty = captureX11Frame(display, framePath);
-          type(`wrong${randomBytes(6).toString("hex")}`);
+          const wrong = `wrong${randomBytes(6).toString("hex")}`;
+          type(wrong);
           await sleep(500);
-          const typed = fieldChanges(empty, capture("wrong-password-typed"), window);
-          if (typed < 200) throw new Error(`wrong-password: the typed password never reached the field (${typed} pixels changed)`);
+          const typed = capture("wrong-password-typed");
+          const columns = field ? columnsTyped(empty, typed, field) : 0;
+          const problem = typingProblem(wrong, columns);
+          if (field && problem) throw new Error(`wrong-password: ${problem}`);
           keysX11(display, "Return");
           const again = await until(Date.now() + WAIT_MS, askedAgain({ answers, answered, dialog, window }), alive);
           capture("wrong-password-checked");
@@ -408,12 +442,13 @@ export async function runCheck(options, env = process.env) {
             const found = dialog();
             return found?.id && found.id !== window.id;
           });
+          if (problem) throw new Error(`wrong-password: "${CONFIRM_TITLE}" closed before anything was typed, so ${problem}`);
           if (!again || again === "answered") throw new Error(`wrong-password: "${CONFIRM_TITLE}" didn't ask again (the engine answered ${answers()[answered] ?? "nothing"})`);
           const outlived = await outlivePages(answered, "wrong-password", again);
-          clickX11(display, { x: again.x + Math.round(again.width / 2), y: again.y + Math.round(again.height * 0.55) }, 1);
+          await clickField(again);
           keysX11(display, "Escape");
           await settle(answered, "wrong-password", "Denied", () => again);
-          firstResults.push(`PASS  wrong-password: typing drew ${typed} pixels in the field, Enter made the window ask again, Escape then answered Denied, no code drawn${outlived}`);
+          firstResults.push(`PASS  wrong-password: typing changed ${columns} columns of the field, Enter made the window ask again, Escape then answered Denied, no code drawn${outlived}`);
         }),
       runSecond: (secondResults) =>
         withLaunch(2, secondResults, null, async ({ display, type, ask, settle, outlivePages }) => {

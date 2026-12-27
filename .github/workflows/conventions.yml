@@ -83,6 +83,7 @@ jobs:
           node --no-warnings --test --test-concurrency=4 \
             apps/browser/src/conventions.test.mjs \
             apps/iphone/scripts/release-parity.test.mjs \
+            scripts/code-map.test.mjs \
             scripts/design-tokens-check.test.mjs \
             scripts/parity-check.test.mjs \
             scripts/telemetry-schema-check.test.mjs \
@@ -103,6 +104,16 @@ jobs:
           [ "$lock_rc" -eq 0 ] || exit "$lock_rc"
           [ "$design_rc" -eq 0 ] || exit "$design_rc"
           exit "$test_rc"
+      - name: Every Chromium patch has a lifecycle class and a docs row
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/engine/tests/test_patch_lifecycle_check.py
+          python3 -IB scripts/engine/patch-lifecycle-check.py ${BASE:+--base "$BASE"}
+          python3 -IB engine/patches/build/tests/test_patch_docs.py
       - name: Service, dashboard and plugin tests
         if: ${{ !cancelled() }}
         timeout-minutes: 5

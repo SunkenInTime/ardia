@@ -451,7 +451,8 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   regular profile with no adoption id reads the history the engine kept for its key (`Ardia Tab History/<hex key>`)
   on a background thread and recreates the tab from it when the file is version 1, its URL or virtual URL is the
   tab's (fragment aside) and its generation is the profile's (`ac_tab_history_generation`, else the
-  `Ardia Tab History Cleared` marker), as macOS's `RestoreSavedHistory` does; otherwise the URL loads. Private
+  `Ardia Tab History Cleared` marker), as macOS's `RestoreSavedHistory` does; otherwise the URL loads. A line break
+  at the marker's end means that files from before the last clear may be left (#17669); readers trim it. Private
   profiles, temporary views and user navigations never read it (`ac_linux_saved_history.cc`, Chrome glue in
   `ac_linux_saved_history_engine.cc`). Test: `engine/ardiacore-linux/tests/test_saved_history.py`. As macOS's
   `loadURL:` does, the shell drops the first `loadUrl` of the URL a tab was created with when it comes within 2 s
@@ -2115,7 +2116,10 @@ longer reached from the GPUI app.
   (106), a held web lock (107) and an IndexedDB lock another page waits for (108). The app host passes it as the `kept_awake` hook, so it covers
   `sleepIfHidden` and `sleepIfUnused`. Sleep Tab from the menu still overrides these, except for a page with a WebRTC call, which it refuses. A live connection counts for as
   long as the page stays open, also after it closed. Uploads, event streams and long fetches have no signal yet
-  (#2050), and Chrome's own timer doesn't ask yet (#12657). Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
+  (#2050), and a closed WebSocket still counts (#10084). Chrome's own discards ask the same check through
+  `chromium-embedder-discard-veto.patch` (`AskBeforeLinuxDiscards`), and Memory Saver's timer asks again within 10
+  minutes. On Linux that timer is the only one that runs by itself: Chrome's low-memory signal is off by default, and
+  the app turns off the memory check on frozen pages. An extension's `tabs.discard` never asks. Test: `engine/ardiacore-linux/tests/test_kept_awake.py`.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
 
@@ -2219,20 +2223,26 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     any other instead of waiting for an opener to save it.
 - **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
   help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
-  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  adds a registry (`ardia_app_windows`) that `ac_desktop_extension_windows.cc`, shared with the Windows host, turns on
+  at start.
   - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
     first, and the active tab is the one on screen.
   - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
-    `extensionWindowClosing` before a whole window closes. The registry turns the differences into Chrome's tab and
+    `extensionWindowClosing` before a whole window closes, also when Ardia quits. The registry turns the differences into Chrome's tab and
     window events in Firefox's order.
   - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
     as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
-    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    never listed there and answers once extensions have been told that the window's last tab and then the window are
+    gone. A page that takes longer than the 3 s doesn't turn that into an error. A request the app refuses fails with the
     app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
+  - `windows.create` answers once the tabs it opened have an engine tab, so the answer lists them. A tab that never
+    gets one, or a window that never gets the focus or the state asked for, holds the answer for 2 s, and then it lists
+    what exists. Pages Ardia draws itself, such as New Tab, aren't waited for, so their tab is usually missing from
+    the answer.
   - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
     on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the
     app's snapshot, about 100 ms after a resize. `windows.onBoundsChanged` isn't sent.
-  - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
+  - Bounds requests are refused. `tabs.update({active: true})` switches the app's tab (`chromium-extension-tab-activation.patch`, shared with Windows).
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.

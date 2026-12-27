@@ -2,7 +2,8 @@ use std::net::TcpStream;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-use super::{Outbox, Outgoing, wait_outgoing_slice};
+use super::outgoing_wait::wait_outgoing_slice;
+use super::{Outbox, Outgoing};
 
 pub(super) struct Readiness;
 

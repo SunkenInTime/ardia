@@ -129,7 +129,7 @@ async function cli(argv) {
   }
   const repo = fileURLToPath(new URL("../../", import.meta.url));
   if (!options.main) {
-    const fetched = spawnSync("git", ["fetch", "--quiet", options.remote, `+refs/heads/main:refs/remotes/${options.remote}/main`], { cwd: repo, stdio: "inherit" });
+    const fetched = spawnSync("bash", ["scripts/lib/git-fetch", "--quiet", options.remote, `+refs/heads/main:refs/remotes/${options.remote}/main`], { cwd: repo, stdio: "inherit" });
     if (fetched.status !== 0) throw new Error(`couldn't fetch ${options.remote} main, so there is no current main to test against`);
   }
   return mergeCheck({ repo, commit: options.commit, main: options.main || `refs/remotes/${options.remote}/main`, runTests: runNodeTests(options.jobs) });

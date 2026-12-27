@@ -53,14 +53,23 @@ class DownloadedNameTest {
         override fun getType(uri: Uri): String? = null
     }
 
-    private fun savedAs(renamesTo: String?): String {
+    private fun savedAs(renamesTo: String?): String = saved(renamesTo).fileName
+
+    private fun saved(renamesTo: String?, headers: Map<String, List<String>> = mapOf("content-length" to listOf("5")), announced: Long = 5): DownloadOutcome.Finished {
         val media = Robolectric.buildContentProvider(RenamingMedia::class.java).create("media").get()
         media.renamesTo = renamesTo
         val downloads = SystemDownloads(RuntimeEnvironment.getApplication(), freeSpace = { Long.MAX_VALUE / 2 })
-        val source = DownloadSource { DownloadResponse(200, mapOf("content-length" to listOf("5")), "hello".byteInputStream()) }
-        downloads.start(PageDownload("blob:https://shop.example/1", "microg.apk", null, 5, null, null, null, isPrivate = false, source = source))
+        val source = DownloadSource { DownloadResponse(200, headers, "hello".byteInputStream()) }
+        downloads.start(PageDownload("blob:https://shop.example/1", "microg.apk", null, announced, null, null, null, isPrivate = false, source = source))
         val outcome = runBlocking { withTimeout(30_000) { downloads.outcomes.first() } }
-        return (outcome as DownloadOutcome.Finished).fileName
+        return outcome as DownloadOutcome.Finished
+    }
+
+    @Test
+    fun aDownloadSaysHowLongItsFileIsWhateverTheServerSaid() {
+        assertEquals(5L, saved("microg.apk").bytes)
+        assertEquals(5L, saved("microg.apk", headers = emptyMap(), announced = 0).bytes)
+        assertEquals(5L, saved("microg.apk", headers = emptyMap(), announced = 900).bytes)
     }
 
     @Test

@@ -160,6 +160,7 @@ fn a_completion_the_host_has_given_up_on_is_dropped() {
         awaits: None,
         from: None,
         awaits_focus: true,
+        created: None,
         noted: now - age,
     };
     assert!(!pending(std::time::Duration::from_secs(1)).expired(now));

@@ -29,12 +29,23 @@ pub(super) struct PendingMenu {
 }
 
 impl Shell {
-    fn menu_idle(&mut self, key: &MenuSyncKey, cx: &App) -> bool {
+    fn menu_idle(
+        &mut self,
+        key: &MenuSyncKey,
+        state: &ardia_state::BrowserState,
+        cx: &App,
+    ) -> bool {
+        if self
+            .menus
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.tab == key.active_tab && !pending.timer.is_terminated())
+            || self.menu_waits_for_pager(key, state, cx)
+        {
+            return false;
+        }
         let switching = match &mut self.menus.pending {
             Some(pending) if pending.tab == key.active_tab => {
-                if !pending.timer.is_terminated() {
-                    return false;
-                }
                 let Some(left) = ardia_ui::window::hover_hold::dock_slides_left() else {
                     return true;
                 };
@@ -65,8 +76,7 @@ impl Shell {
     ) -> bool {
         if !state.window_order.iter().any(|window| {
             ardia_ui::sidebar::pager::paging(window.as_str())
-                && crate::host_window::geometry(&self.coordinator, window)
-                    .is_some_and(|frame| frame.is_visible_on_screen() && frame.is_shown_on_screen())
+                && crate::host_window::is_shown_on_screen(&self.coordinator, window)
         }) {
             return false;
         }
@@ -280,7 +290,7 @@ impl Shell {
         if self.mode == ShellMode::Hosted
             && (self.menus.signature.is_some() || self.presented_browser)
             && !window_changed
-            && (self.menu_waits_for_pager(&key, &state, cx) || !self.menu_idle(&key, cx))
+            && !self.menu_idle(&key, &state, cx)
         {
             self.menus.deferred = true;
             return;

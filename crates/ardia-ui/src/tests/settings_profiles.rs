@@ -336,9 +336,9 @@ const MORE_THAN_THE_TRAY_FITS: [&str; 7] = [
 fn draw_requested_frames(handle: WindowHandle<SettingsWindowView>, v: &mut VisualTestContext) {
     for _ in 0..12 {
         v.run_until_parked();
-        let ran = handle
-            .update(v, |_, window, cx| window.simulate_next_frame(cx))
-            .expect("open");
+        let ran = v.in_window(handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx)
+        });
         if ran == 0 {
             break;
         }

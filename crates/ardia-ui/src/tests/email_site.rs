@@ -1,7 +1,7 @@
 use ardia_state::omnibox::suggest::Suggestion;
 use gpui::{ClipboardItem, TestAppContext};
 
-use super::support::Browser;
+use super::support::{Browser, profile_of};
 use crate::mock::HostCall;
 use crate::omnibox::labels::{destination_label, suggestion_labels};
 
@@ -30,7 +30,10 @@ fn a_pasted_custom_domain_email_keeps_its_text_and_enter_opens_the_site(cx: &mut
     let browser = Browser::open(cx);
     let tab = browser.active();
     paste_into_the_bar(&browser, cx, EMAIL);
-    let engine = browser.state().default_search_engine().name;
+    let engine = browser
+        .state()
+        .default_search_engine(&profile_of(&browser))
+        .name;
     let (field, completion, rows) = browser.view(cx, |view| {
         (
             view.panel.field_text(),

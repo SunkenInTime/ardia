@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { earlierRuns as earlierRunsOf, jobFingerprints, lookUp, newest, notice, orRunEverything, passed, queryFor, saveOutputs } from "./check-reuse.mjs";
 export { MAX_AGE_MS, queryFor } from "./check-reuse.mjs";
 
-const SOURCE = { workflow: "GPUI", scopeJob: "GPUI test scope", title: "GPUI job scopes" };
+const SOURCE = { workflow: "GPUI", workflowPath: ".github/workflows/gpui.yml", scopeJob: "GPUI test scope", title: "GPUI job scopes" };
 const VERDICT = "GPUI crates";
 
 const LINT_READS = ["full", "main_lint_crates_csv"];
@@ -14,6 +14,7 @@ export const JOBS = {
     checks: ["GPUI Linux (x64) build", "GPUI Linux shards"],
     reads: ["full", "linux_crates_csv", "linux_shards", "linux_unify_crates_csv", "linux_visual", "run_linux_os", "run_linux_portable"],
   },
+  engine_smoke: { checks: ["GPUI engine smoke (Linux)", "GPUI engine smoke (Windows)"], reads: ["run_engine_smoke"] },
   macos: {
     checks: ["GPUI macOS (native)"],
     reads: ["full", "macos_all_tests", "macos_attached", "macos_crates_csv", "macos_unify_crates_csv", "macos_visual", "run_linux_portable", "run_macos"],

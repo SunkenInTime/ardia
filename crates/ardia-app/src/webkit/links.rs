@@ -14,9 +14,9 @@ use crate::links::{LinkOptions, existing_tab};
 use crate::new_tab_links::{LinkRoute, click_keys, leaves_site, route};
 use crate::peek_links::{
     KEY_OPTION, KEY_SHIFT, LinkAction, MouseUp, last_mouse_up, link_action, link_keys,
-    peek_test_hooks, peeks_other_sites, spend_mouse_up, web_url,
+    peek_test_hooks, peeks_other_sites, spend_mouse_up, spend_mouse_up_of, web_url,
 };
-use crate::webkit::page;
+use crate::webkit::{NewTabClick, page};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkClick {
@@ -61,9 +61,11 @@ fn split_has_room(state: &BrowserState, window: &BrowserWindow) -> bool {
     })
 }
 
-pub fn new_tab_click(held: u8, now: Instant) -> Option<u8> {
+pub fn new_tab_click(held: u8, now: Instant) -> Option<NewTabClick> {
     let mouse = last_mouse_up();
-    mouse_click(held, &mouse, since_input(now), now, peek_test_hooks())
+    let keys = mouse_click(held, &mouse, since_input(now), now, peek_test_hooks())?;
+    let seq = mouse.seq;
+    Some(NewTabClick { keys, seq })
 }
 
 fn mouse_click(
@@ -136,18 +138,21 @@ impl AppCoordinator {
         held: &str,
         url: String,
         background: bool,
-        click: Option<u8>,
+        click: Option<NewTabClick>,
     ) {
-        let route = popup_route(&self.store().snapshot(), opener, &url, background, click);
+        let (keys, click) = (click.map(|c| c.keys), click.map(|c| c.seq));
+        let route = popup_route(&self.store().snapshot(), opener, &url, background, keys);
         match route {
-            LinkRoute::Peek if page::holds(held) => self.peek_webkit_popup(opener, held, url),
+            LinkRoute::Peek if page::holds(held) => {
+                self.peek_webkit_popup(opener, held, url, click)
+            }
             LinkRoute::LittleArdia if page::holds(held) => {
-                self.little_ardia_takes_webkit_popup(opener, held, url)
+                self.little_ardia_takes_webkit_popup(opener, held, url, click)
             }
             LinkRoute::TryExisting
                 if page::holds(held) && self.shows_existing_tab(opener, &url) =>
             {
-                spend_mouse_up();
+                spend_mouse_up_of(click);
                 page::drop_held(held);
             }
             LinkRoute::InPlace => {
@@ -182,7 +187,13 @@ impl AppCoordinator {
         .is_some_and(|target| self.activate_link_tab(target))
     }
 
-    fn little_ardia_takes_webkit_popup(&self, opener: &Tab, held: &str, url: String) {
+    fn little_ardia_takes_webkit_popup(
+        &self,
+        opener: &Tab,
+        held: &str,
+        url: String,
+        click: Option<u64>,
+    ) {
         let opened = self.dispatch_quietly(Action::OpenWindow {
             kind: WindowKind::LittleArdia,
             profile: Some(opener.profile_id.clone()),
@@ -193,7 +204,7 @@ impl AppCoordinator {
             page::drop_held(held);
             return;
         };
-        spend_mouse_up();
+        spend_mouse_up_of(click);
         self.give_opener_container(&tab, Some(&opener.id));
         self.dispatch_quietly(Action::UpdatePage {
             tab: tab.clone(),
@@ -206,7 +217,7 @@ impl AppCoordinator {
         self.give_held_page(&tab, held, &url);
     }
 
-    fn peek_webkit_popup(&self, opener: &Tab, held: &str, url: String) {
+    fn peek_webkit_popup(&self, opener: &Tab, held: &str, url: String, click: Option<u64>) {
         let opened = self.dispatch_quietly(Action::OpenPeek {
             window: opener.window_id.clone(),
             url: url.clone(),
@@ -216,7 +227,7 @@ impl AppCoordinator {
             page::drop_held(held);
             return;
         };
-        spend_mouse_up();
+        spend_mouse_up_of(click);
         self.bridge.lock().set_link_peek(&peek, Instant::now());
         self.note_page_made_tab(&peek, PageEngine::Webkit);
         self.give_held_page(&peek, held, &url);
@@ -387,7 +398,7 @@ mod tests {
         let page = Page::in_window(WindowKind::Main);
         let clicked = Instant::now();
         crate::peek_links::note_mouse_up(KEY_SHIFT, clicked);
-        let taken = new_tab_click(KEY_SHIFT, clicked);
+        let taken = new_tab_click(KEY_SHIFT, clicked).map(|click| click.keys);
         assert_eq!(taken, Some(KEY_SHIFT));
         crate::link_clicks::note_input(clicked + Duration::from_millis(5));
         assert_eq!(page.popup(false, taken), LinkRoute::Peek);
@@ -499,7 +510,8 @@ mod tests {
             popup_route(&state, &opener.tab, OTHER, false, Some(0)),
             LinkRoute::TryExisting
         );
-        app.adopt_webkit_popup(&opener.tab, "held-gone", OTHER.into(), false, Some(0));
+        let click = Some(NewTabClick { keys: 0, seq: 0 });
+        app.adopt_webkit_popup(&opener.tab, "held-gone", OTHER.into(), false, click);
         let state = app.store().snapshot();
         assert_eq!(state.tabs.len(), before);
         assert_eq!(
@@ -531,7 +543,7 @@ mod tests {
             popup_route(&state, &opener.tab, OTHER, false, Some(0)),
             LinkRoute::LittleArdia
         );
-        app.little_ardia_takes_webkit_popup(&opener.tab, "held-nowhere", OTHER.into());
+        app.little_ardia_takes_webkit_popup(&opener.tab, "held-nowhere", OTHER.into(), None);
         let state = app.store().snapshot();
         let little: Vec<_> = state
             .tabs
@@ -546,6 +558,65 @@ mod tests {
         assert_eq!(little[0].url, OTHER);
         assert_eq!(little[0].profile_id, opener.tab.profile_id);
         assert_eq!(little[0].page.made_by, Some(PageEngine::Webkit));
+    }
+
+    type Taker = fn(&AppCoordinator, &Tab, &str, String, Option<u64>);
+
+    const TAKERS: [(&str, Taker); 2] = [
+        (
+            "littleArdia",
+            AppCoordinator::little_ardia_takes_webkit_popup,
+        ),
+        ("peek", AppCoordinator::peek_webkit_popup),
+    ];
+
+    #[test]
+    fn a_click_made_while_the_link_before_it_opens_keeps_its_keys() {
+        let mut lost = Vec::new();
+        for (opens_in, taker) in TAKERS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let _offering = crate::race_lab::offer_webkit();
+            let opener = opener("newTabLinksOpenIn", opens_in);
+            let first = Instant::now();
+            crate::peek_links::note_mouse_up(0, first);
+            let click = new_tab_click(0, first);
+            assert_eq!(click.map(|click| click.keys), Some(0));
+            let second = first + Duration::from_millis(5);
+            crate::peek_links::note_mouse_down();
+            crate::peek_links::note_mouse_up(KEY_SHIFT, second);
+            let app = &opener.world.app;
+            let seq = click.map(|click| click.seq);
+            taker(app, &opener.tab, "held-nowhere", OTHER.into(), seq);
+            let kept = new_tab_click(0, second).map(|click| click.keys);
+            if kept != Some(KEY_SHIFT) {
+                lost.push((opens_in, kept));
+            }
+        }
+        assert!(lost.is_empty(), "{lost:?}");
+    }
+
+    #[test]
+    fn one_click_that_opens_two_links_is_used_up_by_the_first() {
+        for (opens_in, taker) in TAKERS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let _offering = crate::race_lab::offer_webkit();
+            let opener = opener("newTabLinksOpenIn", opens_in);
+            let app = &opener.world.app;
+            let clicked = Instant::now();
+            crate::peek_links::note_mouse_up(0, clicked);
+            let [one, two] = [(); 2].map(|()| new_tab_click(0, clicked));
+            assert!(one.is_some() && one == two, "{opens_in}: one click");
+            for click in [one, two] {
+                let state = app.store().snapshot();
+                let keys = click.map(|click| click.keys);
+                let route = popup_route(&state, &opener.tab, OTHER, false, keys);
+                assert_ne!(route, LinkRoute::Tab, "{opens_in}");
+                let seq = click.map(|click| click.seq);
+                taker(app, &opener.tab, "held-nowhere", OTHER.into(), seq);
+                let later = new_tab_click(0, clicked);
+                assert_eq!(later, None, "{opens_in}: a later link finds no click");
+            }
+        }
     }
 
     struct Clicked {

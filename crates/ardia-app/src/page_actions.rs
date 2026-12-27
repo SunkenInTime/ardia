@@ -157,19 +157,12 @@ impl AppCoordinator {
 
     fn open_in_app(&self, tab: &TabId) -> Result<(), String> {
         let reparented = match (self.engine(), self.engine_tab(tab)) {
-            (Some(engine), Some(engine_tab)) => {
-                self.bridge.lock().reparenting_tabs.insert(engine_tab);
-                let answer = engine.tab_action(
-                    engine_tab,
-                    TabAction::ExecuteChromeCommand {
-                        command: IDC_OPEN_IN_PWA_WINDOW,
-                    },
-                );
-                if !matches!(answer, Ok(true)) {
-                    self.bridge.lock().reparenting_tabs.remove(&engine_tab);
-                }
-                answer
-            }
+            (Some(engine), Some(engine_tab)) => engine.tab_action(
+                engine_tab,
+                TabAction::ExecuteChromeCommand {
+                    command: IDC_OPEN_IN_PWA_WINDOW,
+                },
+            ),
             _ => Ok(false),
         };
         match reparented {
@@ -180,8 +173,10 @@ impl AppCoordinator {
         let app = self
             .installed_app_for(tab)
             .ok_or("the page isn't an installed app")?;
+        let state = self.store.snapshot();
+        let url = state.tab(tab.as_str()).map_or("", |page| page.url.as_ref());
         let failed_tab = tab.clone();
-        if self.open_installed_app(&app, move |c| {
+        if self.open_installed_app(&app, url, move |c| {
             c.show_page_command_toast(&failed_tab, OPEN_IN_APP_FAILED, ToastKind::Error)
         }) {
             Ok(())

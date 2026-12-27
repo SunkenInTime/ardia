@@ -17,6 +17,8 @@ pub(crate) mod popup_host;
 #[cfg(feature = "wayland")]
 pub(crate) mod wayland_connection;
 #[cfg(feature = "wayland")]
+pub(crate) mod wayland_resent_keys;
+#[cfg(feature = "wayland")]
 pub(crate) mod wayland_viewport;
 #[cfg(feature = "wayland")]
 pub(crate) mod wayland_wheel;

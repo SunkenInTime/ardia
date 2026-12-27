@@ -2,7 +2,7 @@ id: os-split-outside-adapter
 language: rust
 severity: error
 message: "an OS switch in shared code forks business logic per OS: Linux and Windows drift from macOS and silently lose the feature"
-note: "Keep one shared implementation. If the OS needs its own system call or file format, put that in a platform/{macos,linux,windows}.rs file chosen by #[cfg_attr(target_os = ..., path = ...)] on a mod. For wording and what to offer, ask a named capability in ardia-platform, ardia_state::platform or platform_copy. See 'Adding a feature once' in .agents/guides/architecture.md. Existing switches are held in tools/lint-rules/ratchet.txt, each marked native or history, and only shrink."
+note: "Keep one shared implementation. If the OS needs its own system call or file format, put that in a platform/{macos,linux,windows}.rs file chosen by #[cfg_attr(target_os = ..., path = ...)] on a mod. For wording and what to offer, ask a named capability in ardia-platform, ardia_state::platform or platform_copy. See 'Adding a feature once' in .agents/guides/architecture.md. Existing switches are held in tools/lint-rules/ratchet/os-split-outside-adapter, each marked native or history, and only shrink."
 files:
   - crates/**/*.rs
 ignores:

@@ -220,7 +220,7 @@ impl Companion {
         host: &dyn Host,
         now: Millis,
     ) -> Result<CycleOutput, CompanionError> {
-        let now = input.now.unwrap_or(now);
+        let (now, passed) = (input.now.unwrap_or(now), host.passed_ms());
         let c = self.state_mut()?;
         let history_removed = removals_of(c);
         let visits_due = due_of(c);
@@ -244,6 +244,7 @@ impl Companion {
             clock: clock::clock(&c.device, c.clock.as_deref(), now),
             device: c.device.clone(),
             now,
+            passed,
             retiring: input.retiring,
             published: 0,
             changed: 0,

@@ -223,8 +223,10 @@ impl Tx<'_> {
             return Ok(());
         }
         let now = self.now;
-        self.history_mut(&profile)
-            .record_visit(&url, &title, favicon.as_deref(), now);
+        let (histories, engine) = self.history_mut(&profile);
+        histories.edit(engine, |history| {
+            history.record_visit(&url, &title, favicon.as_deref(), now)
+        });
         Ok(())
     }
 
@@ -251,8 +253,10 @@ impl Tx<'_> {
         if !differs {
             return Ok(());
         }
-        self.history_mut(&profile)
-            .update_visit_metadata(&url, &title, favicon.as_deref());
+        let (histories, engine) = self.history_mut(&profile);
+        histories.edit(engine, |history| {
+            history.update_visit_metadata(&url, &title, favicon.as_deref())
+        });
         Ok(())
     }
 
@@ -262,7 +266,8 @@ impl Tx<'_> {
         url: String,
     ) -> Result<(), ActionError> {
         self.forget_closed(&profile, Removed::Pages(std::slice::from_ref(&url)));
-        self.history_mut(&profile).remove(&url);
+        let (histories, engine) = self.history_mut(&profile);
+        histories.forget(engine, |history| history.remove(&url));
         super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);
         self.edit_typed_redirects(&profile, |list, engine| {
             list.remove_urls(engine, std::slice::from_ref(&url))
@@ -290,10 +295,12 @@ impl Tx<'_> {
         profile: ProfileId,
         urls: Vec<String>,
     ) -> Result<(), ActionError> {
-        let history = self.history_mut(&profile);
-        for url in &urls {
-            history.remove(url);
-        }
+        let (histories, engine) = self.history_mut(&profile);
+        histories.forget(engine, |history| {
+            for url in &urls {
+                history.remove(url);
+            }
+        });
         if !urls.is_empty() {
             super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);
         }
@@ -334,7 +341,9 @@ impl Tx<'_> {
         if profile.is_incognito() {
             return Ok(());
         }
-        *self.history_mut(&profile) = crate::history::History::from_entries(entries);
+        let (histories, engine) = self.history_mut(&profile);
+        let history = crate::history::History::from_entries(entries);
+        histories.load(engine, Arc::new(history));
         Ok(())
     }
 
@@ -350,8 +359,10 @@ impl Tx<'_> {
             before: None,
         };
         self.forget_closed(&profile, removed);
-        self.history_mut(&profile)
-            .remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1));
+        let (histories, engine) = self.history_mut(&profile);
+        histories.forget(engine, |history| {
+            history.remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1))
+        });
         super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);
         self.edit_typed_redirects(&profile, |list, engine| {
             list.clear_between(engine, since, until)

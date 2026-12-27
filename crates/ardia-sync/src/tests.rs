@@ -1140,6 +1140,23 @@ fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
 }
 
 #[test]
+fn turning_on_never_starts_beside_data_that_was_not_shown() {
+    let folder = tmp();
+    let (keys, _) = vault_at(folder.path(), 7);
+    fs::create_dir_all(folder.path().join(keys.chain_tag())).unwrap();
+    let (machine, path) = (mac("Late Data"), pstr(folder.path()));
+    let refused = machine.engine.turn_on_in_empty(&path);
+    assert!(
+        matches!(&refused, Err(TurnOnError::Folder(why)) if why.contains("recovery phrase")),
+        "{refused:?}"
+    );
+    assert!(!machine.engine.enabled() && machine.engine.recovery_words().is_none());
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    machine.engine.turn_on(&path).unwrap();
+    assert!(machine.engine.enabled());
+}
+
+#[test]
 fn a_sync_folder_whose_listing_breaks_off_never_counts_as_empty() {
     let folder = tmp();
     let failed = || [Err(std::io::Error::other("read failed"))];

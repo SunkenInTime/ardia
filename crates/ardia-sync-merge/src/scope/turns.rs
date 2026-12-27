@@ -11,8 +11,10 @@ pub(super) struct Wait {
 pub fn put_back(scopes: &mut IndexMap<String, ScopeState>, saved: IndexMap<String, ScopeState>) {
     let mut live = std::mem::replace(scopes, saved);
     for (name, state) in scopes {
-        let replaced = live.get_mut(name);
-        state.runtime.snapshot_wait = replaced.and_then(|old| old.runtime.snapshot_wait.take());
+        if let Some(replaced) = live.get_mut(name) {
+            state.runtime.snapshot_wait = replaced.runtime.snapshot_wait.take();
+            state.runtime.clock = state.runtime.clock.or(replaced.runtime.clock);
+        }
     }
 }
 

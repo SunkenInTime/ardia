@@ -6,7 +6,7 @@ use crate::closed::{
 };
 use crate::downloads::Download;
 use crate::groups::{self, FolderLook, GroupColor, TabGroup};
-use crate::history::History;
+use crate::history::{History, HistoryMap};
 use crate::ids::{
     BookmarkId, ContainerId, EntryId, GroupId, IdGen, ProfileId, SplitId, TabId, WindowId,
 };
@@ -69,9 +69,9 @@ mod window_placement;
 
 use crate::omnibox::url::same_page;
 pub use action::{Action, GroupPatch, GroupPlace, NewTab, PageUpdate, ProfileLane, ProfilePatch};
-use changes::push_unique;
 pub(crate) use changes::settle_cast_popovers;
 pub use changes::{ChangeSet, DownloadChange, Topics};
+use changes::{push_unique, push_unique_tracked};
 pub use group_moves::can_move_group;
 pub use new_tab_command::NewTabSource;
 pub use pin_homes::{
@@ -120,6 +120,7 @@ pub struct Outcome {
     pub counts: Vec<(&'static str, u64)>,
     pub reopened: Option<Reopened>,
     pub reopened_tabs: Vec<(TabId, TabId)>,
+    pub kept_pages: HashMap<String, String>,
     pub layout: Option<crate::saved_layout::RestoredLayout>,
 }
 
@@ -139,6 +140,7 @@ pub struct Tx<'a> {
     window_restore: Option<WindowRestore>,
     batch_tail: Option<(TabId, usize)>,
     order_held: bool,
+    moves_behind: bool,
     noted_tabs: HashSet<TabId>,
     noted_tabs_len: usize,
     noted_groups: HashSet<GroupId>,
@@ -217,6 +219,7 @@ impl<'a> Tx<'a> {
             window_restore: None,
             batch_tail: None,
             order_held: false,
+            moves_behind: false,
             noted_tabs: HashSet::new(),
             noted_tabs_len: 0,
             noted_groups: HashSet::new(),
@@ -377,14 +380,14 @@ impl<'a> Tx<'a> {
         self.s.tabs.get(id).is_some_and(|t| !t.live.peek)
     }
 
-    fn resolve_url(&self, input: &str) -> String {
-        resolve_input(input, &self.s.default_search_engine().url)
+    fn resolve_url(&self, input: &str, profile: &ProfileId) -> String {
+        resolve_input(input, &self.s.default_search_engine(profile).url)
     }
 
-    fn history_mut(&mut self, profile: &ProfileId) -> &mut History {
+    fn history_mut(&mut self, profile: &ProfileId) -> (&mut HistoryMap, String) {
         let key = self.s.engine_profile(profile);
         self.out.changes.note(Topics::HISTORY, false);
-        Arc::make_mut(Arc::make_mut(&mut self.s.history).entry(key).or_default())
+        (Arc::make_mut(&mut self.s.history), key)
     }
 
     fn bookmarks_mut(&mut self, profile: &ProfileId) -> &mut BookmarkTree {
@@ -560,6 +563,11 @@ impl<'a> Tx<'a> {
                 })
                 .map(|_| ())
             }
+            Action::SetAutoHideTabs { hides } => {
+                self.update_settings(&SettingsPatch::new().set("autoHideTabs", hides), false);
+                self.drop_window_overrides(true, false);
+                Ok(())
+            }
             Action::SetLastTabKeepsWindow { keeps } => {
                 self.s.last_tab_keeps_window = keeps;
                 self.out.changes.note(Topics::LIVE, true);
@@ -635,6 +643,16 @@ impl<'a> Tx<'a> {
                 window,
                 before,
             } => self.move_tabs(&tabs, &window, before.as_ref()),
+            Action::MoveTabsBehind {
+                tabs,
+                window,
+                before,
+            } => {
+                self.moves_behind = true;
+                let moved = self.move_tabs(&tabs, &window, before.as_ref());
+                self.moves_behind = false;
+                moved
+            }
             Action::SetPin { tab, pin } => self.set_pin(&tab, pin),
             Action::DropPinnedRows { tabs, before } => {
                 self.drop_pinned_rows(&tabs, before.as_ref())
@@ -1074,7 +1092,7 @@ impl BrowserState {
             }
         }
         tx.window_restore = Some(WindowRestore::Session);
-        tx.settle_pins(&empty, &HashSet::new());
+        tx.settle_pins_at_load(&empty);
         match tx.s.settings.on_launch() {
             OnLaunch::KeepTabsUnloaded => tx.show_fresh_tabs_at_load(),
             OnLaunch::KeepWindowsAndTabs | OnLaunch::StartFresh => tx.activate_shown_at_load(),
@@ -1106,7 +1124,7 @@ impl BrowserState {
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);
-        tx.unshare_tabs(prev);
+        tx.settle_keys(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
         tx.settle_containers(prev);
@@ -1173,29 +1191,5 @@ impl BrowserState {
         }
         debug_assert_eq!(next.frozen_count, next.actual_frozen_count());
         out
-    }
-}
-
-fn push_unique_tracked<T: Eq + std::hash::Hash + Clone>(
-    list: &mut Vec<T>,
-    seen: &mut HashSet<T>,
-    seen_len: &mut usize,
-    id: &T,
-) {
-    if list.len() < 16 && seen.is_empty() {
-        push_unique(list, id);
-        return;
-    }
-    if *seen_len != list.len() {
-        if *seen_len < list.len() && !seen.is_empty() {
-            seen.extend(list[*seen_len..].iter().cloned());
-        } else {
-            *seen = list.iter().cloned().collect();
-        }
-        *seen_len = list.len();
-    }
-    if seen.insert(id.clone()) {
-        list.push(id.clone());
-        *seen_len = list.len();
     }
 }

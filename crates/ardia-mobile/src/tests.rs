@@ -371,6 +371,13 @@ fn external_urls_are_gated_without_leaking_them_in_errors() {
         validate_external_url("https://example.com/a".into(), UrlSource::ShareExtension).unwrap();
     assert!(ok.from_another_app);
     assert!(display_url("https://xn--80ak6aa92e.com/".into()).host_is_lookalike);
+    for (url, readable) in [
+        ("https://xn--blbr-roah.dk/a?b", "https://blåbær.dk/a?b"),
+        ("https://xn--80ak6aa92e.com/", "https://xn--80ak6aa92e.com/"),
+        ("https://xn--ggle-graa.com/", "https://xn--ggle-graa.com/"),
+    ] {
+        assert_eq!(readable_url(url.into()), readable);
+    }
 }
 
 #[test]

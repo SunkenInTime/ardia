@@ -89,10 +89,7 @@ pub fn refuse_display_links(window: &dyn gpui::PlatformWindow) -> anyhow::Result
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
-pub fn keep_link_drawables(
-    window: &dyn gpui::PlatformWindow,
-    count: usize,
-) -> anyhow::Result<()> {
+pub fn keep_link_drawables(window: &dyn gpui::PlatformWindow, count: usize) -> anyhow::Result<()> {
     window::keep_link_drawables(window, count)
 }
 
