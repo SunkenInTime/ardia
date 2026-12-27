@@ -541,7 +541,7 @@ pub(super) fn forward_launch_window(
     }
     let asked = crate::launch_open::launch_window_switch(&config.switches)?;
     Some(
-        window(config, asked, wait, queue, who).unwrap_or_else(|message| {
+        super::forward::window(config, asked, wait, queue, who).unwrap_or_else(|message| {
             eprintln!("{message}");
             1
         }),
