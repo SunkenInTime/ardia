@@ -1433,7 +1433,7 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let activated = cx.app_activations().len();
         let named = background.then(|| last.0.clone());
         cx.update(|cx| {
-            shell.apply(ShellEffect::ComeForwardToAsk, cx);
+            shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx);
             shell.come_forward_to_ask(named.as_ref(), cx);
         });
         cx.run_until_parked();
@@ -1472,12 +1472,19 @@ fn a_quit_question_comes_to_the_front_when_another_app_is_there(cx: &mut gpui::T
         let mut other = gpui::VisualTestContext::from_window(older.1, cx);
         other.update(|window, _| window.activate_window());
         other.run_until_parked();
-        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
+        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.active_window()), Some(last.1), "it asks");
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(reply.try_recv(), Ok(Some(false)));
+
+        gpui::VisualTestContext::from_window(last.1, cx).deactivate_window();
+        let window = Some(older.0.clone());
+        cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window }, cx));
+        cx.run_until_parked();
+        let front = cx.update(|cx| cx.active_window());
+        assert_eq!(front, Some(older.1), "its page asks");
     }
 }
 
@@ -1524,7 +1531,7 @@ fn a_quit_shows_the_downloads_question_in_the_window_that_asks(cx: &mut gpui::Te
         assert_eq!(shell.quit_question.upgrade().is_some(), quitting);
         if quitting {
             go_elsewhere(cx);
-            cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk, cx));
+            cx.update(|cx| shell.apply(ShellEffect::ComeForwardToAsk { window: None }, cx));
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| cx.active_window()), Some(asks));
         }
@@ -1535,5 +1542,49 @@ fn a_quit_shows_the_downloads_question_in_the_window_that_asks(cx: &mut gpui::Te
         });
         cx.run_until_parked();
         assert!(shell.quit_question.upgrade().is_none(), "it is answered");
+    }
+}
+
+#[gpui::test]
+fn a_quit_question_that_cannot_show_keeps_an_open_window_and_its_download(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use crate::ShellEffect;
+    use ardia_engine::MockBrowserEngine;
+
+    if <super::Shell as super::ShellBackend>::QUIT_QUESTIONS_ARE_APP_WIDE {
+        return;
+    }
+    let _scope = crate::control_scope::ControlScope::isolated();
+    for window_is_open in [true, false] {
+        let app = crate::AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(
+                ardia_state::ids::IdGen::with_launch("unshown-question"),
+            )),
+            Arc::new(MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        if window_is_open {
+            app.dispatch_quietly(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            });
+        }
+        let attempt = app.claim_quit_attempt(false).expect("a new quit");
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        cx.update(|cx| {
+            shell.apply(
+                ShellEffect::ConfirmQuitWithDownloads { count: 1, attempt },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt(), "there's nowhere to ask");
+        assert_eq!(app.is_shutting_down(), !window_is_open);
+        assert_eq!(app.quit_attempt_is_live(attempt), !window_is_open);
     }
 }

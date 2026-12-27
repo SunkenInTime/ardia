@@ -24,6 +24,7 @@ use crate::import_run::read::patience::{NO_ANSWER, PROFILES, Patience};
 mod browsers;
 mod discovery;
 mod paths;
+mod platform;
 
 pub use browsers::{BROWSERS, windows_data_path, windows_roaming_path};
 pub use discovery::*;

@@ -599,12 +599,14 @@ impl AppCoordinator {
         let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
             return;
         };
-        let windows: Vec<EngineWindowId> = {
+        let windows: Vec<(WindowId, EngineWindowId)> = {
             let mut bridge = self.bridge.lock();
             bridge.app_windows.clear();
-            bridge.windows.iter().map(|(_, window)| *window).collect()
+            let attached = bridge.windows.iter();
+            attached.map(|(id, window)| (id.clone(), *window)).collect()
         };
-        for window in windows {
+        for (id, window) in windows {
+            self.announce_extension_window_closing(&id, window, engine.as_ref());
             engine.detach_app_window(window);
         }
     }
@@ -5473,6 +5475,10 @@ mod tests {
         fn install_questions(&self, questions: ardia_engine::desktop::Questions) {
             *self.0.questions.lock() = Some(questions);
         }
+        fn detach_surface(&self, window: u64) {
+            self.0.calls.lock().push(("detach".into(), json!({})));
+            self.0.call_windows.lock().push(window);
+        }
         fn abandon_host_calls(&self) {}
         fn cancel_service_calls(&self) {}
     }
@@ -6113,15 +6119,34 @@ mod tests {
         );
         assert_eq!(h.app.linux_page_keys_held(ctrl_tab), Some(false));
         assert!(
-            !ardia_ui::UiHost::switcher_keys_held(&*h.app, ctrl_tab),
+            !ardia_ui::UiHost::switcher_keys_held(&*h.app, ctrl_tab, gpui::Modifiers::control()),
             "Control let go before the queued Ctrl+Tab ran, so the switcher commits instead of staying open"
         );
+        for earlier in 1..hold {
+            h.app
+                .step_linux_page_hold(earlier, crate::linux_page_keys::HoldStep::Finish);
+        }
+        let settled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let _settling = h
+            .app
+            .signal
+            .subscribe(ardia_ui::host_data::HostTopics::SWITCHER_KEYS, {
+                let settled = Arc::clone(&settled);
+                move |_| {
+                    settled.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+            });
         h.app
             .step_linux_page_hold(hold, crate::linux_page_keys::HoldStep::Finish);
         assert_eq!(
             h.app.linux_page_keys_held(ctrl_tab),
             None,
             "once the command ran, the switcher follows GPUI's own key state again"
+        );
+        assert_eq!(
+            settled.load(std::sync::atomic::Ordering::Acquire),
+            1,
+            "a switcher waiting for this shortcut hears that it ran"
         );
 
         let windows = SlotApp::build(EngineBackend::Windows, false);
@@ -8321,6 +8346,33 @@ mod tests {
             .unwrap()
             .window
             .expect("a window")
+    }
+
+    #[test]
+    fn quitting_tells_extensions_that_every_window_closes() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let second = open_window(&h, WindowKind::Main, None);
+        attach_window(&h, &second, 0x80);
+        h.app.detach_app_windows();
+        let calls = h.transport.calls.lock();
+        let windows = h.transport.call_windows.lock();
+        for window in [1, 0x80] {
+            let said: Vec<&str> = calls
+                .iter()
+                .zip(windows.iter())
+                .filter(|(_, to)| **to == window)
+                .filter_map(|((verb, args), _)| match verb.as_str() {
+                    "detach" => Some("detached"),
+                    _ => args["op"]
+                        .as_str()
+                        .filter(|op| *op == "extensionWindowClosing"),
+                })
+                .collect();
+            assert_eq!(said, ["extensionWindowClosing", "detached"]);
+        }
     }
 
     #[test]

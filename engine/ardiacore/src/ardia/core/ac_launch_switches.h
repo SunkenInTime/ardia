@@ -12,6 +12,10 @@ inline constexpr char kDataDirSwitch[] = "ardia-data-dir";
 inline constexpr char kTestSwitch[] = "ardia-test";
 inline constexpr char kTraceSwitch[] = "ardia-trace";
 inline constexpr char kSwitchesSwitch[] = "ardia-switches";
+inline constexpr char kOutOfProcessEngineSwitch[] =
+    "ardia-out-of-process-engine";
+
+bool OutOfProcessEngine();
 
 bool BackgroundInstance();
 

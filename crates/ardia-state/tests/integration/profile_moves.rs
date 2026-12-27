@@ -490,22 +490,30 @@ fn a_shared_top_app_dropped_in_another_profile_takes_that_profiles_copy() {
     });
     let copies = mail_tiles(&w, &win, &work);
     assert_eq!(copies.len(), 1, "the work profile has its own copy");
-    let copy = copies[0].clone();
     let mail = mail_tiles(&w, &win, &home)[0].clone();
-    assert_ne!(copy, mail);
-    w.act(Action::DropTabsInProfile {
-        tabs: vec![mail.clone()],
+    assert_ne!(copies[0], mail);
+    let update = ardia_state::actions::PageUpdate {
+        url: Some("https://mail.test/letter".into()),
+        ..Default::default()
+    };
+    let tab = mail.clone();
+    w.act(Action::UpdatePage { tab, update });
+    let dropped = w.act(Action::DropTabsInProfile {
+        tabs: vec![mail],
         profile: work.clone(),
         before: None,
         lane: ardia_state::actions::ProfileLane::Tile,
     });
-    assert_eq!(
-        w.state.tabs[&mail].profile_id, home,
-        "the dragged tile stays home"
-    );
-    assert_eq!(mail_tiles(&w, &win, &work), std::slice::from_ref(&copy));
-    assert_eq!(mail_tiles(&w, &win, &home), std::slice::from_ref(&mail));
-    assert_eq!(w.active(&win), copy);
+    let there = mail_tiles(&w, &win, &work);
+    let left = mail_tiles(&w, &win, &home);
+    assert_eq!((there.len(), left.len()), (1, 1), "one in each profile");
+    assert_eq!(w.active(&win), there[0]);
+    assert_eq!(dropped.tab.as_ref(), Some(&there[0]));
+    let live = &w.state.tabs[&there[0]];
+    assert!(live.page.has_page(), "the page itself comes along");
+    assert_eq!(live.url, "https://mail.test/letter");
+    let kind = &w.state.tabs[&left[0]].page.kind;
+    assert!(matches!(kind, ardia_state::model::PageKind::Frozen { .. }));
     check_invariants(&w.state);
 }
 

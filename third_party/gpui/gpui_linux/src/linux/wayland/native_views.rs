@@ -364,6 +364,78 @@ pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
     [channel(color.r), channel(color.g), channel(color.b)]
 }
 
+const SPARE: i32 = 4;
+
+fn grown_to_whole_pixels(length: i32, scale: f32) -> i32 {
+    if !scale.is_finite() || scale <= 0. {
+        return length;
+    }
+    let steps = (f64::from(scale) * 120.).round() as i64;
+    (0..=SPARE)
+        .map(|spare| length.saturating_add(spare))
+        .find(|length| i64::from(*length).saturating_mul(steps) % 120 == 0)
+        .unwrap_or(length)
+}
+
+fn on_whole_pixels(
+    pages: &[NativeViewFrame],
+    index: usize,
+    window: Option<Bounds<i32>>,
+    resizing: bool,
+) -> NativeViewFrame {
+    let placement = pages[index];
+    let (frame, visible) = (placement.frame, placement.visible);
+    let on_another_page = pages[..index]
+        .iter()
+        .any(|beneath| beneath.visible.intersects(&visible));
+    let Some(window) = window.filter(|_| !on_another_page) else {
+        return placement;
+    };
+    let grown = |area: Bounds<i32>, left: i32, top: i32, right: i32, bottom: i32| {
+        Bounds::from_corners(
+            point(area.left() - left, area.top() - top),
+            point(area.right() + right, area.bottom() + bottom),
+        )
+    };
+    let under_the_window = |left, top, right, bottom| {
+        let shown = grown(visible, left, top, right, bottom);
+        shown.intersect(&window) == shown
+            && !pages.iter().enumerate().any(|(other, page)| {
+                other != index
+                    && page.visible.intersects(&shown)
+                    && !page.visible.intersects(&visible)
+            })
+    };
+    let wider = grown_to_whole_pixels(frame.size.width, placement.scale) - frame.size.width;
+    let (left, right) = if under_the_window(0, 0, wider, 0) {
+        (0, wider)
+    } else if !resizing && under_the_window(wider, 0, 0, 0) {
+        (wider, 0)
+    } else {
+        (0, 0)
+    };
+    let taller = grown_to_whole_pixels(frame.size.height, placement.scale) - frame.size.height;
+    let (top, bottom) = if under_the_window(0, 0, 0, taller) {
+        (0, taller)
+    } else if !resizing && under_the_window(0, taller, 0, 0) {
+        (taller, 0)
+    } else {
+        (0, 0)
+    };
+    let uncut = |shown: i32, whole: i32, spare: i32| if shown == whole { spare } else { 0 };
+    NativeViewFrame {
+        frame: grown(frame, left, top, right, bottom),
+        visible: grown(
+            visible,
+            uncut(visible.left(), frame.left(), left),
+            uncut(visible.top(), frame.top(), top),
+            uncut(visible.right(), frame.right(), right),
+            uncut(visible.bottom(), frame.bottom(), bottom),
+        ),
+        ..placement
+    }
+}
+
 fn crop_where_uncovered(
     pages: &[NativeViewFrame],
     index: usize,
@@ -691,6 +763,10 @@ impl WaylandNativeViews {
         let pages: Vec<NativeViewFrame> =
             placed.iter().map(|(_, placement, _)| *placement).collect();
         let window = self.window_area.get();
+        let resizing = self.synchronized.get();
+        let pages: Vec<NativeViewFrame> = (0..pages.len())
+            .map(|index| on_whole_pixels(&pages, index, window, resizing))
+            .collect();
         for (index, (_, placement, _)) in placed.iter_mut().enumerate() {
             let cropped = crop_where_uncovered(&pages, index, window);
             let own = square_where_no_page_is_beneath(&pages, index);
@@ -3856,6 +3932,103 @@ mod tests {
             "a dark page keeps a dark backdrop"
         );
         assert_eq!(backdrop_rgb(gpui::transparent_black()), [u32::MAX; 3]);
+    }
+
+    #[test]
+    fn a_page_is_never_a_pixel_off_what_the_compositor_makes_of_its_edges() {
+        for scale in [4. / 3., 1.2, 1.25, 1.4, 1.5, 1.6, 1.75, 1.8, 2.25, 2.5] {
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                for spare in [0, 3, 8] {
+                    if x < super::SPARE && spare < super::SPARE {
+                        continue;
+                    }
+                    let frame = rect(x, 40, width, 400);
+                    let window = rect(0, 0, x + width + spare, 440 + spare);
+                    let page = NativeViewFrame {
+                        scale,
+                        ..page(frame, frame)
+                    };
+                    let placed = super::on_whole_pixels(&[page], 0, Some(window), false);
+                    let edge = |logical: i32| (logical as f32 * scale).round() as i32;
+                    assert_eq!(
+                        edge(placed.visible.right()) - edge(placed.visible.left()),
+                        edge(placed.frame.size.width),
+                        "{width} wide at {x}, scale {scale}: a buffer of another size is resampled"
+                    );
+                    assert_eq!(placed.visible, placed.frame);
+                    assert_eq!(placed.frame.intersect(&window), placed.frame);
+                    assert_eq!(placed.frame.intersect(&frame), frame, "no gap opens");
+                    assert!(placed.frame.size.width - width <= super::SPARE);
+                }
+            }
+        }
+        for steps in [132, 138, 156, 204] {
+            let scale = steps as f32 / 120.;
+            for (x, width) in (0..120).flat_map(|x| (300..420).map(move |width| (x, width))) {
+                let frame = rect(x, 40, width, 400);
+                let page = NativeViewFrame {
+                    scale,
+                    ..page(frame, frame)
+                };
+                let window = Some(rect(0, 0, 800, 800));
+                let placed = super::on_whole_pixels(&[page], 0, window, false).frame;
+                let edge = |logical: i32| (logical * steps + 60).div_euclid(120);
+                assert!(
+                    placed.size.width == width
+                        || edge(placed.right()) - edge(placed.left()) == edge(placed.size.width),
+                    "{width} wide at {x}, scale {scale}: grew to a size that is resampled"
+                );
+            }
+        }
+        assert_eq!(super::grown_to_whole_pixels(304, 1.1), 304);
+        assert_eq!(super::grown_to_whole_pixels(306, 1.1), 310);
+        for scale in [1., 2., 3., 0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(super::grown_to_whole_pixels(801, scale), 801, "{scale}");
+        }
+    }
+
+    #[test]
+    fn a_page_grows_only_where_the_window_covers_it_and_keeps_its_size_while_it_slides() {
+        let at = |frame, visible| NativeViewFrame {
+            scale: 1.25,
+            ..page(frame, visible)
+        };
+        let whole = rect(200, 50, 622, 461);
+        let framed = rect(0, 0, 830, 519);
+        let edge_to_edge = rect(0, 0, 822, 511);
+        for (window, resizing, resting) in [
+            (framed, false, rect(200, 50, 624, 464)),
+            (framed, true, rect(200, 50, 624, 464)),
+            (edge_to_edge, false, rect(198, 47, 624, 464)),
+            (edge_to_edge, true, whole),
+            (whole, false, whole),
+        ] {
+            let window = Some(window);
+            let placed = super::on_whole_pixels(&[at(whole, whole)], 0, window, resizing);
+            assert_eq!((placed.frame, placed.visible), (resting, resting));
+            for moved in [4, 200, 621] {
+                let frame = rect(200 + moved, 50, 622, 461);
+                let shown = rect(200 + moved, 50, 622 - moved, 461);
+                let sliding = super::on_whole_pixels(&[at(frame, shown)], 0, window, resizing);
+                if resting != whole {
+                    assert_eq!(sliding.frame.size, resting.size, "moved by {moved}");
+                }
+                assert!(sliding.visible.right() <= window.unwrap().right());
+            }
+        }
+        let window = Some(rect(0, 0, 1400, 700));
+        let beside = rect(822, 50, 400, 464);
+        let docked = [at(whole, whole), at(beside, beside)];
+        let docked = super::on_whole_pixels(&docked, 0, window, false);
+        assert_eq!(docked.visible, rect(198, 50, 624, 464));
+        let popup = rect(300, 100, 301, 201);
+        let stacked = [at(whole, whole), at(popup, popup)];
+        assert_eq!(
+            super::on_whole_pixels(&stacked, 1, window, false),
+            stacked[1]
+        );
+        let beneath = super::on_whole_pixels(&stacked, 0, window, false);
+        assert_eq!(beneath.visible, rect(200, 50, 624, 464));
     }
 
     #[test]

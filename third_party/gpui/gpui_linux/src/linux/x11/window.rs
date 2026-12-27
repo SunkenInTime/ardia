@@ -1873,6 +1873,18 @@ impl PlatformWindow for X11Window {
             .unwrap_or_default()
     }
 
+    fn live_modifiers(&self) -> Modifiers {
+        get_reply(
+            || "X11 QueryPointer failed.",
+            self.0.xcb.query_pointer(self.0.x_window),
+        )
+        .log_err()
+        .map_or_else(
+            || self.modifiers(),
+            |reply| super::event::modifiers_from_state(reply.mask),
+        )
+    }
+
     fn capslock(&self) -> gpui::Capslock {
         self.0
             .state

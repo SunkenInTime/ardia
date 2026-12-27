@@ -20,3 +20,10 @@ test("a quit's warning and downloads questions bring Ardia to the front", () => 
   for (const name of ["ConfirmCloseWithDownloads", "ConfirmQuitWithDownloads"])
     assert.match(arm(shell, name), /\bself\s*\.\s*come_forward_to_ask\(/, `${name} asks during a quit, so it comes forward first`);
 });
+
+test("a later quit brings back every question the engine still waits for (#17656)", () => {
+  const { body } = rustFns(maskLiterals(production(read(`${app}/coordinator/quit.rs`)))).find((fn) => fn.name === "show_open_quit_question");
+  assert.match(body, /\bquitting_downloads\b/, "the engine's question about downloads");
+  assert.match(body, /\basking_tab\b/, "a page's question, such as Leave site?");
+  assert.match(body, /\bComeForwardToAsk\b/, "an open question comes to the front");
+});

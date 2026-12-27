@@ -4,6 +4,7 @@ use std::time::SystemTime;
 use ardia_ui::host_data::ImportSidebar;
 
 use super::discovery::{chromium_profiles, inside_root};
+use super::platform::{default_places, home_variable};
 use super::{BROWSERS, Platform, windows_data_path, windows_roaming_path};
 use crate::import_readers::{PROFILE_FILE_BYTES, firefox, read_regular};
 
@@ -118,7 +119,7 @@ impl Places {
             local: configured_folder("LOCALAPPDATA"),
             roaming: configured_folder("APPDATA"),
             config: configured_folder("XDG_CONFIG_HOME"),
-            ..Places::on(Platform::current(), home)
+            ..default_places(home)
         }
     }
 
@@ -299,13 +300,10 @@ fn configured_folder(name: &str) -> Option<PathBuf> {
 }
 
 pub fn user_home() -> Option<PathBuf> {
-    std::env::var_os(match Platform::current() {
-        Platform::Windows => "USERPROFILE",
-        Platform::Mac | Platform::Linux => "HOME",
-    })
-    .or_else(|| std::env::var_os("HOME"))
-    .filter(|home| !home.is_empty())
-    .map(PathBuf::from)
+    std::env::var_os(home_variable())
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 pub fn browser_data_dir(id: &str) -> Option<PathBuf> {

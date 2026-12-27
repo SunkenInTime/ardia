@@ -10,6 +10,7 @@ build = "build.rs"
 doctest = false
 
 [dependencies]
+ardia-engine-ipc = { path = "../ardia-engine-ipc" }
 ardia-profile.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -616,7 +616,7 @@ impl AppCoordinator {
             return;
         };
         log::info!("asking before quitting");
-        self.effect(ShellEffect::ComeForwardToAsk);
+        self.effect(ShellEffect::ComeForwardToAsk { window: None });
         let (reply, _) =
             self.ask_dismissable_warning(&warning, false, Some(quit_question_tag(attempt)));
         let me = self.weak();

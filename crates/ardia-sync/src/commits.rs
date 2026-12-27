@@ -16,6 +16,9 @@ mod past_oversized;
 
 pub const SCOPE_GEN: &str = "scopeGen";
 const DOC_IDLE_MS: i64 = 5 * 60_000;
+mod replay;
+pub use replay::replay_edits;
+
 pub const STALE_COMMITS: &str = "sync_stale_commits";
 
 pub fn sgen_of(state: &ScopeState) -> Option<&str> {
@@ -591,6 +594,7 @@ impl Writer {
                 if let Some(edit) = &doc_edit {
                     edit.apply_live(&mut working);
                 }
+                replay::note_saved(head, scopes, &mut live);
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =
                         scopes.contains_key(name) || live_name.as_deref() == Some(name);
@@ -761,17 +765,6 @@ fn merge_links(base: &SyncDoc, mine: &SyncDoc, out: &mut SyncDoc) {
             out.profiles.shift_remove(id);
         }
     }
-}
-
-pub fn replay_edits(base: &SyncDoc, mine: &SyncDoc, theirs: &SyncDoc) -> SyncDoc {
-    let mut out = theirs.clone();
-    merge_map(&base.types, &mine.types, &mut out.types);
-    merge_links(base, mine, &mut out);
-    merge_fields(&base.extra, &mine.extra, &mut out.extra);
-    if mine.folder != base.folder {
-        out.folder = mine.folder.clone();
-    }
-    out
 }
 
 pub fn head_or_legacy_doc(data_dir: &std::path::Path) -> (SyncDoc, Option<String>) {

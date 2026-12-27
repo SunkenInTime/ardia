@@ -182,36 +182,6 @@ impl AppCoordinator {
     }
 }
 
-#[cfg(windows)]
-pub(crate) fn state_geometry(
-    coordinator: &AppCoordinator,
-    window: &WindowId,
-) -> Option<WindowGeometry> {
-    use ardia_platform::{WindowStateFlag, WindowStateFlags};
-    let state = coordinator.store().snapshot();
-    let row = state.window(window.as_str())?;
-    let frame = row
-        .frame
-        .map(|frame| LogicalRect::new(frame.x, frame.y, frame.width, frame.height))
-        .unwrap_or_default();
-    let full_screen = row.full_screen.is_some();
-    let page_full_screen = state.fullscreen_tab(window.as_str()).is_some();
-    let zoomed = !full_screen && row.maximized;
-    let key = coordinator.platform_focus_window().as_ref() == Some(window);
-    let flags = WindowStateFlags::EMPTY
-        .with(WindowStateFlag::Zoomed, zoomed)
-        .with(WindowStateFlag::FullScreen, full_screen)
-        .with(WindowStateFlag::PageFullScreen, page_full_screen)
-        .with(WindowStateFlag::Visible, true)
-        .with(WindowStateFlag::ShownOnScreen, true)
-        .with(WindowStateFlag::Key, key);
-    Some(WindowGeometry {
-        frame,
-        flags,
-        display: None,
-    })
-}
-
 #[cfg(test)]
 thread_local! {
     static TEST_BRIDGE: RefCell<Option<Arc<dyn HostWindowBridge>>> = const { RefCell::new(None) };

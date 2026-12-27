@@ -16,8 +16,6 @@ mod wakes;
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-#[cfg(not(windows))]
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -260,11 +258,6 @@ impl Lab {
         };
         lab.settle();
         lab
-    }
-
-    #[cfg(not(windows))]
-    pub fn data_dir(&self) -> Option<PathBuf> {
-        self._data.as_ref().map(|d| d.path().to_path_buf())
     }
 
     pub fn origin(&self, name: &str) -> String {

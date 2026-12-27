@@ -290,6 +290,24 @@ inline std::vector<size_t> LongestIncreasingRun(const std::vector<int>& values) 
   return run;
 }
 
+inline void KeepClosingWindows(const Snapshot& before,
+                               const std::set<int>& closing_tabs,
+                               Snapshot& after) {
+  for (const WindowState& window : before.windows) {
+    if (after.Find(window.id)) {
+      continue;
+    }
+    WindowState leaving = window;
+    std::erase_if(leaving.tabs, [&closing_tabs, &after](int tab) {
+      return !closing_tabs.contains(tab) ||
+             after.Locate(tab).first != kNoWindow;
+    });
+    if (!leaving.tabs.empty()) {
+      after.windows.push_back(std::move(leaving));
+    }
+  }
+}
+
 inline std::vector<Event> Diff(const Snapshot& before,
                                const Snapshot& after,
                                const std::set<int>& arrived = {}) {

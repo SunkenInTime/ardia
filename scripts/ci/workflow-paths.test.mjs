@@ -3424,7 +3424,7 @@ function sparseSelections(jobId, job) {
   let rules = null;
   let cone = true;
   for (const step of job.steps ?? []) {
-    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"]) {
+    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"] && !step.with.path) {
       rules = step.with["sparse-checkout"];
       cone = step.with["sparse-checkout-cone-mode"] !== false;
     }
@@ -6978,9 +6978,33 @@ test("linux-update-verify restores core-rs rustup cache read-only and skips rust
   );
 });
 
+test("of all labels only full-ci starts linux.yml, and any other uses no runner", () => {
+  const { jobs } = YAML.parse(workflow("linux.yml"));
+  const started = (event, repository = "o/r") => {
+    const results = {};
+    const starts = (id) => {
+      if (id in results) return results[id] === "success";
+      const needs = Object.fromEntries([jobs[id].needs ?? []].flat().map((need) => [need, { result: (starts(need), results[need]), outputs: { run: "true", package_build: "true", arm64_build: "true", full: "true", main_thread_waits: "true" } }]));
+      const github = { event_name: "pull_request", repository: "o/r", event: { pull_request: { head: { repo: { full_name: repository } } }, ...event } };
+      const condition = String(jobs[id].if ?? "true").replace(/^\$\{\{|\}\}$/g, "");
+      const inputs = new Proxy({}, { get: () => "" });
+      const runs = new Function("github", "needs", "inputs", "cancelled", "always", `return ${condition}`)(github, needs, inputs, () => false, () => true);
+      results[id] = runs ? "success" : "skipped";
+      return Boolean(runs);
+    };
+    return Object.keys(jobs).filter(starts);
+  };
+  const pushed = started({ action: "synchronize" });
+  for (const job of ["identity", "gpui-x64", "gpui-arm64", "gpui-verify", "gpui-verify-arm64"]) assert.ok(pushed.includes(job), job);
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }), pushed, "full-ci starts what a push starts");
+  assert.deepEqual(started({ action: "labeled", label: { name: "full-ci" } }, "fork/r"), ["gate", ...pushed], "a fork's pull request still passes the vouch gate first");
+  for (const name of ["land", "vouch:trusted", "ui-approved", "ready", "bug", "run-ci", "full-ci-later"]) {
+    for (const repository of ["o/r", "fork/r"]) assert.deepEqual(started({ action: "labeled", label: { name } }, repository), [], `${name} from ${repository}`);
+  }
+});
+
 test("ignored label events on labeled desktop workflows use isolated concurrency groups and never replace Land results", () => {
   const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
-  assert.ok(!YAML.parse(workflow("linux.yml")).on.pull_request.types.includes("labeled"));
   const evalGroup = (file, action, labelName, id) => {
     const doc = YAML.parse(workflow(file));
     const github = {
@@ -6993,12 +7017,11 @@ test("ignored label events on labeled desktop workflows use isolated concurrency
     };
     return String(doc.concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, expr) => new Function("github", "inputs", `return ${expr}`)(github, {}));
   };
-  for (const file of ["gpui.yml", "windows.yml"]) {
+  for (const [file, starting, ignoredLabels] of [["gpui.yml", ["land", "full-ci"], ["bug"]], ["windows.yml", ["land", "full-ci"], ["bug"]], ["linux.yml", ["full-ci"], ["bug", "land"]]]) {
+    assert.ok(YAML.parse(workflow(file)).on.pull_request.types.includes("labeled"), `${file} hears about labels`);
     const active = evalGroup(file, "synchronize", null, 100);
-    const ignored = evalGroup(file, "labeled", "bug", 200);
-    const land = evalGroup(file, "labeled", "land", 300);
-    assert.notEqual(ignored, active, `${file} isolates unrelated labels from active PR concurrency`);
-    assert.equal(land, active, `${file} keeps land label in the active PR concurrency group`);
+    for (const label of ignoredLabels) assert.notEqual(evalGroup(file, "labeled", label, 200), active, `${file}: ${label} never cancels the run in progress`);
+    for (const label of starting) assert.equal(evalGroup(file, "labeled", label, 300), active, `${file}: ${label} replaces the run in progress`);
     const workflowName = YAML.parse(workflow(file)).name;
     const verdict = gate.evaluate({
       labels: ["vouch:trusted", gate.LAND],

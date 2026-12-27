@@ -202,7 +202,8 @@ class EndsAtOnceTests(unittest.TestCase):
             ('void BeforeChromeMain() {', 'BeforeWebUIChromeMain(command_line);', ['!BrowserProcess(*command_line)']),
             ('void BeforeChromeMain() {', install, [
                 '!BrowserProcess(*command_line)', 'webui',
-                'command_line->HasSwitch(kHeadlessSwitch) || !install_static::ReactNativeAppLibraryBesideExe()']),
+                'command_line->HasSwitch(kHeadlessSwitch) || '
+                '(!ardiacore::OutOfProcessEngine() && !install_static::ReactNativeAppLibraryBesideExe())']),
         ):
             with self.subTest(start=start, call=call):
                 function = body(main, start)

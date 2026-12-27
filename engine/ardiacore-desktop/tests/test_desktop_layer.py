@@ -1942,6 +1942,13 @@ class CommittedQuitStallTests(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertIn('windows quit watch passed', ran.stdout)
 
+    def test_the_linux_app_host_leaves_the_downloads_question_to_the_app(self):
+        linux = (LINUX / 'ac_linux_app_host.cc').read_text()
+        hosts = linux.count('g_ardia_linux_hosts_normal_windows = true;')
+        self.assertGreater(hosts, 0)
+        self.assertEqual(linux.count('ardia::SetLinuxQuitAsksAboutDownloads(true);'), hosts,
+                         "Chromium's own downloads prompt can't be seen here, and the quit waits for it")
+
     def test_both_hosts_bound_their_committed_quit_and_drop_it_when_the_quit_ends(self):
         linux = (LINUX / 'ac_linux_app_host.cc').read_text()
         win = (WIN / 'main.cc').read_text()
@@ -3749,6 +3756,20 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         page = page[:page.index('\n  }\n')]
         self.assertIn('browser->GetTabStripModel()->empty()', page)
         self.assertIn('return NewPage(parent, profile);', page)
+
+    def test_a_closing_window_keeps_its_tabs_until_they_are_gone(self):
+        text = self.patch
+        forget = text[text.index('+  void Forget(uint64_t app_window) {'):]
+        forget = forget[:forget.index('\n+  }\n+\n')]
+        self.assertIn('leaving_[tab] = {place, contents->second};', forget)
+        for keyed_by_handle in ('closing_.erase(app_window)', 'std::erase_if(window_ids_', 'std::erase_if(placed_in_'):
+            self.assertIn(keyed_by_handle, forget)
+        self.assertGreater(forget.index('Invalidate();'), forget.index('app_windows_.erase(app_window);'))
+        refresh = text[text.index('+  void Refresh() {'):text.index('+  void ScheduleRefresh(')]
+        self.assertLess(refresh.index('policy::KeepClosingWindows(announced_, leaving_tabs, after);'),
+                        refresh.index('policy::Diff(announced_, after, arrived_);'))
+        removed = text[text.index('ardia_closing ='):]
+        self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
 
     def test_window_bounds_are_dips_on_the_screen(self):
         bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]

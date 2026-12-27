@@ -16,8 +16,8 @@ use std::{ffi::OsString, sync::Arc};
 
 use ardia_engine::desktop::profile_folder_on_disk;
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
-use ardia_platform::OsKind;
 use ardia_state::persistence::{documents, session::SessionSource};
+use ardia_state::platform::PlatformProfile;
 use ardia_state::{BrowserStore, DataDir};
 
 use crate::cli::{self, CliOutcome, LaunchConfig};
@@ -127,9 +127,14 @@ impl OwnerWrites {
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     crate::private_folder::ensure(&config.data_dir)?;
-    let dir = DataDir::new(&config.data_dir)
-        .with_profile_folders(config.chromium_data_dir(), |folder| {
-            profile_folder_on_disk(folder, OsKind::current().is_windows())
+    let dir =
+        DataDir::new(&config.data_dir).with_profile_folders(config.chromium_data_dir(), |folder| {
+            profile_folder_on_disk(
+                folder,
+                PlatformProfile::current()
+                    .capabilities
+                    .engine_uses_windows_profile_layout(),
+            )
         });
     let saved = documents::load_onboarding(&dir);
     let ardia_state::launch_rescue::Opened {

@@ -197,14 +197,15 @@ CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
 WINDOWS_BESIDE_HARNESSES_WEIGHTS = {
     "platform::backend::updater::platform::desktop::tests::every_order_of_click_reply_timeout_check_and_quit_ends_a_click_once": 2700,
+    "plugins::os_fs::tests::a_reader_never_puts_two_versions_together": 1200,
     "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 1000,
     "hosted_desktop::tests::nothing_starts_after_a_quit_that_ran_out_of_time_to_save": 1000,
     "fast::tests::held_keys::on_windows_only_repeats_of_a_key_whose_window_closed_are_dropped": 750,
     "fast::tests::held_keys::on_x11_another_key_that_stays_down_changes_nothing": 750,
+    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
     "fast::tests::held_keys::on_x11_only_repeats_of_a_key_whose_window_closed_are_dropped": 700,
 }
 WINDOWS_SINGLETON_WEIGHTS = {
-    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
     **WINDOWS_BESIDE_HARNESSES_WEIGHTS,
 }
 CONTENT_BLOCKER_WAITS = tuple((f"content_blocker::tests::{name}", weight) for name, weight in (

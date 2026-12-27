@@ -94,15 +94,6 @@ fn webkit_dates_follow_swift_parsing_and_linux_range() {
     );
 }
 
-fn node_count(node: &Value) -> usize {
-    node["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|child| 1 + node_count(child))
-        .sum()
-}
-
 #[test]
 fn the_node_budget_reserves_each_node_before_its_children() {
     let limits = Limits {
@@ -141,7 +132,7 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders() {
             ..Limits::default()
         };
         let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &limits).unwrap();
-        let count = node_count(&tree(&node));
+        let count = support::node_count(&tree(&node));
         assert_eq!(count, max_nodes.min(62), "max_nodes {max_nodes}");
     }
     let lone_root = Limits {
@@ -149,7 +140,7 @@ fn the_node_budget_is_a_hard_ceiling_under_nested_folders() {
         ..Limits::default()
     };
     let node = chromium_bookmarks_with(ProfileFile::Bytes(text.as_bytes()), ProfileFile::Missing, &lone_root).unwrap();
-    assert_eq!(node_count(&tree(&node)), 0);
+    assert_eq!(support::node_count(&tree(&node)), 0);
 }
 
 #[test]

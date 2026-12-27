@@ -96,8 +96,8 @@ pub fn saved_file(
             row.id != record.id
                 && row.state == DownloadState::Finished
                 && row.file_name == name
-                && made_during(row, file)
-                && (record.file_name != name || !fits(file) || later(row))
+                && (record.file_name != name
+                    || made_during(row, file) && (!fits(file) || later(row)))
         })
     };
     let mut named = Vec::new();

@@ -169,20 +169,23 @@ fn queued_host_events_stay_inside_their_byte_budget_and_wait_for_room() {
         chunk.emit_waiting(
             &payload,
             Instant::now() + Duration::from_millis(100),
+            &|| true,
             &|| true
         ),
         Emitted::Full
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(
-        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| false),
+        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true, &|| false),
         Emitted::Gone,
         "a producer whose plugin stopped gives up at once"
     );
     let waiting = {
         let chunk = chunk.clone();
         let payload = payload.clone();
-        std::thread::spawn(move || chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true))
+        std::thread::spawn(move || {
+            chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true, &|| true)
+        })
     };
     std::thread::sleep(Duration::from_millis(50));
     gate.release.send(()).unwrap();
@@ -195,10 +198,34 @@ fn queued_host_events_stay_inside_their_byte_budget_and_wait_for_room() {
     );
     assert!(runtime.shutdown(TIMEOUT));
     assert_eq!(
-        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true),
+        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true, &|| true),
         Emitted::Gone
     );
     assert!(!chunk.emit(&payload));
+}
+
+#[test]
+fn an_event_nobody_wants_any_more_isnt_let_in_even_when_there_is_room() {
+    let now = Arc::new(Mutex::new(None));
+    let (runtime, gate, seen) = held_runtime(now);
+    hold_the_worker(&runtime, &gate);
+    let tick = runtime.emitter("ardia/probe", "tick").unwrap();
+    let until = Instant::now() + TIMEOUT;
+    assert_eq!(
+        tick.emit_waiting(&json!(1), until, &|| true, &|| false),
+        Emitted::Sent,
+        "there's room, so nothing has to wait"
+    );
+    let queued = runtime.queued_emit_bytes();
+    assert_eq!(
+        tick.emit_waiting(&json!(2), until, &|| false, &|| true),
+        Emitted::Gone
+    );
+    assert_eq!(runtime.queued_emit_bytes(), queued);
+    gate.release.send(()).unwrap();
+    assert!(runtime.barrier(TIMEOUT));
+    assert_eq!(seen.lock().unwrap().len(), 1, "only the wanted event ran");
+    assert!(runtime.shutdown(TIMEOUT));
 }
 
 #[test]
@@ -211,7 +238,7 @@ fn a_single_event_over_the_byte_budget_is_refused_even_on_an_empty_queue() {
     assert!(!chunk.emit(&payload));
     let started = Instant::now();
     assert_eq!(
-        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true),
+        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true, &|| true),
         Emitted::TooLarge
     );
     assert!(

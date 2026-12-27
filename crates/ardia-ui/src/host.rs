@@ -1035,8 +1035,16 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
 
-    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
+    fn switcher_keys_held(
+        &self,
+        _binding: ardia_state::shortcuts::Modifiers,
+        _live: gpui::Modifiers,
+    ) -> bool {
         true
+    }
+
+    fn switcher_keys_queued(&self) -> bool {
+        false
     }
 
     fn video_tour(&self) -> bool {

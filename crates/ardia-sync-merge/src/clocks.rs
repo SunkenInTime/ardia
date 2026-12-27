@@ -17,6 +17,21 @@ pub fn through_sleep_ms() -> Millis {
     platform::through_sleep_ms()
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct Clocks {
+    pub wall: Millis,
+    pub passed: Millis,
+}
+
+impl Clocks {
+    pub fn read() -> Clocks {
+        Clocks {
+            wall: crate::now_ms(),
+            passed: through_sleep_ms(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

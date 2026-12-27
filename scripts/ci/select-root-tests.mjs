@@ -207,9 +207,14 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     return { full: true, globs: allGlobs };
   }
   const selected = new Set();
+  const rootTests = allGlobs.map(globToRegExp);
+  const checkFolders = [...CHECK_FOLDERS.values()];
   for (const file of changedFiles) {
     if (FULL_RUN_FILES.has(file) || file.startsWith("scripts/lib/") || file.startsWith("scripts/ci/")) {
       return { full: true, globs: allGlobs };
+    }
+    if (rootTests.some((pattern) => pattern.test(file)) || checkFolders.some((folder) => file.startsWith(`${folder}/`))) {
+      selected.add("scripts/ci/select-root-tests.test.mjs");
     }
     if (pipefailLintScans(file)) selected.add("scripts/lint-pipefail-readers.test.mjs");
     if (GPUI_INVARIANTS_SCAN_PATTERN.test(file)) selected.add("scripts/gpui-invariants.test.mjs");

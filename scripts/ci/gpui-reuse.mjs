@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { earlierRuns as earlierRunsOf, jobFingerprints, lookUp, newest, notice, orRunEverything, passed, queryFor, saveOutputs } from "./check-reuse.mjs";
 export { MAX_AGE_MS, queryFor } from "./check-reuse.mjs";
 
-const SOURCE = { workflow: "GPUI", scopeJob: "GPUI test scope", title: "GPUI job scopes" };
+const SOURCE = { workflow: "GPUI", workflowPath: ".github/workflows/gpui.yml", scopeJob: "GPUI test scope", title: "GPUI job scopes" };
 const VERDICT = "GPUI crates";
 
 const LINT_READS = ["full", "main_lint_crates_csv"];

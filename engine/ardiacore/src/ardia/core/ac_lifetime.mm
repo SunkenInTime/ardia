@@ -392,6 +392,10 @@ void InstallQuitAppleEventHandler() {
 }
 
 void InstallAppOverrides() {
+  if (OutOfProcessEngine()) {
+    const ProcessSerialNumber own = {0, kCurrentProcess};
+    TransformProcessType(&own, kProcessTransformToBackgroundApplication);
+  }
   Class app_controller = [AppController class];
   class_replaceMethod(object_getClass(app_controller), @selector(sharedController),
                       reinterpret_cast<IMP>(StandInSharedController), "@@:");

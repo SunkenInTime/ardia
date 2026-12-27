@@ -19,6 +19,7 @@
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
 #include "ardia/win/api.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
@@ -218,6 +219,7 @@ void AddDiskCacheSizeSwitch(base::CommandLine* command_line) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
+    "ardia-out-of-process-engine",
     "auto-open-devtools-for-tabs",
     "custom-devtools-frontend",
     "devtools-flags",
@@ -688,6 +690,10 @@ class MainParts : public ChromeBrowserMainExtraParts {
     ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     WatchEngineEvents();
+    if (ardia::StartIpcHost(base::BindOnce(&QuitApp))) {
+      MarkStartSettled();
+      return;
+    }
     if (!StartApp()) {
       return;
     }
@@ -1011,7 +1017,8 @@ void BeforeChromeMain() {
     return;
   }
   if (command_line->HasSwitch(kHeadlessSwitch) ||
-      !install_static::ReactNativeAppLibraryBesideExe()) {
+      (!ardiacore::OutOfProcessEngine() &&
+       !install_static::ReactNativeAppLibraryBesideExe())) {
     return;
   }
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");

@@ -4779,7 +4779,9 @@ test("Wayland external links forward the launch token to the routed surface", ()
 test("the Wayland smoke gets its keyboard acknowledgement only after GPUI dispatches modifiers to the focused window", () => {
   const source = withoutComments(read(waylandClient));
   const modifiers = source.slice(source.indexOf("wl_keyboard::Event::Modifiers"), source.indexOf("wl_keyboard::Event::Key {"));
-  assert.match(modifiers, /update_keyboard_modifiers\([\s\S]*if let Some\(focused_window\) = focused_window \{\s*focused_window\.handle_input\(input\);\s*log::debug!\(target: "gpui_wayland_keyboard", "focused keyboard received modifiers"\);/);
+  assert.match(modifiers, /state\.keymap\.set_modifiers\([\s\S]*this\.handle_modifiers_changed\(\);/);
+  assert.match(functionBody(source, "handle_modifiers_changed"), /if let Some\(focused_window\) = focused_window \{\s*focused_window\.handle_input\(input\);\s*log::debug!\(target: "gpui_wayland_keyboard", "focused keyboard received modifiers"\);/);
+  assert.equal(source.match(/"focused keyboard received modifiers"/g).length, 1);
 });
 
 function sharedSeatDeviceBreaks(source) {

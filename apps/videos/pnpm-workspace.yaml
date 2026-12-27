@@ -2,3 +2,7 @@ packages:
   - .
 allowBuilds:
   esbuild: true
+overrides:
+  semver@7.5.3: ^7.8.6
+  ws@8.21.0: ^8.23.0
+  zod@4.5.4: 4.6.7

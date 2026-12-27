@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use ardia_fs::file_id::{self, FileId};
 
 const MAX_WATCHED_ENTRIES: usize = if cfg!(test) { 4 } else { 4096 };
+const MAX_TRIED_ENTRIES: usize = 4 * MAX_WATCHED_ENTRIES;
 
 type Stamp = (u64, Option<SystemTime>, Option<FileId>);
 type Entries = BTreeMap<PathBuf, Stamp>;
@@ -34,7 +35,11 @@ impl Seen {
         seen.note(root.to_path_buf());
         match listing {
             Ok(entries) => {
-                for entry in entries {
+                for (tried, entry) in entries.into_iter().enumerate() {
+                    if tried == MAX_TRIED_ENTRIES {
+                        seen.whole = false;
+                        break;
+                    }
                     match entry {
                         Ok(_) if seen.entries.len() > MAX_WATCHED_ENTRIES => {
                             seen.capped = true;
@@ -58,18 +63,24 @@ impl Seen {
             Err(problem) => self.whole &= is_absence(&problem),
         }
     }
-
-    pub(super) fn whole(&self) -> bool {
-        self.whole
-    }
 }
 
 #[derive(Default)]
-pub(super) struct Watched(Entries);
+pub(super) struct Watched {
+    entries: Entries,
+    whole: bool,
+}
 
 impl Watched {
     pub(super) fn starting_at(seen: Seen) -> Self {
-        Self(seen.entries)
+        Self {
+            entries: seen.entries,
+            whole: seen.whole,
+        }
+    }
+
+    pub(super) fn whole(&self) -> bool {
+        self.whole
     }
 
     pub(super) fn update(
@@ -78,13 +89,18 @@ impl Watched {
         stamp: impl Fn(&Path) -> io::Result<Stamp>,
     ) -> Vec<(PathBuf, &'static str)> {
         let listed_all = seen.whole && !seen.capped;
+        self.whole = seen.whole;
         let mut now = Entries::new();
-        for (path, known) in &self.0 {
+        for (path, known) in &self.entries {
             let there = match seen.entries.remove(path) {
                 None if listed_all => None,
                 None => match stamp(path) {
+                    Ok(found) => Some(found),
                     Err(problem) if is_absence(&problem) => None,
-                    found => Some(found.unwrap_or(*known)),
+                    Err(_) => {
+                        self.whole = false;
+                        Some(*known)
+                    }
                 },
                 listed => listed,
             };
@@ -92,8 +108,8 @@ impl Watched {
         }
         let room = (MAX_WATCHED_ENTRIES + 1).saturating_sub(now.len());
         now.extend(seen.entries.into_iter().take(room));
-        let changed = changes(&self.0, &now);
-        self.0 = now;
+        let changed = changes(&self.entries, &now);
+        self.entries = now;
         changed
     }
 }
@@ -133,7 +149,7 @@ mod tests {
 
     fn whole(root: &Path) -> Seen {
         let seen = Seen::at(root);
-        assert!(seen.whole());
+        assert!(seen.whole);
         seen
     }
 
@@ -206,7 +222,7 @@ mod tests {
         let after_the_error = || Seen::of(root, Ok([broken()].into_iter().chain(list())));
         let mut watched = Watched::starting_at(whole(root));
         for short in [unreadable(root), halfway(), after_the_error()] {
-            assert!(!short.whole());
+            assert!(!short.whole);
             assert_eq!(named(watched.update(short, stamp), root), []);
         }
         std::fs::remove_file(root.join("removed")).unwrap();
@@ -267,7 +283,7 @@ mod tests {
         };
         let first = listed(0, false);
         assert!(
-            first.whole() && first.capped,
+            first.whole && first.capped,
             "a long folder isn't read again and again"
         );
         let mut watched = Watched::starting_at(first);
@@ -275,7 +291,7 @@ mod tests {
             for fails in [false, true] {
                 let changed = named(watched.update(listed(turned, fails), stamp), root);
                 assert_eq!(changed, [], "turned by {turned}, fails: {fails}");
-                assert_eq!(watched.0.len(), MAX_WATCHED_ENTRIES + 1);
+                assert_eq!(watched.entries.len(), MAX_WATCHED_ENTRIES + 1);
             }
         }
         std::fs::write(root.join(&names[0]), "longer").unwrap();
@@ -289,7 +305,79 @@ mod tests {
                 .iter()
                 .all(|(name, kind)| *kind == "created" || *name == names[0])
         );
-        assert_eq!(watched.0.len(), MAX_WATCHED_ENTRIES + 1);
+        assert_eq!(watched.entries.len(), MAX_WATCHED_ENTRIES + 1);
+    }
+
+    #[test]
+    fn a_known_file_over_the_limit_that_cant_be_looked_at_asks_for_another_scan() {
+        let path = |n: usize| PathBuf::from(format!("f{n}"));
+        let full = |first: usize| Seen {
+            entries: (first..=first + MAX_WATCHED_ENTRIES)
+                .map(|n| (path(n), (0, None, None)))
+                .collect(),
+            whole: true,
+            capped: true,
+        };
+        let mut watched = Watched::starting_at(full(0));
+        assert!(watched.whole());
+        assert_eq!(watched.update(full(1), |_| broken()), []);
+        assert!(!watched.whole(), "its state is only a guess");
+        let modified = [(path(0), "modified")];
+        assert_eq!(watched.update(full(1), |_| Ok((1, None, None))), modified);
+        assert!(watched.whole());
+        assert_eq!(
+            watched.update(full(0), |_| broken()),
+            [(path(0), "modified")]
+        );
+        assert!(watched.whole(), "every known file was listed");
+        let changed = watched.update(full(1), |_| gone());
+        assert!(changed.contains(&(path(0), "removed")));
+        assert!(watched.whole(), "a removed file isn't a failure");
+    }
+
+    #[test]
+    fn a_scan_stops_after_a_limited_number_of_entries_it_cant_read() {
+        for unread in [broken, gone] {
+            let mut tried = 0;
+            let entries = (0..10 * MAX_TRIED_ENTRIES).map(|_| {
+                tried += 1;
+                unread()
+            });
+            let seen = Seen::of(Path::new("missing"), Ok(entries));
+            assert!(!seen.whole, "the rest is still to be read");
+            assert_eq!(tried, MAX_TRIED_ENTRIES + 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_can_be_listed_but_not_searched_is_read_only_so_far_and_keeps_its_files() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("known"), "known").unwrap();
+        let mut watched = Watched::starting_at(whole(&root));
+        for n in 0..2 * MAX_TRIED_ENTRIES {
+            std::fs::write(root.join(format!("f{n}")), "new").unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o400);
+        if stamp(&root.join("known")).is_ok() {
+            mode(0o700);
+            return;
+        }
+        let mut tried = 0;
+        let listing = std::fs::read_dir(&root).unwrap().inspect(|_| tried += 1);
+        let seen = Seen::of(&root, Ok(listing));
+        let changed = named(watched.update(seen, stamp), &root);
+        mode(0o700);
+        assert_eq!(tried, MAX_TRIED_ENTRIES + 1);
+        assert_eq!(changed, []);
+        assert!(!watched.whole(), "it's tried again later");
+        assert!(watched.entries.contains_key(&root.join("known")));
     }
 
     #[test]
@@ -304,7 +392,7 @@ mod tests {
             };
             let changed = watched.update(seen, |_| broken());
             assert!(changed.iter().all(|(_, kind)| *kind == "created"));
-            assert_eq!(watched.0.len(), (n + 1).min(MAX_WATCHED_ENTRIES + 1));
+            assert_eq!(watched.entries.len(), (n + 1).min(MAX_WATCHED_ENTRIES + 1));
         }
     }
 
@@ -316,7 +404,7 @@ mod tests {
         let mut watched = Watched::starting_at(whole(root));
         let vanished = (0..2 * MAX_WATCHED_ENTRIES).map(|_| gone());
         let seen = Seen::of(root, Ok(vanished.chain(std::fs::read_dir(root).unwrap())));
-        assert!(seen.whole() && !seen.capped);
+        assert!(seen.whole && !seen.capped);
         assert_eq!(seen.entries.len(), 2);
         assert_eq!(watched.update(seen, stamp), []);
     }
@@ -366,7 +454,7 @@ mod tests {
             for order in 0..STEPS.len().pow(LENGTH) {
                 let mut disk = BTreeSet::from(["a"]);
                 let mut watched = Watched::starting_at(seen(&disk, start));
-                let mut plugin: BTreeSet<PathBuf> = watched.0.keys().cloned().collect();
+                let mut plugin: BTreeSet<PathBuf> = watched.entries.keys().cloned().collect();
                 let mut left = order;
                 for _ in 0..LENGTH {
                     let step = STEPS[left % STEPS.len()];

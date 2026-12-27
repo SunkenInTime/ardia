@@ -1,4 +1,10 @@
 use crate::primitives::tokens::typography::TextRole;
+#[cfg(unix)]
+#[path = "extras/unix.rs"]
+mod platform;
+#[cfg(not(unix))]
+#[path = "extras/other.rs"]
+mod platform;
 mod programs;
 mod removal;
 
@@ -7,6 +13,7 @@ use std::time::Instant;
 
 use ardia_state::model::TabPin;
 use ardia_state::omnibox::url::host_of;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, BrowserState, NewTab, ProfileId, WindowId};
 use gpui::{
@@ -17,6 +24,7 @@ use gpui::{
 use crate::host::{OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UiHost};
 use crate::msg::Msg;
 use crate::onboarding::setup_code::{self, SetupChoices};
+use crate::platform_copy::current_password_app_pairing_steps;
 use crate::plugins::model::{PluginPrograms, ProgramsStatus};
 use crate::primitives::controls::{ButtonKind, PopUp, PushButton, Toggle, spinner, text_field};
 use crate::primitives::icons::{Icon, symbol_icon};
@@ -31,6 +39,8 @@ use crate::settings::panes;
 use crate::settings::rows::Pane;
 use crate::settings::subpages::{self, Detail};
 use crate::sidebar::motion_clock;
+
+pub use platform::read_allowed_browsers;
 
 pub const COMMAND: &str = "settings:extras:";
 pub const SETUP_CODE_HINT: &str = "Paste the code from the demo on ardia.dev to bring over the layout, look and pinned apps you picked there.";
@@ -1592,32 +1602,6 @@ pub const LINUX_ALLOWED_BROWSERS: &str = "/etc/1password/custom_allowed_browsers
 pub const LINUX_BROWSER_NAME: &str = "ardia";
 pub const ALLOWED_BROWSERS_LIMIT: u64 = 64 * 1024;
 pub const PAIRING_TITLE: &str = "Connect to the 1Password app";
-const PAIRING_TRUST: &str = "The 1Password app unlocks its extension only in browsers it trusts. Until it trusts Ardia, the extension locks itself on its own timer.";
-
-pub fn pairing_steps(in_applications: bool) -> String {
-    if in_applications {
-        format!(
-            "{PAIRING_TRUST} In the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
-        )
-    } else {
-        format!(
-            "{PAIRING_TRUST} Move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose Ardia."
-        )
-    }
-}
-
-pub fn linux_pairing_steps() -> String {
-    format!(
-        "{PAIRING_TRUST} On Linux, 1Password trusts a browser once its name, {LINUX_BROWSER_NAME}, is in {LINUX_ALLOWED_BROWSERS}. Copy the command, run it in a terminal, then quit and reopen 1Password."
-    )
-}
-
-pub fn pairing_steps_on(platform: crate::platform_copy::Platform, in_applications: bool) -> String {
-    match platform {
-        crate::platform_copy::Platform::Linux => linux_pairing_steps(),
-        _ => pairing_steps(in_applications),
-    }
-}
 
 pub fn in_applications_folder() -> bool {
     std::env::current_exe()
@@ -1673,52 +1657,6 @@ pub fn trusted_entry(facts: &EntryFacts, want_dir: bool, require_root: bool) -> 
         && facts.mode & others_may == others_may
 }
 
-#[cfg(unix)]
-fn entry_facts(meta: &std::fs::Metadata) -> EntryFacts {
-    use std::os::unix::fs::MetadataExt;
-    EntryFacts {
-        symlink: meta.file_type().is_symlink(),
-        dir: meta.is_dir(),
-        file: meta.is_file(),
-        uid: meta.uid(),
-        mode: meta.mode(),
-    }
-}
-
-#[cfg(unix)]
-pub fn read_allowed_browsers(dir: &std::path::Path, require_root: bool) -> Option<String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir_meta = std::fs::symlink_metadata(dir).ok()?;
-    if !trusted_entry(&entry_facts(&dir_meta), true, require_root) {
-        return None;
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(dir.join(LINUX_ALLOWED_BROWSERS_FILE))
-        .ok()?;
-    let opened = file.metadata().ok()?;
-    if !trusted_entry(&entry_facts(&opened), false, require_root)
-        || opened.len() > ALLOWED_BROWSERS_LIMIT
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(ALLOWED_BROWSERS_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > ALLOWED_BROWSERS_LIMIT {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-#[cfg(not(unix))]
-pub fn read_allowed_browsers(_dir: &std::path::Path, _require_root: bool) -> Option<String> {
-    None
-}
-
 pub fn linux_allows_ardia(allowed_browsers: &str) -> bool {
     allowed_browsers
         .lines()
@@ -1743,7 +1681,7 @@ pub fn password_app_needs_pairing_on(
 
 pub fn password_app_needs_pairing() -> bool {
     password_app_needs_pairing_on(
-        crate::platform_copy::PLATFORM,
+        PlatformProfile::current().platform,
         |path| std::path::Path::new(path).exists(),
         |_| read_allowed_browsers(std::path::Path::new(LINUX_ALLOWED_BROWSERS_DIR), true),
     )
@@ -1753,14 +1691,16 @@ pub fn password_app_needs_pairing() -> bool {
 pub(super) mod pairing_probe;
 
 pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyElement> {
-    use crate::platform_copy::{PLATFORM, Platform};
     let p = view.look.p;
     if !ONE_PASSWORD_EXTENSIONS.contains(&extension_id)
         || !pairing_probe::cached_password_app_needs_pairing()
     {
         return Vec::new();
     }
-    let button = if PLATFORM == Platform::Linux {
+    let button = if PlatformProfile::current()
+        .capabilities
+        .password_app_pairs_by_command()
+    {
         let command = linux_allow_command();
         let copied =
             view.extras.copied.as_ref().is_some_and(|(text, at)| {
@@ -1784,7 +1724,7 @@ pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyEle
                 "pairing".into(),
                 row("pairing", &p)
                     .title(PAIRING_TITLE)
-                    .description(pairing_steps_on(PLATFORM, in_applications_folder()))
+                    .description(current_password_app_pairing_steps(in_applications_folder()))
                     .child(button),
             )],
         ),
@@ -2003,7 +1943,7 @@ pub fn turn_on_question(detail: &PluginDetail) -> crate::host::Confirmation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform_copy::Platform;
+    use crate::platform_copy::{Platform, password_app_pairing_steps};
 
     #[test]
     fn linux_pairs_1password_through_its_allowed_browsers_file() {
@@ -2035,7 +1975,7 @@ mod tests {
             |_| None
         ));
         assert!(!linux_allows_ardia("ardia-beta\n# ardia\n"));
-        let steps = pairing_steps_on(Platform::Linux, false);
+        let steps = password_app_pairing_steps(Platform::Linux, false);
         assert!(steps.contains(LINUX_ALLOWED_BROWSERS));
         assert!(!steps.contains("Applications folder"));
         let command = linux_allow_command();
@@ -2156,7 +2096,6 @@ mod tests {
             |_: &str| true,
             |_| None
         ));
-        assert_eq!(pairing_steps_on(Platform::Mac, true), pairing_steps(true));
     }
 
     fn official(state: OfficialPluginState) -> OfficialPlugin {

@@ -261,7 +261,10 @@ void StartVideoUpscaling() {}
 namespace ardia {
 void StartTabHistoryCleaner() {}
 void InstallCliTabInterceptors() {}
+bool serves_shell = false;
+bool StartIpcHost(int) { return serves_shell; }
 }
+void QuitEngine() {}
 
 struct BrowserActiveStateManager {
   static BrowserActiveStateManager* From(Browser*) {
@@ -323,7 +326,7 @@ class BrowserLifetime(unittest.TestCase):
             section(mac, 'void ReleaseOffTheRecordProfile', 'void ApplyAutoPictureInPicture'),
             section(mac, 'void RestoreAppWindows', 'class ProfilePrefsApplier'),
             section(mac, 'void OnEngineStarted()', 'int OnProfileAcquired()').replace(
-                '[g_delegate engineDidStart];', '++app_starts;'),
+                '[g_delegate engineDidStart];', '++app_starts;').replace('g_delegate = nil;', ''),
             'auto release_windows_impl = ' + section(windows_end, '[](base::WeakPtr<DesktopPrivateSessions>', ',\n          weak_factory_.GetWeakPtr(), weak));') + ';',
             'DesktopPrivateSessions desktop_sessions;',
             'auto release_windows = [](base::WeakPtr<Profile> p) { release_windows_impl(base::WeakPtr<DesktopPrivateSessions>{&desktop_sessions}, p); };',
@@ -508,6 +511,11 @@ int main() {
   assert(engine_starts == 0 && app_starts == 0);
   assert(quit_first.window_keep_alives == 0 && !SessionRestore::running);
   process.shutting_down = false;
+  ardia::serves_shell = true;
+  OnEngineStarted();
+  assert(engine_starts == 0 && app_starts == 0);
+  assert(quit_first.window_keep_alives == 0 && !SessionRestore::running);
+  ardia::serves_shell = false;
   OnEngineStarted();
   assert(engine_starts == 1 && app_starts == 1);
   assert(quit_first.window_keep_alives == 2 && SessionRestore::running);

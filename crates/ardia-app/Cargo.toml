@@ -25,6 +25,7 @@ ardia-state.workspace = true
 ardia-crypto = { workspace = true, features = ["rustcrypto", "ed25519"] }
 ardia-update-core = { workspace = true, features = ["rustcrypto"] }
 ardia-engine.workspace = true
+ardia-engine-ipc.workspace = true
 ardia-ui.workspace = true
 ardia-telemetry.workspace = true
 ardia-profile.workspace = true

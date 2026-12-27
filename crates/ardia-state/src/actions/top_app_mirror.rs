@@ -5,6 +5,8 @@ use super::pin_mirror::{
 use super::*;
 use crate::closed::{ParkedPins, ParkedTab};
 
+mod brought;
+
 #[derive(Clone, Copy)]
 pub(super) enum WindowRestore {
     Session,
@@ -394,6 +396,8 @@ impl Tx<'_> {
                 let after = top_app_items(&section_now(authored, &members[i]));
                 (tiles_sig(&before) != tiles_sig(&after)).then_some((i, before, after))
             });
+            let restoring = self.window_restore.is_some();
+            let brought = || brought::top_app(prev, &sections, &members, &previous);
             let edit = if turned_on {
                 None
             } else {
@@ -407,6 +411,7 @@ impl Tx<'_> {
                             .any(|item| !present.contains(item.tab.pin_key()))
                     })
                     .or_else(|| edits.next())
+                    .or_else(|| brought().filter(|_| !restoring))
             };
             let source = edit.as_ref().map(|(i, _, _)| *i);
             let in_restored_window = |m: &Member| {

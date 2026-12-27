@@ -804,13 +804,15 @@ jobs:
           fi
       - name: Build Android Rust core, pre-warm Gradle, and run script tests
         if: steps.prebuilt.outputs.cache-hit != 'true'
+        env:
+          CORE_ABIS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'arm64-v8a,x86_64' || 'arm64-v8a' }}
         run: |
           set -euo pipefail
           half=$(( ($(nproc) + 1) / 2 ))
           rust_log="$RUNNER_TEMP/android-rust-core.log"
           gradle_log="$RUNNER_TEMP/android-gradle-prewarm.log"
           scripts_log="$RUNNER_TEMP/android-script-tests.log"
-          CARGO_BUILD_JOBS="$half" scripts/mobile/build-android-core.sh --abi arm64-v8a --host --profile mobile-ci >"$rust_log" 2>&1 &
+          CARGO_BUILD_JOBS="$half" scripts/mobile/build-android-core.sh --abi "$CORE_ABIS" --host --profile mobile-ci >"$rust_log" 2>&1 &
           pid_rust=$!
           (
             cd apps/android

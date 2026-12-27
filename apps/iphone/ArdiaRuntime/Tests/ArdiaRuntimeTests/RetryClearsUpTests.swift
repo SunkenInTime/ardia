@@ -13,6 +13,7 @@ private final class FileServer {
   let listener: NWListener
   var held: [NWConnection] = []
   var asked: [String] = []
+  var files: Set<String> = ["/photos.zip"]
 
   init() async throws {
     listener = try NWListener(using: .tcp, on: .any)
@@ -48,8 +49,8 @@ private final class FileServer {
 
   func answer(_ path: String, on connection: NWConnection) {
     asked.append(path)
-    guard path == "/photos.zip" else {
-      let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPage"
+    guard files.contains(path) else {
+      let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 4\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nPage"
       return connection.send(content: Data(page.utf8), completion: .contentProcessed { _ in connection.cancel() })
     }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; filename=\"photos.zip\"\r\n"
@@ -69,7 +70,7 @@ private final class FileServer {
   }
 }
 
-@Suite("Retrying a download leaves nothing behind", .loadsPages, .timeLimit(.minutes(2)))
+@Suite("A download leaves no empty tab or old row behind", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct RetryClearsUpTests {
   enum Place: Sendable { case normal, incognito, onlyIncognitoTab }
   enum Answer: CaseIterable, Sendable { case download, cancel, pageCrashes, showsAPage }
@@ -196,6 +197,150 @@ struct RetryClearsUpTests {
       #expect(server.asked == ["/photos.zip"])
     }
     web.closeAllPages()
+    await runtime.close()
+  }
+
+  enum Way: Sendable { case link, linkInBackground, address }
+
+  @Test("A link or address that is a download leaves no tab once it is answered", arguments: [(Way.link, false), (.link, true), (.linkInBackground, false), (.address, false)])
+  func newTab(way: Way, isPrivate: Bool) async throws {
+    for answer in way == .link ? Answer.allCases : [.download, .cancel] { try await Self.newTab(way: way, isPrivate: isPrivate, answer: answer) }
+  }
+
+  private static func newTab(way: Way, isPrivate: Bool, answer: Answer) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let server = try await FileServer()
+    defer { server.stop() }
+    let (runtime, _) = await scratch.openRuntime()
+    let center = DownloadCenter(directory: scratch.root.appending(path: "Downloads"), privateRoot: scratch.root.appending(path: "Private"))
+    let web = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: center, sessions: SessionStateStore(directory: nil))
+    let model = AppModel(core: runtime)
+    web.attach(model)
+    LiveLibrarySource.clearsUpRetries(of: web, in: runtime, recorder: DownloadRecorder(runtime: runtime, forwardingTo: nil))
+    let port = try #require(server.listener.port).rawValue
+    let site = try #require(URL(string: "http://127.0.0.1:\(port)/"))
+    let file = site.appending(path: answer == .showsAPage ? "sign-in" : "photos.zip")
+
+    model.isIncognito = isPrivate
+    let page = try runtime.validateExternalUrl(site.absoluteString, source: .typed)
+    #expect(model.openPage(page, isPrivate: isPrivate))
+    let opener = try #require(model.selectedTab)
+    let openerTab = web.show(opener)
+    try await StopBeforeStartTests.until("the first page") { openerTab.lastCommittedURL != nil && !openerTab.state.isLoading }
+    #expect(model.openPage(page, isPrivate: isPrivate))
+    let neighbour = try #require(model.selectedTab?.id)
+    #expect(model.selectTab(id: opener.id))
+
+    switch way {
+    case .link:
+      _ = try await openerTab.webView?.evaluateJavaScript("const a = document.createElement('a'); a.href = '\(file)'; a.target = '_blank'; document.body.append(a); a.click(); 1")
+    case .linkInBackground:
+      web.openInNewTab(file, from: openerTab, background: true)
+    case .address:
+      #expect(model.openPage(try runtime.validateExternalUrl(file.absoluteString, source: .typed), isPrivate: isPrivate))
+    }
+    let known = [opener.id, neighbour]
+    try await StopBeforeStartTests.until("the new tab") { model.tabs.tabs.contains { !known.contains($0.id) } }
+    let opened = try #require(model.tabs.tabs.first { !known.contains($0.id) })
+    let tab = web.show(opened)
+    #expect((model.tabs.selectedId == opened.id) == (way != .linkInBackground))
+
+    if answer == .showsAPage {
+      try await StopBeforeStartTests.until("the page") { tab.lastCommittedURL == file }
+    } else {
+      try await StopBeforeStartTests.until("the question") { !tab.state.requests.isEmpty }
+      #expect(model.tabs.tabs.count == 3)
+      let request = try #require(tab.state.requests.first)
+      switch answer {
+      case .download: request.answer(.accepted)
+      case .cancel: request.answer(.declined)
+      default: tab.webViewWebContentProcessDidTerminate(try #require(tab.webView))
+      }
+    }
+    let closes = answer == .download || answer == .cancel
+    if closes {
+      try await Self.until("the tab to close") { !model.tabs.tabs.contains { $0.id == opened.id } }
+      if way != .address { #expect(model.tabs.selectedId == opener.id) }
+    } else {
+      try await Task.sleep(for: .milliseconds(300))
+    }
+    #expect(Set(model.tabs.tabs.map(\.id)) == Set(known + (closes ? [] : [opened.id])))
+    #expect(runtime.client?.tabs.snapshot().archivedCount == 0)
+    #expect(model.isIncognito == isPrivate)
+    if answer == .download {
+      web.sync(with: model.tabs)
+      server.sendTheRest()
+      try await StopBeforeStartTests.until("the file") { center.items.contains { center.finishedFile(for: $0.id) != nil } }
+      #expect(server.asked.filter { $0 == "/photos.zip" }.count == 1)
+    }
+    web.closeAllPages()
+    await runtime.close()
+  }
+
+  @Test("A tab with a page behind it, and the only Incognito tab, stay after a download")
+  func tabsThatStay() async throws {
+    for isPrivate in [false, true] {
+      let scratch = try Scratch()
+      defer { scratch.remove() }
+      let server = try await FileServer()
+      defer { server.stop() }
+      let (runtime, _) = await scratch.openRuntime()
+      let center = DownloadCenter(directory: scratch.root.appending(path: "Downloads"), privateRoot: scratch.root.appending(path: "Private"))
+      let web = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: center, sessions: SessionStateStore(directory: nil))
+      let model = AppModel(core: runtime)
+      web.attach(model)
+      model.isIncognito = isPrivate
+      let port = try #require(server.listener.port).rawValue
+      let site = try #require(URL(string: "http://127.0.0.1:\(port)/")), file = site.appending(path: "photos.zip")
+      #expect(model.openPage(try runtime.validateExternalUrl((isPrivate ? file : site).absoluteString, source: .typed), isPrivate: isPrivate))
+      let opened = try #require(model.selectedTab), tab = web.show(opened)
+      if !isPrivate {
+        try await StopBeforeStartTests.until("the page") { tab.lastCommittedURL == site && !tab.state.isLoading }
+        tab.load(file)
+      }
+      try await StopBeforeStartTests.until("the question") { !tab.state.requests.isEmpty }
+      try #require(tab.state.requests.first).answer(.accepted)
+      try await Self.until("the download") { center.items.contains { $0.phase == .running } }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(model.tabs.tabs.map(\.id) == [opened.id])
+      web.closeAllPages()
+      await runtime.close()
+    }
+  }
+
+  @Test("A tab that Ardia restored with its earlier pages stays after a download")
+  func restoredTabStays() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let server = try await FileServer()
+    defer { server.stop() }
+    let (runtime, _) = await scratch.openRuntime()
+    let center = DownloadCenter(directory: scratch.root.appending(path: "Downloads"), privateRoot: scratch.root.appending(path: "Private"))
+    let sessions = SessionStateStore(directory: scratch.root.appending(path: "Sessions"))
+    let model = AppModel(core: runtime)
+    let port = try #require(server.listener.port).rawValue
+    let site = try #require(URL(string: "http://127.0.0.1:\(port)/sign-in"))
+    let before = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: center, sessions: sessions)
+    before.attach(model)
+    #expect(model.openPage(try runtime.validateExternalUrl(site.absoluteString, source: .typed)))
+    let opened = try #require(model.selectedTab), first = before.show(opened)
+    try await StopBeforeStartTests.until("the page") { first.lastCommittedURL == site && !first.state.isLoading }
+    #expect(first.saveState() != nil)
+    await sessions.flushed()
+
+    server.files.insert("/sign-in")
+    let after = WebSession(snapshots: TabSnapshotStore(directory: nil), downloads: center, sessions: sessions)
+    after.attach(model)
+    let tab = after.show(opened)
+    try await StopBeforeStartTests.until("the question") { !tab.state.requests.isEmpty }
+    #expect(tab.lastCommittedURL == nil)
+    try #require(tab.state.requests.first).answer(.accepted)
+    try await Self.until("the download") { center.items.contains { $0.phase == .running } }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(model.tabs.tabs.map(\.id) == [opened.id])
+    before.closeAllPages()
+    after.closeAllPages()
     await runtime.close()
   }
 }

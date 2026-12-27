@@ -147,6 +147,22 @@ document. The Incognito rules below are the same.
 - Not covered: removing single pages from the history leaves downloads as they are, and the "where from" note macOS and
   Windows keep on a downloaded file stays with the file.
 
+### Tab snapshots kept on this computer
+
+These are the rules for keeping a picture of each visible tab, so the first frame after launch can show it before Chromium starts
+(`crates/ardia-state/src/tab_snapshots.rs`). No build stores one yet (#17732).
+The pictures never leave the computer. They go in `tab-snapshots` in the data folder, readable only by the user's account on macOS and Linux.
+They are not encrypted, like the session and history files beside them.
+
+- Never kept: anything from an Incognito profile or window, any address that isn't `http` or `https` (`file:`, `chrome://`, `ardia://`, extension pages), and pages flagged as sensitive.
+- A file's name is a hash of its tab, profile and address, so a tab that has moved on never finds its old picture.
+- A cut, damaged or swapped file is refused.
+- A tab's picture is deleted when the tab closes, changes address or profile, or its page is flagged as sensitive, when the page is removed from history, and when its profile is deleted.
+  The file goes a moment after the picture stops being shown. If Ardia crashes in that moment, or the system refuses the deletion until Ardia quits,
+  the next launch deletes the file, unless its tab is visible and still on the same page. Then the picture can show once more until the page loads.
+- At launch only the visible tabs' pictures are read. Every other file in the folder is deleted.
+- At most 32 pictures and 24 MiB are kept, 2 MiB each. The least recently used go first.
+
 ## Which crashes an instance may send
 
 With sharing on, the next launch reads the crash reports the system or Ardia's crash handler left on this computer. On

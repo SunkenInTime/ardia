@@ -69,6 +69,7 @@ pub mod extension_package;
 mod extension_window_requests;
 mod extension_windows;
 pub mod extensions;
+pub mod external_surface;
 pub mod favicons;
 pub use ardia_fs::file_coordination;
 pub use platform::file_arms;

@@ -1,8 +1,35 @@
 use std::io::ErrorKind;
 use std::net::TcpListener;
+use std::ops::ControlFlow;
 use std::time::Instant;
 
-pub(super) fn temporary(error: &std::io::Error) -> bool {
+pub(super) type Closing = std::io::PipeReader;
+pub(super) type Closer = std::io::PipeWriter;
+
+pub(super) fn close_signal() -> std::io::Result<(Closing, Closer)> {
+    std::io::pipe()
+}
+
+pub(super) fn after_refusal(
+    refusal: &std::io::Error,
+    listener: &TcpListener,
+    closing: &Closing,
+    deadline: Option<Instant>,
+    pause: impl FnOnce(),
+) -> ControlFlow<()> {
+    if refusal.kind() == ErrorKind::WouldBlock {
+        match wait_for_accept(listener, closing, deadline) {
+            Ok(true) => return ControlFlow::Continue(()),
+            Ok(false) => return ControlFlow::Break(()),
+            Err(error) if temporary(&error) => {}
+            Err(_) => return ControlFlow::Break(()),
+        }
+    }
+    pause();
+    ControlFlow::Continue(())
+}
+
+fn temporary(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::WouldBlock || error.raw_os_error() == Some(libc::ENOMEM)
 }
 
@@ -13,9 +40,9 @@ fn poll_timeout(deadline: Option<Instant>, now: Instant) -> i32 {
     })
 }
 
-pub(super) fn wait_for_accept(
+fn wait_for_accept(
     listener: &TcpListener,
-    closing: &std::io::PipeReader,
+    closing: &Closing,
     deadline: Option<Instant>,
 ) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd;

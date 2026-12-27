@@ -28,7 +28,36 @@ impl PopupHostBridge for NativePopupHostBridge {
         None
     }
 
-    fn switcher_keys_held(&self, _: Modifiers) -> bool {
-        true
+    fn switcher_keys_held(&self, binding: Modifiers, live: gpui::Modifiers) -> bool {
+        ardia_ui::sidebar::tab_switcher::keys_held_in(
+            ardia_state::shortcuts::Platform::Linux,
+            binding,
+            &live,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switcher_opens_only_while_the_keyboard_says_its_key_is_down() {
+        let ctrl_tab = Modifiers {
+            command: true,
+            ..Modifiers::NONE
+        };
+        for (live, held) in [
+            (gpui::Modifiers::control(), true),
+            (gpui::Modifiers::control_shift(), true),
+            (gpui::Modifiers::shift(), false),
+            (gpui::Modifiers::none(), false),
+        ] {
+            assert_eq!(
+                NativePopupHostBridge.switcher_keys_held(ctrl_tab, live),
+                held,
+                "{live:?}"
+            );
+        }
     }
 }

@@ -1061,14 +1061,10 @@ impl BrowserWindowView {
                                 .primary(binding)
                                 .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers)
                         });
-                        let modifiers = self.switcher_modifiers;
                         let can_track_release =
                             shortcut_modifiers.is_none() || window.is_window_active();
-                        if !can_track_release
-                            || !(modifiers.control || modifiers.command || modifiers.option)
-                            || !self.host.switcher_keys_held(modifiers)
+                        if self.commit_switcher_opened_after_release(can_track_release, window, cx)
                         {
-                            self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
                             return;
                         }
                         if self.state.settings.tab_switcher_view

@@ -359,6 +359,71 @@ fn a_missing_drive_marker_is_unavailable_and_a_visible_marker_restores_reads() {
 }
 
 #[test]
+fn turning_on_never_starts_beside_drive_data_that_was_not_shown() {
+    let location = ardia_state::sync_api::google_drive_location("account");
+    let keys = SyncKeys::new(&[7; 32]);
+    let mark = |kind: &str| row(kind, &format!("{ROOT}{}.{kind}", keys.chain_tag()), 0);
+    let synced = (200, page(&[mark("chain")]));
+    let deleted = (200, page(&[mark("chain"), mark("deleted")]));
+    let cut_short = (200, br#"{"files":[],"incompleteSearch":true}"#.to_vec());
+    let made = || {
+        vec![
+            (200, page(&[])),
+            (200, br#"{"ids":["made"]}"#.to_vec()),
+            (200, br#"{"id":"made"}"#.to_vec()),
+        ]
+    };
+    for (case, data_shown, listed, refused) in [
+        ("holds data", false, Some(synced), Some("recovery phrase")),
+        (
+            "is down",
+            false,
+            Some((503, Vec::new())),
+            Some("unavailable"),
+        ),
+        (
+            "answers in part",
+            false,
+            Some(cut_short),
+            Some("incomplete"),
+        ),
+        ("is empty", false, Some((200, page(&[]))), None),
+        ("holds a deleted sync", false, Some(deleted), None),
+        ("was shown with data", true, None, None),
+    ] {
+        let machine = crate::tests::mac(case);
+        let mut replies = authorized();
+        replies.extend(listed);
+        if refused.is_none() {
+            replies.extend(made());
+        }
+        let mut answer = Ok(());
+        let requests = server_bytes(replies, || {
+            answer = if data_shown {
+                machine.engine.turn_on(&location)
+            } else {
+                machine.engine.turn_on_in_empty(&location)
+            };
+        });
+        match refused {
+            None => assert_eq!(answer, Ok(()), "{case}"),
+            Some(why) => {
+                let said = answer.expect_err(case).text();
+                assert!(said.contains(why), "{case}: {said}");
+            }
+        }
+        let started = refused.is_none();
+        let uploads = requests
+            .iter()
+            .filter(|(head, _)| head.starts_with("POST /upload/"))
+            .count();
+        assert_eq!(uploads, usize::from(started), "{case}");
+        assert_eq!(machine.engine.enabled(), started, "{case}");
+        assert_eq!(machine.engine.recovery_words().is_some(), started, "{case}");
+    }
+}
+
+#[test]
 fn injected_refresh_token_store_drives_renewal_rotation_and_forget_cross_platform() {
     use super::oauth::{RefreshTokenStore, service_for_directory, tests::MemoryRefreshTokenStore};
 

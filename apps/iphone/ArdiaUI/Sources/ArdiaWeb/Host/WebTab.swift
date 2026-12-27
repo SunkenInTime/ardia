@@ -29,6 +29,7 @@ public final class WebTab: NSObject {
   private var findWatch: Task<Void, Never>?
   var desktopSiteHost: String?
   var retry: DownloadRetry?
+  var openedFrom: String?
   private var processEnds = 0
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
@@ -1126,7 +1127,7 @@ extension WebTab: WKNavigationDelegate {
     case .accepted: return .download
     case .viewed: return canView ? .allow : .cancel
     default:
-      if processEnds == earlierEnds { session?.retryAnswered(self, starts: false) }
+      if processEnds == earlierEnds { session?.downloadAnswered(self, starts: false) }
       return .cancel
     }
   }
@@ -1238,7 +1239,7 @@ extension WebTab: WKNavigationDelegate {
 
   public func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
     session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost)
-    session?.retryAnswered(self, starts: true)
+    session?.downloadAnswered(self, starts: true)
   }
 
   public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
@@ -1248,7 +1249,7 @@ extension WebTab: WKNavigationDelegate {
       return true
     }
     session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost, confirm: navigationResponse.isForMainFrame ? nil : confirm)
-    session?.retryAnswered(self, starts: true)
+    session?.downloadAnswered(self, starts: true)
   }
 
   public func webView(

@@ -270,6 +270,8 @@ class DownloadOpenerTest {
         assertEquals("its own file wins", "21", opensAs(old, listOf(new, old)))
         val next = downloaded("report (1).pdf", 98, 105)
         assertNull("the file of another row", opensAs(old, listOf(new, next, old)))
+        val restored = downloaded("report (1).pdf", 700, 710)
+        assertNull("the file of another row, whose time changed", opensAs(old, listOf(new, restored, old)))
         stored("report.pdf", 20, addedSeconds = 9_000)
         assertEquals("a file whose time changed still opens", "20", opensAs(old, listOf(new, next, old)))
         val right = downloaded("report.pdf", 111, 115)

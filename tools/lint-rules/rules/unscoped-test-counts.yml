@@ -2,7 +2,7 @@ id: unscoped-test-counts
 language: rust
 severity: error
 message: "a test reads telemetry counts from the period every parallel test shares"
-note: "test_client::start publishes its consent period in the process scope, which any test running in parallel can replace or drain, so counts read back with counts::take go missing now and then. Use test_client::start_isolated, and run any thread that counts for the test inside ardia_telemetry::scope::Carried::here()."
+note: "test_client::start_shared publishes its consent period in the process scope, which any test running in parallel can replace or drain, so counts read back with counts::take go missing now and then. Use test_client::start_isolated (test_client::start does the same), and run any thread that counts for the test inside ardia_telemetry::scope::Carried::here()."
 files:
   - crates/**/*.rs
 ignores:
@@ -10,9 +10,9 @@ ignores:
 rule:
   all:
     - any:
-        - pattern: crate::telemetry::test_client::start($$$)
-        - pattern: super::test_client::start($$$)
-        - pattern: test_client::start($$$)
+        - pattern: crate::telemetry::test_client::start_shared($$$)
+        - pattern: super::test_client::start_shared($$$)
+        - pattern: test_client::start_shared($$$)
     - inside:
         stopBy: end
         kind: function_item

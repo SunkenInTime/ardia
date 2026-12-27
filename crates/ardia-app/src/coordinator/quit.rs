@@ -6,6 +6,8 @@ use extras::quit_limits;
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
 mod extras;
+#[cfg(any(windows, test))]
+mod held_update;
 pub(crate) mod saving;
 mod updates;
 #[cfg(windows)]
@@ -102,15 +104,25 @@ impl AppCoordinator {
         let Some(attempt) = *self.quit_attempt.lock() else {
             return;
         };
+        let mut window = None;
         let open = if attempt.handed_to_engine {
-            let asked = self.bridge.lock().prompts.quitting_downloads();
-            self.engine()
-                .is_some_and(|engine| asked.iter().any(|key| engine.events().has_open_prompt(key)))
+            let (asked, asking) = {
+                let bridge = self.bridge.lock();
+                (
+                    bridge.prompts.quitting_downloads(),
+                    bridge.asking_tab.clone(),
+                )
+            };
+            window = asking.and_then(|tab| self.window_of(&tab));
+            window.is_some()
+                || self.engine().is_some_and(|engine| {
+                    asked.iter().any(|key| engine.events().has_open_prompt(key))
+                })
         } else {
             attempt.update_hold_until.is_none()
         };
         if open {
-            self.effect(ShellEffect::ComeForwardToAsk);
+            self.effect(ShellEffect::ComeForwardToAsk { window });
         }
     }
 
@@ -233,7 +245,10 @@ impl AppCoordinator {
     pub(crate) fn continue_quit(&self, attempt: u64) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
-        let engine_wont_ask = windowless || self.webkit_downloads_in_progress() > 0;
+        let engine_asks = self
+            .engine()
+            .is_none_or(|engine| engine.backend().asks_about_downloads_before_quitting());
+        let engine_wont_ask = windowless || !engine_asks || self.webkit_downloads_in_progress() > 0;
         if downloading > 0 && engine_wont_ask && !self.config.background && !self.is_shutting_down()
         {
             self.effect(ShellEffect::ConfirmQuitWithDownloads {
@@ -592,39 +607,5 @@ impl AppCoordinator {
     pub fn session_goes_on(&self) {
         *self.waited_for_session_end.lock() = std::time::Duration::ZERO;
         saving::after_the_session_goes_on(self);
-    }
-}
-
-#[cfg(any(windows, test))]
-impl AppCoordinator {
-    pub(crate) fn drop_held_update_off_channel(&self, channel: ardia_ui::host::UpdateChannel) {
-        self.drop_held_update_if(
-            |_, held| held.channel() != channel,
-            "the update channel changed",
-        );
-    }
-
-    pub(crate) fn show_update_notice(&self, message: String) -> bool {
-        const NOTICE_MS_PER_CHARACTER: i64 = 60;
-        const SHORTEST_NOTICE_MS: i64 = 10_000;
-        let state = self.store().snapshot();
-        let Some(window) = crate::approval_notices::notice_window(&state) else {
-            return false;
-        };
-        let now = ardia_state::store::now_ms();
-        let reading_time = message.chars().count() as i64 * NOTICE_MS_PER_CHARACTER;
-        self.dispatch_quietly(ardia_state::Action::PushToast {
-            window,
-            toast: ardia_state::windows::Toast {
-                id: ardia_ui::popovers::toast::next_toast_id(),
-                kind: ardia_state::windows::ToastKind::Error,
-                message,
-                action: None,
-                icon: None,
-                created_at: now,
-                expires_at: Some(now + reading_time.max(SHORTEST_NOTICE_MS)),
-            },
-        });
-        true
     }
 }

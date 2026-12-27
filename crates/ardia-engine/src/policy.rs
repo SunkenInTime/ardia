@@ -321,6 +321,15 @@ pub fn answer(
         .or_else(|| answer_json(policy, question))
 }
 
+impl crate::EngineBackend {
+    pub const fn asks_about_downloads_before_quitting(self) -> bool {
+        match self {
+            Self::Linux => false,
+            Self::Mac | Self::Windows | Self::Mock => true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

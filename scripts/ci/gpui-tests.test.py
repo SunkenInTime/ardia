@@ -2968,6 +2968,28 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual({event[1:] for event in self.events if event[0] == "libtest"}, {("window::a", "window::b"), *((name,) for name in sweeps)})
         self.assertEqual(report["passed"], sorted(f"ardia-app/ardia_app/{name}" for name in names))
 
+    def test_the_slow_windows_plugin_file_tests_never_hold_the_harnesses_back(self):
+        slow = [
+            "plugins::os_fs::tests::a_reader_never_puts_two_versions_together",
+            "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers",
+        ]
+        names = [*slow, "plugins::os_fs::tests::quick"]
+        standard = [("ardia-app", "ardia_app", ("lib",), Path("a.exe"), self.scratch)]
+        desktop_started = threading.Event()
+
+        def libtest(job, *, cancelled=None):
+            if set(slow) & set(job.names):
+                self.assertEqual(len(job.names), 1)
+                self.assertTrue(desktop_started.wait(20), f"the desktop waited for {job.names}")
+            return {job.identity(name) for name in job.names}
+
+        with patch.object(gpui, "list_libtests", side_effect=lambda *a, ignored=False, **k: [] if ignored else names), \
+                patch.object(gpui, "run_libtest_job", side_effect=libtest), contextlib.redirect_stdout(io.StringIO()):
+            jobs, expected, _ = gpui.windows_libtest_jobs(standard, ["ardia-app"])
+            passed, _ = gpui.run_windows_tests(jobs, 4, desktop_started.set)
+        self.assertEqual(passed, expected)
+        self.assertEqual(len(passed), len(names))
+
     def test_a_windows_sweep_that_fails_beside_the_harnesses_fails_the_run(self):
         broken = min(gpui.WINDOWS_BESIDE_HARNESSES_WEIGHTS)
 

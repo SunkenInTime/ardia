@@ -137,7 +137,7 @@ fn sync_check(lab: &Lab, run: &SyncRun, at_end: bool) -> Vec<Broken> {
         }
     }
     let running = crate::sync_engine::ui_bridge::running(&lab.app);
-    let saved = lab.data_dir().and_then(|dir| saved_doc(&dir));
+    let saved = lab._data.as_ref().and_then(|dir| saved_doc(dir.path()));
     if *run.history_off.borrow() {
         let kept = match &running {
             Some(_) if !*run.quit.borrow() => {

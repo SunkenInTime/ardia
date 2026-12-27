@@ -410,10 +410,7 @@ pub fn is_capturing(tab: &TabId) -> bool {
 }
 
 fn end_page(web: &WKWebView) {
-    let key = web as *const WKWebView as usize;
-    PLAIN_ESCAPE_PENDING.with(|pending| {
-        pending.borrow_mut().remove(&key);
-    });
+    forget_plain_escape(web);
     unsafe {
         if responds(web, sel!(_close)) {
             let _: () = msg_send![web, _close];
@@ -549,7 +546,6 @@ pub fn drain_on_exit() {
     }
     let _ = PENDING_EXTERNAL.try_with(|pending| pending.borrow_mut().clear());
     let _ = SCHEDULED_HISTORY_SAVES.try_with(|saves| saves.borrow_mut().clear());
-    let _ = PLAIN_ESCAPE_PENDING.try_with(|pending| pending.borrow_mut().clear());
     let _ = COUNTED_OVERLAYS.try_with(|counted| counted.borrow_mut().clear());
     crate::site_gate::drain_on_exit();
     crate::site_settings::drain_on_exit();

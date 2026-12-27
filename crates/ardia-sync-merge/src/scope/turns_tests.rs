@@ -54,7 +54,7 @@ fn due(devices: &[&str], newest: Option<&str>) -> ScopeState {
 fn writes(state: &mut ScopeState, folder: &Folder, device: &str, minute: Millis) -> bool {
     CLOCK.set(minute * MINUTE);
     let mut options = ScopeOptions {
-        through_sleep: || CLOCK.get(),
+        through_sleep: &|| CLOCK.get(),
         ..ScopeOptions::default()
     };
     let now = NOW + minute * MINUTE;

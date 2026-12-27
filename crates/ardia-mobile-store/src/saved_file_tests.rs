@@ -66,9 +66,20 @@ fn a_file_whose_time_changed_still_opens() {
     assert_eq!(saved_file(&old, &[failed], &[file(NAME, 501_000)]), Some(0));
 }
 
+#[test]
+fn a_similar_file_that_another_row_lists_is_never_offered_whatever_its_time() {
+    let old = row("old", NAME, 100_000, 110_000);
+    let next = row("next", NEXT, 500_000, 510_000);
+    let files = [file(NEXT, 105_000)];
+    let listed = [next.clone(), old.clone()];
+    assert_eq!(saved_file(&old, &listed, &files), None);
+    assert_eq!(saved_file(&next, &listed, &files), Some(0));
+    assert_eq!(saved_file(&old, &listed[1..], &files), Some(0));
+}
+
 fn owner<'a>(rows: &'a [DownloadRecord], file: &StoredFile) -> Option<&'a DownloadRecord> {
     let theirs = rows.iter().filter(|row| row.file_name == file.name);
-    let during = theirs.filter(|row| made_during(row, file));
+    let during = theirs.filter(|row| file.name != NAME || made_during(row, file));
     during.max_by_key(|row| (row.started_ms, row.id.clone()))
 }
 

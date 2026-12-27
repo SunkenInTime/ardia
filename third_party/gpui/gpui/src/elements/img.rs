@@ -1233,7 +1233,7 @@ impl Element for Img {
             global_id,
             inspector_id,
             bounds,
-            bounds.size,
+            Default::default(),
             window,
             cx,
             |_, _, hitbox, window, cx| {
