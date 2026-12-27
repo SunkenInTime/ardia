@@ -7085,9 +7085,11 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_plain_click_opens_the_links_app_and_a_click_with_keys_does_not() {
+        if ardia_platform::OsKind::current().is_mac() {
+            return;
+        }
         const NOTES: &str = "https://notes.example/today";
         for (backend, plain, setting_on) in [
             (EngineBackend::Windows, true, true),

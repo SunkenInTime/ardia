@@ -55,9 +55,11 @@ fn a_failed_app_launch_runs_the_fallback_instead_of_losing_the_link() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_link_finds_its_app_right_away_and_launches_it_through_the_engine() {
+    if ardia_platform::OsKind::current().is_mac() {
+        return;
+    }
     let _scope = crate::control_scope::ControlScope::isolated();
     let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
         ardia_ui::mock::fresh_state(),
