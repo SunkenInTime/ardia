@@ -1,3 +1,5 @@
+pub(crate) mod search_engines;
+
 use ardia_state::downloads::engine_profile_of_folder;
 use serde_json::Value;
 
@@ -7,6 +9,7 @@ impl AppCoordinator {
     pub(crate) fn extensions_changed(&self, profile_filter: Option<&str>) {
         self.refresh_toolbar_extensions(profile_filter);
         self.refresh_extension_settings(profile_filter);
+        self.extension_search_engines_changed(profile_filter);
     }
 
     pub(crate) fn extension_action_needs_list(&self, service: &ardia_engine::ServiceEvent) -> bool {

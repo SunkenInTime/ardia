@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 import argparse
+import io
 import json
 import os
 import pathlib
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
@@ -15,13 +18,25 @@ HELP = """Films a Windows change before and after on GitHub's windows-latest, wi
 x64 app that windows.yml already built, with the engine its commit pins, on the runner's own desktop and with real mouse
 and keyboard input. The two recordings come back and are stitched side by side, before on the left, after on the right.
 
-  scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF] [--dry-run]
+  scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF]
+                             [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--dry-run]
 
 --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
 newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
 picture names the side and its commit and shows what each step answered. Each side starts from a fresh profile.
 The workflow and its driver always come from main, never from the checkout, so filming a pull request runs none of its
 workflow code. Takes about 10 minutes and two runners. Needs ffmpeg here to stitch.
+
+--after-engine and --before-engine give that side the unpublished engine of an Engine CI run, by its number, instead of
+the one its commit pins. Such a run is started by hand on a branch that changes the engine, with
+gh workflow run engine-ci.yml --ref BRANCH, and keeps its engine for 3 days.
+--extension loads an unpacked extension into both sides' fresh profiles. Its files go on a temporary branch of this
+public repository and can still be found by commit after the branch is gone, so never pass a private one. Names that start
+with a dot stay out. Only file types a browser extension is made of are taken, and a file that is named like a secret or
+holds a known kind of key is refused. That can't catch every secret, so read the list of files that --dry-run prints.
+It needs macOS or Linux, because Python on Windows can't read a folder without following its junctions.
+Before the film starts, each side checks that the running Ardia loaded the chrome.dll of the engine it was given and
+that it lists the extension as on. It stops with the reason when one isn't so.
 
 A scenario is a text file with one step per line:
   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
@@ -43,6 +58,16 @@ X,Y counts from the screen's corner; page:X,Y counts from the web page's and win
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REPO = "ardia-browser/ardia"
 BINS = "windows-x64-bins"
+ENGINE = "engine-dev-win-x64"
+ENGINE_WORKFLOW = ".github/workflows/engine-ci.yml"
+EXTENSION = "extension.tar.gz"
+LARGEST_EXTENSION = 20_000_000
+EXTENSION_TYPES = set(".json .js .mjs .html .htm .css .png .jpg .jpeg .gif .webp .svg .ico .wasm .woff .woff2 .ttf .otf .mp3 .ogg .wav .txt .md .map".split())
+SECRET_NAME = re.compile(r"secret|credential|passw(or)?d|service[-_ ]?account|private[-_ ]?key|api[-_ ]?key|id_(rsa|dsa|ecdsa|ed25519)", re.IGNORECASE)
+WINDOWS_CANT_HOLD = re.compile(r'^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)|[<>:"\\|?*\x00-\x1f]|[. ]$', re.IGNORECASE)
+SECRET_CONTENT = re.compile(
+    rb"PRIVATE KEY-----|[\"']private_key[\"']|\b(AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[oprsu]_[A-Za-z0-9]{36}|\bgithub_pat_\w{20}|\bglpat-[\w-]{20}"
+    rb"|\b[rs]k_live_\w{16}|\bxox[abeprs]-[\w-]{10}|\bAIza[\w-]{35}|\bnpm_[A-Za-z0-9]{36}|\bsk-(ant|proj)-[\w-]{20}")
 JSON = r"\S+ +(?P<json>\S.*)"
 POINT = r"((page|window):)?\d+,\d+"
 BUTTON = r"(left|right|middle)"
@@ -124,6 +149,88 @@ def pick(after, before):
     return next(older, candidates[0]), chosen
 
 
+def engine_of(number):
+    run = api(f"actions/runs/{number}")
+    if run["path"] != ENGINE_WORKFLOW or run["event"] != "workflow_dispatch" or run["head_repository"]["full_name"] != REPO:
+        fail(f"run {number} isn't an Engine CI run someone started by hand in {REPO}, so it has no engine to film")
+    found = api(f"actions/runs/{number}/artifacts?name={ENGINE}")["artifacts"]
+    if not any(not artifact["expired"] for artifact in found):
+        fail(f"run {number} has no {ENGINE}: it isn't done, didn't build Windows x64, or is over 3 days old")
+    return {"run": run["id"], "sha": run["head_sha"]}
+
+
+def check_windows_names(names):
+    taken = {}
+    for name in names:
+        parts = name.split("/")
+        for part in parts:
+            if WINDOWS_CANT_HOLD.search(part):
+                raise ValueError(f"{name} can't be a file name on Windows")
+        for depth in range(1, len(parts) + 1):
+            path = "/".join(parts[:depth])
+            other = taken.setdefault(path.casefold(), path)
+            if other != path:
+                raise ValueError(f"{path} and {other} are the same name on Windows")
+
+
+def refuse_unreadable(problem):
+    raise ValueError(f"a folder in it can't be read ({problem})")
+
+
+def read_regular_file(name, shown, folder, limit):
+    try:
+        with open(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder), "rb") as file:
+            if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return file.read(limit)
+    except OSError as problem:
+        raise ValueError(f"{shown} is a link or can't be read ({problem.strerror})") from None
+    raise ValueError(f"{shown} is a special file")
+
+
+def read_extension(folder):
+    if not hasattr(os, "fwalk"):
+        raise ValueError("--extension needs macOS or Linux, where a folder can be read without following links out of it")
+    top, contents, size = os.path.realpath(folder), {}, 0
+    for parent, folders, files, handle in os.fwalk(top, onerror=refuse_unreadable):
+        shown = lambda name: pathlib.Path(parent, name).relative_to(top).as_posix()
+        folders[:] = [name for name in folders if not name.startswith(".")]
+        for name in folders:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=handle, follow_symlinks=False).st_mode):
+                raise ValueError(f"{shown(name)} is a link")
+        for name in files:
+            if name.startswith("."):
+                continue
+            if pathlib.PurePath(name).suffix.lower() not in EXTENSION_TYPES:
+                raise ValueError(f"{shown(name)} isn't a file type an extension needs, and the film branch is public; take it out of the folder")
+            content = read_regular_file(name, shown(name), handle, LARGEST_EXTENSION - size + 1)
+            size += len(content)
+            if size > LARGEST_EXTENSION:
+                raise ValueError(f"it is larger than {LARGEST_EXTENSION // 1_000_000} MB")
+            if SECRET_NAME.search(shown(name)) or SECRET_CONTENT.search(content):
+                raise ValueError(f"{shown(name)} looks like it holds a secret, and the film branch is public; take it out of the folder")
+            contents[shown(name)] = content
+    return contents
+
+
+def pack_extension(folder):
+    contents = read_extension(folder)
+    try:
+        manifest = json.loads(contents["manifest.json"].decode("utf-8-sig"))
+    except (KeyError, ValueError) as problem:
+        raise ValueError(f"no readable manifest.json ({problem})") from None
+    if not isinstance(manifest, dict) or not {"manifest_version", "name", "version"} <= manifest.keys():
+        raise ValueError("manifest.json needs manifest_version, name and version")
+    names = sorted(contents)
+    check_windows_names(names)
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+        for name in names:
+            entry = tarfile.TarInfo(name)
+            entry.size = len(contents[name])
+            archive.addfile(entry, io.BytesIO(contents[name]))
+    return packed.getvalue(), names
+
+
 def trusted_main():
     out("git", "fetch", "-q", "origin", "main")
     commit = out("git", "rev-parse", "FETCH_HEAD")
@@ -132,14 +239,23 @@ def trusted_main():
     return commit
 
 
-def scratch_commit(scenario, plan):
+def scratch_commit(scenario, plan, extension=None):
     main_commit = trusted_main()
+    workflow = out("git", "show", f"{main_commit}:{WORKFLOW}")
+    for option, asked, handles in (("engine", any("engine" in build for build in plan.values()), ENGINE), ("extension", extension, EXTENSION)):
+        if asked and handles not in workflow:
+            fail(f"main's {WORKFLOW} can't take another {option} yet, so the film would leave it out; nothing was pushed")
     with tempfile.TemporaryDirectory() as folder:
         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
         env = {**os.environ, **index}
         out("git", "read-tree", main_commit, env=env)
-        for name, text in (("scenario.txt", scenario), ("plan.json", json.dumps(plan) + "\n")):
-            blob = out("git", "hash-object", "-w", "--stdin", input=text)
+        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps(plan) + "\n").encode()}
+        if extension:
+            files[EXTENSION] = extension
+        for name, content in files.items():
+            written = pathlib.Path(folder) / name
+            written.write_bytes(content)
+            blob = out("git", "hash-object", "-w", "--no-filters", str(written))
             out("git", "update-index", "--add", "--cacheinfo", f"100644,{blob},film-windows/{name}", env=env)
         return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", main_commit, "-m", "Film Windows")
 
@@ -174,6 +290,9 @@ def main():
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--before")
     parser.add_argument("--after", default="HEAD")
+    parser.add_argument("--before-engine", type=int)
+    parser.add_argument("--after-engine", type=int)
+    parser.add_argument("--extension", type=pathlib.Path)
     parser.add_argument("--dry-run", action="store_true")
     asked = parser.parse_args()
     scenario = asked.scenario.read_text()
@@ -181,16 +300,26 @@ def main():
         steps = parse_scenario(scenario)
     except ValueError as problem:
         fail(f"{asked.scenario}: {problem}")
+    try:
+        extension, public = pack_extension(asked.extension) if asked.extension else (None, [])
+    except ValueError as problem:
+        fail(f"{asked.extension}: {problem}")
     if not asked.dry_run and not shutil.which("ffmpeg"):
         fail("ffmpeg isn't installed (brew install ffmpeg)")
     after = out("git", "rev-parse", f"{asked.after}^{{commit}}")
     before = asked.before and out("git", "rev-parse", f"{asked.before}^{{commit}}")
     plan = dict(zip(("before", "after"), pick(after, before)))
-    print(f"{len(steps)} steps; before {plan['before']['sha'][:10]}, after {plan['after']['sha'][:10]}", flush=True)
+    for side, engine in (("before", asked.before_engine), ("after", asked.after_engine)):
+        if engine:
+            plan[side]["engine"] = engine_of(engine)
+    named = (f"{side} {build['sha'][:10]}" + (f" with the engine of {build['engine']['sha'][:10]}" if "engine" in build else "") for side, build in plan.items())
+    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else ""), flush=True)
+    if public:
+        print(f"on a public branch: {', '.join(public)}", flush=True)
     if asked.dry_run:
         return
     branch = f"film-windows/{after[:10]}-{secrets.token_hex(3)}"
-    out("git", "push", "origin", f"{scratch_commit(scenario, plan)}:refs/heads/{branch}")
+    out("git", "push", "origin", f"{scratch_commit(scenario, plan, extension)}:refs/heads/{branch}")
     try:
         run = wait_for(branch)
         folder = asked.out.resolve().with_suffix("")

@@ -2,6 +2,8 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::omnibox::engines::is_extension_engine_id;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SettingsMeta {
     #[serde(default, deserialize_with = "crate::json::lenient")]
@@ -23,6 +25,13 @@ pub struct SettingsMeta {
         skip_serializing_if = "IndexMap::is_empty"
     )]
     choice_revisions: IndexMap<String, u64>,
+    #[serde(
+        rename = "engineBeforeExtension",
+        default,
+        deserialize_with = "crate::json::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub engine_before_extension: Option<String>,
 }
 
 fn chosen_at<'de, D: serde::Deserializer<'de>>(
@@ -59,6 +68,12 @@ fn stamps(value: Option<&Value>) -> IndexMap<String, f64> {
 }
 
 impl SettingsMeta {
+    pub fn remember_engine(&mut self, before: &str, after: &str) {
+        if is_extension_engine_id(after) && !is_extension_engine_id(before) {
+            self.engine_before_extension = Some(before.to_owned());
+        }
+    }
+
     pub fn from_value(value: Option<&Value>) -> Self {
         let fields = value.and_then(Value::as_object);
         SettingsMeta {
@@ -72,6 +87,10 @@ impl SettingsMeta {
                 .flatten()
                 .filter_map(|(key, revision)| Some((key.clone(), revision.as_u64()?)))
                 .collect(),
+            engine_before_extension: fields
+                .and_then(|f| f.get("engineBeforeExtension"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         }
     }
 

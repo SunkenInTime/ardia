@@ -833,6 +833,26 @@
       "detected": false
     },
     {
+      "id": "search-engine:extensionEngines",
+      "source": "extension",
+      "guard": "The search engines an extension adds, as Chromium lists them for one profile (ac_search_engines_list). An engine is kept only with its extension's id and a search address that passes the same check as one the person adds: http(s), holding %s, with a host the typed words can't change. A suggestion address must also be HTTPS on a public host name (remote_request_allowed), so typing never reaches localhost, an IP address or a local network name that an extension picked; otherwise the engine is kept without suggestions. A suggestion request is only built with a fixed host and never carries cookies or other credentials, and an address that would never receive the typed words (they come after a #) is not asked. One engine per extension; omnibox keywords are ignored. Each record belongs to the profile that was read and is only used through that profile. Only the newest read of a profile can save, so an answer from before an extension was removed is dropped, as is one for another data folder or a reloaded profile. Names and keywords are only shown and matched as text",
+      "checks": [
+        "crates/ardia-app/src/extensions/changes/search_engines.rs#fn extension_engine(",
+        "crates/ardia-app/src/extensions/changes/search_engines.rs#fn an_extension_can_only_add_a_web_address_that_the_typed_words_cant_change",
+        "crates/ardia-app/src/extensions/changes/search_engines.rs#fn typing_only_reaches_a_public_https_address_that_an_extension_named",
+        "crates/ardia-app/src/extensions/changes/search_engines/reads.rs#fn every_order_of_changes_timers_and_replies_ends_with_the_newest_list",
+        "crates/ardia-app/tests/integration/host_data.rs#fn a_reply_from_before_an_extension_was_removed_is_never_saved_after_it",
+        "crates/ardia-state/tests/integration/extension_search_engines.rs#fn an_extension_controls_search_only_in_the_profile_that_has_it",
+        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn query_is_sent",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn only_a_built_in_engine_gets_its_cookies",
+        "crates/ardia-app/tests/integration/host_data.rs#fn an_extensions_suggestions_are_asked_for_without_cookies",
+        "crates/ardia-omnibox/src/providers.rs#pub fn remote_request_allowed"
+      ],
+      "detected": false
+    },
+    {
       "id": "content-blocker-write:hideElements",
       "source": "page",
       "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",

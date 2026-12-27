@@ -247,12 +247,14 @@ execution environment.
   spent 30 seconds each on setup, and one NTFS test that takes under 5 seconds on Blacksmith took 41 to 50 there.
 - `windows-build` and `windows.yml`'s x64 build compile incrementally, except in a release. On 8 vCPUs an `ardia-state` edit
   rebuilds the tests in 30 seconds instead of 102 and the app in 19 instead of 68. Saves keep the state of the slowest
-  crates (`WINDOWS_INCREMENTAL_UNITS`) in `target/windows-incremental`, because `rust-cache-save` deletes every `incremental` folder.
+  crates in `target/windows-incremental`, because `rust-cache-save` deletes every `incremental` folder.
+  Package builds compile one unit per crate, so `WINDOWS_INCREMENTAL_UNITS` keeps one; a second is stale (#18024).
+  `WINDOWS_TEST_INCREMENTAL_UNITS` keeps two, library and test, plus one for `integration-`.
   A fresh Windows VM writes slowly for its first 10 to 45 seconds, so every extra gigabyte in those caches costs restore time.
-  Keep the state of the test builds as well as the libraries. It is most of the 3 GB test cache, but without it an
+  In the test cache, keep the state of the test builds as well as the libraries. It is most of the 3 GB test cache, but without it an
   `ardia-state` edit took 105 to 116 seconds to build on 8 vCPUs instead of 39 to 41, and restoring the older 1 GB cache was only
   about 15 seconds faster (#16548).
-  The test cache also keeps `gpui`'s library and test state (`WINDOWS_TEST_INCREMENTAL_UNITS`), about 0.6 GB compressed. On 8 vCPUs a
+  It also keeps `gpui`'s library and test state, about 0.6 GB compressed. On 8 vCPUs a
   one-line `gpui` edit rebuilt the tests in 38 and 95 seconds with it, and in 124 and 131 without (#17417).
 - `macos` compiles its tests incrementally too. On 6 vCPUs, three real pull request diffs rebuilt in 60, 62 and 33 seconds
   instead of 100, 106 and 120 (#17133). `stage-macos-incremental` keeps the state of the slowest crates
@@ -273,6 +275,8 @@ execution environment.
   within 29 and 35 minutes of `main`'s last save, and builds took 179 to 216 seconds instead of 10 to 75 (#17575). It drops the Arm64 app
   cache too. So `main`'s x64 and Arm64 builds upload the archive they just packed as the unzipped artifact
   `windows-<cpu>-cargo-<toolchain>.tar.zst`, kept 3 days, after their binaries and cache.
+  A `release.yml` run on `main` does the same with its release build as `windows-<cpu>-release-cargo-<toolchain>.tar.zst`, kept 7 days
+  because releases are rarer, and only a versioned build restores it (#18034).
   `rust-env`'s `fallback_artifact` restores the newest one from `main` in 16 parallel parts, only when no cache matched, while Rust installs (#17246).
   Join the parts into a file before unpacking: piping them through Git Bash's `cat` into Windows `tar` took 135 seconds, a file 17.
 - `GPUI Windows (x64)` does the same for its test cache, which Blacksmith dropped 22 minutes after a save (#17583). `main` uploads
@@ -284,6 +288,14 @@ execution environment.
 - A push to `main` that saves one of these three caches uploads its copy only when it has to (`windows-cache.sh copy-is-fresh`, #17643).
   It keeps the newest copy when the same workflow made it on `main` under 6 hours ago from the same `Cargo.lock`. A manual run, a run that
   matched no cache, and any lookup that fails or takes too long still upload, so a copy can be about 6 hours behind `main`, plus the time to the next save.
+- Every Windows Cargo cache save logs one `Cargo cache pack stats:` line (`windows-cache-stats.py`, #17970): the packed size, `target/` by kind of file,
+  and hashed outputs that are orphaned (no fingerprint has their hash) or duplicate (all but the largest copy of a name). `deps/*` also counts
+  `build/<crate>/<hash>/out/`, where Cargo puts compiler outputs on Windows. The two counts can overlap, a hard-linked file counts once per name,
+  and a duplicate can still be in use with other features, so neither is a safe-to-delete list. `incremental=` is `target/windows-incremental/`
+  with its rustc session count and four largest crates, and `other_top=` names the three largest parts of `other` when it is over 50 MB (#18003).
+- `stage_incremental` keeps one completed rustc session per `<crate>-<hash>/` and drops crashed `s-*-working` ones with their locks (#18003).
+  rustc names a session `s-<time>-<random>-<hash>` but its lock `s-<time>-<random>.lock`. Pruning restores the folder's modification time,
+  because the next run moves the state back and picks what to keep by that time.
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
   Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
   features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.

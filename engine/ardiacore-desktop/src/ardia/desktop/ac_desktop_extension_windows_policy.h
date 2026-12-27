@@ -113,6 +113,10 @@ class Membership {
   std::set<WindowKey> reserved_;
 };
 
+inline bool HasFocus(uint64_t app_window, uint64_t holder, bool app_says) {
+  return holder == 0 ? app_says : app_window == holder;
+}
+
 inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {
   return opener_window != kNoWindow && opener_window == wanted_window;
 }

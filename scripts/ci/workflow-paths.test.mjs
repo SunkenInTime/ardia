@@ -4686,7 +4686,7 @@ test("gpui.yml runs a main push only on its pull request paths and every release
   }
   for (const path of ["crates/ardia-app/src/probe.rs", "crates/ardia-mobile-sync/tests/vectors/crypto.json", "third_party/gpui/gpui/src/probe.rs", "Cargo.lock", ".github/workflows/gpui.yml", "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py", "scripts/linux/linux_formats.py", "scripts/linux/rpm/ardia.repo", "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh"]) assert.ok(matched(triggers, path), `${path} starts gpui.yml`);
   for (const path of ["version.env", "apps/site/src/content/release-notes/0.0.0-nightly.1.md", "apps/phone/src/lib/probe.ts", "crates/ardia-mobile/src/lib.rs", "crates/ardia-mobile/resources/icon.png", "crates/ardia-mobile-store/src/lib.rs", "crates/ardia-uniffi-bindgen/src/main.rs", "scripts/linux/build-gpui.sh", "scripts/windows/make-installer.ps1", "scripts/windows/engine/accepted-patches.txt", "scripts/release/windows-installer.sh"]) assert.ok(!matched(triggers, path), `${path} leaves gpui.yml alone, and release preflight carries the run over`);
-  assert.ok(readFileSync(join(REPO, "scripts/gpui-checks.sh"), "utf8").includes("-- '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' |"), "the fmt step leaves out only what gpui.yml leaves out");
+  assert.ok(readFileSync(join(REPO, "scripts/gpui-checks.sh"), "utf8").includes("check_format 2024 '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' ;;"), "the fmt step leaves out only what gpui.yml leaves out");
   const mobileFormat = YAML.parse(workflow("mobile-core.yml")).jobs;
   const mobileFiles = Object.values(mobileFormat).flatMap((job) => job.steps ?? []).find((step) => step.name === "Format").run.match(/git ls-files -z (.+) \| xargs -0 rustfmt --edition 2024 --check --$/m)[1];
   const mobileTriggers = triggerPaths(workflow("mobile-core.yml"), "pull_request");
@@ -4857,7 +4857,7 @@ test("Rust sparse checkouts include each job's actions, build inputs and cross-p
       "scripts/windows/sign-update.mjs", "scripts/linux/package.py", "scripts/linux/update-verify.sh", "engine/ardiacore-linux/copies.tsv",
       "engine/ardiacore-linux/src/ardia/linux/ac_linux_sync_keys.cc", "engine/ardiacore-linux/src/ardia/linux/ac_linux_sync_keys.h",
       "engine/ardiacore-linux/src/ardia/linux/ac_linux_self_update_policy.h", "packages/sync/tests/fixtures/sync-vectors/expected.json",
-      "packages/sync/ios/Core/Wordlist.swift", "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt"],
+      "packages/sync/ios/Core/Wordlist.swift", "packages/phone/android/src/main/java/com/ardia/sync/core/Wordlist.kt", "scripts/lib/rust-format.sh"],
     "core-linux-exports": [...keys, "packages/core-rs/tests/check_exports.py"],
     "core-linux-boringssl": ["packages/core-rs/tests/boringssl/check.sh"],
     "core-macos": ["scripts/ci/core-smoke.sh", "packages/import/ios/Core/NetscapeBookmarks.swift"],
@@ -6164,7 +6164,7 @@ test("engine-series.yml uses blobless sparse checkout, main-only cache save, and
   assert.equal(conv.filter, "blob:none");
 });
 
-test("every series-base cache key changes with every table the engine series check downloads from (#17932)", (t) => {
+test("every series-base cache key changes with every table and pin the engine series check downloads from (#17932, #17948)", (t) => {
   const folder = "~/.cache/ardia/series-base";
   const tables = readdirSync(new URL("../engine/", import.meta.url)).filter((name) => /^series-.*\.tsv$/.test(name)).map((name) => `scripts/engine/${name}`);
   assert.ok(tables.includes("scripts/engine/series-extensions.tsv") && tables.includes("scripts/engine/series-bases.tsv"));
@@ -6172,9 +6172,13 @@ test("every series-base cache key changes with every table the engine series che
     Object.values(YAML.parse(workflow(name)).jobs ?? {}).flatMap(({ steps = [] }) =>
       steps.filter((step) => step.uses?.startsWith("actions/cache") && String(step.with?.path).includes(folder)).map((step) => ({ name, step, steps }))));
   assert.ok(cached.length >= 2, "engine-series.yml restores and saves the cache");
+  const pins = repoFile("scripts/engine/series_base.py").match(/\ndef pins\(build=BUILD\):\n[\s\S]*?\n\n\n/)[0];
+  const pinned = [...pins.matchAll(/pathlib\.Path\(build, "([^"]+)"\)/g)].map((match) => `engine/patches/build/${match[1]}`);
+  assert.ok(pinned.length >= 2, "series_base.py reads its pins from env.sh and helium-pins.ini");
   for (const { name, step, steps } of cached) {
     const hashed = [...(step.with.key.match(/hashFiles\(([^)]*)\)/)?.[1] ?? "").matchAll(/'([^']+)'/g)].map((match) => match[1]);
-    assert.deepEqual(tables.filter((table) => !hashed.includes(table)), [], `${name}: a file pinned in a table that the key leaves out is downloaded again on every run`);
+    assert.deepEqual([...tables, ...pinned].filter((file) => !hashed.includes(file)), [], `${name}: a file pinned in a table that the key leaves out is downloaded again on every run`);
+    assert.deepEqual(step.with.path.trim().split("\n"), [folder, "~/.cache/ardia/helium"], `${name}: the pinned files, Chromium's directory listings and the Helium checkouts are all kept`);
     const checkout = steps.find((other) => other.uses?.startsWith("actions/checkout@")).with;
     assert.deepEqual(sparseSelection(t, () => checkout)(name, hashed), hashed, `${name}: hashFiles skips a file that isn't checked out`);
     if (!step.uses.startsWith("actions/cache/save@")) assert.equal(step.with["restore-keys"], "series-base-", `${name}: a new key starts from the newest files`);
@@ -6703,7 +6707,7 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
   }
   const fmtClippy = jobs["core-linux"].steps.find((s) => s.name === "Format and Clippy");
   assert.ok(fmtClippy, "core-linux combines Format and Clippy");
-  assert.match(fmtClippy.run, /\{ cargo fmt --check && git ls-files -z 'tests\/boringssl\/\*\.rs' \| xargs -0 rustfmt --edition 2021 --check --; \} >"\$fmt_log" 2>&1 &/, "tests/boringssl is a workspace of its own, which cargo fmt never opens");
+  assert.match(fmtClippy.run, /^check_format "" '\*\.rs' ':!target' >"\$fmt_log" 2>&1 &$/m, "every Rust file in packages/core-rs is checked, also one cargo fmt never opens, but never what a restored cache built: this job has no .gitignore");
   assert.match(fmtClippy.run, /cargo clippy --locked --all-targets --all-features -- -D warnings \|\| clippy_rc=\$\?/);
   assert.match(fmtClippy.run, /\[ "\$fmt_rc" -eq 0 \] \|\| exit "\$fmt_rc"/);
   assert.match(fmtClippy.run, /\[ "\$clippy_rc" -eq 0 \] \|\| exit "\$clippy_rc"/);

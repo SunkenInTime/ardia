@@ -6,7 +6,6 @@ use crate::groups::{self, Groups, TabGroup};
 use crate::history::History;
 use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::model::{EffectiveLayout, Millis, PageKind, SidebarSide, TabLayout, TabPin};
-use crate::omnibox::engines::{SearchEngine, all_engines, engine_by_id, extension_engine_id};
 use crate::omnibox::suggest::SuggestionIndex;
 use crate::omnibox::typed_redirects::{TypedRedirect, TypedRedirects};
 use crate::persistence::migrations::WRITTEN_SESSION_VERSION;
@@ -86,6 +85,8 @@ pub struct LinkDecision {
     pub by: Option<RoutedBy>,
 }
 
+mod opening_profile;
+mod search_engines;
 mod session;
 
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
@@ -1041,30 +1042,6 @@ impl BrowserState {
             history.into_iter().flat_map(|h| h.rows()),
             redirects.iter().map(TypedRedirect::row),
             bookmarks.into_iter().flat_map(|b| b.rows()),
-        )
-    }
-
-    pub fn search_engines(&self) -> Vec<SearchEngine> {
-        all_engines(
-            &self.settings.custom_search_engines,
-            &self.settings.extension_search_engines,
-            &self.settings.custom_search_url,
-        )
-    }
-
-    pub fn default_search_engine(&self) -> SearchEngine {
-        let engines = self.search_engines();
-        let controlling = self
-            .settings
-            .extension_search_engines
-            .iter()
-            .find(|e| e.is_default)
-            .map(|e| extension_engine_id(&e.extension_id));
-        engine_by_id(
-            &engines,
-            controlling
-                .as_deref()
-                .unwrap_or(&self.settings.search_engine),
         )
     }
 

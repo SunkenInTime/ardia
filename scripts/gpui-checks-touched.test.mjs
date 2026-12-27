@@ -50,7 +50,7 @@ function rustFixture() {
   const base = join(root, `repo-${++fixtures}`);
   const tree = join(base, "tree");
   const origin = join(base, "origin.git");
-  for (const path of ["gpui-checks.sh", "lib/current-copy.sh", "lib/runtime-shaders.sh", "agent/deadline"]) {
+  for (const path of ["gpui-checks.sh", "lib/current-copy.sh", "lib/runtime-shaders.sh", "lib/rust-format.sh", "agent/deadline"]) {
     mkdirSync(dirname(join(tree, "scripts", path)), { recursive: true });
     copyFileSync(join(scripts, path), join(tree, "scripts", path));
   }

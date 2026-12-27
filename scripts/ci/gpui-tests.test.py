@@ -452,21 +452,21 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(json.loads(mac.read_text()), gpui.report([native, portable], [ignored], [native]))
             gpui.verify(mac, [self.write("linux", [portable], [portable], shard=(1, 1))])
 
-    def test_focused_macos_runs_window_zoom_once_outside_libtest(self):
+    def test_focused_macos_runs_each_window_harness_once_outside_libtest(self):
         macos = self.reports / "macos.json"
-        pair = ("gpui_macos", "window_zoom")
-        exe = self.reports / "window_zoom"
-        standard = [(*pair, ("test",), exe, self.reports)]
-        with patch.object(gpui, "build_all_tests", return_value=({pair: (exe, self.reports)}, standard)) as build, \
+        pairs = [("gpui_macos", "question_keeps_keyboard"), ("gpui_macos", "window_zoom")]
+        built = {pair: (self.reports / pair[1], self.reports) for pair in pairs}
+        standard = [(*pair, ("test",), *built[pair]) for pair in pairs]
+        with patch.object(gpui, "build_all_tests", return_value=(built, standard)) as build, \
                 patch.object(gpui, "list_libtests") as listing, \
                 patch.object(gpui, "run_harness_binary", return_value="") as run, contextlib.redirect_stdout(io.StringIO()):
             gpui.run_macos(["gpui_macos"], macos)
         build.assert_called_once()
-        self.assertEqual(build.call_args.args[1], [pair])
-        self.assertEqual(build.call_args.kwargs["target_flags"], ["--lib", "--test", "window_zoom"])
+        self.assertEqual(build.call_args.args[1], pairs)
+        self.assertEqual(build.call_args.kwargs["target_flags"], ["--lib", "--test", "question_keeps_keyboard", "--test", "window_zoom"])
         listing.assert_not_called()
-        run.assert_called_once_with(exe, self.reports, capture_output=True, cancelled=build.call_args.kwargs["cancelled"])
-        self.assertEqual(json.loads(macos.read_text())["passed"], ["gpui_macos/window_zoom/@harness"])
+        self.assertEqual(sorted(call.args[0].name for call in run.call_args_list), ["question_keeps_keyboard", "window_zoom"])
+        self.assertEqual(json.loads(macos.read_text())["passed"], [f"gpui_macos/{name}/@harness" for _, name in pairs])
 
     def test_macos_serial_groups_and_process_global_tests_run_alone(self):
         serial = ["bundle_script::one", "tests::bundle_script::two", "tests::secret_service_read"]
@@ -4672,7 +4672,7 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual(set(scope["windows_test_crates_csv" if platform == "windows" else f"{platform}_crates_csv"].split(",")), expected)
             macos = scope["macos_crates_csv"].split(",")
             harnesses = gpui.expected_macos_harnesses(macos)
-            self.assertEqual(gpui.split_macos_harnesses(harnesses), ([("gpui_macos", "window_zoom")], [], [], []))
+            self.assertEqual(gpui.split_macos_harnesses(harnesses), ([("gpui_macos", "question_keeps_keyboard"), ("gpui_macos", "window_zoom")], [], [], []))
         self.assertEqual(gpui.manifest_custom_harnesses("gpui_platform"), {
             "attached_linux", "attached_windows", "attached_macos",
         })
@@ -6851,7 +6851,11 @@ class WindowsArchiveTest(unittest.TestCase):
 
     def test_windows_incremental_state_keeps_the_newest_sessions_of_the_slowest_crates(self):
         profile, now = "x86_64-pc-windows-msvc/ci-package", time.time()
-        for crate, ages in (("ardia_app", (3, 2, 1)), ("ardia_ui", (1, 3 * 86400)), ("gpui", (1,))):
+        units = (
+            ("ardia_app", (3, 2, 1)), ("ardia_ui", (1, 2)), ("ardia_state", (2, 1)), ("ardia_engine", (3 * 86400,)),
+            ("integration", (1,)), ("gpui", (1,)),
+        )
+        for crate, ages in units:
             for index, age in enumerate(ages):
                 entry = self.put(f"target/{profile}/incremental/{crate}-{index}/session/query-cache.bin")
                 os.utime(entry.parent.parent, (now - age, now - age))
@@ -6860,13 +6864,64 @@ class WindowsArchiveTest(unittest.TestCase):
             env={**os.environ, "CARGO_TARGET_DIR": str(self.target.parent)}, check=True,
         )
         saved = self.target.parent / "windows-incremental"
-        self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_app-1", "ardia_app-2", "ardia_ui-0"})
+        self.assertEqual({path.name for path in saved.iterdir()}, {"ardia_app-2", "ardia_ui-0", "ardia_state-1"})
         self.assertTrue((saved / "ardia_ui-0/session/query-cache.bin").is_file())
+
+    def staged_unit(self, sessions, others=()):
+        unit = self.target / "incremental/ardia_ui-0"
+        for name, age in sessions.items():
+            self.put(f"{unit.relative_to(self.root)}/{name}/query-cache.bin")
+            self.put(f"{unit.relative_to(self.root)}/{name.rpartition('-')[0]}.lock", b"")
+            os.utime(unit / name, (1000 - age, 1000 - age))
+        for name in others:
+            self.put(f"{unit.relative_to(self.root)}/{name}")
+        return unit
+
+    def stage_unit(self, unit):
+        os.utime(unit, (1000, 1000))
+        self.assertTrue(gpui.stage_incremental("windows-incremental", (("ardia_ui-", 1),)))
+        saved = self.target.parent / "windows-incremental/ardia_ui-0"
+        self.assertEqual(saved.stat().st_mtime, 1000, "pruning must not make an old unit look fresh")
+        return {path.name for path in saved.iterdir()}
+
+    def test_staged_incremental_state_drops_crashed_sessions_and_keeps_the_newest_completed_one(self):
+        unit = self.staged_unit({"s-h1-aa-working": 1, "s-h0-bb-svh0": 2})
+        self.assertEqual(self.stage_unit(unit), {"s-h0-bb-svh0", "s-h0-bb.lock"})
+        self.assertTrue((self.target.parent / "windows-incremental/ardia_ui-0/s-h0-bb-svh0/query-cache.bin").is_file())
+
+    def test_staged_incremental_state_drops_superseded_sessions_and_leaves_other_files_alone(self):
+        others = ("session/query-cache.bin", "s-notes/keep.bin", "s-a-b-c-d/keep.bin", "other.lock")
+        unit = self.staged_unit({"s-h0-aa-svh0": 3, "s-h1-bb-svh1": 2, "s-h2-cc-svh2": 1, "s-h3-dd-svh3": 1}, others)
+        self.assertEqual(self.stage_unit(unit), {
+            "s-h3-dd-svh3", "s-h3-dd.lock", "session", "s-notes", "s-a-b-c-d", "other.lock",
+        })
+
+    def test_staged_incremental_state_with_only_crashed_sessions_keeps_none(self):
+        self.assertEqual(self.stage_unit(self.staged_unit({"s-h0-aa-working": 2, "s-h1-bb-working": 1})), set())
+
+    @unittest.skipIf(os.name == "nt", "creating symlinks on Windows needs a privilege")
+    def test_pruning_incremental_sessions_never_follows_symlinks(self):
+        outside = self.put("outside/query-cache.bin")
+        lock = self.put("outside.lock")
+        unit = self.staged_unit({"s-h0-aa-svh0": 2, "s-h1-bb-svh1": 1})
+        (unit / "s-h0-aa-svh0/linked").symlink_to(outside.parent, target_is_directory=True)
+        os.utime(unit / "s-h0-aa-svh0", (998, 998))
+        links = ("s-h2-cc-working", "s-h3-dd-svh3")
+        for name in links:
+            (unit / name).symlink_to(outside.parent, target_is_directory=True)
+        (unit / "s-h4-ee.lock").symlink_to(lock)
+        self.assertEqual(self.stage_unit(unit), {"s-h1-bb-svh1", "s-h1-bb.lock", "s-h4-ee.lock", *links})
+        self.assertTrue(outside.is_file())
+        self.assertTrue(lock.is_file())
 
     def test_the_windows_test_cache_also_keeps_the_library_and_test_state_of_gpui(self):
         now = time.time()
         shutil.rmtree(self.target / "incremental", ignore_errors=True)
-        for name, age in (("gpui-old", 3), ("gpui-lib", 2), ("gpui-test", 1), ("gpui_windows-0", 1), ("ardia_app-0", 1)):
+        units = (
+            ("gpui-old", 3), ("gpui-lib", 2), ("gpui-test", 1), ("gpui_windows-0", 1),
+            ("ardia_app-old", 3), ("ardia_app-lib", 2), ("ardia_app-test", 1), ("integration-old", 2), ("integration-new", 1),
+        )
+        for name, age in units:
             entry = self.put(f"target/debug/incremental/{name}/session/query-cache.bin")
             os.utime(entry.parent.parent, (now - age, now - age))
         subprocess.run(
@@ -6874,7 +6929,9 @@ class WindowsArchiveTest(unittest.TestCase):
             env={**os.environ, "CARGO_TARGET_DIR": str(self.target.parent)}, check=True,
         )
         saved = self.target.parent / "windows-incremental"
-        self.assertEqual({path.name for path in saved.iterdir()}, {"gpui-lib", "gpui-test", "ardia_app-0"})
+        self.assertEqual({path.name for path in saved.iterdir()}, {
+            "gpui-lib", "gpui-test", "ardia_app-lib", "ardia_app-test", "integration-new",
+        })
 
     def test_non_gpui_and_macos_attached_targets_regression(self):
         packages = gpui.REPO / "scripts/ci/gpui-plan.py"

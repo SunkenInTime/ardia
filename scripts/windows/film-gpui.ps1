@@ -5,6 +5,8 @@ param(
   [Parameter(Mandatory = $true)][ValidateSet("before", "after")][string]$Side,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$Data,
+  [string]$EngineHash,
+  [string]$Extension,
   [switch]$Live
 )
 
@@ -26,7 +28,9 @@ if ($Data) {
     throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
   }
 }
-$dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-film-$([guid]::NewGuid().ToString('N'))"
+if ($Extension) { $Extension = (Resolve-Path -LiteralPath $Extension).Path.TrimEnd("\") }
+$ownTempWithoutShortNames = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Temp"
+$dataDir = Join-Path $(if ($Extension) { $ownTempWithoutShortNames } else { [System.IO.Path]::GetTempPath() }) "ardia-film-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory -Path $dataDir | Out-Null
 if ($Data) { Get-ChildItem -LiteralPath $folder.FullName -Force | Copy-Item -Destination $dataDir -Recurse }
 $sessionFile = Join-Path $dataDir "session.json"
@@ -163,7 +167,34 @@ function Ask([string]$method, $params) {
   $reply = $script:reader.ReadLineAsync()
   $deadline = (Get-Date).AddSeconds(20)
   while (-not $reply.IsCompleted) { if ((Get-Date) -gt $deadline) { throw "no reply to $method in 20 s" }; Rest 30 }
+  if ($null -eq $reply.Result) { throw "Ardia closed its control pipe before it answered $method; stderr.log says why" }
   $reply.Result | ConvertFrom-Json
+}
+
+function Confirm-Engine {
+  $loaded = @($script:proc.Modules | Where-Object ModuleName -eq "chrome.dll")
+  if ($loaded.Count -ne 1) { throw "the running Ardia loaded $($loaded.Count) copies of chrome.dll, not one" }
+  $hash = (Get-FileHash -LiteralPath $loaded[0].FileName -Algorithm SHA256).Hash
+  if ($hash -ne $EngineHash) { throw "the running Ardia loaded $($loaded[0].FileName) with SHA-256 $hash, not the engine this side was given ($EngineHash)" }
+  $origin = if ($build.engine) { "run $($build.engine.run), commit $($build.engine.sha.Substring(0, 10))" } else { "pinned by this commit" }
+  Say "engine loaded: $origin, chrome.dll $($hash.Substring(0, 12).ToLower())"
+}
+function Get-UnpackedId([string]$folder) {
+  $key = (Get-Content -LiteralPath (Join-Path $folder "manifest.json") -Raw | ConvertFrom-Json -AsHashtable)["key"]
+  $bytes = if ($key) { [Convert]::FromBase64String(($key -replace "-----[A-Z ]+-----|\s", "")) } else { [System.Text.Encoding]::Unicode.GetBytes($folder.Substring(0, 1).ToUpper() + $folder.Substring(1)) }
+  -join ([System.Security.Cryptography.SHA256]::HashData([byte[]]$bytes)[0..15] | ForEach-Object { [char](97 + ($_ -shr 4)); [char](97 + ($_ -band 15)) })
+}
+function Confirm-Extension {
+  $id = Get-UnpackedId $Extension
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    $reply = Ask "extensions.list" @{}
+    $found = $reply.result | Where-Object id -eq $id
+    if ($found.enabled) { Say "extension on: $($found.name) $($found.version)"; return }
+    Rest 250
+  } while ((Get-Date) -lt $deadline)
+  $listed = ($reply.result | ForEach-Object { "$($_.name) $($_.id) $($_.state)" }) -join ", "
+  throw "Ardia didn't turn on the extension in $Extension ($id): $(if ($reply.error) { $reply.error.message } elseif ($listed) { "it lists $listed" } else { "it lists none" })"
 }
 
 $names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF }
@@ -199,14 +230,18 @@ $recorder = $null
 $failure = $null
 try {
   $env:ARDIA_DATA_DIR = $dataDir; $env:RUST_LOG = "info"; $env:RUST_BACKTRACE = "1"
+  $arguments = @("--no-onboarding")
+  if ($Extension) { $arguments += "--load-extension=`"$Extension`"", "--disable-features=DisableLoadExtensionCommandLineSwitch", "--noerrdialogs" }
   $noInput = New-Item -ItemType File -Force -Path (Join-Path $dataDir "no-input")
-  $script:proc = Start-Process $exe -RedirectStandardInput $noInput.FullName -ArgumentList "--no-onboarding" -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
+  $script:proc = Start-Process $exe -RedirectStandardInput $noInput.FullName -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -RedirectStandardOutput (Join-Path $outRoot "stdout.log") -RedirectStandardError (Join-Path $outRoot "stderr.log") -PassThru
   $null = $script:proc.Handle
   Say "starting"
   Connect-Control
   $null = Ask "hello" @{ protocol = 4 }
   $deadline = (Get-Date).AddSeconds(40)
   do { $status = (Ask "status" @{}).result; Rest 250 } while (-not ($status.started -and $status.windows -ge 1) -and (Get-Date) -lt $deadline)
+  if ($EngineHash) { Confirm-Engine }
+  if ($Extension) { Confirm-Extension }
   $rect = New-Object FilmInput+RECT
   $window = [FilmInput]::Window($script:proc.Id, [ref]$rect)
   if ($window -eq [IntPtr]::Zero) { throw "Ardia shows no window on this desktop" }

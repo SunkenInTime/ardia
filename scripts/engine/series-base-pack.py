@@ -63,6 +63,7 @@ import argparse
 import configparser
 import datetime
 import fnmatch
+import functools
 import hashlib
 import importlib.util
 import json
@@ -318,19 +319,27 @@ def resources_write(listing, path):
                for line in lines if line and not line[0].startswith("#"))
 
 
-def helium_mentions(helium_checkouts, path):
-    mentions = []
-    for checkout, commit in helium_checkouts:
-        listed = pinned_git(checkout, "ls-tree", "-r", "--name-only", commit)
-        if listed.returncode:
-            raise series_base.Problem(f"can't list {checkout} at {commit}: {listed.stderr.strip()}")
-        names = listed.stdout.splitlines()
-        selectors = [name for name in names if name in HELIUM_LISTINGS or name.startswith("patches/")]
-        for name in selectors:
+@functools.lru_cache(maxsize=None)
+def helium_selectors(checkout, commit):
+    listed = pinned_git(checkout, "ls-tree", "-r", "--name-only", commit)
+    if listed.returncode:
+        raise series_base.Problem(f"can't list {checkout} at {commit}: {listed.stderr.strip()}")
+    names = listed.stdout.splitlines()
+    texts = {}
+    for name in names:
+        if name in HELIUM_LISTINGS or name.startswith("patches/"):
             shown = pinned_git(checkout, "show", f"{commit}:{name}", text=False)
             if shown.returncode:
                 raise series_base.Problem(f"can't read {name} at {commit} in {checkout}")
-            text = shown.stdout.decode(errors="replace")
+            texts[name] = shown.stdout.decode(errors="replace")
+    return frozenset(names), texts
+
+
+def helium_mentions(helium_checkouts, path):
+    mentions = []
+    for checkout, commit in helium_checkouts:
+        names, texts = helium_selectors(checkout, commit)
+        for name, text in texts.items():
             if path in text or name == HELIUM_RESOURCES and resources_write(text, path):
                 mentions.append(f"{os.path.basename(checkout)}/{name}")
         if f"{HELIUM_SOURCES}/{path}" in names:

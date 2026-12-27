@@ -2285,6 +2285,10 @@ impl PlatformWindow for X11Window {
         self.0.native_views.attach(id, view)
     }
 
+    fn native_view_frame_shown(&self, id: gpui::NativeViewId) -> Option<bool> {
+        self.0.native_views.frame_shown(id)
+    }
+
     fn leave_keys_to_pointer(&self, leaves: bool) {
         self.0.native_views.leave_keys_to_pointer(leaves);
     }

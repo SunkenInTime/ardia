@@ -1,5 +1,6 @@
 use std::ffi::CStr;
 
+use ardia_state::TabId;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -48,8 +49,9 @@ pub(super) fn target_of(
     web: &WKWebView,
     proposed: &NSMenu,
     element: &AnyObject,
+    tab: Option<&TabId>,
 ) -> (Target, (f64, f64)) {
-    let engine = crate::host::coordinator().map(|host| host.search_engine());
+    let engine = crate::host::coordinator().map(|host| host.search_engine(tab));
     let hit = value(element, c"hitTestResult");
     let hit = hit.as_deref();
     let mut target = Target {

@@ -22,6 +22,7 @@ use crate::ipc::ControlError;
 use crate::links::LinkPlan;
 
 mod home_window;
+mod navigate;
 mod new_tab;
 mod outside_links;
 mod pending_opening;
@@ -1434,48 +1435,7 @@ impl AppCoordinator {
             return Gated::Proceed(Box::new(action));
         }
         match action {
-            Action::Navigate { tab, input } => {
-                let state = self.store().snapshot();
-                let Some(listed) = state.tab(tab.as_str()) else {
-                    return Gated::Proceed(Box::new(Action::Navigate { tab, input }));
-                };
-                let url = ardia_state::omnibox::url::resolve_input(
-                    &input,
-                    &state.default_search_engine().url,
-                );
-                let ask = OpeningAsk {
-                    url,
-                    via: "typed",
-                    window: Some(listed.window_id.clone()),
-                    tab: Some(tab.clone()),
-                    profile: Some(listed.profile_id.clone()),
-                };
-                let later_tab = tab.clone();
-                let later_input = input.clone();
-                let settled = self.decide_now_or_later(ask, move |me, verdict| {
-                    let input = match verdict {
-                        Some(Opening::Cancel) => return,
-                        Some(Opening::Url(target)) => target,
-                        None => later_input,
-                    };
-                    if me.store().snapshot().tab(later_tab.as_str()).is_some() {
-                        let _ = passing_gate(|| {
-                            me.dispatch_action(Action::Navigate {
-                                tab: later_tab,
-                                input,
-                            })
-                        });
-                    }
-                });
-                match settled {
-                    None => Gated::Done(Box::default()),
-                    Some(Some(Opening::Cancel)) => Gated::Done(Box::default()),
-                    Some(Some(Opening::Url(target))) => {
-                        Gated::Proceed(Box::new(Action::Navigate { tab, input: target }))
-                    }
-                    Some(None) => Gated::Proceed(Box::new(Action::Navigate { tab, input })),
-                }
-            }
+            Action::Navigate { tab, input } => self.gate_navigate(tab, input),
             Action::NewTab { window, tab }
                 if tab.snapshot.is_none()
                     && tab.opener.is_none()

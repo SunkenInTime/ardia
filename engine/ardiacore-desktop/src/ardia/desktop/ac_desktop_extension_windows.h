@@ -1,5 +1,5 @@
-#ifndef ARDIA_LINUX_AC_LINUX_EXTENSION_WINDOWS_H_
-#define ARDIA_LINUX_AC_LINUX_EXTENSION_WINDOWS_H_
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_EXTENSION_WINDOWS_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_EXTENSION_WINDOWS_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +12,7 @@
 #include "base/memory/raw_ref.h"
 #include "base/values.h"
 #include "chrome/browser/extensions/ardia_app_windows.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 
 class BrowserWindowInterface;
@@ -21,12 +22,12 @@ namespace content {
 class WebContents;
 }
 
-namespace ardiacore::linux_app {
+namespace ardia::desktop {
 
 inline constexpr char kExtensionWindowsCapability[] =
     "ArdiaShell.extensionWindows";
 
-class ExtensionWindowsDelegate {
+class DesktopExtensionWindowsDelegate {
  public:
   virtual bool HostsBrowser(const BrowserWindowInterface* browser) const = 0;
   virtual uint64_t ParentOfBrowser(
@@ -34,20 +35,23 @@ class ExtensionWindowsDelegate {
   virtual content::WebContents* TabWithKey(const std::string& key) const = 0;
   virtual std::string KeyOfTab(int tab_id) const = 0;
   virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
+  virtual gfx::Rect WindowBounds(uint64_t app_window,
+                                 const gfx::Size& described) const = 0;
+  virtual uint64_t WindowWithFocus() const { return 0; }
   virtual void EmitToApp(std::string_view topic, base::DictValue payload) = 0;
   virtual BrowserWindowInterface* OpenEmptyPage(uint64_t parent,
                                                 Profile* profile) = 0;
 
  protected:
-  ~ExtensionWindowsDelegate() = default;
+  ~DesktopExtensionWindowsDelegate() = default;
 };
 
-class ExtensionWindows : public extensions::ardia_app_windows::Host {
+class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
  public:
-  explicit ExtensionWindows(ExtensionWindowsDelegate& delegate);
-  ExtensionWindows(const ExtensionWindows&) = delete;
-  ExtensionWindows& operator=(const ExtensionWindows&) = delete;
-  ~ExtensionWindows() override;
+  explicit DesktopExtensionWindows(DesktopExtensionWindowsDelegate& delegate);
+  DesktopExtensionWindows(const DesktopExtensionWindows&) = delete;
+  DesktopExtensionWindows& operator=(const DesktopExtensionWindows&) = delete;
+  ~DesktopExtensionWindows() override;
 
   void Enable();
   std::optional<base::DictValue> HandleWindowOp(const std::string& op,
@@ -59,6 +63,7 @@ class ExtensionWindows : public extensions::ardia_app_windows::Host {
   void KeyBound(const std::string& key);
   void WindowDetached(uint64_t app_window);
   void MembershipChanged();
+  void FocusMoved();
   void DescribeOffer(base::DictValue& offer, content::WebContents* contents);
 
   bool Hosts(const BrowserWindowInterface* browser) const override;
@@ -98,7 +103,7 @@ class ExtensionWindows : public extensions::ardia_app_windows::Host {
   void Push(uint64_t app_window, std::vector<std::string> done = {});
   std::optional<base::ListValue> KeysOf(const std::vector<int>& tabs) const;
 
-  raw_ref<ExtensionWindowsDelegate> delegate_;
+  raw_ref<DesktopExtensionWindowsDelegate> delegate_;
   std::map<uint64_t, Report> reports_;
 };
 

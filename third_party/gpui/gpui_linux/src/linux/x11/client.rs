@@ -953,6 +953,11 @@ impl X11Client {
                 }
             }
         }
+        for window in self.0.borrow().windows.values() {
+            if window.window.native_views.events_read() {
+                window.window.frame_demand.request();
+            }
+        }
         Ok(())
     }
 
@@ -1232,6 +1237,11 @@ impl X11Client {
             }
             Event::ButtonPress(press) if press.response_type == xproto::BUTTON_PRESS_EVENT => {
                 self.replay_page_click(&press)?;
+            }
+            Event::DamageNotify(event) => {
+                if let Some((window, _)) = self.native_view_owner(event.drawable) {
+                    window.native_views.view_damaged(&event);
+                }
             }
             Event::ShapeNotify(event) if event.shape_kind == shape::SK::BOUNDING => {
                 if let Some((window, _)) = self.native_view_owner(event.affected_window) {

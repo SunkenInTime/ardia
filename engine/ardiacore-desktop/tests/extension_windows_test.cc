@@ -460,6 +460,20 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
   EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
 }
 
+void ThePageInFrontDecidesWhichWindowHasTheFocus() {
+  for (uint64_t holder : {0, 7, 8}) {
+    for (uint64_t said : {0, 7, 8}) {
+      int focused = 0;
+      for (uint64_t window : {7, 8}) {
+        const bool has = windows::HasFocus(window, holder, said == window);
+        focused += has ? 1 : 0;
+        EXPECT((has == (window == (holder ? holder : said))));
+      }
+      EXPECT((focused == (holder || said ? 1 : 0)));
+    }
+  }
+}
+
 int main() {
   UnlistedTabsFollowTheirParentInCreationOrder();
   AListOrdersItsTabsAndNewTabsGoAfterIt();
@@ -492,6 +506,7 @@ int main() {
   AMoveToTheCurrentWindowResolvesItBeforeGrouping();
   ANewUnpinnedTabAtAPinnedIndexLandsAfterThePinnedTabs();
   FocusOnANativeWindowSaysNothingUntilAnArdiaWindowTakesItBack();
+  ThePageInFrontDecidesWhichWindowHasTheFocus();
   if (failures) {
     std::cerr << failures << " of " << checks << " checks failed\n";
     return EXIT_FAILURE;

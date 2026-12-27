@@ -42,6 +42,7 @@ chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
 mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
 copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(here, "..", "lib", "runtime-shaders.sh"), join(repo, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(here, "..", "lib", "rust-format.sh"), join(repo, "scripts", "lib", "rust-format.sh"));
 for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs", "unique-blocks.py"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, ".gitignore"), "/target\n");

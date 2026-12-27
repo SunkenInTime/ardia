@@ -24,7 +24,7 @@ LINT_ONLY = (
 CLIPPY_ONLY = ("clippy.toml",)
 CHECKS_SCRIPTS = (
     "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
-    "scripts/lib/current-copy.sh", "scripts/agent/deadline",
+    "scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh", "scripts/agent/deadline",
 )
 MAC_BUNDLE_ONLY = ("scripts/release/gpui-premain-dylibs.mjs",)
 GPUI_INPUTS = (
@@ -43,7 +43,7 @@ GPUI_INPUTS = (
     "engine/patches/build/chromium-originals/resources/*", "engine/patches/build/chromium-originals/*/resources/*",
     ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", "scripts/gpui-checks.sh",
-    "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh",
+    "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh",
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",

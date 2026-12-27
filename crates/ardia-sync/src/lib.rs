@@ -41,6 +41,8 @@ mod idle_pages_tests;
 #[cfg(test)]
 mod join_claims_tests;
 #[cfg(test)]
+mod last_pin_tests;
+#[cfg(test)]
 mod main_handshake_tests;
 #[cfg(test)]
 mod moved_pin_tests;

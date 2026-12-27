@@ -368,7 +368,10 @@ impl AppCoordinator {
             }
         };
         let urls = launch_urls(OPEN_WINDOW, params, false)?;
-        let search = self.store().snapshot().default_search_engine().url;
+        let state = self.store().snapshot();
+        let search = state
+            .default_search_engine(&state.last_active_profile())
+            .url;
         let targets: Vec<String> = urls
             .iter()
             .filter_map(|input| launch_window_target(input, &search))
@@ -484,7 +487,10 @@ impl AppCoordinator {
             log::info!("a launch asked for a window while Ardia quits");
             return;
         }
-        let search = self.store().snapshot().default_search_engine().url;
+        let state = self.store().snapshot();
+        let search = state
+            .default_search_engine(&state.last_active_profile())
+            .url;
         let targets: Vec<String> = urls
             .iter()
             .filter_map(|input| launch_window_target(input, &search))

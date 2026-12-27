@@ -842,7 +842,8 @@ impl SettingsWindowView {
 
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
         let id = reveal_targets::stand_in(id, &self.state);
-        let Some(row) = reveal_targets::target(id, &self.state.settings, &self.system) else {
+        let system = self.rows_system();
+        let Some(row) = reveal_targets::target(id, &self.state.settings, &system) else {
             return;
         };
         let destination = subpages::Preferences::for_row(row).map(subpages::Detail::Preferences);
@@ -861,7 +862,7 @@ impl SettingsWindowView {
         self.flash = Some(row.id);
         self.flash_at = Some(flash_at);
         if let Some(index) =
-            panes::block_index(&self.state.settings, &self.system, row.pane, row.id)
+            panes::block_index(&self.state.settings, &self.rows_system(), row.pane, row.id)
         {
             let room = reveal_highlight::reveal_outset();
             self.scroll.scroll_to_item_with_insets(
@@ -1051,6 +1052,7 @@ impl SettingsWindowView {
                 keep_on_top: crate::window::offers_keep_on_top_button(cx),
             },
             top_tabs: Some(self.shows_top_tabs()),
+            search_controlled: None,
         };
     }
 
@@ -1144,11 +1146,7 @@ impl SettingsWindowView {
                 } else if let Some(row) =
                     panes::result_rows(self).get(self.selected_result.saturating_sub(keys.len()))
                 {
-                    note_search_reveal(
-                        true,
-                        self.selected_result,
-                        !row.shown_in(&self.state.settings, &self.system),
-                    );
+                    note_search_reveal(true, self.selected_result, !self.shows_row(row));
                     self.preview_task = None;
                     self.reveal(row.id, cx);
                 }
@@ -2071,8 +2069,7 @@ impl SettingsWindowView {
                 if !self.query.trim().is_empty()
                     && let Some(rank) = panes::result_rows(self).iter().position(|row| row.id == id)
                 {
-                    let shown =
-                        panes::result_rows(self)[rank].shown_in(&self.state.settings, &self.system);
+                    let shown = self.shows_row(panes::result_rows(self)[rank]);
                     note_search_reveal(false, rank + panes::key_hits(self).len(), !shown);
                 }
                 self.preview_task = None;
@@ -2398,7 +2395,7 @@ impl SettingsWindowView {
             } else {
                 row.pane.label().to_owned()
             };
-            let needs = (!row.shown_in(settings, &self.system) && !row.needs.is_empty())
+            let needs = (!row.shown_in(settings, &self.rows_system()) && !row.needs.is_empty())
                 .then(|| crate::primitives::fade_label::without_orphan(crate::i18n::t(row.needs)));
             div()
                 .debug_selector(move || format!("settings-result:{}", row.id))

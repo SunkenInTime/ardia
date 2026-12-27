@@ -3,6 +3,7 @@
 
 Usage: out_of_process_engine.py ENGINE
 """
+import contextlib
 import functools
 import http.server
 import os
@@ -24,6 +25,22 @@ def check(condition, what):
     if not condition:
         raise SystemExit(f'FAIL {what}')
     print(f'ok   {what}', flush=True)
+
+
+def open_descriptors(pid):
+    process = pathlib.Path(f'/proc/{pid}')
+    found = {}
+    try:
+        for link in (process / 'fd').iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                found[int(link.name)] = os.readlink(link)
+    except (ProcessLookupError, FileNotFoundError):
+        pass
+    except PermissionError:
+        with contextlib.suppress(ProcessLookupError, FileNotFoundError):
+            if (process / 'cmdline').read_bytes():
+                raise
+    return found
 
 
 class Page(http.server.BaseHTTPRequestHandler):
@@ -99,20 +116,19 @@ class Engine:
     def holders(self, processes):
         held = {}
         for pid in processes:
-            try:
-                descriptors = {int(link.name): os.readlink(link) for link in pathlib.Path(f'/proc/{pid}/fd').iterdir()}
-            except (ProcessLookupError, FileNotFoundError):
-                continue
+            descriptors = open_descriptors(pid)
             if self.channel in descriptors.values():
                 held[pid] = sorted(number for number, target in descriptors.items() if target == self.channel)
         return held
 
     def keeps_the_channel_to_itself(self):
         processes = self.processes()
+        held = self.holders(processes)
+        own = open_descriptors(self.process.pid)
+        check(own, 'the engine is still running')
         children = [command for pid, command in processes.items() if pid != self.process.pid]
         check(any('--type=renderer' in command for command in children), f'a renderer is among its {len(children)} children')
-        check(os.readlink(f'/proc/{self.process.pid}/fd/0') == '/dev/null', 'stdin is /dev/null, not the channel')
-        held = self.holders(processes)
+        check(own.get(0) == '/dev/null', 'stdin is /dev/null, not the channel')
         check(list(held) == [self.process.pid] and min(held[self.process.pid]) > 2, f'only the engine itself holds the channel {held}')
 
     def exits(self, what):

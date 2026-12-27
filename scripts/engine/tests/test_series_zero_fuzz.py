@@ -1149,6 +1149,53 @@ class Extend(unittest.TestCase):
         self.assertEqual((scratch / path).read_bytes(), files[path][0])
         self.assertEqual(series_base.normal_mode((scratch / path).stat().st_mode), files[path][1])
 
+    def staged_again(self, cache, archive, pins):
+        checker.tag_directory.cache_clear()
+        scratch = pathlib.Path(tempfile.mkdtemp(dir=self.dir))
+        manifest = series_base.extract(archive, scratch)
+        checker.stage_extensions({"sha256": series_base.sha256_file(archive)}, manifest, scratch, cache, pins)
+        return (scratch / "components/store/new.cc").read_bytes()
+
+    def test_a_later_check_asks_no_server_and_a_damaged_listing_is_downloaded_again(self):
+        _, archive = self.base_archive()
+        cache, pins = os.path.join(self.dir, "cache"), pathlib.Path(self.dir, "pins.tsv")
+        digest = hashlib.sha256(b"store\n").hexdigest()
+        pins.write_text(f"{series_base.sha256_file(archive)}\t{packer.git_head(self.src)}\t644\t{digest}\t"
+                        "components/store/new.cc\n")
+        with self.extension_sources(b"store\n") as download:
+            self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+            self.assertEqual(download.call_count, 2)
+        with mock.patch.object(checker.packer, "helium_pin", return_value=packer.git_head(self.src)), \
+                mock.patch.object(checker.packer, "helium_for_check", return_value=self.checkouts), \
+                mock.patch("urllib.request.urlopen", side_effect=AssertionError("it asked a server")):
+            self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+        listing, = pathlib.Path(cache).glob("*.json")
+        good = listing.read_bytes()
+        for damaged in (b"", good[:-9], b"[]", b"{}"):
+            listing.write_bytes(damaged)
+            with self.subTest(damaged=damaged[:9]), self.extension_sources(b"unused") as download:
+                self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+                self.assertEqual(download.call_count, 1)
+            self.assertEqual(listing.read_bytes(), good)
+
+    def test_listings_of_other_versions_and_folders_are_kept_apart(self):
+        cache = os.path.join(self.dir, "cache")
+        asked = []
+
+        def listing(url, timeout=None):
+            asked.append(url)
+            entry = {"type": "blob", "mode": 0o100644, "id": str(len(asked)) * 40, "name": "f.cc"}
+            return io.BytesIO(b")]}'\n" + json.dumps({"entries": [entry]}).encode())
+
+        self.addCleanup(checker.tag_directory.cache_clear)
+        places = [("1.2.3.4", "a/b"), ("1.2.3.5", "a/b"), ("1.2.3.4", "a"), ("1.2.3.4", "")]
+        with mock.patch("urllib.request.urlopen", side_effect=listing):
+            for _ in range(2):
+                checker.tag_directory.cache_clear()
+                got = [checker.tag_directory(version, folder, cache)["f.cc"][1][0] for version, folder in places]
+                self.assertEqual(got, ["1", "2", "3", "4"])
+        self.assertEqual(len(asked), len(places))
+
     def test_extensions_reject_changed_bytes_unsafe_paths_and_preexisting_entries(self):
         manifest, archive = self.base_archive()
         digest = series_base.sha256_file(archive)
@@ -1230,6 +1277,34 @@ class Extend(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(series_base.Problem):
                     packer.pristine_extensions(self.src, self.checkouts, [path], "HEAD")
+
+    def test_helium_is_read_once_however_many_files_are_checked(self):
+        asked = []
+
+        def git(checkout, *args, **kwargs):
+            asked.append(args)
+            return real(checkout, *args, **kwargs)
+
+        real = packer.pinned_git
+        packer.helium_selectors.cache_clear()
+        paths = [f"components/store/{name}.cc" for name in ("new", "helium", "domsub", *(f"more{at}" for at in range(40)))]
+        with mock.patch.object(packer, "pinned_git", side_effect=git):
+            blocked = packer.step3_blockers(paths, self.checkouts, named=set())
+        self.assertEqual(sorted(blocked), ["components/store/domsub.cc", "components/store/helium.cc"])
+        self.assertIn("helium/patches/core/p.patch", blocked["components/store/helium.cc"])
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertLessEqual(len(asked), 3)
+
+    def test_another_helium_commit_is_read_for_itself(self):
+        path = "components/store/new.cc"
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
+        pathlib.Path(self.helium, "patches/core/later.patch").write_text(f"+++ b/{path}\n")
+        git = ["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "later"], check=True)
+        later = packer.git_head(self.helium)
+        self.assertEqual(packer.helium_mentions([(self.helium, later)], path), ["helium/patches/core/later.patch"])
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
 
     def test_a_patch_the_series_lists_under_any_name_still_names_its_file(self):
         pathlib.Path(self.helium, "patches/core/update.diff").write_text("+++ b/components/store/new.cc\n")
@@ -1356,6 +1431,8 @@ class Extend(unittest.TestCase):
             self.assertEqual(got, os.path.join(self.dir, "cache", "helium", f"helium-{self.pinned[:12]}"))
             self.assertEqual(packer.helium_mentions([(got, self.pinned)], "components/store/helium.cc"),
                              [f"helium-{self.pinned[:12]}/patches/core/p.patch"])
+        with mock.patch.object(packer, "helium_url", side_effect=AssertionError("it fetched again")):
+            self.assertEqual(packer.helium_checkout("helium", "helium-chromium", self.pinned, cache=cache), got)
         self.assertEqual(packer.helium_checkout("helium", "helium-chromium", self.pinned, beside=self.dir, cache=cache),
                          self.helium)
         with self.assertRaises(series_base.Problem):

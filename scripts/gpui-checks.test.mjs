@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ copyFileSync(join(repo, "scripts", "ci", "gpui-tests.py"), join(tree, "scripts",
 copyFileSync(join(repo, "scripts", "gpui-checks.sh"), join(tree, "scripts", "gpui-checks.sh"));
 copyFileSync(join(repo, "scripts", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(repo, "scripts", "lib", "rust-format.sh"), join(tree, "scripts", "lib", "rust-format.sh"));
 copyFileSync(join(repo, "scripts", "agent", "deadline"), join(tree, "scripts", "agent", "deadline"));
 chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o755);
 chmodSync(join(tree, "scripts", "agent", "deadline"), 0o755);
@@ -87,11 +88,11 @@ function hostEnv() {
 }
 
 let runs = 0;
-function run(args, { os = "Darwin", metal = false, env = {} } = {}) {
+function run(args, { os = "Darwin", metal = false, env = {}, at = tree } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
-  const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), args, {
-    cwd: tree,
+  const result = spawnSync(join(at, "scripts", "gpui-checks.sh"), args, {
+    cwd: at,
     encoding: "utf8",
     env: {
       ...hostEnv(),
@@ -298,6 +299,24 @@ test("fmt checks every workspace member and every Rust file cargo fmt can't reac
     }
   } finally {
     for (const file of [reached, outside, separate]) rmSync(file, { force: true });
+  }
+});
+
+test("fmt works in a checkout whose path holds characters sed would read as syntax", () => {
+  for (const name of ["a|b", "a&b [c].*", "a\\1/é"]) {
+    const at = join(root, "odd", name);
+    cpSync(tree, at, { recursive: true });
+    const formatted = join(root, "formatted-odd.txt");
+    writeFileSync(formatted, `Formatting ${at}/crates/ardia-app/reached.rs\n`);
+    writeFileSync(join(at, "crates", "ardia-app", "reached.rs"), "drift\n");
+    for (const [text, status] of [["clean\n", 0], ["drift\n", 1]]) {
+      writeFileSync(join(at, "outside.rs"), text);
+      const result = run(["fmt"], { at, env: { FAKE_FORMATTED: formatted } });
+      const label = `${name}: ${result.stdout}${result.stderr}`;
+      assert.equal(result.status, status, label);
+      assert.deepEqual(result.calls.filter((line) => line.startsWith("rustfmt")), ["rustfmt --edition 2024 --check"], label);
+      assert.equal(result.stdout.includes(`Diff in ${at}/outside.rs:1:`), status === 1, label);
+    }
   }
 });
 

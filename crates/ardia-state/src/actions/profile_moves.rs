@@ -1,4 +1,5 @@
 use super::*;
+use crate::downloads::engine_profile_of_folder;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
@@ -15,18 +16,24 @@ impl Tx<'_> {
         }
         self.show_parked_pins_for(tabs, profile);
         let mut last = None;
+        let mut stays = None;
         let mut arrivals = Arrivals::new();
         for id in tabs {
             let copy = self.shared_top_app_in(id, profile);
             if copy.is_some() && (background || !self.takes_its_page_out(id, copy.as_ref())?) {
                 last = copy;
+                stays = Some(id);
             } else if self.move_tab_into_profile(id, profile, before, &mut arrivals) {
                 last = Some(id.clone());
+                stays = None;
             }
         }
         if let Some(last) = &last {
             self.out.tab = Some(last.clone());
             if !background {
+                if let Some(id) = stays {
+                    self.wake_own_page(id);
+                }
                 self.land_on(last, Self::switch_to);
             }
         }
@@ -90,14 +97,20 @@ impl Tx<'_> {
             .unwrap_or_else(|| self.arrival_index(&w, profile));
         let mut moved = (*tab).clone();
         moved.move_to_profile(profile.clone());
+        let same_data = self.s.engine_profile(&tab.profile_id) == self.s.engine_profile(profile);
+        let keeps = same_data && tab.page.pending_restore().is_some();
+        let saved = tab.page.wake.clone().filter(|_| keeps);
         moved.page = if tab.page.has_page() && !tab.url.is_empty() {
-            TabPage::loaded_at(&tab.url)
+            TabPage {
+                wake: saved,
+                ..TabPage::loaded_at(&tab.url)
+            }
         } else if tab.page.has_page() || matches!(tab.page.kind, PageKind::Frozen { .. }) {
             TabPage::IDLE
         } else {
             TabPage {
                 kind: tab.page.kind.clone(),
-                wake: None,
+                wake: saved,
                 nav: None,
                 nav_seq: 0,
                 made_by: None,
@@ -342,6 +355,23 @@ impl Tx<'_> {
         Some(copy)
     }
 
+    fn wake_own_page(&mut self, id: &TabId) -> bool {
+        let sleeps = |tab: &&Arc<Tab>| {
+            matches!(tab.page.kind, PageKind::Asleep | PageKind::Idle)
+                && super::pin_homes::left_pinned_page(&tab.url, tab.pin_home())
+                && crate::pin_share::holder_of(self.s, id).is_none()
+        };
+        let page = self.s.tabs.get(id).filter(sleeps);
+        let Some(page) = page.map(|tab| crate::pin_share::woken_page(tab)) else {
+            return false;
+        };
+        if let Some(tab) = self.tab_mut(id) {
+            tab.page = page;
+            tab.live.discarded = false;
+        }
+        true
+    }
+
     fn takes_its_page_out(
         &mut self,
         id: &TabId,
@@ -351,8 +381,12 @@ impl Tx<'_> {
         if copy.is_none_or(|copy| crate::pin_share::is_top_app(copy)) {
             return Ok(false);
         }
+        let slept = self.wake_own_page(id);
         self.pop_out_top_app(id)?;
-        Ok(self.s.tabs.get(id).is_some_and(|tab| tab.pin.is_none()))
+        let out = self.s.tabs.get(id).filter(|tab| tab.pin.is_none());
+        let left = out.map(|tab| TabId::new(tab.pin_key()));
+        self.sleep_tabs(left.clone().filter(|_| slept).as_slice());
+        Ok(left.is_some())
     }
 
     fn land_on(&mut self, id: &TabId, show: impl FnOnce(&mut Self, &TabId)) {
@@ -475,6 +509,43 @@ impl Tx<'_> {
         if let Some(last) = in_profile.last() {
             self.land_on(last, Self::activate);
         }
+        Ok(())
+    }
+
+    pub(super) fn share_profile_data(
+        &mut self,
+        id: &ProfileId,
+        with: &ProfileId,
+    ) -> Result<(), ActionError> {
+        let source = self
+            .s
+            .profiles
+            .get(with)
+            .ok_or_else(|| ActionError::NoProfile(with.to_string()))?;
+        let data_id = source
+            .data_id
+            .clone()
+            .unwrap_or_else(|| source.id.as_str().to_owned());
+        if id == with {
+            return Ok(());
+        }
+        let before = self.s.engine_profile(id);
+        let profiles = Arc::make_mut(&mut self.s.profiles);
+        let profile = profiles
+            .get_mut(id)
+            .map(Arc::make_mut)
+            .ok_or_else(|| ActionError::NoProfile(id.to_string()))?;
+        profile.data_id = Some(data_id);
+        let after = self.s.engine_profile(id);
+
+        if engine_profile_of_folder(&before) != engine_profile_of_folder(&after) {
+            Arc::make_mut(&mut self.s.settings)
+                .extension_search_engines
+                .retain(|e| e.profile != id.as_str());
+            self.out.changes.note(Topics::SETTINGS, false);
+        }
+        self.out.changes.note(Topics::PROFILES, false);
+        push_unique(&mut self.out.changes.profiles, id);
         Ok(())
     }
 }

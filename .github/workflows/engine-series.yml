@@ -110,7 +110,9 @@ jobs:
       - id: series-base-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/.cache/ardia/series-base
+          path: |
+            ~/.cache/ardia/series-base
+            ~/.cache/ardia/helium
           key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'scripts/engine/series-extensions.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}
           restore-keys: series-base-
       - name: Checker tests
@@ -123,5 +125,7 @@ jobs:
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: ${{ github.event_name == 'push' && steps.series-base-cache.outputs.cache-hit != 'true' }}
         with:
-          path: ~/.cache/ardia/series-base
+          path: |
+            ~/.cache/ardia/series-base
+            ~/.cache/ardia/helium
           key: series-base-${{ hashFiles('scripts/engine/series-bases.tsv', 'scripts/engine/series-extensions.tsv', 'engine/patches/build/env.sh', 'engine/patches/build/helium-pins.ini') }}

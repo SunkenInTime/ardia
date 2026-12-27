@@ -108,7 +108,10 @@ impl Destination {
         urls: Vec<String>,
         more: bool,
     ) -> Result<Value, ControlError> {
-        let search = app.store().snapshot().default_search_engine().url;
+        let state = app.store().snapshot();
+        let search = state
+            .default_search_engine(&state.last_active_profile())
+            .url;
         let mut accepted = Vec::new();
         if app.is_shutting_down() {
             return Err(ControlError::new("failed", QUITTING));

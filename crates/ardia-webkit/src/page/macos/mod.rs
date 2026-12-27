@@ -35,6 +35,7 @@ use super::first_load::{
     begin_navigation, begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
+use super::fullscreen_retire::{FullscreenRetire, FullscreenState, RetireAction};
 use super::history_step::HistoryStep;
 use super::stopped_load::StoppedLoad;
 use super::{
@@ -120,6 +121,8 @@ pub struct Ivars {
     watching: RefCell<Vec<&'static str>>,
     fullscreen: Cell<bool>,
     fullscreen_exit_waiters: RefCell<Vec<Box<dyn FnOnce() + Send>>>,
+    retiring_fullscreen: Cell<FullscreenRetire>,
+    retiring_fullscreen_id: Cell<u64>,
     find: RefCell<FindState>,
     muted: Cell<bool>,
     committed_document: Cell<i32>,
@@ -181,6 +184,8 @@ impl Ivars {
             watching: RefCell::new(Vec::new()),
             fullscreen: Cell::new(false),
             fullscreen_exit_waiters: RefCell::new(Vec::new()),
+            retiring_fullscreen: Cell::default(),
+            retiring_fullscreen_id: Cell::new(0),
             find: RefCell::new(FindState::default()),
             muted: Cell::new(false),
             committed_document: Cell::new(0),
@@ -272,6 +277,10 @@ impl PageDelegate {
             FULLSCREEN_STATE => {
                 if let Some(web) = self.web() {
                     let state: isize = unsafe { msg_send![&*web, fullscreenState] };
+                    if self.ivars().retiring_fullscreen.get().is_deferred() {
+                        fullscreen_retire_state_changed(self, &web, state);
+                        return;
+                    }
                     let on = matches!(state, 1 | 2);
                     if let Some(host) = crate::host::current() {
                         host.held(handle_of(&web), state != 0);

@@ -14,8 +14,12 @@ RULE = REPO / 'tools/lint-rules/rules/desktop-host-reimplements-shared-op.yml'
 LAYER = REPO / 'engine/chromium/src/chrome/browser/ardia'
 SERIES = REPO / 'engine/patches/series'
 
+EXTENSION_WINDOWS_PATCH = REPO / 'engine/patches/chromium-extension-app-windows.patch'
 WINDOWS_ONLY_WINDOW_OPS = {
     'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
+}
+WINDOWS_ONLY_REGISTRY_CALLS = {
+    'FocusMoved': 'only on Windows is a page a top-level window that takes activation from the app window that owns it',
 }
 LINUX_ONLY_ENGINE_OPS = {
     'askBeforeTerminating': 'Windows has no quit confirmation gate yet (#6646); it is a prompt op',
@@ -135,6 +139,30 @@ class DesktopHostParityTests(unittest.TestCase):
         for op, reason in LINUX_ONLY_ENGINE_OPS.items():
             self.assertNotIn(op, self.shared['engine'], f'{op} moved into the shared handler; drop its gap entry')
             self.assertGreaterEqual(len(reason), 20)
+
+    def test_both_hosts_tell_the_extension_windows_registry_everything(self):
+        header = strip_comments((DESKTOP / 'ac_desktop_extension_windows.h').read_text())
+        public = body(header, r'class DesktopExtensionWindows : ').split('private:')[0]
+        told = {name for name, tail in re.findall(r'^  (?:void|std::optional<base::DictValue>) (\w+)\(([^;]*);', public, re.M)
+                if 'override' not in tail}
+        self.assertGreaterEqual(len(told), 9)
+        for name, source in (('linux', self.linux), ('windows', self.win_host)):
+            called = set(re.findall(r'\bextension_windows_\.(\w+)\(', source))
+            with self.subTest(host=name):
+                self.assertEqual(sorted(told - called), sorted(WINDOWS_ONLY_REGISTRY_CALLS) if name == 'linux' else [])
+                self.assertIn('ardia::desktop::kExtensionWindowsCapability', source)
+
+    def test_a_minimized_windows_saved_place_becomes_a_place_on_the_screen(self):
+        bounds = body(self.win_host, r'gfx::Rect Host::WindowBounds\(')
+        shift = r'OffsetRect\(&place, monitor\.rcWork\.left - monitor\.rcMonitor\.left,\s*monitor\.rcWork\.top - monitor\.rcMonitor\.top\)'
+        self.assertRegex(bounds, r'place = placement\.rcNormalPosition;[^}]*' + shift)
+        self.assertEqual(self.win_host.count('rcNormalPosition'), 1)
+
+    def test_the_extension_windows_patch_is_live_on_every_system_that_applies_it(self):
+        gates = re.findall(r'^\+\s*(?:#if|if) .*\b(?:IS_LINUX|is_linux)\b.*$', EXTENSION_WINDOWS_PATCH.read_text(), re.M)
+        self.assertGreater(len(gates), 40)
+        self.assertEqual([gate for gate in gates if 'IS_WIN' not in gate and 'is_win' not in gate], [])
+        self.assertIn(EXTENSION_WINDOWS_PATCH.name, (HERE / 'accepted-patches.txt').read_text().split())
 
     def test_windows_sets_the_split_view_preference_before_it_makes_a_window(self):
         page = body(self.win_host, r'Browser\* Host::NewPage\(')

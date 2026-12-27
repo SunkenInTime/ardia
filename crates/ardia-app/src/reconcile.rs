@@ -1905,6 +1905,7 @@ impl AppCoordinator {
 
     fn sync_profile_scripts(&self, profile: &ProfileId) {
         self.sync_user_scripts();
+        self.read_search_engines_at_launch(profile);
         if Self::PRELOAD_MENU_EXTENSIONS && !profile.is_incognito() {
             self.fetch_extensions(profile);
         }
@@ -2303,7 +2304,6 @@ impl AppCoordinator {
                 self.bind_tab_in(tab, engine_tab, window, Some(profile));
                 self.note_page_opened_here(tab, engine_tab);
                 self.note_page_opened(listed);
-                self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
                 if let Some(page) = internal {
                     self.show_internal_page(tab, &page);
                 }
@@ -2494,7 +2494,6 @@ impl AppCoordinator {
                     into_empty_strip && restored.is_none(),
                 );
             }
-            self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
             if reopening && internal.is_none() {
                 self.bridge
                     .lock()
@@ -2542,36 +2541,6 @@ impl AppCoordinator {
         if info.can_go_back {
             ardia_telemetry::counts::add_for(consent.as_ref(), "reopened_pages_with_back", 1);
         }
-    }
-
-    fn tag_for_restore(
-        &self,
-        tab: &TabId,
-        engine_tab: EngineTabId,
-        profile: &ProfileId,
-        engine: &Arc<dyn BrowserEngine>,
-    ) {
-        if profile.is_incognito() {
-            return;
-        }
-        self.bridge.lock().lifecycle.history_pages.bind(tab);
-        let Ok(info) = engine.tab_info(engine_tab) else {
-            return;
-        };
-        self.note_group_tab(tab, &info);
-        let Some(folder) = self.service_profile_dir(profile) else {
-            return;
-        };
-        let reply = engine.call_service(
-            "ac_tab_restore_tag",
-            &folder,
-            &json!({ "tab": info.tab_id, "key": tab.as_str() }).to_string(),
-        );
-        self.spawn(async move {
-            if let Err(problem) = reply.await {
-                log::debug!("the page couldn't be tagged for reopening: {problem}");
-            }
-        });
     }
 
     pub(crate) fn bind_tab(&self, tab: &TabId, engine_tab: EngineTabId, window: &WindowId) {
@@ -2637,6 +2606,9 @@ impl AppCoordinator {
             let prev = bridge.tabs.by_left(tab).copied();
             let fresh = prev != Some(engine_tab);
             bridge.tabs.insert(tab.clone(), engine_tab);
+            if listed.is_some_and(|listed| !listed.is_incognito()) {
+                bridge.lifecycle.history_pages.bind(tab);
+            }
             if fresh {
                 bridge.chromium_groups.sessions.remove_left(tab);
             }
@@ -2723,9 +2695,6 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("tab_loading_backdrops_applied");
             }
         }
-        if let Some(info) = native.as_ref() {
-            self.note_group_tab(tab, info);
-        }
         self.replay_asks_held_for(engine_tab);
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
@@ -2736,10 +2705,13 @@ impl AppCoordinator {
                 ..page
             },
         });
-        if let Some(engine) = engine {
+        if let Some(engine) = engine.as_ref() {
             let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
         }
         self.flush_deferred_reload(tab, engine_tab, true);
+        if let Some(info) = native.or_else(|| engine.as_ref()?.tab_info(engine_tab).ok()) {
+            self.note_group_tab(tab, &info);
+        }
         self.mark_dirty();
     }
 

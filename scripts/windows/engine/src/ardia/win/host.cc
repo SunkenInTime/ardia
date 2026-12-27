@@ -85,6 +85,7 @@
 #include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/display/win/screen_win.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/event_target.h"
@@ -352,6 +353,9 @@ LRESULT CALLBACK PageProcedure(HWND window,
   if (message == WM_WINDOWPOSCHANGED && l_param) {
     Host::Get()->PageMoved(window,
                            *reinterpret_cast<const WINDOWPOS*>(l_param));
+  }
+  if (message == WM_ACTIVATE) {
+    Host::Get()->PageActivationChanged();
   }
   if (message == WM_NCDESTROY) {
     Host::Get()->PageDestroyed(window);
@@ -657,6 +661,7 @@ void Host::Start() {
   ardia::desktop::InstallDesktopSwipeBack(base::BindRepeating(&AskQuestion));
   StartRendererEfficiency();
   browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
+  extension_windows_.Enable();
 }
 
 void Host::Stop() {
@@ -771,6 +776,7 @@ void Host::DetachWindow(HWND window) {
       core_.CloseOffered(contents.get());
     }
   }
+  extension_windows_.WindowDetached(ParentId(window));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&Host::CloseSparePages, weak_factory_.GetWeakPtr()));
@@ -930,6 +936,7 @@ void Host::CloseBrowser(Browser* browser) {
   if (auto hosted = hosted_.find(browser); hosted != hosted_.end()) {
     Hide(browser, hosted->second);
     hosted_.erase(hosted);
+    extension_windows_.MembershipChanged();
   }
   core_.ForceCloseBrowser(browser);
 }
@@ -1005,6 +1012,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     }
     state->NoteNavigation();
     TabEvents::Attach(existing);
+    extension_windows_.KeyBound(key);
   }
   if (existing) {
     if (!PlaceTab(existing, parent)) {
@@ -1103,6 +1111,7 @@ void Host::CreateTabInProfile(std::string key,
     state->set_profile_name(profile_name);
   }
   TabEvents::Attach(contents);
+  extension_windows_.KeyBound(key);
   base::DictValue result;
   result.Set("tab", TabState::TabIdOf(contents));
   std::move(reply).Run(std::move(result));
@@ -1151,6 +1160,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (index != TabStripModel::kNoTab && index != model->active_index()) {
     model->ActivateTabAt(index);
   }
+  const bool appears = hosted.shown != key || hosted.parent != parent;
   hosted.parent = parent;
   WatchParent(parent);
   SetOwner(window, parent);
@@ -1181,6 +1191,9 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
   ardiacore::NoteTabInShownSlot(contents);
   ardiacore::NoteTabShownByHost(contents, true);
+  if (appears) {
+    extension_windows_.TabShown(ParentId(parent), contents);
+  }
   if (auto front = front_pages_.find(parent);
       front != front_pages_.end() && front->second == key) {
     ActivateFrontPage(parent);
@@ -1305,6 +1318,9 @@ base::DictValue Host::Info() {
   result.Set("pageInFront", true);
   result.Set("openedBy",
              LinkSender(*base::CommandLine::ForCurrentProcess()));
+  result.Set("capabilities",
+             base::ListValue().Append(
+                 ardia::desktop::kExtensionWindowsCapability));
   result.Set("crashesStayInProfile", true);
   return result;
 }
@@ -1358,6 +1374,11 @@ void Host::DispatchWindowOp(const base::DictValue& args,
                             HWND window,
                             ValueReply reply) {
   const std::string op = Text(args, "op");
+  if (std::optional<base::DictValue> handled =
+          extension_windows_.HandleWindowOp(op, args, ParentId(window))) {
+    std::move(reply).Run(base::Value(std::move(*handled)));
+    return;
+  }
   if (op == "close") {
     DetachWindow(window);
     std::move(reply).Run(base::Value(Ok()));
@@ -1457,12 +1478,13 @@ ardia::desktop::DesktopWindowOpHooks Host::WindowOpHooks() {
       });
   hooks.tab_attached = base::BindRepeating(
       [](Host* host, Browser* browser, const std::string& profile_name,
-         const std::string&) {
+         const std::string& key) {
         if (auto found = host->hosted_.find(browser);
             found != host->hosted_.end() &&
             found->second.profile_name.empty()) {
           found->second.profile_name = profile_name;
         }
+        host->extension_windows_.KeyBound(key);
       },
       base::Unretained(this));
   hooks.note_profile_name = base::BindRepeating(
@@ -1609,6 +1631,7 @@ void Host::ExtensionViewClosed(const std::string& key) {
 }
 
 void Host::ExtensionViewFocusChanged(HWND window, bool focused) {
+  PageActivationChanged();
   for (auto& entry : extension_views_) {
     ardia::desktop::DesktopExtensionView* view = entry.second.view.get();
     if (!view || WindowOfNative(view->native_window()) != window) {
@@ -1779,6 +1802,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   hosted.parent = parent;
   hosted.profile = profile;
   hosted_[browser] = std::move(hosted);
+  extension_windows_.Hosted(browser);
   WatchParent(parent);
   Adopt(browser);
   return browser;
@@ -1886,6 +1910,7 @@ void Host::Hide(Browser* browser, Hosted& hosted) {
     }
   }
   if (content::WebContents* shown = Find(hosted.shown)) {
+    extension_windows_.TabHidden(shown);
     ardiacore::NoteTabShownByHost(shown, false);
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
     NoteTabHiddenForEfficiency(shown);
@@ -2147,6 +2172,13 @@ void Host::PageMoved(HWND window, const WINDOWPOS& change) {
       base::BindOnce(&Host::PutBack, weak_factory_.GetWeakPtr(), window));
 }
 
+void Host::PageActivationChanged() {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce([](Host* host) { host->extension_windows_.FocusMoved(); },
+                     base::Unretained(this)));
+}
+
 void Host::PageDestroyed(HWND window) {
   fullscreen_pages_.erase(window);
   leaving_fullscreen_.erase(window);
@@ -2300,6 +2332,7 @@ void Host::NoteOpened(Browser* browser,
   ardia::desktop::DesktopOpenedTab opened = core_.BuildOpenedTab(
       browser, model, contents, index, foreground, ParentId(parent),
       *offered_profile);
+  extension_windows_.DescribeOffer(opened.payload, contents);
   core_.NoteOffer(
       contents, ParentId(parent),
       ardiacore::TestInstance() ? kTestOfferDeadline : kOfferDeadline,
@@ -2403,6 +2436,86 @@ std::string Host::NameOf(Browser* browser,
   auto found = profile_names_.find(profile);
   return found == profile_names_.end() ? NameOfProfile(profile)
                                        : found->second;
+}
+
+bool Host::HostsBrowser(const BrowserWindowInterface* browser) const {
+  if (!browser) {
+    return false;
+  }
+  if (core_.creating_browser() &&
+      browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) {
+    return true;
+  }
+  return hosted_.contains(
+      const_cast<Browser*>(static_cast<const Browser*>(browser)));
+}
+
+uint64_t Host::ParentOfBrowser(const BrowserWindowInterface* browser) const {
+  auto found = browser ? hosted_.find(const_cast<Browser*>(
+                             static_cast<const Browser*>(browser)))
+                       : hosted_.end();
+  return found == hosted_.end() ? 0 : ParentId(found->second.parent);
+}
+
+content::WebContents* Host::TabWithKey(const std::string& key) const {
+  return Find(key);
+}
+
+std::string Host::KeyOfTab(int tab_id) const {
+  for (const auto& [key, contents] : core_.tabs()) {
+    if (contents && TabState::TabIdOf(contents) == tab_id) {
+      return key;
+    }
+  }
+  return std::string();
+}
+
+std::optional<std::string> Host::DesktopNameOf(Profile* profile) const {
+  return PrivateSessions::Get()->NameForOffer(profile, NameOfProfile(profile));
+}
+
+gfx::Rect Host::WindowBounds(uint64_t app_window, const gfx::Size&) const {
+  HWND window = ParentOfId(app_window);
+  WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+  RECT place;
+  MONITORINFO monitor = {.cbSize = sizeof(monitor)};
+  if (::IsIconic(window) && ::GetWindowPlacement(window, &placement)) {
+    place = placement.rcNormalPosition;
+    ::GetMonitorInfoW(::MonitorFromRect(&place, MONITOR_DEFAULTTONEAREST),
+                      &monitor);
+    ::OffsetRect(&place, monitor.rcWork.left - monitor.rcMonitor.left,
+                 monitor.rcWork.top - monitor.rcMonitor.top);
+  } else if (!::GetWindowRect(window, &place)) {
+    return gfx::Rect();
+  }
+  return display::win::GetScreenWin()->ScreenToDIPRect(window,
+                                                       gfx::Rect(place));
+}
+
+uint64_t Host::WindowWithFocus() const {
+  HWND front = ::GetForegroundWindow();
+  HWND owner = front ? ::GetAncestor(front, GA_ROOTOWNER) : nullptr;
+  return attached_windows_.contains(owner) ? ParentId(owner) : 0;
+}
+
+void Host::EmitToApp(std::string_view topic, base::DictValue payload) {
+  Emit(topic, std::move(payload));
+}
+
+BrowserWindowInterface* Host::OpenEmptyPage(uint64_t app_window,
+                                            Profile* profile) {
+  HWND parent = ParentOfId(app_window);
+  if (IsQuitting() || !profile || !attached_windows_.contains(parent)) {
+    return nullptr;
+  }
+  for (const auto& [browser, hosted] : hosted_) {
+    if (hosted.parent == parent && hosted.profile == profile &&
+        !browser->IsDeleteScheduled() &&
+        browser->GetTabStripModel()->empty()) {
+      return browser;
+    }
+  }
+  return NewPage(parent, profile);
 }
 
 void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,

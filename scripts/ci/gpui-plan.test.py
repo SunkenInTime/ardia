@@ -502,7 +502,7 @@ class MacosLintTest(unittest.TestCase):
                      "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
             self.assertFalse(premain[flag], flag)
 
-        for helper in ("scripts/lib/current-copy.sh", "scripts/agent/deadline"):
+        for helper in ("scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh", "scripts/agent/deadline"):
             helper_pr = planner.plan(packages, [helper])
             self.assertTrue(helper_pr["run_lint"] and helper_pr["run_linux_clippy"] and helper_pr["run_macos_lint"])
             for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle",

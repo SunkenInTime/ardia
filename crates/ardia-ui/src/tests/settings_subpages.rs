@@ -593,8 +593,16 @@ fn custom_site_searches_add_edit_delete_without_changing_default_engines(cx: &mu
         snap.settings.custom_site_searches[0].brand_color.as_deref(),
         Some("#6366F1")
     );
-    assert_eq!(snap.default_search_engine().id, "google");
-    assert!(!snap.search_engines().iter().any(|e| e.keyword == "prshv"));
+    assert_eq!(
+        snap.default_search_engine(&snap.last_active_profile()).id,
+        "google"
+    );
+    assert!(
+        !snap
+            .search_engines(&snap.last_active_profile())
+            .iter()
+            .any(|e| e.keyword == "prshv")
+    );
 
     let id = snap.settings.custom_site_searches[0].id.clone();
     send(cx, handle, &format!("settings:sub:siteSearch:edit:{id}"));
@@ -1473,8 +1481,46 @@ fn search_controls_target_the_profile_that_owns_the_extension(cx: &mut TestAppCo
     click(cx, handle.into(), "settings-pane:Profiles");
     handle.with_view(cx, |view, _, cx| view.reveal("profiles.searchEngine", cx));
     cx.run_until_parked();
+    let disabled = |host: &MockUiHost| {
+        host.settings_calls()
+            .iter()
+            .any(|call| matches!(call, SettingsCall::SetExtensionEnabled { .. }))
+    };
+    let select = |cx: &mut TestAppContext, profile: &ardia_state::ProfileId| {
+        handle.with_view(cx, |view, _, cx| {
+            view.profile = Some(profile.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    let row_offered = |cx: &mut TestAppContext| {
+        handle.with_view(cx, |view, _, _| {
+            let offers = |rows: Vec<&crate::settings::rows::Row>| {
+                rows.iter().any(|row| row.id == "general.searchControlled")
+            };
+            let on_page = offers(crate::settings::panes::shown_rows(view, Pane::General));
+            view.query = "extension is controlling this setting".to_owned();
+            let found = offers(crate::settings::panes::result_rows(view));
+            view.query.clear();
+            (on_page, found)
+        })
+    };
+
+    select(cx, &profile(&host));
+    assert_ne!(shown_profile(cx, handle), Some(owner.clone()));
+    assert_eq!(row_offered(cx), (false, false));
+    assert!(!shown(
+        cx,
+        handle.into(),
+        "setting:general.searchControlled"
+    ));
+    send(cx, handle, "settings:sub:searchController:disable");
+    assert!(!disabled(&host));
+
+    select(cx, &owner);
+    assert_eq!(row_offered(cx), (true, true));
     assert!(shown(cx, handle.into(), "setting:general.searchControlled"));
-    assert_ne!(profile(&host), owner);
     send(cx, handle, "settings:sub:searchController:disable");
     let profile = owner;
     assert!(

@@ -303,7 +303,7 @@ pub fn approval_rows(view: &SettingsWindowView) -> Vec<AnyElement> {
 
 pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
-    let Some(engine) = crate::settings::subpages::controlling_extension(view) else {
+    let Some(engine) = crate::settings::subpages::search_engine::controlling_extension(view) else {
         return div().into_any_element();
     };
     let name = if engine.extension_name.is_empty() {

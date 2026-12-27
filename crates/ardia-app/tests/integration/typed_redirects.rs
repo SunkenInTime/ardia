@@ -53,7 +53,7 @@ impl Harness {
     fn suggest(&self, text: &str) -> SuggestionResult {
         let state = self.app.store().snapshot();
         let index = state.suggestion_index(&self.profile());
-        let engine = state.default_search_engine();
+        let engine = state.default_search_engine(&self.profile());
         build_suggestions(
             text,
             &index,

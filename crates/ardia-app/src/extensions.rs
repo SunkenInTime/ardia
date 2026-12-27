@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::coordinator::AppCoordinator;
 
 mod actions;
-mod changes;
+pub(crate) mod changes;
 mod commands;
 mod icons;
 mod popup_focus;

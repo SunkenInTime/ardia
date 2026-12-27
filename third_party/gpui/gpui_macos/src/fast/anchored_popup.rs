@@ -131,7 +131,9 @@ pub(crate) fn attach(window: MacWindow, request: Option<PopupRequest>) -> Result
             let _: () =
                 msg_send![parent, addChildWindow: panel, ordered: NSWindowOrderingMode::Above];
             if grab {
-                let _: () = msg_send![panel, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                crate::window::keyboard_holder::show_in_front_with_keyboard(
+                    &*panel.cast::<objc2_app_kit::NSWindow>(),
+                );
             }
         }
 
