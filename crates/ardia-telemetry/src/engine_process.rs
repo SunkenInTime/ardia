@@ -8,6 +8,7 @@ pub enum EngineProcessEvent {
     SpawnFailed,
     Restarting,
     GaveUp,
+    TeardownFailed,
 }
 
 impl EngineProcessEvent {
@@ -19,6 +20,7 @@ impl EngineProcessEvent {
             EngineProcessEvent::SpawnFailed => "engine_process_spawn_failures",
             EngineProcessEvent::Restarting => "engine_process_restarts",
             EngineProcessEvent::GaveUp => "engine_process_restarts_given_up",
+            EngineProcessEvent::TeardownFailed => "engine_process_teardown_failures",
         }
     }
 }

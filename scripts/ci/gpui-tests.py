@@ -3791,8 +3791,19 @@ def run_gpui_windows_checks(standard):
         )
         print(f"+ {exe.name} {selector} {' '.join(options)}\n{output}", end="", flush=True)
         summaries = [tuple(map(int, row)) for row in SUMMARY.findall(output)]
-        if returncode or len(summaries) != 1 or summaries[0][0] != count:
+        if returncode or len(summaries) != 1:
             raise ValueError(f"gpui_windows {name}: exit {returncode}, wanted {count} passed, read {summaries}")
+        passed = summaries[0][0]
+        if not passed:
+            raise ValueError(
+                f"gpui_windows {name}: no test ran for {selector}. Check its selector and ignore options in GPUI_WINDOWS_CHECKS "
+                f"in scripts/ci/gpui-tests.py: a test may have moved, been renamed, or gained or lost #[ignore]"
+            )
+        if passed != count:
+            raise ValueError(
+                f"gpui_windows {name}: {passed} tests passed, but GPUI_WINDOWS_CHECKS in scripts/ci/gpui-tests.py expects {count}. "
+                f"If you added or removed a test under {selector}, set its count there to {passed}"
+            )
         ran.append(name)
     return ran
 

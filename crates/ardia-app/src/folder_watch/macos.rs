@@ -196,11 +196,7 @@ extern "C" fn changed(
             hits(&state.roots, &changed)
         };
         if (needs_reanchor || ancestor_moved) && !state.roots.is_empty() {
-            let next: Vec<Root> = state
-                .roots
-                .iter()
-                .map(|r| Root::new(r.watched.clone()))
-                .collect();
+            let next: Vec<Root> = state.roots.iter().map(Root::again).collect();
             let reanchored = reanchored_roots(&state.roots, &next);
             let asked_at = unsafe { FSEventsGetCurrentEventId() };
             if !reanchored.is_empty() && restart(info, &mut state, &next, asked_at) {
@@ -415,9 +411,13 @@ impl FolderWatcher {
     }
 
     pub fn watch(&self, paths: Vec<String>) {
+        self.watch_with_names(paths, Vec::new());
+    }
+
+    pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {
         let asked_at = unsafe { FSEventsGetCurrentEventId() };
         self.post(false, move |info| {
-            let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
+            let next = Root::list(paths, names);
             let mut state = info.inner().state.lock();
             let same = next
                 .iter()
@@ -437,11 +437,7 @@ impl FolderWatcher {
             if state.roots.is_empty() {
                 return;
             }
-            let next: Vec<Root> = state
-                .roots
-                .iter()
-                .map(|r| Root::new(r.watched.clone()))
-                .collect();
+            let next: Vec<Root> = state.roots.iter().map(Root::again).collect();
             if restart(info, &mut state, &next, asked_at) {
                 state.roots = next;
             } else {

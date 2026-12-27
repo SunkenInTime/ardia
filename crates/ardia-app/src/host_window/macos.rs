@@ -347,7 +347,7 @@ pub fn corner_sample(window: &gpui::Window) -> Option<CornerSample> {
 }
 
 pub fn request_hidden_frame(window: &mut gpui::Window) {
-    window.redraw_this_turn();
+    window.serve_frame_this_turn();
 }
 
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {

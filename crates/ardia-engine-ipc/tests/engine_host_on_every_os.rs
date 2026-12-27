@@ -75,7 +75,7 @@ fn an_engine_whose_stdout_is_noisy_still_answers_commands() {
     assert!(committed, "{events:?}");
     assert_eq!(host.total_restarts(), 0);
     let io_threads = host.io_threads();
-    host.shutdown();
+    assert_eq!(host.shutdown().outcome(), Ok(()));
     assert!(wait_until(|| io_threads.live() == 0));
 }
 

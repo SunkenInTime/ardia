@@ -58,7 +58,7 @@ test("only an unexpired app from main's Agent check in this repository is found 
     return answer(`artifact = json.loads(${JSON.stringify(JSON.stringify(artifact))})
 artifact["name"] = artifact["name"].replace("NAME", film.name_of("${SHA}"))
 film.output = lambda *command: json.dumps({"path": ${JSON.stringify(path)}} if command[-1].endswith("/runs/7") else {"artifacts": [artifact]})
-print(json.dumps(film.find("${SHA}")))`);
+print(json.dumps(film.find(film.name_of("${SHA}"))))`);
   };
   assert.equal(found(), `7/${nameOf(SHA)}`);
   assert.equal(found({ name: nameOf(OTHER) }), null, "another base commit");
@@ -73,7 +73,7 @@ test("a GitHub lookup that hangs is stopped, and the film builds its own before 
   const bin = scratch(t);
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexec sleep 50\n", { mode: 0o755 });
   const began = Date.now();
-  const ran = python(`film.SECONDS["gh"] = 1\nprint(json.dumps(film.find("${SHA}")))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
+  const ran = python(`film.SECONDS["gh"] = 1\nprint(json.dumps(film.find(film.name_of("${SHA}"))))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(ran.stdout.trim(), "null", ran.stderr);
   assert.match(ran.stderr, /film-macos-app: couldn't look for a kept build.*was stopped after 1 seconds/);
   assert.ok(Date.now() - began < 40_000);
@@ -100,6 +100,11 @@ mkdir -p "$2/Ardia.app/Contents/MacOS"
 cat source > "$2/Ardia.app/Contents/MacOS/ardia"
 chmod +x "$2/Ardia.app/Contents/MacOS/ardia"
 ln -s MacOS "$2/Ardia.app/Contents/Current"
+for part in Resources/ContentRules/rulesets.json Resources/HSTS/hosts.bin Resources/Extensions/ublock/manifest.json Frameworks/libardia_translate.dylib Frameworks/libardia_popovers.dylib; do
+  mkdir -p "$2/Ardia.app/Contents/$(dirname "$part")"
+  [ "$part" = "$(cat "${dir}/fails" 2>/dev/null)" ] || echo part > "$2/Ardia.app/Contents/$part"
+done
+if [ -e "${dir}/read" ]; then mkdir -p "$CARGO_TARGET_DIR/debug"; echo "$CARGO_TARGET_DIR/debug/ardia: $(cat "${dir}/read")" > "$CARGO_TARGET_DIR/debug/ardia.d"; fi
 echo "==> ready: $2/Ardia.app"
 `;
   writeFileSync(join(repo, "scripts/build-gpui-macos.sh"), builder, { mode: 0o755 });
@@ -266,7 +271,7 @@ test("nothing compiles outside CI or on another system", (t) => {
 test("Agent check keeps only an app this run built, for 3 days, never from a fork, and bounds its downloads", (t) => {
   const bash = (run, env) => spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
   const dir = scratch(t);
-  const find = step("Find the before build to keep for later films");
+  const find = step("Find the builds to keep for later films");
   const outputs = (...folders) => {
     const temp = mkdtempSync(join(dir, "temp-"));
     for (const folder of folders) {
@@ -280,14 +285,17 @@ test("Agent check keeps only an app this run built, for 3 days, never from a for
   };
   const name = nameOf(SHA);
   assert.equal(outputs(), "", "a reused app leaves no folder, so nothing is uploaded");
-  assert.equal(outputs(name), `name=${name}\npath=TEMP/film-macos-app/${name}\n`);
+  assert.equal(outputs(name), `before-name=${name}\nbefore-path=TEMP/film-macos-app/${name}\n`);
   assert.equal(outputs(`${name}-x`), "");
   assert.match(find.if, /inputs\.runner == 'macos'/);
   assert.match(find.if, /!github\.event\.repository\.fork/);
   const keep = step("Keep the before build for later films");
   assert.equal(keep.with["retention-days"], 3);
-  assert.equal(keep.with.path, "${{ steps.film.outputs.path }}");
+  assert.equal(keep.with.path, "${{ steps.film.outputs.before-path }}");
   assert.equal(keep["continue-on-error"], true);
+  const after = name.replace("arm64-", "arm64-after-");
+  assert.equal(outputs(after), `after-name=${after}\nafter-path=TEMP/film-macos-app/${after}\n`);
+  assert.equal(step("Keep the after build for later films").with["retention-days"], 1);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
@@ -296,4 +304,48 @@ test("Agent check keeps only an app this run built, for 3 days, never from a for
   assert.equal(download(`7/${name}`), 0, "a missing app doesn't stop the film");
   assert.notEqual(download("7/linux-ci-bins-x64"), 0);
   assert.equal(readFileSync(join(dir, "limits"), "utf8"), "600 gh\n600 gh\n");
+});
+
+test("an after app is unpacked instead of built again while only the film changes", (t) => {
+  const films = lab(t);
+  writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+  const after = (runner) => films.run(["after", "--out", films.out], { runner });
+  const first = after("one");
+  assert.match(first.stdout, /after: built and kept/, first.stderr);
+  cpSync(join(films.dir, "one/film-macos-app"), join(films.dir, "downloads/9"), { recursive: true });
+  mkdirSync(join(films.repo, "film"));
+  writeFileSync(join(films.repo, "film/run.sh"), "another take");
+  films.git("add", ".");
+  films.git("commit", "-q", "-m", "film");
+  rmSync(films.out, { recursive: true });
+  const again = after("two");
+  assert.match(again.stdout, /after: reused/, again.stderr);
+  assert.equal(films.app(), "head");
+  assert.equal(films.built().length, 1);
+});
+
+test("an app that came out without a part the build can go on without is filmed but not kept, before and after", (t) => {
+  const parts = answer("print(json.dumps(macos.BUILT_WITHOUT))");
+  for (const [part, place] of Object.entries(parts)) {
+    const films = lab(t);
+    writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+    writeFileSync(join(films.dir, "fails"), place.replace("*", "hosts.bin"));
+    for (const side of [["before", "--before", films.base], ["after"]]) {
+      const ran = films.run([...side, "--out", films.out]);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.match(ran.stdout, new RegExp(`${side[0]}: built /`), part);
+      assert.ok(ran.stderr.includes(`this build isn't kept, because it came out without ${part}; a download may have failed`), ran.stderr);
+      assert.equal(existsSync(join(films.dir, "first/film-macos-app")), false, `${side[0]} without ${part}`);
+      assert.equal(films.app(), side[0] === "before" ? "base" : "head");
+    }
+    rmSync(join(films.dir, "fails"));
+    assert.match(films.before().stdout, /before: built and kept/, `once ${part} is back`);
+  }
+});
+
+test("the parts an app is checked for are the ones the build script goes on without", () => {
+  const builder = readFileSync(join(root, "scripts/build-gpui-macos.sh"), "utf8");
+  const said = [...builder.matchAll(/warning: [^\n]*(?:could not be (?:built|prepared|compiled))[^\n]*/g)].map(([line]) => line);
+  assert.equal(said.length, 4, `a new part that may be left out needs a line in film-macos-app's BUILT_WITHOUT: ${said.join("\n")}`);
+  for (const part of ["Resources/ContentRules/", "Resources/HSTS/", "Resources/Extensions", "libardia_translate.dylib libardia_popovers.dylib"]) assert.ok(builder.includes(part), part);
 });

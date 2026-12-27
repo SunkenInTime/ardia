@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -58,7 +58,7 @@ test("only an unexpired build of main's workflow with the exact name is found, a
     return answer(`artifact = json.loads(${JSON.stringify(JSON.stringify(artifact))})
 artifact["name"] = artifact["name"].replace("NAME", film.name_of("${SHA}"))
 film.output = lambda *command: json.dumps({"path": ${JSON.stringify(path)}} if command[-1].endswith("/runs/7") else {"artifacts": [artifact]})
-print(json.dumps(film.find("${SHA}")))`);
+print(json.dumps(film.find(film.name_of("${SHA}"))))`);
   };
   assert.equal(found(), `7/${nameOf(SHA)}`);
   assert.equal(found({ name: "NAME-x" }), null);
@@ -70,7 +70,7 @@ print(json.dumps(film.find("${SHA}")))`);
   assert.equal(found({}, {}, ".github/workflows/agent-check.yml@refs/heads/main"), `7/${nameOf(SHA)}`);
   assert.equal(found({}, {}, ".github/workflows/linux.yml"), null);
   for (const said of ['"no json"', '"{}"', '(_ for _ in ()).throw(film.Problem("offline"))']) {
-    assert.equal(answer(`film.output = lambda *command: ${said}\nprint(json.dumps(film.find("${SHA}")))`), null, said);
+    assert.equal(answer(`film.output = lambda *command: ${said}\nprint(json.dumps(film.find(film.name_of("${SHA}", "after-"))))`), null, said);
   }
 });
 
@@ -82,7 +82,7 @@ function lab(t) {
   mkdirSync(join(repo, "scripts/linux"));
   cpSync(script, join(repo, "scripts/agent/film-linux-app"));
   cpSync(join(root, "scripts/agent/deadline"), join(repo, "scripts/agent/deadline"));
-  const builder = `#!/bin/bash\nset -e\necho "$(cat source) $*" >> "${dir}/builds"\nenv | grep -E 'RUSTFLAGS|CARGO_PROFILE|CARGO_INCREMENTAL' | sort > "${dir}/env" || true\nmkdir -p "${dir}/target"\ncat source > "${dir}/target/built.so"\necho "${dir}/target/built.so"\n`;
+  const builder = `#!/bin/bash\nset -e\necho "$(cat source) $*" >> "${dir}/builds"\nenv | grep -E 'RUSTFLAGS|CARGO_PROFILE|CARGO_INCREMENTAL' | sort > "${dir}/env" || true\nmkdir -p "${dir}/target"\ncat source > "${dir}/target/built.so"\nif [ -e "${dir}/read" ]; then mkdir -p "${dir}/target/x86_64-unknown-linux-gnu/ci-package"; echo "${dir}/target/built.so: $(cat "${dir}/read")" > "${dir}/target/x86_64-unknown-linux-gnu/ci-package/libardia_app_host.d"; fi\necho "${dir}/target/built.so"\n`;
   writeFileSync(join(repo, "scripts/linux/build-gpui.sh"), builder, { mode: 0o755 });
   const commit = (source) => {
     writeFileSync(join(repo, "source"), source);
@@ -194,7 +194,7 @@ test("both sides build with the same flags, and files the before build left olde
   assert.equal(readFileSync(join(films.dir, "env"), "utf8"), before);
   const fresh = (path) => answer(`print(json.dumps(pathlib.Path(${JSON.stringify(join(films.repo, path))}).stat().st_mtime > 1600000000))`);
   assert.deepEqual([fresh("source"), fresh("scripts/linux/build-gpui.sh")], [true, false]);
-  assert.equal(existsSync(join(films.dir, "first/film-linux-app", films.name(films.head))), false, "after is never kept");
+  assert.match(after.stderr, /isn't kept, because it read files unknown/, "cargo has to say what it read");
 });
 
 test("only a kept engine that someone built by hand on a branch here is handed to the run", () => {
@@ -288,8 +288,8 @@ test("--help names the runner and system that before and after accept", () => {
   assert.equal(shown.status, 0, shown.stderr);
   const help = shown.stdout.replace(/\s+/g, " ");
   assert.ok(help.includes(`Supported runner: --runner ${runner} (Ubuntu ${version}, ${cpu})`), help);
-  assert.ok(help.includes(`only --runner ${runner} keeps its before build for later films`), help);
-  const keeps = step("Find the before build to keep for later films").if;
+  assert.ok(help.includes(`only --runner ${runner} keeps its builds for later films`), help);
+  const keeps = step("Find the builds to keep for later films").if;
   assert.deepEqual([...keeps.matchAll(/inputs\.runner == '([^']+)'/g)].map(([, kept]) => kept).filter((kept) => kept.startsWith("ubuntu")), [runner]);
 });
 
@@ -315,19 +315,20 @@ test("the workflow keeps only a before build this run made, and a missing one do
       writeFileSync(join(temp, "film-linux-app", folder, "manifest.json"), "{}");
     }
     writeFileSync(join(temp, "out"), "");
-    const ran = bash(step("Find the before build to keep for later films").run, { RUNNER_TEMP: temp, GITHUB_OUTPUT: join(temp, "out") });
+    const ran = bash(step("Find the builds to keep for later films").run, { RUNNER_TEMP: temp, GITHUB_OUTPUT: join(temp, "out") });
     assert.equal(ran.status, 0, ran.stderr);
     return readFileSync(join(temp, "out"), "utf8");
   };
   assert.equal(names(), "");
-  assert.match(names(nameOf(SHA)), new RegExp(`^name=${nameOf(SHA)}\npath=/.*/film-linux-app/${nameOf(SHA)}\n$`));
+  assert.match(names(nameOf(SHA)), new RegExp(`^before-name=${nameOf(SHA)}\nbefore-path=/.*/film-linux-app/${nameOf(SHA)}\n$`));
   assert.equal(names("agent-check-x", `${nameOf(SHA)}-x`), "");
-  const keep = step("Keep the before build for later films");
-  assert.equal(keep.with.name, "${{ steps.film.outputs.name }}");
-  assert.equal(keep.with.path, "${{ steps.film.outputs.path }}");
-  assert.match(keep.if, /steps\.film\.outputs\.name != ''/);
-  assert.equal(keep["continue-on-error"], true);
-  assert.ok(job.steps.indexOf(step("Run")) < job.steps.indexOf(keep));
+  const after = nameOf(SHA).replace("x64-", "x64-after-");
+  assert.deepEqual(names(nameOf(SHA), after).split("\n").map((line) => line.split("=")[0]).filter(Boolean).toSorted(), ["after-name", "after-path", "before-name", "before-path"]);
+  for (const side of ["before", "after"]) {
+    const one = step(`Keep the ${side} build for later films`);
+    assert.deepEqual([one.with.name, one.with.path, one["continue-on-error"]], [`\${{ steps.film.outputs.${side}-name }}`, `\${{ steps.film.outputs.${side}-path }}`, true]);
+    assert.ok(one.if.includes(`steps.film.outputs.${side}-name != ''`) && job.steps.indexOf(step("Run")) < job.steps.indexOf(one));
+  }
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
@@ -350,4 +351,113 @@ test("a build that hangs is stopped with everything it started, says what was ru
   const state = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(pid, "utf8").trim()], { encoding: "utf8" }).stdout.trim();
   assert.ok(!state || state.startsWith("Z"), `its helper still runs: ${state}`);
   assert.equal(existsSync(films.out), false);
+});
+
+function afterLab(t, read = (films) => join(films.repo, "source")) {
+  const films = lab(t);
+  const git = (...args) => execFileSync("git", ["-C", films.repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
+  const write = (path, text) => {
+    mkdirSync(join(films.repo, path, ".."), { recursive: true });
+    writeFileSync(join(films.repo, path), text);
+  };
+  const file = join(films.repo, "scripts/agent/film-linux-app");
+  const commit = () => (git("add", "-A"), git("commit", "-q", "--allow-empty", "-m", "change"));
+  const film = (runner) => films.run(["after", "--out", films.out], { runner });
+  const name = () => answer('print(json.dumps(film.after_name("HEAD")))', { file });
+  const planned = () => answer("print(json.dumps(film.after_name(film.working_tree())))", { file });
+  const keptBy = (runner) => existsSync(join(films.dir, runner, "film-linux-app"));
+  const download = (runner) => cpSync(join(films.dir, runner, "film-linux-app"), join(films.dir, "downloads/9"), { recursive: true });
+  writeFileSync(join(films.dir, "read"), read(films));
+  return { ...films, git, write, commit, film, afterName: name, planned, keptBy, download };
+}
+
+test("an after build is reused while only the film changes, and never once a source did", (t) => {
+  const films = afterLab(t);
+  const first = films.film("one");
+  assert.match(first.stdout, /after: built and kept/, first.stderr);
+  films.download("one");
+  films.write("film/run.sh", "another take");
+  films.write("scripts/agent/my-film/run.sh", "another take");
+  films.write(".agents/notes.md", "another note");
+  films.commit();
+  const again = films.film("two");
+  assert.match(again.stdout, /after: reused/, again.stderr);
+  assert.equal(films.library(films.out), "head");
+  assert.equal(films.built().length, 1);
+  assert.equal(films.keptBy("two"), false, "it isn't kept twice");
+  films.write("source", "changed");
+  films.commit();
+  const changed = films.film("three");
+  assert.match(changed.stdout, /after: built and kept/, changed.stderr);
+  assert.equal(films.library(films.out), "changed");
+});
+
+test("every change to a file outside the film folders gives an after build another name, and undoing it gives the old one back", (t) => {
+  const films = afterLab(t);
+  films.write("crates/app/lib.rs", "one");
+  films.write("crates/app/run.sh", "run");
+  films.commit();
+  const name = films.afterName();
+  assert.match(name, /^film-linux-app-x64-after-[0-9a-f]{40}-[0-9a-f]{16}$/);
+  const at = (path) => join(films.repo, path);
+  const changes = {
+    "an edit": () => films.write("crates/app/lib.rs", "two"),
+    "a new file": () => films.write("crates/app/new.rs", ""),
+    "a new folder at the top": () => films.write("tool/build.sh", ""),
+    "a new file at the top": () => films.write("Cargo.toml", ""),
+    "a name that only starts like a film folder": () => films.write("films/a.rs", ""),
+    "a script outside scripts/agent": () => films.write("scripts/linux/other.sh", ""),
+    "a deleted file": () => rmSync(at("crates/app/lib.rs")),
+    "a moved file": () => (cpSync(at("crates/app/lib.rs"), at("crates/app/moved.rs")), rmSync(at("crates/app/lib.rs"))),
+    "a file made executable": () => chmodSync(at("crates/app/lib.rs"), 0o755),
+    "a file that became a link": () => (rmSync(at("crates/app/run.sh")), symlinkSync("lib.rs", at("crates/app/run.sh"))),
+  };
+  const seen = new Set([name]);
+  for (const [what, change] of Object.entries(changes)) {
+    change();
+    const planned = films.planned();
+    films.commit();
+    assert.equal(films.afterName(), planned, `${what}: find names what the runner will look for`);
+    assert.ok(!seen.has(planned), what);
+    seen.add(planned);
+    films.git("revert", "--no-edit", "HEAD");
+    assert.equal(films.afterName(), name, `${what}, undone`);
+  }
+});
+
+test("find plans with uncommitted work and leaves the staged files alone", (t) => {
+  const films = afterLab(t);
+  films.write("source", "staged");
+  films.git("add", "source");
+  films.write("source", "edited after staging");
+  films.write("new.rs", "untracked");
+  const status = films.git("status", "--porcelain");
+  const planned = films.planned();
+  assert.equal(films.git("status", "--porcelain"), status);
+  films.commit();
+  assert.equal(films.afterName(), planned);
+});
+
+test("an after build isn't kept or reused when its name wouldn't tell what is in it", (t) => {
+  const films = afterLab(t);
+  films.film("clean");
+  films.download("clean");
+  films.write("source", "uncommitted");
+  const edited = films.film("edited");
+  assert.match(edited.stderr, /isn't kept, because the checkout has uncommitted changes, such as source/);
+  assert.equal(films.library(films.out), "uncommitted");
+  assert.equal(films.keptBy("edited"), false);
+  for (const folder of ["film", "scripts/agent", ".agents"]) {
+    const reads = afterLab(t, ({ repo }) => `${repo}/source \\\n ${repo}/crates/../${folder}/my\\ words.txt`);
+    const ran = reads.film("reads");
+    assert.match(ran.stdout, /after: built \//, ran.stderr);
+    assert.ok(ran.stderr.includes(`it read ${reads.repo}/${folder}/my words.txt, and changing that wouldn't build it again`), ran.stderr);
+    assert.equal(reads.keptBy("reads"), false);
+  }
+});
+
+test("the build scripts use nothing from the film folders on CI, because a change there doesn't build the app again", () => {
+  const builders = ["scripts/build-gpui-macos.sh", "scripts/linux/build-gpui.sh", "scripts/linux/app_symbols.py", "scripts/lib/cargo-path.sh", "scripts/lib/runtime-shaders.sh", "scripts/lib/releases.sh", "engine/engine-key.sh", "scripts/release/gpui-premain-dylibs.mjs", "scripts/ubo/seed.mjs"];
+  const uses = builders.flatMap((path) => readFileSync(join(root, path), "utf8").split("\n").filter((line) => !line.startsWith("  ") || line.includes("$repo") || line.includes("$root")).filter((line) => /(^|[\s"'/])(scripts\/agent|\.agents|film)\//.test(line)).map((line) => line.trim()));
+  assert.deepEqual(uses, ['[[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)']);
 });

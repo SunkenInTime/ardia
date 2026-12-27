@@ -1473,8 +1473,9 @@ test("the Agent check workflow sends the artifact of a failed command, but not o
   assert.match(stepWith(/^      - name: Run\n/), /^        id: command$/m);
   assert.match(stepWith(/^      - name: Pack the artifact\n/), /^        id: pack\n        if: \$\{\{ !cancelled\(\) && inputs\.artifact != '' && steps\.command\.outcome != 'skipped' \}\}$/m);
   assert.match(stepWith(/actions\/upload-artifact@[^]*name: agent-check-/), /if: \$\{\{ !cancelled\(\) && steps\.pack\.outcome == 'success' \}\}/);
-  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.name != '' \}\}/);
-  assert.equal(workflowSteps.filter((step) => /actions\/upload-artifact@/.test(step)).length, 2, "only the command's artifact and a film's before build are uploaded");
+  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.before-name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.before-name != '' \}\}/);
+  assert.match(stepWith(/actions\/upload-artifact@[^]*name: \$\{\{ steps\.film\.outputs\.after-name \}\}/), /if: \$\{\{ !cancelled\(\) && steps\.film\.outputs\.after-name != '' \}\}/);
+  assert.equal(workflowSteps.filter((step) => /actions\/upload-artifact@/.test(step)).length, 3, "only the command's artifact and a film's two builds are uploaded");
   assert.match(workflowText, /^permissions:\n  contents: read\n\njobs:/m);
 });
 

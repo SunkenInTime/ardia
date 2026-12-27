@@ -112,6 +112,7 @@ class Host : public TabStripModelObserver,
 
   bool HostsBrowser(const BrowserWindowInterface* browser) const override;
   uint64_t ParentOfBrowser(const BrowserWindowInterface* browser) const override;
+  std::string KeyShownIn(const BrowserWindowInterface* browser) const override;
   content::WebContents* TabWithKey(const std::string& key) const override;
   std::string KeyOfTab(int tab_id) const override;
   std::optional<std::string> DesktopNameOf(Profile* profile) const override;

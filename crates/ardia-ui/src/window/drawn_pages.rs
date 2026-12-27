@@ -62,6 +62,12 @@ impl<I: Copy + PartialEq, V> Pages<I, V> {
             .collect()
     }
 
+    fn waits(&self) -> bool {
+        self.may_show
+            .iter()
+            .any(|page| !self.submitted.contains(page) && !self.drawn.contains(page))
+    }
+
     fn give_up(&mut self, view: I) -> Vec<(I, V)> {
         self.leaving
             .extract_if(.., |(leaving, _)| *leaving == view)
@@ -155,7 +161,10 @@ impl DrawnPages {
         if let Some(pages) = report {
             host.pages_on_screen(id, pages);
         }
-        if shown || std::mem::replace(&mut self.0.borrow_mut().checking, true) {
+        if shown || !self.0.borrow().waits() {
+            return;
+        }
+        if std::mem::replace(&mut self.0.borrow_mut().checking, true) {
             return;
         }
         let (pages, host, id) = (self.clone(), Arc::clone(host), id.clone());
@@ -235,6 +244,7 @@ mod tests {
             if let Some(told) = self.pages.report() {
                 self.told = told;
             }
+            self.pages.checking = self.waiting.is_some() && self.pages.waits();
         }
 
         fn take(&mut self, step: Step) {
@@ -269,7 +279,11 @@ mod tests {
                         self.visible = newest;
                     }
                 }
-                Step::Check => self.check(),
+                Step::Check => {
+                    if self.pages.checking {
+                        self.check();
+                    }
+                }
             }
         }
 
@@ -287,7 +301,9 @@ mod tests {
             }
             let active = self.active.and_then(|index| self.open[index]);
             let shown: Vec<ViewToken> = active.map(page).into_iter().collect();
-            self.pages.leaving.is_empty() && self.told == shown
+            let settled = self.pages.leaving.is_empty() && self.told == shown;
+            self.take(Step::Draw);
+            settled && !self.pages.checking
         }
     }
 

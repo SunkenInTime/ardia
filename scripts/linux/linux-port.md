@@ -2242,7 +2242,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
     on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the
     app's snapshot, about 100 ms after a resize. `windows.onBoundsChanged` isn't sent.
-  - Bounds requests are refused. `tabs.update({active: true})` switches the app's tab (`chromium-extension-tab-activation.patch`, Linux only).
+  - Bounds requests are refused. `tabs.update({active: true})` switches the app's tab (`chromium-extension-tab-activation.patch`, shared with Windows).
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.

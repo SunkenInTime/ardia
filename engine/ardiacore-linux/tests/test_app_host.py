@@ -1187,7 +1187,7 @@ std::map<content::WebContents*, bool>& HostShownMap() { static std::map<content:
 std::optional<bool> ShownByHost(content::WebContents* c) { auto i = HostShownMap().find(c); return i == HostShownMap().end() ? std::nullopt : std::optional<bool>(i->second); }
 void NoteTabShownByHost(content::WebContents* c, bool s) { HostShownMap()[c] = s; }
 void NoteTabInShownSlot(content::WebContents*) {}
-struct ExtensionWindowsStub { void KeyBound(const std::string&) {} };
+struct ExtensionWindowsStub { void KeyBound(const std::string&) {} void StopActivations() {} };
 struct BrowserObservationStub { void Reset() {} };
 constexpr int FROM_HERE = 0;
 std::string StringArg(const base::DictValue& args, std::string_view key) { const std::string* text = args.FindString(key); return text ? *text : std::string(); }
@@ -1236,8 +1236,6 @@ class LinuxAppHost : public TabStripModelObserver {
   ExtensionWindowsStub extension_windows_;
   BrowserObservationStub browser_observation_;
   LinuxPeekSiteTabs peek_site_tabs_;
-  std::map<int, std::string> extension_tab_wanted_;
-  std::map<uint64_t, std::pair<std::string, base::OnceClosure>> extension_tab_shows_;
   std::vector<SentTabEvent> sent_events;
   std::vector<base::DictValue> offers;
   TaskRunnerStub runner;

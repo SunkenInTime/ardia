@@ -197,7 +197,7 @@ chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
 chromium chromium-pip-document-observer-ends-with-its-window.patch
 chromium chromium-extension-tab-opener.patch
-chromium chromium-extension-tab-activation.patch linux
+chromium chromium-extension-tab-activation.patch linux,win
 chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-web-app-tab-without-click-stays-behind.patch mac

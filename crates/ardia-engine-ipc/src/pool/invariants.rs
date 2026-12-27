@@ -32,7 +32,7 @@ pub(super) fn well_formed(plan: &Plan, slots: &Slots) -> bool {
 fn names(input: PlanInput, slot: &Slot) -> bool {
     match input {
         PlanInput::Use(key) | PlanInput::Release(key) | PlanInput::Demand(key) => slot.key == key,
-        PlanInput::Stopped(lease) => slot.lease() == Some(lease),
+        PlanInput::Failed(lease) | PlanInput::Stopped(lease) => slot.lease() == Some(lease),
         PlanInput::Shutdown => true,
     }
 }

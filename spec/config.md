@@ -21,7 +21,9 @@ The app's test beside it reads it. The `ardia` command tests against a copy of t
 
 `hooks.json` on Linux is the first one found in: `${XDG_CONFIG_HOME:-~/.config}/ardia/`, the nested `config/` folder
 above, `~/.config/ardia/`. The app logs when it leaves another one unused. No other file has this fallback: settings
-and plugins come only from the app's own folder.
+and plugins come only from the app's own folder. The app watches all three places, but in a `~/.config/ardia/` that
+isn't its own only `hooks.json` and the links on the way to it, so a link into a large folder tree doesn't use up the
+system's file watches.
 
 ```
 ~/.config/ardia/

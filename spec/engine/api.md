@@ -778,7 +778,7 @@ engines, the `scale` Chromium draws the popup at (`RenderWidgetHostView::GetDevi
 scale folds in the accessibility text size, so it can differ from the window's DPI scale; the app sizes the popup card
 as `width * scale / window scale` and treats a missing `scale` as the window's own.
 
-The Linux host sends `activation` with `reason: "extension"` when an extension asks for a tab that isn't on screen
+The Linux and Windows hosts send `activation` with `reason: "extension"` when an extension asks for a tab that isn't on screen
 (`tabs.update` with `active` or `highlighted`, `tabs.highlight`): the app switches that tab's window to it without
 raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s.
 

@@ -5078,6 +5078,11 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn serve_frame_this_turn(&self) {
+        self.platform_window.draw_with_next_commit();
+    }
+
+    #[allow(missing_docs)]
     pub fn native_view_placements_shown(&self) -> bool {
         self.platform_window.native_view_placements_shown()
     }
@@ -14877,6 +14882,18 @@ mod tests {
             })
             .unwrap();
         assert!(refreshing, "draw_this_turn still refreshes every view");
+
+        cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        cx.test_window(any).take_commit_draw_requests();
+        let dirty = cx
+            .update_window(any, |_, window, _| {
+                window.serve_frame_this_turn();
+                window.invalidator.is_dirty()
+            })
+            .unwrap();
+        assert!(!dirty, "a frame that is only served draws nothing new");
+        assert_eq!(cx.test_window(any).take_commit_draw_requests(), 1);
     }
 
     #[gpui::test]

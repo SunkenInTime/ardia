@@ -12,6 +12,7 @@ pub mod pool;
 pub mod process;
 pub mod supervisor;
 pub mod surface;
+mod teardown;
 mod wire;
 
 #[cfg(kani)]
@@ -30,4 +31,5 @@ pub use supervisor::{
     KillReason, Supervisor, SupervisorAction, SupervisorConfig, SupervisorInput, SupervisorState,
 };
 pub use surface::{SurfaceFrame, SurfaceHandle, SurfaceSlot};
+pub use teardown::{Teardown, TeardownError};
 pub use wire::DecodeError;

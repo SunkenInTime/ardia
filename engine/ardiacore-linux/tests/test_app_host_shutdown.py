@@ -164,7 +164,6 @@ bool (*g_ardia_linux_defer_quit)() = nullptr;
 bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*) = nullptr;
 namespace content { class WebContents; }
 int (*g_ardia_linux_tab_shown)(content::WebContents*) = nullptr;
-bool (*g_ardia_show_tab_for_extension)(content::WebContents*, void*) = nullptr;
 bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
 bool PresentsEveryPage(BrowserWindowInterface*, bool) { return true; }
 

@@ -126,6 +126,7 @@ chromium-adaptive-dark-web-content.patch
 chromium-hidden-document-pip-focus.patch
 chromium-pip-document-observer-ends-with-its-window.patch
 chromium-extension-tab-opener.patch
+chromium-extension-tab-activation.patch
 chromium-user-script-listener-per-profile.patch
 chromium-hidden-window-navigate.patch
 chromium-hosted-location-bar-children-on-demand.patch

@@ -661,6 +661,7 @@ void Host::Start() {
   StartRendererEfficiency();
   browsers_observation_.Observe(GlobalBrowserCollection::GetInstance());
   extension_windows_.Enable();
+  extension_windows_.TakeActivations();
 }
 
 void Host::Stop() {
@@ -668,6 +669,7 @@ void Host::Stop() {
     ::UnhookWinEvent(move_loop_hook_);
     move_loop_hook_ = nullptr;
   }
+  extension_windows_.StopActivations();
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
@@ -1193,6 +1195,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (appears) {
     extension_windows_.TabShown(ParentId(parent), contents);
   }
+  extension_windows_.TabPlaced(key);
   if (auto front = front_pages_.find(parent);
       front != front_pages_.end() && front->second == key) {
     ActivateFrontPage(parent);
@@ -2452,6 +2455,12 @@ uint64_t Host::ParentOfBrowser(const BrowserWindowInterface* browser) const {
                              static_cast<const Browser*>(browser)))
                        : hosted_.end();
   return found == hosted_.end() ? 0 : ParentId(found->second.parent);
+}
+
+std::string Host::KeyShownIn(const BrowserWindowInterface* browser) const {
+  auto found = hosted_.find(
+      const_cast<Browser*>(static_cast<const Browser*>(browser)));
+  return found == hosted_.end() ? std::string() : found->second.shown;
 }
 
 content::WebContents* Host::TabWithKey(const std::string& key) const {
