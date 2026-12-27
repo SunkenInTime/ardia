@@ -66,10 +66,10 @@ test("controls, widgets, custom gestures, editable text and words keep the press
 
 const listeners = readFileSync(fileURLToPath(new URL("../crates/ardia-engine/src/page_drag_listeners.js", import.meta.url)), "utf8");
 
-const lets = (path, { x = 500, clientWidth = 1000 } = {}) => {
+const lets = (path, { x = 500, y = 10, clientWidth = 1000, scrollHeight = 700 } = {}) => {
   const root = { box: { left: 0, right: 1000 }, heard: {} };
   const body = { box: { left: 0, right: 1000 }, heard: {}, parentElement: root };
-  Object.assign(root, { clientWidth });
+  Object.assign(root, { clientWidth, clientHeight: 700, scrollHeight });
   let node = root;
   for (const step of path) {
     if (step.root) Object.assign(root, step.root);
@@ -78,9 +78,9 @@ const lets = (path, { x = 500, clientWidth = 1000 } = {}) => {
   }
   for (const element of [root, body, node]) for (let at = element; at; at = at.parentElement) at.getBoundingClientRect ??= () => at.box;
   return vm.runInNewContext(listeners.replace("__HIT__", "hit"), {
-    hit: path.length ? [node, x, 10] : null,
+    hit: path.length ? [node, x, y] : null,
     document: { documentElement: root, body },
-    getComputedStyle: (element) => ({ display: element.display ?? "block" }),
+    getComputedStyle: (element) => ({ display: "block", direction: "ltr", overflowX: "visible", overflowY: "visible", ...element.style }),
     getEventListeners: (element) => Object.fromEntries(element.heard.map?.((kind) => [kind, [{}]]) ?? []),
   });
 };
@@ -104,4 +104,24 @@ test("a web component and the page's own scrollbar keep the press", () => {
   assert.equal(lets([{ body: {} }, { shadowRoot: {} }]), false);
   assert.equal(lets([{ body: {} }, { ...part, shadowRoot: {} }, {}]), false);
   assert.equal(lets([{ body: {} }, {}], { x: 990, clientWidth: 985 }), false);
+});
+
+test("a scrollbar that floats over the page or a panel in it keeps the press", () => {
+  assert.equal(lets([{ body: {} }, {}], { x: 990, scrollHeight: 4000 }), false, "the page's own scrollbar");
+  assert.equal(lets([{ body: {} }, {}], { x: 980, scrollHeight: 4000 }), true, "beside it");
+  assert.equal(lets([{ body: {} }, {}], { x: 990 }), true, "a page with nothing to scroll");
+  assert.equal(lets([{ root: { style: { overflowY: "hidden" } } }, { body: {} }, {}], { x: 990, scrollHeight: 4000 }), true, "a page that can't scroll");
+  const panel = { clientHeight: 700, scrollHeight: 4000, box: { left: 0, right: 1000, bottom: 700 } };
+  for (const overflowY of ["auto", "scroll"]) assert.equal(lets([{ body: {} }, { ...panel, style: { overflowY } }, {}], { x: 990 }), false, overflowY);
+  assert.equal(lets([{ body: {} }, { ...panel, style: { overflowY: "hidden" } }, {}], { x: 990 }), true);
+  const rightToLeft = { ...panel, style: { overflowY: "auto", direction: "rtl" } };
+  assert.equal(lets([{ body: {} }, rightToLeft, {}], { x: 5 }), false, "on the left where text runs right to left");
+  const wide = { clientWidth: 1000, scrollWidth: 3000, box: { left: 0, right: 1000, bottom: 40 }, style: { overflowX: "auto" } };
+  assert.equal(lets([{ body: {} }, wide, {}], { y: 30 }), false, "a scrollbar along the bottom of a strip");
+  assert.equal(lets([{ body: {} }, wide, {}], { y: 10 }), true);
+});
+
+test("a component that may hide its own controls keeps the press, while blank space inside one doesn't", () => {
+  assert.equal(lets([{ body: {} }, { localName: "x-bar" }]), false);
+  assert.equal(lets([{ body: {} }, { localName: "ytd-app" }, { localName: "div" }]), true);
 });
