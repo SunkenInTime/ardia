@@ -174,7 +174,7 @@ fn sharp_icon(source: &[u16], index: i32, side: i32) -> Option<Icon> {
     } else {
         0
     };
-    (found == 1 && !icon.is_null()).then_some(Icon(icon))
+    (found == 1 && !icon.is_null()).then(|| Icon(icon))
 }
 
 fn shell_icon(path: &str, side: i32) -> Option<Icon> {
@@ -207,7 +207,7 @@ fn shell_icon(path: &str, side: i32) -> Option<Icon> {
         return Some(icon);
     }
     let info = ask(SHGFI_ICON | SHGFI_LARGEICON)?;
-    (!info.hIcon.is_null()).then_some(Icon(info.hIcon))
+    (!info.hIcon.is_null()).then(|| Icon(info.hIcon))
 }
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

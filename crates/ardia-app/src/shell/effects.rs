@@ -57,8 +57,13 @@ impl Shell {
         let Some(handle) = self.coordinator.gpui_window(&window) else {
             return;
         };
+        let keyboard = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx);
+        let front = cx
+            .windows()
+            .into_iter()
+            .find(|open| Some(open.window_id()) == keyboard);
         match question_shown(
-            cx.active_window(),
+            front,
             handle,
             self.coordinator.config().background,
         ) {

@@ -52,7 +52,7 @@ fn open_process(pid: u32) -> Option<ProcessHandle> {
         return None;
     }
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    (!handle.is_null()).then_some(ProcessHandle(handle))
+    (!handle.is_null()).then(|| ProcessHandle(handle))
 }
 
 fn process_alive(handle: HANDLE) -> bool {
