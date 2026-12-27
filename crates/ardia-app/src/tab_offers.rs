@@ -383,7 +383,7 @@ mod tests {
     use super::*;
     use crate::extension_windows::tests::{new_tab, new_window, settle, world_on};
     use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge};
-    use ardia_engine::{EngineTabId, PageMessage, Rect};
+    use ardia_engine::{EngineTabId, PageMessage, PopupBounds};
 
     #[derive(Clone, Copy)]
     struct Pages {
@@ -478,7 +478,7 @@ mod tests {
             Case {
                 name: "a popup",
                 offer: |offer, _, _| TabOffer {
-                    popup: Some(Rect::default()),
+                    popup: Some(PopupBounds::default()),
                     ..offer
                 },
                 ..Case::default()
