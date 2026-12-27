@@ -3,10 +3,12 @@ use ardia_platform::LogicalRect;
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::Frame;
 use ardia_state::windows::WindowKind;
+use ardia_state::{TabId, WindowId};
 use ardia_theme::layout::{
     LITTLE_ARDIA_BAR_HEIGHT, LITTLE_ARDIA_DEFAULT_SIZE, LITTLE_ARDIA_MIN_SIZE,
 };
 
+use crate::control_decide::{Opening, OpeningAsk};
 use crate::coordinator::AppCoordinator;
 
 fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
@@ -39,11 +41,11 @@ impl AppCoordinator {
         &self,
         tab: EngineTabId,
         asked: PopupBounds,
-        home: EngineWindowId,
-        opener: Option<EngineTabId>,
+        engine_home: EngineWindowId,
+        engine_opener: Option<EngineTabId>,
         info: &TabInfo,
     ) -> bool {
-        let Some(home) = self.state_window(home) else {
+        let Some(home) = self.state_window(engine_home) else {
             return false;
         };
         let state = self.store().snapshot();
@@ -53,7 +55,57 @@ impl AppCoordinator {
         {
             return false;
         }
-        let opener = opener.and_then(|opener| self.state_tab(opener));
+        let opener = engine_opener.and_then(|opener| self.state_tab(opener));
+        let ask = OpeningAsk {
+            url: info.url.clone(),
+            via: "link",
+            window: Some(home.clone()),
+            tab: opener.clone(),
+            profile: opener
+                .as_ref()
+                .and_then(|opener| state.tab(opener.as_str()))
+                .map(|opener| opener.profile_id.clone()),
+        };
+        let info = info.clone();
+        self.decide_opening_then(ask, move |me, verdict| {
+            if !me.link_tab_waiting(tab) {
+                return;
+            }
+            let rewrite = match verdict {
+                Some(Opening::Cancel) => {
+                    me.bridge.lock().closing_tabs.insert(tab);
+                    if let Some(engine) = me.engine() {
+                        let _ = engine.close_now(tab);
+                    }
+                    return;
+                }
+                Some(Opening::Url(target)) => Some(target),
+                None => None,
+            };
+            if !me.page_popup_window(tab, asked, home, opener, info, rewrite) {
+                me.forget_stray_rewrite(tab);
+                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
+                me.on_tab_inserted(engine_home, tab, engine_opener, "foreground_tab");
+            }
+        });
+        true
+    }
+
+    fn page_popup_window(
+        &self,
+        tab: EngineTabId,
+        asked: PopupBounds,
+        home: WindowId,
+        opener: Option<TabId>,
+        mut info: TabInfo,
+        rewrite: Option<String>,
+    ) -> bool {
+        if let Some(target) = rewrite {
+            self.note_stray_rewrite(tab, &info.url, &target);
+            info.url = target;
+            info.title.clear();
+        }
+        let state = self.store().snapshot();
         let profile = opener
             .as_ref()
             .and_then(|opener| state.tab(opener.as_str()))
@@ -108,12 +160,13 @@ mod tests {
 
     use std::sync::Arc;
 
-    use crate::extension_windows::tests::{act, engine_tab, new_tab, settle, world_on};
+    use crate::app_commands::tests::write_approved_hooks;
+    use crate::extension_windows::tests::{act, engine_tab, new_tab, settle, world_in};
     use ardia_engine::{
         Adoption, BrowserEngine as _, EngineBackend, EngineEvent, MockBrowserEngine, TabOffer,
     };
     use ardia_state::windows::BrowserWindow;
-    use ardia_state::{TabId, WindowId};
+    use serde_json::json;
 
     const SIGN_IN: &str = "https://sign-in.test/";
 
@@ -154,7 +207,17 @@ mod tests {
     }
 
     fn offered(backend: EngineBackend, as_tabs: bool, home: WindowKind, url: &str) -> Popup {
-        let (app, engine, first) = world_on(true, backend);
+        offered_in(None, backend, as_tabs, home, url)
+    }
+
+    fn offered_in(
+        data_dir: Option<std::path::PathBuf>,
+        backend: EngineBackend,
+        as_tabs: bool,
+        home: WindowKind,
+        url: &str,
+    ) -> Popup {
+        let (app, engine, first) = world_in(data_dir, true, backend);
         app.dispatch_quietly(Action::UpdateSettings {
             patch: ardia_state::settings::SettingsPatch::new().set("popupsOpenAsTabs", as_tabs),
             from_sync: false,
@@ -262,6 +325,56 @@ mod tests {
             let shown = shown.active_tab(window.id.as_str()).unwrap().id.clone();
             assert_eq!(popup.app.engine_tab(&shown), Some(popup.page));
             assert!(popup.app.bridge.lock().popup_offers.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_popup_follows_the_rules_for_opening_a_link() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let under = |rule: serde_json::Value| {
+                write_approved_hooks(dir.path(), json!({ "hooks": [rule] }));
+                let data = Some(dir.path().to_path_buf());
+                offered_in(data, backend, false, WindowKind::Main, SIGN_IN)
+            };
+            let sign_in = format!("{SIGN_IN}*");
+            let blocked = under(json!({
+                "name": "Block", "on": "tab.opening", "match": [sign_in], "cancel": true
+            }));
+            settle(&blocked.app);
+            assert_eq!(blocked.windows_opened(), 0);
+            assert!(blocked.window().is_none());
+            assert!(blocked.engine.tab_info(blocked.page).is_err(), "it closed");
+
+            let target = "https://elsewhere.test/";
+            let sent = under(json!({
+                "name": "Send", "on": "tab.opening",
+                "rewrite": [{ "match": sign_in, "to": target }]
+            }));
+            settle(&sent.app);
+            sent.let_it_move();
+            let window = sent.window().expect("the pop-up is listed");
+            assert_eq!(window.kind, WindowKind::LittleArdia);
+            assert_eq!(sent.engine.tab_info(sent.page).unwrap().url, target);
+            let shown = sent.app.store().snapshot();
+            assert_eq!(shown.active_tab(window.id.as_str()).unwrap().url, target);
+        }
+    }
+
+    #[test]
+    fn a_popup_sent_on_while_its_window_opens_shows_where_it_landed() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let popup = offered(backend, false, WindowKind::Main, SIGN_IN);
+            settle(&popup.app);
+            let landed = "https://sign-in.test/callback";
+            popup.engine.load_url(popup.page, landed, false).unwrap();
+            settle(&popup.app);
+            popup.let_it_move();
+            let window = popup.window().expect("the pop-up is listed");
+            let state = popup.app.store().snapshot();
+            assert_eq!(state.active_tab(window.id.as_str()).unwrap().url, landed);
         }
     }
 

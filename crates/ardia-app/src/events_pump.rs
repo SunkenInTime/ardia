@@ -1918,7 +1918,7 @@ impl AppCoordinator {
         }
     }
 
-    fn on_tab_inserted(
+    pub(crate) fn on_tab_inserted(
         &self,
         window: EngineWindowId,
         tab: EngineTabId,
