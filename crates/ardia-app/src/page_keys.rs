@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 
 use ardia_state::{TabId, WindowId};
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
-use ardia_state::{TabId, WindowId};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
