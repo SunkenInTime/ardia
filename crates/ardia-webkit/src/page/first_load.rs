@@ -40,6 +40,7 @@ pub enum Step {
     LeaveError,
     ProceedThroughError,
     ReachMissedEntry,
+    RepeatLost,
 }
 
 pub trait StepTarget: FirstLoadTarget {
@@ -237,7 +238,6 @@ impl<T> EarlyStop<T> {
         self.held
     }
 
-    #[cfg(any(test, feature = "test-hooks"))]
     pub fn holding(&self) -> bool {
         self.held && self.load.is_some()
     }
@@ -579,12 +579,13 @@ mod proofs {
             effects: Cell::new(0),
         };
         let from_origin = kani::any();
-        let step = match kani::any::<u8>() % 6 {
+        let step = match kani::any::<u8>() % 7 {
             0 => Step::Back,
             1 => Step::Forward,
             2 => Step::Reload { from_origin },
             3 => Step::LeaveError,
             4 => Step::ReachMissedEntry,
+            5 => Step::RepeatLost,
             _ => Step::ProceedThroughError,
         };
         let outcome = finish_step(&model, 1, step);
@@ -595,8 +596,7 @@ mod proofs {
         assert_eq!(outcome == FirstLoadOutcome::Loaded, live);
         if !model.owned {
             assert_eq!(outcome, FirstLoadOutcome::Closed);
-        }
-        if model.owned && !model.armed {
+        } else if !model.armed {
             assert_eq!(outcome, FirstLoadOutcome::Superseded);
         }
         let again = finish_step(&model, 1, step);

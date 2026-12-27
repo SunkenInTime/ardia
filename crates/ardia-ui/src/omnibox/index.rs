@@ -19,6 +19,7 @@ pub(super) struct PendingIndex {
     submit: SubmitWait,
     pub selection: Option<usize>,
     pub keyword: Option<ardia_state::omnibox::site_search::KeywordBySpace>,
+    pub spaces: Vec<usize>,
 }
 
 #[derive(Debug, Default)]

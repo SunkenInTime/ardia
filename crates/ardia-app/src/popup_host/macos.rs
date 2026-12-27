@@ -32,7 +32,11 @@ impl PopupHostBridge for NativePopupHostBridge {
         observe();
     }
 
-    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
+    fn switcher_keys_held(
+        &self,
+        binding: ardia_state::shortcuts::Modifiers,
+        _: gpui::Modifiers,
+    ) -> bool {
         use objc2_app_kit::{NSEvent, NSEventModifierFlags};
         let flags = NSEvent::modifierFlags_class();
         ardia_ui::sidebar::tab_switcher::keys_held(

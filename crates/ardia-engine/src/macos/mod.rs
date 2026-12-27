@@ -126,14 +126,20 @@ unsafe extern "C" fn host_decide(_: *mut c_void, json: *const c_char) -> i32 {
     })
 }
 
-unsafe extern "C" fn host_new_window(_: *mut c_void, profile: u64, kind: *const c_char) -> u64 {
+unsafe extern "C" fn host_new_window(
+    _: *mut c_void,
+    profile: u64,
+    kind: *const c_char,
+    placed: bool,
+) -> u64 {
     shielded(0, || {
         let Some(shared) = HOST.current() else {
             return 0;
         };
         let kind = NewBrowserKind::parse(&text_of(kind).unwrap_or_default());
         let policy = shared.policy.read().clone();
-        match policy.new_browser_window(EngineProfileId::from_raw(profile), kind) {
+        let profile = EngineProfileId::from_raw(profile);
+        match crate::policy::window_for_new_browser(&*policy, profile, kind, placed) {
             NewBrowserWindow::Refuse => 0,
             NewBrowserWindow::Create => ffi::CREATE_WINDOW,
             NewBrowserWindow::Use(window) => window.get(),
@@ -2410,7 +2416,7 @@ mod tests {
         });
         *HOST.shared.write() = Some(shared);
         let popup = CString::new("popup").unwrap();
-        let answer = unsafe { host_new_window(std::ptr::null_mut(), 1, popup.as_ptr()) };
+        let answer = unsafe { host_new_window(std::ptr::null_mut(), 1, popup.as_ptr(), false) };
         *HOST.shared.write() = None;
         assert_eq!(answer, ffi::CREATE_WINDOW);
     }
@@ -2424,7 +2430,7 @@ mod tests {
             host_event(std::ptr::null_mut(), std::ptr::null());
             assert_eq!(host_decide(std::ptr::null_mut(), garbage.as_ptr()), -1);
             assert_eq!(
-                host_new_window(std::ptr::null_mut(), 1, std::ptr::null()),
+                host_new_window(std::ptr::null_mut(), 1, std::ptr::null(), false),
                 0
             );
             let answer = host_answer(std::ptr::null_mut(), garbage.as_ptr());

@@ -14,6 +14,7 @@ class PageNode;
 
 namespace performance_manager::policies {
 extern bool (*g_ardia_keeps_page)(const PageNode* page_node);
+extern bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node);
 }
 
 namespace ardia_win {

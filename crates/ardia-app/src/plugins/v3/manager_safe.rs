@@ -1,8 +1,11 @@
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+
+use crate::quit_stops::{Ends, Stops};
 
 use super::super::crash_guard::{self, UnsavedLaunch};
 use super::super::host::PluginCtx;
@@ -69,15 +72,16 @@ impl Manager {
         launch.mark_healthy();
     }
 
-    pub(super) fn clear_launches_by(&self, deadline: Instant) {
+    pub(super) fn clear_launches_by(&self, deadline: Instant) -> bool {
         let Some(_serial) = self.launch.file.try_lock_until(deadline) else {
             log::warn!(target: "ardia_app::plugins::v3", "the crash guard was still saving when Ardia closed");
-            return;
+            return false;
         };
         crash_guard::mark_healthy(
             &crash_guard::path(&self.config.data_dir),
             ardia_shell::diagnostics::now_ms(),
         );
+        true
     }
 
     #[cfg(test)]
@@ -244,7 +248,8 @@ impl Manager {
             return;
         }
         let hot = super::super::hot_reload::HotReloader::start(self);
-        if let Some(previous) = self.hot.lock().replace(hot) {
+        let previous = self.hot.lock().replace(hot);
+        if let Some(previous) = previous {
             previous.stop();
         }
         self.refresh_hot();
@@ -294,10 +299,15 @@ impl Manager {
         }
     }
 
-    pub(super) fn stop_hot_reload(&self) {
-        if let Some(hot) = self.hot.lock().take() {
-            hot.stop();
-        }
+    pub(super) fn stop_hot_reload(&self, stops: &mut Stops) -> Option<Ends> {
+        let hot = self.hot.lock().take()?;
+        hot.reload_nothing_more();
+        let scans = hot.start_no_more_workers();
+        let hot = ManuallyDrop::new(hot);
+        stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
+            ManuallyDrop::into_inner(hot).stop()
+        });
+        scans
     }
 
     pub fn last_reload_ms(&self, id: &str) -> Option<f64> {

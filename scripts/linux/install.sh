@@ -117,6 +117,9 @@ for entry in "$source_root"/share/applications/ardia*.desktop; do
   sed "s|^Exec=ardia |Exec=$prefix/bin/ardia |" "$entry" > "$launcher"
   install -m 0644 "$launcher" "$target/share/applications/${entry##*/}"
 done
+if [[ -z "$destdir" ]] && command -v update-desktop-database >/dev/null; then
+  update-desktop-database -q "$target/share/applications" || true
+fi
 
 icon=share/icons/hicolor/256x256/apps/ardia.png
 if [[ -f "$source_root/$icon" ]]; then

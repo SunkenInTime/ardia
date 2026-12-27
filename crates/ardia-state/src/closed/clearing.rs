@@ -85,27 +85,25 @@ pub fn recently_closed_to_clear(
     gone
 }
 
-fn history_keys_of(state: &BrowserState, entries: &HashSet<EntryId>) -> HistoryKeys {
-    let mut seen = HashSet::new();
-    state
+pub fn history_keys_to_clear(state: &BrowserState, window: Option<&WindowId>) -> HistoryKeys {
+    let Some(w) = cleared_window(state, window) else {
+        return Vec::new();
+    };
+    let entries = recently_closed_to_clear(state, window);
+    let listed = state
         .closed
         .history_keys(|id| entries.contains(id))
-        .filter(|(profile, key)| !profile.is_incognito() && !key.is_empty())
-        .filter(|(profile, key)| seen.insert((*profile, *key)))
+        .filter(|(profile, key)| !profile.is_incognito() && !key.is_empty());
+    let left = state
+        .closed
+        .left_histories
+        .iter()
+        .filter(|row| state.lists_closed_in(w, Some(&row.profile_id), None))
+        .map(|row| (&row.profile_id, row.key.as_str()));
+    let mut seen = HashSet::new();
+    listed
+        .chain(left)
+        .filter(|&named| seen.insert(named))
         .map(|(profile, key)| (profile.clone(), key.to_owned()))
         .collect()
-}
-
-pub fn history_keys_to_clear(state: &BrowserState, window: Option<&WindowId>) -> HistoryKeys {
-    let mut keys = history_keys_of(state, &recently_closed_to_clear(state, window));
-    if let Some(w) = cleared_window(state, window) {
-        let left = state.closed.left_histories.iter();
-        for row in left.filter(|row| state.lists_closed_in(w, Some(&row.profile_id), None)) {
-            let key = (row.profile_id.clone(), row.key.clone());
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-    }
-    keys
 }

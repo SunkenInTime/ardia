@@ -1077,6 +1077,7 @@ test("a number that says why a tab stays awake means the same to every engine an
       kLinuxKeptByPostedDocument: "PostedDocument",
       kLinuxKeptByBeforeUnload: "BeforeUnload",
       kLinuxKeptByDownload: "Download",
+      kLinuxKeptByCliHold: "CliHold",
       kLinuxKeptByLiveConnection: "LiveConnection",
       kLinuxKeptByWebLock: "WebLock",
       kLinuxKeptByIndexedDBLock: "IndexedDBLock",

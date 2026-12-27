@@ -162,6 +162,9 @@ pub(crate) mod native_messaging;
 pub(crate) mod native_shell;
 #[path = "../native_ui/macos.rs"]
 pub(crate) mod native_ui;
+#[cfg(test)]
+#[path = "../relaunch/no_update_flags.rs"]
+mod no_update_flags;
 #[path = "../notifications/macos.rs"]
 pub(crate) mod notifications;
 #[path = "../control_ops/offscreen/macos.rs"]
@@ -255,6 +258,8 @@ pub(crate) mod scroll_zoom_device_kinds;
 pub(crate) mod sidebar_edge;
 #[path = "../ipc/unix/macos.rs"]
 pub(crate) mod socket_access;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[path = "../updater/staged_copies/macos.rs"]
 pub(crate) mod staged_copies;
 #[path = "../symbols/macos.rs"]
@@ -362,9 +367,9 @@ pub(crate) fn question_poll(after: std::time::Duration) -> futures::channel::one
 
 pub(crate) use tab_pictures::decode_thumbnail_bgra;
 
-pub(crate) use update_relaunch::take_update;
 #[cfg(test)]
-pub(crate) use update_relaunch::{UpdateFlags, update_flags};
+pub(crate) use no_update_flags::{UpdateFlags, update_flags};
+pub(crate) use update_relaunch::take_update;
 
 pub mod meadow {
     pub use super::meadow_mac::{self as mac, Shown, shown};

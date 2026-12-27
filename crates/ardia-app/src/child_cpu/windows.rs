@@ -18,9 +18,9 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use crate::busy_tabs::CpuReading;
+use crate::child_cpu::memory_counters::bytes_from_memory_counters;
 use crate::platform::child_counters::{
-    MAX_CHILDREN, ProcessTimes, ProcessTree, bytes_from_memory_counters, collect_descendants,
-    page_readings,
+    MAX_CHILDREN, ProcessTimes, ProcessTree, collect_descendants, page_readings,
 };
 pub use crate::platform::child_cpu_stub::gpu_processes;
 

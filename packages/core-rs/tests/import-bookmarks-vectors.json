@@ -374,6 +374,657 @@
       }
     },
     {
+      "name": "Opera 142 with a bookmark in every folder: each comes under its own name, except the trash and another computer's empty folder",
+      "files": {
+        "Bookmarks": {
+          "json": {
+            "checksum": "0123456789abcdef",
+            "roots": {
+              "bookmark_bar": {
+                "children": [
+                  {
+                    "date_added": "13442816486581388",
+                    "date_last_used": "0",
+                    "guid": "bdc69984-a8a7-4d0f-9ce6-04ee7b71ff8b",
+                    "id": "11",
+                    "name": "probe in Bookmarks bar",
+                    "type": "url",
+                    "url": "https://probe.example/1"
+                  }
+                ],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "13442816490619643",
+                "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+                "id": "1",
+                "name": "Bookmarks bar",
+                "type": "folder"
+              },
+              "custom_root": {
+                "pinboard": {
+                  "children": [
+                    {
+                      "date_added": "13442816486599562",
+                      "date_last_used": "0",
+                      "guid": "c49d977b-2a69-444e-b378-490576ce1ee2",
+                      "id": "13",
+                      "name": "probe in Pinboard",
+                      "type": "url",
+                      "url": "https://probe.example/7"
+                    }
+                  ],
+                  "date_added": "13442816469024044",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490622666",
+                  "guid": "00000000-0000-4000-a000-000000000907",
+                  "id": "7",
+                  "name": "Pinboard",
+                  "type": "folder"
+                },
+                "speedDial": {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "date_added": "13442816486603889",
+                          "date_last_used": "0",
+                          "guid": "00000000-0000-4000-8000-000000000030",
+                          "id": "30",
+                          "name": "A dial of this computer",
+                          "type": "url",
+                          "url": "https://probe.example/10"
+                        }
+                      ],
+                      "date_added": "13442816469058341",
+                      "date_last_used": "0",
+                      "date_modified": "13442816469058341",
+                      "guid": "5e8847b3-8c94-4c7f-b802-6306035287d8",
+                      "id": "10",
+                      "meta_info": {
+                        "speed_dial_root_folder_guid": "16aaa47f-00c4-4356-a102-09414bdcb905"
+                      },
+                      "name": "MY-LAPTOP",
+                      "type": "folder"
+                    },
+                    {
+                      "children": [],
+                      "date_added": "13442816469058341",
+                      "date_last_used": "0",
+                      "date_modified": "13442816469058341",
+                      "guid": "00000000-0000-4000-8000-000000000031",
+                      "id": "31",
+                      "meta_info": {
+                        "speed_dial_root_folder_guid": "00000000-0000-4000-8000-000000000032"
+                      },
+                      "name": "OLD-LAPTOP",
+                      "type": "folder"
+                    },
+                    {
+                      "date_added": "13442816486603889",
+                      "date_last_used": "0",
+                      "guid": "72edf11e-f569-4039-afd3-858f207bd317",
+                      "id": "14",
+                      "name": "probe in Speed Dials",
+                      "type": "url",
+                      "url": "https://probe.example/6"
+                    }
+                  ],
+                  "date_added": "13442816469024041",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490622934",
+                  "guid": "00000000-0000-4000-a000-000000000904",
+                  "id": "6",
+                  "name": "Speed Dials",
+                  "type": "folder"
+                },
+                "trash": {
+                  "children": [
+                    {
+                      "date_added": "13442816486604382",
+                      "date_last_used": "0",
+                      "guid": "61d1c3ad-23a7-420d-b9e0-93f913ffaf02",
+                      "id": "15",
+                      "name": "probe in Trash",
+                      "type": "url",
+                      "url": "https://probe.example/9"
+                    }
+                  ],
+                  "date_added": "13442816469024051",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490623273",
+                  "guid": "00000000-0000-4000-a000-000000000905",
+                  "id": "9",
+                  "name": "Trash",
+                  "type": "folder"
+                },
+                "unsorted": {
+                  "children": [
+                    {
+                      "date_added": "13442816486604742",
+                      "date_last_used": "0",
+                      "guid": "2fd0eabf-3fb0-4316-bc55-47068cf3fc5a",
+                      "id": "16",
+                      "name": "probe in Unsorted bookmarks",
+                      "type": "url",
+                      "url": "https://probe.example/4"
+                    }
+                  ],
+                  "date_added": "13442816469024036",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490623544",
+                  "guid": "00000000-0000-4000-a000-000000000901",
+                  "id": "4",
+                  "name": "Unsorted bookmarks",
+                  "type": "folder"
+                },
+                "unsyncedPinboard": {
+                  "children": [
+                    {
+                      "date_added": "13442816486605030",
+                      "date_last_used": "0",
+                      "guid": "b91b4ac7-436c-40e2-8066-cac7625f233d",
+                      "id": "17",
+                      "name": "probe in Unsynchronized Pinboard",
+                      "type": "url",
+                      "url": "https://probe.example/8"
+                    }
+                  ],
+                  "date_added": "13442816469024049",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490623758",
+                  "guid": "00000000-0000-4000-a000-000000000908",
+                  "id": "8",
+                  "name": "Unsynchronized Pinboard",
+                  "type": "folder"
+                },
+                "userRoot": {
+                  "children": [
+                    {
+                      "date_added": "13442816486605202",
+                      "date_last_used": "0",
+                      "guid": "59712581-3821-4130-805c-7539bc8a0edc",
+                      "id": "18",
+                      "name": "probe in Other bookmarks",
+                      "type": "url",
+                      "url": "https://probe.example/5"
+                    },
+                    {
+                      "children": [],
+                      "date_added": "0",
+                      "guid": "00000000-0000-4000-8000-000000000033",
+                      "id": "33",
+                      "name": "Empty, made by hand",
+                      "type": "folder"
+                    }
+                  ],
+                  "date_added": "13442816469024039",
+                  "date_last_used": "0",
+                  "date_modified": "13442816490623939",
+                  "guid": "00000000-0000-4000-a000-000000000902",
+                  "id": "5",
+                  "name": "Other bookmarks",
+                  "type": "folder"
+                }
+              },
+              "other": {
+                "children": [
+                  {
+                    "date_added": "13442816486583460",
+                    "date_last_used": "0",
+                    "guid": "ece7fc3d-c161-45eb-b9a1-0f7913a23e67",
+                    "id": "12",
+                    "name": "probe in Imported bookmarks",
+                    "type": "url",
+                    "url": "https://probe.example/2"
+                  }
+                ],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "13442816490622302",
+                "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+                "id": "2",
+                "name": "Imported bookmarks",
+                "type": "folder"
+              },
+              "synced": {
+                "children": [],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "0",
+                "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+                "id": "3",
+                "name": "Mobile bookmarks",
+                "type": "folder"
+              }
+            },
+            "version": 1
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "folder",
+          "title": "Bookmarks",
+          "children": [
+            {
+              "type": "folder",
+              "title": "Bookmarks bar",
+              "dateAdded": 1798342869023.986,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Bookmarks bar",
+                  "url": "https://probe.example/1",
+                  "dateAdded": 1798342886581.388
+                }
+              ],
+              "role": "toolbar"
+            },
+            {
+              "type": "folder",
+              "title": "Imported bookmarks",
+              "dateAdded": 1798342869023.986,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Imported bookmarks",
+                  "url": "https://probe.example/2",
+                  "dateAdded": 1798342886583.46
+                }
+              ],
+              "role": "other"
+            },
+            {
+              "type": "folder",
+              "title": "Speed Dials",
+              "dateAdded": 1798342869024.041,
+              "children": [
+                {
+                  "type": "folder",
+                  "title": "MY-LAPTOP",
+                  "dateAdded": 1798342869058.341,
+                  "children": [
+                    {
+                      "type": "url",
+                      "title": "A dial of this computer",
+                      "url": "https://probe.example/10",
+                      "dateAdded": 1798342886603.889
+                    }
+                  ]
+                },
+                {
+                  "type": "url",
+                  "title": "probe in Speed Dials",
+                  "url": "https://probe.example/6",
+                  "dateAdded": 1798342886603.889
+                }
+              ],
+              "role": "speedDial"
+            },
+            {
+              "type": "folder",
+              "title": "Unsorted bookmarks",
+              "dateAdded": 1798342869024.036,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Unsorted bookmarks",
+                  "url": "https://probe.example/4",
+                  "dateAdded": 1798342886604.742
+                }
+              ],
+              "role": "unsorted"
+            },
+            {
+              "type": "folder",
+              "title": "Other bookmarks",
+              "dateAdded": 1798342869024.039,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Other bookmarks",
+                  "url": "https://probe.example/5",
+                  "dateAdded": 1798342886605.202
+                },
+                {
+                  "type": "folder",
+                  "title": "Empty, made by hand",
+                  "children": []
+                }
+              ],
+              "role": "userRoot"
+            },
+            {
+              "type": "folder",
+              "title": "Pinboard",
+              "dateAdded": 1798342869024.044,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Pinboard",
+                  "url": "https://probe.example/7",
+                  "dateAdded": 1798342886599.562
+                }
+              ],
+              "role": "pinboard"
+            },
+            {
+              "type": "folder",
+              "title": "Unsynchronized Pinboard",
+              "dateAdded": 1798342869024.049,
+              "children": [
+                {
+                  "type": "url",
+                  "title": "probe in Unsynchronized Pinboard",
+                  "url": "https://probe.example/8",
+                  "dateAdded": 1798342886605.03
+                }
+              ],
+              "role": "unsyncedPinboard"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a new Opera 142 profile: its empty folder for this computer isn't brought over",
+      "files": {
+        "Bookmarks": {
+          "json": {
+            "checksum": "0123456789abcdef",
+            "roots": {
+              "bookmark_bar": {
+                "children": [],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "0",
+                "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+                "id": "1",
+                "name": "Bookmarks bar",
+                "type": "folder"
+              },
+              "custom_root": {
+                "pinboard": {
+                  "children": [],
+                  "date_added": "13442816469024044",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000907",
+                  "id": "7",
+                  "name": "Pinboard",
+                  "type": "folder"
+                },
+                "speedDial": {
+                  "children": [
+                    {
+                      "children": [],
+                      "date_added": "13442816469058341",
+                      "date_last_used": "0",
+                      "date_modified": "13442816469058341",
+                      "guid": "5e8847b3-8c94-4c7f-b802-6306035287d8",
+                      "id": "10",
+                      "meta_info": {
+                        "speed_dial_root_folder_guid": "16aaa47f-00c4-4356-a102-09414bdcb905"
+                      },
+                      "name": "MY-LAPTOP",
+                      "type": "folder"
+                    }
+                  ],
+                  "date_added": "13442816469024041",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000904",
+                  "id": "6",
+                  "name": "Speed Dials",
+                  "type": "folder"
+                },
+                "trash": {
+                  "children": [],
+                  "date_added": "13442816469024051",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000905",
+                  "id": "9",
+                  "name": "Trash",
+                  "type": "folder"
+                },
+                "unsorted": {
+                  "children": [],
+                  "date_added": "13442816469024036",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000901",
+                  "id": "4",
+                  "name": "Unsorted bookmarks",
+                  "type": "folder"
+                },
+                "unsyncedPinboard": {
+                  "children": [],
+                  "date_added": "13442816469024049",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000908",
+                  "id": "8",
+                  "name": "Unsynchronized Pinboard",
+                  "type": "folder"
+                },
+                "userRoot": {
+                  "children": [],
+                  "date_added": "13442816469024039",
+                  "date_last_used": "0",
+                  "date_modified": "0",
+                  "guid": "00000000-0000-4000-a000-000000000902",
+                  "id": "5",
+                  "name": "Other bookmarks",
+                  "type": "folder"
+                }
+              },
+              "other": {
+                "children": [],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "0",
+                "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+                "id": "2",
+                "name": "Imported bookmarks",
+                "type": "folder"
+              },
+              "synced": {
+                "children": [],
+                "date_added": "13442816469023986",
+                "date_last_used": "0",
+                "date_modified": "0",
+                "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+                "id": "3",
+                "name": "Mobile bookmarks",
+                "type": "folder"
+              }
+            },
+            "version": 1
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "folder",
+          "title": "Bookmarks",
+          "children": []
+        }
+      }
+    },
+    {
+      "name": "Opera: empty, unnamed and unknown custom_root folders, and ones that are not folders",
+      "files": {
+        "Bookmarks": {
+          "json": {
+            "roots": {
+              "custom_root": {
+                "speedDial": {
+                  "type": "folder",
+                  "name": "",
+                  "children": [
+                    {
+                      "type": "url",
+                      "name": "Dial",
+                      "url": "https://dial.example/"
+                    }
+                  ]
+                },
+                "unsorted": {
+                  "type": "folder",
+                  "name": "Unsorted bookmarks",
+                  "children": []
+                },
+                "userRoot": {
+                  "type": "folder",
+                  "name": 7,
+                  "children": [
+                    {
+                      "type": "url",
+                      "name": "Own",
+                      "url": "https://own.example/"
+                    }
+                  ]
+                },
+                "pinboard": {
+                  "type": "url",
+                  "name": "Pin",
+                  "url": "https://pin.example/"
+                },
+                "unsyncedPinboard": "none",
+                "later": {
+                  "type": "folder",
+                  "name": "Later",
+                  "children": [
+                    {
+                      "type": "url",
+                      "name": "Later",
+                      "url": "https://later.example/"
+                    }
+                  ]
+                },
+                "trash": {
+                  "type": "folder",
+                  "name": "Trash",
+                  "children": [
+                    {
+                      "type": "url",
+                      "name": "Deleted",
+                      "url": "https://deleted.example/"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "folder",
+          "title": "Bookmarks",
+          "children": [
+            {
+              "type": "folder",
+              "title": "Speed Dials",
+              "children": [
+                {
+                  "type": "url",
+                  "title": "Dial",
+                  "url": "https://dial.example/"
+                }
+              ],
+              "role": "speedDial"
+            },
+            {
+              "type": "folder",
+              "title": "Other Bookmarks",
+              "children": [
+                {
+                  "type": "url",
+                  "title": "Own",
+                  "url": "https://own.example/"
+                }
+              ],
+              "role": "userRoot"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "a custom_root that is not an object, or is a folder itself, is ignored",
+      "files": {
+        "Bookmarks": {
+          "json": {
+            "roots": {
+              "bookmark_bar": {
+                "type": "folder",
+                "name": "Bookmarks bar",
+                "children": [
+                  {
+                    "type": "url",
+                    "name": "Bar",
+                    "url": "https://bar.example/"
+                  }
+                ]
+              },
+              "custom_root": [
+                {
+                  "type": "folder",
+                  "name": "Speed Dials",
+                  "children": [
+                    {
+                      "type": "url",
+                      "name": "Dial",
+                      "url": "https://dial.example/"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "AccountBookmarks": {
+          "json": {
+            "roots": {
+              "custom_root": {
+                "type": "folder",
+                "name": "Custom",
+                "children": [
+                  {
+                    "type": "url",
+                    "name": "Stray",
+                    "url": "https://stray.example/"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "type": "folder",
+          "title": "Bookmarks",
+          "children": [
+            {
+              "type": "folder",
+              "title": "Bookmarks bar",
+              "children": [
+                {
+                  "type": "url",
+                  "title": "Bar",
+                  "url": "https://bar.example/"
+                }
+              ],
+              "role": "toolbar"
+            }
+          ]
+        }
+      }
+    },
+    {
       "name": "every non-empty url string is kept, whatever its scheme",
       "files": {
         "Bookmarks": {

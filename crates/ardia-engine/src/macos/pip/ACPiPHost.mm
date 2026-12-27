@@ -1,5 +1,6 @@
 #import "ArdiaPictureInPictureInternal.h"
 #include "ArdiaAutoPictureInPictureHold.h"
+#import "../keyboard_holder.h"
 
 #include <os/lock.h>
 
@@ -288,7 +289,7 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   if (!browser.visible || browser.miniaturized || browser.attachedSheet || ardia_pip::PressHeldOverPictureInPicture()) return;
   NSEvent *event = NSApp.currentEvent;
   if (event.window == pip && (event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeLeftMouseUp)) return;
-  [browser makeKeyWindow];
+  ardia_keyboard::Give(browser);
 }
 
 - (BOOL)seenNow {

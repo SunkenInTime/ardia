@@ -1,0 +1,28 @@
+Navigate() tells the Linux and Windows hosts whether a person's click or key press opened the tab it is about to insert,
+so the app can tell a clicked link from a tab a page or an extension opened by itself. It reports original_user_gesture
+too: Chromium sets user_gesture for every tab the popup blocker let through. The hook is null until a host installs it.
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -130,6 +130,8 @@
+ using WebExposedIsolationLevel = content::WebExposedIsolationLevel;
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++void (*g_ardia_new_tab_navigation)(WebContents* contents,
++                                   bool user_gesture) = nullptr;
+ bool (*g_ardia_linux_off_the_record_navigation)(WebContents* source,
+                                                  const GURL& url) = nullptr;
+ #endif
+@@ -1249,6 +1251,13 @@
+     // navigation happens in a different tab to the link click.
+     apps::SetLinkCapturingSourceDisposition(tab_to_insert->GetContents(),
+                                             params->disposition);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    if (g_ardia_new_tab_navigation) {
++      g_ardia_new_tab_navigation(
++          tab_to_insert->GetContents(),
++          params->user_gesture && params->original_user_gesture);
++    }
++#endif
+   }
+ 
+   if (params->source_contents == contents_to_navigate_or_insert) {

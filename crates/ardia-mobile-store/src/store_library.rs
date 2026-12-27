@@ -375,12 +375,16 @@ impl Store {
         record: &downloads::DownloadRecord,
     ) -> StoreResult<downloads::DownloadRecord> {
         let record = record.clone();
-        let stored = self.db.write(move |tx| downloads::put(tx, &record))?;
-        self.emit(StoreEvent::DownloadsChanged {
-            change: downloads::DownloadsChange::Put {
-                record: stored.clone(),
-            },
-        });
+        let (stored, saved) = self
+            .db
+            .write(move |tx| downloads::put_with_status(tx, &record))?;
+        if saved {
+            self.emit(StoreEvent::DownloadsChanged {
+                change: downloads::DownloadsChange::Put {
+                    record: stored.clone(),
+                },
+            });
+        }
         Ok(stored)
     }
 

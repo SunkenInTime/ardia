@@ -1,0 +1,10 @@
+id: x11-sync-on-another-connection
+valid:
+  - "fn grows() { window.draw(&scene); server_applies_gpuis_requests(window.as_ref()); read(engine); }"
+  - "fn grows() { window.draw(&scene); host.pump_until(|| is_viewable(engine, page), \"the page to show\"); }"
+  - "fn asks() { engine.set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME).unwrap(); engine.sync().unwrap(); }"
+  - "fn closes() { host.pump_for(Duration::from_millis(50)); engine.sync().unwrap(); }"
+invalid:
+  - "fn draws() { window.draw(&scene); engine.sync().unwrap(); read(engine); }"
+  - "fn grows() { resize([1000, 760]); engine.sync().unwrap(); read(engine); }"
+  - "fn focuses() { window.set_focused_native_view(Some(page_id)); engine.sync().unwrap(); }"

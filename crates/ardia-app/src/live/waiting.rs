@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use ardia_state::live::LiveAccount;
 use ardia_state::model::LiveItem;
@@ -8,10 +9,16 @@ use ardia_state::{Action, BrowserStore, Interest, Subscription, TabId, Topics, U
 use parking_lot::Mutex;
 
 use super::LiveHub;
+use crate::coordinator::AppCoordinator;
+
+type UnsavedWorkCheck = Arc<dyn Fn(Vec<TabId>) -> Vec<TabId> + Send + Sync>;
 
 #[derive(Default)]
 pub(super) struct WaitingTabs {
     tabs: Mutex<HashSet<TabId>>,
+    held_by_page: Mutex<HashSet<TabId>>,
+    closing_soon: AtomicBool,
+    check: Mutex<Option<UnsavedWorkCheck>>,
     watch: Mutex<Option<Subscription>>,
 }
 
@@ -40,6 +47,25 @@ impl GithubMarks {
 }
 
 impl LiveHub {
+    pub(crate) fn ask_before_closing(&self, app: Weak<AppCoordinator>) {
+        self.set_unsaved_work_check(Arc::new(move |tabs| {
+            app.upgrade()
+                .map_or_else(Vec::new, |app| app.without_unsaved_work(tabs))
+        }));
+    }
+
+    pub(crate) fn set_unsaved_work_check(&self, check: UnsavedWorkCheck) {
+        *self.waiting.check.lock() = Some(check);
+    }
+
+    pub(crate) fn without_unsaved_work(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        let check = self.waiting.check.lock().clone();
+        match check {
+            Some(check) if !tabs.is_empty() => check(tabs),
+            _ => tabs,
+        }
+    }
+
     pub(super) fn forget_another_accounts_marks(&self) {
         if !self.github_marks.are_another_accounts() {
             return;
@@ -87,14 +113,22 @@ impl LiveHub {
 
     fn close_tabs_done_waiting(&self, update: &Update) {
         let done = {
-            let waiting = self.waiting.tabs.lock();
+            let mut waiting = self.waiting.tabs.lock();
+            waiting.retain(|tab| update.state.tab(tab.as_str()).is_some());
             !waiting.is_empty() && {
                 let open = KeptOpen::of(&update.state);
-                waiting.iter().any(|tab| !open.keeps(tab))
+                let mut held = self.waiting.held_by_page.lock();
+                held.retain(|tab| !open.keeps(tab));
+                waiting
+                    .iter()
+                    .any(|tab| !open.keeps(tab) && !held.contains(tab))
             }
         };
-        if done {
-            self.on_main(Box::new(LiveHub::close_all_completed_tabs));
+        if done && !self.waiting.closing_soon.swap(true, Ordering::AcqRel) {
+            self.on_main(Box::new(|hub: &LiveHub| {
+                hub.waiting.closing_soon.store(false, Ordering::Release);
+                hub.close_all_completed_tabs();
+            }));
         }
     }
 
@@ -115,10 +149,23 @@ impl LiveHub {
             }
             waiting.extend(finished.iter().cloned());
         }
-        if finished.is_empty() {
+        let state = store.snapshot();
+        let open = KeptOpen::of(&state);
+        let unused: Vec<TabId> = finished
+            .iter()
+            .filter(|tab| !open.keeps(tab))
+            .cloned()
+            .collect();
+        let closing = self.without_unsaved_work(unused.clone());
+        {
+            let mut held = self.waiting.held_by_page.lock();
+            held.retain(|tab| !every_folder && !unused.contains(tab));
+            held.extend(unused.into_iter().filter(|tab| !closing.contains(tab)));
+        }
+        if closing.is_empty() {
             return;
         }
-        let closed = store.close_unless_in_use(finished).unwrap_or_default();
+        let closed = store.close_unless_in_use(&closing).unwrap_or_default();
         if !closed.is_empty() {
             self.waiting.tabs.lock().retain(|tab| !closed.contains(tab));
             ardia_telemetry::counts::add("live_completed_tabs_closed", closed.len() as u64);

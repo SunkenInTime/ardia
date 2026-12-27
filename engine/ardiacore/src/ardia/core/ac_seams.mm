@@ -9,6 +9,7 @@
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
@@ -38,6 +39,8 @@
 #include "ardia/core/ac_session_ending.h"
 #include "ardia/core/ac_windowless_page.h"
 #include "ui/base/cocoa/drag_permission.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/mac/coordinate_conversion.h"
 #import "ardia/core/ardiacore_api_internal.h"
 #import "ardia/core/ardiacore_internal.h"
 
@@ -138,6 +141,15 @@ const char* BrowserTypeName(const BrowserWindowInterface* browser) {
   }
 }
 
+NSRect AskedFrame(const Browser* browser) {
+  const BrowserInitState* init = BrowserInitState::From(browser);
+  if (!init || browser->GetType() != BrowserWindowInterface::TYPE_NORMAL) {
+    return NSZeroRect;
+  }
+  const gfx::Rect& asked = init->create_params().initial_bounds;
+  return asked.IsEmpty() ? NSZeroRect : gfx::ScreenRectToNSRect(asked);
+}
+
 BrowserWindow* WindowForChromeBrowser(Browser* browser) {
   if (ACBrowserWindow::IsOurs(browser) ||
       DesktopBrowserWindowCapabilities::IsDocumentPictureInPicture(browser)) {
@@ -146,7 +158,8 @@ BrowserWindow* WindowForChromeBrowser(Browser* browser) {
   ArdiaCoreWindow* window = [g_delegate
       engineWindowForNewBrowserOfProfile:[ArdiaCoreProfile
                                              wrapperFor:browser->GetProfile()]
-                                    type:@(BrowserTypeName(browser))];
+                                    type:@(BrowserTypeName(browser))
+                                   frame:AskedFrame(browser)];
   WindowHost* host = window.host;
   return host ? host->HostChromeBrowser(browser) : nullptr;
 }

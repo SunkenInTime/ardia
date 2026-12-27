@@ -109,7 +109,7 @@ struct Path {
 Path AssetDirectory() { return {}; }
 }
 void NoteForTest(const std::string&) {}
-void MarkStartSettled() {}
+void MarkStartSettledBeforeQuit() {}
 void QuitApp() {}
 std::wstring LaunchLogPath() { return L"test.log"; }
 """

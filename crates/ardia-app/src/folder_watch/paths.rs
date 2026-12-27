@@ -1,6 +1,8 @@
-pub type OnChange = Box<dyn Fn(Vec<String>) + Send + Sync>;
+mod platform;
 
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, is_separator};
+
+pub type OnChange = Box<dyn Fn(Vec<String>) + Send + Sync>;
 
 pub fn resolved(path: &str) -> String {
     std::fs::canonicalize(path)
@@ -9,29 +11,17 @@ pub fn resolved(path: &str) -> String {
         .unwrap_or_else(|| trimmed(path).to_owned())
 }
 
-fn separated(rest: &str) -> bool {
-    rest.starts_with('/') || (cfg!(windows) && rest.starts_with('\\'))
-}
-
 pub(super) fn trimmed(path: &str) -> &str {
-    if cfg!(windows) {
-        let trimmed = path.trim_end_matches(['/', '\\']);
-        let original = Path::new(path);
-        if trimmed.len() < path.len() && original.has_root() && original.parent().is_none() {
-            return &path[..trimmed.len() + 1];
-        }
-        trimmed
-    } else {
-        path.trim_end_matches('/')
+    let trimmed = path.trim_end_matches(is_separator);
+    if trimmed.len() < path.len() && platform::keeps_its_separator(Path::new(path)) {
+        return &path[..trimmed.len() + 1];
     }
+    trimmed
 }
 
 fn is_below(path: &str, ancestor: &str) -> bool {
     path.strip_prefix(ancestor).is_some_and(|rest| {
-        !rest.is_empty()
-            && (separated(rest)
-                || ancestor.ends_with('/')
-                || (cfg!(windows) && ancestor.ends_with('\\')))
+        !rest.is_empty() && (rest.starts_with(is_separator) || ancestor.ends_with(is_separator))
     })
 }
 
@@ -44,6 +34,7 @@ pub(super) struct Root {
     pub(super) watched: PathBuf,
     pub(super) real: PathBuf,
     pub(super) stream: PathBuf,
+    pub(super) name_only: bool,
 }
 
 impl Root {
@@ -54,27 +45,34 @@ impl Root {
             stream,
             real,
             watched,
+            name_only: false,
         }
     }
 
-    #[cfg(any(test, windows))]
-    pub(super) fn matches_missing_child_case_insensitive(&self, path: &Path) -> bool {
-        if self.real == self.stream || path.parent() != Some(self.stream.as_path()) {
-            return false;
+    pub(super) fn name_only(watched: PathBuf) -> Root {
+        let (Some(folder), Some(name)) = (watched.parent(), watched.file_name()) else {
+            return Root::new(watched);
+        };
+        let (stream, folder) = existing_ancestor(folder);
+        Root {
+            stream,
+            real: folder.join(name),
+            watched,
+            name_only: true,
         }
-        let Ok(rest) = self.real.strip_prefix(&self.stream) else {
-            return false;
-        };
-        let Some(std::path::Component::Normal(expected)) = rest.components().next() else {
-            return true;
-        };
-        let Some(actual) = path.file_name() else {
-            return false;
-        };
-        match (actual.to_str(), expected.to_str()) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase(),
-            _ => true,
+    }
+
+    pub(super) fn again(&self) -> Root {
+        if self.name_only {
+            Root::name_only(self.watched.clone())
+        } else {
+            Root::new(self.watched.clone())
         }
+    }
+
+    pub(super) fn list(paths: Vec<String>, names: Vec<PathBuf>) -> Vec<Root> {
+        let names = names.into_iter().map(Root::name_only);
+        paths.into_iter().map(Root::new).chain(names).collect()
     }
 }
 
@@ -88,7 +86,7 @@ fn existing_ancestor(path: &Path) -> (PathBuf, PathBuf) {
     }
     let stream = std::fs::canonicalize(at)
         .ok()
-        .filter(|path| !ardia_platform::OsKind::current().is_mac() || path.to_str().is_some())
+        .filter(|path| platform::can_be_watched(path))
         .unwrap_or_else(|| at.to_path_buf());
     let rest = path.strip_prefix(at).unwrap_or(Path::new(""));
     let real = if rest.as_os_str().is_empty() {

@@ -34,6 +34,7 @@ mod profile_moves;
 mod program_control;
 mod reader;
 mod recently_closed;
+mod restore_tags;
 mod route_shortcut_parity;
 mod selection_search;
 mod shared_tab_hand_over;
@@ -43,6 +44,7 @@ mod strip_follow;
 mod translate;
 mod typed_redirects;
 mod usage_counts;
+mod wake_shared_copy;
 mod window_stack_props;
 mod windows_after_quit;
 

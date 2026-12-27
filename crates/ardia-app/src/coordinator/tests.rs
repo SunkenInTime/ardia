@@ -1052,6 +1052,179 @@ fn user_and_system_quit_download_prompts_and_plugin_shutdown() {
     assert_eq!(download_questions(&app), [(2, true)]);
 }
 
+fn comes_forward(app: &AppCoordinator) -> bool {
+    asking_windows(app).contains(&None)
+}
+
+fn asking_windows(app: &AppCoordinator) -> Vec<Option<WindowId>> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            ShellEffect::ComeForwardToAsk { window } => Some(window),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_later_quit_brings_the_page_that_asks_to_the_front_until_it_is_answered() {
+    let (app, mock) = plain_app();
+    let window = open_window(&app, WindowKind::Main, None, None);
+    let tab = background_tab(&app, &window, "https://letter.test/");
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    let page = app.engine_tab(&tab).expect("bound page");
+    let ask = || {
+        app.request_quit();
+        app.pump();
+        assert_eq!(asking_windows(&app), [], "nothing asks yet");
+        mock.emit(EngineEvent::PageQuestionShown { tab: page });
+        app.pump();
+        app.take_effects();
+        for _ in 0..2 {
+            app.request_quit();
+            assert_eq!(asking_windows(&app), [Some(window.clone())]);
+        }
+    };
+    ask();
+    mock.emit(EngineEvent::QuitCancelled);
+    app.pump();
+    app.take_effects();
+    ask();
+    mock.emit(EngineEvent::TabWillClose { tab: page });
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert_eq!(asking_windows(&app), [], "it was answered with Leave");
+}
+
+#[test]
+fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
+    let _unanswered = crate::close_warnings::WarningCaptureGuard::new();
+    let (app, mock) = plain_app();
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+        from_sync: false,
+    })
+    .unwrap();
+    app.take_effects();
+    for later in [
+        AppCoordinator::request_quit_from_user,
+        AppCoordinator::request_quit,
+        AppCoordinator::request_quit_to_relaunch,
+    ] {
+        app.request_quit_from_user();
+        assert!(comes_forward(&app), "the question itself");
+        later(&app);
+        assert!(comes_forward(&app), "a later quit shows it again");
+        app.end_quit_attempt(current_attempt(&app));
+        app.take_effects();
+    }
+
+    app.request_quit();
+    assert!(!comes_forward(&app), "nothing asks");
+    app.request_quit();
+    assert!(!comes_forward(&app), "an ending app stays where it is");
+    emit_confirm_downloads(&mock, first_engine_window(&app), 7);
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert!(comes_forward(&app), "the engine's question is open");
+    app.answer_downloads_question(7, true, true);
+    app.take_effects();
+    app.request_quit();
+    assert!(!comes_forward(&app), "it was answered");
+    let window = first_engine_window(&app);
+    emit_confirm_downloads(&mock, window, 8);
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert!(comes_forward(&app), "another one is open");
+    mock.emit(EngineEvent::WindowClosed { window });
+    app.pump();
+    app.take_effects();
+    app.request_quit();
+    assert!(!comes_forward(&app), "it went with its window");
+}
+
+#[test]
+fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
+    use ardia_engine::EngineBackend;
+
+    for (backend, ardia_asks) in [
+        (EngineBackend::Linux, true),
+        (EngineBackend::Windows, true),
+        (EngineBackend::Mac, false),
+    ] {
+        let (app, _) = plain_app_on(backend);
+        open_window(&app, WindowKind::Main, None, None);
+        app.pump();
+        downloading(&app, "chromium-download-1");
+        app.take_effects();
+        app.request_quit();
+        assert_eq!(app.is_shutting_down(), !ardia_asks, "{backend:?}");
+        if !ardia_asks {
+            assert_eq!(download_questions(&app), [], "{backend:?}: the engine asks");
+            continue;
+        }
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert!(!quits(&app) && !app.is_shutting_down(), "Cancel stays");
+        app.request_quit();
+        assert_eq!(download_questions(&app), [(1, true)], "it asks again");
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(quits(&app) && app.is_shutting_down(), "Quit quits");
+    }
+}
+
+#[test]
+fn a_repeated_system_quit_shows_the_open_question_and_never_asks_or_quits_again() {
+    let warnings = crate::close_warnings::WarningCaptureGuard::new();
+    let repeated = || EngineEvent::MenuCommand {
+        command: "terminateRepeated".into(),
+        arg: None,
+    };
+    let (app, mock) = plain_app();
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+        from_sync: false,
+    })
+    .unwrap();
+    app.take_effects();
+    let repeat = || {
+        mock.emit(repeated());
+        app.pump();
+        let effects = app.take_effects();
+        assert!(
+            effects
+                .iter()
+                .all(|effect| *effect == ShellEffect::ComeForwardToAsk { window: None }),
+            "{effects:?}"
+        );
+        assert!(warnings.take_reply().is_none(), "it never asks again");
+        effects.len()
+    };
+    assert_eq!(repeat(), 0, "no quit is open");
+    mock.emit(system_quit());
+    app.pump();
+    assert!(comes_forward(&app), "the question itself");
+    let _unanswered = warnings.take_reply().expect("the quit asks");
+    let asking = current_attempt(&app);
+    for _ in 0..2 {
+        assert_eq!(repeat(), 1, "the open question comes forward");
+        assert_eq!(current_attempt(&app), asking, "it is still the same one");
+    }
+    assert!(terminate_answers(&mock).is_empty() && !app.is_shutting_down());
+    app.end_quit_attempt(asking);
+    app.take_effects();
+    assert_eq!(terminate_answers(&mock), [false]);
+    assert_eq!(repeat(), 0, "it was answered");
+}
+
 #[test]
 fn a_relaunch_belongs_to_the_quit_that_asked_for_it() {
     let (app, _) = plain_app();

@@ -111,7 +111,7 @@ file-change-by-times-alone crates/ardia-app/src/favicons.rs::read_cached a cache
 file-change-by-times-alone crates/ardia-telemetry/src/native_crash.rs::read_since crash reports newer than a moment, up to a size
 file-change-by-times-alone crates/ardia-telemetry/src/native_crash/dump_scan.rs::dump_in when a dump was made, and whether it is empty
 idle-wakeup crates/ardia-app/src/plugins/official/fetch.rs::download active plugin transfer cancellation and stall watchdog
-idle-wakeup crates/ardia-app/src/plugins/v3/host/fs.rs::print_file active print command with a deadline and plugin cancellation
+idle-wakeup crates/ardia-app/src/plugins/v3/host/fs/print/unix.rs::send active print command with a deadline and plugin cancellation
 idle-wakeup crates/ardia-app/src/control_ops/logpoints.rs::held_for opening an inspection session until OPENING_WAIT
 idle-wakeup crates/ardia-app/src/intro_music/macos.rs::ramp finite intro volume fade
 idle-wakeup crates/ardia-app/src/update_prewarm.rs::end_group process teardown until its deadline

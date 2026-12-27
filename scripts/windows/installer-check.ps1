@@ -11,11 +11,11 @@ $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Ardia"
 $shortcut = Join-Path ([Environment]::GetFolderPath("Programs")) "Ardia.lnk"
 $appUserModelId = $GpuiLayout.AppUserModelId
-$progId = "HKCU:\Software\Classes\ArdiaHTM"
+$progIds = "ArdiaHTM", "ArdiaPDF"
 $client = "HKCU:\Software\Clients\StartMenuInternet\Ardia"
 $capabilities = "Software\Clients\StartMenuInternet\Ardia\Capabilities"
 $registered = "HKCU:\Software\RegisteredApplications"
-$fileTypes = @(".htm", ".html", ".shtml", ".svg", ".webp", ".xht", ".xhtml")
+$fileTypes = [ordered]@{ ".htm" = "ArdiaHTM"; ".html" = "ArdiaHTM"; ".pdf" = "ArdiaPDF"; ".shtml" = "ArdiaHTM"; ".svg" = "ArdiaHTM"; ".webp" = "ArdiaHTM"; ".xht" = "ArdiaHTM"; ".xhtml" = "ArdiaHTM" }
 $loginItems = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $loginApprovals = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 $unrelatedLoginItem = "Ardia installer-check unrelated"
@@ -30,12 +30,14 @@ function Default-Value([string]$key) {
 
 function Browser-Leftovers {
   $left = @()
-  if (Test-Path -LiteralPath $progId) { $left += "the ProgID ArdiaHTM" }
+  foreach ($progId in $progIds) {
+    if (Test-Path -LiteralPath "HKCU:\Software\Classes\$progId") { $left += "the ProgID $progId" }
+  }
   if (Test-Path -LiteralPath $client) { $left += "StartMenuInternet\Ardia" }
   if ($null -ne (Get-ItemProperty -LiteralPath $registered -ErrorAction SilentlyContinue).Ardia) { $left += "RegisteredApplications\Ardia" }
-  foreach ($type in $fileTypes) {
+  foreach ($type in $fileTypes.Keys) {
     $list = Get-Item -LiteralPath "HKCU:\Software\Classes\$type\OpenWithProgids" -ErrorAction SilentlyContinue
-    if ($list -and ($list.GetValueNames() -contains "ArdiaHTM")) { $left += "$type OpenWithProgids ArdiaHTM" }
+    if ($list -and ($list.GetValueNames() -contains $fileTypes[$type])) { $left += "$type OpenWithProgids $($fileTypes[$type])" }
   }
   return ,$left
 }
@@ -222,10 +224,13 @@ try {
   $exe = $installedLauncher
   $expectedDoc = "`"$exe`" --single-argument %1"
   $expectedOpen = "`"$exe`""
-  $command = Default-Value "$progId\shell\open\command"
-  if ($command -ne $expectedDoc) { throw "the ProgID's open command is '$command', not '$expectedDoc'" }
-  if ((Default-Value "$progId\DefaultIcon") -ne "$exe,0") { throw "the ProgID's icon is '$(Default-Value "$progId\DefaultIcon")'" }
-  if ((Get-ItemProperty -LiteralPath "$progId\Application").ApplicationName -ne "Ardia") { throw "the ProgID's application name is not Ardia" }
+  foreach ($progId in $progIds) {
+    $class = "HKCU:\Software\Classes\$progId"
+    $command = Default-Value "$class\shell\open\command"
+    if ($command -ne $expectedDoc) { throw "$progId's open command is '$command', not '$expectedDoc'" }
+    if ((Default-Value "$class\DefaultIcon") -ne "$exe,0") { throw "$progId's icon is '$(Default-Value "$class\DefaultIcon")'" }
+    if ((Get-ItemProperty -LiteralPath "$class\Application").ApplicationName -ne "Ardia") { throw "$progId's application name is not Ardia" }
+  }
   if ((Get-ItemProperty -LiteralPath $registered).Ardia -ne $capabilities) { throw "RegisteredApplications\Ardia is '$((Get-ItemProperty -LiteralPath $registered).Ardia)', not $capabilities" }
   $caps = Get-ItemProperty -LiteralPath "HKCU:\$capabilities"
   if ($caps.ApplicationName -ne "Ardia" -or $caps.ApplicationIcon -ne "$exe,0") { throw "the Capabilities name or icon is wrong" }
@@ -233,14 +238,15 @@ try {
     $handler = (Get-ItemProperty -LiteralPath "HKCU:\$capabilities\URLAssociations").$scheme
     if ($handler -ne "ArdiaHTM") { throw "URLAssociations\$scheme is '$handler', not ArdiaHTM" }
   }
-  foreach ($type in $fileTypes) {
+  foreach ($type in $fileTypes.Keys) {
+    $progId = $fileTypes[$type]
     $handler = (Get-ItemProperty -LiteralPath "HKCU:\$capabilities\FileAssociations").$type
-    if ($handler -ne "ArdiaHTM") { throw "FileAssociations\$type is '$handler', not ArdiaHTM" }
-    if (-not ((Get-Item -LiteralPath "HKCU:\Software\Classes\$type\OpenWithProgids").GetValueNames() -contains "ArdiaHTM")) { throw "$type does not offer ArdiaHTM in Open with" }
+    if ($handler -ne $progId) { throw "FileAssociations\$type is '$handler', not $progId" }
+    if (-not ((Get-Item -LiteralPath "HKCU:\Software\Classes\$type\OpenWithProgids").GetValueNames() -contains $progId)) { throw "$type does not offer $progId in Open with" }
   }
   if ((Get-ItemProperty -LiteralPath "HKCU:\$capabilities\StartMenu").StartMenuInternet -ne "Ardia") { throw "Capabilities\StartMenu does not name StartMenuInternet\Ardia" }
   if ((Default-Value "$client\shell\open\command") -ne $expectedOpen) { throw "StartMenuInternet\Ardia's open command is '$(Default-Value "$client\shell\open\command")'" }
-  Write-Host "installer-check: Ardia is registered as a browser: ArdiaHTM opens $command"
+  Write-Host "installer-check: Ardia is registered as a browser and a PDF app: $($progIds -join ' and ') open $command"
 
   if ($null -ne (Read-RegistryValue $loginItems $loginSeed.Retired)) { throw "the install left the $($loginSeed.Retired) login item" }
   $item = (Read-RegistryValue $loginItems $loginSeed.Item).Data

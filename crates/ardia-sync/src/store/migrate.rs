@@ -1139,13 +1139,6 @@ pub fn plan(
     {
         return Ok(Plan::Current);
     }
-    let input = match bytes.as_deref() {
-        Some(doc) => Some(
-            legacy_input(fs, data_dir, doc)
-                .map_err(|e| format!("the legacy sync files couldn't be read: {e}"))?,
-        ),
-        None => None,
-    };
     let doc = match legacy {
         LegacyDoc::Unsupported => {
             return Err("sync.json is from a newer version of Ardia".into());
@@ -1165,6 +1158,10 @@ pub fn plan(
         LegacyDoc::Stub | LegacyDoc::Missing => SyncDoc::default(),
         LegacyDoc::Doc(doc) => *doc,
     };
+    let input = bytes.as_deref().map(|doc| legacy_input(fs, data_dir, doc));
+    let input = input
+        .transpose()
+        .map_err(|e| format!("the legacy sync files couldn't be read: {e}"))?;
     if let Some(raw) = bytes
         .as_deref()
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -1276,7 +1273,7 @@ fn stub_in_place(fs: &dyn Durable, data_dir: &Path, doc: &[u8]) -> io::Result<()
 #[derive(Debug, PartialEq, Eq)]
 enum Retired {
     Done,
-    OverBudget(String),
+    Left(&'static str, String),
 }
 
 fn part_number(name: &str) -> Option<usize> {
@@ -1408,7 +1405,7 @@ fn retire_legacy(
     folded: &HashSet<String>,
 ) -> io::Result<Retired> {
     if let Some(over) = oversized_legacy(fs, data_dir) {
-        return Ok(Retired::OverBudget(over));
+        return Ok(Retired::Left(MIGRATION_OVERSIZED, over));
     }
     let aside = legacy_aside(data_dir, generation);
     let doc = fs.read(&data_dir.join(LEGACY_DOC))?;
@@ -1416,7 +1413,13 @@ fn retire_legacy(
     let replace_doc = doc
         .as_deref()
         .is_some_and(|bytes| !bytes.iter().all(u8::is_ascii_whitespace));
-    let present: HashSet<String> = fs.list(data_dir)?.into_iter().collect();
+    let (present, retired) = match fs.list(data_dir) {
+        Ok(names) => (names.into_iter().collect(), Retired::Done),
+        Err(problem) => {
+            let why = format!("their folder couldn't be listed: {problem}");
+            (HashSet::new(), Retired::Left(MIGRATION_FAILURES, why))
+        }
+    };
     let mut root = None;
     let mut archived = Vec::new();
     let mut keep = |name: &str, bytes: &[u8]| -> io::Result<()> {
@@ -1481,7 +1484,7 @@ fn retire_legacy(
     }
     let stub = if stubbed || !replace_doc {
         if leftovers.is_empty() {
-            return Ok(Retired::Done);
+            return Ok(retired);
         }
         flush_dir_barrier(fs, data_dir)?
     } else {
@@ -1492,12 +1495,12 @@ fn retire_legacy(
         flush_dir_barrier(fs, data_dir)?
     };
     if leftovers.is_empty() || stub == Barrier::Weak || kept == Barrier::Weak {
-        return Ok(Retired::Done);
+        return Ok(retired);
     }
     for name in leftovers.iter().rev() {
         fs.remove(&data_dir.join(name))?;
     }
-    fs.fsync_dir(data_dir).map(|()| Retired::Done)
+    fs.fsync_dir(data_dir).map(|()| retired)
 }
 
 fn superseded_key(store: &SyncStore, next: &Generation) -> Option<Effect> {
@@ -1540,9 +1543,9 @@ fn oversized_legacy(fs: &dyn Durable, data_dir: &Path) -> Option<String> {
     (journal > MAX_LEGACY_JOURNAL).then(|| over_journal(journal))
 }
 
-fn left_unmoved(consent: Option<&Consent>, over: &str) {
-    counts::add_for(consent, MIGRATION_OVERSIZED, 1);
-    log::warn!("[sync] the old sync files are left as they are because {over}");
+fn left_unmoved(consent: Option<&Consent>, count: &'static str, why: &str) {
+    counts::add_for(consent, count, 1);
+    log::warn!("[sync] the old sync files are left as they are because {why}");
 }
 
 fn failed(consent: Option<&Consent>, problem: OpenError) -> OpenError {
@@ -1652,7 +1655,7 @@ pub fn settle(
     let retired = retire_legacy(fs, data_dir, store.head().id.generation, &folded)
         .map_err(|problem| failed(consent, OpenError::Io(problem.to_string())))?;
     match retired {
-        Retired::OverBudget(over) => left_unmoved(consent, &over),
+        Retired::Left(count, why) => left_unmoved(consent, count, &why),
         Retired::Done => release_or_log(store, fs, data_dir),
     }
     Ok(outcome)
@@ -1737,12 +1740,9 @@ pub fn stop_unmigrated(
             });
         }
     }
-    let input = match bytes.as_deref() {
-        Some(doc) => Some(
-            legacy_input(fs, data_dir, doc).map_err(|problem| io_failed(problem.to_string()))?,
-        ),
-        None => None,
-    };
+    let input =
+        legacy_input(fs, data_dir, raw).map_err(|problem| io_failed(problem.to_string()))?;
+    let input = Some(input);
     let mut off = disabled_generation(doc, effects, input.as_ref());
     if let Some(device) = &stopped {
         off.doc
@@ -1781,9 +1781,9 @@ pub fn stop_unmigrated(
     .is_ok();
     let unmoved = match retire_legacy(fs, data_dir, head.generation, &HashSet::new()) {
         Ok(Retired::Done) => None,
-        Ok(Retired::OverBudget(over)) => {
-            left_unmoved(consent, &over);
-            Some(over)
+        Ok(Retired::Left(count, why)) => {
+            left_unmoved(consent, count, &why);
+            Some(why)
         }
         Err(problem) => {
             counts::add_for(consent, MIGRATION_FAILURES, 1);
@@ -2184,7 +2184,7 @@ mod tests {
         weak_after_rename: Option<(PathBuf, AtomicBool)>,
         budget: Option<AtomicI64>,
         log: Option<parking_lot::Mutex<Vec<String>>>,
-        lists_break_off: bool,
+        lists_break_off_with: Option<PathBuf>,
     }
 
     impl TestFs {
@@ -2240,9 +2240,12 @@ mod tests {
             self.note(path, self.base().read_regular(path))
         }
         fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
-            if self.lists_break_off {
+            if let Some(present) = &self.lists_break_off_with
+                && self.base().exists(present)
+            {
                 let failed = [Err(io::Error::other("read failed"))];
-                return ardia_fs::listing::sorted_names(fs::read_dir(dir)?.take(1).chain(failed));
+                let entries = fs::read_dir(dir).into_iter().flatten().take(1);
+                return ardia_fs::listing::sorted_names(entries.chain(failed));
             }
             self.base().list(dir)
         }
@@ -3731,7 +3734,7 @@ mod tests {
         let before = (legacy_names(&d), doc_bytes(&d));
         assert!(before.0.len() > 1);
         let broken = TestFs {
-            lists_break_off: true,
+            lists_break_off_with: Some(d.to_path_buf()),
             ..Default::default()
         };
         let mut s = open_real(&d);
@@ -3742,6 +3745,80 @@ mod tests {
         assert_eq!(moved, migrate(&plain));
         assert_eq!(legacy_names(&d), legacy_names(&plain));
         assert_stub(&d);
+    }
+
+    fn lists_break_off_once_moved(data_dir: &Path) -> TestFs {
+        TestFs {
+            lists_break_off_with: Some(store_root(data_dir).join(CURRENT)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_store_that_moved_long_ago_opens_when_its_folder_cannot_be_listed() {
+        let _quiet = quiet();
+        for doc_left in [true, false] {
+            let d = migrated_device();
+            if !doc_left {
+                fs::remove_file(d.join(LEGACY_DOC)).unwrap();
+            }
+            let expected = summary(&reopen(&d));
+            let state = d.join(LEGACY_STATE);
+            fs::write(&state, b"left over").unwrap();
+            let broken = lists_break_off_once_moved(&d);
+            assert!(broken.list(&d).is_err());
+            let opened = settle(&mut open_real(&d), &d, &broken, &key_for_dev);
+            assert_eq!(opened, Ok(Outcome::Current), "sync.json left: {doc_left}");
+            assert_eq!(summary(&reopen(&d)), expected);
+            assert_eq!(read_bytes(&state), b"left over");
+            assert_eq!(migrate(&d), Outcome::Current);
+            assert!(!state.exists());
+        }
+    }
+
+    #[test]
+    fn a_move_whose_folder_cannot_be_listed_anymore_still_turns_the_old_file_off() {
+        let _quiet = quiet();
+        let (d, plain) = (with_device(), with_device());
+        let (before, doc) = (legacy_names(&d), doc_bytes(&d));
+        let old: Vec<_> = before
+            .iter()
+            .map(|name| read_bytes(&d.join(name)))
+            .collect();
+        let broken = lists_break_off_once_moved(&d);
+        let moved = settle(&mut open_real(&d), &d, &broken, &key_for_dev).unwrap();
+        assert_eq!(moved, migrate(&plain));
+        assert_stub(&d);
+        assert!(!is_deferred(&d) && legacy_names(&d) == before);
+        let aside = legacy_aside(&d, 1);
+        assert_eq!(read_bytes(&aside.join(LEGACY_DOC)), doc);
+        assert_eq!(migrate(&d), Outcome::Current);
+        assert!(legacy_names(&d).is_empty());
+        for (name, bytes) in before.iter().zip(&old) {
+            assert_eq!(&read_bytes(&aside.join(name)), bytes, "{name}");
+        }
+        assert_eq!(summary(&reopen(&d)), summary(&reopen(&plain)));
+    }
+
+    #[test]
+    fn a_crash_at_any_step_of_a_move_whose_folder_cannot_be_listed_anymore_converges() {
+        let _quiet = quiet();
+        let root = Path::new(ROOT);
+        let base = image_of(|dir| fixture("with-device", dir));
+        let (oracle, total) = CrashOracle::new(&base);
+        let mut checked = 0;
+        for k in 0..=total {
+            let crashed = crashed_fs(&base, k);
+            let broken = TestFs {
+                inner: Some(crashed.clone()),
+                ..lists_break_off_once_moved(root)
+            };
+            if let Ok(mut s) = SyncStore::open(root, crashed.clone()) {
+                let _ = settle(&mut s, root, &broken, &key_for_dev);
+            }
+            checked += oracle.check(&crashed, &format!("unlisted {k}"), true, None);
+        }
+        assert!(checked >= 10, "{checked}");
     }
 
     #[test]

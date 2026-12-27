@@ -54,7 +54,15 @@ pub trait HostLoop {
 
     fn claim_native_key(&self, _time: u32, _key: u32) {}
 
-    fn place_native_view(&self, _window: u64, _view: u64, _placement: NativeViewFrame, _seq: u64) {}
+    fn place_native_view(
+        &self,
+        _window: u64,
+        _view: u64,
+        _placement: NativeViewFrame,
+        _seq: u64,
+        _shown_now: bool,
+    ) {
+    }
 
     fn rounds_page_corners(&self) -> bool {
         false

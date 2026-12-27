@@ -172,7 +172,13 @@ fn a_profile_used_during_a_long_lock_is_listed_at_the_next_start() {
         let store = computer.open();
         delete(&store, "old");
         assert!(store.flush(WAIT), "{case:?}");
-        assert!(!computer.path(UNLISTED_PROFILES).exists(), "{case:?}");
+        assert_eq!(
+            fs::read_to_string(computer.path(UNLISTED_PROFILES))
+                .ok()
+                .as_deref(),
+            noted_before,
+            "{case:?}"
+        );
         drop(store);
         let state = computer.open().snapshot();
         assert!(!state.profiles.contains_key("old"), "{case:?}");
@@ -203,6 +209,75 @@ fn noted_profiles_that_cannot_be_removed_are_tried_again_without_a_new_session_w
     assert!(!noted.exists());
     assert_eq!(store.session_writes(), writes);
     assert_eq!(store.last_save_error(), None);
+}
+
+#[test]
+fn earlier_deletions_wait_for_a_complete_list_of_reused_profiles() {
+    let old = listing(&[("old", "old")])["profiles"]["old"].clone();
+    let repaired = json!({"version": 1, "profiles": {"old": old}}).to_string();
+    let unusable = [
+        "{ cut".to_owned(),
+        json!([]).to_string(),
+        json!({"version": 1}).to_string(),
+        json!({"version": 1, "profiles": []}).to_string(),
+        json!({"version": 2, "profiles": {}}).to_string(),
+        json!({"version": "bad", "profiles": {}}).to_string(),
+        json!({"version": 1, "profiles": {"old": null}}).to_string(),
+        json!({"version": 1, "profiles": {"other": old}}).to_string(),
+        json!({"version": 1, "profiles": {"old": {"id": "old", "name": "old", "dataId": "old/"}}})
+            .to_string(),
+        json!({"version": 1, "profiles": {"old/": {"id": "old/", "name": "old"}}}).to_string(),
+        json!({"version": 1, "profiles": {"old": {"id": "old", "name": "old", "dataId": 3}}})
+            .to_string(),
+    ];
+    for text in unusable {
+        for (save, locked) in [(false, false), (true, false), (false, true), (true, true)] {
+            let computer = Computer::new(Some(&text));
+            computer.uses("old");
+            if locked {
+                let (store, release) = computer.open_locked();
+                computer.uses("again");
+                end_run(store, release, false);
+            }
+            let path = computer.path(UNLISTED_PROFILES);
+            let store = computer.open();
+            assert!(store.snapshot().persisted.deletions_wait, "{text}");
+            assert_eq!(
+                store.snapshot().profiles.contains_key("again"),
+                locked,
+                "{text}"
+            );
+            if save {
+                change(&store, "other change");
+                assert!(store.flush(WAIT));
+            }
+            drop(store);
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            assert!(computer.open().snapshot().persisted.deletions_wait);
+            fs::write(&path, &repaired).unwrap();
+            let state = computer.open().snapshot();
+            assert!(!state.persisted.deletions_wait);
+            assert!(state.profiles.contains_key("old"));
+            assert!(
+                state
+                    .persisted
+                    .data_to_delete
+                    .iter()
+                    .all(|d| d.data != "old")
+            );
+        }
+    }
+    for empty in [None, Some(r#"{"version":1,"profiles":{}}"#)] {
+        let state = Computer::new(empty).open().snapshot();
+        assert!(!state.persisted.deletions_wait);
+        assert!(
+            state
+                .persisted
+                .data_to_delete
+                .iter()
+                .any(|d| d.data == "old")
+        );
+    }
 }
 
 #[test]

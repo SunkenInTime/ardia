@@ -3,6 +3,7 @@ assert(is_linux || is_win)
 source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
+    "ac_desktop_extension_tab_shows.h",
     "ac_desktop_extension_view_policy.h",
     "ac_desktop_extension_windows_policy.h",
     "ac_desktop_favicon_policy.h",
@@ -73,6 +74,8 @@ source_set("host") {
     "ac_desktop_engine_ops.h",
     "ac_desktop_extension_view.cc",
     "ac_desktop_extension_view.h",
+    "ac_desktop_extension_windows.cc",
+    "ac_desktop_extension_windows.h",
     "ac_desktop_host_core.cc",
     "ac_desktop_host_core.h",
     "ac_desktop_page_in_use.cc",

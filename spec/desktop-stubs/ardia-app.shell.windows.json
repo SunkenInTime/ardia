@@ -1,6 +1,7 @@
 {
   "source": "crates/ardia-app/src/shell/windows.rs",
   "stubs": {
+    "Shell::QUIT_QUESTIONS_ARE_APP_WIDE": "desktop-only:the-question-opens-in-a-browser-window",
     "Shell::SHOW_ONBOARDING_INTRO": "desktop-only:intro-meadow-is-drawn-only-on-macos",
     "Shell::activate_app": "desktop-only:macos-app-activation",
     "Shell::dismiss_quit_question": "desktop-only:the-windows-engine-sends-no-quit-request",

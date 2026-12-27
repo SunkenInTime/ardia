@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ardia_fs::atomic;
+use ardia_platform::OsKind;
 use serde_json::{Value, json};
 
 use crate::cli::LaunchConfig;
@@ -587,6 +588,24 @@ enum Reply {
     Answered(Value),
     Later,
     Refused { code: String, message: String },
+}
+
+pub(super) fn forward_launch_window(
+    config: &LaunchConfig,
+    wait: Duration,
+    queue: Option<&Path>,
+    who: &str,
+) -> Option<i32> {
+    if !OsKind::current().is_mac() {
+        return None;
+    }
+    let asked = crate::launch_open::launch_window_switch(&config.switches)?;
+    Some(
+        window(config, asked, wait, queue, who).unwrap_or_else(|message| {
+            eprintln!("{message}");
+            1
+        }),
+    )
 }
 
 pub(super) fn is_pipe_disconnected_os(_problem: &io::Error) -> bool {

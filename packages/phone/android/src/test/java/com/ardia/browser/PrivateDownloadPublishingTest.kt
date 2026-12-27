@@ -122,7 +122,7 @@ class PrivateDownloadPublishingTest {
 
         private fun failed(id: Long, reason: DownloadFailure) = IdentifiedOutcome(id, DownloadOutcome.Failed(NAME, reason, isPrivate = true))
 
-        private fun finished(id: Long, file: Uri) = IdentifiedOutcome(id, DownloadOutcome.Finished(NAME, file, isPrivate = true))
+        private fun finished(id: Long, file: Uri) = IdentifiedOutcome(id, DownloadOutcome.Finished(NAME, file, isPrivate = true, bytes = 5))
     }
 
     @Test

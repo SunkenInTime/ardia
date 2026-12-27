@@ -61,8 +61,12 @@ pub struct BridgeHost {
     pub context: *mut c_void,
     pub event: unsafe extern "C" fn(context: *mut c_void, json: *const c_char),
     pub decide: unsafe extern "C" fn(context: *mut c_void, json: *const c_char) -> i32,
-    pub new_window:
-        unsafe extern "C" fn(context: *mut c_void, profile: u64, kind: *const c_char) -> u64,
+    pub new_window: unsafe extern "C" fn(
+        context: *mut c_void,
+        profile: u64,
+        kind: *const c_char,
+        placed: bool,
+    ) -> u64,
     pub answer: unsafe extern "C" fn(context: *mut c_void, json: *const c_char) -> *mut c_char,
     pub release_answer: unsafe extern "C" fn(context: *mut c_void, answer: *mut c_char),
     pub complete: unsafe extern "C" fn(
@@ -217,6 +221,8 @@ unsafe extern "C" {
     pub fn ardia_bridge_style_browser_window(window: *mut c_void) -> Status;
     pub fn ardia_bridge_prepare_little_link_window(window: *mut c_void);
     pub fn ardia_bridge_bring_little_window_here(window: *mut c_void);
+    pub fn ardia_bridge_show_in_front_with_keyboard(window: *mut c_void);
+    pub fn ardia_bridge_give_keyboard(window: *mut c_void);
     pub fn ardia_bridge_close_foreign_window(window: *mut c_void) -> bool;
     pub fn ardia_bridge_hosted_hooks_install(hooks: *const HostedHookTable) -> Status;
     pub fn ardia_bridge_hosted_hooks_remove(restored: *mut u64) -> Status;

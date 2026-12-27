@@ -15,7 +15,7 @@ pub(crate) fn linux_is_flatpak(flatpak_id: Option<&OsStr>, flatpak_info_exists: 
     flatpak_info_exists || flatpak_id.is_some_and(|id| !id.is_empty())
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     std::fs::metadata(path)
         .is_ok_and(|meta| meta.is_file() && (!KEEPS_EXECUTE_BITS || mode_of(&meta) & 0o111 != 0))
 }

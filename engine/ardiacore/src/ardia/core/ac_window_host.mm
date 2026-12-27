@@ -217,7 +217,11 @@ void WindowHost::RequestActivation(Browser* browser) {
     return;
   }
   if (IsActiveBrowser(browser)) {
+    NSWindow* question = NSApp.modalWindow;
     [ns_window() makeKeyAndOrderFront:nil];
+    if (question != ns_window()) {
+      [question makeKeyAndOrderFront:nil];
+    }
     return;
   }
   content::WebContents* contents = browser->GetTabStripModel()->GetActiveWebContents();

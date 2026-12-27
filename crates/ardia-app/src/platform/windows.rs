@@ -25,12 +25,14 @@ mod lease_tests;
 pub(crate) mod linux_login;
 #[path = "../menu_bridge/windows.rs"]
 pub mod native_menu;
+#[path = "../relaunch/no_update_flags.rs"]
+mod no_update_flags;
 #[cfg(test)]
 #[path = "../webkit/host/notification_tests.rs"]
 mod notification_tests;
 #[path = "../notifications/windows.rs"]
 pub(crate) mod notifications;
-#[path = "../os_secrets/mod.rs"]
+#[path = "../os_secrets/windows.rs"]
 pub mod os_secrets;
 #[path = "../plugins/os_fs/windows.rs"]
 pub(crate) mod plugin_fs;
@@ -81,8 +83,8 @@ pub(crate) const DESKTOP_OS: Option<ardia_platform::OsKind> = Some(ardia_platfor
 
 pub(crate) fn observe_contrast(_: std::sync::Weak<crate::coordinator::AppCoordinator>) {}
 
+pub(crate) use no_update_flags::{UpdateFlags, update_flags};
 pub(crate) use update_relaunch::take_update;
-pub(crate) use update_relaunch::{UpdateFlags, update_flags};
 
 #[path = "../updater"]
 pub mod updater {

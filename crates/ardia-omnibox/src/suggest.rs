@@ -5,6 +5,7 @@ mod groups;
 pub use groups::{GroupMatch, matching_groups};
 mod history;
 mod incremental;
+pub mod local_store;
 pub use incremental::IncrementalIndex;
 mod matches;
 mod page_key;
@@ -28,8 +29,6 @@ mod indexed_url;
 use indexed_url::{IndexedUrl, clip, words_of};
 use memchr::memmem::Finder;
 
-use crate::Millis;
-use crate::TabId;
 use crate::bangs::{BangMatch, Bangs};
 use crate::calc::calculate;
 use crate::engines::SearchEngine;
@@ -42,6 +41,7 @@ use crate::url::{
     display_url, email_domain_url, fixup_url, host_of, preserve_chrome_scheme, same_address,
     spaced_address_guess,
 };
+use crate::{Millis, TabId};
 use std::collections::{HashMap, HashSet};
 
 const DAY_MS: f64 = 86_400_000.0;

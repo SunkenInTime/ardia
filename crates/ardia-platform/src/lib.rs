@@ -8,6 +8,7 @@ pub mod conformance;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod mock;
 pub mod popup;
+pub mod process;
 pub mod scheduling;
 pub mod window;
 
@@ -175,17 +176,13 @@ impl PlatformCapabilitiesProvider for NativePlatformCapabilities {
     }
 }
 
-pub fn native_capabilities_provider() -> NativePlatformCapabilities {
-    NativePlatformCapabilities
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::{
         HostCapabilities, HostCapability, NativePlatformCapabilities, OsKind,
-        PlatformCapabilitiesProvider, native_capabilities_provider,
+        PlatformCapabilitiesProvider,
     };
 
     #[test]
@@ -215,8 +212,7 @@ mod tests {
 
     #[test]
     fn provider_trait_is_object_safe_and_thread_safe() {
-        let provider: Arc<dyn PlatformCapabilitiesProvider> =
-            Arc::new(native_capabilities_provider());
+        let provider: Arc<dyn PlatformCapabilitiesProvider> = Arc::new(NativePlatformCapabilities);
         assert_eq!(provider.os(), OsKind::current());
         assert_eq!(provider.capabilities(), HostCapabilities::current());
         let boxed: Box<dyn PlatformCapabilitiesProvider> = Box::new(NativePlatformCapabilities);

@@ -38,7 +38,9 @@ void MarkExiting();
 
 void ClearExiting();
 
-void MarkStartSettled();
+void MarkStartSettledBeforeQuit();
+
+void MarkStartSettledOnWorker();
 
 void ClaimGuard();
 

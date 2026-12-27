@@ -515,7 +515,7 @@ fn list_perf_omnibox_first(cx: &mut TestAppContext) {
     assert_eq!(browser.view(cx, |v| v.panel().typed().to_owned()), "!gh");
 }
 
-fn cold_omnibox(cx: &mut TestAppContext) -> Browser {
+pub(super) fn cold_omnibox(cx: &mut TestAppContext) -> Browser {
     let browser = Browser::open(cx);
     super::support::setting(&browser, cx, "newTabOpens", "commandBar");
     super::support::setting(&browser, cx, "searchSuggestions", false);
@@ -542,7 +542,7 @@ fn cold_omnibox(cx: &mut TestAppContext) -> Browser {
     browser
 }
 
-fn press_without_workers(browser: &Browser, cx: &mut TestAppContext, key: &str) {
+pub(super) fn press_without_workers(browser: &Browser, cx: &mut TestAppContext, key: &str) {
     let os = cx.read(|cx| cx.platform_info().os);
     let key = gpui::Keystroke::parse_with_os(&super::support::chord(key), os).unwrap();
     cx.dispatch_keystroke(browser.handle.into(), key);

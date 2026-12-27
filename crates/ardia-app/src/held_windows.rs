@@ -113,6 +113,7 @@ impl AppCoordinator {
 
     pub(crate) fn show_held_windows_to_focus(&self, effect: &ShellEffect) {
         if let ShellEffect::FocusWindow { window }
+        | ShellEffect::FocusWindowBehindWebApp { window }
         | ShellEffect::FocusWindowWithToken { window, .. } = effect
         {
             self.show_if_held(window);

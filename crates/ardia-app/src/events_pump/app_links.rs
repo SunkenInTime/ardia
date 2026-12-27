@@ -1,13 +1,38 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_engine::{EngineEvent, EngineTabId, EngineWindowId};
+
+use parking_lot::RwLock;
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::screen_share::ENGINE_OPENED_POPUP;
 
 const SHOW_WAIT: Duration = Duration::from_secs(2);
 
+type Reading = Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Default)]
+pub(crate) struct ProgramInFront(RwLock<Option<Reading>>);
+
+impl ProgramInFront {
+    fn is_ours(&self) -> bool {
+        let injected = self.0.read().clone();
+        injected.map_or_else(
+            crate::platform::coordinator_platform::ardia_or_its_web_app_in_front,
+            |reading| reading(),
+        )
+    }
+}
+
 impl AppCoordinator {
+    pub fn set_ardia_or_its_web_app_in_front(
+        &self,
+        reading: impl Fn() -> bool + Send + Sync + 'static,
+    ) {
+        *self.feed.program_in_front.0.write() = Some(Arc::new(reading));
+    }
+
     pub(super) fn track_strips(&self, event: &EngineEvent) {
         match event {
             EngineEvent::TabInserted {
@@ -54,13 +79,18 @@ impl AppCoordinator {
             return;
         };
         let now = self.clock_now();
-        let awaited = {
+        let (made_unshown, app_link) = {
             let mut bridge = self.bridge.lock();
             let app_link = bridge
                 .app_links_unshown
                 .remove(&engine_window)
                 .is_some_and(|(_, at)| now.saturating_duration_since(at) <= SHOW_WAIT);
-            bridge.engine_made_unshown.remove(&window) || app_link
+            (bridge.engine_made_unshown.remove(&window), app_link)
+        };
+        let awaited = if app_link {
+            self.feed.program_in_front.is_ours()
+        } else {
+            made_unshown
         };
         if !awaited {
             ardia_telemetry::counts::count("show_requests_kept_focus");

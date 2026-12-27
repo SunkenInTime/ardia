@@ -6,18 +6,23 @@ valid:
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
     }
   - |
-    fn quiet() {
+    fn counted_in_its_own_scope() {
         let _started = crate::telemetry::test_client::start(true);
+        let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+    }
+  - |
+    fn quiet() {
+        let _started = crate::telemetry::test_client::start_shared(true);
         run();
     }
 invalid:
   - |
     fn counted() {
-        let _started = crate::telemetry::test_client::start(true);
+        let _started = crate::telemetry::test_client::start_shared(true);
         let counts = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
     }
   - |
     fn counted() {
-        let started = test_client::start(false);
+        let started = test_client::start_shared(false);
         let counts = counts::take(None);
     }

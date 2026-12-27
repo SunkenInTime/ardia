@@ -6,6 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{EXPO_SCHEMA_VERSION, SETTLED_SHARES, STAGING_PREFIX};
 use crate::error::{StoreError, StoreResult};
 
+#[cfg_attr(unix, path = "files/unix.rs")]
+#[cfg_attr(not(unix), path = "files/non_unix.rs")]
+mod platform;
+
 pub(super) enum Entry {
     Missing,
     File,
@@ -118,17 +122,6 @@ pub(super) fn modified_ms(path: &Path) -> Option<i64> {
     i64::try_from(nanos / 1_000_000).ok()
 }
 
-#[cfg(unix)]
-fn identity(meta: &fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    meta.ino()
-}
-
-#[cfg(not(unix))]
-fn identity(_meta: &fs::Metadata) -> u64 {
-    0
-}
-
 fn content_stamp(path: &Path, mut remaining: u64) -> Option<u64> {
     let mut file = fs::File::open(path).ok()?;
     let mut buffer = [0u8; 8192];
@@ -166,7 +159,7 @@ pub(super) fn family_stamp(source: &Path) -> Option<String> {
                     "{suffix}:{}:{}:{}{stamp}",
                     meta.len(),
                     since_epoch(meta.modified().ok()?)?,
-                    identity(&meta)
+                    platform::identity(&meta)
                 ));
             }
             Err(error) if error.kind() == ErrorKind::NotFound => parts.push(format!("{suffix}:-")),

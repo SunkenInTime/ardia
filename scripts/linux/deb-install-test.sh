@@ -142,6 +142,7 @@ echo "ok   $version"
 [ "$(/usr/lib/ardia/chrome --version)" = "$version" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
 echo "ok   /usr/lib/ardia/chrome still runs ardia"
 grep -qx "Exec=/usr/bin/ardia %U" /usr/share/applications/ardia.desktop || fail "the desktop entry does not run /usr/bin/ardia"
+grep -q "^MimeType=.*application/pdf;" /usr/share/applications/ardia.desktop || fail "the desktop entry does not take PDFs"
 for name in ardia-little ardia-settings ardia-import; do
   grep -qx "Exec=/usr/bin/ardia %U" "/usr/share/applications/$name.desktop" || fail "$name.desktop does not run /usr/bin/ardia"
   grep -qx "NoDisplay=true" "/usr/share/applications/$name.desktop" || fail "$name.desktop is not hidden"

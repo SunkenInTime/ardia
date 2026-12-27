@@ -220,10 +220,8 @@ impl Drop for CancellationTimer {
 unsafe extern "system" fn cancel_dialog(_: HWND, _: u32, _: usize, _: u32) {
     if cancellation_requested() {
         unsafe {
-            EnumThreadWindows(GetCurrentThreadId(), Some(close_dialog), LPARAM(0))
-                .ok()
-                .log_err();
-        };
+            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(close_dialog), LPARAM(0));
+        }
     }
 }
 

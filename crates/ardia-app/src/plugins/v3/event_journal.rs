@@ -190,15 +190,17 @@ impl EventJournal {
         self.flush_until(Instant::now() + Duration::from_secs(30));
     }
 
-    pub fn flush_until(&self, deadline: Instant) {
+    pub fn flush_until(&self, deadline: Instant) -> bool {
         let tx = self.inner.lock().disk_tx.clone();
-        if let Some(tx) = tx {
-            let (done_tx, done_rx) = mpsc::channel();
-            if tx.send(DiskOp::Flush(done_tx)).is_ok() {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                let _ = done_rx.recv_timeout(wait);
-            }
+        let Some(tx) = tx else {
+            return true;
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        if tx.send(DiskOp::Flush(done_tx)).is_err() {
+            return true;
         }
+        let wait = deadline.saturating_duration_since(Instant::now());
+        done_rx.recv_timeout(wait).is_ok()
     }
 
     pub fn prime(&self, state: &Arc<BrowserState>) {

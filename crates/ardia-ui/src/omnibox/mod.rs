@@ -18,6 +18,7 @@ mod switch_in_this_window_tests;
 #[cfg(test)]
 mod switch_to_tab_tests;
 pub mod view;
+mod word_replacement;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak};
@@ -488,6 +489,7 @@ impl CommandPanel {
             TextInput::new("Search or enter address", cx)
                 .folding_pasted_lines()
                 .passing_idle_history()
+                .replacing_words_when_asked()
         }))
     }
 
@@ -807,7 +809,7 @@ impl CommandPanel {
         window: &WindowId,
         indexed: &IndexedState,
     ) -> Option<SearchScope> {
-        let engines = state.search_engines();
+        let engines = state.search_engines(&Self::profile_of(state, window));
         let hosts = self.tab_hosts(state, window);
         let keywords = keyword_providers(&self.providers);
         keyword_scope_with_hosts(
@@ -835,12 +837,10 @@ impl CommandPanel {
         let before = self.typed.clone();
         let next = self.input.read(cx).typed().to_owned();
         self.shown_rows_key = None;
-        let keyword = self
-            .pending_index
-            .take()
-            .and_then(|pending| pending.keyword)
-            .filter(|keyword| next.starts_with(&keyword.from))
-            .or_else(|| keyword_by_space(&before, &next));
+        let (keyword, mut spaces) = self
+            .waiting_keyword(&before, &next)
+            .unwrap_or_else(|| (keyword_by_space(&before, &next), Vec::new()));
+        spaces.extend(self.space_just_typed(&before, &next, edit, cx));
         if self.scope.is_none()
             && self.keyword_scopes
             && let Some(by_space) = keyword
@@ -851,7 +851,8 @@ impl CommandPanel {
                 self.typed = next;
                 self.edited = true;
                 self.defer_rows();
-                self.pending_index.get_or_insert_default().keyword = Some(by_space);
+                let pending = self.pending_index.get_or_insert_default();
+                (pending.keyword, pending.spaces) = (Some(by_space), spaces);
                 return;
             };
             if let Some(scope) = self.space_scope(&by_space.keyword, state, window, &indexed) {
@@ -863,11 +864,13 @@ impl CommandPanel {
                 self.input.update(cx, |input, cx| {
                     input.set_text(self.typed.clone(), false, cx)
                 });
+                self.replace_words_at(&spaces, self.scope_from.len(), cx);
                 self.rebuild(state, window, true, now, cx);
                 return;
             }
         }
         self.typed = next;
+        self.replace_words_at(&spaces, 0, cx);
         self.edited = true;
         self.split_from = state
             .active_tab(window.as_str())
@@ -923,7 +926,7 @@ impl CommandPanel {
                 result.items.first(),
                 Some(Suggestion::Page { .. } | Suggestion::Search { .. })
             ) {
-            let engines = state.search_engines();
+            let engines = state.search_engines(&Self::profile_of(state, window));
             let hosts = self.tab_hosts(state, window);
             let keywords = keyword_providers(&self.providers);
             let sources = ScopeSources {
@@ -1061,12 +1064,8 @@ impl CommandPanel {
         index: &Arc<SuggestionIndex>,
     ) -> SuggestionResult {
         let profile = Self::profile_of(state, window);
-        let default_engine = state.default_search_engine();
-        let scoped_engine = self
-            .scope
-            .as_ref()
-            .and_then(|scope| scope.engine_id.as_ref())
-            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id));
+        let default_engine = state.default_search_engine(&profile);
+        let scoped_engine = provider_queries::scoped_engine(state, &profile, self.scope.as_ref());
         let bangs = Bangs::bundled_for(&self.typed)
             .map(|bangs| bangs.with_custom(&state.settings.custom_search_engines));
         let active = state.shown_page(window.as_str());
@@ -1607,12 +1606,13 @@ impl CommandPanel {
         let held = held_key(&self.result.items, self.selected_index(), &self.typed);
         self.rebuild(state, window, self.prevent_inline, now, cx);
         self.follow_held(held, cx);
-        self.provider_enter_outcome(state, cx)
+        self.provider_enter_outcome(state, window, cx)
     }
 
     fn provider_enter_outcome(
         &mut self,
         state: &BrowserState,
+        window: &WindowId,
         cx: &mut gpui::App,
     ) -> Option<Outcome> {
         let mut wait = self.provider_enter.take()?;
@@ -1629,7 +1629,7 @@ impl CommandPanel {
             "omnibox_provider_enter_answers",
             1,
         );
-        let engine = state.default_search_engine();
+        let engine = provider_queries::window_search_engine(state, window);
         Some(self.choose(Some(0), wait.disposition, &engine, cx))
     }
 
@@ -1692,12 +1692,8 @@ impl CommandPanel {
         {
             return None;
         }
-        let engine = self
-            .scope
-            .as_ref()
-            .and_then(|s| s.engine_id.as_ref())
-            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id))
-            .unwrap_or_else(|| state.default_search_engine());
+        let engine = provider_queries::scoped_engine(state, &profile, self.scope.as_ref())
+            .unwrap_or_else(|| state.default_search_engine(&profile));
         let request = engine.suggest_request(query)?;
         Some((profile, request, self.remote_key()))
     }

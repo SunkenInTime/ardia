@@ -30,6 +30,7 @@ impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
     const SHOW_ONBOARDING_INTRO: bool = true;
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
+    const QUIT_QUESTIONS_ARE_APP_WIDE: bool = true;
 
     fn install_identity(_: &mut App) {}
 
@@ -204,7 +205,8 @@ impl Shell {
     ) {
         use ardia_engine::macos::dialogs::Alert;
         let question = DownloadsQuestion::new(count, true);
-        let parent = cx.active_window().and_then(|handle| {
+        let active = cx.active_window();
+        let parent = active.and_then(|handle| {
             handle
                 .update(cx, |_, window, _| {
                     crate::host_window::backend::sheet_parent(window)
@@ -220,9 +222,12 @@ impl Shell {
         )
         .dismissable_as(&crate::close_warnings::quit_question_tag(attempt))
         .show(parent.as_ref());
+        let asking = self.quit_asks_in(active.filter(|_| parent.is_some()));
         let coordinator = self.coordinator.clone();
         self.coordinator.spawn(async move {
-            match reply.await {
+            let answer = reply.await;
+            drop(asking);
+            match answer {
                 Ok(response) if response.dismissed => {
                     ardia_telemetry::counts::count("quit_questions_dismissed");
                     log::info!("the downloads question closed because its quit ended");

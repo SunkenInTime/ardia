@@ -76,6 +76,33 @@ fn assert_only_covers(
 }
 
 #[test]
+fn ordinary_frames_and_two_blurred_edges_keep_their_opaque_runs_inline() {
+    use crate::fast::frame_blur::{contains, opaque_runs};
+
+    for count in 0..=5 {
+        let mut scene = edges(0., 0., 1.);
+        for _ in 0..count {
+            for quad in blur(sp(0., 0., 48., 64.), 16., 0., 1.) {
+                scene.insert_primitive(quad);
+            }
+        }
+        scene.finish();
+        let runs = opaque_runs(&scene, contains(&scene));
+        assert_eq!(runs.len(), count + 1);
+        assert_eq!(runs[0], 0..2);
+        assert!(
+            runs.iter()
+                .skip(1)
+                .cloned()
+                .eq((2..2 + count as u32).map(|i| i..i + 1))
+        );
+        if count <= 2 {
+            assert!(!runs.spilled());
+        }
+    }
+}
+
+#[test]
 fn a_frame_blur_softens_only_the_active_edges() {
     let Some(mut harness) = harness() else {
         return;

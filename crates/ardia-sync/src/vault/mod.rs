@@ -1,5 +1,5 @@
 mod blobs;
-mod contents;
+pub(crate) mod contents;
 mod parts;
 pub(crate) mod rejected;
 #[cfg(unix)]

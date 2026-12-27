@@ -7,6 +7,7 @@ pub type SessionKey = super::chromium_secrets::Key;
 
 const SIGNATURE: u32 = 0x5353_4E53;
 const MARKER: u8 = 255;
+const OPERA_MARKER: u8 = 252;
 const GROUP_COLORS: [&str; 9] = [
     "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",
 ];
@@ -88,6 +89,10 @@ pub fn needs_key(profile: &Path) -> bool {
     !files.iter().any(|f| !f.encrypted && is_complete(&f.path))
 }
 
+fn is_marker(record: &[u8]) -> bool {
+    matches!(record, [MARKER | OPERA_MARKER])
+}
+
 pub fn is_complete(path: &Path) -> bool {
     let Ok(data) = crate::read_regular(path, crate::PROFILE_FILE_BYTES) else {
         return false;
@@ -103,7 +108,7 @@ pub fn is_complete(path: &Path) -> bool {
                 let Some(body) = reader.take(size as usize) else {
                     break;
                 };
-                if size == 1 && body[0] == MARKER {
+                if is_marker(body) {
                     return true;
                 }
             }
@@ -152,7 +157,7 @@ pub fn parse(data: &[u8], key: Option<&SessionKey>) -> Result<OpenTabs, String> 
                 let Some(body) = reader.take(size as usize) else {
                     break;
                 };
-                if body[0] == MARKER && size == 1 {
+                if is_marker(body) {
                     saw_marker = true;
                 }
                 state.apply(body[0], &body[1..]);
@@ -170,7 +175,7 @@ pub fn parse(data: &[u8], key: Option<&SessionKey>) -> Result<OpenTabs, String> 
                 let Some(plain) = decrypt(blob, key).filter(|p| !p.is_empty()) else {
                     break;
                 };
-                if plain[0] == MARKER && plain.len() == 1 {
+                if is_marker(&plain) {
                     saw_marker = true;
                 }
                 state.apply(plain[0], &plain[1..]);
@@ -578,6 +583,39 @@ mod tests {
         assert!(parse(&header, None).is_err());
         let tabs = load(&support("Google/Chrome/Default"), None).unwrap();
         assert_eq!(tabs.tabs.len(), 5);
+    }
+
+    #[test]
+    fn a_real_opera_session_ends_with_operas_own_marker() {
+        use crate::chromium_secrets::{Key, keyring_key, tests::cbc_sealed};
+
+        let path = crate::fixture("misc/opera-142-session");
+        let real = std::fs::read(&path).unwrap();
+        let shown =
+            |found: OpenTabs| -> Vec<String> { found.tabs.into_iter().map(|t| t.url).collect() };
+        let open = ["a", "b"].map(|page| format!("http://127.0.0.1:8099/{page}.html"));
+        assert!(is_complete(&path));
+        assert_eq!(shown(parse(&real, None).unwrap()), open);
+        let (unfinished, marker) = real.split_at(real.len() - 3);
+        assert_eq!(marker, [1, 0, OPERA_MARKER]);
+        assert!(parse(unfinished, None).is_err());
+
+        let key = keyring_key(Some(b"opera"));
+        let Key::Keyring(Some(bytes)) = &key else {
+            panic!("a keyring key")
+        };
+        let sealed = |clear: &[u8]| {
+            let mut reader = Bytes::new(&clear[8..]);
+            let mut out = [&SIGNATURE.to_le_bytes()[..], &5u32.to_le_bytes()].concat();
+            while let Some(size) = reader.u16() {
+                let blob = cbc_sealed(b"v11", bytes, reader.take(size as usize).unwrap());
+                out.extend((blob.len() as u32).to_le_bytes());
+                out.extend(blob);
+            }
+            out
+        };
+        assert_eq!(shown(parse(&sealed(&real), Some(&key)).unwrap()), open);
+        assert!(parse(&sealed(unfinished), Some(&key)).is_err());
     }
 
     #[test]

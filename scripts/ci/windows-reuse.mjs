@@ -1,9 +1,9 @@
 import { existsSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { earlierRuns as earlierRunsOf, jobFingerprints, lookUp, newest, notice, orRunEverything, passed, queryFor, saveOutputs } from "./check-reuse.mjs";
+import { earlierRuns as earlierRunsOf, jobFingerprints, lookUp, notice, orRunEverything, queryFor, reusableJobs, saveOutputs } from "./check-reuse.mjs";
 export { MAX_AGE_MS } from "./check-reuse.mjs";
 
-const SOURCE = { workflow: "Windows", scopeJob: "identity", title: "Windows job scopes" };
+const SOURCE = { workflow: "Windows", workflowPath: ".github/workflows/windows.yml", scopeJob: "identity", title: "Windows job scopes" };
 
 const X64 = ["full", "package_build", "version"];
 const ARM64 = ["arm64_build", "full", "version"];
@@ -27,15 +27,11 @@ const withoutPart = (name) => name.replace(/, part [^)]*\)$/, ")");
 export const checksOf = ({ check, parts }) => parts?.map((part) => check.replace(/\)$/, `, part ${part})`)) ?? [check];
 
 export function reuse({ runs, scope }) {
-  const wanted = fingerprints(scope);
-  const green = {};
-  for (const [job, { check }] of Object.entries(JOBS)) {
-    const run = newest(runs, (name) => withoutPart(name) === check);
-    if (run && passed(run, checksOf(JOBS[job])) && wanted[job] && run.scopes[job] === wanted[job]) green[job] = run;
-  }
-  const tested = (job) => Boolean(green[job] && green[JOBS[job].build] && passed(green[job], checksOf(JOBS[JOBS[job].build])));
-  const testsOf = (build) => Object.keys(JOBS).filter((job) => JOBS[job].build === build && (!JOBS[job].fullOnly || scope.full === "true"));
-  const reusable = Object.keys(JOBS).filter((job) => (JOBS[job].build ? tested(job) : green[job] && testsOf(job).every(tested)));
+  const reusable = reusableJobs({
+    jobs: JOBS, runs, wanted: fingerprints(scope), checksOf,
+    covers: ({ check }, name) => withoutPart(name) === check,
+    planned: ({ fullOnly }) => !fullOnly || scope.full === "true",
+  });
   return Object.fromEntries(reusable.map((job) => [`reuse_${job}`, "true"]));
 }
 

@@ -39,6 +39,12 @@ namespace content {
 class WebContents;
 }
 
+namespace ardiacore {
+
+void ForgetTabShownByHost(content::WebContents* contents);
+
+}
+
 namespace ardia::desktop {
 
 inline constexpr char kDesktopOfferedPrefix[] = "ardiacore:";
@@ -186,6 +192,10 @@ class DesktopHostCore {
   bool HandleBrowserCreated(BrowserWindowInterface* browser,
                             TabStripModelObserver* observer);
   void HandleBrowserClosed(BrowserWindowInterface* browser);
+  void ReleaseTabsInApp(
+      TabStripModel* model,
+      base::RepeatingCallback<void(content::WebContents*, const std::string&)>
+          let_go);
   void HandleTabRemoved(
       Browser* browser,
       const TabStripModelChange::Remove& remove,

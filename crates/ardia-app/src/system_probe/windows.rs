@@ -1,5 +1,6 @@
 use crate::system_probe::windows_login::{
-    windows_run_command, windows_run_value_matches, windows_startup_approved_disabled,
+    windows_browser_registered, windows_run_command, windows_run_value_matches,
+    windows_startup_approved_disabled,
 };
 use crate::system_probe::{LoginItem, is_login_item_isolated};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
@@ -10,13 +11,21 @@ use windows_sys::Win32::System::Registry::{
 };
 
 pub use crate::platform::browser_settings::{
-    SETTINGS_CAN_CHANGE_SYSTEM, app_version, is_default_browser, make_default_browser,
+    app_version, is_default_browser, make_default_browser,
 };
 
 const WINDOWS_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const WINDOWS_STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const WINDOWS_RUN_VALUE: &str = "Ardia";
+
+pub fn settings_can_change_system() -> bool {
+    !is_login_item_isolated() && (cfg!(test) || this_browser_registered(query_string))
+}
+
+fn this_browser_registered(read: impl Fn(&str, &str) -> Option<String>) -> bool {
+    current_exe_string().is_some_and(|exe| windows_browser_registered(&exe, read))
+}
 
 pub fn login_item_supported() -> bool {
     true
@@ -73,9 +82,9 @@ fn create_key(subkey: &str, access: u32) -> Result<RegKey, u32> {
     }
 }
 
-fn query_run_value() -> Option<String> {
-    let key = open_key(WINDOWS_RUN_KEY, KEY_QUERY_VALUE).ok()?;
-    let name = wide(WINDOWS_RUN_VALUE);
+fn query_string(subkey: &str, value: &str) -> Option<String> {
+    let key = open_key(subkey, KEY_QUERY_VALUE).ok()?;
+    let name = wide(value);
     let mut kind: REG_VALUE_TYPE = 0;
     let mut byte_len: u32 = 0;
     let probe = unsafe {
@@ -154,7 +163,7 @@ pub fn login_item() -> LoginItem {
     if windows_run_command(&exe).is_none() {
         return LoginItem::NotFound;
     }
-    let Some(stored) = query_run_value() else {
+    let Some(stored) = query_string(WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE) else {
         return LoginItem::NotRegistered;
     };
     if !windows_run_value_matches(&stored, &exe) {
@@ -223,4 +232,40 @@ pub fn set_open_at_login(on: bool) -> bool {
         return false;
     }
     true
+}
+
+#[test]
+fn settings_reads_the_installed_browser_and_its_unnamed_open_command() {
+    use crate::system_probe::windows_login::installed_browser_values;
+    use windows_registry::CURRENT_USER;
+
+    struct Scratch(String);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    let root = Scratch(format!(r"Software\ArdiaTest-{}", uuid::Uuid::new_v4()));
+    let read = |key: &str, name: &str| query_string(&format!(r"{}\{key}", root.0), name);
+    assert!(!this_browser_registered(read));
+    let exe = current_exe_string().unwrap();
+    let mut command = None;
+    for (key, name, value) in installed_browser_values(&exe) {
+        let entry = CURRENT_USER
+            .options()
+            .create()
+            .write()
+            .volatile()
+            .open(format!(r"{}\{key}", root.0))
+            .unwrap();
+        entry.set_string(&name, value).unwrap();
+        if name.is_empty() {
+            command = Some(entry);
+        }
+    }
+    assert!(this_browser_registered(read));
+    command.unwrap().set_u32("", 1).unwrap();
+    assert!(!this_browser_registered(read));
 }

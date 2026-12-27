@@ -19,6 +19,7 @@
   "general.autoUpdate": ["update", "install", "sparkle", "check for updates automatically", "automatic updates"],
   "general.updateChannel": ["nightly", "stable", "beta"],
   "general.version": ["version", "update", "about", "check for updates now", "engine", "ardiacore", "chromium", "drm", "netflix", "disney", "github", "open source", "gpl", "license", "source code", "credits", "legal", "licenses", "check for updates", "chromium version", "widevine"],
+  "general.secureDns": ["dns over https", "doh", "custom dns", "provider", "encrypted", "cloudflare", "google", "quad9", "nextdns"],
   "general.shareDiagnostics": ["telemetry", "analytics", "diagnostics", "crash", "share anonymous crash reports and usage stats"],
   "general.crashDetails": ["telemetry", "data collection", "analytics", "usage data", "what's sent", "install id", "identity", "reset id", "avatar", "anonymous name", "your anonymous id", "view my data", "local copy", "export", "download my data", "telemetry log", "diagnostics", "events", "the last 7 days", "whats sent", "anonymous id", "logs", "privacy"],
   "general.importBrowser": ["migrate", "switch", "transfer", "import from another browser", "setup code", "demo", "ardia.dev", "preset", "arc", "layout", "apply a setup code"],

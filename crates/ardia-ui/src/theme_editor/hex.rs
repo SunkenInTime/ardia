@@ -57,7 +57,7 @@ pub struct HexField {
 impl HexField {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
-            TextInput::new(HEX_PLACEHOLDER, cx)
+            TextInput::exact(HEX_PLACEHOLDER, cx)
                 .labelled(HEX_LABEL)
                 .accepting(hex_draft)
         });

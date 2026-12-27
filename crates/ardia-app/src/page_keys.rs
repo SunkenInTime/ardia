@@ -234,6 +234,7 @@ pub fn watch(owner: isize, window: AnyWindowHandle, cx: AsyncApp) {
         keys.sync_hook();
     });
     ardia_ui::keybindings::page_keyboard::set_page_keyboard_owner(focused_page_window);
+    ardia_ui::keybindings::page_keyboard::set_page_keyboard_taker(take_keyboard_from_page);
 }
 
 fn watched_by(owner: isize) -> Option<(AnyWindowHandle, AsyncApp)> {
@@ -262,7 +263,7 @@ pub fn watches(window: AnyWindowHandle) -> bool {
     PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.window == window))
 }
 
-pub(crate) fn take_keyboard_from_page(window: AnyWindowHandle) {
+fn take_keyboard_from_page(window: AnyWindowHandle) {
     let keyboard = KEYBOARD.get();
     let Some(owner) = hosted_page_owner((keyboard.holder)()) else {
         return;
@@ -839,6 +840,7 @@ mod tests {
     fn taking_the_keyboard_for_find_only_moves_it_from_this_windows_page(
         cx: &mut gpui::TestAppContext,
     ) {
+        use ardia_ui::keybindings::page_keyboard::take_from_page;
         let handle = browser(cx);
         let ardia = hosted();
         let other = hosted();
@@ -846,11 +848,11 @@ mod tests {
         keyboard_moves(true);
         for page in [ardia.page, ardia.page_window] {
             FAKE_FOCUS.set(page as isize);
-            take_keyboard_from_page(handle);
+            take_from_page(handle);
             assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
         }
         FAKE_FOCUS.set(other.page as isize);
-        take_keyboard_from_page(handle);
+        take_from_page(handle);
         assert_eq!(FAKE_FOCUS.get(), other.page as isize);
         forget(handle);
     }

@@ -13,7 +13,7 @@ use gpui::{
     ParentElement, Pixels, SharedString, Styled, Window, canvas, div, prelude::*, relative,
 };
 
-use super::page_cuts::holes_by_tab;
+use super::page_cuts::{holes_by_tab, shade_id};
 use crate::look::Palette;
 use crate::primitives::controls::spinner;
 use crate::primitives::{favicon::render_favicon, tokens::space};
@@ -39,7 +39,7 @@ impl PageSlots {
     pub(crate) fn collect(
         host: &Arc<dyn crate::UiHost>,
         id: &WindowId,
-        window: &Window,
+        window: &mut Window,
         cx: &mut App,
     ) -> Option<Self> {
         if !host.tracks_page_slots() {
@@ -49,6 +49,7 @@ impl PageSlots {
         let taken = slots.clone();
         let window_id = window.window_handle().window_id();
         OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.0)));
+        super::page_cuts::begin(id, window);
         if window.frame_on_screen().is_some() {
             let drawn = Rc::clone(&slots.0);
             super::page_cuts::hold_while_closing(host, id, window, move || {
@@ -123,13 +124,6 @@ fn page_shades(measured: &Measured) -> Vec<ForeignWindowShade> {
     shades
 }
 
-fn shade_id(tab: &TabId) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    tab.hash(&mut hasher);
-    hasher.finish()
-}
-
 pub fn page_shade(opacity: f32) -> impl IntoElement {
     let pane = crate::window::panes::drawing_pane();
     let parts = crate::window::parts::enclosing_parts();
@@ -138,6 +132,7 @@ pub fn page_shade(opacity: f32) -> impl IntoElement {
             if opacity.is_nan() || opacity <= 0.0 {
                 return;
             }
+            super::page_cuts::draw_with_the_window(window, pane, &parts);
             let window_id = window.window_handle().window_id();
             let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
             else {
@@ -203,13 +198,14 @@ fn record_drawn_hole(
     pane: Option<gpui::EntityId>,
     parts: &[gpui::EntityId],
 ) {
+    if !has_area(bounds) {
+        return;
+    }
+    super::page_cuts::draw_with_the_window(window, pane, parts);
     let window_id = window.window_handle().window_id();
     let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
         return;
     };
-    if !has_area(bounds) {
-        return;
-    }
     let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
     let visible = drawn.bounds.intersect(&drawn.content_mask.bounds);
     let scale = window.scale_factor();
@@ -575,6 +571,7 @@ impl gpui::Element for PageHoleCover {
             open.get(&window_id)
                 .map(|measured| measured.borrow().frames.len())
         });
+        super::page_cuts::draw_with_the_window(window, self.pane, &self.parts);
         if self.below.is_some() {
             let pane = self.pane;
             let parts = self.parts.clone();
@@ -2411,6 +2408,70 @@ mod tests {
             }),
             "the sheet's scrim covers {page:?}: {holes:?}"
         );
+    }
+
+    #[gpui::test]
+    fn a_question_and_a_sheet_keep_their_holes_however_the_window_behind_them_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::msg::Msg;
+        cx.update(crate::alert::install_prompt_builder);
+        let browser = slotted_browser(cx);
+        let page = browser.host.measured_page_slots()[0].1;
+        let bytes = std::cell::Cell::new(1.0);
+        let received = || {
+            bytes.set(bytes.get() * 2.0);
+            let row = serde_json::json!({
+                "id": "d1",
+                "url": "https://files.test/big.zip",
+                "filename": "big.zip",
+                "state": "downloading",
+                "received": bytes.get(),
+                "total": 1.0e6,
+            });
+            let download = Box::new(serde_json::from_value(row).expect("a download"));
+            ardia_state::Action::UpsertDownload { download }
+        };
+        browser.act(cx, received());
+        let covered = |cx: &mut gpui::TestAppContext, what: &str| {
+            for change in ["none", "progress", "itself", "woken", "progress", "woken"] {
+                match change {
+                    "itself" => browser.update(cx, |_, _, cx| cx.notify()),
+                    "woken" => {
+                        cx.update(|cx| crate::window::root_wake::wake(browser.window.as_str(), cx))
+                    }
+                    "progress" => browser.act(cx, received()),
+                    _ => {}
+                }
+                cx.run_until_parked();
+                let holes = browser.host.measured_page_holes();
+                assert!(
+                    holes.iter().any(|hole| {
+                        hole.frame.x <= page.x
+                            && hole.frame.y <= page.y
+                            && hole.frame.x + hole.frame.width >= page.x + page.width
+                            && hole.frame.y + hole.frame.height >= page.y + page.height
+                    }),
+                    "{what} is behind the page after a change ({change}): {holes:?}"
+                );
+            }
+        };
+        let answer = browser.update(cx, |_, window, cx| {
+            let answers = ["Close", "Cancel"];
+            window.prompt(gpui::PromptLevel::Info, "Close 2 tabs?", None, &answers, cx)
+        });
+        cx.run_until_parked();
+        covered(cx, "the question");
+        browser.keys(cx, "escape");
+        cx.run_until_parked();
+        drop(answer);
+        assert!(browser.host.measured_page_holes().is_empty(), "answered");
+        browser.update(cx, |view, window, cx| {
+            let create = crate::profiles::layer::PeopleMsg::CreateProfile;
+            view.handle(Msg::People(create), window, cx);
+        });
+        cx.run_until_parked();
+        covered(cx, "the sheet");
     }
 
     #[gpui::test]

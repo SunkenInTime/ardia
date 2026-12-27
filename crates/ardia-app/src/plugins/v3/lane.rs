@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -31,10 +30,17 @@ impl Pending {
 }
 
 #[derive(Default)]
+enum Door {
+    #[default]
+    Idle,
+    Open(Sender<Job>),
+    Stopped,
+}
+
+#[derive(Default)]
 pub struct Lane {
-    sender: Mutex<Option<Sender<Job>>>,
+    door: Mutex<Door>,
     pending: Arc<Pending>,
-    stopped: AtomicBool,
 }
 
 fn run(jobs: &Receiver<Job>, pending: &Pending) {
@@ -52,11 +58,8 @@ impl Lane {
     }
 
     pub fn push(&self, job: Job) -> bool {
-        if self.stopped.load(Ordering::Acquire) {
-            return false;
-        }
-        let mut sender = self.sender.lock();
-        if sender.is_none() {
+        let mut door = self.door.lock();
+        if matches!(*door, Door::Idle) {
             let (send, jobs) = std::sync::mpsc::channel::<Job>();
             let pending = Arc::clone(&self.pending);
             let started = crate::counted::thread_under(
@@ -67,10 +70,13 @@ impl Lane {
             if started.is_err() {
                 return false;
             }
-            *sender = Some(send);
+            *door = Door::Open(send);
         }
+        let Door::Open(sender) = &*door else {
+            return false;
+        };
         *self.pending.count.lock() += 1;
-        let sent = sender.as_ref().is_some_and(|send| send.send(job).is_ok());
+        let sent = sender.send(job).is_ok();
         if !sent {
             self.pending.finish();
         }
@@ -94,8 +100,7 @@ impl Lane {
     }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
-        self.sender.lock().take();
+        *self.door.lock() = Door::Stopped;
     }
 }
 

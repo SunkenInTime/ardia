@@ -6,7 +6,7 @@ mod memory_pressure;
 mod menu_sleep;
 mod power_reading;
 pub mod pressure_budget;
-mod typed_text;
+mod unsaved_work;
 mod woken;
 
 use std::collections::{HashMap, HashSet};

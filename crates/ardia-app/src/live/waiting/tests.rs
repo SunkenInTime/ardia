@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_engine::mock::MockCall;
 use ardia_engine::{EngineEvent, MediaAccess, PipKind, PipState};
@@ -12,6 +12,8 @@ use ardia_state::{Action, BrowserStore, NewTab, PageUpdate, TabId, WindowId};
 
 use crate::live::{Endpoints, LiveHub, MainWork, SecretStore, sources};
 use crate::tab_lifecycle::tests::World;
+
+mod unsaved_work;
 
 const ITEM: &str = "bitbucket:1";
 

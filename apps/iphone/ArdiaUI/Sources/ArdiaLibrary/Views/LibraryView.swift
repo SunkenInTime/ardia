@@ -55,10 +55,12 @@ struct LibraryView: View {
         }
       }
       .onPreferenceChange(LibraryHasFilesKey.self) { hasFiles = $0 }
-      .confirmationDialog("Delete All Downloads?", isPresented: $confirmingDeleteDownloads, titleVisibility: .visible) {
-        Button("Delete All", role: .destructive, action: deleteAllDownloads)
-      } message: {
-        Text("The files are removed from this iPhone.")
+      .asks {
+        $0.confirmationDialog("Delete All Downloads?", isPresented: $confirmingDeleteDownloads, titleVisibility: .visible) {
+          Button("Delete All", role: .destructive, action: deleteAllDownloads)
+        } message: {
+          Text("The files are removed from this iPhone.")
+        }
       }
     }
     .onGeometryChange(for: CGFloat.self) { proxy in

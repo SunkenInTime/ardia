@@ -48,7 +48,7 @@ impl Drop for HandClock {
     }
 }
 
-type Shown = (BackdropLayerSpec, BackdropGradients);
+pub(super) type Shown = (BackdropLayerSpec, BackdropGradients);
 
 struct Held {
     position: f32,
@@ -56,7 +56,11 @@ struct Held {
     shown: Shown,
 }
 
-fn gradient_theme(first: [f32; 3], second: [f32; 3], mode: &str) -> Arc<ardia_theme::ProfileTheme> {
+pub(super) fn gradient_theme(
+    first: [f32; 3],
+    second: [f32; 3],
+    mode: &str,
+) -> Arc<ardia_theme::ProfileTheme> {
     let colour = |[r, g, b]: [f32; 3]| serde_json::json!({"a": 1, "r": r, "g": g, "b": b});
     Arc::new(
         serde_json::from_value(serde_json::json!({
@@ -70,7 +74,7 @@ fn gradient_theme(first: [f32; 3], second: [f32; 3], mode: &str) -> Arc<ardia_th
     )
 }
 
-fn theme_profile(
+pub(super) fn theme_profile(
     browser: &Browser,
     cx: &mut TestAppContext,
     profile: &ProfileId,
@@ -144,7 +148,7 @@ fn settle(browser: &Browser, cx: &mut TestAppContext) {
     }
 }
 
-fn shown(browser: &Browser, cx: &mut TestAppContext) -> Shown {
+pub(super) fn shown(browser: &Browser, cx: &mut TestAppContext) -> Shown {
     browser.view(cx, |view| {
         (
             *view.backdrop.shown().expect("a backdrop on screen"),

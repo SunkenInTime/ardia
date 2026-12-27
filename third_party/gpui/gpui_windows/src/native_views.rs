@@ -28,7 +28,7 @@ type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 type KeyDownBeforeCallback = Box<dyn FnMut(KeyDownEvent) -> bool>;
 
-const NATIVE_VIEW_HOST_CLASS_NAME: PCWSTR = w!("Zed::NativeViewHost");
+pub(crate) const NATIVE_VIEW_HOST_CLASS_NAME: PCWSTR = w!("Zed::NativeViewHost");
 
 struct AttachedView {
     id: NativeViewId,
@@ -541,7 +541,7 @@ fn apply_placement(container: HWND, view: HWND, placement: Option<NativeViewPlac
     }
 }
 
-fn module_instance() -> HINSTANCE {
+pub(crate) fn module_instance() -> HINSTANCE {
     let mut module = HMODULE::default();
     let address = register_native_view_host_class as *const () as *const u16;
     unsafe {
@@ -556,7 +556,7 @@ fn module_instance() -> HINSTANCE {
     module.into()
 }
 
-fn register_native_view_host_class() {
+pub(crate) fn register_native_view_host_class() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let class = WNDCLASSW {

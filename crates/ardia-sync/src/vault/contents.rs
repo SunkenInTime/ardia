@@ -3,11 +3,15 @@ use std::path::Path;
 
 use ardia_state::sync_engine::sync_core::is_tag;
 
-pub fn has_sync_data(folder: &Path) -> io::Result<bool> {
+pub(crate) fn nothing_there(problem: &io::Error) -> bool {
     use io::ErrorKind::{NotADirectory, NotFound};
+    matches!(problem.kind(), NotFound | NotADirectory)
+}
+
+pub fn has_sync_data(folder: &Path) -> io::Result<bool> {
     match std::fs::read_dir(folder) {
         Ok(entries) => any_sync_data(entries),
-        Err(problem) if matches!(problem.kind(), NotFound | NotADirectory) => Ok(false),
+        Err(problem) if nothing_there(&problem) => Ok(false),
         Err(problem) => Err(problem),
     }
 }

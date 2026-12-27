@@ -6,6 +6,7 @@
 //   scripts/agent/build-folders --tidy <target-dir>
 //   scripts/agent/build-folders --old-versions <target-dir>
 //   scripts/agent/build-folders --reclaim [--idle-hours <n>]
+//   scripts/agent/build-folders --warm-check
 //   scripts/agent/build-folders -h | --help
 //
 // With no command it lists ~/ardia/target/agent-run-* (scripts/agent/run --host) and ~/ardia-remote/target/*, and
@@ -39,11 +40,15 @@
 //            it to .reclaiming-*. A moved folder is never put back: this or a later reclaim deletes it, when that record
 //            names it and nothing uses it. warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that
 //            off, and --install-launchd keeps the setting.
+// --warm-check  deletes ~/ardia/target/agent-run-warm-check, which scripts/agent/run --warm keeps, when it is over
+//            ARDIA_WARM_CHECK_MAX_GB (default 15), unused for 24 h, or on a volume with less than ARDIA_WARM_CHECK_FREE_GB
+//            (default 40) free. It goes the way --reclaim deletes a folder, with the same marker, locks and records, and
+//            stays while it is in use. Every scripts/agent/run --host runs this, so it needs no LaunchAgent.
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, openPaths, pruneIncremental, pruneStaleObjects, TIDY_LSOF_TIMEOUT_MS, tidyTarget, withIdleTarget } from "./build-folders-lib.mjs";
 import { KEEP_HOURS, mayPruneVersions, oldVersions, ownCrates, pruneOldVersions } from "./old-versions.mjs";
-import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
+import { capWarmCheck, idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 
 const self = fileURLToPath(import.meta.url);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -88,6 +93,7 @@ function runCli(argv) {
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-h" || argv[i] === "--help") command = "help";
     else if (argv[i] === "--reclaim") command = "reclaim";
+    else if (argv[i] === "--warm-check") command = "warm-check";
     else if (argv[i] === "--json") json = true;
     else if (["--prune", "--tidy", "--old-versions", "--idle-hours"].includes(argv[i]) && argv[i + 1] !== undefined) {
       if (argv[i] === "--idle-hours") idleHours = Number((limit = argv[++i]));
@@ -128,6 +134,10 @@ function runCli(argv) {
     const sizes = old.length ? measureBlocks(old.map((version) => version.dir)) : null;
     old.forEach((version, index) => console.log(`${(sizes ? formatGiB(sizes.roots[index].unique) : "?").padStart(10)}  ${version.kind}  ${version.dir}`));
     console.log(`${old.length} old version(s) not used for ${KEEP_HOURS} h${sizes ? `, together ${formatGiB(sizes.together.unique)}` : ""}; nothing deleted`);
+    return 0;
+  }
+  if (command === "warm-check") {
+    capWarmCheck();
     return 0;
   }
   if (command === "reclaim") {

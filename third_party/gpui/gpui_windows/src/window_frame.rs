@@ -336,6 +336,28 @@ mod tests {
     }
 
     #[test]
+    fn the_border_around_an_app_window_is_the_resize_frame_on_every_side_but_the_top() {
+        let window = app_window();
+        let (mut outer, mut client) = (RECT::default(), RECT::default());
+        unsafe { GetWindowRect(window.0, &mut outer) }.expect("the window's rect");
+        unsafe { GetClientRect(window.0, &mut client) }.expect("the client rect");
+        let dpi = unsafe { GetDpiForWindow(window.0) };
+        let metric = |index| unsafe { GetSystemMetricsForDpi(index, dpi) };
+        let padding = metric(SM_CXPADDEDBORDER);
+        assert_eq!(
+            (
+                (outer.right - outer.left) - (client.right - client.left),
+                (outer.bottom - outer.top) - (client.bottom - client.top),
+            ),
+            (
+                2 * (metric(SM_CXSIZEFRAME) + padding),
+                metric(SM_CYSIZEFRAME) + padding
+            ),
+            "Host::AppFrame in the Windows engine takes the same border off"
+        );
+    }
+
+    #[test]
     fn choosing_the_same_chrome_appearance_again_reports_no_change() {
         choose_chrome_appearance(Some(WindowAppearance::Dark));
         assert!(!choose_chrome_appearance(Some(

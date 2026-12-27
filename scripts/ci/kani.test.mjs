@@ -235,10 +235,12 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   assert.equal(workflow.env.KANI_VERSION, readRegistry().kani);
   assert.ok(workflow.on.schedule.length, "every suite runs on a schedule");
   const planCheckouts = workflow.jobs.plan.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
-  assert.equal(planCheckouts.length, 2, "plan uses sparse checkout on pull_request and full checkout on schedule/dispatch");
-  const prCheckout = planCheckouts.find((step) => step.if === "github.event_name == 'pull_request'");
+  assert.equal(planCheckouts.length, 3, "plan uses sparse checkout on pull_request, full checkout on schedule/dispatch, and the default branch's reuse scripts on pull_request");
+  const [prCheckout, reuseCheckout] = planCheckouts.filter((step) => step.if === "github.event_name == 'pull_request'");
   const fullCheckout = planCheckouts.find((step) => step.if === "github.event_name != 'pull_request'");
-  assert.ok(prCheckout && fullCheckout);
+  assert.ok(prCheckout && fullCheckout && reuseCheckout);
+  assert.deepEqual([prCheckout.with.ref, prCheckout.with.path], [undefined, undefined]);
+  assert.deepEqual([reuseCheckout.with.ref, reuseCheckout.with.path], ["${{ github.event.repository.default_branch }}", "default-branch"]);
   assert.equal(prCheckout.with["fetch-depth"], 2);
   assert.equal(prCheckout.with.filter, "blob:none");
   assert.equal(prCheckout.with["sparse-checkout-cone-mode"], false);
@@ -252,9 +254,6 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
     "/packages/core-rs/",
     "/third_party/gpui/",
     "/scripts/ci/kani*",
-    "/scripts/ci/check-reuse.mjs",
-    "/scripts/ci/gpui-reuse.mjs",
-    "/scripts/ci/matrix-reuse.mjs",
     "/scripts/lib/cargo-path.sh",
     "/.github/workflows/kani.yml",
   ]);
@@ -347,6 +346,7 @@ test("each suite builds one command, and only its own scope", () => {
   assert.equal(byName.get("state").jobs, 4);
   assert.equal(byName.get("desktop-transitions").jobs, 4);
   assert.equal(byName.get("sync-core").jobs, 4);
+  assert.equal(byName.get("engine-ipc").jobs, 4);
   assert.equal(byName.get("profile").jobs, 2);
 });
 

@@ -555,11 +555,10 @@ fn the_outline_springs_to_the_block_unless_motion_is_reduced(cx: &mut TestAppCon
 
 #[test]
 fn the_block_hint_names_the_key_that_resizes_the_block() {
-    use crate::window::capture::capture_block_hint_on;
-    use ardia_state::shortcuts::Platform;
-    assert!(capture_block_hint_on(Platform::Mac).contains("\u{2318}-scroll"));
+    use crate::platform_copy::{Platform, capture_block_hint};
+    assert!(capture_block_hint(Platform::Mac).contains("\u{2318}-scroll"));
     for platform in [Platform::Linux, Platform::Windows] {
-        let hint = capture_block_hint_on(platform);
+        let hint = capture_block_hint(platform);
         assert!(
             hint.contains("Ctrl-scroll") && !hint.contains('\u{2318}'),
             "{platform:?}"

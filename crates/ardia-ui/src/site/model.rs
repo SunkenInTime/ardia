@@ -554,12 +554,7 @@ pub struct SitePermission {
     pub title: &'static str,
     pub icon: &'static str,
     pub badge: &'static str,
-    pub choices: &'static [SettingValue],
 }
-
-const ASK_ALLOW_BLOCK: &[SettingValue] =
-    &[SettingValue::Ask, SettingValue::Allow, SettingValue::Block];
-const ALLOW_BLOCK: &[SettingValue] = &[SettingValue::Allow, SettingValue::Block];
 
 pub const SITE_PERMISSIONS: [SitePermission; 7] = [
     SitePermission {
@@ -567,49 +562,42 @@ pub const SITE_PERMISSIONS: [SitePermission; 7] = [
         title: "Camera",
         icon: "video",
         badge: "video.fill",
-        choices: ASK_ALLOW_BLOCK,
     },
     SitePermission {
         kind: "microphone",
         title: "Microphone",
         icon: "mic",
         badge: "mic.fill",
-        choices: ASK_ALLOW_BLOCK,
     },
     SitePermission {
         kind: "location",
         title: "Location",
         icon: "location",
         badge: "location.fill",
-        choices: ASK_ALLOW_BLOCK,
     },
     SitePermission {
         kind: "notifications",
         title: "Notifications",
         icon: "bell",
         badge: "bell.fill",
-        choices: ASK_ALLOW_BLOCK,
     },
     SitePermission {
         kind: "popups",
         title: "Pop-ups and Redirects",
         icon: "macwindow.on.rectangle",
         badge: "macwindow.on.rectangle",
-        choices: ALLOW_BLOCK,
     },
     SitePermission {
         kind: "sound",
         title: "Sound",
         icon: "speaker.wave.2",
         badge: "speaker.wave.2.fill",
-        choices: ALLOW_BLOCK,
     },
     SitePermission {
         kind: "autoplay",
         title: "Autoplay",
         icon: "play.rectangle",
         badge: "play.rectangle.fill",
-        choices: ALLOW_BLOCK,
     },
 ];
 

@@ -110,6 +110,7 @@ impl crate::BrowserWindowView {
         let transient = HostTopics::PICTURES
             | HostTopics::MENU_CLOSED
             | HostTopics::PAGE_PRESSED
+            | HostTopics::SWITCHER_KEYS
             | HostTopics::PEOPLE;
         topics.intersects(HostTopics::ALL.without(transient))
             || (topics.contains(HostTopics::PICTURES)

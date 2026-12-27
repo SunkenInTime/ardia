@@ -97,10 +97,12 @@ struct BrowseForMeSettingsView: View {
     .navigationTitle(String(localized: "Browse for Me"))
     .navigationBarTitleDisplayMode(.inline)
     .onDisappear { account.clearProblem() }
-    .confirmationDialog(String(localized: "Disconnect ChatGPT?"), isPresented: $confirmsDisconnect, titleVisibility: .visible) {
-      Button(String(localized: "Disconnect"), role: .destructive) { Task { await account.disconnect() } }
-    } message: {
-      Text("Browse for Me goes back to answering with Apple Intelligence on this iPhone, where it’s available.")
+    .asks {
+      $0.confirmationDialog(String(localized: "Disconnect ChatGPT?"), isPresented: $confirmsDisconnect, titleVisibility: .visible) {
+        Button(String(localized: "Disconnect"), role: .destructive) { Task { await account.disconnect() } }
+      } message: {
+        Text("Browse for Me goes back to answering with Apple Intelligence on this iPhone, where it’s available.")
+      }
     }
   }
 }
@@ -148,10 +150,12 @@ struct TalkToMeSections: View {
         }
         Button(String(localized: "Remove Voice Download"), role: .destructive) { confirmsRemoval = true }
       }
-      .confirmationDialog(String(localized: "Remove the Voice Download?"), isPresented: $confirmsRemoval, titleVisibility: .visible) {
-        Button(String(localized: "Remove"), role: .destructive) { talk.removeDownload() }
-      } message: {
-        Text("Talk to Me turns off. You can download the voice again any time.")
+      .asks {
+        $0.confirmationDialog(String(localized: "Remove the Voice Download?"), isPresented: $confirmsRemoval, titleVisibility: .visible) {
+          Button(String(localized: "Remove"), role: .destructive) { talk.removeDownload() }
+        } message: {
+          Text("Talk to Me turns off. You can download the voice again any time.")
+        }
       }
     }
   }

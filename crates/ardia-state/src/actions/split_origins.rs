@@ -1,6 +1,8 @@
 use super::*;
 use crate::split_origins::{OriginGroup, PaneOrigin, PaneOrigins};
 
+mod pinned_again;
+
 impl Tx<'_> {
     pub(super) fn lane_matches_origin(&self, anchor: &TabId, origin: &PaneOrigin) -> bool {
         let Some(lead) = self.s.tabs.get(anchor) else {
@@ -246,7 +248,7 @@ impl Tx<'_> {
         }
         entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.index));
         for (tab_id, origin) in &entries {
-            self.restore_single_origin(window, tab_id, origin);
+            self.restore_origin_or_keep_open(window, tab_id, origin);
         }
         let holding: Vec<GroupId> = self
             .s

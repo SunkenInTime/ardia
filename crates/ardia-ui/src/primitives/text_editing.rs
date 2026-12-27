@@ -56,6 +56,12 @@ impl UndoHistory {
         }
     }
 
+    pub fn undo_to_selection(&mut self, selection: Range<usize>) {
+        if let Some(last) = self.undo.last_mut() {
+            last.selection = selection;
+        }
+    }
+
     pub fn break_typing(&mut self) {
         self.open_run = None;
     }
@@ -329,25 +335,6 @@ pub fn smart_quotes_in(text: &str) -> String {
 
 pub fn smart_dashes_in(text: &str) -> String {
     text.replace("--", "\u{2014}")
-}
-
-pub fn ends_word(typed: &str) -> bool {
-    let mut chars = typed.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some(c), None) if c.is_whitespace() || (c.is_ascii_punctuation() && c != '\'' && c != '-')
-    )
-}
-
-pub fn word_before(text: &str, caret: usize) -> Option<Range<usize>> {
-    let head = text.get(..caret)?;
-    let start = head
-        .char_indices()
-        .rev()
-        .take_while(|(_, c)| !c.is_whitespace())
-        .last()
-        .map(|(index, _)| index)?;
-    (start < caret).then_some(start..caret)
 }
 
 pub fn replace_words(text: &str, replacements: &[(String, String)]) -> String {
@@ -891,12 +878,6 @@ mod tests {
             replace_words("omw now, omwx", &table),
             "On my way! now, omwx"
         );
-        assert_eq!(word_before("go omw", 6), Some(3..6));
-        assert_eq!(word_before("go ", 3), None);
-        assert!(ends_word(" "));
-        assert!(ends_word("."));
-        assert!(!ends_word("a"));
-        assert!(!ends_word("'"));
     }
 
     #[test]

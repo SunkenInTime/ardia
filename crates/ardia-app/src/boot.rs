@@ -16,8 +16,8 @@ use std::{ffi::OsString, sync::Arc};
 
 use ardia_engine::desktop::profile_folder_on_disk;
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
-use ardia_platform::OsKind;
 use ardia_state::persistence::{documents, session::SessionSource};
+use ardia_state::platform::PlatformProfile;
 use ardia_state::{BrowserStore, DataDir};
 
 use crate::cli::{self, CliOutcome, LaunchConfig};
@@ -127,9 +127,14 @@ impl OwnerWrites {
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     crate::private_folder::ensure(&config.data_dir)?;
-    let dir = DataDir::new(&config.data_dir)
-        .with_profile_folders(config.chromium_data_dir(), |folder| {
-            profile_folder_on_disk(folder, OsKind::current().is_windows())
+    let dir =
+        DataDir::new(&config.data_dir).with_profile_folders(config.chromium_data_dir(), |folder| {
+            profile_folder_on_disk(
+                folder,
+                PlatformProfile::current()
+                    .capabilities
+                    .engine_uses_windows_profile_layout(),
+            )
         });
     let saved = documents::load_onboarding(&dir);
     let ardia_state::launch_rescue::Opened {
@@ -337,7 +342,8 @@ fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
     crate::launch_journey::mark_startup();
     crate::profiling::start(&config.data_dir);
     let ended = platform::launch(config, adopts);
-    if !ardia_telemetry::writes_ended() {
+    let left_running = LEFT_RUNNING.load(std::sync::atomic::Ordering::Acquire);
+    if left_running || !ardia_telemetry::writes_ended() {
         std::mem::forget(instance);
     }
     ended
@@ -467,6 +473,7 @@ pub fn hosted_coordinator(
             }
             coordinator.after_first_windows(crate::auto_clean_up::start);
             owner_writes.run(&coordinator);
+            coordinator.start_omnibox_cache(config.chromium_data_dir());
             coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
             coordinator.start_user_scripts(&config.data_dir);
             ipc::start_ipc(&config, &coordinator);
@@ -478,6 +485,8 @@ pub fn hosted_coordinator(
         once_owned,
     })
 }
+
+static LEFT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn run_standalone(
     config: LaunchConfig,
@@ -529,6 +538,7 @@ fn run_standalone(
     let plugins =
         crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     owner_writes.run(&coordinator);
+    coordinator.start_omnibox_cache(config.chromium_data_dir());
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), Vec::new())));
     crate::telemetry::started(&coordinator);
     crate::auto_clean_up::start(&coordinator);
@@ -556,12 +566,15 @@ fn run_standalone(
     }
     let shell_coordinator = coordinator.clone();
     app.run(move |cx| shell::install(cx, shell_coordinator, wakes, ShellMode::Standalone));
+    let quit_by = std::time::Instant::now() + QUIT_DRAIN.total;
     coordinator.begin_shutdown();
     crate::webkit::page::close_main_pump();
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
-    coordinator.stop_control_socket();
+    if !coordinator.stop_extras_by(quit_by) {
+        LEFT_RUNNING.store(true, std::sync::atomic::Ordering::Release);
+    }
     Ok(0)
 }
 

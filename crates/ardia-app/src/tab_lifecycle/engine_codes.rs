@@ -57,13 +57,16 @@ fn engine_code_veto(code: i32) -> SleepVeto {
     }
 }
 
-pub(super) fn may_hold_typed_text(kept_by: &[i32]) -> bool {
+pub(super) fn may_hold_unsaved_work(kept_by: &[i32]) -> bool {
     let typed_text_unchecked =
         !kept_by.is_empty() && kept_by.iter().all(|code| PAGE_REASONS.contains(code));
     typed_text_unchecked
-        || kept_by
-            .iter()
-            .any(|code| engine_code_veto(*code) == SleepVeto::TypedInput)
+        || kept_by.iter().any(|code| {
+            matches!(
+                engine_code_veto(*code),
+                SleepVeto::TypedInput | SleepVeto::PostedDocument | SleepVeto::Download
+            )
+        })
 }
 
 pub(super) fn page_went_unchecked(kept_by: &[i32]) -> bool {
@@ -124,4 +127,41 @@ pub fn only_automatic_protections(kept_by: &[i32]) -> bool {
         && kept_by
             .iter()
             .all(|code| OVERRIDDEN_BY_ASKING.contains(code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EVERY_CODE: [i32; 42] = [
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25, 26, 27, 28, 29, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 200,
+    ];
+
+    fn check(codes: &[i32]) {
+        let lost_for_good = [26, 27, 100, 102].iter().any(|code| codes.contains(code));
+        let only_page_reasons = !codes.is_empty() && codes.iter().all(|c| (100..200).contains(c));
+        assert_eq!(
+            may_hold_unsaved_work(codes),
+            lost_for_good || only_page_reasons,
+            "{codes:?}"
+        );
+    }
+
+    #[test]
+    fn a_clean_up_keeps_typed_text_form_answers_and_downloads_whatever_else_the_engine_says() {
+        let some = [2, 5, 6, 7, 9, 13, 24, 26, 27, 100, 101, 102, 104, 106];
+        for set in 0_u32..1 << some.len() {
+            let codes = some.iter().enumerate();
+            let codes = codes.filter(|(at, _)| set & (1 << at) != 0);
+            check(&codes.map(|(_, code)| *code).collect::<Vec<_>>());
+        }
+        for first in EVERY_CODE {
+            for second in EVERY_CODE {
+                for third in EVERY_CODE {
+                    check(&[first, second, third]);
+                }
+            }
+        }
+    }
 }

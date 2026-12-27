@@ -253,7 +253,7 @@ fn persist_and_stop_by(
     });
     crate::profiling::stop();
     let _ = done.send(crate::shutdown_watchdog::finished_by(deadline));
-    coordinator.stop_extras();
+    coordinator.stop_extras_here(deadline);
 }
 
 fn save_usage_counts(

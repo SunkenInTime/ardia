@@ -541,8 +541,7 @@ impl Adapter for BookmarksAdapter {
         let visible = visible.clone();
         data_engine::edit_state(&self.cx, move |state| {
             replaced(state, &profile, &visible, Some((&seen, &built)))
-        });
-        true
+        })
     }
 }
 
@@ -680,6 +679,55 @@ mod tests {
             matches!(next.get(&legacy), Some(BookmarkNode::Url { sync_key: Some(k), .. }) if k == "bm-legacy")
         );
         assert_eq!(next.children(A), &[BookmarkId::new(F)]);
+    }
+
+    #[test]
+    fn dropped_bookmark_edits_stay_pending_until_the_store_accepts_them() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let transport = MemoryTransport::default();
+        let (sender, _) = fake::context(
+            state_with(tree(vec![(A, "bar@default", Some("https://a.com"), "A")])),
+            "AAAA",
+        );
+        let joined = ScopeState {
+            joined: true,
+            ..ScopeState::default()
+        };
+        cycle(&transport, &sender, &mut joined.clone(), "AAAA");
+        let profile = ProfileId::default_profile();
+        let key = format!("{BOOKMARK}{A}");
+        for refusals in 0..=2 {
+            let (mut receiver, _) = fake::context(state_with(tree(vec![])), "BBBB");
+            let store = receiver.host.store().clone();
+            let main = crate::main_handshake_tests::current_thread(store.clone());
+            let quitting = Arc::new(AtomicBool::new(true));
+            receiver.host = crate::host::SyncHost::new(
+                store.clone(),
+                Some(Arc::downgrade(&main)),
+                quitting.clone(),
+            );
+            let mut scope = joined.clone();
+            let present = || {
+                store
+                    .snapshot()
+                    .bookmarks_of(&profile)
+                    .unwrap()
+                    .get(A)
+                    .is_some()
+            };
+            for _ in 0..refusals {
+                cycle(&transport, &receiver, &mut scope, "BBBB");
+                assert!(!present());
+                assert!(!scope.base.contains_key(&key));
+                assert!(scope.unapplied.contains(&key));
+            }
+            quitting.store(false, Ordering::Release);
+            cycle(&transport, &receiver, &mut scope, "BBBB");
+            assert!(present());
+            assert!(scope.base.contains_key(&key));
+            assert!(!scope.unapplied.contains(&key));
+        }
     }
 
     #[test]

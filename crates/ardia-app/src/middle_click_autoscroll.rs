@@ -2,12 +2,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_engine::launch::LaunchOptions;
+use ardia_state::platform::PlatformProfile;
 use serde_json::Value;
 
 use crate::cli::LaunchConfig;
 use crate::coordinator::AppCoordinator;
 
-pub const OFFERED: bool = ardia_platform::OsKind::current().is_mac();
+pub const OFFERED: bool = PlatformProfile::current()
+    .capabilities
+    .offers_middle_click_autoscroll();
 pub const MARKER: &str = "middle-click-autoscroll";
 const KEY: &str = "middleClickAutoscroll";
 static WARNED_UNKEPT: AtomicBool = AtomicBool::new(false);

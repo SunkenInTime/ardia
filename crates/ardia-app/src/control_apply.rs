@@ -2139,6 +2139,7 @@ impl<'a> Runner<'a> {
             let outcome = match state.tab(id.as_str()) {
                 None => "gone",
                 Some(t) if t.page.has_page() || t.url.is_empty() => "already",
+                Some(_) if ardia_state::pin_share::holder_of(&state, id).is_some() => "already",
                 Some(t) => {
                     let url = t.url.clone();
                     match self.act(Action::Navigate {

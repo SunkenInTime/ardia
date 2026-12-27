@@ -47,7 +47,9 @@ pub fn answer_line(line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
 }
 
 pub fn answer_line_from(connection: u64, line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
-    answer_request(connection, 0, line, coordinator, None).0
+    let _counting = crate::counted::carried().enter();
+    let parsed = crate::control_protocol::parse_request(line);
+    answer_request(connection, 0, parsed, coordinator, None).0
 }
 
 pub fn answer_wire_line(
@@ -62,8 +64,6 @@ pub fn answer_wire_line(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Peer {
     Here,
-    #[cfg(unix)]
-    DoneWriting,
     Gone,
 }
 
@@ -74,11 +74,11 @@ pub(crate) fn answer_wire_line_with(
     coordinator: &Weak<AppCoordinator>,
     peer: Option<&dyn Fn() -> Peer>,
 ) -> String {
-    let (answer, mutating) = answer_request(connection, request, line, coordinator, peer);
-    crate::control_protocol::fitted_reply(&answer, mutating)
+    let _counting = crate::counted::carried().enter();
+    let parsed = crate::control_protocol::parse_request(line);
+    answer_wire_parsed_with(connection, request, parsed, coordinator, peer)
 }
 
-#[cfg(unix)]
 pub(crate) fn answer_wire_parsed_with(
     connection: u64,
     request: u64,
@@ -87,28 +87,18 @@ pub(crate) fn answer_wire_parsed_with(
     peer: Option<&dyn Fn() -> Peer>,
 ) -> String {
     let _counting = crate::counted::carried().enter();
-    let (answer, mutating) = match parsed {
-        Ok(parsed) => {
-            let mutating = crate::control_protocol::mutates(&parsed.method);
-            (
-                answer_parsed(connection, request, parsed, coordinator, peer),
-                mutating,
-            )
-        }
-        Err((id, problem)) => (reply(id, Err(problem)), false),
-    };
+    let (answer, mutating) = answer_request(connection, request, parsed, coordinator, peer);
     crate::control_protocol::fitted_reply(&answer, mutating)
 }
 
 fn answer_request(
     connection: u64,
     request: u64,
-    line: &[u8],
+    parsed: Result<crate::control_protocol::Request, (Value, ControlError)>,
     coordinator: &Weak<AppCoordinator>,
     peer: Option<&dyn Fn() -> Peer>,
 ) -> (Value, bool) {
-    let _counting = crate::counted::carried().enter();
-    let parsed = match crate::control_protocol::parse_request(line) {
+    let parsed = match parsed {
         Ok(request) => request,
         Err((id, problem)) => return (reply(id, Err(problem)), false),
     };

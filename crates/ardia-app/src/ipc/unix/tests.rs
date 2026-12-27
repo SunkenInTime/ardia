@@ -555,6 +555,50 @@ fn teardown_from_another_scope_clears_only_the_servers_own_scope() {
 }
 
 #[test]
+fn a_socket_told_to_stop_accepting_serves_nobody_before_it_is_taken_down() {
+    let dir = crate::test_folders::tempdir().expect("dir");
+    let folder = private_folder(&dir, "data");
+    let socket = folder.join("ArdiaControl.sock");
+    let app = control_app(&folder, "ipc-stop-accepting");
+    let server = ControlServer::start(socket.clone(), &app).expect("a server");
+    drop(std::os::unix::net::UnixStream::connect(&socket).expect("it accepts"));
+    server.stop_accepting();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        assert!(std::time::Instant::now() < deadline, "it still accepts");
+        std::thread::yield_now();
+    }
+    assert!(!server.healthy());
+}
+
+#[test]
+fn a_quit_leaves_a_control_socket_behind_that_is_still_stopping_at_the_limit() {
+    use std::time::{Duration, Instant};
+    let owner = crate::control_scope::ControlScope::fresh();
+    let dir = crate::test_folders::tempdir().expect("dir");
+    let folder = private_folder(&dir, "data");
+    let socket = folder.join("ArdiaControl.sock");
+    let app = control_app(&folder, "ipc-stuck-stop");
+    let listen = || app.configure_control_socket(folder.clone(), Some(socket.clone()));
+    owner.run(listen);
+    assert!(app.control_socket_healthy());
+    let (stopped, answer) = std::sync::mpsc::channel();
+    let quitting = Arc::clone(&app);
+    let answer = owner.run(|| {
+        super::super::TEARDOWNS.with(|_stop_is_held| {
+            std::thread::spawn(move || {
+                let limit = Instant::now() + Duration::from_millis(100);
+                let _ = stopped.send(quitting.stop_control_socket_by(limit));
+            });
+            let first = answer.recv_timeout(Duration::from_secs(20));
+            (first, app.stop_control_socket_by(Instant::now()))
+        })
+    });
+    assert_eq!(answer.0, Ok(false), "the quit waits without a limit");
+    assert!(!answer.1, "a second stop forgets the one still running");
+}
+
+#[test]
 fn a_start_from_a_superseded_configuration_never_installs_its_server() {
     let first = crate::control_scope::ControlScope::fresh();
     let second = crate::control_scope::ControlScope::fresh();

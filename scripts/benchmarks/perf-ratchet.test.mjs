@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkPolicy, evaluate } from "./perf-ratchet.mjs";
+import { checkPolicy, evaluate, scoreCapture } from "./perf-ratchet.mjs";
 import { browserRssMb } from "./desktop/vitals/session.mjs";
 import { report } from "./desktop/vitals/report.mjs";
 
@@ -18,6 +18,7 @@ test("the checked-in policy cannot weaken a PR base threshold without a fresh re
     const git = (...args) => execFileSync("git", args, { encoding: "utf8", cwd: new URL("../../", import.meta.url) });
     if (git("ls-tree", "HEAD^1", "--", path)) previous = JSON.parse(git("show", `HEAD^1:${path}`));
   }
+  if (previous) previous.ceilings = { ...strict.ceilings, ...previous.ceilings };
   checkPolicy(policy, previous);
   checkPolicy(policy);
 });
@@ -40,10 +41,12 @@ function run(edit = () => {}) {
       const sample = {
         name, round, warnings: [],
         metrics: { speedometer31: 48 + load, windowOnScreen: 235 + load, tabSwitchShown: 9 + load,
-          browserRssMb: 186 + load, idleWakeupsPerSec: 3 + load },
-        frames: { frameHz: 120.48, frames: 200, droppedFrames: 0 },
+          browserRssMb: 186 + load, idleWakeupsPerSec: 3 + load, idleCpuPct: 0.5 + load,
+          newTabFcp: 45 + load, linkClickFcp: 300 + load },
+        switches: Array(8).fill(9 + load),
+        frames: { frameHz: 120.48, frames: 200, droppedFrames: 0, worstGapMs: 10 + load },
         idle: { processes: 8, matched: 8 },
-        memory: { afterClose: { valid: true }, twentyTabs: { processes: 8 } },
+        memory: { afterClose: { valid: true, totalMB: 300 + load }, twentyTabs: { processes: 8, totalMB: 750 + load } },
       };
       if (name === "candidate") edit(sample);
       samples.push(sample);
@@ -59,6 +62,13 @@ test("each isolated loss survives shared load spikes and shuffled input, and imp
     tabSwitchMs: (s) => s.metrics.tabSwitchShown++,
     browserRssMb: (s) => s.metrics.browserRssMb++,
     idleWakeupsPerSec: (s) => s.metrics.idleWakeupsPerSec++,
+    newTabFcpMs: (s) => s.metrics.newTabFcp++,
+    linkClickFcpMs: (s) => s.metrics.linkClickFcp++,
+    slowestTabSwitchMs: (s) => s.switches[2]++,
+    idleCpuPct: (s) => s.metrics.idleCpuPct++,
+    twentyTabsMiB: (s) => s.memory.twentyTabs.totalMB++,
+    afterCloseMiB: (s) => s.memory.afterClose.totalMB++,
+    worstGapMs: (s) => s.frames.worstGapMs++,
     frameDrop120HzPct: (s) => Object.assign(s.frames, { frames: 198, droppedFrames: 2 }),
   };
   for (const [key, edit] of Object.entries(changes)) {
@@ -92,6 +102,10 @@ test("reject missing, malformed, unmatched and wrong-cadence measurements before
     (r) => r.samples.pop(), (r) => r.samples[0].round = 1, (r) => r.valid = false,
     (r) => r.samples[0].metrics.browserRssMb = null, (r) => r.samples[0].metrics.speedometer31 = NaN,
     (r) => r.samples[0].metrics.windowOnScreen = -1, (r) => r.samples[0].idle.matched--,
+    (r) => r.samples[0].metrics.idleCpuPct = NaN, (r) => r.samples[0].memory.twentyTabs.totalMB = 0,
+    (r) => r.samples[0].memory.afterClose.totalMB = null, (r) => r.samples[0].frames.worstGapMs = -1,
+    (r) => r.samples[0].switches.pop(), (r) => r.samples[0].switches[2] = null,
+    (r) => r.samples[0].metrics.newTabFcp = null, (r) => r.samples[0].metrics.linkClickFcp = -2,
     (r) => r.samples[0].frames.frameHz = 60, (r) => r.samples[0].frames.droppedFrames = -1,
     (r) => r.samples[0].memory.afterClose.valid = false, (r) => r.samples[0].error = "timeout",
     (r) => { r.options.rounds = 1; r.samples = r.samples.slice(-2); },
@@ -142,4 +156,40 @@ test("the benchmark and replay CLIs fail closed", (t) => {
     assert.equal(r.status, status, r.stderr);
     if (status !== 2) assert.deepEqual(JSON.parse(r.stdout), evaluate(input));
   }
+});
+
+test("Linux footprint fallback uses the same counter for every arm and round at a checkpoint", () => {
+  const input = run();
+  for (const s of input.samples) {
+    const m = s.memory.twentyTabs;
+    Object.assign(m, { memorySource: "Pss", rss: { totalMB: 1500 }, totalMB: s.name === "control" ? 500 : 600 });
+  }
+  assert.deepEqual(evaluate(input).rows.filter(r => r.regression).map(r => r.metric), ["twentyTabsMiB"]);
+  Object.assign(input.samples[0].memory.twentyTabs, { memorySource: "VmRSS", totalMB: 1500 });
+  assert.equal(evaluate(input).pass, true);
+  delete input.samples[1].memory.twentyTabs.rss;
+  assert.throws(() => evaluate(input), /twentyTabsMiB/);
+});
+
+test("a scoring error leaves a valid capture replayable without the unavailable power metric", () => {
+  const input = run();
+  input.options.power = true;
+  const saved = JSON.parse(JSON.stringify(scoreCapture(input)));
+  assert.equal(saved.valid, true);
+  assert.equal(saved.ratchet, undefined);
+  assert.match(saved.ratchetError, /powerMw/);
+  assert.ok(saved.warnings.includes(saved.ratchetError));
+  assert.throws(() => evaluate(saved), /powerMw/);
+  saved.options.power = false;
+  assert.equal(evaluate(saved).pass, true);
+  assert.equal(scoreCapture(run()).ratchet.pass, true);
+});
+
+test("power is judged when requested, and missing billed energy cannot pass", () => {
+  const input = run();
+  assert.ok(!evaluate(input).rows.some(r => r.metric === "powerMw"));
+  input.options.power = true;
+  assert.throws(() => evaluate(input), /powerMw/);
+  for (const s of input.samples) s.metrics.powerMw = s.name === "control" ? 11 : 12;
+  assert.deepEqual(evaluate(input).rows.filter(r => r.regression).map(r => r.metric), ["powerMw"]);
 });

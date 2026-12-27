@@ -123,7 +123,7 @@ fn custom_filter_sheet_names_a_bad_term_then_sets_and_clears_the_query(cx: &mut 
     assert_eq!(asked(&browser), ["draft:false", ""]);
 }
 
-struct SmartServices;
+pub(super) struct SmartServices;
 
 impl crate::primitives::text_editing::TextFieldServices for SmartServices {
     fn show_menu(
@@ -151,6 +151,16 @@ impl crate::primitives::text_editing::TextFieldServices for SmartServices {
         false
     }
     fn set_secure_input(&self, _: bool) {}
+    fn text_replacements(&self) -> Vec<(String, String)> {
+        [
+            ("omw", "On my way!"),
+            ("nt", "note"),
+            ("x", "y"),
+            ("y", "x"),
+        ]
+        .map(|(from, to)| (from.to_owned(), to.to_owned()))
+        .to_vec()
+    }
     fn substitution_defaults(&self) -> crate::primitives::text_editing::Substitutions {
         crate::primitives::text_editing::Substitutions {
             quotes: true,

@@ -17,7 +17,10 @@
 # lint starts with the file and struct size rule of scripts/gpui-invariants.test.mjs, which takes seconds; in CI only the
 # Agent check runs it here, since a pull request's own checks run that whole file.
 # check compiles every crate in the workspace, third_party/gpui included, with all its targets.
-# Linux and Windows run check, clippy and test; fmt and bundle run on macOS. On Windows the test groups
+# fmt checks every tracked or new .rs file, whatever --crates says: all workspace members, then the files cargo fmt can't
+# reach (crates outside the workspace, proofs, modules declared in a macro). packages/core-rs has its own check, and the
+# vendored PDF engine in extras/plugins/pdf-viewer/engine keeps its upstream format.
+# Linux and Windows run check, clippy and test; bundle runs on macOS. On Windows the test groups
 # run without scripts/agent/deadline, whose process-tree walk needs ps -A (Git Bash lacks it); the CI job timeout bounds them.
 # attached runs this OS's fake-host harness for GPUI attached to a host loop (Linux under xvfb-run, Windows, macOS).
 # Outside CI, on a Mac whose `xcrun -sdk macosx metal` fails (Command Line Tools only, or no Metal Toolchain), check,
@@ -32,6 +35,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd -P)"
 export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null
 . "$repo/scripts/lib/current-copy.sh"
 . "$repo/scripts/lib/runtime-shaders.sh"
+. "$repo/scripts/lib/rust-format.sh"
 refuse_old_copy "$0"
 cd "$repo"
 all_crates=(ardia-app ardia-app-host ardia-state ardia-sync-merge ardia-sync-protocol ardia-omnibox ardia-content-rules ardia-engine ardia-engine-ipc ardia-ui ardia-theme ardia-telemetry ardia-flight-recorder ardia-profile ardia-shell ardia-import-readers ardia-fs ardia-platform ardia-units ardia-doctor ardia-sync ardia-webkit ardia-storage)
@@ -219,7 +223,7 @@ done
 for step in "${steps[@]}"; do
   echo "==> $step"
   case "$step" in
-    fmt) cargo fmt --check $(package_flags "${all_crates[@]}") ;;
+    fmt) check_format 2024 '*.rs' ':!packages/core-rs' ':!extras/plugins/pdf-viewer/engine' ;;
     check)
       set_shader_flags --workspace
       cargo check --locked --workspace --all-targets ${shader_flags[@]+"${shader_flags[@]}"}

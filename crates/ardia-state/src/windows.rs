@@ -169,12 +169,6 @@ pub struct WindowChrome {
     pub folder_opening: Option<crate::folder_opening::FolderOpening>,
 }
 
-impl crate::BrowserState {
-    pub fn same_apart_from_library_and_windows(&self, other: &crate::BrowserState) -> bool {
-        self.same_apart_from(other, false, true)
-    }
-}
-
 impl WindowChrome {
     pub fn eq_ignoring_command_bar(&self, other: &WindowChrome) -> bool {
         let WindowChrome {
@@ -349,6 +343,19 @@ impl BrowserWindow {
     }
 
     pub fn eq_ignoring_command_bar(&self, other: &BrowserWindow) -> bool {
+        self.same_apart_from(other, false, WindowChrome::eq_ignoring_command_bar)
+    }
+
+    pub fn eq_ignoring_active_tabs(&self, other: &BrowserWindow) -> bool {
+        self.same_apart_from(other, true, WindowChrome::eq)
+    }
+
+    fn same_apart_from(
+        &self,
+        other: &BrowserWindow,
+        any_active_tabs: bool,
+        same_chrome: impl Fn(&WindowChrome, &WindowChrome) -> bool,
+    ) -> bool {
         let BrowserWindow {
             id,
             kind,
@@ -374,7 +381,7 @@ impl BrowserWindow {
             && *kind == other.kind
             && *profile_id == other.profile_id
             && *tab_ids == other.tab_ids
-            && *active_tab_ids == other.active_tab_ids
+            && (any_active_tabs || *active_tab_ids == other.active_tab_ids)
             && *tab_layout == other.tab_layout
             && *auto_hide_tabs == other.auto_hide_tabs
             && *frame == other.frame
@@ -387,7 +394,7 @@ impl BrowserWindow {
             && *profiles_left_at == other.profiles_left_at
             && *emptied_profiles == other.emptied_profiles
             && *docks == other.docks
-            && chrome.eq_ignoring_command_bar(&other.chrome)
+            && same_chrome(chrome, &other.chrome)
             && *extra == other.extra
     }
 
@@ -596,6 +603,29 @@ mod tests {
                 "{name} alone decides whether only the command bar changed"
             );
         }
+    }
+
+    #[test]
+    fn ignoring_the_active_tabs_matches_putting_them_back_for_every_pair() {
+        let windows = one_field_apart();
+        for (left, new) in &windows {
+            for (right, old) in &windows {
+                let mut put_back = new.clone();
+                put_back.active_tab_ids = old.active_tab_ids.clone();
+                assert_eq!(
+                    new.eq_ignoring_active_tabs(old),
+                    put_back == *old,
+                    "{left} against {right}"
+                );
+            }
+        }
+        let base = &windows[0].1;
+        let mut switched = base.clone();
+        switched
+            .active_tab_ids
+            .insert(ProfileId::new("p"), TabId::new("switched"));
+        assert_ne!(switched, *base);
+        assert!(switched.eq_ignoring_active_tabs(base));
     }
 
     #[test]

@@ -189,8 +189,17 @@ impl Tx<'_> {
                 continue;
             }
             let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
+            let shows_it = |t: &Arc<Tab>| is_copy(t, &tab) && same_address(&t.url, &tab.url);
+            let is_pin = |t: &Arc<Tab>| self.s.in_pinned_container(t.id.as_str());
+            let mut tabs = self.s.tabs.values();
+            if lost.iter().any(shows_it) || tabs.any(|t| shows_it(t) && is_pin(t)) {
+                continue;
+            }
             let keeps_page = |url: &str| same_address(url, &tab.url) || (untouched && is_page(url));
-            let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
+            let own = &prev.tabs[&tab.id];
+            let mut copies = kept
+                .iter()
+                .filter(|(was, _)| is_copy(was, &tab) && is_copy(was, own));
             if !copies.any(|(_, url)| keeps_page(url)) {
                 kept.push((Arc::clone(&tab), tab.url.clone()));
                 lost.push(tab);

@@ -10,12 +10,12 @@ fn main() {
 #[cfg(target_os = "windows")]
 mod windows_host {
     use gpui::{
-        AppContext as _, Bounds, ContentMask, Context, DispatchEventResult, FocusHandle,
-        Focusable as _, HitboxId, HoveredPage, Hsla, InteractiveElement as _, IntoElement,
-        KeyBinding, NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform,
-        PlatformInput, PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window,
-        WindowBounds, WindowControlArea, WindowHandle, WindowId, WindowKind, WindowOptions,
-        WindowParams, div, point, px, size,
+        AppContext as _, Bounds, ContentMask, Context, DevicePixels, DispatchEventResult,
+        ExternalSurface, ExternalSurfaceHandle, FocusHandle, Focusable as _, HitboxId, HoveredPage,
+        Hsla, InteractiveElement as _, IntoElement, KeyBinding, NativeView, NativeViewId,
+        PaintNativeView, ParentElement as _, Platform, PlatformInput, PlatformWindow, Render,
+        ScaledPixels, Scene, Styled as _, Window, WindowBounds, WindowControlArea, WindowHandle,
+        WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, size,
     };
     use gpui_platform::windows_pre_translate_message;
     use gpui_windows::WindowsPlatform;
@@ -44,7 +44,8 @@ mod windows_host {
                     ID3D11Device, ID3D11Texture2D,
                 },
                 DirectComposition::{
-                    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget,
+                    COMPOSITIONOBJECT_READ, COMPOSITIONOBJECT_WRITE, DCompositionCreateDevice,
+                    DCompositionCreateSurfaceHandle, IDCompositionDevice, IDCompositionTarget,
                     IDCompositionVisual,
                 },
                 Dxgi::{
@@ -53,7 +54,8 @@ mod windows_host {
                     },
                     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT,
                     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+                    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGIFactoryMedia,
+                    IDXGISwapChain1,
                 },
             },
             Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
@@ -1725,7 +1727,7 @@ mod windows_host {
         let instance = unsafe { GetModuleHandleW(None) }.expect("the test's module");
         let (class_name, color) = match kind {
             PageKind::Gdi => (w!("GpuiAttachedTestGdiPage"), PAGE_COLOR),
-            PageKind::Composition => (w!("GpuiAttachedTestCompositionPage"), [0, 0, 0]),
+            _ => (w!("GpuiAttachedTestCompositionPage"), [0, 0, 0]),
         };
         let mut registered = WNDCLASSW::default();
         if unsafe { GetClassInfoW(Some(instance.into()), class_name, &mut registered) }.is_err() {
@@ -1908,6 +1910,7 @@ mod windows_host {
     enum PageKind {
         Gdi,
         Composition,
+        External,
     }
 
     impl PageKind {
@@ -1915,6 +1918,7 @@ mod windows_host {
             match self {
                 PageKind::Gdi => "gdi",
                 PageKind::Composition => "dcomp",
+                PageKind::External => "external",
             }
         }
     }
@@ -1951,9 +1955,44 @@ mod windows_host {
         panic!("a Direct3D 11 device for the composition page");
     }
 
-    fn paint_with_composition(page: HWND, size: [i32; 2], color: [u8; 3]) -> CompositionPage {
+    struct SharedPage {
+        handle: HANDLE,
+        _swap_chain: IDXGISwapChain1,
+    }
+
+    impl SharedPage {
+        fn painted(size: [i32; 2], color: [u8; 3]) -> Self {
+            let access = (COMPOSITIONOBJECT_READ | COMPOSITIONOBJECT_WRITE) as u32;
+            let handle = unsafe { DCompositionCreateSurfaceHandle(access, None) }
+                .expect("a composition surface handle");
+            let (_, swap_chain) = colored_swap_chain(size, color, |device, factory, desc| unsafe {
+                factory
+                    .cast::<IDXGIFactoryMedia>()?
+                    .CreateSwapChainForCompositionSurfaceHandle(device, Some(handle), desc, None)
+            });
+            Self {
+                handle,
+                _swap_chain: swap_chain,
+            }
+        }
+    }
+
+    impl Drop for SharedPage {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.handle) }.expect("the shared handle closes once");
+        }
+    }
+
+    fn colored_swap_chain(
+        size: [i32; 2],
+        color: [u8; 3],
+        create: impl FnOnce(
+            &ID3D11Device,
+            &IDXGIFactory2,
+            &DXGI_SWAP_CHAIN_DESC1,
+        ) -> Result<IDXGISwapChain1>,
+    ) -> (ID3D11Device, IDXGISwapChain1) {
         let device = d3d_device();
-        let dxgi_device: IDXGIDevice = device.cast().expect("a DXGI device");
         let factory: IDXGIFactory2 =
             unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)) }.expect("a DXGI factory");
         let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -1971,8 +2010,7 @@ mod windows_host {
             AlphaMode: DXGI_ALPHA_MODE_IGNORE,
             ..Default::default()
         };
-        let swap_chain = unsafe { factory.CreateSwapChainForComposition(&device, &desc, None) }
-            .expect("a composition swap chain");
+        let swap_chain = create(&device, &factory, &desc).expect("a composition swap chain");
         let buffer: ID3D11Texture2D =
             unsafe { swap_chain.GetBuffer(0) }.expect("the swap chain's buffer");
         let mut view = None;
@@ -1993,6 +2031,15 @@ mod windows_host {
                 .ok()
                 .expect("presenting the page");
         }
+        (device, swap_chain)
+    }
+
+    fn paint_with_composition(page: HWND, size: [i32; 2], color: [u8; 3]) -> CompositionPage {
+        let (device, swap_chain) =
+            colored_swap_chain(size, color, |device, factory, desc| unsafe {
+                factory.CreateSwapChainForComposition(device, desc, None)
+            });
+        let dxgi_device: IDXGIDevice = device.cast().expect("a DXGI device");
         let composition: IDCompositionDevice =
             unsafe { DCompositionCreateDevice(&dxgi_device) }.expect("a composition device");
         let target = unsafe { composition.CreateTargetForHwnd(page, true) }
@@ -2015,7 +2062,7 @@ mod windows_host {
         let dir = capture_dir();
         let mut failures = Vec::new();
         let mut window_id = 20;
-        for kind in [PageKind::Composition, PageKind::Gdi] {
+        for kind in [PageKind::Composition, PageKind::Gdi, PageKind::External] {
             for look in &LOOKS {
                 window_id += 1;
                 failures.extend(gpui_draws_over_the_page(
@@ -2066,15 +2113,31 @@ mod windows_host {
         let page_style = match kind {
             PageKind::Gdi => WINDOW_EX_STYLE(0),
             PageKind::Composition => look.composition_page_style,
+            PageKind::External => WS_EX_NOREDIRECTIONBITMAP,
         };
-        let page = create_colored_page(kind, page_style);
-        let composition = (kind == PageKind::Composition).then(|| {
-            let size = [
-                edge(PAGE[0] + PAGE[2]) - edge(PAGE[0]),
-                edge(PAGE[1] + PAGE[3]) - edge(PAGE[1]),
-            ];
-            paint_with_composition(page, size, PAGE_COLOR)
+        let page_size = [
+            edge(PAGE[0] + PAGE[2]) - edge(PAGE[0]),
+            edge(PAGE[1] + PAGE[3]) - edge(PAGE[1]),
+        ];
+        let external = (kind == PageKind::External).then(|| {
+            let host = window
+                .new_external_surface()
+                .expect("Windows shows shared composition surfaces");
+            let shared = SharedPage::painted(page_size, PAGE_COLOR);
+            let surface = ExternalSurface {
+                handle: ExternalSurfaceHandle::SharedComposition(shared.handle.0 as usize as u64),
+                size: size(DevicePixels(page_size[0]), DevicePixels(page_size[1])),
+                scale,
+            };
+            unsafe { host.show(&surface) }.expect("the shared page shows");
+            (host, shared)
         });
+        let page = match &external {
+            Some((host, _)) => HWND(host.native_view().as_ptr()),
+            None => create_colored_page(kind, page_style),
+        };
+        let composition = (kind == PageKind::Composition)
+            .then(|| paint_with_composition(page, page_size, PAGE_COLOR));
         let page_id = NativeViewId::for_test(window_id);
         let attachment =
             unsafe { window.attach_native_view(page_id, NonNull::new(page.0).unwrap()) }
@@ -2207,7 +2270,9 @@ mod windows_host {
             "the window to close",
         );
         drop(composition);
-        unsafe { DestroyWindow(page).ok() };
+        if external.is_none() {
+            unsafe { DestroyWindow(page).ok() };
+        }
         failures
     }
 

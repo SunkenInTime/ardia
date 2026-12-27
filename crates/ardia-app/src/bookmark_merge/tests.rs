@@ -1074,3 +1074,40 @@ fn only_an_empty_fragment_is_ignored_on_reimport() {
         }
     }
 }
+
+#[test]
+fn operas_own_folders_land_under_their_names_beside_the_bar() {
+    let page = |name: &str| format!("https://{name}.example/");
+    let opera = || {
+        let roots = [
+            ("toolbar", "Bookmarks bar", "bar"),
+            ("other", "Imported bookmarks", "loose"),
+            ("speedDial", "Speed Dials", "dial"),
+            ("userRoot", "Other bookmarks", "own"),
+            ("pinboard", "Pinboard", "pin"),
+        ];
+        let folders = roots.map(|(role, title, name)| {
+            with_role(folder(title, vec![link(name, &page(name))]), role)
+        });
+        folder("", folders.to_vec())
+    };
+    let mut p = Profile::start(&[]);
+    assert_eq!(p.import(opera(), "Opera"), 5);
+    let kept = |title: &str, name: &str| f(title, vec![u(&page(name))]);
+    let landed = vec![
+        u(&page("loose")),
+        kept("Speed Dials", "dial"),
+        kept("Other bookmarks", "own"),
+        kept("Pinboard", "pin"),
+    ];
+    assert_eq!(
+        (p.bar(), p.other()),
+        (vec![u(&page("bar"))], landed.clone())
+    );
+    assert_eq!(
+        p.import(opera(), "Opera"),
+        0,
+        "a second import adds nothing"
+    );
+    assert_eq!(p.other(), landed);
+}

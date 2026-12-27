@@ -14,7 +14,7 @@ const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
 const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
 const IDS = {
-  planner_tests: ["planner-tests"], lint: ["lint"], linux: ["linux", "linux-test", "linux-shards"], macos: ["macos"],
+  planner_tests: ["planner-tests"], lint: ["lint"], linux: ["linux", "linux-test", "linux-shards"], engine_smoke: ["engine-smoke"], macos: ["macos"],
   macos_lint: ["macos-lint"], bundle: ["bundle"], windows_lint: ["windows-lint"], windows: ["windows-build"],
 };
 const HEAVY = Object.values(IDS).flat().filter((id) => id !== "linux-test");
@@ -31,12 +31,12 @@ const noted = (scope) => {
   const [, title, message] = record(scope).match(/^::notice title=([^:]+)::(.*)$/);
   return [{ title: "", message: "GPUI macOS and Windows tests skip a draft pull request." }, { title, message }];
 };
-const suite = (id, conclusions = {}, { draft = false, scope = SCOPE, notes = noted(scope), age = 60_000, workflow = "GPUI", event = "pull_request", total } = {}) => {
+const suite = (id, conclusions = {}, { draft = false, scope = SCOPE, notes = noted(scope), age = 60_000, workflow = "GPUI", file = { path: ".github/workflows/gpui.yml" }, event = "pull_request", total } = {}) => {
   const results = { [`GPUI test scope${draft ? " (draft)" : ""}`]: "SUCCESS", ...Object.fromEntries(ALL.map((name) => [name, "SUCCESS"])), "GPUI crates": "SUCCESS", ...conclusions };
   const nodes = Object.entries(results).map(([name, conclusion]) => ({ name, conclusion }));
   return {
     createdAt: new Date(NOW - age).toISOString(),
-    workflowRun: { databaseId: id, event, workflow: { name: workflow } },
+    workflowRun: { databaseId: id, event, file, workflow: { name: workflow } },
     checkRuns: { totalCount: total ?? nodes.length, nodes },
     ready: { nodes: draft ? [] : [{ annotations: { nodes: notes } }] },
     draft: { nodes: draft ? [{ annotations: { nodes: notes } }] : [] },
@@ -137,7 +137,7 @@ test("a job reruns when main added a crate that widens what it covers", () => {
 test("land after a green full-ci run reuses it, and full-ci after a narrower run reruns what it widens", () => {
   assert.deepEqual(started(decide([suite(10, {}, { scope: FULL })], { scope: FULL }), FULL), []);
   const widened = decide([suite(10)], { scope: FULL });
-  assert.deepEqual(started(widened, FULL), HEAVY.filter((id) => id !== "bundle"));
+  assert.deepEqual(started(widened, FULL), HEAVY.filter((id) => id !== "bundle" && id !== "engine-smoke"));
   assert.equal(widened.reuse_bundle, "true", "a job full-ci doesn't widen is still reused");
   const narrower = { ...SCOPE, windows_lint_crates_csv: "less" };
   assert.ok(started(decide([suite(10, DRAFT_SKIPPED, { draft: true, scope: narrower })])).includes("windows-lint"));
@@ -176,6 +176,16 @@ test("a run counts only for this pull request's commit, base and last day", () =
   assert.equal(runsOf([suite(10)], { changes: [new Date(NOW - 90_000).toISOString()] }).length, 1, "a base changed before the run");
 });
 
+test("a run named GPUI from another workflow file, or from an unknown one, reuses nothing", () => {
+  for (const file of [{ path: ".github/workflows/kani.yml" }, { path: "" }, {}, null]) {
+    const posing = suite(20, {}, { file });
+    assert.deepEqual(runsOf([posing]), [], JSON.stringify(file));
+    assert.deepEqual(runsOf([suite(10), posing]), [], `${JSON.stringify(file)} after a real run`);
+  }
+  const other = suite(20, {}, { workflow: "Kani", file: { path: ".github/workflows/kani.yml" } });
+  assert.deepEqual(runsOf([suite(10), other]).map((run) => run.id), [10], "a workflow with its own name changes nothing");
+});
+
 test("the lookup runs only for a label's first attempt, and never for a push or a new commit", () => {
   const step = jobs.plan.steps.find((item) => item.id === "reuse");
   const runs = (event_name, action, run_attempt = 1) => evaluate(step.if, { github: { event_name, run_attempt, event: { action } } });
@@ -184,16 +194,26 @@ test("the lookup runs only for a label's first attempt, and never for a push or 
   for (const action of ["opened", "synchronize", "reopened", "ready_for_review"]) assert.equal(runs("pull_request", action), false, action);
   assert.equal(runs("push"), false);
   assert.equal(step["continue-on-error"], true);
-  const recorder = jobs.plan.steps.find((item) => item.run === "node scripts/ci/gpui-reuse.mjs --record");
+  const recorder = jobs.plan.steps.find((item) => item.run === "node default-branch/scripts/ci/gpui-reuse.mjs --record");
   assert.equal(recorder.if, "github.event_name == 'pull_request'", "every pull request run records its scopes, so a later label can compare them");
   assert.equal(recorder["continue-on-error"], true);
   assert.equal(recorder.env.SCOPE, step.env.SCOPE);
   assert.match(QUERY, new RegExp(`checkName: "${jobs.plan.name.split("$")[0]}"`));
   assert.equal(jobs.plan.permissions.checks, "read");
   assert.ok(jobs.plan.steps.findIndex((item) => item.id === "scope") < jobs.plan.steps.indexOf(step));
-  const checkout = jobs.plan.steps.find((item) => item.uses?.startsWith("actions/checkout@"));
-  assert.match(checkout.with["sparse-checkout"], /^\/scripts\/ci\/gpui-reuse\.mjs$/m);
+  assert.equal(step.run, "node default-branch/scripts/ci/gpui-reuse.mjs");
+  const checkouts = jobs.plan.steps.filter((item) => item.uses?.startsWith("actions/checkout@"));
+  const [own, pinned] = checkouts;
+  assert.equal(checkouts.length, 2);
+  assert.deepEqual([own.with.ref, own.with.path, own.if], [undefined, undefined, undefined], "planning reads this run's own commit");
+  assert.doesNotMatch(own.with["sparse-checkout"], /reuse/);
+  assert.deepEqual([pinned.with.ref, pinned.with.path, pinned.if], ["${{ github.event.repository.default_branch }}", "default-branch", "github.event_name == 'pull_request'"]);
+  assert.deepEqual(pinned.with["sparse-checkout"].trim().split("\n"), ["/scripts/ci/check-reuse.mjs", "/scripts/ci/gpui-reuse.mjs"]);
+  assert.equal(pinned["continue-on-error"], true, "a failed checkout costs the lookup, not the run");
+  assert.ok(jobs.plan.steps.indexOf(pinned) > jobs.plan.steps.findIndex((item) => item.id === "scope") && jobs.plan.steps.indexOf(pinned) < jobs.plan.steps.indexOf(recorder));
 });
+
+const namesOf = ({ name, strategy }) => strategy?.matrix.include?.map((entry) => name.replace("${{ matrix.os }}", entry.os)) ?? [name];
 
 test("every plan output a job reads decides whether it can be reused", () => {
   for (const [job, ids] of Object.entries(IDS)) {
@@ -202,7 +222,7 @@ test("every plan output a job reads decides whether it can be reused", () => {
     const read = new Set([...text.matchAll(/needs\.plan\.outputs\.(\w+)/g)].map(([, name]) => name));
     assert.ok(read.delete(`reuse_${job}`), `${job} skips when it can be reused`);
     assert.deepEqual([...read].sort(), [...JOBS[job].reads].sort(), job);
-    assert.deepEqual(JOBS[job].checks, ids.filter((id) => id !== "linux-test").map((id) => jobs[id].name), job);
+    assert.deepEqual(JOBS[job].checks, ids.filter((id) => id !== "linux-test").flatMap((id) => namesOf(jobs[id])), job);
   }
   const outputs = [...Object.keys(JOBS).map((job) => `reuse_${job}`), "reports_verified", "linux_reports_run", "macos_reports_run"];
   for (const name of outputs) assert.equal(jobs.plan.outputs[name], `\${{ steps.reuse.outputs.${name} }}`);
@@ -281,6 +301,8 @@ test("the script asks GitHub once and runs everything when the answer is an erro
   fresh.createdAt = new Date().toISOString();
   const found = run(JSON.stringify({ data: { repository: repositoryOf([fresh]) } }));
   assert.deepEqual(started(found.outputs), ["bundle"]);
+  fresh.workflowRun.file.path = ".github/workflows/kani.yml";
+  assert.deepEqual(run(JSON.stringify({ data: { repository: repositoryOf([fresh]) } })).outputs, {}, "the script checks the workflow file too");
   for (const [body, status] of [["", 1], ["not json", 0], [JSON.stringify({ data: { repository: { pullRequest: null, object: null } } }), 0]]) {
     const failed = run(body, status);
     assert.deepEqual(failed.outputs, {});

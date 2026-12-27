@@ -732,10 +732,10 @@ pub fn pinned_state(
             };
             let kept =
                 t.page.has_page() || w.active_tab_ids.values().any(|a| a.as_str() == id.as_str());
-            !kept
-                && w.tab_ids.iter().any(|other| {
-                    other.as_str() != id.as_str() && !gone_tabs.contains(other.as_str())
-                })
+            let stays = |other: &TabId| {
+                other.as_str() != id.as_str() && !gone_tabs.contains(other.as_str())
+            };
+            !kept && (t.window_id == park || w.tab_ids.iter().any(stays))
         })
         .map(|id| TabId::new(id.as_str()))
         .collect();

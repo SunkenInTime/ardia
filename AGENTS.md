@@ -78,6 +78,7 @@ These rules are for changes after 0.2.53-nightly.5. What that nightly already do
 
 | Area | Read this |
 | --- | --- |
+| Entry files and invariants of each core subsystem (read first) | `spec/code-map.json` |
 | Architecture, stack, ArdiaCore map, UX decisions | `.agents/guides/architecture.md` |
 | GPUI checks, rendering/color/shadows, AX tree, test traps, lldb | `.agents/guides/gpui.md` |
 | Formal verification: Kani vs PDD Kit (Verus, TLA+, LemmaScript), trust gate, SPOTs | `.agents/guides/formal-verification.md` |

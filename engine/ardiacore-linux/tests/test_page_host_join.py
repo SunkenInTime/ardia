@@ -41,6 +41,7 @@ namespace ardiacore::linux_contract { inline bool OwnsClaim(const std::string& o
 class ShellHostView;
 struct HostMessageHandler {};
 namespace ardiacore { struct LinuxPageChannel { int detached = 0; static std::map<const content::WebContents*, LinuxPageChannel>& All() { static std::map<const content::WebContents*, LinuxPageChannel> all; return all; } static LinuxPageChannel* FromWebContents(content::WebContents* contents) { return &All()[contents]; } void Detach() { ++detached; } }; inline void TrackLinuxAutofillFocus(content::WebContents*) {} inline void RedeliverLinuxPermissionPrompts(content::WebContents*) {} }
+namespace ardia::desktop { inline void WatchPostedDocuments(content::WebContents*) {} }
 namespace ardia::linux_pip { inline void ClearIntent(content::WebContents*) {} }
 namespace base { template<class F, class... Args> auto BindOnce(F function, Args... args) { return [=]() { function(args...); }; } }
 namespace base { template<class C, class... P, class... Args> auto BindOnce(void (C::*method)(P...), WeakPtr<C> target, Args... args) { return [=]() { if (C* object = target.get()) (object->*method)(args...); }; } }

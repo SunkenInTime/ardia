@@ -82,14 +82,27 @@ pub(super) fn installed_app_matching(
             .map(|app| InstalledApp {
                 name: app.name.clone(),
                 path: app.path.clone(),
-                app_id: app
-                    .shortcut_id
-                    .clone()
-                    .or_else(|| app_id_from_data_dir(&app.user_data_dir).map(str::to_owned)),
+                app_id: app.id().map(str::to_owned),
                 profile_folder: profile_folder_of(app, folder),
             });
         (app, cache.is_stale(now))
     })
+}
+
+pub(super) fn is_still(app: &InstalledApp, url: &str) -> bool {
+    let Ok(Some(found)) = read_shim(app.path.clone()) else {
+        return false;
+    };
+    found.id() == app.app_id.as_deref()
+        && origin_of(url).is_some_and(|origin| origin == found.origin)
+}
+
+impl ShimApp {
+    fn id(&self) -> Option<&str> {
+        self.shortcut_id
+            .as_deref()
+            .or_else(|| app_id_from_data_dir(&self.user_data_dir))
+    }
 }
 
 impl ShimsCache {
@@ -127,15 +140,18 @@ pub(super) fn read(folder: &ShimsFolder, began: Instant) -> bool {
     });
     let (seen, known) = known.unzip();
     let mut reading = Reading::of(folder, seen);
-    reading.keep_what_is_still_there(known.unwrap_or_default());
+    reading.check_what_is_gone(&known.unwrap_or_default());
     commit(folder, reading, began)
 }
 
-fn commit(folder: &ShimsFolder, reading: Reading, began: Instant) -> bool {
+fn commit(folder: &ShimsFolder, mut reading: Reading, began: Instant) -> bool {
     let (changed, problem) = CACHE.with(|cache| {
         let newer = cache.checked.as_ref().is_some_and(|(_, _, at)| *at > began);
         if newer {
             return (false, None);
+        }
+        if cache.covers(folder) {
+            reading.keep_unchecked(&cache.apps);
         }
         let changed = reading
             .apps
@@ -211,15 +227,24 @@ impl Reading {
         }
     }
 
-    fn keep_what_is_still_there(&mut self, known: Vec<ShimApp>) {
+    fn check_what_is_gone(&mut self, known: &[ShimApp]) {
+        if self.problem.is_some() {
+            let gone = known.iter().map(|app| &app.path);
+            let gone = gone.filter(|path| matches!(path.try_exists(), Ok(false)));
+            self.checked.extend(gone.cloned());
+        }
+    }
+
+    fn keep_unchecked(&mut self, current: &[ShimApp]) {
         let Some(apps) = self.apps.as_mut().filter(|_| self.problem.is_some()) else {
             return;
         };
-        for app in known {
-            if !self.checked.contains(&app.path) && !matches!(app.path.try_exists(), Ok(false)) {
-                apps.push(app);
-            }
-        }
+        let unchecked = current.iter();
+        apps.extend(
+            unchecked
+                .filter(|app| !self.checked.contains(&app.path))
+                .cloned(),
+        );
         sort_apps(apps);
     }
 }
@@ -237,11 +262,7 @@ fn matches_profile(app: &ShimApp, folder: &ShimsFolder, shim_profiles: &ShimProf
     if first != OsStr::new(MULTI_PROFILE_DIR) {
         return false;
     }
-    let app_id = app
-        .shortcut_id
-        .as_deref()
-        .or_else(|| app_id_from_data_dir(&app.user_data_dir));
-    if let Some(installed) = app_id.and_then(|id| shim_profiles.get(id)) {
+    if let Some(installed) = app.id().and_then(|id| shim_profiles.get(id)) {
         return installed.iter().any(|name| name == &folder.profile_folder);
     }
     match app.profile_dir.as_deref() {
@@ -423,7 +444,7 @@ fn clear_injected_shims() {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{captured_profile, captures_link_for_app};
+    use super::super::{captured_profile, captures_link_for_app, open_if_the_same};
     use super::*;
     use crate::coordinator::AppCoordinator;
 
@@ -1039,7 +1060,8 @@ mod tests {
         let short = scan_entries(only_read.chain([broken]));
         assert_eq!(short.apps.len(), 1);
         let names = |mut reading: Reading| {
-            reading.keep_what_is_still_there(known.apps.clone());
+            reading.check_what_is_gone(&known.apps);
+            reading.keep_unchecked(&known.apps);
             let apps = reading.apps.unwrap();
             apps.into_iter().map(|app| app.name).collect::<Vec<_>>()
         };
@@ -1087,7 +1109,8 @@ mod tests {
             seen: Stamps::default(),
         };
         assert!(reading.problem.is_some());
-        reading.keep_what_is_still_there(known);
+        reading.check_what_is_gone(&known);
+        reading.keep_unchecked(&known);
         assert!(reading.apps.unwrap().is_empty());
     }
 
@@ -1121,6 +1144,89 @@ mod tests {
         mode(0o644);
         assert!(matching_at(&f, "https://locked.test/", after(2)).is_some());
         assert_eq!(CACHE.with(|cache| cache.problem.clone()), None);
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn a_short_scan_keeps_only_what_is_known_when_it_is_saved() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let scratch = tempfile::tempdir().unwrap();
+        let f = folder(scratch.path(), "Default");
+        let write = |name: &str| {
+            let url = format!("https://{}.test/", name.to_lowercase());
+            write_shim(
+                scratch.path(),
+                name,
+                &url,
+                &web_app_dir("Default", "_crx_1"),
+            );
+        };
+        let shown = |now: Instant| {
+            let known = |name: &str| {
+                let url = format!("https://{name}.test/");
+                installed_app_matching(&f, &url, now).0.is_some()
+            };
+            ["kept", "replaced", "added"].map(known)
+        };
+        write("Kept");
+        write("Replaced");
+        clear_injected_shims();
+        let start = Instant::now();
+        let step = |n: u32| start + Duration::from_millis(1) * n;
+        assert!(read(&f, start));
+        assert_eq!(shown(start), [true, true, false]);
+
+        let known = CACHE.with(|cache| cache.apps.clone());
+        let mut short = Reading::of(&f, None);
+        short.apps = Some(Vec::new());
+        short.checked.clear();
+        short.problem = Some("read failed".into());
+        short.check_what_is_gone(&known);
+
+        let plist = scratch.path().join("Replaced.app/Contents/Info.plist");
+        std::fs::write(plist, "<plist><dict></dict></plist>").unwrap();
+        write("Added");
+        last_read_saw_an_older_folder();
+        assert!(read(&f, step(1)));
+        assert_eq!(shown(step(1)), [true, false, true]);
+
+        assert!(!commit(&f, short, step(2)), "nothing changed");
+        assert_eq!(shown(step(2)), [true, false, true]);
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn a_remembered_app_is_opened_only_while_it_is_still_the_same_one() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let scratch = tempfile::tempdir().unwrap();
+        let (url, page) = ("https://notes.test/", "https://notes.test/a?b=1");
+        let write = |url: &str, id: &str| {
+            write_shim(scratch.path(), "Notes", url, &web_app_dir("Default", id));
+        };
+        write(url, "_crx_notes");
+        clear_injected_shims();
+        let app = matching(&folder(scratch.path(), "Default"), page).unwrap();
+        let opened = |url: &str| {
+            let mut handed = None;
+            let answer = open_if_the_same(&app, url, |path| {
+                handed = Some(PathBuf::from(path));
+                true
+            });
+            assert_eq!(answer, handed.is_some());
+            handed
+        };
+        assert_eq!(opened(page).as_ref(), Some(&app.path));
+        assert_eq!(opened("https://other.test/"), None);
+        write("https://other.test/", "_crx_notes");
+        assert_eq!(opened(page), None, "another site's app");
+        write(url, "_crx_other");
+        assert_eq!(opened(page), None, "another app of the site");
+        let plist = scratch.path().join("Notes.app/Contents/Info.plist");
+        std::fs::write(&plist, "<plist><dict></dict></plist>").unwrap();
+        assert_eq!(opened(page), None, "no web app any more");
+        std::fs::remove_file(&plist).unwrap();
+        std::fs::create_dir(&plist).unwrap();
+        assert_eq!(opened(page), None, "it can't be read");
         clear_injected_shims();
     }
 

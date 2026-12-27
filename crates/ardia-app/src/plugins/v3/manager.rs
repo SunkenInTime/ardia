@@ -97,7 +97,7 @@ pub struct Manager {
     work: Work,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     journal: Arc<super::event_journal::EventJournal>,
-    journal_watch: Mutex<Option<super::env::Guard>>,
+    journal_watch: Mutex<Option<(super::env::Guard, crate::quit_stops::Ends)>>,
     profile_gate: Arc<host::storage::ProfileStoreGate>,
     clearing: Arc<crate::plugins::secrets::Clearing>,
     #[cfg(test)]
@@ -270,6 +270,11 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(super) fn journal(&self) -> &super::event_journal::EventJournal {
+        &self.journal
+    }
+
+    #[cfg(test)]
     pub fn flush_journal(&self) {
         self.journal.flush();
     }
@@ -298,10 +303,10 @@ impl Manager {
         let journal = Arc::clone(&self.journal);
         let data_dir = self.config.data_dir.clone();
         let weak = Arc::downgrade(self);
+        let (running, ends) = crate::quit_stops::one_that_runs();
         let guard = self.env.watch_updates(Box::new(move |update| {
-            let deleted_profiles =
-                journal.observe_update(&update.state, &update.history_deleted_profiles);
-            for profile in deleted_profiles {
+            let _running = &running;
+            for profile in journal.observe_update(&update.state, &update.history_deleted_profiles) {
                 if let Some(manager) = weak.upgrade() {
                     manager.drop_profile_stores(&profile);
                 }
@@ -312,7 +317,7 @@ impl Manager {
         if self.closing() || slot.is_some() {
             return;
         }
-        *slot = guard;
+        *slot = guard.map(|guard| (guard, ends));
     }
 
     pub fn discover(&self) {

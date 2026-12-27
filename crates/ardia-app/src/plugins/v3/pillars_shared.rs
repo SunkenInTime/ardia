@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 
@@ -271,8 +272,9 @@ impl Shared {
         !pending.is_empty()
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
         self.watch.lock().take();
         self.lane.stop();
+        self.lane.settle(Duration::ZERO)
     }
 }

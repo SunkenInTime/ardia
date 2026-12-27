@@ -82,10 +82,11 @@ impl Shell {
         cx: &mut App,
     ) {
         let coordinator = self.coordinator.clone();
+        let no_window_is_open = coordinator.focused_window().is_none();
         self.ask_about_downloads(
             None,
             DownloadsQuestion::new(count, true),
-            true,
+            no_window_is_open,
             cx,
             move |choice: DownloadsChoice| {
                 if choice.leave {

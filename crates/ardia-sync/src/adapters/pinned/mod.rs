@@ -4,6 +4,8 @@ pub mod claims;
 pub mod extract;
 mod homes;
 pub mod open_tabs;
+#[cfg(test)]
+mod shared_key_tests;
 pub mod small;
 mod told_pages;
 

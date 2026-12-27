@@ -3,7 +3,7 @@ use std::time::Duration;
 use ardia_state::{GroupId, GroupPatch, TabId};
 use gpui::{Bounds, InputEvent as _, Modifiers, MouseButton, Pixels, TestAppContext};
 
-use super::support::{Browser, InWindow, OpenWindow, id_selector, order, top_strip};
+use super::support::{Browser, InWindow, id_selector, order, top_strip};
 use crate::msg::MenuTarget;
 use crate::popovers::context_menu::{MenuEntry, titles};
 use crate::sidebar::motion_clock;
@@ -402,9 +402,7 @@ fn a_strip_group_fold_keeps_asking_for_frames_until_it_lands(cx: &mut TestAppCon
     visual.simulate_mouse_move(at, None, Modifiers::none());
     visual.run_until_parked();
     for _ in 0..3 {
-        w.browser
-            .handle
-            .with_view(cx, |_, window, cx| window.simulate_next_frame(cx));
+        w.browser.next_frame(cx);
         cx.run_until_parked();
     }
     let mut visual = w.browser.visual(cx);
@@ -421,10 +419,7 @@ fn a_strip_group_fold_keeps_asking_for_frames_until_it_lands(cx: &mut TestAppCon
     let mut asked = 0;
     for _ in 0..40 {
         motion_clock::advance(FRAME);
-        asked += w
-            .browser
-            .handle
-            .with_view(cx, |_, window, cx| window.simulate_next_frame(cx));
+        asked += w.browser.next_frame(cx);
         cx.run_until_parked();
     }
     let landed = w

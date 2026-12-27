@@ -129,7 +129,7 @@ pub(super) fn new_tab_trail(
     }
     NewTabTrail {
         menus: crate::sidebar::empty_field_buttons(
-            ardia_state::shortcuts::Platform::current(),
+            crate::platform::PlatformProfile::current().platform,
             c.state.settings.show_bookmarks,
         ),
         incognito_cue: shows_incognito_badge(c, owns_incognito),

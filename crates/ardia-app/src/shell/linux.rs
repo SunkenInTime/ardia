@@ -11,6 +11,7 @@ impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
     const SHOW_ONBOARDING_INTRO: bool = false;
     const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
+    const QUIT_QUESTIONS_ARE_APP_WIDE: bool = false;
 
     fn install_controls(cx: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {
         ardia_ui::alert::install_prompt_builder(cx);

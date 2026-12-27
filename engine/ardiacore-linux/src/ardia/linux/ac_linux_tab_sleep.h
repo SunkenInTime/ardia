@@ -17,6 +17,7 @@ inline constexpr int kLinuxSleepUnavailable = ardia::desktop::kDesktopSleepUnava
 inline constexpr int kLinuxKeptByPostedDocument = ardia::desktop::kDesktopKeptByPostedDocument;
 inline constexpr int kLinuxKeptByBeforeUnload = ardia::desktop::kDesktopKeptByBeforeUnload;
 inline constexpr int kLinuxKeptByDownload = ardia::desktop::kDesktopKeptByDownload;
+inline constexpr int kLinuxKeptByCliHold = ardia::desktop::kDesktopKeptByCliHold;
 inline constexpr int kLinuxKeptByLiveConnection = ardia::desktop::kDesktopKeptByLiveConnection;
 inline constexpr int kLinuxKeptByWebLock = ardia::desktop::kDesktopKeptByWebLock;
 inline constexpr int kLinuxKeptByIndexedDBLock = ardia::desktop::kDesktopKeptByIndexedDBLock;
@@ -27,6 +28,7 @@ struct LinuxTabKeptAwake {
   bool posted_document = false;
   bool before_unload = false;
   bool download = false;
+  bool cli_hold = false;
   bool live_connection = false;
   bool web_lock = false;
   bool indexed_db_lock = false;

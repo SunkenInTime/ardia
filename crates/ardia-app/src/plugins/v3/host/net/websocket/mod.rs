@@ -1,4 +1,6 @@
 mod handshake;
+#[cfg(any(not(unix), test))]
+mod outgoing_wait;
 #[cfg(unix)]
 #[path = "unix.rs"]
 mod readiness;
@@ -157,31 +159,6 @@ fn send_outgoing<S: Read + Write>(
     }
 }
 
-#[cfg(any(not(unix), test))]
-fn wait_outgoing_slice(
-    outgoing: &Receiver<Outgoing>,
-    outbox: &mut Outbox,
-    timeout: std::time::Duration,
-    want_write: bool,
-) {
-    let slice = if want_write {
-        timeout.min(std::time::Duration::from_millis(10))
-    } else {
-        timeout
-    };
-    if outbox.buffered.is_some() {
-        std::thread::park_timeout(slice);
-        return;
-    }
-    match outgoing.recv_timeout(slice) {
-        Ok(next) => outbox.buffered = Some(next),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            outbox.buffered = Some(Outgoing::Close);
-        }
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-    }
-}
-
 fn run_socket_pump(
     id: u64,
     mut socket: Socket,
@@ -279,10 +256,12 @@ fn pump_socket(
         queued,
         control,
         &|| ctx.alive(),
-        &|payload| {
-            ctx.emit_waiting(MODULE, "message", payload, still_open);
-        },
+        &|payload| deliver(ctx, payload, still_open),
     )
+}
+
+fn deliver(ctx: &PluginCtx, message: &Value, still_open: &dyn Fn() -> bool) {
+    ctx.emit_or_wait(MODULE, "message", message, &|| true, still_open);
 }
 
 pub(super) fn open_socket(

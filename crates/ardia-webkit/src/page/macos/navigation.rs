@@ -194,25 +194,33 @@ pub(super) fn decide_navigation(
         }
         return;
     }
-    note_history_step(delegate, action);
+    let url = main_frame_url(action);
+    let step = if unsafe { action.navigationType() } == WKNavigationType::BackForward {
+        note_history_step(delegate, action)
+    } else {
+        if url.is_some() {
+            delegate.ivars().lost_step.borrow_mut().ended();
+        }
+        None
+    };
     let bound = delegate.ivars().tab.borrow().is_some();
-    if let Some(url) = main_frame_url(action)
-        && parks_until_adopted(&url, bound)
-    {
-        delegate
-            .ivars()
-            .held_decisions
-            .borrow_mut()
-            .push(HeldDecision {
-                action: action.retain(),
-                preferences: preferences.retain(),
-                handler: Some(handler.copy()),
-            });
-        return;
-    }
+    let url = match url {
+        Some(url) if parks_until_adopted(&url, bound) => {
+            delegate
+                .ivars()
+                .held_decisions
+                .borrow_mut()
+                .push(HeldDecision {
+                    action: action.retain(),
+                    preferences: preferences.retain(),
+                    handler: Some(handler.copy()),
+                });
+            return;
+        }
+        other => other,
+    };
     let policy = delegate.policy_for(web, action, preferences);
-    let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
-    else {
+    let Some(url) = url.filter(|_| policy == WKNavigationActionPolicy::Allow) else {
         handler.call((policy, NonNull::from(preferences)));
         return;
     };
@@ -246,6 +254,7 @@ pub(super) fn decide_navigation(
             url,
             current,
             owner,
+            step,
         },
         answer,
     );
@@ -263,6 +272,7 @@ struct PageDecision {
     url: String,
     current: Option<String>,
     owner: Option<crate::site_gate::Owner>,
+    step: Option<Retained<WKNavigation>>,
 }
 
 fn settle_page_decision(
@@ -281,14 +291,17 @@ fn settle_page_decision(
             url,
             current,
             owner,
+            step,
             ..
         } = decision;
         let gated = crate::site_gate::gated_host(&url).is_some();
         let gate_url = url.clone();
         let gate_profile = profile.clone();
+        let shown = web.clone();
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::site_gate::Proceed = Box::new(move || {
                 answer.give(WKNavigationActionPolicy::Allow);
+                note_allowed(&shown, step.as_deref());
             });
             if !gated {
                 return proceed();
@@ -470,7 +483,7 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
+pub(super) fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
     unsafe { web.navigationDelegate() }
         .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
 }
@@ -489,7 +502,7 @@ pub fn still_loading(web: &WKWebView) -> bool {
 }
 
 fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
+    shown_entry(web).map(|item| unsafe { item.URL() })
 }
 
 fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
@@ -544,15 +557,15 @@ pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
             url: current_url(web),
             committed_url: committed_url(web),
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
-            can_go_back: web.canGoBack(),
-            can_go_forward: web.canGoForward(),
+            can_go_back: can_go_back(web),
+            can_go_forward: can_go_forward(web),
             loading: still_loading(web),
             theme_color: theme_hex(web),
         }
     }
 }
 
-fn main_frame_url(action: &WKNavigationAction) -> Option<String> {
+pub(super) fn main_frame_url(action: &WKNavigationAction) -> Option<String> {
     let main = unsafe { action.targetFrame() }.is_some_and(|f| unsafe { f.isMainFrame() });
     if !main {
         return None;

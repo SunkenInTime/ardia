@@ -376,7 +376,8 @@ impl Pillars {
             let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
             let staged = staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
                 let checked = self.checked.as_ref();
-                if checked.is_some_and(|checked| !checked.is_what_was_copied(&decl.path, next)) {
+                if checked.is_some_and(|checked| !checked.is_what_was_copied(&decl.stored_as, next))
+                {
                     return Err(CHANGED_SINCE_ITS_CHECK.into());
                 }
                 if super::extension_access::permissions(next, decl.crx)? != decl.permissions {

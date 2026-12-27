@@ -10,6 +10,7 @@ mod downloads;
 mod extension_tabs;
 mod leaving;
 pub mod navigation;
+mod new_browser;
 mod page_chrome;
 mod services;
 mod sleep;
@@ -18,9 +19,7 @@ use crate::BrowserEngine;
 use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
 use crate::events::{EngineEvent, EventBus, PromptKey};
-use crate::policy::{
-    ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
-};
+use crate::policy::{ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy};
 use crate::reply::{Reply, Responder};
 use crate::services::SecretValue;
 use crate::types::*;
@@ -495,20 +494,6 @@ impl MockBrowserEngine {
         engine
     }
 
-    fn install_builtin_services(&self) {
-        let empty_folder = |title: &str| json!({ "id": title, "title": title, "children": [] });
-        let tree = json!({ "bar": empty_folder("Bookmarks Bar"), "other": empty_folder("Other Bookmarks") });
-        self.set_service_handler("ac_bookmarks_tree", move |_, _| Ok(tree.clone()));
-        self.set_service_handler("ac_bookmarks_watch", |_, _| Ok(json!({ "ok": true })));
-        self.set_service_handler("ac_history_query", |_, _| Ok(json!({ "entries": [] })));
-        self.set_service_handler("ac_history_watch", |_, _| Ok(json!({ "ok": true })));
-        self.set_service_handler("ac_downloads_list", |_, _| Ok(json!({ "downloads": [] })));
-        self.set_service_handler("ac_extensions_list", |_, _| Ok(json!({ "extensions": [] })));
-        self.set_service_handler("ac_search_engines_list", |_, _| {
-            Ok(json!({ "list": { "engines": [] } }))
-        });
-    }
-
     pub fn set_service_handler(
         &self,
         name: &str,
@@ -563,9 +548,11 @@ impl MockBrowserEngine {
     }
 
     pub fn profile_loaded_at(&self, path: &str) -> bool {
-        self.state.lock().profiles.values().any(|profile| {
-            !profile.info.destroyed && !profile.released && profile.info.path == path
-        })
+        self.state
+            .lock()
+            .profiles
+            .values()
+            .any(|profile| !profile.info.destroyed && !profile.released && profile.is_at(path))
     }
 
     pub fn set_profile_root(&self, root: impl Into<String>) {
@@ -1079,37 +1066,6 @@ impl MockBrowserEngine {
             },
         });
         Ok(())
-    }
-
-    pub fn simulate_new_browser(
-        &self,
-        profile: Option<EngineProfileId>,
-        kind: NewBrowserKind,
-    ) -> Option<EngineWindowId> {
-        let policy = self.policy.read().clone();
-        let decision = policy.new_browser_window(profile, kind);
-        let window = match decision {
-            NewBrowserWindow::Refuse => return None,
-            NewBrowserWindow::Use(window) => {
-                return self
-                    .state
-                    .lock()
-                    .windows
-                    .get(&window)
-                    .filter(|w| !w.closed)
-                    .map(|_| window);
-            }
-            NewBrowserWindow::Create => self
-                .state
-                .lock()
-                .add_window(Rect::new(0.0, 0.0, 1360.0, 860.0)),
-        };
-        self.bus.publish(EngineEvent::WindowCreatedByEngine {
-            window,
-            profile,
-            kind,
-        });
-        Some(window)
     }
 
     pub fn simulate_window_close_request(&self, window: EngineWindowId) -> bool {
@@ -2676,6 +2632,7 @@ impl BrowserEngine for MockBrowserEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::NewBrowserWindow;
     use futures::executor::block_on;
 
     fn engine_with_window() -> (MockBrowserEngine, EngineWindowId, EngineProfileId) {
@@ -3113,6 +3070,26 @@ mod tests {
             Err(EngineError::UnknownProfile(work))
         );
         assert!(delete("Default").is_err());
+    }
+
+    #[test]
+    fn a_profile_is_found_however_its_path_is_joined() {
+        let engine = MockBrowserEngine::started();
+        block_on(engine.load_profile("Work")).unwrap();
+        engine.set_profile_root("/mock/data");
+        let joined = PathBuf::from("/mock/data").join("Work");
+        let joined = joined.to_string_lossy();
+        for path in [&*joined, "/mock/data/Work", "/mock//data/Work/"] {
+            assert!(engine.profile_loaded_at(path), "{path}");
+        }
+        for other in [
+            "/mock/data",
+            "/mock/data/work",
+            "/mock/data/Work/OTR",
+            "Work",
+        ] {
+            assert!(!engine.profile_loaded_at(other), "{other}");
+        }
     }
 
     #[test]

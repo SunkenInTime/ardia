@@ -56,10 +56,21 @@ const holdSwipeBack = (label) => [
   },
 ];
 
+const tabListAt = { x: 130, y: 360 };
+const sidebarSwipe = (phase, dx) => ({ type: "scroll", native: true, ...tabListAt, dx, phase });
+const swipeProfile = (label, dx, moves, holdMs) => [
+  { type: "rpc", method: "input", params: { actions: [sidebarSwipe("mayBegin", 0), sidebarSwipe("began", dx)] }, label: `${label}-touch` },
+  ...Array.from({ length: moves }, (_, n) => [
+    { type: "wait", ms: 30, label: `${label}-hold-${n}` },
+    { type: "rpc", method: "input", params: { actions: [sidebarSwipe("changed", dx)] }, label: `${label}-move-${n}` },
+  ]).flat(),
+  { type: "wait", ms: holdMs, label: `${label}-held`, capture: `${label}-held` },
+  { type: "rpc", method: "input", params: { actions: [sidebarSwipe("ended", 0)] }, label: `${label}-lift` },
+];
+
 const MEDIA_PAGE = new URL("./film-flow-media.html", import.meta.url).href;
 const PEEK_PAGE = new URL("./film-flow-peek.html", import.meta.url).href;
 const FORK_PAGE = new URL("./film-flow-fork.html", import.meta.url).href;
-const tabListAt = { x: 130, y: 360 };
 const listStep = (phase, dy) => ({ type: "scroll", native: true, ...tabListAt, dx: 0, dy, phase });
 const scrollTabList = (label) => [
   { type: "rpc", method: "input", params: { actions: [listStep("mayBegin", 0), listStep("began", -4)] }, label: `${label}-touch` },
@@ -638,6 +649,64 @@ export const SCENARIOS = Object.freeze({
       { label: "single", atSec: 0.2 },
       { label: "split", atSec: 0.75 },
       { label: "resized", atSec: 1.2 },
+    ],
+  },
+  "profile-switch": {
+    name: "profile-switch",
+    description: "Switch between two profiles with different theme gradients, then swipe the sidebar part way, hold it and let go so it settles on the first profile, then pull past that profile and let it spring back, so the window's color blend can be compared",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", addressBar: "sidebar" },
+      profileTheme: {
+        stops: [
+          { color: { r: 0.15, g: 0.35, b: 0.95 }, x: 0.2, y: 0.3 },
+          { color: { r: 0.3, g: 0.8, b: 0.95 }, x: 0.8, y: 0.7 },
+        ],
+        intensity: 0.8,
+        translucency: 0,
+      },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", ...tabListAt }] }, label: "rest-pointer" },
+      { type: "rpc", method: "profiles.create", params: { name: "Work" }, saveAs: "work", label: "create-work" },
+      {
+        type: "rpc",
+        method: "profiles.setLook",
+        params: {
+          profile: "$work.id",
+          theme: {
+            stops: [
+              { color: { r: 0.95, g: 0.45, b: 0.1 }, x: 0.2, y: 0.3 },
+              { color: { r: 0.9, g: 0.15, b: 0.4 }, x: 0.8, y: 0.7 },
+            ],
+            intensity: 0.8,
+            translucency: 0,
+          },
+        },
+        label: "theme-work",
+      },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "$work.id" }, label: "show-work" },
+      { type: "rpc", method: "new_tab", params: { url: "https://example.org/" }, label: "open-work-page" },
+      { type: "wait", ms: 2500, label: "settle-work-page" },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "default" }, label: "show-personal" },
+      { type: "wait", ms: 1500, label: "settle-personal", capture: "personal" },
+      { type: "rpc", method: "windows.switchProfile", params: { window: "w1", profile: "$work.id" }, label: "switch-to-work" },
+      { type: "wait", ms: 1200, label: "settle-switch", capture: "work" },
+      ...swipeProfile("part-way", 20, 4, 900),
+      { type: "wait", ms: 1000, label: "settle-landing", capture: "landed" },
+      ...swipeProfile("past-the-end", 30, 14, 60),
+      { type: "wait", ms: 1200, label: "settle-spring-back", capture: "sprung-back" },
+    ],
+    keyframes: [
+      { label: "personal", atSec: 4.3 },
+      { label: "work", atSec: 5.5 },
+      { label: "part-way-held", atSec: 6.6 },
+      { label: "landed", atSec: 7.6 },
+      { label: "sprung-back", atSec: 9.6 },
     ],
   },
   "swipe-history": {
@@ -1813,6 +1882,7 @@ const FONT_5X7 = {
   N: [17, 25, 21, 19, 17, 17, 17],
   O: [14, 17, 17, 17, 17, 17, 14],
   P: [30, 17, 17, 30, 16, 16, 16],
+  Q: [14, 17, 17, 17, 21, 18, 13],
   R: [30, 17, 17, 30, 20, 18, 17],
   S: [15, 16, 16, 14, 1, 1, 30],
   T: [31, 4, 4, 4, 4, 4, 4],

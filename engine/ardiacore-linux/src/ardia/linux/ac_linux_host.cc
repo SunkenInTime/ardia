@@ -20,6 +20,7 @@
 #include "ardia/linux/ac_linux_app_host.h"
 #include "ardia/desktop/ac_desktop_policy.h"
 #include "ardia/linux/ac_linux_contract.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
 #include "ardia/linux/ac_linux_pointer_regions.h"
 #include "ardia/linux/ac_linux_report.h"
@@ -167,6 +168,7 @@
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
+#include "chrome/browser/ardia/ac_ipc_host.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
@@ -3250,6 +3252,7 @@ bool ShellHostView::TabClaimed(content::WebContents* contents) {
 
 void ShellHostView::NoteUnclaimedTab(content::WebContents* contents, bool active) {
   if (!contents || TabId(contents) <= 0 || TabClaimed(contents)) return;
+  ardia::desktop::WatchPostedDocuments(contents);
   const int id = TabId(contents);
   unclaimed_[id] = {contents->GetWeakPtr(), active};
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -6654,10 +6657,12 @@ void ShellHostView::TabCommand(
   } else if (command == "sleepIfHidden") {
     const auto seconds = ardiacore::ParseLinuxSleepSeconds(values);
     if (!seconds) return std::move(done).Run(false, base::Value("sleepIfHidden requires a hidden time in seconds"));
+    ardiacore::LinuxKeepsPausedForSleepQuestion chrome_reasons_only(command);
     return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfHidden(contents, *seconds, ardiacore::LinuxTabKeptAwakeNow(contents))));
   } else if (command == "sleepIfUnused") {
     const auto seconds = ardiacore::ParseLinuxSleepSeconds(values);
     if (!seconds) return std::move(done).Run(false, base::Value("sleepIfUnused requires an unused time in seconds"));
+    ardiacore::LinuxKeepsPausedForSleepQuestion chrome_reasons_only(command);
     return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfUnused(contents, *seconds, ardiacore::LinuxTabKeptAwakeNow(contents))));
   } else if (command == "setFrozen") {
     const auto frozen = ardiacore::ParseLinuxFrozen(values);
@@ -8333,6 +8338,7 @@ TabBinding::TabBinding(ShellHostView* owner, content::WebContents* contents,
       key_(std::move(key)) {
   StartMedia();
   ardiacore::TrackLinuxAutofillFocus(contents_);
+  ardia::desktop::WatchPostedDocuments(contents_);
 }
 
 TabBinding::~TabBinding() {
@@ -8609,6 +8615,7 @@ void TabBinding::Rebind(content::WebContents* contents) {
   wake_ready_pending = false;
   StartMedia();
   ardiacore::TrackLinuxAutofillFocus(contents_);
+  ardia::desktop::WatchPostedDocuments(contents_);
   if (viewport_ && viewport_->GetVisible()) viewport_->SetWebContents(contents);
 }
 
@@ -9126,10 +9133,12 @@ void StartLinuxHost() {
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
+  ardiacore::AskBeforeLinuxDiscards();
   ardia::InstallCliNetworkRing();
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
   ardia::desktop::Platform().InstallLocationProvider();
+  if (StartIpcHost(base::BindOnce(&chrome::ExitIgnoreUnloadHandlers))) return;
   if (ardiacore::StartLinuxAppHost()) return;
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {

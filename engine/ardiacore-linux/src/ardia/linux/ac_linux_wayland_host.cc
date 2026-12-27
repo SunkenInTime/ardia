@@ -60,7 +60,8 @@ void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
                                     uint64_t seq);
 void ArdiaWaylandHostedSetGeometry(gfx::AcceleratedWidget widget,
                                    const gfx::Size& logical_size,
-                                   const gfx::Rect& logical_clip);
+                                   const gfx::Rect& logical_clip,
+                                   bool shown_now);
 void ArdiaWaylandHostedSetKeyboard(gfx::AcceleratedWidget widget, bool wanted);
 void ArdiaWaylandHostGone(void* host_surface);
 void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
@@ -259,20 +260,22 @@ bool PlaceWaylandPage(BrowserWindowInterface* browser,
                       uint64_t parent,
                       const gfx::Rect& frame,
                       const gfx::Rect& clip_in_frame,
-                      uint64_t seq) {
+                      uint64_t seq,
+                      bool shown_now) {
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   const std::optional<WaylandHostWindow> host = WaylandHostOf(parent);
   const gfx::AcceleratedWidget widget = WidgetOf(browser);
-  if (!host || widget == gfx::kNullAcceleratedWidget ||
-      ui::ArdiaWaylandHostedHostSurface(widget) != host->surface) {
+  if (!host || widget == gfx::kNullAcceleratedWidget) {
     return false;
   }
-  if (!ui::ArdiaWaylandHostedAttach(widget, host->surface, host->shell_surface,
+  if (ui::ArdiaWaylandHostedHostSurface(widget) == host->surface &&
+      !ui::ArdiaWaylandHostedAttach(widget, host->surface, host->shell_surface,
                                     host->toplevel, frame.x(), frame.y())) {
     return false;
   }
   ResizeWithPageContent(browser);
-  ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame);
+  ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame,
+                                    shown_now);
   if (seq != 0) {
     ui::ArdiaWaylandHostedExpectCommit(widget, seq);
   }
@@ -336,7 +339,8 @@ bool PlaceWaylandNative(gfx::NativeWindow native,
                         uint64_t parent,
                         const gfx::Rect& frame,
                         const gfx::Rect& clip_in_frame,
-                        uint64_t seq) {
+                        uint64_t seq,
+                        bool shown_now) {
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   const std::optional<WaylandHostWindow> host = WaylandHostOf(parent);
   const gfx::AcceleratedWidget widget = WidgetOfNative(native);
@@ -347,7 +351,8 @@ bool PlaceWaylandNative(gfx::NativeWindow native,
                                     host->toplevel, frame.x(), frame.y())) {
     return false;
   }
-  ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame);
+  ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame,
+                                    shown_now);
   if (seq != 0) {
     ui::ArdiaWaylandHostedExpectCommit(widget, seq);
   }

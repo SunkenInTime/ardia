@@ -149,10 +149,12 @@ struct SyncPage: View {
     }
     Section {
       SettingsActionRow(title: String(localized: "Stop Syncing…"), systemImage: "stop.circle.fill", isBusy: services.isBusy.contains(.stopping), role: .destructive) { confirmingStop = true }
-        .confirmationDialog(String(localized: "Stop Syncing This Device?"), isPresented: $confirmingStop, titleVisibility: .visible) {
-          Button(String(localized: "Stop Syncing"), role: .destructive) { actions.run(.stopSyncing) }
-        } message: {
-          Text("To sync again, you’ll need your computer’s code or your recovery phrase.")
+        .asks {
+          $0.confirmationDialog(String(localized: "Stop Syncing This Device?"), isPresented: $confirmingStop, titleVisibility: .visible) {
+            Button(String(localized: "Stop Syncing"), role: .destructive) { actions.run(.stopSyncing) }
+          } message: {
+            Text("To sync again, you’ll need your computer’s code or your recovery phrase.")
+          }
         }
     } footer: {
       Text("This iPhone stops syncing. Its tabs stay here.")

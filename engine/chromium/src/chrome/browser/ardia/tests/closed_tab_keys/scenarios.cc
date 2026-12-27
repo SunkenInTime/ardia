@@ -7,6 +7,7 @@ using sessions::TabRestoreService;
 using sessions::tab_restore::Tab;
 
 std::vector<std::string> g_histories;
+std::vector<base::OnceCallback<void(bool)>> g_deleting;
 
 using Page = std::pair<std::string, std::string>;
 
@@ -30,6 +31,7 @@ std::unique_ptr<Holder> Hold(std::unique_ptr<Tab> first, std::unique_ptr<Tab> se
 struct World {
   World() : profile(std::make_shared<Profile>()) {
     g_histories.clear();
+    g_deleting.clear();
     profile->self = profile;
     profile->service = &service;
   }
@@ -40,6 +42,11 @@ struct World {
     args.lists["keys"] = std::move(keys);
     ardia::Call call(profile.get(), std::move(args), &outcome);
     ac_tab_restore_forget_keys(call);
+  }
+  void FilesDone(bool deleted) {
+    assert(outcome.replies == 0 && g_deleting.size() == 1);
+    std::move(g_deleting[0]).Run(deleted);
+    g_deleting.clear();
   }
   std::string Pages() const {
     std::string said;
@@ -62,7 +69,10 @@ struct World {
       said += tab.navigations[i].url() + (static_cast<int>(i) == tab.current_navigation_index ? "* " : " ");
     }
   }
-  void Answered(int tabs) const {
+  void Answered(int tabs) {
+    if (!g_deleting.empty()) {
+      FilesDone(true);
+    }
     assert(outcome.replies == 1 && outcome.error.empty());
     assert(outcome.result.FindInt("tabs") == tabs);
   }
@@ -142,6 +152,21 @@ void AKeyWithoutAnEntryStillCleansTheFiles() {
   assert(g_histories == std::vector<std::string>{"pushed out"});
 }
 
+void AFileThatStaysIsAnErrorAndTheNextTryCanWork() {
+  World world;
+  world.service.entries_.push_back(MakeTab({{"a", "gone"}}));
+  world.service.entries_.push_back(MakeTab({{"b", "kept"}}));
+  world.Forget({"gone"});
+  assert(world.Pages() == "b* " && world.service.steps == kCleaned);
+  world.FilesDone(false);
+  assert(world.outcome.replies == 1 && world.outcome.error == "a tab's history file couldn't be deleted");
+  world.outcome = {};
+  world.Forget({"gone"});
+  assert(g_histories == (std::vector<std::string>{"gone", "gone"}));
+  world.Answered(0);
+  assert(world.Pages() == "b* ");
+}
+
 void ItWaitsForTheLastSessionsTabs() {
   World world;
   world.service.loaded = false;
@@ -182,8 +207,9 @@ namespace ardia::tab_restore_internal {
 std::string PackNavigations(int, base::span<const sessions::SerializedNavigationEntry>) {
   return "state";
 }
-void ForgetTabHistories(Profile*, const base::flat_set<std::string>& keys) {
+void ForgetTabHistories(Profile*, const base::flat_set<std::string>& keys, base::OnceCallback<void(bool)> then) {
   g_histories.insert(g_histories.end(), keys.begin(), keys.end());
+  g_deleting.push_back(std::move(then));
 }
 }
 
@@ -194,6 +220,7 @@ int main() {
   TabsInsideWindowsGroupsAndSplitsGoToo();
   NoKeysTouchNothing();
   AKeyWithoutAnEntryStillCleansTheFiles();
+  AFileThatStaysIsAnErrorAndTheNextTryCanWork();
   ItWaitsForTheLastSessionsTabs();
   AProfileThatGoesAwayIsAnswered();
   APrivateProfileIsRefused();
