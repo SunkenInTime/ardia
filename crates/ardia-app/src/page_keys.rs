@@ -12,15 +12,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnableMenuItem, GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetSystemMenu, GetWindow, GetWindowLongW, GetWindowRect, HC_ACTION, HHOOK, IsWindow,
-    IsWindowVisible, MF_ENABLED, MF_GRAYED, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW,
-    SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW,
-    SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR,
-    WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
-    WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CAPTION, WS_MAXIMIZE,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+    CallNextHookEx, EnableMenuItem, EnumChildWindows, GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor,
+    GetClassNameW, GetSystemMenu, GetWindow, GetWindowLongW, GetWindowRect, HC_ACTION, HHOOK,
+    IsWindow, IsWindowVisible, MF_ENABLED, MF_GRAYED, MSG, PM_REMOVE, PostMessageW,
+    RegisterWindowMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
+    SendMessageW, SetWindowsHookExW, TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx,
+    WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONUP,
+    WM_NCDESTROY, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
+use windows_sys::core::BOOL;
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
@@ -351,8 +352,20 @@ fn extension_view_owner(target: HWND) -> Option<isize> {
     (root != target && unsafe { IsWindowEnabled(root) } != 0).then_some(root as isize)
 }
 
-pub(crate) fn is_page_view(window: HWND) -> bool {
-    class_of(window) == PAGE_CLASS
+unsafe extern "system" fn count_page_view(window: HWND, views: LPARAM) -> BOOL {
+    if class_of(window) == PAGE_CLASS && unsafe { IsWindowVisible(window) } != 0 {
+        unsafe { *(views as *mut usize) += 1 };
+    }
+    1
+}
+
+pub(crate) fn shares_its_window(page: HWND) -> bool {
+    let mut views = 0usize;
+    unsafe {
+        let root = GetAncestor(page, GA_ROOT);
+        EnumChildWindows(root, Some(count_page_view), &raw mut views as LPARAM);
+    }
+    views > 1
 }
 
 fn header_spot(
@@ -393,6 +406,9 @@ fn header_spot(
             admitted.then(|| (tab, any_site, f64::from(scale)))
         })
         .ok()??;
+    if app.devtools_open(&tab) && shares_its_window(event.hwnd) {
+        return None;
+    }
     Some(crate::page_window_drag::Spot {
         owner,
         scale,
