@@ -210,6 +210,7 @@ mod tests {
     use super::*;
 
     use std::sync::Arc;
+    use std::time::Instant;
 
     use crate::app_commands::tests::write_approved_hooks;
     use crate::extension_windows::tests::{act, engine_tab, new_tab, settle, world_in};
@@ -248,6 +249,13 @@ mod tests {
 
         fn windows_opened(&self) -> usize {
             self.app.store().snapshot().window_order.len() - self.windows
+        }
+
+        fn at(&self, now: Instant) {
+            self.app.set_clock(move || now);
+            settle(&self.app);
+            self.app.poll_parked();
+            settle(&self.app);
         }
 
         fn let_it_move(&self) {
@@ -388,7 +396,7 @@ mod tests {
                 write_approved_hooks(dir.path(), json!({ "hooks": [rule] }));
                 let data = Some(dir.path().to_path_buf());
                 let popup = offered_in(data, backend, false, WindowKind::Main, first);
-                settle(&popup.app);
+                popup.at(Instant::now());
                 if first.is_empty() {
                     assert_eq!(popup.windows_opened(), 0, "it waits for its address");
                     popup.engine.load_url(popup.page, SIGN_IN, false).unwrap();
@@ -416,6 +424,29 @@ mod tests {
             let shown = sent.app.store().snapshot();
             assert_eq!(shown.active_tab(window.id.as_str()).unwrap().url, target);
             assert!(sent.app.bridge.lock().popup_offers.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_popup_that_stays_blank_opens_after_the_wait_when_there_are_rules() {
+        for backend in DESKTOPS {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let rule = json!({
+                "name": "Block", "on": "tab.opening", "match": [format!("{SIGN_IN}*")], "cancel": true
+            });
+            write_approved_hooks(dir.path(), json!({ "hooks": [rule] }));
+            let data = Some(dir.path().to_path_buf());
+            let popup = offered_in(data, backend, false, WindowKind::Main, "");
+            let now = Instant::now();
+            popup.at(now);
+            assert_eq!(popup.windows_opened(), 0, "it waits for its address");
+            popup.at(now + crate::events_pump::LINK_URL_WAIT);
+            popup.let_it_move();
+            assert_eq!(popup.windows_opened(), 1);
+            let window = popup.window().expect("the pop-up is listed");
+            assert_eq!(window.kind, WindowKind::LittleArdia);
+            assert!(popup.app.bridge.lock().popup_offers.is_empty());
         }
     }
 
