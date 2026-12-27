@@ -433,11 +433,6 @@
       "issue": 13141,
       "reason": "Media Router cast route observer op is not wired in DispatchDesktopProfileOp"
     },
-    "service.ac_extension_grants_get": {
-      "status": "tracked",
-      "issue": 13518,
-      "reason": "Left out of the Windows build, so Settings finds the extension that keeps password saving off only in English"
-    },
     "service.ac_external_apps_allowances": {
       "status": "tracked",
       "issue": 5039,
