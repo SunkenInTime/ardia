@@ -10,6 +10,7 @@ use ardia_theme::layout::{
 
 use crate::control_decide::{Opening, OpeningAsk};
 use crate::coordinator::AppCoordinator;
+use crate::events_pump::{PendingLink, is_blank_link};
 
 fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
     let side = |asked: Option<f64>, axis: usize, around: f32| {
@@ -41,9 +42,35 @@ impl AppCoordinator {
         &self,
         tab: EngineTabId,
         asked: PopupBounds,
+        home: EngineWindowId,
+        opener: Option<EngineTabId>,
+        info: &TabInfo,
+    ) -> bool {
+        self.decides_page_popup(tab, asked, home, opener, info, true)
+    }
+
+    pub(crate) fn opens_waiting_popup(
+        &self,
+        tab: EngineTabId,
+        pending: &PendingLink,
+        info: &TabInfo,
+    ) -> bool {
+        let Some(asked) = self.bridge.lock().popup_offers.remove(&tab) else {
+            return false;
+        };
+        self.engine_window(&pending.window).is_some_and(|home| {
+            self.decides_page_popup(tab, asked, home, pending.opener_engine, info, false)
+        })
+    }
+
+    fn decides_page_popup(
+        &self,
+        tab: EngineTabId,
+        asked: PopupBounds,
         engine_home: EngineWindowId,
         engine_opener: Option<EngineTabId>,
         info: &TabInfo,
+        wait_for_address: bool,
     ) -> bool {
         let Some(home) = self.state_window(engine_home) else {
             return false;
@@ -56,6 +83,30 @@ impl AppCoordinator {
             return false;
         }
         let opener = engine_opener.and_then(|opener| self.state_tab(opener));
+        if wait_for_address
+            && is_blank_link(&info.url)
+            && let Some(opener) = opener.clone()
+            && self.has_rules_for("tab.opening")
+        {
+            let pending = PendingLink {
+                window: home,
+                opener,
+                opener_engine: engine_opener,
+                profile: None,
+                container: None,
+                disposition: "popup".to_owned(),
+                app_link: false,
+            };
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.popup_offers.insert(tab, asked);
+                bridge
+                    .pending_links
+                    .insert(tab, crate::counted::Counted::new(pending));
+            }
+            self.settle_pending_link_by_deadline(tab);
+            return true;
+        }
         let ask = OpeningAsk {
             url: info.url.clone(),
             via: "link",
@@ -329,20 +380,26 @@ mod tests {
     }
 
     #[test]
-    fn a_popup_follows_the_rules_for_opening_a_link() {
-        for backend in DESKTOPS {
+    fn a_popup_follows_the_rules_for_opening_a_link_even_when_its_address_comes_late() {
+        for (backend, first) in DESKTOPS.map(|on| [(on, SIGN_IN), (on, "")]).concat() {
             let _scope = crate::control_scope::ControlScope::isolated();
             let dir = tempfile::tempdir().unwrap();
             let under = |rule: serde_json::Value| {
                 write_approved_hooks(dir.path(), json!({ "hooks": [rule] }));
                 let data = Some(dir.path().to_path_buf());
-                offered_in(data, backend, false, WindowKind::Main, SIGN_IN)
+                let popup = offered_in(data, backend, false, WindowKind::Main, first);
+                settle(&popup.app);
+                if first.is_empty() {
+                    assert_eq!(popup.windows_opened(), 0, "it waits for its address");
+                    popup.engine.load_url(popup.page, SIGN_IN, false).unwrap();
+                    settle(&popup.app);
+                }
+                popup
             };
             let sign_in = format!("{SIGN_IN}*");
             let blocked = under(json!({
                 "name": "Block", "on": "tab.opening", "match": [sign_in], "cancel": true
             }));
-            settle(&blocked.app);
             assert_eq!(blocked.windows_opened(), 0);
             assert!(blocked.window().is_none());
             assert!(blocked.engine.tab_info(blocked.page).is_err(), "it closed");
@@ -352,13 +409,13 @@ mod tests {
                 "name": "Send", "on": "tab.opening",
                 "rewrite": [{ "match": sign_in, "to": target }]
             }));
-            settle(&sent.app);
             sent.let_it_move();
             let window = sent.window().expect("the pop-up is listed");
             assert_eq!(window.kind, WindowKind::LittleArdia);
             assert_eq!(sent.engine.tab_info(sent.page).unwrap().url, target);
             let shown = sent.app.store().snapshot();
             assert_eq!(shown.active_tab(window.id.as_str()).unwrap().url, target);
+            assert!(sent.app.bridge.lock().popup_offers.is_empty());
         }
     }
 
