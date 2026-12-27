@@ -1053,8 +1053,11 @@ mod tests {
                 let id = id.expect("a window");
                 browser.host.dispatch(Action::SetWindowFrame {
                     window: id.clone(),
-                    frame: Some(Frame::new(x.into(), y.into(), 900.0, 500.0)),
-                    maximized: false,
+                    placement: Some(WindowPlacement {
+                        frame: Frame::new(x.into(), y.into(), 900.0, 500.0),
+                        maximized: false,
+                        display: None,
+                    }),
                     fitted: false,
                 });
                 let target = crate::OpenWindowTarget {

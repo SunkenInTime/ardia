@@ -230,7 +230,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod copy_tests {
     use ardia_state::WindowId;
     use base64::Engine as _;
 

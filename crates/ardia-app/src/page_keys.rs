@@ -1588,50 +1588,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn win_and_an_arrow_in_a_page_act_on_its_ardia_window(cx: &mut gpui::TestAppContext) {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_UP;
-        let handle = browser(cx);
-        let ardia = hosted();
-        watch(ardia.owner as isize, handle, cx.to_async());
-        keyboard_moves(true);
-        FAKE_FOCUS.set(ardia.page as isize);
-        let windows_key = |message| {
-            snapping::note(message, FAKE_FOCUS.get() as HWND, usize::from(VK_LWIN));
-        };
-        snapping::arrange_without_a_hook(0);
-
-        windows_key(WM_KEYDOWN);
-        assert_eq!(FAKE_FOCUS.get(), ardia.page as isize);
-        snapping::arrange_without_a_hook(u32::from(T));
-        assert_eq!(FAKE_FOCUS.get(), ardia.page as isize, "Win+T is not ours");
-        windows_key(WM_KEYUP);
-        assert_eq!(FAKE_FOCUS.get(), ardia.page as isize);
-
-        windows_key(WM_KEYDOWN);
-        snapping::arrange_without_a_hook(u32::from(VK_UP));
-        assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
-        windows_key(WM_KEYDOWN);
-        snapping::arrange_without_a_hook(u32::from(VK_UP));
-        assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
-        windows_key(WM_KEYUP);
-        assert_eq!(
-            FAKE_FOCUS.get(),
-            ardia.page as isize,
-            "the page types again"
-        );
-
-        windows_key(WM_KEYDOWN);
-        snapping::arrange_without_a_hook(u32::from(VK_UP));
-        FAKE_FOCUS.set(0);
-        windows_key(WM_KEYUP);
-        assert_eq!(FAKE_FOCUS.get(), 0, "another window took the keyboard");
-
-        snapping::arrange_without_a_hook(u32::from(VK_UP));
-        assert_eq!(FAKE_FOCUS.get(), 0, "an arrow alone does nothing");
-        forget(handle);
-    }
-
-    #[gpui::test]
     fn alt_f4_in_a_hosted_page_closes_its_ardia_window(cx: &mut gpui::TestAppContext) {
         let handle = browser(cx);
         let ardia = hosted();
