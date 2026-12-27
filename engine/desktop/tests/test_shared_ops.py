@@ -4558,6 +4558,9 @@ void TestDesktopTabObserverMediaSession() {
   assert(sent.size() == 12);
 
   obs->WasDiscarded();
+  assert(obs->media_session_active() && sent.size() == 12);
+  wc->discarded_ = true;
+  obs->WasDiscarded();
   assert(!obs->media_session_active());
   assert(sent.size() == 14);
   assert(sent[12].topic == "bridge" && *sent[12].payload.FindString("json") == "null");
