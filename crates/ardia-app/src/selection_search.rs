@@ -4,8 +4,8 @@ use ardia_engine::{
     BrowserEngine, ContextMenuItem, ContextMenuTarget, EngineBackend, EngineError, EngineTabId,
     GlobalCommand,
 };
-use ardia_state::BrowserState;
-use ardia_state::omnibox::engines::engine_by_id;
+use ardia_state::omnibox::engines::all_engines;
+use ardia_state::{BrowserState, ProfileId};
 use ardia_ui::UiHost;
 use serde_json::Value;
 
@@ -16,13 +16,17 @@ const PLUGIN_MENU: &str = "ardia.pluginPageMenu";
 const CHROME_SEARCH: &str = "search";
 pub use ardia_webkit::context_menu::selection_label;
 
-pub fn selection_items(state: &BrowserState, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
+pub fn selection_items(
+    state: &BrowserState,
+    profile: &ProfileId,
+    target: &ContextMenuTarget,
+) -> Vec<ContextMenuItem> {
     match target {
         ContextMenuTarget::Selection(text) if !text.trim().is_empty() => vec![ContextMenuItem {
             id: SEARCH_ITEM.to_owned(),
             title: format!(
                 "Search {} for “{}”",
-                state.default_search_engine().name,
+                state.default_search_engine(profile).name,
                 selection_label(text)
             ),
             replaces: Some(CHROME_SEARCH.to_owned()),
@@ -63,7 +67,12 @@ impl AppCoordinator {
         }) {
             return;
         }
-        let provider = engine_by_id(&state.search_engines(), &settings.search_engine);
+        let engines = all_engines(
+            &settings.custom_search_engines,
+            &settings.extension_search_engines,
+            &settings.custom_search_url,
+        );
+        let provider = state.chosen_search_engine(&engines);
         if let Err(error) = engine.global(GlobalCommand::SetDefaultSearchEngine {
             name: provider.name,
             keyword: provider.keyword,
@@ -86,8 +95,20 @@ impl AppCoordinator {
     ) -> Vec<ContextMenuItem> {
         match target {
             ContextMenuTarget::Page(_) => self.page_menu_items(tab),
-            ContextMenuTarget::Selection(_) => selection_items(&self.store().snapshot(), target),
+            ContextMenuTarget::Selection(_) => {
+                let state = self.store().snapshot();
+                let profile = self.search_profile(&state, tab);
+
+                selection_items(&state, &profile, target)
+            }
         }
+    }
+
+    fn search_profile(&self, state: &BrowserState, tab: EngineTabId) -> ProfileId {
+        self.state_tab(tab).map_or_else(
+            || state.last_active_profile(),
+            |tab| state.tab_profile(&tab),
+        )
     }
 
     fn page_menu_items(&self, tab: EngineTabId) -> Vec<ContextMenuItem> {
@@ -149,17 +170,15 @@ impl AppCoordinator {
         if query.is_empty() {
             return;
         }
+        let state = self.store().snapshot();
+        let profile = self.search_profile(&state, tab);
         let Some(tab) = self.state_tab(tab) else {
             return;
         };
         let Some(window) = self.window_of(&tab) else {
             return;
         };
-        let url = self
-            .store()
-            .snapshot()
-            .default_search_engine()
-            .search_url(&query);
+        let url = state.default_search_engine(&profile).search_url(&query);
         let mode = ardia_ui::site::selection_open_mode(
             flag(modifiers, "metaKey"),
             flag(modifiers, "shiftKey"),

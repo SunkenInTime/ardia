@@ -78,6 +78,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     HapticAlignment,
+    ExtensionShortcut(TabId, gpui::NativeKey),
     RaiseWindow(WindowId),
     Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
@@ -368,7 +369,7 @@ struct Recorded {
     remembered_pictures: Vec<TabId>,
     finished_tab_switches: Vec<(WindowId, TabId)>,
     pages_on_screen: Vec<Vec<ardia_engine::ViewToken>>,
-    switcher_keys_up: bool,
+    switcher_keys: keyboard::SwitcherKeys,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     sidebar_edges: HashMap<WindowId, crate::sidebar::edge_peek::SidebarEdgeSink>,
@@ -387,7 +388,7 @@ struct Recorded {
     access_disclosures: Vec<crate::plugins::disclosure::AccessDisclosure>,
     plugin_programs: Vec<crate::plugins::model::PluginPrograms>,
     official_failure: Option<String>,
-    plugin_removal: Option<plugins::HeldRemoval>,
+    held_plugin_work: plugins::HeldWork,
     site_pages: HashMap<TabId, crate::site::SitePage>,
     site_panels: HashMap<TabId, crate::site::SitePanel>,
     selections: HashMap<TabId, crate::site::model::PageSelection>,
@@ -611,14 +612,6 @@ impl MockUiHost {
 
     pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
         std::mem::take(&mut self.recorded.lock().finished_tab_switches)
-    }
-
-    pub fn close_menu(&self, keys_up: bool) {
-        let mut recorded = self.recorded.lock();
-        recorded.switcher_keys_up = keys_up;
-        recorded.menus.native_menu_open = false;
-        drop(recorded);
-        self.signal.emit(HostTopics::MENU_CLOSED);
     }
 
     pub fn set_native_menu_open(&self, open: bool) {
@@ -1525,8 +1518,12 @@ impl UiHost for MockUiHost {
         accepted
     }
 
-    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
-        !self.recorded.lock().switcher_keys_up
+    fn switcher_keys_held(&self, _: ardia_state::shortcuts::Modifiers, _: gpui::Modifiers) -> bool {
+        !self.recorded.lock().switcher_keys.up
+    }
+
+    fn switcher_keys_queued(&self) -> bool {
+        self.recorded.lock().switcher_keys.queued > 0
     }
 
     fn video_tour(&self) -> bool {
@@ -1595,6 +1592,10 @@ impl UiHost for MockUiHost {
 
     fn plugin_programs(&self) -> Vec<crate::plugins::model::PluginPrograms> {
         self.recorded.lock().plugin_programs.clone()
+    }
+
+    fn relink_programs(&self, plugin: &str) -> Option<plugins::HeldRelink> {
+        self.take_held_relink(plugin)
     }
 
     fn access_disclosures(&self) -> Vec<crate::plugins::disclosure::AccessDisclosure> {
@@ -2039,6 +2040,10 @@ impl UiHost for MockUiHost {
         self.recorded.lock().devtools_layouts.get(&tab_id).copied()
     }
 
+    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        self.record_extension_shortcut(tab, key)
+    }
+
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
         self.recorded.lock().keyboard = keyboard::KeyboardHolder::Ardia;
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
@@ -2281,11 +2286,7 @@ impl UiHost for MockUiHost {
     }
 
     fn extension_new_tab_page(&self, _window_id: &WindowId, tab_id: &TabId) -> Option<String> {
-        let recorded = self.recorded.lock();
-        recorded
-            .extension_new_tab_page
-            .as_ref()
-            .and_then(|_| recorded.extension_new_tab_tabs.get(tab_id).cloned())
+        self.extension_new_tab_page_of(tab_id)
     }
 
     fn opened_new_tab_home(

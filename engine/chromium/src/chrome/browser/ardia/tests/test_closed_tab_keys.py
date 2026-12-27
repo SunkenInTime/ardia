@@ -31,7 +31,8 @@ class ClosedTabKeysTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("clang++"), "clang++ is required")
     def test_only_the_files_of_tabs_that_arent_open_are_deleted(self):
-        body = section(HISTORY.read_text(), "void ForgetTabHistories(", "\n}\n") + "\n}\n"
+        history = HISTORY.read_text()
+        body = "".join(section(history, start, "\n}\n") + "\n}\n" for start in ("bool DeleteTabHistories(", "void ForgetTabHistories("))
         with tempfile.TemporaryDirectory(prefix="ardia-closed-tab-files-") as scratch:
             source = pathlib.Path(scratch) / "files.cc"
             source.write_text((STUBS / "files.cc").read_text().replace("FORGET_TAB_HISTORIES\n", body))

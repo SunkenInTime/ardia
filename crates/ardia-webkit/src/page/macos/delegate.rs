@@ -186,14 +186,16 @@ define_class!(
                     });
                 let tab = self.ivars().tab.borrow().clone();
                 let tab_can_go_back = tab
+                    .as_ref()
                     .zip(crate::host::coordinator())
-                    .is_some_and(|(tab,c)|c.can_go_back(&tab));
+                    .is_some_and(|(tab,c)|c.can_go_back(tab));
 crate::context_menu::mac::present(
                     web,
                     menu,
                     element,
                     handler,
                     emit,
+                    tab.as_ref(),
                     tab_can_go_back,
                 );
             }
@@ -335,10 +337,7 @@ crate::context_menu::mac::present(
                             let _: () =
                                 msg_send![&**window, deminiaturize: std::ptr::null::<AnyObject>()];
                         }
-                        let _: () = msg_send![
-                            &**window,
-                            makeKeyAndOrderFront: std::ptr::null::<AnyObject>()
-                        ];
+                        ardia_engine::macos::platform::show_in_front_with_keyboard(ardia_engine::NativeWindowHandle(std::ptr::from_ref(&**window).cast_mut().cast()));
                     }
                 }
                 self.emit(WebKitEvent::ActivateForPictureInPicture { from_other_app });
@@ -372,6 +371,16 @@ crate::context_menu::mac::present(
                     adjust_snapshot(self, &mut nav);
                     self.emit(WebKitEvent::Navigation(nav));
                 }
+            }
+
+            #[unsafe(method(ardiaFinishFullscreenRetire))]
+            fn finish_fullscreen_retire(&self) {
+                run_scheduled_fullscreen_retire(self);
+            }
+
+            #[unsafe(method(ardiaFullscreenRetireTimeout))]
+            fn fullscreen_retire_timeout(&self) {
+                run_fullscreen_retire_timeout(self);
             }
 
             #[unsafe(method(ardiaShowNextDialog))]

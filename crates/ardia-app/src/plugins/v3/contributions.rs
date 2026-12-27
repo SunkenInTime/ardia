@@ -70,6 +70,8 @@ impl World {
 pub struct ExtensionDecl {
     pub name: String,
     pub path: String,
+    #[serde(skip)]
+    pub stored_as: String,
     pub crx: bool,
     pub permissions: Vec<String>,
 }
@@ -302,6 +304,7 @@ fn read_extensions(
             Some(ExtensionDecl {
                 name: name.to_owned(),
                 path: path.to_owned(),
+                stored_as: path.to_owned(),
                 crx: path.ends_with(".crx"),
                 permissions: Vec::new(),
             })

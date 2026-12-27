@@ -221,11 +221,11 @@ impl Search {
                 .query_raw(requested as u32, 1)
                 .await
                 .map_err(|e| e.to_string())?;
-            let Some(app) = weak.upgrade() else {
+            if weak.strong_count() == 0 {
                 return Err(crate::ipc::LEFT_BEFORE_ANSWER.into());
-            };
+            }
             let search = self.clone();
-            let result = crate::history_sync::history_worker(&app, move || {
+            let result = crate::history_sync::history_worker(weak, move || {
                 ardia_engine::services::parse_service_reply(
                     "ac_history_query",
                     Some(&String::from_utf8_lossy(&raw)),

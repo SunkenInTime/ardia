@@ -63,7 +63,10 @@ impl Gallery {
     }
 
     fn switches(&self, p: &Palette, cx: &Context<Self>) -> Div {
-        let native = crate::platform::Platform::current().is_mac() && p.glass;
+        let native = crate::platform::PlatformProfile::current()
+            .capabilities
+            .native_glass_switches()
+            && p.glass;
         let switches = [
             ("Standard", ToggleLook::Form),
             ("Compact", ToggleLook::NativeForm),

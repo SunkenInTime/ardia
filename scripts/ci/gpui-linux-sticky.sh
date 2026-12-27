@@ -2,6 +2,29 @@
 set -euo pipefail
 
 root=${2:?missing sticky disk root}
+
+holders() {
+  local mapped
+  mapped=$(printf '%s' "$root" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
+  {
+    sudo find /proc/[0-9]*/{cwd,root,exe,fd} -maxdepth 1 \( -lname "$root" -o -lname "$root/*" \) 2>/dev/null || true
+    sudo grep -lsE "^([^ ]+ +){5}$mapped/" /proc/[0-9]*/maps || true
+  } | cut -d/ -f3 | sort -un | grep -vxE "$$|$PPID" || true
+}
+
+stop_holders() {
+  local signal from pids
+  for signal in TERM KILL; do
+    mapfile -t pids < <(holders)
+    [[ ${#pids[@]} -gt 0 ]] || return 0
+    echo "::warning::The command left processes running that use the build disk. Stopping them (SIG$signal):"
+    ps -o pid=,args= -p "$(IFS=,; echo "${pids[*]}")" | cut -c1-240 || true
+    sudo kill -s "$signal" -- "${pids[@]}" 2>/dev/null || true
+    from=$SECONDS
+    until [[ -z "$(holders)" || $((SECONDS - from)) -ge 10 ]]; do sleep 0.2; done
+  done
+}
+
 case "$1" in
   prepare)
     if [ "$3" = success ]; then
@@ -36,7 +59,12 @@ case "$1" in
       exit "$(<"$status")"
     fi
     if findmnt -rn -M "$root" -t overlay -S gpui-disposable; then
-      sudo umount -- "$root"
+      if [[ "${3:-}" != stop-leftovers ]]; then
+        sudo umount -- "$root"
+      elif ! sudo umount -- "$root"; then
+        stop_holders
+        sudo umount -- "$root"
+      fi
     fi
     ;;
   *) exit 2 ;;

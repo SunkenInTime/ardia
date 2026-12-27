@@ -54,7 +54,7 @@ class AppearancePictureTest {
         ArdiaRustTheme(choice, pageTone = page) {
             PageBarTheme {
                 Box(Modifier.background(Color(page))) {
-                    PageBar(PageBarModel("ardia.dev", null, null, false, false, 1, 0f, false), emptyList(), {}, {}, {}, {}, {}, {}, {}, {})
+                    PageBar(PageBarModel("ardia.dev", null, null, false, false, 1, 0f, false), emptyList(), {}, {}, {}, {}, {}, {}, {})
                 }
             }
         }

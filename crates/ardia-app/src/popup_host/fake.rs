@@ -35,7 +35,7 @@ impl PopupPolicy for FakePopupHostBridge {
     }
 
     fn native_popovers(&self) -> bool {
-        self.os().is_mac()
+        self.profile == DesktopProfile::MacOs
     }
 }
 
@@ -92,7 +92,7 @@ impl PopupHostBridge for FakePopupHostBridge {
         None
     }
 
-    fn switcher_keys_held(&self, _: Modifiers) -> bool {
+    fn switcher_keys_held(&self, _: Modifiers, _: gpui::Modifiers) -> bool {
         false
     }
 }

@@ -4,6 +4,7 @@ mod outbox;
 use super::state::{Ack, BookmarkOp, PendingLogin, PendingSend, Stamps};
 use crate::js;
 use ardia_sync_merge::scope::ApplyRecords;
+use ardia_sync_merge::title_rest::TitleRest;
 use ardia_sync_merge::{Adapter, ExtractContext, Extraction, IndexMap, IndexSet, Millis};
 use parking_lot::Mutex;
 use serde::Deserialize;
@@ -80,6 +81,7 @@ impl Work {
 }
 
 pub type Shared = Arc<Mutex<Work>>;
+pub type Titles = Arc<Mutex<HashMap<String, TitleRest>>>;
 
 pub fn last_visit_of(value: Option<&Value>) -> f64 {
     let Some(times) = value
@@ -181,15 +183,17 @@ pub struct DeviceTabsAdapter {
     tabs: Option<Vec<LocalTab>>,
     retiring: bool,
     old: Arc<HashSet<String>>,
+    scope: String,
+    titles: Titles,
 }
 
 impl DeviceTabsAdapter {
     pub fn new(
-        device: &str,
-        name: &str,
+        (device, name): (&str, &str),
         tabs: Option<Vec<LocalTab>>,
         retiring: bool,
         ghosts: &[String],
+        (scope, titles): (&str, &Titles),
     ) -> DeviceTabsAdapter {
         DeviceTabsAdapter {
             key: format!("tabs:{device}"),
@@ -197,6 +201,8 @@ impl DeviceTabsAdapter {
             tabs,
             retiring,
             old: Arc::new(ghost_keys("tabs:", ghosts)),
+            scope: scope.to_owned(),
+            titles: Arc::clone(titles),
         }
     }
 }
@@ -206,7 +212,7 @@ impl Adapter for DeviceTabsAdapter {
         "tabs:"
     }
 
-    fn extract(&mut self, _: &ExtractContext) -> Option<Extraction> {
+    fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let key = self.key.clone();
         let old = Arc::clone(&self.old);
         let ignore = move |k: &str| k != key && !old.contains(k);
@@ -227,12 +233,27 @@ impl Adapter for DeviceTabsAdapter {
             .take(MAX_DEVICE_TABS)
             .map(|t| json!({ "u": t.u, "t": t.t }))
             .collect();
-        let mut values = IndexMap::new();
-        values.insert(
+        let mut list = json!({ "n": self.name, "k": "phone", "tabs": list });
+        let (told, now) = (cx.base(&self.key), cx.now);
+        let (rests, scope) = (Arc::clone(&self.titles), self.scope.clone());
+        let titles = {
+            let mut rests = rests.lock();
+            let rest = rests.entry(scope.clone()).or_default();
+            rest.hold(&mut list, told.as_ref(), now)
+        };
+        let (values, mine) = (
+            IndexMap::from_iter([(self.key.clone(), list)]),
             self.key.clone(),
-            json!({ "n": self.name, "k": "phone", "tabs": list }),
         );
-        Some(Extraction::of(values).ignoring(ignore))
+        Some(
+            Extraction::of(values)
+                .ignoring(ignore)
+                .on_published(move |keys| {
+                    if keys.contains(&mine) {
+                        rests.lock().entry(scope).or_default().sent(titles, now);
+                    }
+                }),
+        )
     }
 
     fn apply(

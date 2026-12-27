@@ -2963,6 +2963,12 @@ impl PlatformWindow for WaylandWindow {
         self.0.native_views.attach(id, view)
     }
 
+    fn new_external_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformExternalSurface>> {
+        Ok(super::external_surface::DmabufHost::new(
+            &self.borrow().globals,
+        )?)
+    }
+
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         self.0.set_focused_native_view(id);
     }

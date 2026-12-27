@@ -53,6 +53,7 @@ pub(crate) fn link_brings_ardia_forward(
         window,
         active: true,
     });
+    app.set_ardia_or_its_web_app_in_front(|| true);
     let _ = app.take_effects();
     for _ in 0..12 {
         if app.pump().rounds == 0 {

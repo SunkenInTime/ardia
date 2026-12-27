@@ -772,7 +772,111 @@ fn a_claim_and_lease_hold_through_a_wall_clock_that_stepped_back() {
     );
     written_at_the_epoch(&lease_path, &format!("{me} 1.000000\n"));
     assert!(!programs::is_leased(&folder));
-    assert!(!lease_path.exists(), "a lease from a reused pid is swept");
+    assert!(
+        lease_path.exists(),
+        "a sweep only reads leases, since the ardia command writes its own without Ardia's lock"
+    );
+}
+
+fn kit_lock(places: &Places) -> crate::plugins::os_fs::TryLock {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(places.store.join(".kit.lock"))
+        .unwrap();
+    crate::plugins::os_fs::FileLock::try_acquire(lock)
+}
+
+#[test]
+fn a_lease_is_put_in_place_under_the_lock_a_sweep_holds() {
+    use crate::plugins::os_fs::TryLock;
+    let root = crate::test_folders::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    version(&places, "kit", "1.0.0-abc");
+    let mut locked = false;
+    let leased = lease_touching(&places, "kit", "1.0.0-abc", |_| {
+        locked = matches!(kit_lock(&places), TryLock::Busy(_));
+        Ok(())
+    });
+    assert!(matches!(leased, Leased::Held(_)));
+    assert!(locked, "no sweep can run while the lease is put in place");
+    assert!(
+        matches!(kit_lock(&places), TryLock::Held(_)),
+        "the lock is let go with the lease in place"
+    );
+}
+
+#[test]
+fn no_order_of_leases_and_sweeps_loses_a_live_lease_or_its_version() {
+    const LENGTH: u32 = 4;
+    const STEPS: [&str; 6] = [
+        "ardia leases",
+        "ardia is done",
+        "the command leases",
+        "its pid is reused",
+        "sweep",
+        "install",
+    ];
+    #[derive(Clone, Copy, PartialEq)]
+    enum Lease {
+        None,
+        Live,
+        Stale,
+    }
+    let me = std::process::id();
+    for order in 0..STEPS.len().pow(LENGTH) {
+        let root = crate::test_folders::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let places = places(&root);
+        let folder = version(&places, "kit", "1.0.0-abc");
+        let mine = folder.join(LEASES).join(me.to_string());
+        let mut installed = true;
+        let mut state = Lease::None;
+        let path: Vec<&str> = (0..LENGTH)
+            .map(|at| STEPS[order / STEPS.len().pow(at) % STEPS.len()])
+            .collect();
+        for step in &path {
+            match *step {
+                "ardia leases" => {
+                    let leased = lease(&places, "kit", "1.0.0-abc");
+                    assert_eq!(leased == Leased::Held(mine.clone()), installed, "{path:?}");
+                    if installed {
+                        state = Lease::Live;
+                    }
+                }
+                "ardia is done" => {
+                    let _ = std::fs::remove_file(&mine);
+                    state = Lease::None;
+                }
+                "the command leases" => {
+                    if std::fs::write(&mine, "").is_ok() {
+                        state = Lease::Live;
+                    }
+                }
+                "its pid is reused" => {
+                    if std::fs::write(&mine, format!("{me} 1.000000\n")).is_ok() {
+                        state = Lease::Stale;
+                    }
+                }
+                "sweep" => {
+                    programs::withdraw("kit", &places, false);
+                    if state != Lease::Live {
+                        installed = false;
+                        state = Lease::None;
+                    }
+                }
+                _ => {
+                    version(&places, "kit", "1.0.0-abc");
+                    installed = true;
+                }
+            }
+            assert_eq!(folder.exists(), installed, "{path:?} at {step}");
+            assert_eq!(mine.exists(), state != Lease::None, "{path:?} at {step}");
+        }
+    }
 }
 
 #[test]

@@ -75,6 +75,21 @@ class MacosLintTest(unittest.TestCase):
         self.assertTrue(mixed["run_macos"])
         self.assertFalse(mixed["macos_visual"])
 
+    def test_every_rust_file_runs_the_lint_job_that_checks_its_format(self):
+        for path in ("third_party/gpui/gpui_macos/proofs/first_responder.rs", "third_party/gpui/gpui_wgpu/src/wgpu_atlas.rs",
+                     "crates/ardia-web-demo/src/lib.rs", "crates/ardia-ui/proofs/lib.rs", "scripts/ci/gpui-rustdoc.rs",
+                     "scripts/format_probe.rs", "apps/site/probe.rs", "extras/plugins/probe/src/lib.rs", "probe.rs"):
+            for land in (False, True):
+                self.assertTrue(planner.plan(self.packages, [path], land=land)["run_lint"], (path, land))
+        for path in ("third_party/gpui/gpui_macos/proofs/first_responder.rs", "scripts/format_probe.rs", "apps/site/probe.rs"):
+            scope = planner.plan(self.packages, [path], land=True)
+            for flag in ("full", "run_linux_clippy", "run_linux_portable", "run_linux_os", "run_macos", "run_macos_lint",
+                         "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(scope[flag], (path, flag))
+        for path in ("crates/ardia-mobile/src/lib.rs", "packages/core-rs/crates/ardia-ffi/src/lib.rs",
+                     "extras/plugins/pdf-viewer/engine/daemon/src/main.rs"):
+            self.assertFalse(planner.plan(self.packages, [path], land=True)["run_lint"], path)
+
     def test_linux_draws_the_reference_images_for_every_shared_ui_change(self):
         for path in ("crates/ardia-ui/src/sidebar/mod.rs", "crates/ardia-theme/src/lib.rs", "crates/ardia-ui/tests/shots/golden.rs"):
             self.assertTrue(planner.plan(self.packages, [path])["linux_visual"], path)
@@ -343,6 +358,18 @@ class MacosLintTest(unittest.TestCase):
             self.assertFalse(scope["run_linux_portable"] or scope["run_linux_os"])
             self.assertFalse(scope["run_windows_lint"] or scope["run_windows_tests"])
 
+    def test_the_published_engine_is_driven_only_when_an_end_of_its_channel_changes(self):
+        packages = planner.cargo_packages()
+        for path in (
+            "crates/ardia-engine-ipc/src/process/windows/pipes.rs", "crates/ardia-engine-ipc/tests/real_engine.rs",
+            "crates/ardia-engine/src/out_of_process.rs", "crates/ardia-platform/src/process/unix.rs",
+            "engine/chromium/src/chrome/browser/ardia/ac_ipc_host.cc", ".github/workflows/gpui.yml",
+        ):
+            self.assertTrue(planner.plan(packages, [path])["run_engine_smoke"], path)
+        for path in ("crates/ardia-ui/src/lib.rs", "crates/ardia-platform/src/window.rs", "crates/ardia-engine-ipc/README.md", "README.md"):
+            self.assertFalse(planner.plan(packages, [path])["run_engine_smoke"], path)
+        self.assertTrue(planner.plan(packages, [], full=True)["run_engine_smoke"])
+
     def test_native_tests_can_run_without_clippy(self):
         del self.packages["crates/ardia-app"]
         scope = planner.plan(self.packages, ["crates/ardia-ui/src/window_mac.rs"])
@@ -487,7 +514,7 @@ class MacosLintTest(unittest.TestCase):
                      "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
             self.assertFalse(premain[flag], flag)
 
-        for helper in ("scripts/lib/current-copy.sh", "scripts/agent/deadline"):
+        for helper in ("scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh", "scripts/agent/deadline"):
             helper_pr = planner.plan(packages, [helper])
             self.assertTrue(helper_pr["run_lint"] and helper_pr["run_linux_clippy"] and helper_pr["run_macos_lint"])
             for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle",

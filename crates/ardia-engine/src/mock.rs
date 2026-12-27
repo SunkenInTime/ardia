@@ -505,7 +505,7 @@ impl MockBrowserEngine {
         self.set_service_handler("ac_downloads_list", |_, _| Ok(json!({ "downloads": [] })));
         self.set_service_handler("ac_extensions_list", |_, _| Ok(json!({ "extensions": [] })));
         self.set_service_handler("ac_search_engines_list", |_, _| {
-            Ok(json!({ "list": { "engines": [] } }))
+            Ok(json!({ "engines": [] }))
         });
     }
 
@@ -563,9 +563,11 @@ impl MockBrowserEngine {
     }
 
     pub fn profile_loaded_at(&self, path: &str) -> bool {
-        self.state.lock().profiles.values().any(|profile| {
-            !profile.info.destroyed && !profile.released && profile.info.path == path
-        })
+        self.state
+            .lock()
+            .profiles
+            .values()
+            .any(|profile| !profile.info.destroyed && !profile.released && profile.is_at(path))
     }
 
     pub fn set_profile_root(&self, root: impl Into<String>) {
@@ -3113,6 +3115,26 @@ mod tests {
             Err(EngineError::UnknownProfile(work))
         );
         assert!(delete("Default").is_err());
+    }
+
+    #[test]
+    fn a_profile_is_found_however_its_path_is_joined() {
+        let engine = MockBrowserEngine::started();
+        block_on(engine.load_profile("Work")).unwrap();
+        engine.set_profile_root("/mock/data");
+        let joined = PathBuf::from("/mock/data").join("Work");
+        let joined = joined.to_string_lossy();
+        for path in [&*joined, "/mock/data/Work", "/mock//data/Work/"] {
+            assert!(engine.profile_loaded_at(path), "{path}");
+        }
+        for other in [
+            "/mock/data",
+            "/mock/data/work",
+            "/mock/data/Work/OTR",
+            "Work",
+        ] {
+            assert!(!engine.profile_loaded_at(other), "{other}");
+        }
     }
 
     #[test]

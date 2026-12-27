@@ -105,11 +105,22 @@ if (kind === "sources") {
   player.preload = "none";
   for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
 }
+if (kind === "framedknown") {
+  player.play().catch(() => {});
+  player.pause();
+}
 home.append(player);
-const opener = kind === "hurried" ? document.createElement("div") : link;
+const opener = kind === "hurried" || kind.startsWith("framed") ? document.createElement("div") : link;
 if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
 opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
 home.append(opener);
+if (kind.startsWith("framed")) {
+  const host = document.createElement("div");
+  host.attachShadow({ mode: "closed" }).append(opener, ...(kind === "framed" ? [] : [player]));
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px;border:0";
+  frame.contentDocument.body.append(host);
+}
 const resume = () => {
   for (const id of [3, 4]) history.pushState(null, "", "/videos?v=" + id);
   player.pause();
@@ -677,7 +688,78 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
         }
     }
 
+    type VideoCase = (bool, &'static str, [Option<bool>; 3], &'static str);
+
+    const WAITS: [Option<bool>; 3] = [Some(false), Some(true), Some(false)];
+
     fn a_blocked_site_plays_only_what_somebody_asks_for(run: &mut Run, base: &str) {
+        let cases = [
+            (
+                false,
+                "",
+                [Some(true); 3],
+                "on an allowed site a video opened inside the page, Play and the next one all play",
+            ),
+            (
+                true,
+                "",
+                WAITS,
+                "on a blocked site a video opened inside the page and the next one wait, and Play starts it",
+            ),
+            (
+                true,
+                "#closed",
+                WAITS,
+                "on a blocked site a video in a closed shadow root waits like one in the page",
+            ),
+            (
+                true,
+                "#hurried",
+                WAITS,
+                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
+            ),
+        ];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn a_blocked_site_plays_only_what_somebody_asks_for_in_a_frame(run: &mut Run, base: &str) {
+        let cases = [
+            (
+                true,
+                "#framed",
+                WAITS,
+                "on a blocked site a press in a shadow root that moved into a frame doesn't start a video on the page",
+            ),
+            (
+                true,
+                "#framedknown",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts a video Ardia knew before it moved there",
+            ),
+            (
+                true,
+                "#framedplayer",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts the video in the shadow root that moved there with it",
+            ),
+        ];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn a_blocked_site_plays_only_what_somebody_asks_for_after_a_failed_source(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let cases = [(
+            true,
+            "#sources",
+            [None, Some(true), Some(true)],
+            "on a blocked site a video somebody chose resumes after its first source failed",
+        )];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn videos_play_as_expected(run: &mut Run, base: &str, cases: &[VideoCase]) {
         let is = |tab: &TabId, code: &str| {
             evaluated_on(tab, &format!("post('result', String({code}))"))
                 .is_some_and(|said| said.contains("true"))
@@ -688,40 +770,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             let _ = wait(1, || false);
             done.then(|| is(tab, playing))
         };
-        let allowed = [Some(true); 3];
-        let waits = [Some(false), Some(true), Some(false)];
-        for (blocked, kind, expected, check) in [
-            (
-                false,
-                "",
-                allowed,
-                "on an allowed site a video opened inside the page, Play and the next one all play",
-            ),
-            (
-                true,
-                "",
-                waits,
-                "on a blocked site a video opened inside the page and the next one wait, and Play starts it",
-            ),
-            (
-                true,
-                "#closed",
-                waits,
-                "on a blocked site a video in a closed shadow root waits like one in the page",
-            ),
-            (
-                true,
-                "#hurried",
-                waits,
-                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
-            ),
-            (
-                true,
-                "#sources",
-                [None, Some(true), Some(true)],
-                "on a blocked site a video somebody chose resumes after its first source failed",
-            ),
-        ] {
+        for &(blocked, kind, expected, check) in cases {
             site_settings::remember_policy(
                 "native-test",
                 base,
@@ -770,7 +819,11 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 }
             }
             page::close(&tab);
-            run.check(check, loaded && told == expected && !leaked);
+            let as_expected = told
+                .iter()
+                .zip(expected)
+                .all(|(told, expected)| expected.is_none() || *told == expected);
+            run.check(check, loaded && as_expected && !leaked);
         }
         site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }
@@ -3156,11 +3209,172 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&tab);
     }
 
+    fn a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let tab = TabId::new("native-private-sleep");
+        let profile = "native-window@native-private";
+        let third = format!("{base}/third");
+        let private = |url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(&tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let slept: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(private(format!("{base}/strict"), &slept)).is_some()
+            && wait(10, titled(&slept, "strict"));
+        page::load(&tab, &third);
+        let visited = first && wait(10, || landed(&slept, true));
+        page::close(&tab);
+        page::flush_history();
+        let woken: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab that slept keeps its Back list",
+            visited
+                && page::open(private(third.clone(), &woken)).is_some()
+                && wait(15, || landed(&woken, true)),
+        );
+        page::close(&tab);
+        let ordinary = TabId::new("native-ordinary-sleep");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let opened = page::open(spec(&ordinary, format!("{base}/strict"), &seen)).is_some()
+            && wait(10, titled(&seen, "strict"));
+        page::close(&ordinary);
+        page::flush_history();
+        let hex = ardia_app::webkit::page_text::hex_upper;
+        let saved = scratch_folder().join("Chromium").join("WebKit Tab History");
+        let of = |profile: &str| saved.join(format!("p{}", hex(profile)));
+        let written = of("native-test").join(hex(ordinary.as_str())).exists();
+        run.check(
+            "a private tab's list is never written, and an ordinary tab's is",
+            visited && opened && written && !of(profile).exists() && !of("native-private").exists(),
+        );
+        page::end_private_session(profile);
+        let after: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab's list is gone once its window closed",
+            visited
+                && page::open(private(third.clone(), &after)).is_some()
+                && wait(15, || landed(&after, false)),
+        );
+        page::close(&tab);
+        page::end_private_session(profile);
+    }
+
+    fn clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let profile = "native-window@native-private-clear";
+        let sibling = "native-other-window@native-private-clear";
+        let third = format!("{base}/third");
+        let private = |tab: &TabId, profile: &str, url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let visit = |tab: &TabId, profile: &str| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let first = page::open(private(tab, profile, format!("{base}/strict"), &seen))
+                .is_some()
+                && wait(10, titled(&seen, "strict"));
+            page::load(tab, &third);
+            first && wait(10, || landed(&seen, true))
+        };
+        let wakes = |tab: &TabId, profile: &str, back: bool| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let woke = page::open(private(tab, profile, third.clone(), &seen)).is_some()
+                && wait(15, || landed(&seen, back));
+            page::close(tab);
+            woke
+        };
+        let clear = |profile: &str, history: bool, since_ms: Option<f64>| {
+            let (done, cleared) = std::sync::mpsc::channel();
+            page::clear_browsing_data(
+                profile,
+                history,
+                !history,
+                false,
+                since_ms,
+                Box::new(move |ok| {
+                    let _ = done.send(ok);
+                }),
+            );
+            wait(10, || cleared.try_recv() == Ok(true))
+        };
+        let [asleep, neighbour, open] = [
+            "native-clear-asleep",
+            "native-clear-neighbour",
+            "native-clear-open",
+        ]
+        .map(TabId::new);
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let slept_too = visit(&neighbour, sibling);
+        page::close(&neighbour);
+        let still_open = visit(&open, profile);
+        let cleared = clear(profile, true, None);
+        page::close(&open);
+        run.check(
+            "clearing a private window's history drops a sleeping tab's Back list",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and the list of a sleeping tab in another window of the same private session",
+            slept_too && cleared && wakes(&neighbour, sibling, false),
+        );
+        run.check(
+            "a private tab that was open during the clear sleeps without its old list",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let still_open = visit(&open, profile);
+        let cleared = clear("native-private-clear", true, None);
+        page::close(&open);
+        run.check(
+            "clearing an ordinary window's history drops the Back list of its profile's sleeping private tab",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and of its private tab that was open during the clear",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let long_ago = visit(&asleep, profile);
+        page::close(&asleep);
+        let tomorrow = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |now| now.as_secs_f64() * 1000.0 + 86_400_000.0);
+        let spared = clear("native-other-profile", true, None)
+            && clear(profile, false, None)
+            && clear("native-private-clear", true, Some(tomorrow));
+        run.check(
+            "clears of another profile, of site data and of a later time leave a private tab's Back list alone",
+            long_ago && spared && wakes(&asleep, profile, true),
+        );
+        page::end_private_session(profile);
+    }
+
     const RESTORED_GROUPS: &[Group] = groups![
         a_stop_before_a_restored_load_starts_ends_it(base, server),
         a_restored_loads_stop_waits_only_for_its_own_start(base, server),
         reload_loads_a_tab_left_without_a_page(base, server),
         a_tab_opened_again_before_its_history_is_written_keeps_its_back_list(base),
+        a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(base),
+        clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(base),
     ];
 
     const LAST_GROUPS: &[Group] = groups![
@@ -3173,7 +3387,6 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
         a_helper_ends_with_ardia_in_the_middle_of_a_list(base),
         a_quit_waits_for_the_rule_files(base),
-        a_blocked_site_plays_only_what_somebody_asks_for(base),
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_history_step_over_a_running_load_keeps_its_place(base, server),
@@ -3182,9 +3395,63 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         worker_opener_follows_native_visibility(base),
     ];
 
+    const VIDEO_GROUPS: &[Group] = groups![a_blocked_site_plays_only_what_somebody_asks_for(base)];
+
+    const FRAMED_VIDEO_GROUPS: &[Group] = groups![
+        a_blocked_site_plays_only_what_somebody_asks_for_in_a_frame(base),
+        a_blocked_site_plays_only_what_somebody_asks_for_after_a_failed_source(base),
+    ];
+
+    const PAGES_PART: &str = "pages";
+    const GROUP_PARTS: &[(&str, &[Group])] = &[
+        ("last", LAST_GROUPS),
+        ("videos", VIDEO_GROUPS),
+        ("framed-videos", FRAMED_VIDEO_GROUPS),
+    ];
+
+    fn wanted_part() -> Result<Option<String>, String> {
+        let Ok(part) = std::env::var("ARDIA_WEBKIT_NATIVE_PART") else {
+            return Ok(None);
+        };
+        let names: Vec<&str> = std::iter::once(PAGES_PART)
+            .chain(GROUP_PARTS.iter().map(|(name, _)| *name))
+            .collect();
+        if names.contains(&part.as_str()) {
+            Ok(Some(part))
+        } else {
+            Err(format!(
+                "FAIL ARDIA_WEBKIT_NATIVE_PART={part:?} is none of {names:?}"
+            ))
+        }
+    }
+
+    fn keep_files_apart(part: &str) -> std::io::Result<crate::common::OwnFolder> {
+        let root = std::env::temp_dir().join("ardia-webkit-native-parts");
+        let folder = crate::common::own_folder(&root, part)?;
+        for name in ["ARDIA_DATA_DIR", "TMPDIR"] {
+            unsafe { std::env::set_var(name, folder.path()) };
+        }
+        Ok(folder)
+    }
+
     fn run_only(wanted: &str, run: &mut Run, base: &str, server: &Server) -> Result<(), String> {
-        let groups: Vec<Group> = [RESTORED_GROUPS, LAST_GROUPS].concat();
+        let groups: Vec<Group> = [
+            RESTORED_GROUPS,
+            LAST_GROUPS,
+            VIDEO_GROUPS,
+            FRAMED_VIDEO_GROUPS,
+        ]
+        .concat();
         let chosen = crate::common::named(&groups, wanted)?;
+        run_alone(chosen, run, base, server)
+    }
+
+    fn run_alone<'a>(
+        chosen: impl IntoIterator<Item = &'a Group>,
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) -> Result<(), String> {
         let first = TabId::new("native-only-first");
         let opened = page::open(spec(&first, format!("{base}/strict"), &Seen::default())).is_some();
         let rules_ready = wait(20, || {
@@ -3209,6 +3476,20 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     }
 
     pub fn run() -> i32 {
+        let part = match wanted_part() {
+            Ok(part) => part,
+            Err(problem) => {
+                eprintln!("{problem}");
+                return 2;
+            }
+        };
+        let _own_folder = match keep_files_apart(part.as_deref().unwrap_or("all")) {
+            Ok(folder) => folder,
+            Err(problem) => {
+                eprintln!("no folder of its own for this run: {problem}");
+                return 1;
+            }
+        };
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let _: bool = msg_send![app, setActivationPolicy: 2isize];
@@ -3243,8 +3524,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             passed: 0,
         };
         let base = format!("http://127.0.0.1:{}", server.port);
-        if let Some(wanted) = crate::common::only() {
-            if let Err(problem) = run_only(&wanted, &mut run, &base, &server) {
+        let part_groups = GROUP_PARTS
+            .iter()
+            .find(|(name, _)| part.as_deref() == Some(*name));
+        let alone = match (crate::common::only(), part_groups) {
+            (Some(wanted), _) => Some(run_only(&wanted, &mut run, &base, &server)),
+            (None, Some((_, groups))) => Some(run_alone(*groups, &mut run, &base, &server)),
+            (None, None) => None,
+        };
+        if let Some(ran) = alone {
+            if let Err(problem) = ran {
                 eprintln!("{problem}");
                 let _ = std::fs::remove_dir_all(&scratch);
                 return 2;
@@ -4453,8 +4742,10 @@ true"#,
             );
         }
 
-        for (_, group) in LAST_GROUPS {
-            group(&mut run, &base, &server);
+        if part.is_none() {
+            for (_, group) in GROUP_PARTS.iter().flat_map(|(_, groups)| *groups) {
+                group(&mut run, &base, &server);
+            }
         }
         report(&run, &scratch)
     }

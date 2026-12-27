@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use ardia_engine::{EngineBackend, Rect};
 use ardia_state::actions::Action;
+use ardia_state::shortcuts::Modifiers;
 use ardia_state::{BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use ardia_ui::host_data::{
@@ -416,6 +417,10 @@ impl UiHost for AppCoordinator {
         self.run_extension_command(command);
     }
 
+    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        self.offer_key_to_extensions(tab, key)
+    }
+
     fn open_little_ardia_in_main(&self, window_id: WindowId) {
         self.dispatch(Action::PromoteLittleArdia { window: window_id });
     }
@@ -581,11 +586,10 @@ impl UiHost for AppCoordinator {
 
     fn make_default_browser(&self) {
         let consent = ardia_telemetry::counts::consent_in_scope();
-        ardia_telemetry::counts::add_for(consent.as_ref(), "default_browser_prompts_opened", 1);
         if !self.config.background {
             let coordinator = self.weak();
-            crate::system_probe::make_default_browser(move || {
-                if crate::system_probe::reprobe_default_browser() {
+            crate::system_probe::make_default_browser(move |accepted| {
+                if accepted {
                     ardia_telemetry::counts::add_for(
                         consent.as_ref(),
                         "default_browser_prompts_accepted",
@@ -734,11 +738,14 @@ impl UiHost for AppCoordinator {
         plugin_route(v3.as_ref()).plugin_programs()
     }
 
-    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+    fn relink_programs(
+        &self,
+        plugin: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let v3 = self.plugins_v3();
-        let outcome = plugin_route(v3.as_ref()).relink_programs(plugin);
+        let reply = plugin_route(v3.as_ref()).relink_programs(plugin)?;
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
-        outcome
+        Some(reply)
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<ardia_ui::DownloadSettings> {
@@ -1353,8 +1360,12 @@ impl UiHost for AppCoordinator {
         self.copy_shown_capture_in(window_id, frame, block, crate::capture::OF_BLOCKS)
     }
 
-    fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
-        crate::popup_host::switcher_keys_held(self, binding)
+    fn switcher_keys_held(&self, binding: Modifiers, live: gpui::Modifiers) -> bool {
+        crate::popup_host::switcher_keys_held(self, binding, live)
+    }
+
+    fn switcher_keys_queued(&self) -> bool {
+        self.linux_page_holds.lock().more_from_this_press()
     }
 
     fn video_tour(&self) -> bool {
@@ -1401,9 +1412,8 @@ impl UiHost for AppCoordinator {
         self.agent_marks(tab_id)
     }
 
-    #[cfg(windows)]
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
-        crate::page_keys::take_keyboard_from_page(window);
+        ardia_ui::keybindings::page_keyboard::take_from_page(window);
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {

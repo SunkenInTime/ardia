@@ -159,6 +159,7 @@ fn go_on(cx: &mut gpui::App) -> anyhow::Result<()> {
         coordinator: booted.coordinator.clone(),
         app: asking.app,
         kept: booted.kept,
+        stops: booted.stops,
     }));
     crate::shell::install(
         cx,

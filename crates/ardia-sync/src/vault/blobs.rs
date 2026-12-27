@@ -135,6 +135,18 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn only_a_record_id_names_a_vault_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let keys = Arc::new(SyncKeys::new(&[7; 32]));
+        let vault = Vault::new(folder.path(), keys, Arc::new(crate::vault::PlainFolders));
+        vault.create_chain().unwrap();
+        for id in ["", "short", "../outside", &"A".repeat(26), &"a".repeat(27)] {
+            assert!(vault.write_blob("p:one", id, FILE).is_err(), "{id}");
+        }
+        vault.write_blob("p:one", &"a".repeat(26), FILE).unwrap();
+    }
+
     #[derive(Default)]
     struct Asked(parking_lot::Mutex<Vec<std::path::PathBuf>>);
 

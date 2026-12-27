@@ -508,18 +508,26 @@ impl FolderWatcher {
         Self::set_roots(&self.shared, &mut state, next, false);
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
+        self.stop_within(FLUSH_WAIT)
+    }
+
+    pub(super) fn stop_within(&self, wait: std::time::Duration) -> bool {
         let mut state = self.shared.state.lock();
         state.roots.clear();
         self.shared.roots.lock().clear();
         Self::stop_streams(&mut state);
         drop(state);
-        self.flush();
+        self.flush_within(wait)
     }
 
     pub fn flush(&self) {
+        self.flush_within(FLUSH_WAIT);
+    }
+
+    fn flush_within(&self, wait: std::time::Duration) -> bool {
         if DELIVERING.with(|delivering| delivering.get() == Arc::as_ptr(&self.shared)) {
-            return;
+            return false;
         }
         let (done, flushed) = mpsc::sync_channel(1);
         let sent = self
@@ -532,9 +540,7 @@ impl FolderWatcher {
                     .send(crate::counted::Counted::new(Delivery::Flush(done)))
                     .is_ok()
             });
-        if sent {
-            let _ = flushed.recv_timeout(FLUSH_WAIT);
-        }
+        !sent || flushed.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout)
     }
 
     pub fn watching(&self) -> bool {

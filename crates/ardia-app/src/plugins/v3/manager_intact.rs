@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_fs::settled_times::FILE_TIME_STEP;
+use ardia_state::platform::PlatformProfile;
 use parking_lot::Mutex;
 
 use super::super::official::{self, Receipt, TreeStamp};
@@ -48,8 +49,10 @@ impl<S> Default for Cache<S> {
     }
 }
 
-fn is_fresh(verified_at: Instant) -> bool {
-    cfg!(unix) || verified_at.elapsed() < Duration::from_secs(30)
+const VERIFY_AGAIN_AFTER: Duration = Duration::from_secs(30);
+
+fn is_fresh(age: Duration, stamps_show_every_change: bool) -> bool {
+    stamps_show_every_change || age < VERIFY_AGAIN_AFTER
 }
 
 impl<S: PartialEq> Cache<S> {
@@ -64,10 +67,13 @@ impl<S: PartialEq> Cache<S> {
     }
 
     fn answer(&self, name: &str, digest: &str, stamp: &S) -> Option<bool> {
+        let stamps_show_every_change = PlatformProfile::current()
+            .capabilities
+            .file_stamps_show_every_change();
         self.known
             .get(name)
             .filter(|known| known.digest == digest && known.stamp == *stamp)
-            .filter(|known| is_fresh(known.verified_at))
+            .filter(|known| is_fresh(known.verified_at.elapsed(), stamps_show_every_change))
             .map(|known| known.intact)
     }
 
@@ -350,6 +356,18 @@ mod tests {
                 model.take(Step::Look);
             }
             assert_eq!(model.reads, reads, "{steps:?} keeps checking");
+        }
+    }
+
+    #[test]
+    fn a_check_expires_only_where_stamps_can_miss_a_change() {
+        let just_before = VERIFY_AGAIN_AFTER - Duration::from_nanos(1);
+        for (age, stamps_show_every_change, fresh) in [
+            (just_before, false, true),
+            (VERIFY_AGAIN_AFTER, false, false),
+            (VERIFY_AGAIN_AFTER * 100, true, true),
+        ] {
+            assert_eq!(is_fresh(age, stamps_show_every_change), fresh, "{age:?}");
         }
     }
 

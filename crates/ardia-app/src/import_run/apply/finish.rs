@@ -134,6 +134,9 @@ impl AppCoordinator {
                     Err(problem) => (0, vec![problem]),
                 };
                 if let Some(kind) = job.kind {
+                    if let Some(coordinator) = me.upgrade() {
+                        coordinator.show_imported(&job.profile, kind);
+                    }
                     let tally = tallies.entry(kind).or_default();
                     tally.done += landed;
                     tally.problems.extend(problems);

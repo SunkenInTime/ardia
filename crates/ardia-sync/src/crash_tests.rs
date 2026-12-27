@@ -964,12 +964,14 @@ fn waiting_chain_cleanups_protect_active_data_and_clean_old_setups() {
     let (folder, path, words, _) = move_away_stop_return(&rig);
     rig.m.engine.enter_phrase(&path, &words).unwrap();
     rig.m.cycles(2);
-    assert!(super::vault::has_sync_data(&folder) && rig.m.engine.enabled());
+    assert!(super::vault::has_sync_data(&folder).unwrap() && rig.m.engine.enabled());
     assert!(rig.m.engine.keys.keys().is_some());
     rig.m.engine.shutdown();
     let again = open_engine(rig.dir(), fresh_store("rejoin-a2"), "Mac A");
     cycles(&again, 1);
-    assert!(super::vault::has_sync_data(&folder) && again.status().state != SyncState::Locked);
+    assert!(
+        super::vault::has_sync_data(&folder).unwrap() && again.status().state != SyncState::Locked
+    );
 
     let rig = Rig::new("two-chains");
     let (folder, _, _, old_chain) = move_away_stop_return(&rig);

@@ -784,13 +784,21 @@ impl Tx<'_> {
 
     pub(super) fn clear_recently_closed(&mut self, window: Option<&WindowId>) -> usize {
         let gone = crate::closed::recently_closed_to_clear(self.s, window);
-        if gone.is_empty() {
+        let mut keys = crate::closed::history_keys_to_clear(self.s, window);
+        let rows = self.s.closed.left_histories.iter();
+        let waiting: HashSet<(&ProfileId, &str)> = rows
+            .filter(|row| row.cleared)
+            .map(|row| (&row.profile_id, row.key.as_str()))
+            .collect();
+        keys.retain(|(profile, key)| !waiting.contains(&(profile, key.as_str())));
+        if gone.is_empty() && keys.is_empty() {
             return 0;
         }
         let closed = self.closed_mut();
         closed.tabs.retain(|c| !gone.contains(&c.id));
         closed.windows.retain(|c| !gone.contains(&c.id));
         closed.groups.retain(|c| !gone.contains(&c.id));
+        closed.push_left_histories(keys, true);
         gone.len()
     }
 }

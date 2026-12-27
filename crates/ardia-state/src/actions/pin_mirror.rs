@@ -1,6 +1,4 @@
 use super::pin_keys::ByPinKey;
-use super::profile_moves::{shows_profile, windows_moved_out};
-use super::tab_mirror::regular_order;
 use super::*;
 use crate::omnibox::url::same_page;
 use crate::{
@@ -815,6 +813,10 @@ pub(crate) fn pins_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
 }
 
 impl Tx<'_> {
+    pub(super) fn tile_copy(&mut self, tile: &Tab, profile: &ProfileId) -> TabId {
+        self.copy_of(tile, &tile.window_id, profile, true)
+    }
+
     fn copy_of(&mut self, src: &Tab, window: &WindowId, profile: &ProfileId, tile: bool) -> TabId {
         let keep_page = super::pin_homes::keeps_last_page(&self.s.settings, src);
         let url = if tile && !keep_page {
@@ -1199,7 +1201,13 @@ impl Tx<'_> {
         if !pins_may_differ(self.s, prev) {
             return;
         }
-        let order = regular_order(self.s);
+        let mut order: Vec<WindowId> = Vec::new();
+        let mut seen_windows: HashSet<&WindowId> = HashSet::new();
+        for id in self.s.focus_order.iter().chain(self.s.window_order.iter()) {
+            if is_regular(self.s.windows.get(id)) && seen_windows.insert(id) {
+                order.push(id.clone());
+            }
+        }
         let mut by_profile: IndexMap<ProfileId, Vec<WindowId>> = IndexMap::new();
         for id in &order {
             let w = &self.s.windows[id];
@@ -1212,9 +1220,6 @@ impl Tx<'_> {
                         .push(id.clone());
                 }
             }
-        }
-        for (profile, id) in windows_moved_out(self.s, prev, &order) {
-            by_profile.entry(profile).or_default().insert(0, id);
         }
         let mut restores = Vec::new();
         for (profile, ids) in &by_profile {
@@ -1320,7 +1325,7 @@ impl Tx<'_> {
             spec.items = merged;
             let want = signature(&spec);
             for (i, (id, _)) in sections.iter().enumerate() {
-                if sigs[i] != want && shows_profile(self.s, id, profile) {
+                if sigs[i] != want {
                     let origins = self.conform(id, profile, &spec);
                     restores.extend(origins.into_iter().map(|(t, o)| (id.clone(), t, o)));
                 }

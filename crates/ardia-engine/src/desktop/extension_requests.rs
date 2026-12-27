@@ -45,6 +45,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             done,
             active,
             pinned,
+            size,
         } = command
         else {
             return self.window_op_command(window, command);
@@ -64,6 +65,10 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         }
         if pinned_keys > 0 {
             payload["pinned"] = json!(pinned_keys);
+        }
+        if let Some((width, height)) = size {
+            payload["widthDip"] = json!(width);
+            payload["heightDip"] = json!(height);
         }
         self.window_op_payload(window, payload)
     }

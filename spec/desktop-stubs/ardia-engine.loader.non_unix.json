@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-engine/src/loader/non_unix.rs",
+  "stubs": {
+    "mode_of": "desktop-only:windows-has-no-unix-mode-and-loads-no-engine-library"
+  }
+}

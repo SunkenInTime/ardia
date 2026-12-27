@@ -1,0 +1,10 @@
+{
+  "productionLines": 1596,
+  "structBools": {
+    "NativeMenuItem": 4,
+    "OnboardingSystem": 4,
+    "PluginDetail": 10,
+    "ProfileFlags": 4,
+    "UpdaterState": 5
+  }
+}

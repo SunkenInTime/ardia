@@ -11,6 +11,7 @@ constexpr std::string_view kChromiumSwitches[] = {
     "app",          "app-id",       "incognito",         "guest",        "kiosk",
     "new-window",   "headless",     "no-startup-window", "silent-launch", "profile-directory",
     "profile-email", "load-and-launch-app", "install-chrome-app",
+    "ardia-out-of-process-engine",
 };
 
 constexpr std::string_view kShellSchemes[] = {"http", "https", "file"};

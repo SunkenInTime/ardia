@@ -3499,6 +3499,15 @@ inline std::optional<bool> ShownByHost(content::WebContents*) { return std::null
 }
 #endif
 ''',
+    'ardia/desktop/ac_desktop_page_in_use.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_PAGE_IN_USE_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_PAGE_IN_USE_H_
+namespace content { class WebContents; }
+namespace ardia::desktop {
+inline void WatchPostedDocuments(content::WebContents*) {}
+}
+#endif
+''',
     'ardia/desktop/ac_desktop_tab_calls.h': r'''
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_TAB_CALLS_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_TAB_CALLS_H_

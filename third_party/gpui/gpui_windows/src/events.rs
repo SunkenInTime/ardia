@@ -581,8 +581,15 @@ impl WindowsWindowInner {
             return Some(1);
         };
 
-        let handled =
-            !gpui::dispatch_native_key(false, any_shift_names(wparam), || func(input)).propagate;
+        let key = gpui::NativeKey {
+            code: u32::from(wparam.loword()),
+            modifiers: current_modifiers(),
+            layout: 0,
+            repeat: lparam.0 & (0x1 << 30) > 0,
+        };
+        let handled = gpui::with_native_key(key, || {
+            !gpui::dispatch_native_key(false, any_shift_names(wparam), || func(input)).propagate
+        });
 
         self.state.callbacks.input.set(Some(func));
 

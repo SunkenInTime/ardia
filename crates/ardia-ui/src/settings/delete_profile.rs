@@ -35,7 +35,7 @@ impl DeletedData {
 }
 
 pub fn delete_profile_question(name: &str, deleted: DeletedData) -> crate::host::Confirmation {
-    delete_profile_question_on(Platform::current(), name, deleted)
+    delete_profile_question_on(PlatformProfile::current().platform, name, deleted)
 }
 
 pub fn delete_profile_question_on(

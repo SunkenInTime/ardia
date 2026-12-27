@@ -9,6 +9,14 @@ use zeroize::Zeroizing;
 use super::sqlite::Snapshot;
 use super::{Credential, webkit_to_unix_ms};
 
+#[cfg_attr(unix, path = "chromium_secrets/unix.rs")]
+#[cfg_attr(windows, path = "chromium_secrets/windows.rs")]
+mod platform;
+
+use platform::dpapi_open;
+#[cfg(windows)]
+pub use platform::unlock;
+
 const PREFIX: &[u8] = b"v10";
 const KEYRING_PREFIX: &[u8] = b"v11";
 const APP_BOUND_PREFIX: &[u8] = b"v20";
@@ -124,16 +132,6 @@ fn gcm_open(body: &[u8], key: &[u8; 32]) -> Option<Zeroizing<Vec<u8>>> {
         .map(Zeroizing::new)
 }
 
-#[cfg(windows)]
-fn dpapi_open(value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    crate::dpapi::unprotect(value, None)
-}
-
-#[cfg(not(windows))]
-fn dpapi_open(_value: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-    None
-}
-
 fn opened_by_each_key<'a>(
     value: &'a [u8],
     key: &'a Key,
@@ -223,28 +221,6 @@ pub fn encrypted_key_in(local_state: &[u8]) -> Result<Zeroizing<Vec<u8>>, String
         .strip_prefix(DPAPI_KEY_PREFIX)
         .map(|sealed| Zeroizing::new(sealed.to_vec()))
         .ok_or_else(|| "The browser's encryption key isn't sealed for this Windows user".to_owned())
-}
-
-#[cfg(windows)]
-fn local_state_aes_key(user_data: Option<&Path>) -> Result<Key, String> {
-    let file = user_data
-        .and_then(local_state_file)
-        .ok_or("The browser's Local State isn't there")?;
-    let bytes = crate::read_regular(&file, MAX_LOCAL_STATE_BYTES)
-        .map_err(|_| "The browser's Local State can't be read".to_owned())?;
-    let sealed = encrypted_key_in(&bytes)?;
-    let raw = crate::dpapi::unprotect(&sealed, None)
-        .ok_or("Windows didn't open the browser's encryption key for this user")?;
-    local_state_key(&raw)
-        .ok_or_else(|| "The browser's encryption key has the wrong size".to_owned())
-}
-
-#[cfg(windows)]
-pub fn unlock(_browser: &str, user_data: Option<&Path>) -> Result<Key, String> {
-    Ok(local_state_aes_key(user_data).unwrap_or_else(|problem| {
-        log::warn!("[import] {problem}; only values sealed by DPAPI alone can be read");
-        Key::LocalState(None)
-    }))
 }
 
 #[derive(Debug)]
@@ -543,7 +519,7 @@ pub fn cookies(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fixture;
 
@@ -721,7 +697,7 @@ mod tests {
         assert_eq!(outcome.undecryptable, 2);
     }
 
-    fn cbc_sealed(prefix: &[u8], key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+    pub(crate) fn cbc_sealed(prefix: &[u8], key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
         use aes::cipher::BlockEncryptMut;
         let mut buffer = plain.to_vec();
         buffer.resize(plain.len() + 16, 0);

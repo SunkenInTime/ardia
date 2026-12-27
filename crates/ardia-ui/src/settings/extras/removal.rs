@@ -39,6 +39,7 @@ pub(super) fn remove_plugin(
                 return None;
             }
             view.extras.removing.push(name.clone());
+            view.extras.relinking.remove(&name);
             cx.notify();
             Some(match &confirmed {
                 Some(confirmed) => view.host.remove_confirmed_plugin(&name, confirmed),

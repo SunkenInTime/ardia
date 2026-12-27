@@ -184,7 +184,10 @@ source_hash() {
   cd "$root"
   local crates rustc_version
   crates="$(cargo tree --locked -p ardia-mobile -p ardia-uniffi-bindgen --target all -e normal,build --prefix none \
-    --format '{p}' | sed -n "s|.*(\\($root/[^)]*\\)).*|\\1|p" | sed "s|^$root/||" | LC_ALL=C sort -u)"
+    --format '{p}' | FROM="($root/" LC_ALL=C awk '
+      { at = index($0, ENVIRON["FROM"]) }
+      at { path = substr($0, at + length(ENVIRON["FROM"])); sub(/\).*/, "", path); print path }
+    ' | LC_ALL=C sort -u)"
   if [[ -z "$crates" ]]; then
     echo "error: cargo tree listed no local crates for ardia-mobile" >&2
     return 1
@@ -210,8 +213,13 @@ source_hash() {
 record_inputs() {
   local target_prefix="${target_dir#"$root"/}/"
   for depfile in "$@"; do
-    head -1 "$depfile" | sed 's/^[^:]*: *//' | tr ' ' '\n' | sed -n "s|^$root/||p"
-  done | grep -v "^$target_prefix" | LC_ALL=C sort -u > "$out/stamps/inputs.tmp" || true
+    head -1 "$depfile" | sed 's/^[^:]*: *//' | tr ' ' '\n'
+  done | FROM="$root/" BUILT="$target_prefix" LC_ALL=C awk '
+    index($0, ENVIRON["FROM"]) == 1 {
+      path = substr($0, length(ENVIRON["FROM"]) + 1)
+      if (index(path, ENVIRON["BUILT"]) != 1) print path
+    }
+  ' | LC_ALL=C sort -u > "$out/stamps/inputs.tmp" || true
   mv "$out/stamps/inputs.tmp" "$out/stamps/inputs"
 }
 

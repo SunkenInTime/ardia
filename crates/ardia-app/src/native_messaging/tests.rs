@@ -1,5 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
+use serde_json::json;
+
 use super::stamp::warm::{LaunchSyncOutcome, sync_hosts_if_stale, warm_launch_probe};
 use super::system::{app_bundle_of, known};
 use super::*;

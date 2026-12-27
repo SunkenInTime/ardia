@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -224,6 +226,47 @@ pub(crate) fn wait_until(
         step(remaining.min(Duration::from_millis(10)));
     }
     true
+}
+
+pub(crate) struct OwnFolder {
+    path: PathBuf,
+    _held: File,
+}
+
+impl OwnFolder {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for OwnFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+pub(crate) fn own_folder(root: &Path, name: &str) -> std::io::Result<OwnFolder> {
+    std::fs::create_dir_all(root)?;
+    let mut slot = 0;
+    loop {
+        let path = root.join(format!("{name}-{slot}"));
+        let held = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(root.join(format!("{name}-{slot}.lock")))?;
+        match held.try_lock() {
+            Ok(()) => {
+                match std::fs::remove_dir_all(&path) {
+                    Err(problem) if problem.kind() != ErrorKind::NotFound => return Err(problem),
+                    _ => std::fs::create_dir_all(&path)?,
+                }
+                return Ok(OwnFolder { path, _held: held });
+            }
+            Err(TryLockError::WouldBlock) => slot += 1,
+            Err(TryLockError::Error(problem)) => return Err(problem),
+        }
+    }
 }
 
 pub(crate) fn only() -> Option<String> {

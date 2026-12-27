@@ -29,10 +29,6 @@ pub enum Overlay {
 }
 
 impl Overlay {
-    pub fn of(question: Option<QuestionId>) -> Option<Overlay> {
-        Self::of_on(ardia_state::platform::Platform::current(), question)
-    }
-
     pub fn of_on(
         platform: ardia_state::platform::Platform,
         question: Option<QuestionId>,
@@ -500,6 +496,15 @@ impl OnboardingWindowView {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    impl Overlay {
+        fn of(question: Option<QuestionId>) -> Option<Self> {
+            Self::of_on(
+                ardia_state::platform::PlatformProfile::current().platform,
+                question,
+            )
+        }
+    }
 
     #[test]
     fn the_import_page_changes_inside_the_same_opaque_frame() {

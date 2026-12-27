@@ -1,10 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use ardia_platform::OsKind;
-use ardia_telemetry::native_crash::{self, dump_folder};
+use ardia_telemetry::native_crash;
 use serde_json::{Map, Value, json};
 
 use super::running_image_uuid;
+
+mod platform;
+
+pub use platform::crash_database;
 
 pub fn crash_owner() -> ardia_telemetry::native_crash::Owner {
     let executable = std::env::current_exe()
@@ -52,22 +55,12 @@ pub fn plist_string(plist: &str, key: &str) -> Option<String> {
     Some(rest[open..open + close].trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-fn own_database(os: OsKind) -> Option<PathBuf> {
+fn own_database() -> Option<PathBuf> {
     let profile = super::coordinator()?.config().crash_profile.clone()?;
     let dump_location = std::env::var_os("BREAKPAD_DUMP_LOCATION")
         .filter(|chosen| !chosen.is_empty())
         .map(PathBuf::from);
-    crash_database(os, &profile, dump_location.as_deref())
-}
-
-pub fn crash_database(os: OsKind, profile: &Path, dump_location: Option<&Path>) -> Option<PathBuf> {
-    match os {
-        OsKind::Mac => None,
-        OsKind::Linux => {
-            dump_folder::linux_database(profile, dump_location, crate::cli::same_folder)
-        }
-        OsKind::Windows => dump_folder::windows_database(profile, dump_location),
-    }
+    platform::current_database(&profile, dump_location.as_deref())
 }
 
 pub fn note_this_run(data_dir: &Path) {
@@ -81,7 +74,7 @@ pub fn note_this_run(data_dir: &Path) {
 }
 
 pub fn note_still_running() {
-    if OsKind::current().is_mac()
+    if platform::SYSTEM_WRITES_REPORTS
         && let Some(client) = ardia_telemetry::client()
         && let Some(started) = super::process_start_ms()
     {
@@ -91,11 +84,10 @@ pub fn note_still_running() {
 }
 
 pub fn note_when_dumps_can_be_trusted() {
-    let os = OsKind::current();
-    if os.is_windows()
+    if platform::DUMPS_NEED_A_TRUSTED_START
         && let Some(client) = ardia_telemetry::client()
     {
-        native_crash::trust_dumps_from_now_on(&client, own_database(os).as_deref());
+        native_crash::trust_dumps_from_now_on(&client, own_database().as_deref());
     }
 }
 
@@ -106,9 +98,8 @@ pub fn report_native_crashes() {
         return;
     };
     let consent = crate::counted::token();
-    let os = OsKind::current();
-    if !os.is_mac() {
-        if let Some(database) = own_database(os) {
+    if !platform::SYSTEM_WRITES_REPORTS {
+        if let Some(database) = own_database() {
             native_crash::report_new_dumps(&client, &database, consent.as_ref(), &crash_context);
         }
         return;

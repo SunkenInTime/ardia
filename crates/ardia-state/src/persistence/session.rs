@@ -1,4 +1,4 @@
-use crate::closed::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, ParkedPins};
+use crate::closed::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, LeftHistory, ParkedPins};
 use crate::groups::{FOLDER_LOOKS, TabGroup, bounded_folder_looks};
 use crate::ids::{ContainerId, GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
@@ -29,7 +29,7 @@ pub const DAILY_BACKUPS_KEPT: usize = 7;
 pub const MIGRATION_BACKUPS_KEPT: usize = 3;
 pub const BACKUP_EVERY_MS: Millis = 24 * 60 * 60 * 1000;
 const TRANSIENT_KEYS: [&str; 3] = ["launchTab", "launchBackdrop", "linkProfile"];
-const KNOWN_KEYS: [&str; 24] = [
+const KNOWN_KEYS: [&str; 25] = [
     "profiles",
     "profileOrder",
     "orphanedProfileData",
@@ -52,6 +52,7 @@ const KNOWN_KEYS: [&str; 24] = [
     "closedGroups",
     "deletedGroups",
     "cleanedTabs",
+    "leftHistories",
     "version",
     "launchTab",
 ];
@@ -326,6 +327,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     }
     let groups: Vec<TabGroup> = rows(&mut doc, "groups", TabGroup::row_is_valid, &mut dropped);
     let splits: Vec<SplitView> = rows(&mut doc, "splits", SplitView::row_is_valid, &mut dropped);
+    let left_row_is_valid = LeftHistory::row_is_valid;
     let mut closed = ClosedLists {
         tabs: rows(
             &mut doc,
@@ -358,6 +360,7 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             &mut dropped,
         ),
         private_cleaned: IndexMap::new(),
+        left_histories: rows(&mut doc, "leftHistories", left_row_is_valid, &mut dropped),
     };
     let parked_raw = object(&mut doc, "parkedPins");
     let parked_listed = parked_raw.len();

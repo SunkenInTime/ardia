@@ -19,6 +19,7 @@ use super::programs_tests::{
 use super::safe_mode::SafeModeReason;
 use super::settings_route::Route;
 use super::test_support::{NoBrowser, Quiet};
+use crate::plugins::official::CANCELLED;
 use crate::plugins::programs::tests::{program_file, write_script};
 use crate::plugins::programs::{self, Bin, Places, owned_launchers, remove_still_held};
 
@@ -449,6 +450,166 @@ fn an_update_during_safe_mode_waits_without_withdrawing_commands() {
     bench.manager.shutdown();
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    ReadStarts,
+    ReadEnds,
+    Change,
+    SafeMode,
+}
+
+const STEPS: [Step; 4] = [
+    Step::ReadStarts,
+    Step::ReadEnds,
+    Step::Change,
+    Step::SafeMode,
+];
+
+fn orders_from(taken: &[Step]) -> Vec<Vec<Step>> {
+    if taken.len() == STEPS.len() {
+        return vec![taken.to_vec()];
+    }
+    let next = STEPS.iter().filter(|step| {
+        !taken.contains(step) && (**step != Step::ReadEnds || taken.contains(&Step::ReadStarts))
+    });
+    next.flat_map(|step| orders_from(&[taken, &[*step]].concat()))
+        .collect()
+}
+
+fn wait_for(what: &str, order: &[Step], done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 20, "{what}: {order:?}");
+        std::thread::yield_now();
+    }
+}
+
+fn paused_in_this_order(order: &[Step], removes: bool) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let bench = bench();
+    install_cli(&bench);
+    bench.manager.settle_shown();
+    let newer = archive("1.1.0", "");
+    let package = saved(&bench, &newer);
+    let manager = &bench.manager;
+    manager.set_official_catalog(vec![entry(&newer, None)]);
+    let identity = manager.removal_identity("cli").unwrap();
+    let folders = manager.folders();
+    let (reading, changed) = (AtomicBool::new(false), AtomicBool::new(false));
+    let before = folders.waited();
+    std::thread::scope(|scope| {
+        let (sender, ends) = std::sync::mpsc::channel::<()>();
+        let (mut sender, mut ends) = (Some(sender), Some(ends));
+        let mut read = None;
+        for step in order {
+            match step {
+                Step::ReadStarts => {
+                    read = sender.take();
+                    let (ends, reading) = (ends.take().unwrap(), &reading);
+                    scope.spawn(move || {
+                        folders.read(|| {
+                            reading.store(true, Ordering::Release);
+                            let _ = ends.recv();
+                        });
+                    });
+                    wait_for("the read never started", order, || {
+                        reading.load(Ordering::Acquire)
+                    });
+                }
+                Step::ReadEnds => drop(read.take()),
+                Step::Change => {
+                    scope.spawn(|| {
+                        if removes {
+                            let removal = manager.remove_confirmed_official("cli", &identity);
+                            assert!(removal.removed, "{removal:?}");
+                        } else {
+                            manager.install_official_archive("cli", &package).unwrap();
+                        }
+                        changed.store(true, Ordering::Release);
+                    });
+                    wait_for("the change neither ended nor waited", order, || {
+                        changed.load(Ordering::Acquire) || folders.waited() > before
+                    });
+                }
+                Step::SafeMode => {
+                    manager.request_safe_mode(Some(SafeModeReason::Inspector));
+                    wait_for("Safe Mode waits for a folder read", order, || {
+                        manager.safe_mode().is_some() && !manager.is_running("cli")
+                    });
+                }
+            }
+        }
+        wait_for("the change was left waiting", order, || {
+            changed.load(Ordering::Acquire)
+        });
+    });
+    assert!(
+        !manager.is_running("cli"),
+        "it runs in Safe Mode: {order:?}"
+    );
+    let kept = read_receipts(&bench.data).remove("cli");
+    let kept = kept.map(|receipt| receipt.version);
+    assert_eq!(kept.as_deref(), (!removes).then_some("1.1.0"));
+    let waited = folders.waited() > before;
+    manager.shutdown();
+    waited
+}
+
+#[test]
+fn no_order_of_a_folder_read_and_an_update_or_a_removal_holds_up_safe_mode() {
+    let orders = orders_from(&[]);
+    assert_eq!(orders.len(), 12);
+    for removes in [false, true] {
+        let waited = orders
+            .iter()
+            .filter(|order| paused_in_this_order(order, removes));
+        assert!(waited.count() >= 4, "too few orders made the change wait");
+    }
+}
+
+#[test]
+fn a_removal_cancels_an_update_that_waits_for_the_same_folder() {
+    let bench = bench();
+    install_cli(&bench);
+    bench.manager.settle_shown();
+    let newer = archive("1.1.0", "");
+    let package = saved(&bench, &newer);
+    let manager = &bench.manager;
+    manager.set_official_catalog(vec![entry(&newer, None)]);
+    let identity = manager.removal_identity("cli").unwrap();
+    let mut outdated = identity.clone();
+    outdated.folder_id.push('x');
+    let folders = manager.folders();
+    let waiting = |many: usize| {
+        let started = std::time::Instant::now();
+        while folders.waited() < many {
+            assert!(started.elapsed().as_secs() < 20, "{many} never waited");
+            std::thread::yield_now();
+        }
+    };
+    let before = folders.waited();
+    std::thread::scope(|scope| {
+        let (update, refused, removal) = folders.read(|| {
+            let update = scope.spawn(|| manager.install_official_archive("cli", &package));
+            waiting(before + 1);
+            let refused = scope.spawn(|| manager.remove_confirmed_official("cli", &outdated));
+            waiting(before + 2);
+            assert!(!manager.official_install_cancelled("cli"));
+            let removal = scope.spawn(|| manager.remove_confirmed_official("cli", &identity));
+            waiting(before + 3);
+            assert!(manager.official_install_cancelled("cli"));
+            (update, refused, removal)
+        });
+        assert_eq!(update.join().unwrap().unwrap_err(), CANCELLED);
+        assert!(!refused.join().unwrap().removed);
+        let removal = removal.join().unwrap();
+        assert!(removal.removed, "{removal:?}");
+    });
+    assert!(read_receipts(&bench.data).is_empty());
+    assert!(!manager.official_root().join("cli").exists());
+    manager.shutdown();
+}
+
 #[test]
 fn corrupted_receipts_refuse_install_instead_of_overwriting_existing_receipts() {
     let bench = bench();
@@ -500,7 +661,8 @@ fn settings_route_exposes_v3_programs_and_relinks_through_v3() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].plugin, "cli");
     assert_eq!(listed[0].programs, vec!["ardia".to_owned()]);
-    assert!(route.relink_programs("cli").is_ok());
+    let relinked = route.relink_programs("cli").unwrap();
+    assert_eq!(futures::executor::block_on(relinked), Ok(Ok(())));
     bench.manager.shutdown();
 }
 
@@ -537,7 +699,8 @@ fn official_update_with_changed_manifest_relinks_instead_of_looping_on_unreviewe
     let listed = route.plugin_programs();
     assert_eq!(listed.len(), 1);
     assert!(!listed[0].can_relink(), "{:?}", listed[0]);
-    assert!(route.relink_programs("cli").is_ok());
+    let relinked = route.relink_programs("cli").unwrap();
+    assert_eq!(futures::executor::block_on(relinked), Ok(Ok(())));
     assert!(matches!(
         manager.programs().state("cli"),
         Some(LinkState::Linked { ref version, .. }) if version.starts_with("0.11.0-")

@@ -1,3 +1,4 @@
+use super::adapters::Titles;
 use crate::clock;
 use crate::host::Host;
 use crate::js;
@@ -97,6 +98,7 @@ pub struct CompanionState {
     pub ghosts: Vec<Ghost>,
     pub sent: Stamps,
     pub published_sends: Stamps,
+    pub(crate) titles: Titles,
     pub other: Map<String, Value>,
 }
 
@@ -189,6 +191,7 @@ impl CompanionState {
             ghosts: field(&mut fields, "ghosts")?,
             sent: field(&mut fields, "sent")?,
             published_sends: field(&mut fields, "publishedSends")?,
+            titles: Titles::default(),
             other: fields,
         })
     }
@@ -249,7 +252,9 @@ impl CompanionState {
                         s.outbox.len().to_string(),
                         s.files.len().to_string(),
                         s.pending.to_string(),
-                        s.damaged.len().to_string(),
+                        js_json(&to_json(&s.damaged)),
+                        js_json(&to_json(&s.pending_since)),
+                        js_json(&to_json(&s.await_since)),
                         s.unapplied.len().to_string(),
                         s.joined.to_string(),
                         js_json(&to_json(&s.vv)),

@@ -3,6 +3,9 @@ use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(windows)]
+pub(super) const KEEPS_ENV_DATA_DIR: bool = true;
+
+#[cfg(windows)]
 pub(super) fn program(executable: &Path) -> Option<PathBuf> {
     executable.is_absolute().then(|| executable.to_path_buf())
 }
@@ -158,6 +161,21 @@ mod tests {
             named: true,
             background: true,
             flags: Default::default(),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_relaunches_with_a_data_dir_named_by_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        for data_dir_from_env in [false, true] {
+            let config = crate::coordinator::CoordinatorConfig {
+                data_dir: Some(dir.path().to_path_buf()),
+                data_dir_from_env,
+                ..Default::default()
+            };
+            let target = crate::relaunch::RelaunchTarget::current(&config).unwrap();
+            assert_eq!(target.named, data_dir_from_env);
         }
     }
 

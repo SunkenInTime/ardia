@@ -264,9 +264,11 @@ FLATPAK_IMPORT_FOLDERS = (
     'xdg-config/vivaldi', 'xdg-config/vivaldi-snapshot', 'xdg-config/opera', 'xdg-config/net.imput.helium',
     'xdg-config/mozilla/firefox', 'xdg-config/zen', '~/.mozilla/firefox', '~/.librewolf', '~/.zen',
     '~/.var/app/com.google.Chrome/config/google-chrome', '~/.var/app/org.chromium.Chromium/config/chromium',
-    '~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser', '~/.var/app/org.mozilla.firefox/.mozilla/firefox',
+    '~/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser', '~/.var/app/com.opera.Opera/config/opera',
+    '~/.var/app/org.mozilla.firefox/.mozilla/firefox',
     '~/.var/app/org.mozilla.firefox/config/mozilla/firefox', '~/.var/app/app.zen_browser.zen/.zen',
     '~/.var/app/app.zen_browser.zen/config/zen', '~/snap/chromium/common/chromium', '~/snap/firefox/common/.mozilla/firefox',
+    '~/snap/opera/current/.config/opera',
 )
 
 
@@ -945,8 +947,7 @@ def run_flatpak_builder(command):
         wait_for_exit(builder)
     except BaseException:
         stop_flatpak_builder(builder)
-        sys.stderr.write(''.join(lines))
-        sys.stderr.flush()
+        interruptible.write(sys.stderr, ''.join(lines))
         raise
     output = ''.join(lines)
     if builder.returncode != 0:

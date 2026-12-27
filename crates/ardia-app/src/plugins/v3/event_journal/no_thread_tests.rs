@@ -98,9 +98,9 @@ impl World {
             .enqueue_wipe_profile(self.folder.path().to_path_buf(), PROFILE.into());
     }
 
-    fn quit(&self) {
+    fn quit(&self) -> bool {
         self.journal
-            .finish_by(Instant::now() + Duration::from_secs(60));
+            .finish_by(Instant::now() + Duration::from_secs(60))
     }
 
     fn all_saved(&self) -> bool {
@@ -135,7 +135,7 @@ fn state_after(steps: &[Step]) -> State {
             Step::Record => world.visit(),
             Step::ClearHistory => world.clear_history(),
             Step::DeleteProfile => world.delete_profile(),
-            Step::Quit => world.quit(),
+            Step::Quit => assert_eq!(world.quit(), !disk.owes(), "{steps:?}"),
         }
         journal.flush();
         let here = std::thread::current().id();
@@ -220,7 +220,7 @@ fn a_purge_the_disk_refused_is_done_at_quit() {
     assert!(world.journal.disk.owes());
     std::fs::remove_dir_all(world.file()).unwrap();
     std::fs::write(world.file(), addresses).unwrap();
-    world.quit();
+    assert!(world.quit());
     assert!(world.all_saved());
     assert!(
         world
@@ -228,4 +228,25 @@ fn a_purge_the_disk_refused_is_done_at_quit() {
             .iter()
             .all(|event| event.kind != "navigation")
     );
+}
+
+#[test]
+fn a_quit_says_so_when_the_journal_could_not_be_saved() {
+    for a_thread_starts in [false, true] {
+        let world = World::new();
+        world
+            .journal
+            .disk
+            .timer_by_hand
+            .store(true, Ordering::Release);
+        world.refuse(true);
+        world.visit();
+        let in_the_way = world.file();
+        std::fs::create_dir_all(in_the_way.join("kept")).unwrap();
+        world.refuse(!a_thread_starts);
+        assert!(!world.quit(), "a thread starts: {a_thread_starts}");
+        std::fs::remove_dir_all(&in_the_way).unwrap();
+        assert!(world.quit(), "a thread starts: {a_thread_starts}");
+        assert!(world.all_saved());
+    }
 }

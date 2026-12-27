@@ -11,8 +11,10 @@ import time
 
 CHECK_SECONDS = 0.2
 STOP_SECONDS = 10
+FLUSH_SECONDS = 5
 JOBS = "interruptible-job"
 PR_SET_CHILD_SUBREAPER = 36
+SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 def at_once(work, items, workers):
@@ -31,9 +33,22 @@ def at_once(work, items, workers):
     return [future.result(timeout=0) for future in futures]
 
 
+def write(stream, text=""):
+    def work():
+        with contextlib.suppress(OSError, ValueError):
+            stream.write(text)
+            stream.flush()
+
+    if signal.getsignal(signal.SIGTERM) is not keep_stopping:
+        return work()
+    writer = threading.Thread(target=work, daemon=True)
+    writer.start()
+    writer.join(FLUSH_SECONDS)
+
+
 @functools.cache
 def warn(problem):
-    print(f"{problem}, so an interrupted build may leave processes running", file=sys.stderr, flush=True)
+    write(sys.stderr, f"{problem}, so an interrupted build may leave processes running\n")
 
 
 def processes():
@@ -59,8 +74,26 @@ def adopt_orphans():
             warn(f"the kernel won't hand over orphans ({os.strerror(ctypes.get_errno())})")
 
 
+def keep_stopping(*_):
+    return
+
+
+def hold_signals():
+    for number in SIGNALS:
+        signal.signal(number, keep_stopping)
+
+
+def interrupted(number, frame):
+    hold_signals()
+    while frame is not None:
+        if frame.f_code is interrupted.__code__:
+            return
+        frame = frame.f_back
+    raise KeyboardInterrupt(number)
+
+
 def stop_all(jobs=False):
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    hold_signals()
     known = set()
     end = time.monotonic() + STOP_SECONDS
     while time.monotonic() < end:
@@ -85,13 +118,33 @@ def stop_all(jobs=False):
         time.sleep(CHECK_SECONDS)
 
 
+def let_go():
+    for number in SIGNALS:
+        if signal.getsignal(number) is interrupted:
+            signal.signal(number, signal.SIG_DFL)
+
+
 def run(main):
-    adopt_orphans()
     try:
-        return main()
-    except KeyboardInterrupt:
+        adopt_orphans()
+        for number in SIGNALS:
+            if signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, interrupted)
+        try:
+            result = main()
+        except KeyboardInterrupt:
+            raise
+        except BaseException:
+            let_go()
+            raise
+        let_go()
+        return result
+    except KeyboardInterrupt as stopped:
+        number = stopped.args[0] if stopped.args else signal.SIGINT
         stop_all()
-        sys.stdout.flush()
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        signal.raise_signal(signal.SIGINT)
-        os._exit(130)
+        try:
+            write(sys.stdout)
+        finally:
+            signal.signal(number, signal.SIG_DFL)
+            signal.raise_signal(number)
+            os._exit(128 + number)

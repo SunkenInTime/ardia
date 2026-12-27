@@ -4,6 +4,10 @@ use std::mem::{offset_of, size_of};
 use crate::abi::{AcEngineDispatch, AcEngineReply, AcEngineSetEventSink};
 use crate::error::{EngineError, EngineResult};
 
+mod platform;
+
+pub use platform::ARDIA_APP_LIBRARY_NAME;
+
 pub const ARDIA_ENGINE_API_VERSION: u32 = 2;
 pub const ARDIA_ENGINE_API_MIN_VERSION: u32 = 1;
 pub const ARDIA_ENGINE_API_V1_SIZE: usize = offset_of!(ArdiaEngineApi, post_task);
@@ -33,11 +37,6 @@ pub const ARDIA_APP_PRE_TRANSLATE_MESSAGE_SYMBOL: &str = "ArdiaAppPreTranslateMe
 pub const ARDIA_APP_STOP_SYMBOL: &str = "ArdiaAppStop";
 pub const ARDIA_APP_START_FAILURE_SYMBOL: &str = "ArdiaAppStartFailure";
 pub const ARDIA_APP_START_FAILURE_TEXT_SYMBOL: &str = "ArdiaAppStartFailureText";
-
-#[cfg(windows)]
-pub const ARDIA_APP_LIBRARY_NAME: &str = "ArdiaApp.dll";
-#[cfg(not(windows))]
-pub const ARDIA_APP_LIBRARY_NAME: &str = "libardia_app.so";
 
 pub const UNSUPPORTED_REPLY: &str = "unsupported";
 pub const LEGACY_UNSUPPORTED_REPLIES: [&str; 3] = [

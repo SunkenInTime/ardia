@@ -4,6 +4,12 @@ use std::path::{Path, PathBuf};
 
 use super::skip::ProbeStatus;
 
+#[cfg_attr(unix, path = "staged_copies/unix.rs")]
+#[cfg_attr(not(unix), path = "staged_copies/non_unix.rs")]
+mod access;
+
+use access::writable;
+
 const DEPTH: usize = 4;
 
 #[cfg(test)]
@@ -84,20 +90,6 @@ fn installs_as_another_user() -> bool {
         return true;
     };
     !writable(parent) || !writable(app)
-}
-
-#[cfg(unix)]
-fn writable(folder: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
-        return false;
-    };
-    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
-}
-
-#[cfg(not(unix))]
-fn writable(_: &Path) -> bool {
-    true
 }
 
 pub(super) fn probe(target: &ProbeTarget, expected_build: &str) -> ProbeStatus {

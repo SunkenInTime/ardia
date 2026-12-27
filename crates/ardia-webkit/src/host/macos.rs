@@ -5,9 +5,9 @@ use ardia_state::TabId;
 pub trait PageHost: Send + Sync {
     fn capture(&self, profile: String, origin: String, id: u64);
     fn can_go_back(&self, tab: &TabId) -> bool;
-    fn new_tab_click(&self, held: u8) -> Option<u8>;
+    fn new_tab_click(&self, held: u8) -> Option<crate::NewTabClick>;
     fn open_link_beside(&self, tab: &TabId, url: &str, keys: u8, main_frame: bool) -> bool;
-    fn search_engine(&self) -> (String, String);
+    fn search_engine(&self, tab: Option<&TabId>) -> (String, String);
     fn load_answers(&self, profile: String, origin: String, done: Box<dyn FnOnce() + Send>);
     fn load_policy(&self, profile: String, origin: String, done: Box<dyn FnOnce() + Send>);
     fn display(&self, tab: TabId, origin: String, frame_origin: String);

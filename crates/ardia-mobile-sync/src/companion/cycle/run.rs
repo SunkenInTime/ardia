@@ -44,6 +44,7 @@ pub(super) struct Run<'a> {
     pub(super) clock: Clock,
     pub(super) device: String,
     pub(super) now: Millis,
+    pub(super) passed: Millis,
     pub(super) retiring: bool,
     pub(super) published: usize,
     pub(super) changed: usize,
@@ -64,6 +65,8 @@ impl Run<'_> {
         let transport = HostTransport { host: self.host };
         let now = self.now;
         let now_fn = move || now;
+        let second_clock = self.passed;
+        let passed_fn = move || second_clock;
         let expired = |key: &str, value: &Value, at: Millis| history_expired(key, value, at);
         let deadline = |key: &str, value: &Value| send_deadline(key, value);
         let recovered = RefCell::new(Vec::new());
@@ -84,6 +87,7 @@ impl Run<'_> {
                 write_deadline: profile
                     .then_some(&deadline as &dyn Fn(&str, &Value) -> Option<f64>),
                 on_outgoing_recovery: Some(Box::new(note)),
+                through_sleep: &passed_fn,
                 ..ScopeOptions::default()
             };
             match sync_scope(SyncScopeArgs {
@@ -215,11 +219,11 @@ pub(super) fn scopes_run(
         for scope in profile_scopes {
             let adapters: Vec<Box<dyn Adapter>> = vec![
                 Box::new(DeviceTabsAdapter::new(
-                    &device,
-                    &input.name,
+                    (&device, &input.name),
                     Some(Vec::new()),
                     true,
                     &ghosts,
+                    (&scope, &c.titles),
                 )),
                 Box::new(LoginsAdapter {
                     scope: scope.clone(),
@@ -290,11 +294,11 @@ pub(super) fn scopes_run(
             .map(|_| tabs_of.get(id).cloned().unwrap_or_default());
         let mut adapters: Vec<Box<dyn Adapter>> = vec![
             Box::new(DeviceTabsAdapter::new(
-                &device,
-                &input.name,
+                (&device, &input.name),
                 tabs,
                 false,
                 &ghosts,
+                (&scope, &c.titles),
             )),
             Box::new(SendsAdapter {
                 scope: scope.clone(),

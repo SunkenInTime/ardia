@@ -81,6 +81,7 @@ pub(crate) mod external_drag_source;
 use external_drag_source::ExternalDragSource;
 mod drawable_budget;
 mod external_drop;
+mod external_surface;
 mod fetch_landing;
 mod fetch_service;
 mod first_frame;
@@ -91,6 +92,7 @@ pub(crate) mod gesture_forwarding;
 mod gesture_present;
 pub(crate) mod hosted;
 pub(crate) mod key_appearance;
+pub(crate) mod keyboard_holder;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
 mod debug_stall;
@@ -210,6 +212,10 @@ unsafe fn build_classes() {
             decl.add_method(
                 sel!(resetCursorRects),
                 reset_cursor_rects as extern "C" fn(_, Sel),
+            );
+            decl.add_method(
+                sel!(cursorUpdate:),
+                cursor_update as extern "C" fn(_, Sel, *mut AnyObject),
             );
             decl.add_method(
                 sel!(pressureChangeWithEvent:),
@@ -727,7 +733,7 @@ unsafe fn apply_simple_fullscreen_plan(
         // Changing the style mask makes AppKit resign the window's key status and
         // first responder, so keyboard input stops reaching the editor. Re-make the
         // window key and restore the GPUI view as first responder.
-        let _: () = msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+        keyboard_holder::show_in_front_with_keyboard(&*native_window.cast::<NSWindow>());
         let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
     }
 }
@@ -2324,8 +2330,7 @@ impl MacWindow {
             }
 
             if focus && show && host_window.is_none() {
-                let _: () =
-                    msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                keyboard_holder::show_in_front_with_keyboard(&*native_window.cast::<NSWindow>());
             } else if show && host_window.is_none() {
                 let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
             }
@@ -2995,8 +3000,7 @@ impl PlatformWindow for MacWindow {
                 if_window_not_closed(closed, || unsafe {
                     let _: () = msg_send![window, moveTabToNewWindow: ptr::null_mut::<AnyObject>()];
                     if !check.load(Ordering::Acquire) {
-                        let _: () =
-                            msg_send![window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                        keyboard_holder::show_in_front_with_keyboard(&*window.cast::<NSWindow>());
                     }
                 });
             })
@@ -3303,20 +3307,23 @@ impl PlatformWindow for MacWindow {
                         unsafe { msg_send![class!(NSApplication), sharedApplication] };
                     let app_active: Bool = unsafe { msg_send![app, isActive] };
                     let ordered_index: NSInteger = unsafe { msg_send![window, orderedIndex] };
-                    if activation_is_redundant(
-                        app_active.as_bool(),
-                        window.isKeyWindow(),
-                        window.isVisible(),
-                        window.isMiniaturized(),
-                        ordered_index,
-                    ) {
+                    let blocked = keyboard_holder::a_question_blocks_the_app(window);
+                    if !blocked
+                        && activation_is_redundant(
+                            app_active.as_bool(),
+                            window.isKeyWindow(),
+                            window.isVisible(),
+                            window.isMiniaturized(),
+                            ordered_index,
+                        )
+                    {
                         return;
                     }
                     if !window.isVisible() {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
                     }
-                    window.makeKeyAndOrderFront(None);
+                    keyboard_holder::show_in_front_with_keyboard(window);
                 }
             })
             .detach();
@@ -3726,6 +3733,10 @@ impl PlatformWindow for MacWindow {
         unsafe { native_views::attach(&self.0, id, view) }
     }
 
+    fn new_external_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformExternalSurface>> {
+        Ok(Rc::new(external_surface::CaContextHost::new()?))
+    }
+
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
         native_views::set_focused(&self.0, id);
     }
@@ -3773,10 +3784,7 @@ impl PlatformWindow for MacWindow {
             lock.present_mode.detached();
         }
         lock.stop_display_link();
-        if lock
-            .silent_links
-            .needs_new_layer(std::time::Instant::now())
-        {
+        if lock.silent_links.needs_new_layer(std::time::Instant::now()) {
             lock.renew_layer();
         }
         lock.start_display_link(&self.0);
@@ -4910,7 +4918,11 @@ pub(crate) fn keep_link_drawables(window: &dyn PlatformWindow, count: usize) -> 
 
 #[cfg(feature = "test-support")]
 pub(crate) fn kept_link_drawables(window: &dyn PlatformWindow) -> Result<usize> {
-    Ok(test_window_state(window)?.lock().kept_link_drawables.1.len())
+    Ok(test_window_state(window)?
+        .lock()
+        .kept_link_drawables
+        .1
+        .len())
 }
 
 #[cfg(feature = "test-support")]
@@ -5145,6 +5157,25 @@ extern "C" fn reset_cursor_rects(this: &AnyObject, _: Sel) {
 
         let bounds = crate::fast::composition::cursor_rect(&window_state, msg_send![this, bounds]);
         let _: () = msg_send![this, addCursorRect: bounds, cursor: cursor];
+    }
+}
+
+extern "C" fn cursor_update(this: &AnyObject, _: Sel, event: *mut AnyObject) {
+    unsafe {
+        let window_state = get_window_state(this);
+        let own_style = {
+            let lock = window_state.lock();
+            let native_view_decides = native_views::native_view_sets_cursor(&lock)
+                || crate::fast::composition::native_view_sets_cursor(&lock);
+            (!native_view_decides).then_some(lock.cursor_style)
+        };
+        if let Some(style) = own_style {
+            let current: *mut AnyObject = msg_send![class!(NSCursor), currentCursor];
+            if current == native_cursor(style) {
+                return;
+            }
+        }
+        let _: () = msg_send![super(this, class!(NSView)), cursorUpdate: event];
     }
 }
 

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::cli::LaunchConfig;
 pub(crate) use crate::control_peer::remember_own_executable;
 use crate::coordinator::AppCoordinator;
+use crate::hosted_desktop::StopBy;
 
 pub(crate) const ENGINE_READS_ENV_DATA_DIR: bool = false;
 
@@ -12,9 +13,9 @@ pub(crate) fn save_before_the_session_ends(app: &Arc<AppCoordinator>) -> Option<
     crate::platform::session_end::save_first(app)
 }
 
-pub(crate) fn sync_native_messaging(config: &LaunchConfig) -> Option<Box<dyn Any>> {
+pub(crate) fn sync_native_messaging(config: &LaunchConfig) -> Option<StopBy> {
     crate::native_messaging::sync_at_launch(&config.chromium_data_dir())
-        .map(|watch| Box::new(watch) as Box<dyn Any>)
+        .map(|watch| Box::new(move |deadline| watch.stop_by(deadline)) as StopBy)
 }
 
 #[cfg(test)]

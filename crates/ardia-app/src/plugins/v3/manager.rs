@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ardia_shell::{DirectorySource, RuntimeConfig, ShellRuntime, ThemePalette};
+use ardia_shell::{RuntimeConfig, ShellRuntime, ThemePalette};
 use ardia_telemetry::plugins_v3::{self as telemetry, Event, Failure, Timing};
 use ardia_ui::shell_widgets::{WidgetPolicy, plugin_widgets};
 use parking_lot::{Mutex, RwLock};
@@ -15,6 +15,7 @@ use super::discovery::{self, Source};
 use super::env::V3Env;
 use super::grants::{self, GrantBook};
 use super::host::{self, CtxParts, PluginCtx, ThemeInfo};
+use super::hot_reload::loaded::Loaded;
 use super::manifest::ManifestV3;
 use super::pillars::{self, Pillars};
 use super::ui::{UiOp, UiSink};
@@ -96,7 +97,7 @@ pub struct Manager {
     work: Work,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     journal: Arc<super::event_journal::EventJournal>,
-    journal_watch: Mutex<Option<super::env::Guard>>,
+    journal_watch: Mutex<Option<(super::env::Guard, crate::quit_stops::Ends)>>,
     profile_gate: Arc<host::storage::ProfileStoreGate>,
     clearing: Arc<crate::plugins::secrets::Clearing>,
     #[cfg(test)]
@@ -221,8 +222,8 @@ impl Manager {
 
     pub fn start(self: &Arc<Self>) {
         {
-            let _serial = self.lifecycle.lock();
             let _turn = self.folders().replace();
+            let _serial = self.lifecycle.lock();
             super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
         }
         let started = Instant::now();
@@ -269,6 +270,11 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub(super) fn journal(&self) -> &super::event_journal::EventJournal {
+        &self.journal
+    }
+
+    #[cfg(test)]
     pub fn flush_journal(&self) {
         self.journal.flush();
     }
@@ -297,10 +303,10 @@ impl Manager {
         let journal = Arc::clone(&self.journal);
         let data_dir = self.config.data_dir.clone();
         let weak = Arc::downgrade(self);
+        let (running, ends) = crate::quit_stops::one_that_runs();
         let guard = self.env.watch_updates(Box::new(move |update| {
-            let deleted_profiles =
-                journal.observe_update(&update.state, &update.history_deleted_profiles);
-            for profile in deleted_profiles {
+            let _running = &running;
+            for profile in journal.observe_update(&update.state, &update.history_deleted_profiles) {
                 if let Some(manager) = weak.upgrade() {
                     manager.drop_profile_stores(&profile);
                 }
@@ -311,7 +317,7 @@ impl Manager {
         if self.closing() || slot.is_some() {
             return;
         }
-        *slot = guard;
+        *slot = guard.map(|guard| (guard, ends));
     }
 
     pub fn discover(&self) {
@@ -372,16 +378,7 @@ impl Manager {
                                     .unwrap_or_default(),
                             );
                         }
-                        plugins.insert(
-                            found.id.clone(),
-                            Entry {
-                                found,
-                                running: None,
-                                failure: None,
-                                unsaved: Vec::new(),
-                                announced: awaiting,
-                            },
-                        );
+                        plugins.insert(found.id.clone(), Entry::new(found, awaiting));
                     }
                 }
             }
@@ -490,19 +487,26 @@ impl Manager {
             return Ok(());
         }
         let started = Instant::now();
-        let (dir, source, manifest) = {
-            let plugins = self.plugins.lock();
+        let (dir, source, manifest, loaded) = {
+            let mut plugins = self.plugins.lock();
             let entry = plugins
-                .get(id)
+                .get_mut(id)
                 .ok_or_else(|| format!("there's no plugin {id}"))?;
             let manifest = entry
                 .found
                 .manifest
                 .clone()
                 .map_err(|problems| problems.join("; "))?;
-            (entry.found.dir.clone(), entry.found.source, manifest)
+            entry.loaded = Loaded::starting(Some(manifest.clone()));
+            let loaded = entry.loaded.clone();
+            (
+                entry.found.dir.clone(),
+                entry.found.source,
+                manifest,
+                loaded,
+            )
         };
-        let (manifest, launch_pin) = self.runtime_manifest(id, &dir, manifest)?;
+        let (manifest, launch_pin) = self.runtime_manifest(id, &dir, manifest, &loaded)?;
         let effective = {
             let book = self.book.lock();
             let grants = book
@@ -533,6 +537,7 @@ impl Manager {
             journal: Arc::clone(&self.journal),
             profile_gate: Arc::clone(&self.profile_gate),
             clearing: Arc::clone(&self.clearing),
+            loaded: loaded.clone(),
         });
         let pillars = if pillars::wanted(&manifest) {
             match Pillars::new(&ctx, &self.pillar_shared) {
@@ -570,7 +575,7 @@ impl Manager {
                     )
                 }),
         );
-        let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(dir.clone())))
+        let mut config = RuntimeConfig::new(loaded.source(&dir))
             .widgets(Arc::new(widgets))
             .image_loader(super::image_loader::plugin_image_loader(
                 &ctx,
@@ -674,11 +679,7 @@ impl Manager {
     }
 
     fn stop_locked(&self, id: &str, retire: bool) -> bool {
-        let running = self
-            .plugins
-            .lock()
-            .get_mut(id)
-            .and_then(|entry| entry.running.take());
+        let running = self.plugins.lock().get_mut(id).and_then(Entry::stop);
         let Some(Running {
             ctx,
             runtime,

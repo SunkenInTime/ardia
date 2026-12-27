@@ -3,6 +3,7 @@ pub struct EngineEpoch(pub u64);
 
 impl EngineEpoch {
     pub const NONE: EngineEpoch = EngineEpoch(0);
+    pub const FIRST: EngineEpoch = EngineEpoch(1);
 
     pub fn next(self) -> Option<EngineEpoch> {
         self.0.checked_add(1).map(EngineEpoch)

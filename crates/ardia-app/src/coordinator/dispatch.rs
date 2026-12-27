@@ -473,8 +473,8 @@ impl Intent {
             Action::Navigate { .. } | Action::SetPinnedUrl { url: Some(_), .. } => Intent::Navigate,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::ClearRecentlyClosed { window } => coordinator.store.read(|state| {
-                let gone = ardia_state::closed::recently_closed_to_clear(state, window.as_ref());
-                Intent::ForgetClosed(ardia_state::closed::history_keys_of(state, &gone))
+                let keys = ardia_state::closed::history_keys_to_clear(state, window.as_ref());
+                Intent::ForgetClosed(keys)
             }),
             Action::SwitchProfile { .. }
             | Action::OpenWindow { .. }

@@ -14,20 +14,20 @@
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/functional/callback_helpers.h"
 #include "base/json/json_writer.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/pickle.h"
-#include "base/rand_util.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_tab_history_files.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
 #include "chrome/browser/ardia/ac_tab_restore_internal.h"
 #include "chrome/browser/browser_process.h"
@@ -60,8 +60,6 @@ namespace {
 
 constexpr int kNavigationStateVersion = 1;
 constexpr int kMaxNavigationEntryBytes = 256 * 1024;
-constexpr char kTabHistoryDir[] = "Ardia Tab History";
-constexpr char kTabHistoryCleared[] = "Ardia Tab History Cleared";
 constexpr int kTabHistoryVersion = 1;
 constexpr base::TimeDelta kTabHistorySaveDelay = base::Milliseconds(2500);
 constexpr base::TimeDelta kTabHistoryKeep = base::Days(90);
@@ -118,16 +116,8 @@ void RegisterTabKey() {
       ->RegisterExtendedInfoHandler(kTabKey, std::make_unique<TabKeyHandler>());
 }
 
-scoped_refptr<base::SequencedTaskRunner> TabHistoryFiles() {
-  static base::NoDestructor<scoped_refptr<base::SequencedTaskRunner>> runner(
-      base::ThreadPool::CreateSequencedTaskRunner(
-          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
-           base::TaskShutdownBehavior::BLOCK_SHUTDOWN}));
-  return *runner;
-}
-
 base::FilePath TabHistoryDir(Profile* profile) {
-  return profile->GetPath().AppendASCII(kTabHistoryDir);
+  return TabHistoryPaths(profile->GetPath()).files;
 }
 
 std::optional<std::string> TabHistoryOf(content::WebContents* contents,
@@ -168,45 +158,16 @@ std::optional<std::string> TabHistoryOf(content::WebContents* contents,
           .Set("state", PackNavigations(selected, navigations)));
 }
 
-void WriteTabHistory(base::FilePath path, std::string data) {
-  base::FilePath temp = path.AddExtensionASCII("new");
-  if (base::CreateDirectory(path.DirName()) && base::WriteFile(temp, data) &&
-      !base::ReplaceFile(temp, path, nullptr)) {
-    base::DeleteFile(temp);
-  }
-}
-
 void DeleteTabHistory(base::FilePath path) {
   base::DeleteFile(path);
 }
 
-void ClearTabHistory(base::FilePath dir,
-                     base::FilePath marker,
-                     std::string generation) {
-  WriteTabHistory(marker, generation);
-  base::DeletePathRecursively(dir);
-}
-
-std::string ReadTabHistoryGeneration(base::FilePath marker) {
-  std::string generation;
-  base::ReadFileToStringWithMaxSize(marker, &generation, 64);
-  return std::string(base::TrimWhitespaceASCII(generation, base::TRIM_ALL));
-}
-
-base::FilePath TabHistoryMarker(Profile* profile) {
-  return profile->GetPath().AppendASCII(kTabHistoryCleared);
-}
-
-std::map<base::FilePath, std::string>& TabHistoryGenerations() {
-  static base::NoDestructor<std::map<base::FilePath, std::string>> generations;
-  return *generations;
-}
-
-std::optional<std::string> TabHistoryGeneration(Profile* profile) {
-  auto& generations = TabHistoryGenerations();
-  auto it = generations.find(profile->GetPath());
-  return it == generations.end() ? std::nullopt
-                                 : std::optional<std::string>(it->second);
+bool DeleteTabHistories(std::vector<base::FilePath> paths) {
+  bool deleted = true;
+  for (const base::FilePath& path : paths) {
+    deleted = base::DeleteFile(path) && deleted;
+  }
+  return deleted;
 }
 
 class TabKeyBinding;
@@ -250,7 +211,7 @@ class TabKeyBinding : public content::WebContentsObserver,
   std::optional<std::string> HistoryToKeep() const {
     Profile* profile = SavingProfile();
     std::optional<std::string> generation =
-        profile ? TabHistoryGeneration(profile) : std::nullopt;
+        profile ? TabHistoryGeneration(profile->GetPath()) : std::nullopt;
     return generation ? TabHistoryOf(web_contents(), *generation) : std::nullopt;
   }
 
@@ -390,7 +351,8 @@ class TabKeyBinding : public content::WebContentsObserver,
     if (!profile) {
       return;
     }
-    std::optional<std::string> generation = TabHistoryGeneration(profile);
+    std::optional<std::string> generation =
+        TabHistoryGeneration(profile->GetPath());
     if (!generation) {
       SaveSoon();
       return;
@@ -400,8 +362,8 @@ class TabKeyBinding : public content::WebContentsObserver,
         TabHistoryOf(web_contents(), *generation);
     TabHistoryFiles()->PostTask(
         FROM_HERE, history
-                       ? base::BindOnce(&WriteTabHistory, std::move(path),
-                                        std::move(*history))
+                       ? base::BindOnce(base::IgnoreResult(&WriteTabHistory),
+                                        std::move(path), std::move(*history))
                        : base::BindOnce(&DeleteTabHistory, std::move(path)));
   }
 
@@ -440,22 +402,18 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
 
   void OnProfileManagerDestroying() override {
     history_.RemoveAllObservations();
-    dirs_.clear();
+    watched_.clear();
     profiles_.Reset();
   }
 
   void OnHistoryDeletions(history::HistoryService* service,
                           const history::DeletionInfo& info) override {
-    auto it = dirs_.find(service);
-    if (it == dirs_.end() || info.is_from_expiration()) {
+    auto it = watched_.find(service);
+    if (it == watched_.end() || info.is_from_expiration()) {
       return;
     }
-    Profile* profile = it->second.first;
-    std::string generation = base::NumberToString(base::RandUint64());
-    TabHistoryGenerations()[profile->GetPath()] = generation;
-    TabHistoryFiles()->PostTask(
-        FROM_HERE, base::BindOnce(&ClearTabHistory, it->second.second,
-                                  TabHistoryMarker(profile), generation));
+    Profile* profile = it->second;
+    ClearTabHistory(profile->GetPath());
     for (TabKeyBinding* binding : LiveBindings()) {
       if (binding->profile() == profile) {
         binding->Resave();
@@ -467,7 +425,7 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
     if (history_.IsObservingSource(service)) {
       history_.RemoveObservation(service);
     }
-    dirs_.erase(service);
+    watched_.erase(service);
   }
 
  private:
@@ -480,19 +438,12 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
     if (!service || history_.IsObservingSource(service)) {
       return;
     }
-    dirs_[service] = {profile, TabHistoryDir(profile)};
+    watched_[service] = profile;
     history_.AddObservation(service);
-    TabHistoryFiles()->PostTaskAndReplyWithResult(
-        FROM_HERE,
-        base::BindOnce(&ReadTabHistoryGeneration, TabHistoryMarker(profile)),
-        base::BindOnce(
-            [](base::FilePath path, std::string generation) {
-              TabHistoryGenerations().try_emplace(path, std::move(generation));
-            },
-            profile->GetPath()));
+    LoadTabHistoryGeneration(profile->GetPath(), base::TimeDelta());
   }
 
-  std::map<history::HistoryService*, std::pair<Profile*, base::FilePath>> dirs_;
+  std::map<history::HistoryService*, Profile*> watched_;
   base::ScopedMultiSourceObservation<history::HistoryService,
                                      history::HistoryServiceObserver>
       history_{this};
@@ -505,19 +456,22 @@ class TabHistoryCleaner : public history::HistoryServiceObserver,
 namespace tab_restore_internal {
 
 void ForgetTabHistories(Profile* profile,
-                        const base::flat_set<std::string>& keys) {
+                        const base::flat_set<std::string>& keys,
+                        base::OnceCallback<void(bool deleted)> then) {
+  std::vector<base::FilePath> paths;
   for (const std::string& key : keys) {
     const bool open = std::ranges::any_of(
         LiveBindings(), [&](const TabKeyBinding* binding) {
           return binding->key() == key && binding->profile() == profile;
         });
     if (!open) {
-      TabHistoryFiles()->PostTask(
-          FROM_HERE,
-          base::BindOnce(&DeleteTabHistory, TabHistoryDir(profile).AppendASCII(
-                                                base::HexEncode(key))));
+      paths.push_back(
+          TabHistoryDir(profile).AppendASCII(base::HexEncode(key)));
     }
   }
+  TabHistoryFiles()->PostTaskAndReplyWithResult(
+      FROM_HERE, base::BindOnce(&DeleteTabHistories, std::move(paths)),
+      std::move(then));
 }
 
 }
@@ -550,11 +504,17 @@ bool KeepTabHistoryWhenClosed(content::WebContents* contents) {
 using ardia::Call;
 
 AC_PROFILE_CALL(ac_tab_history_generation) {
-  std::optional<std::string> generation =
-      ardia::TabHistoryGeneration(call.profile());
-  call.TakeReply().Send(
-      generation ? base::DictValue().Set("generation", std::move(*generation))
-                 : base::DictValue().Set("fromMarker", true));
+  ardia::AskTabHistoryGeneration(
+      call.profile()->GetPath(),
+      base::BindOnce(
+          [](ardia::Reply reply, std::optional<std::string> generation) {
+            if (!generation) {
+              return reply.Error("the last clear isn't finished");
+            }
+            reply.Send(
+                base::DictValue().Set("generation", std::move(*generation)));
+          },
+          call.TakeReply()));
 }
 
 AC_PROFILE_CALL(ac_tab_restore_tag) {

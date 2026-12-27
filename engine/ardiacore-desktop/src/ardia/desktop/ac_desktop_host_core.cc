@@ -6,6 +6,7 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -44,6 +45,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/base_window.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
@@ -51,7 +53,33 @@
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
+extern void (*g_ardia_new_tab_navigation)(content::WebContents* contents,
+                                          bool user_gesture);
+
 namespace ardia::desktop {
+
+namespace {
+
+class OpenedByUser : public content::WebContentsUserData<OpenedByUser> {
+ public:
+  static void Note(content::WebContents* contents, bool user_gesture) {
+    if (user_gesture) {
+      CreateForWebContents(contents);
+    } else {
+      contents->RemoveUserData(UserDataKey());
+    }
+  }
+
+ private:
+  friend class content::WebContentsUserData<OpenedByUser>;
+  explicit OpenedByUser(content::WebContents* contents)
+      : content::WebContentsUserData<OpenedByUser>(*contents) {}
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(OpenedByUser);
+
+}
 
 class CommittedQuitWatch::AnswerCounter : public content::WebContentsObserver {
  public:
@@ -119,7 +147,9 @@ void SkipAutomationTabsInTabRestore() {
   g_ardia_live_tab_skips_restore = &LiveTabInAutomationWindow;
 }
 
-DesktopHostCore::DesktopHostCore() = default;
+DesktopHostCore::DesktopHostCore() {
+  g_ardia_new_tab_navigation = &OpenedByUser::Note;
+}
 DesktopHostCore::~DesktopHostCore() = default;
 
 base::AutoReset<bool> DesktopHostCore::ScopedCreatingTab() {
@@ -608,6 +638,7 @@ DesktopOpenedTab DesktopHostCore::BuildOpenedTab(
     bool foreground,
     uint64_t parent,
     const std::string& profile_name) {
+  WatchPostedDocuments(contents);
   DesktopOpenedTab opened;
   opened.foreign = foreign_.contains(browser);
   const bool offered = opening_.browser == browser;
@@ -644,6 +675,8 @@ DesktopOpenedTab DesktopHostCore::BuildOpenedTab(
   opened.payload.Set("opener", opened.opener_key);
   opened.payload.Set("parent", base::NumberToString(parent));
   opened.payload.Set("fromClick", false);
+  opened.payload.Set("userGesture",
+                     OpenedByUser::FromWebContents(contents) != nullptr);
   return opened;
 }
 

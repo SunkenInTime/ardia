@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -215,7 +215,23 @@ const RUNNER_FOLDERS: &[&str] = &[
     "/bin",
 ];
 
-fn runner_folders() -> Vec<std::path::PathBuf> {
+const NOTHING_TO_RUN_THERE: [i32; 4] = [libc::ENOENT, libc::ENOTDIR, libc::EACCES, libc::ELOOP];
+
+fn if_in_reach<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(problem)
+            if problem
+                .raw_os_error()
+                .is_some_and(|code| NOTHING_TO_RUN_THERE.contains(&code)) =>
+        {
+            Ok(None)
+        }
+        Err(problem) => Err(problem),
+    }
+}
+
+fn runner_folders() -> io::Result<Vec<std::path::PathBuf>> {
     let searched = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -225,62 +241,59 @@ fn runner_folders() -> Vec<std::path::PathBuf> {
         .map(std::path::PathBuf::from)
         .chain(searched)
         .filter(|folder| folder.is_absolute())
-        .filter_map(|folder| std::fs::canonicalize(folder).ok())
     {
-        if !folders.contains(&folder) {
+        if let Some(folder) = if_in_reach(std::fs::canonicalize(folder))?
+            && !folders.contains(&folder)
+        {
             folders.push(folder);
         }
     }
-    folders
-}
-
-struct RunningFile {
-    device: u64,
-    inode: u64,
-    size: u64,
-}
-
-impl RunningFile {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.len(),
-        }
-    }
+    Ok(folders)
 }
 
 pub(super) fn copies_a_runner(
     folders: &[std::path::PathBuf],
     running: &std::fs::Metadata,
     digest: &str,
-) -> bool {
-    let running = RunningFile::of(running);
-    folders.iter().any(|folder| {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return false;
+) -> io::Result<bool> {
+    for folder in folders {
+        if if_in_reach(std::fs::metadata(folder.join(".")))?.is_some()
+            && any_is_the_same_runner(std::fs::read_dir(folder)?, running, digest)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn any_is_the_same_runner(
+    entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>,
+    running: &std::fs::Metadata,
+    digest: &str,
+) -> io::Result<bool> {
+    for entry in entries {
+        let entry = entry?;
+        if !crate::control_peer::acts_for_others(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
+        let Some(runner) = if_in_reach(std::fs::metadata(entry.path()))? else {
+            continue;
         };
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            let Some(candidate) = path
-                .to_str()
-                .filter(|candidate| crate::control_peer::acts_for_others(candidate))
-            else {
-                return false;
-            };
-            let Ok(runner) = std::fs::metadata(candidate) else {
-                return false;
-            };
-            if !runner.is_file() || runner.len() != running.size {
-                return false;
-            }
-            (runner.dev(), runner.ino()) == (running.device, running.inode)
-                || std::fs::File::open(candidate)
-                    .ok()
-                    .and_then(|mut file| executable_digest(&mut file, EXECUTABLE_HASH_LIMIT))
-                    .is_some_and(|runner| runner == digest)
-        })
-    })
+        if !runner.is_file() || runner.len() != running.len() {
+            continue;
+        }
+        if (runner.dev(), runner.ino()) == (running.dev(), running.ino())
+            || runner_digest(&entry.path())? == digest
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn runner_digest(path: &std::path::Path) -> io::Result<String> {
+    executable_digest(&mut std::fs::File::open(path)?, EXECUTABLE_HASH_LIMIT)
+        .ok_or_else(|| io::Error::other("a runner changed while it was read"))
 }
 
 static RUNNER_SCANS: AtomicUsize = AtomicUsize::new(0);
@@ -327,8 +340,10 @@ fn copies_a_runner_in_time(running: &std::fs::Metadata, digest: &str) -> Option<
         &RUNNER_SCANS,
         RUNNER_SCAN_LIMIT,
         RUNNER_SCAN_DEADLINE,
-        move || copies_a_runner(&runner_folders(), &running, &digest),
-    )
+        move || copies_a_runner(&runner_folders()?, &running, &digest),
+    )?
+    .inspect_err(|problem| log::warn!("couldn't look through the program folders: {problem}"))
+    .ok()
 }
 
 pub(super) type RunnerCheck = dyn Fn(&std::fs::Metadata, &str) -> Option<bool>;

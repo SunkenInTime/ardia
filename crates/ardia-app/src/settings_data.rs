@@ -199,10 +199,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_profile_loaded(&self, profile: &ProfileId) {
-        if !profile.is_incognito()
-            && let Some(plugins) = self.plugins_v3()
-        {
-            plugins.profiles_changed();
+        if !profile.is_incognito() {
+            if let Some(plugins) = self.plugins_v3() {
+                plugins.profiles_changed();
+            }
+            self.forget_waiting_histories(profile);
         }
         let (waited, waiting_new_tab) = {
             let mut bridge = self.bridge.lock();

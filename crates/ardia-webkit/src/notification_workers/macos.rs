@@ -97,8 +97,24 @@ struct WorkerShown {
     store: Weak<WKWebsiteDataStore>,
 }
 
+struct AttachedStore {
+    store: Weak<WKWebsiteDataStore>,
+    delegate: Retained<WorkerDelegate>,
+}
+
+fn is_attached(store: &WKWebsiteDataStore) -> bool {
+    DELEGATES.with(|attached| {
+        attached.borrow().iter().any(|entry| {
+            entry
+                .store
+                .load()
+                .is_some_and(|live| std::ptr::eq(&*live, store))
+        })
+    })
+}
+
 thread_local! {
-    static DELEGATES: RefCell<HashMap<usize, Retained<WorkerDelegate>>> = RefCell::new(HashMap::new());
+    static DELEGATES: RefCell<Vec<AttachedStore>> = const { RefCell::new(Vec::new()) };
     static SHOWN: RefCell<HashMap<String, WorkerShown>> = RefCell::new(HashMap::new());
     static ORDER: Cell<u64> = const { Cell::new(0) };
 }
@@ -146,8 +162,7 @@ pub fn attach_workers(store: &WKWebsiteDataStore, profile: &str) {
     if crate::site_settings::is_private(profile) {
         return;
     }
-    let key = std::ptr::from_ref(store) as usize;
-    if DELEGATES.with(|d| d.borrow().contains_key(&key)) || !responds(store, "set_delegate:") {
+    if is_attached(store) || !responds(store, "set_delegate:") {
         return;
     }
     let delegate: Retained<WorkerDelegate> = {
@@ -157,7 +172,12 @@ pub fn attach_workers(store: &WKWebsiteDataStore, profile: &str) {
         unsafe { msg_send![super(this), init] }
     };
     let _: () = unsafe { msg_send![store, set_delegate: &*delegate] };
-    DELEGATES.with(|d| d.borrow_mut().insert(key, delegate));
+    DELEGATES.with(|attached| {
+        attached.borrow_mut().push(AttachedStore {
+            store: Weak::from_retained(&store.retain()),
+            delegate,
+        });
+    });
     let decided: HashSet<String> = site_answers::all_origins(NOTIFICATIONS);
     for origin in decided {
         announce_policy(profile, &origin);
@@ -170,9 +190,10 @@ pub fn attach_workers(store: &WKWebsiteDataStore, profile: &str) {
 fn worker_profiles() -> HashSet<String> {
     DELEGATES.with(|d| {
         d.borrow()
-            .values()
-            .map(|delegate| {
-                delegate
+            .iter()
+            .map(|entry| {
+                entry
+                    .delegate
                     .ivars()
                     .profile
                     .split('@')

@@ -1,4 +1,4 @@
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,6 +22,9 @@ use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 
 mod at_quit;
 mod blocks;
+#[cfg_attr(unix, path = "windows_updates/unix.rs")]
+#[cfg_attr(windows, path = "windows_updates/windows.rs")]
+mod platform;
 mod settings;
 
 use at_quit::spawn_installer;
@@ -33,6 +36,9 @@ pub use blocks::{
     blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
 };
 use blocks::{launch_failure, note_block};
+#[cfg(windows)]
+pub(crate) use platform::read_current_install;
+use platform::{child_of, open_folder_held, open_held, plain_folder, single_plain_file};
 #[cfg(test)]
 pub(crate) use settings::unreadable;
 pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
@@ -404,145 +410,8 @@ fn hash_matches(file: &mut File, offer: &Offer) -> bool {
     hasher.finalize()[..] == offer.sha256
 }
 
-#[cfg(windows)]
-fn open_held(path: &Path) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ,
-        SYNCHRONIZE,
-    };
-    OpenOptions::new()
-        .access_mode(FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-        .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-}
-
-#[cfg(unix)]
-fn open_held(path: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-}
-
-#[cfg(windows)]
-fn single_plain_file(file: &File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        GetFileInformationByHandle,
-    };
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0;
-    read && info.nNumberOfLinks == 1
-        && info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0
-}
-
-#[cfg(unix)]
-fn single_plain_file(file: &File) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    file.metadata()
-        .is_ok_and(|info| info.is_file() && info.nlink() == 1)
-}
-
 pub fn matches_offer(path: &Path, offer: &Offer) -> bool {
     open_held(path).is_ok_and(|mut file| single_plain_file(&file) && hash_matches(&mut file, offer))
-}
-
-#[cfg(windows)]
-fn open_folder_held(folder: &Path) -> std::io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, SYNCHRONIZE,
-    };
-    OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(folder)
-}
-
-#[cfg(unix)]
-fn open_folder_held(folder: &Path) -> std::io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
-        .open(folder)
-}
-
-#[cfg(windows)]
-fn plain_folder(folder: &File) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
-        GetFileInformationByHandle,
-    };
-    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-    let read = unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut info) } != 0;
-    read && info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-        && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
-}
-
-#[cfg(unix)]
-fn plain_folder(folder: &File) -> bool {
-    folder.metadata().is_ok_and(|info| info.is_dir())
-}
-
-#[cfg(windows)]
-fn final_path(handle: &File) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
-    };
-    let mut buffer = vec![0u16; 2048];
-    let written = unsafe {
-        GetFinalPathNameByHandleW(
-            handle.as_raw_handle(),
-            buffer.as_mut_ptr(),
-            buffer.len() as u32,
-            FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
-        )
-    } as usize;
-    (written > 0 && written < buffer.len())
-        .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer[..written])))
-}
-
-#[cfg(windows)]
-fn runnable_path(verbatim: &Path) -> PathBuf {
-    let text = verbatim.to_string_lossy();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest)
-            if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes().get(2) == Some(&b'\\') =>
-        {
-            PathBuf::from(rest)
-        }
-        _ => verbatim.to_path_buf(),
-    }
-}
-
-#[cfg(windows)]
-fn child_of(folder: &File, file: &File, _path: &Path) -> Option<PathBuf> {
-    let folder_path = final_path(folder)?;
-    let file_path = final_path(file)?;
-    (file_path.parent() == Some(folder_path.as_path())).then(|| runnable_path(&file_path))
-}
-
-#[cfg(unix)]
-fn child_of(folder: &File, file: &File, path: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let same = |held: &File, at: &Path| {
-        let (Ok(held), Ok(at)) = (held.metadata(), std::fs::symlink_metadata(at)) else {
-            return false;
-        };
-        held.dev() == at.dev() && held.ino() == at.ino()
-    };
-    let parent = std::fs::canonicalize(path.parent()?).ok()?;
-    (same(folder, &parent) && same(file, path)).then(|| path.to_path_buf())
 }
 
 pub struct Held {
@@ -766,18 +635,6 @@ impl DesktopBackend<WindowsInstaller> {
 
     pub fn forget_ready_of(&self, channel: UpdateChannel, build: u64) {
         self.forget_ready_where(channel, |staged| staged.build == build);
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn read_current_install() -> Option<Install> {
-    let exe = std::env::current_exe().ok()?;
-    match read_install(exe.parent()?, this_cpu()) {
-        Ok(install) => Some(install),
-        Err(reason) => {
-            log::info!("[updater] this Windows build doesn't update itself ({reason:?})");
-            None
-        }
     }
 }
 
@@ -1451,6 +1308,7 @@ pub(crate) mod tests {
     #[cfg(windows)]
     #[test]
     fn a_held_installer_cant_be_changed_or_removed_until_it_runs() {
+        use std::fs::OpenOptions;
         let folder = tempfile::tempdir().unwrap();
         let ready = ready_in(folder.path());
         let held = hold(&ready, UpdateChannel::Nightly).unwrap();

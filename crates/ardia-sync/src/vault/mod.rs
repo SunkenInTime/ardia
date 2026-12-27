@@ -1,4 +1,5 @@
 mod blobs;
+pub(crate) mod contents;
 mod parts;
 pub(crate) mod rejected;
 #[cfg(unix)]
@@ -11,6 +12,9 @@ pub(crate) use unix::{Held, held};
 pub(crate) use windows::{Held, held};
 
 pub use blobs::BlobRead;
+#[cfg(test)]
+pub(crate) use contents::any_sync_data;
+pub use contents::has_sync_data;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use rejected::{InFolder, Rejected, Snapshot, age_ms};
@@ -43,18 +47,10 @@ pub fn icloud_default_folder_for(home: &Path, icloud_supported: bool) -> Option<
     let drive = icloud_drive(home);
     let folder = drive.join(FOLDER_NAME);
     let legacy = drive.join(LEGACY_FOLDER_NAME);
-    if !folder.exists() && has_sync_data(&legacy) {
+    if matches!(folder.try_exists(), Ok(false)) && has_sync_data(&legacy).unwrap_or(true) {
         return Some(legacy);
     }
     Some(folder)
-}
-
-pub fn has_sync_data(folder: &Path) -> bool {
-    std::fs::read_dir(folder).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|entry| is_tag(&entry.file_name().to_string_lossy()))
-    })
 }
 
 pub fn is_dir(path: &Path) -> bool {
@@ -242,7 +238,6 @@ impl Vault {
         payload: &[u8],
         id: &str,
     ) -> Result<(), TransportError> {
-        #[cfg(windows)]
         if !is_tag(id) {
             return Err(TransportError::Failed("invalid vault record id".into()));
         }

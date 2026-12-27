@@ -35,6 +35,7 @@ export const KNOWN_WAYS = [
   "a .test.sh file invoked by name, or a shell or Python test that a Node test already run this way starts",
   "any of these in a run step of a workflow that pull requests start, or in a shell script that such a step or script invokes or sources by name",
   "python3 <file> when the file calls unittest.main(), python3 -m unittest <file or module>, or python3 -m unittest discover -s <its folder>",
+  'python3 -m unittest "$file" inside a for loop over files or globs, or over an array of them',
   "a compiler command with -o <binary>, then <binary> itself later in the same script",
   "launch and launch_cc, while the wrapper's own body runs what it is given or built",
   "a Python or Rust test already run this way that names the C++ file and starts a compiler",
@@ -331,6 +332,23 @@ function packageCommands(entry, { files, read }, seen) {
   });
 }
 
+function loopedGlobs({ block, at }, name) {
+  let closed = 0;
+  for (let from = at - 1; from >= 0; from--) {
+    const { command } = block[from];
+    if (/^\s*done\b/.test(command)) closed++;
+    else if (/^\s*(?:do\s+)?(?:for|while|until)\b/.test(command) && closed-- === 0) {
+      closed = 0;
+      const [, looped, list] = command.match(/^\s*(?:do\s+)?for\s+(\w+)\s+in\s+(.*)$/) ?? [];
+      if (looped !== name) continue;
+      const array = list.match(/^"\$\{(\w+)\[@\]\}"\s*$/)?.[1];
+      const items = array ? block.slice(0, from).findLast((other) => new RegExp(`^\\s*${array}\\+?=`).test(other.command))?.command.match(/^\s*\w+=\(([^)]*)\)\s*$/)?.[1] : list;
+      return words(items ?? "").filter((item) => !item.includes("$"));
+    }
+  }
+  return [];
+}
+
 function pythonTestsRunBy(entry, tests, read) {
   const { command, dir } = entry;
   const python = command.match(PYTHON);
@@ -349,6 +367,10 @@ function pythonTestsRunBy(entry, tests, read) {
     return tests.filter((path) => posix.dirname(path) === start && globMatches(pattern, posix.basename(path)));
   }
   return args.slice(2).flatMap((word) => {
+    if (/^\$\w+$/.test(word)) {
+      const globs = loopedGlobs(entry, word.slice(1)).map((glob) => posix.join(dir, glob));
+      return tests.filter((path) => globs.some((glob) => posix.dirname(glob) === posix.dirname(path) && globMatches(posix.basename(glob), posix.basename(path))));
+    }
     const module = posix.join(dir, `${word.split(".")[0]}.py`);
     return named(word, dir, new Set(tests)) ?? (tests.includes(module) ? [module] : []);
   });

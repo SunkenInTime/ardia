@@ -264,15 +264,17 @@ checksum = "ddd444"
         mobile_core = (REPO / ".github/workflows/mobile-core.yml").read_text(encoding="utf-8")
         ios_release = (REPO / ".github/workflows/ios-release.yml").read_text(encoding="utf-8")
         android_release = (REPO / ".github/workflows/android-release.yml").read_text(encoding="utf-8")
+        android_core = (REPO / ".github/actions/android-core/action.yml").read_text(encoding="utf-8")
         build_core = (REPO / "scripts/mobile/build-core.sh").read_text(encoding="utf-8")
         for crate_name in local_crates:
             self.assertIn(crate_name, MODULE.MOBILE_ROOT_CRATES)
             if (REPO / "crates" / crate_name / "Cargo.toml").is_file():
                 glob = f"crates/{crate_name}/**"
                 self.assertIn(f'- "{glob}"', mobile_core)
-                self.assertGreaterEqual(mobile_core.count(f"'{glob}'"), 2, f"{glob} missing from mobile-core.yml prebuilt keys")
+                self.assertIn(f"'{glob}'", mobile_core, f"{glob} missing from mobile-core.yml's iPhone key")
                 self.assertIn(f"'{glob}'", ios_release)
                 self.assertIn(f"'{glob}'", android_release)
+                self.assertIn(f"'{glob}'", android_core)
                 self.assertIn(f"crates/{crate_name}", build_core)
             else:
                 self.assertTrue((REPO / "packages/core-rs/crates" / crate_name / "Cargo.toml").is_file(), crate_name)
@@ -280,6 +282,7 @@ checksum = "ddd444"
                 self.assertIn("'packages/core-rs/**'", mobile_core)
                 self.assertIn("'packages/core-rs/**'", ios_release)
                 self.assertIn("'packages/core-rs/**'", android_release)
+                self.assertIn("'packages/core-rs/**'", android_core)
                 self.assertIn("packages/core-rs", build_core)
 
     def test_profile_package_wildcard_override_changes_hash(self):

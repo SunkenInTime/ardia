@@ -31,6 +31,7 @@ mod macos {
     const CHROMIUM: &str = "http://localhost:9/";
     const LIVE_PAGE: &str = "<title>Live</title><script>const load = Number(sessionStorage.load || 0) + 1; sessionStorage.load = load; document.documentElement.dataset.load = load;</script>";
     const LIVE_RETITLES: u32 = 8;
+    const CLICKED_PAGE: &str = "<title>none</title><script>document.title = `opened by ${opener ? opener.document.title : \"nobody\"} as ${name}`;</script>";
     const GREETING_PAGE: &str = "<title>Waiting</title><script>const greet = (name) => { document.title = `Hello ${name}`; };</script>";
     const SHOP_PAGE: &str = "<title>Shop</title><link rel=\"icon\" href=\"/shop.png\"><script>addEventListener(\"pageshow\", (event) => { if (event.persisted) { document.title = \"Shop again\"; history.pushState({}, \"\", \"/shop/item\"); } });</script>";
 
@@ -566,6 +567,7 @@ mod macos {
                         "/opener" => {
                             "<title>opener</title><script>window.open(\"/popup\");</script>"
                         }
+                        "/clicked" => CLICKED_PAGE,
                         "/live" => LIVE_PAGE,
                         "/greets" => GREETING_PAGE,
                         "/shop" => SHOP_PAGE,
@@ -637,6 +639,76 @@ mod macos {
             "closing the page answers its waiting pop-up decision instead of leaving it parked",
             page::popup_decisions_waiting() == 0,
         );
+    }
+
+    fn a_clicked_link_moves_its_page_and_leaves_the_next_click_alone(run: &mut Run) {
+        use ardia_app::peek_links::{last_mouse_up, note_mouse_down, note_mouse_up};
+        let now = std::time::Instant::now;
+        for opens_in in ["littleArdia", "peek", "tab"] {
+            let h = Harness::new();
+            let base = serve();
+            let link = format!("{base}/clicked");
+            h.app
+                .set_website_engine(&format!("{base}/"), Some(PageEngine::Webkit));
+            h.act(Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("newTabLinksOpenIn", opens_in)
+                    .set("switchToExistingTab", "sameWindow"),
+                from_sync: false,
+            });
+            let shown = (opens_in == "tab").then(|| h.new_tab(&link));
+            let tab = h.new_tab(&format!("{base}/greets"));
+            let ready = until(&h, 15, || title_of(&tab).as_deref() == Some("Waiting"));
+            let before = h.state();
+            note_mouse_down();
+            note_mouse_up(0, now());
+            page::run_bookmarklet(&tab, "javascript:window.open('/clicked', 'kept')");
+            let give_up = now() + Duration::from_secs(5);
+            while page::held_count() == 0 && now() < give_up {
+                run_loop(Duration::from_millis(5));
+            }
+            let held = page::held_count() == 1;
+            note_mouse_down();
+            note_mouse_up(0, now());
+            let second = last_mouse_up();
+            let opened = held && until(&h, 5, || page::held_count() == 0);
+            run.check(
+                &format!("{opens_in}: a click made while a link opens isn't used up by it"),
+                ready && opened && last_mouse_up() == second,
+            );
+            let state = h.state();
+            let mut made = state.tabs.values();
+            let made = made.find(|t| !before.tabs.contains_key(t.id.as_str()));
+            if let Some(shown) = &shown {
+                let front = state.active_tab(h.window().as_str());
+                run.check(
+                    "tab: the link switches to the tab that already shows it",
+                    opened && made.is_none() && front.is_some_and(|t| t.id == *shown),
+                );
+            } else {
+                let titled = |t: &ardia_state::tabs::Tab| {
+                    let title = "opened by Waiting as kept";
+                    until(&h, 10, || title_of(&t.id).as_deref() == Some(title))
+                };
+                let kind = |t: &ardia_state::tabs::Tab| {
+                    state.window(t.window_id.as_str()).map(|window| window.kind)
+                };
+                let little = opens_in == "littleArdia";
+                run.check(
+                    &format!("{opens_in}: the page the link opened arrives, not a fresh one"),
+                    made.is_some_and(|t| {
+                        t.url == link
+                            && t.profile_id == before.tabs[&tab].profile_id
+                            && t.live.peek != little
+                            && (kind(t) == Some(WindowKind::LittleArdia)) == little
+                            && titled(t)
+                    }),
+                );
+            }
+            for id in made.map(|t| &t.id).into_iter().chain(&shown).chain([&tab]) {
+                page::close(id);
+            }
+        }
     }
 
     fn a_bookmarklet_runs_in_a_webkit_pages_own_world(run: &mut Run) {
@@ -1193,6 +1265,7 @@ mod macos {
         a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
         a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(&mut run);
         a_closing_page_answers_its_waiting_popup_decision(&mut run);
+        a_clicked_link_moves_its_page_and_leaves_the_next_click_alone(&mut run);
         a_bookmarklet_runs_in_a_webkit_pages_own_world(&mut run);
         a_private_tab_closed_right_after_loading_writes_no_tab_history(&mut run);
         a_webkit_page_that_retitles_itself_keeps_one_history_visit_per_load(&mut run);

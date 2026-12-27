@@ -28,10 +28,12 @@ on:
       - "scripts/**"
       - "extras/**"
       - "spec/privacy.md"
+      - "spec/code-map.json"
       - "spec/engine/build.md"
       - "spec/engine/build-windows.md"
       - "spec/engine/desktop-tab-ops.json"
       - "spec/feature-matrix.json"
+      - "spec/plugins-v3.md"
       - "scripts/benchmarks/perf/vs-browsers.md"
       - "apps/site/src/content/release-notes/**"
       - "infra/site/**"
@@ -120,6 +122,8 @@ jobs:
       pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
       vault: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.vault == 'true' }}
       translate: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.translate == 'true' }}
+      site: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.site == 'true' }}
+      dashboard: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.dashboard == 'true' }}
       repo_shards: ${{ steps.shard-plan.outcome == 'success' && contains(fromJSON('["[1]", "[1,2]", "[1,2,3]", "[1,2,3,4]", "[1,2,3,4,5]", "[1,2,3,4,5,6]", "[1,2,3,4,5,6,7]", "[1,2,3,4,5,6,7,8]", "[1,2,3,4,5,6,7,8,9]", "[1,2,3,4,5,6,7,8,9,10]"]'), steps.shard-plan.outputs.repo_shards) && steps.shard-plan.outputs.repo_shards || '[1,2,3,4,5,6,7,8,9,10]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -190,10 +194,12 @@ jobs:
               "repo": [
                 "packages/**",
                 "spec/privacy.md",
+                "spec/code-map.json",
                 "spec/engine/build.md",
                 "spec/engine/build-windows.md",
                 "spec/engine/desktop-tab-ops.json",
                 "spec/feature-matrix.json",
+                "spec/plugins-v3.md",
                 "scripts/benchmarks/perf/vs-browsers.md",
                 "apps/browser/src/**",
                 "apps/browser/scripts/**",
@@ -265,6 +271,18 @@ jobs:
               ],
               "translate": [
                 "crates/ardia-app/src/translate/**",
+                ".github/workflows/checks.yml"
+              ],
+              "site": [
+                "apps/site/**",
+                "crates/ardia-web-demo/src/seed/sites.rs",
+                "packages/core/src/ingestKeys.ts",
+                ".github/workflows/checks.yml"
+              ],
+              "dashboard": [
+                "apps/dashboard/**",
+                "apps/site/src/data/telemetry.ts",
+                "packages/core/src/anonymousIdentity.ts",
                 ".github/workflows/checks.yml"
               ]
             }
@@ -455,7 +473,8 @@ jobs:
             .github/land/json-merge.test.cjs \
             .github/land/merge-main.test.cjs \
             .github/land/shepherd.test.cjs \
-            .github/land/nudge.test.cjs >"$logs/vouch-stale.log" 2>&1 &
+            .github/land/nudge.test.cjs \
+            .github/land/engine-tables.test.cjs >"$logs/vouch-stale.log" 2>&1 &
           vouch_pid=$!
           root_rc=0
           node scripts/ci/select-root-tests.mjs --run || root_rc=$?
@@ -574,3 +593,70 @@ jobs:
           node-version: 24
       - name: Page translator tests
         run: node --test --test-concurrency="$(nproc)" crates/ardia-app/src/translate/pageTranslator.test.mjs
+
+  site:
+    name: Site types
+    needs: [gate, changes]
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && (needs.changes.result != 'success' || needs.changes.outputs.site == 'true') }}
+    concurrency:
+      group: checks-site-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            .github/actions/tune-runner
+            apps/site
+            crates/ardia-web-demo/src/seed
+            packages/core/src
+            scripts/ci
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: pnpm -C apps/site install --frozen-lockfile
+      - run: pnpm -C apps/site typecheck
+      - run: pnpm -C apps/site check
+
+  dashboard:
+    name: Dashboard types
+    needs: [gate, changes]
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && (needs.changes.result != 'success' || needs.changes.outputs.dashboard == 'true') }}
+    concurrency:
+      group: checks-dashboard-${{ github.ref }}
+      cancel-in-progress: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            .github/actions/tune-runner
+            apps/dashboard
+            apps/site/src/data
+            packages/core/src
+            scripts/ci
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - run: pnpm -C apps/dashboard install --frozen-lockfile
+      - run: pnpm -C apps/dashboard typecheck

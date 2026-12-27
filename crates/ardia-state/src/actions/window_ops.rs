@@ -346,6 +346,7 @@ impl Tx<'_> {
             return handed_over;
         };
         let focused = self.s.focus_order.first() == Some(window);
+        let pins = self.pins_with_a_history(&w, &left);
         match w.kind {
             WindowKind::Main => {
                 let last = self.is_last_main_window(window);
@@ -433,6 +434,7 @@ impl Tx<'_> {
             self.hand_over_pins(heir);
         }
         self.record_left_pages(left);
+        self.keep_left_histories(&pins);
         handed_over
     }
 
@@ -588,7 +590,7 @@ impl Tx<'_> {
                         history_lookup.as_mut(),
                         t,
                         group_id,
-                        true,
+                        !left_histories::has_only_left_histories(t),
                     )
                 })
                 .collect();
@@ -1154,21 +1156,12 @@ impl Tx<'_> {
         focus: bool,
     ) -> (WindowId, ProfileId) {
         let id = self.ids.window();
-        let focused = (kind != WindowKind::LittleArdia)
-            .then(|| self.s.focus_order.first())
-            .flatten()
-            .and_then(|f| self.s.windows.get(f))
-            .map(|w| {
-                if w.profile_id.is_incognito() {
-                    w.profile_id.incognito_original()
-                } else {
-                    w.profile_id.clone()
-                }
-            });
-        let base = profile
-            .or(focused)
-            .filter(|p| self.s.profiles.contains_key(p))
-            .unwrap_or_else(|| self.s.last_active_profile());
+        let base = match profile {
+            None if kind != WindowKind::LittleArdia => self.s.new_window_profile(),
+            named => named
+                .filter(|p| self.s.profiles.contains_key(p))
+                .unwrap_or_else(|| self.s.last_active_profile()),
+        };
         if focus && kind != WindowKind::LittleArdia {
             self.s.last_profile_id = Some(base.clone());
         }

@@ -12,6 +12,11 @@
 #include "components/performance_manager/public/performance_manager.h"
 #include "content/public/browser/web_contents.h"
 
+namespace performance_manager::policies {
+bool (*g_ardia_keeps_page)(const PageNode* page_node) = nullptr;
+bool (*g_ardia_memory_saver_keeps_page)(const PageNode* page_node) = nullptr;
+}
+
 namespace policies = performance_manager::policies;
 using performance_manager::PerformanceManager;
 
@@ -43,6 +48,9 @@ struct World {
     main_node.children = {&embedded_node};
     page.mains = {&main_node};
     page.graph = &graph;
+    page.web_contents = &contents;
+    policies::g_ardia_keeps_page = nullptr;
+    policies::g_ardia_memory_saver_keeps_page = nullptr;
     graph.eligibility = &eligibility;
     graph.discarding = &discarding;
     PerformanceManager::available = true;
@@ -160,6 +168,80 @@ void ALeaveWarningKeepsTheTabWhenItsUseIsUnknown() {
          std::vector<int>{101});
 }
 
+using DiscardReason = policies::DiscardEligibilityPolicy::DiscardReason;
+
+bool ChromeMayDiscard(World& world, DiscardReason reason) {
+  return world.eligibility.CanDiscardWithCustomRecentVisibilityWindow(
+             &world.page, reason, base::Seconds(0)) ==
+         policies::CanDiscardResult::kEligible;
+}
+
+void ExpectChromesOwnDiscards(World& world, bool allowed, const char* name) {
+  bool right =
+      ChromeMayDiscard(world, DiscardReason::EXTERNAL) &&
+      policies::g_ardia_memory_saver_keeps_page(&world.page) != allowed;
+  for (DiscardReason reason :
+       {DiscardReason::URGENT, DiscardReason::PROACTIVE,
+        DiscardReason::SUGGESTED, DiscardReason::FROZEN_WITH_GROWING_MEMORY}) {
+    right = right && ChromeMayDiscard(world, reason) == allowed;
+  }
+  if (!right) {
+    std::printf("%s: wrong answer to Chrome's own discards\n", name);
+    assert(false);
+  }
+}
+
+void ChromesOwnDiscardsSpareAPageUntilItsReasonEnds() {
+  for (const Reason& reason : kReasons) {
+    World world;
+    ardiacore::AskBeforeLinuxDiscards();
+    reason.set(world, true);
+    ExpectChromesOwnDiscards(world, false, reason.name);
+    reason.set(world, false);
+    ExpectChromesOwnDiscards(world, true, reason.name);
+  }
+  World call;
+  ardiacore::AskBeforeLinuxDiscards();
+  call.page.uses_web_rtc = true;
+  ExpectChromesOwnDiscards(call, false, "a WebRTC call");
+  call.page.uses_web_rtc = false;
+  ExpectChromesOwnDiscards(call, true, "a WebRTC call");
+}
+
+void APageWhoseContentsAreGoneCanBeDiscarded() {
+  World world;
+  ardiacore::AskBeforeLinuxDiscards();
+  world.entry.post = true;
+  world.page.web_contents = nullptr;
+  ExpectChromesOwnDiscards(world, true, "a page without contents");
+}
+
+void SleepQuestionsStillHearChromesOwnReasons() {
+  using R = policies::CannotDiscardReason;
+  for (const char* method : {"sleepIfHidden", "sleepIfUnused"}) {
+    for (const Reason& reason : kReasons) {
+      World world;
+      ardiacore::AskBeforeLinuxDiscards();
+      world.eligibility.result = policies::CanDiscardResult::kProtected;
+      world.eligibility.reasons = {R::kFormInteractions};
+      reason.set(world, true);
+      {
+        ardiacore::LinuxKeepsPausedForSleepQuestion chrome_reasons_only(method);
+        const std::vector<int> both{reason.code,
+                                    static_cast<int>(R::kFormInteractions)};
+        assert(AskIfHidden(world) == both && AskIfUnused(world) == both);
+      }
+      world.eligibility.result = policies::CanDiscardResult::kEligible;
+      assert(!ChromeMayDiscard(world, DiscardReason::PROACTIVE));
+    }
+  }
+  World world;
+  ardiacore::AskBeforeLinuxDiscards();
+  world.entry.post = true;
+  ardiacore::LinuxKeepsPausedForSleepQuestion not_paused("discard");
+  assert(!ChromeMayDiscard(world, DiscardReason::PROACTIVE));
+}
+
 void AnotherTabsDownloadKeepsNothing() {
   World world;
   content::WebContents other;
@@ -192,6 +274,9 @@ int main() {
   NoSoftKeepLetsAnUnusedTabSleepPastAReason();
   ALeaveWarningNobodyCouldHaveNeededLetsTheTabSleep();
   ALeaveWarningKeepsTheTabWhenItsUseIsUnknown();
+  ChromesOwnDiscardsSpareAPageUntilItsReasonEnds();
+  APageWhoseContentsAreGoneCanBeDiscarded();
+  SleepQuestionsStillHearChromesOwnReasons();
   AnotherTabsDownloadKeepsNothing();
   APageWithoutAnythingToAskIsNeverKept();
   std::puts("kept awake scenarios passed");

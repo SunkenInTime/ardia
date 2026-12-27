@@ -17,6 +17,23 @@ pub fn through_sleep_ms() -> Millis {
     platform::through_sleep_ms()
 }
 
+pub type ClockSource = std::sync::Arc<dyn Fn() -> Clocks + Send + Sync>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Clocks {
+    pub wall: Millis,
+    pub passed: Millis,
+}
+
+impl Clocks {
+    pub fn read() -> Clocks {
+        Clocks {
+            wall: crate::now_ms(),
+            passed: through_sleep_ms(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

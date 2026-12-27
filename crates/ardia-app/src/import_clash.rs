@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ardia_state::platform::PlatformProfile;
 use ardia_state::{BrowserState, ProfileId, WindowId};
 use ardia_ui::host_data::ImportPlan;
 use futures::channel::oneshot;
@@ -123,7 +124,9 @@ fn applying_with<R>(chosen: HashMap<String, ProfileId>, run: impl FnOnce() -> R)
     out
 }
 
-const CONFIRM_REPLACES: bool = ardia_platform::OsKind::current().is_linux();
+const CONFIRM_REPLACES: bool = PlatformProfile::current()
+    .capabilities
+    .offers_the_safe_choice_as_cancel();
 
 impl AppCoordinator {
     fn ask_import_destination(&self) -> oneshot::Receiver<bool> {

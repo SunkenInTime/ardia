@@ -8,6 +8,12 @@ struct FilePath {
 std::string HexEncode(const std::string& text) {
   return "hex-" + text;
 }
+std::vector<std::string> g_tried;
+std::set<std::string> g_stuck;
+bool DeleteFile(const FilePath& path) {
+  g_tried.push_back(path.path);
+  return !g_stuck.contains(path.path);
+}
 }
 
 struct TabKeyBinding {
@@ -20,12 +26,11 @@ std::set<TabKeyBinding*>& LiveBindings() {
   static std::set<TabKeyBinding*> bindings;
   return bindings;
 }
-std::vector<std::string> g_deleted;
-void DeleteTabHistory(base::FilePath path) {
-  g_deleted.push_back(path.path);
-}
+std::vector<base::OnceClosure> g_tasks;
 struct Runner {
-  void PostTask(int, base::OnceClosure task) { std::move(task).Run(); }
+  void PostTaskAndReplyWithResult(int, base::OnceCallback<bool()> task, base::OnceCallback<void(bool)> reply) {
+    g_tasks.push_back([task = std::move(task), reply = std::move(reply)]() mutable { std::move(reply).Run(std::move(task).Run()); });
+  }
 };
 Runner* TabHistoryFiles() {
   static Runner runner;
@@ -44,7 +49,16 @@ int main() {
   TabKeyBinding open{&one, "open"};
   TabKeyBinding elsewhere{&two, "asleep"};
   LiveBindings() = {&open, &elsewhere};
-  ForgetTabHistories(&one, base::flat_set<std::string>({"open", "asleep", "closed"}));
-  assert(g_deleted == (std::vector<std::string>{"histories/hex-asleep", "histories/hex-closed"}));
+  const std::vector<std::string> files = {"histories/hex-asleep", "histories/hex-closed"};
+  for (const std::set<std::string>& stuck : {std::set<std::string>{}, {files[0]}, {files[1]}, {files[0], files[1]}}) {
+    base::g_tried.clear();
+    base::g_stuck = stuck;
+    std::optional<bool> answer;
+    ForgetTabHistories(&one, base::flat_set<std::string>({"open", "asleep", "closed"}), [&](bool deleted) { answer = deleted; });
+    assert(!answer && base::g_tried.empty() && g_tasks.size() == 1);
+    std::move(g_tasks[0]).Run();
+    g_tasks.clear();
+    assert(base::g_tried == files && answer == stuck.empty());
+  }
   std::puts("closed tab files scenarios passed");
 }

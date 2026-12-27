@@ -158,6 +158,7 @@ pub use fast::layers::tile_cache::{
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::misc::frame_stall;
+pub use fast::misc::native_key::{NativeKey, native_key, with_native_key};
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::stats::LayoutStats;
 #[expect(deprecated)]

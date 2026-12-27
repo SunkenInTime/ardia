@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 
 use super::discovery::read_manifest_text;
 use super::grants::GRANTS_FOLDER;
-use super::manager::work::Folders;
 use super::manifest::{self, ManifestV3};
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::{
@@ -149,7 +148,8 @@ pub fn verified_copy(
     if !pinned.matches(manifest::MANIFEST_FILE, text.as_bytes()) {
         return None;
     }
-    let parsed = manifest::parse(&text).ok()?;
+    let mut parsed = manifest::parse(&text).ok()?;
+    super::extension_access::load(dir, &mut parsed).ok()?;
     (parsed.id == id).then_some((parsed, pinned))
 }
 
@@ -234,7 +234,6 @@ pub struct Package<'a> {
     pub entry: &'a PinEntry,
     pub limits: Limits,
     pub cancel: Arc<AtomicBool>,
-    pub folders: &'a Folders,
 }
 
 impl Package<'_> {
@@ -301,9 +300,7 @@ fn install_with_scratch(
             Ok((parsed, found.pinned))
         });
     let (parsed, pinned) = staged.inspect_err(|_| discard(&stage))?;
-    let turn = package.folders.replace();
     let place = || {
-        package.go_on()?;
         let parked = if recovering {
             if tree_pinned(&target).as_ref() != Some(&pinned) {
                 return Err(FOLDER_TAKEN.into());
@@ -334,7 +331,6 @@ fn install_with_scratch(
         }
         return Err(problem);
     }
-    drop(turn);
     if let Some(parked) = parked {
         step(|| discard(&parked));
     }

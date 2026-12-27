@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use ardia_platform::OsKind;
+use ardia_platform::HostCapabilities;
 use ardia_state::auto_clean_up;
 use ardia_state::model::Millis;
 use ardia_state::store::now_ms;
@@ -38,9 +38,9 @@ impl AutoCleanUp {
     }
 }
 
-fn sleep_until_due(os: OsKind, due: Millis, now: Millis) -> Duration {
+fn sleep_until_due(host: HostCapabilities, due: Millis, now: Millis) -> Duration {
     let until_due = Duration::from_millis(due.saturating_sub(now).max(0) as u64);
-    if os.is_mac() {
+    if host.announces_system_wake() {
         until_due
     } else {
         until_due.min(Duration::from_secs(60))
@@ -156,8 +156,8 @@ impl Shared {
                                 plan.due = None;
                                 break;
                             }
-                            self.wake
-                                .wait_for(&mut plan, sleep_until_due(OsKind::current(), due, now));
+                            let wait = sleep_until_due(HostCapabilities::current(), due, now);
+                            self.wake.wait_for(&mut plan, wait);
                         }
                     }
                 }
@@ -233,6 +233,7 @@ fn start_timer(
 mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
+    use ardia_platform::OsKind;
     use ardia_state::NewTab;
     use ardia_state::ids::IdGen;
     use ardia_state::settings::SettingsPatch;
@@ -562,7 +563,7 @@ mod tests {
             (OsKind::Linux, 60),
         ] {
             assert_eq!(
-                sleep_until_due(os, 3 * HOUR, HOUR),
+                sleep_until_due(HostCapabilities::for_os(os), 3 * HOUR, HOUR),
                 Duration::from_secs(seconds)
             );
         }

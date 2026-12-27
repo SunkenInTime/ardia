@@ -340,12 +340,6 @@ pub fn has_loaded_page(state: &BrowserState, tab: &Tab) -> bool {
         || (tab.page.has_page() && page_engine_of(state, tab) == PageEngine::Webkit)
 }
 
-pub fn sleeps_without_loss(state: &BrowserState, tab: &Tab) -> bool {
-    !tab.is_incognito()
-        || tab.live.engine_tab_id.is_some()
-        || page_engine_of(state, tab) == PageEngine::Chromium
-}
-
 pub fn engine_under_mode(state: &BrowserState, settings: &Settings, tab: &Tab) -> PageEngine {
     if tab.container_id.is_some() {
         return PageEngine::Chromium;
@@ -574,39 +568,6 @@ mod tests {
             tab.live.engine_tab_id = engine_tab.map(str::to_owned);
             assert_eq!(has_loaded_page(&state, &tab), loaded, "{engine:?} {kind:?}");
         }
-    }
-
-    #[test]
-    fn a_private_webkit_page_would_lose_its_history_asleep() {
-        use crate::windows::WindowKind;
-        for (kind, engine, keeps_history) in [
-            (WindowKind::Main, PageEngine::Webkit, true),
-            (WindowKind::Main, PageEngine::Chromium, true),
-            (WindowKind::Incognito, PageEngine::Webkit, false),
-            (WindowKind::Incognito, PageEngine::Chromium, true),
-        ] {
-            let (state, mut tab) = with_page_in(kind);
-            tab.engine = Some(engine);
-            assert_eq!(
-                sleeps_without_loss(&state, &tab),
-                keeps_history,
-                "{kind:?} {engine:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_private_streaming_page_running_in_chromium_can_sleep() {
-        let (state, mut tab) = with_page_in(crate::windows::WindowKind::Incognito);
-        tab.url = "https://www.netflix.com/".into();
-        tab.page = crate::model::TabPage::loaded_at("https://www.netflix.com/");
-        assert_eq!(page_engine_of(&state, &tab), PageEngine::Webkit);
-        assert!(!sleeps_without_loss(&state, &tab), "in WebKit on a Mac");
-        tab.live.engine_tab_id = Some("1".into());
-        assert!(
-            sleeps_without_loss(&state, &tab),
-            "Linux and Windows run it in Chromium"
-        );
     }
 
     #[test]

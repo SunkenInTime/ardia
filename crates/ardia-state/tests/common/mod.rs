@@ -588,6 +588,13 @@ pub fn check_invariants(state: &BrowserState) {
             }
         }
     }
+    for id in state.splits.values().flat_map(|split| split.tab_ids()) {
+        let kind = &state.tabs[&id].page.kind;
+        assert!(
+            !matches!(kind, PageKind::Frozen { .. }),
+            "split half {id} is a greyed copy"
+        );
+    }
     for (id, tab) in state.tabs.iter() {
         assert!(
             placed.contains(id) || tab.live.peek,

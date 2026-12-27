@@ -25,6 +25,7 @@ ardia-state.workspace = true
 ardia-crypto = { workspace = true, features = ["rustcrypto", "ed25519"] }
 ardia-update-core = { workspace = true, features = ["rustcrypto"] }
 ardia-engine.workspace = true
+ardia-engine-ipc.workspace = true
 ardia-ui.workspace = true
 ardia-telemetry.workspace = true
 ardia-profile.workspace = true
@@ -80,7 +81,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-video", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVPixelBuffer", "CVPixelBufferPool", "CVBuffer", "CVImageBuffer", "CVReturn", "CVPixelFormatDescription"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMTime", "CMBase"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFPreferences", "CFCGTypes"] }
 
 [features]
 bin = []

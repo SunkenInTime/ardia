@@ -62,6 +62,14 @@ std::optional<PageUse> PageUseOf(content::WebContents* contents) {
   return use;
 }
 
+bool KeepsPage(const performance_manager::PageNode* page) {
+  if (page->UsesWebRTC()) {
+    return true;
+  }
+  base::WeakPtr<content::WebContents> contents = page->GetWebContents();
+  return contents && !LinuxTabKeptAwakeCodesNow(contents.get()).empty();
+}
+
 }
 
 LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
@@ -82,6 +90,11 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
 
 std::vector<int> LinuxTabKeptAwakeCodesNow(content::WebContents* contents) {
   return LinuxKeptAwakeCodes(LinuxTabKeptAwakeNow(contents));
+}
+
+void AskBeforeLinuxDiscards() {
+  performance_manager::policies::g_ardia_keeps_page = &KeepsPage;
+  performance_manager::policies::g_ardia_memory_saver_keeps_page = &KeepsPage;
 }
 
 }

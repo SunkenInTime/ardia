@@ -3,10 +3,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ardia_engine::{BrowserEngine, EngineError};
-use ardia_state::TabId;
-use ardia_state::closed::{HistoryKeys, drop_history_keys_in_use};
+use ardia_state::closed::{
+    HistoryKeys, cleared_histories_of, drop_history_keys_in_use, without_left_histories,
+};
 use ardia_state::omnibox::url::same_page;
 use ardia_state::tabs::Tab;
+use ardia_state::{ProfileId, TabId};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
@@ -118,6 +120,28 @@ fn retire_history_file(
 }
 
 impl AppCoordinator {
+    pub(crate) fn tag_for_restore(&self, tab: &TabId, session: i32) {
+        let state = self.store().snapshot();
+        let Some(listed) = state.tab(tab.as_str()).filter(|tab| !tab.is_incognito()) else {
+            return;
+        };
+        let (Some(engine), Some(folder)) =
+            (self.engine(), self.service_profile_dir(&listed.profile_id))
+        else {
+            return;
+        };
+        let reply = engine.call_service(
+            "ac_tab_restore_tag",
+            &folder,
+            &json!({ "tab": session, "key": tab.as_str() }).to_string(),
+        );
+        self.spawn(async move {
+            if let Err(problem) = reply.await {
+                log::debug!("the page couldn't be tagged for reopening: {problem}");
+            }
+        });
+    }
+
     pub(crate) fn begin_restore(&self, tab: &TabId) -> u64 {
         let mut bridge = self.bridge.lock();
         bridge.next_restore += 1;
@@ -148,6 +172,15 @@ impl AppCoordinator {
         }
         for (folder, keys) in folders {
             self.forget_closed_histories_in(folder, keys);
+        }
+    }
+
+    pub(crate) fn forget_waiting_histories(&self, profile: &ProfileId) {
+        let waiting = self
+            .store()
+            .read(|state| cleared_histories_of(state, profile));
+        if !waiting.is_empty() {
+            self.forget_closed_histories(waiting);
         }
     }
 
@@ -186,8 +219,10 @@ impl AppCoordinator {
                     let state = app.store().snapshot();
                     drop_history_keys_in_use(&state, &mut keys);
                     keys.retain(|(_, key)| {
-                        state.tab(key).is_none()
-                            || app.saves_no_history(&info.path, &TabId::new(key))
+                        state.tab(key).is_none_or(|tab| {
+                            !tab.page.has_page()
+                                && app.saves_no_history(&info.path, &TabId::new(key))
+                        })
                     });
                     Some(info.path)
                 }
@@ -200,14 +235,19 @@ impl AppCoordinator {
             if let Some(path) = path
                 && !keys.is_empty()
             {
-                let keys: Vec<&str> = keys.iter().map(|(_, key)| key.as_str()).collect();
+                let named: Vec<&str> = keys.iter().map(|(_, key)| key.as_str()).collect();
                 let forgotten = engine.call_service(
                     "ac_tab_restore_forget_keys",
                     &path,
-                    &json!({ "keys": keys }).to_string(),
+                    &json!({ "keys": named }).to_string(),
                 );
                 match forgotten.await {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        if let Some(app) = me.upgrade() {
+                            app.store()
+                                .edit(|state| Some((without_left_histories(state, &keys)?, ())));
+                        }
+                    }
                     Err(EngineError::MissingService(_)) => {
                         log::debug!("this engine can't forget closed tabs by key");
                     }
@@ -472,6 +512,95 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_names_the_page_a_pin_left_until_the_engine_has_forgotten_it() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answers = works.clone();
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_forget_keys", move |_, _| {
+                if answers.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(json!({ "tabs": 1 }));
+                }
+                Err(EngineError::BadReply("not now".into()))
+            });
+        let pin = world.hidden[0].clone();
+        let store = world.app.store();
+        let act = |action: Action| store.dispatch(action).expect("an action");
+        act(Action::SetPin {
+            tab: pin.clone(),
+            pin: Some(ardia_state::model::TabPin::Row),
+        });
+        act(Action::UpdatePage {
+            tab: pin.clone(),
+            update: ardia_state::actions::PageUpdate {
+                url: Some("https://away.example/".into()),
+                ..Default::default()
+            },
+        });
+        let window = store.snapshot().window_order[0].clone();
+        act(Action::CloseWindow { window });
+        act(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://again.example/".into()),
+            frame: None,
+        });
+        let times_named = || {
+            let named = forgotten(&world).concat();
+            named.iter().filter(|key| **key == pin.to_string()).count()
+        };
+        let left = || {
+            let state = world.app.store().snapshot();
+            let mut rows = state.closed.left_histories.iter();
+            usize::from(rows.any(|row| row.key == pin.as_str()))
+        };
+        clear(&world);
+        assert_eq!((times_named(), left()), (1, 1), "the engine refused");
+        works.store(true, std::sync::atomic::Ordering::Relaxed);
+        clear(&world);
+        assert_eq!((times_named(), left()), (2, 0), "the engine forgot it");
+        clear(&world);
+        assert_eq!((times_named(), left()), (2, 0), "nothing is left to forget");
+    }
+
+    #[test]
+    fn cleared_tabs_the_engine_refused_are_named_again_when_their_profile_opens() {
+        let world = crate::tab_lifecycle::tests::World::new(2);
+        let works = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answers = works.clone();
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_forget_keys", move |_, _| {
+                if answers.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(json!({ "tabs": 1 }));
+                }
+                Err(EngineError::BadReply("not now".into()))
+            });
+        let (tab, profile) = (world.hidden[0].clone(), ProfileId::default_profile());
+        let reopen = || {
+            world.app.bridge.lock().profiles.forget(&profile);
+            world.app.resolve_profile(&profile).expect("the profile");
+            world.app.poll_parked();
+        };
+        let left = || world.app.store().snapshot().closed.left_histories.len();
+        close(&world, &tab);
+        reopen();
+        assert_eq!(forgotten(&world), Vec::<Vec<String>>::new(), "not cleared");
+        clear(&world);
+        assert_eq!((forgotten(&world).len(), left()), (1, 1), "refused");
+        works.store(true, std::sync::atomic::Ordering::Relaxed);
+        reopen();
+        let named = [[tab.to_string()], [tab.to_string()]];
+        assert_eq!(
+            (forgotten(&world), left()),
+            (named.map(Vec::from).into(), 0)
+        );
+        reopen();
+        assert_eq!(forgotten(&world).len(), 2, "nothing waits any more");
+    }
+
+    #[test]
     fn keys_that_came_back_into_use_before_the_call_are_left_out() {
         for reopened in [false, true] {
             let world = crate::tab_lifecycle::tests::World::new(1);
@@ -531,8 +660,7 @@ mod tests {
         close(&world, closed);
         close(&world, returning);
         let state = world.app.store().snapshot();
-        let gone = ardia_state::closed::recently_closed_to_clear(&state, None);
-        let keys = ardia_state::closed::history_keys_of(&state, &gone);
+        let keys = ardia_state::closed::history_keys_to_clear(&state, None);
         engine.gate().hold_services(&["ac_tab_restore_take"]);
         world
             .app

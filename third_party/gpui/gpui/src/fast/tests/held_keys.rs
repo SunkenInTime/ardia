@@ -495,3 +495,35 @@ fn a_repeat_queued_before_an_unrelated_closing_still_belongs_to_its_window(
     native(cx, second, NativeRepeat::Yes);
     assert!(cx.windows().is_empty(), "a later hold is its own");
 }
+
+#[crate::test]
+fn a_press_that_only_seems_to_repeat_says_so_and_is_never_dropped(cx: &mut TestAppContext) {
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    const LENGTH: u32 = 4;
+    let kinds = [NativeRepeat::No, NativeRepeat::SeemsTo];
+    for plan in 0..kinds.len().pow(LENGTH) {
+        for at in 0..LENGTH {
+            let repeat = kinds[plan / kinds.len().pow(at) % kinds.len()];
+            let window = cx.add_window(|_, cx| ClosesOnKey(cx.focus_handle()));
+            window
+                .update(cx, |view, window, cx| window.focus(&view.0, cx))
+                .unwrap();
+            let press = KeyDownEvent {
+                keystroke: Keystroke::parse("ctrl-shift-w").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            dispatch_native_key(repeat, Vec::new(), || {
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.dispatch_event(press.to_platform_input(), cx);
+                })
+            })
+            .unwrap();
+            assert_eq!(crate::key_repeats(), repeat == NativeRepeat::SeemsTo);
+            assert!(cx.windows().is_empty(), "plan {plan}, press {at}");
+        }
+    }
+    crate::note_key_repeats(false);
+}

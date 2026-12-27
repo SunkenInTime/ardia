@@ -28,6 +28,10 @@ use crate::settings::memo::{
 };
 use crate::settings::panes::{self, Block};
 
+pub use crate::platform_copy::passwords_detail;
+
+pub mod search_engine;
+
 pub const COMMAND: &str = "settings:sub:";
 pub const OPEN: &str = "settings:sub:open:";
 pub const OPEN_PASSWORDS: &str = "settings:sub:open:passwords";
@@ -444,59 +448,14 @@ fn unlocked(view: &SettingsWindowView, profile: &ProfileId) -> bool {
         .unwrap_or(false)
 }
 
-pub fn password_manager_apps_note(
-    platform: crate::platform_copy::Platform,
-    in_applications: bool,
-) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Linux => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps. For 1Password, add ardia on its own line to /etc/1password/custom_allowed_browsers (owned by root, writable only by root), then quit and reopen 1Password."
-        }
-        Platform::Windows => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their desktop apps."
-        }
-        Platform::Mac if in_applications => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, add Ardia once: in the 1Password app, open Settings › Browser › Add Browser and choose Ardia."
-        }
-        Platform::Mac => {
-            "1Password, Bitwarden, KeePassXC and Proton Pass extensions connect to their Mac apps. For 1Password, move Ardia to your Applications folder and reopen it (1Password only connects to browsers there), then in the 1Password app open Settings › Browser › Add Browser and choose it."
-        }
-    }
-}
-
-pub const fn passwords_detail(platform: crate::platform_copy::Platform) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Mac => {
-            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain."
-        }
-        Platform::Windows => {
-            "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage."
-        }
-        Platform::Linux => {
-            "Saved on this computer, separately for each profile, and encrypted with a key in your keyring."
-        }
-    }
-}
-
-pub const fn passwords_locked_detail(platform: crate::platform_copy::Platform) -> &'static str {
-    use crate::platform_copy::Platform;
-    match platform {
-        Platform::Mac => "Unlock with Touch ID or your login password to see them.",
-        Platform::Windows => "Unlock with Windows Hello or your Windows password to see them.",
-        Platform::Linux => "Unlock with your login password to see them.",
-    }
-}
-
 fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
     let p = view.look.p;
     let mut out: Vec<AnyElement> = vec![first_header(
         &p,
         "Passwords",
-        Some(SharedString::new_static(passwords_detail(
-            crate::platform_copy::PLATFORM,
-        ))),
+        Some(SharedString::new_static(
+            crate::platform_copy::PASSWORDS_DETAIL,
+        )),
         None,
     )];
     out.push(
@@ -540,8 +499,7 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                             .child(icon(Icon::QuestionCircle, 15., p.icon)),
                     )
                     .title("Password manager apps")
-                    .description(password_manager_apps_note(
-                        crate::platform_copy::PLATFORM,
+                    .description(crate::platform_copy::current_password_manager_apps_note(
                         crate::settings::extras::in_applications_folder(),
                     ))
                     .into_any_element(),
@@ -559,10 +517,7 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                     crate::primitives::list::empty_state(
                         Icon::LockFill,
                         crate::i18n::t("Passwords are locked"),
-                        Some(
-                            crate::i18n::t(passwords_locked_detail(crate::platform_copy::PLATFORM))
-                                .into(),
-                        ),
+                        Some(crate::i18n::t(crate::platform_copy::PASSWORDS_LOCKED_DETAIL).into()),
                         &p,
                     )
                     .child(tagged(
@@ -1172,13 +1127,15 @@ fn site_search_row(
 fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
     let settings = &view.state.settings;
+    let profile = search_engine::search_profile(view);
     let engines = ardia_state::omnibox::engines::all_engines(
         &settings.custom_search_engines,
-        &settings.extension_search_engines,
+        &view.state.extension_search_engines(&profile),
         "",
     );
-    let selected = default_engine_id(view);
-    let locked = controlling_extension(view).is_some();
+    let controlling = view.state.controlling_search_extension(&profile);
+    let selected = view.state.default_search_engine(&profile).id;
+    let locked = controlling.is_some();
     let custom: Vec<_> = engines.iter().filter(|e| e.custom).collect();
     let from_extensions: Vec<_> = engines.iter().filter(|e| e.extension.is_some()).collect();
     let mut out = vec![collection_card(
@@ -1207,23 +1164,6 @@ fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
         );
     }
     div().children(out).into_any_element()
-}
-
-pub fn controlling_extension(
-    view: &SettingsWindowView,
-) -> Option<&ardia_state::omnibox::engines::ExtensionSearchEngine> {
-    view.state
-        .settings
-        .extension_search_engines
-        .iter()
-        .find(|engine| engine.is_default)
-}
-
-fn default_engine_id(view: &SettingsWindowView) -> String {
-    match controlling_extension(view) {
-        Some(engine) => ardia_state::omnibox::engines::extension_engine_id(&engine.extension_id),
-        None => view.state.settings.search_engine.clone(),
-    }
 }
 
 pub fn engine_description(engine: &ardia_state::omnibox::engines::SearchEngine) -> String {
@@ -2472,7 +2412,7 @@ pub fn run(
         return;
     };
     if let Some(action) = rest.strip_prefix("searchController:") {
-        let Some(engine) = controlling_extension(view) else {
+        let Some(engine) = search_engine::controlling_extension(view) else {
             return;
         };
         let profile = ProfileId::new(engine.profile.clone());

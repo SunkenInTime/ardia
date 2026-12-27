@@ -138,9 +138,8 @@ bool IsForgotten(const Tab& tab, const base::flat_set<std::string>& keys) {
   return forgotten;
 }
 
-void ForgetKeys(sessions::TabRestoreService* service,
-                const base::flat_set<std::string>& keys,
-                Reply reply) {
+int ForgetKeys(sessions::TabRestoreService* service,
+               const base::flat_set<std::string>& keys) {
   std::vector<Candidate> candidates;
   for (const auto& entry : service->entries()) {
     Collect(*entry, &candidates);
@@ -166,7 +165,7 @@ void ForgetKeys(sessions::TabRestoreService* service,
       },
       std::cref(forgotten)));
   service->DeleteLastSession();
-  reply.Send(base::DictValue().Set("tabs", tabs));
+  return tabs;
 }
 
 class WhenLoaded : public sessions::TabRestoreServiceObserver {
@@ -288,9 +287,18 @@ AC_PROFILE_CALL(ac_tab_restore_forget_keys) {
             if (!service) {
               return reply.Error("profile went away");
             }
-            ardia::tab_restore_internal::ForgetTabHistories(profile.get(),
-                                                             keys);
-            ardia::ForgetKeys(service, keys, std::move(reply));
+            const int tabs = ardia::ForgetKeys(service, keys);
+            ardia::tab_restore_internal::ForgetTabHistories(
+                profile.get(), keys,
+                base::BindOnce(
+                    [](int tabs, Reply reply, bool deleted) {
+                      if (!deleted) {
+                        return reply.Error(
+                            "a tab's history file couldn't be deleted");
+                      }
+                      reply.Send(base::DictValue().Set("tabs", tabs));
+                    },
+                    tabs, std::move(reply)));
           },
           call.profile()->GetWeakPtr(),
           base::flat_set<std::string>(std::move(keys)), call.TakeReply()));

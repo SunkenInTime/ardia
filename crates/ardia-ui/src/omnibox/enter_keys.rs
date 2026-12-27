@@ -4,13 +4,14 @@ use ardia_state::shortcuts::{Key, Modifiers as ShortcutModifiers, Shortcut};
 use gpui::Modifiers;
 
 use super::{CommandPanel, Outcome, PanelKey};
-use crate::platform::Platform;
+use crate::platform::{Platform, PlatformCapabilities};
 use crate::primitives::text_input::SubmitKind;
 
 impl PanelKey {
     pub fn enter_on(platform: Platform, held: Modifiers) -> Self {
         let only_alt = held.alt && !held.shift && !held.control && !held.platform;
-        let new_tab = only_alt && !platform.is_mac();
+        let new_tab =
+            only_alt && PlatformCapabilities::for_os(platform).option_return_opens_a_new_tab();
         PanelKey::Enter {
             meta: held.platform || new_tab,
             alt: held.alt && !new_tab,
@@ -25,7 +26,9 @@ pub fn own_ctrl_enter_command(
     state: &BrowserState,
     platform: Platform,
 ) -> Option<String> {
-    if kind != SubmitKind::Alternate || platform.is_mac() {
+    if kind != SubmitKind::Alternate
+        || !PlatformCapabilities::for_os(platform).alternate_submit_is_control_return()
+    {
         return None;
     }
     let ctrl = ShortcutModifiers {
@@ -47,7 +50,8 @@ impl CommandPanel {
         engine: &SearchEngine,
         cx: &mut gpui::App,
     ) -> Outcome {
-        let ctrl = kind == SubmitKind::Alternate && !crate::platform::current(cx).is_mac();
+        let ctrl = kind == SubmitKind::Alternate
+            && crate::platform::capabilities(cx).alternate_submit_is_control_return();
         let waits = PanelKey::Enter {
             meta: false,
             alt: false,

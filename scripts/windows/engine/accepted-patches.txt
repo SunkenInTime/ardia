@@ -99,6 +99,7 @@ chromium-ungoogled-disable-default-extensions.patch
 chromium-ungoogled-disable-missing-key-warning.patch
 chromium-ungoogled-mime-util-ymp.patch
 chromium-extension-tab-move-closing-window.patch
+chromium-extension-app-windows.patch
 chromium-webstore-icon-optional.patch
 chromium-enterprise-context-info.patch
 chromium-password-store-conditional-writes.patch
@@ -132,6 +133,7 @@ chromium-isolated-world-trusted-events.patch
 chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
 chromium-swipe-back-asks-app.patch
+chromium-new-tab-user-gesture.patch
 chromium-hosted-omnibox-keyword-provider-only.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
@@ -145,6 +147,7 @@ chromium-html-fastpath-sectioning-tags.patch
 chromium-split-view-needs-new-active-tab.patch
 chromium-page-storage-open-retry.patch
 chromium-blank-page-embedded-document.patch
+chromium-restored-form-state-until-restored.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

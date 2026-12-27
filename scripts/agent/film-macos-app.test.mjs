@@ -73,9 +73,9 @@ test("a GitHub lookup that hangs is stopped, and the film builds its own before 
   const bin = scratch(t);
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexec sleep 50\n", { mode: 0o755 });
   const began = Date.now();
-  const ran = python(`film.SECONDS["gh"] = 0.2\nprint(json.dumps(film.find("${SHA}")))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
+  const ran = python(`film.SECONDS["gh"] = 1\nprint(json.dumps(film.find("${SHA}")))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(ran.stdout.trim(), "null", ran.stderr);
-  assert.match(ran.stderr, /film-macos-app: couldn't look for a kept build.*gave no answer in 0\.2 seconds/);
+  assert.match(ran.stderr, /film-macos-app: couldn't look for a kept build.*was stopped after 1 seconds/);
   assert.ok(Date.now() - began < 40_000);
 });
 
@@ -84,7 +84,7 @@ function lab(t) {
   const repo = join(dir, "repo");
   const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
   for (const folder of ["scripts/agent", ".agent-check-tools/scripts/ci", "target"]) mkdirSync(join(repo, folder), { recursive: true });
-  for (const one of ["film-macos-app", "film-linux-app"]) cpSync(join(root, "scripts/agent", one), join(repo, "scripts/agent", one));
+  for (const one of ["film-macos-app", "film-linux-app", "deadline"]) cpSync(join(root, "scripts/agent", one), join(repo, "scripts/agent", one));
   cpSync(join(root, "scripts/ci/gpui-cache-times.py"), join(repo, ".agent-check-tools/scripts/ci/gpui-cache-times.py"));
   const builder = `#!/bin/bash
 set -e

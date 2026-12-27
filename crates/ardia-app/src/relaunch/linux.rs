@@ -6,6 +6,8 @@ use std::process::Command;
 
 pub(crate) use crate::linux_updates::executable as available;
 
+pub(crate) const KEEPS_ENV_DATA_DIR: bool = true;
+
 pub(crate) fn program(executable: &Path) -> Option<PathBuf> {
     linux_program(
         executable,
@@ -43,6 +45,20 @@ impl RelaunchTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_relaunches_with_a_data_dir_named_by_the_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        for data_dir_from_env in [false, true] {
+            let config = crate::coordinator::CoordinatorConfig {
+                data_dir: Some(dir.path().to_path_buf()),
+                data_dir_from_env,
+                ..Default::default()
+            };
+            let target = RelaunchTarget::current(&config).unwrap();
+            assert_eq!(target.named, data_dir_from_env);
+        }
+    }
 
     #[test]
     fn linux_uses_the_running_package_and_rejects_unsafe_images() {

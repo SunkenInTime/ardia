@@ -1,4 +1,5 @@
 #import "ArdiaPictureInPictureInternal.h"
+#import "../keyboard_holder.h"
 #import "ACPiPHost.h"
 #import "ACPiPHost.h"
 #import "ACPiPHost.h"
@@ -333,7 +334,7 @@ void ActivateWithOnlyPictureInPicture(ArdiaPiPController *controller, BOOL move)
     ConsumeBackToTabActivation();
     return EndActiveOnlyForPictureInPicture(@"activation refused");
   }
-  [window makeKeyWindow];
+  ardia_keyboard::Give(window);
 }
 
 BOOL ActivateApp(NSString *why) {

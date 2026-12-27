@@ -172,7 +172,11 @@ pub(super) fn run_fetch(
                                 &|| kept.holds(id),
                             )
                         {
-                            return Err(STOPPED.into());
+                            return Err(if kept.holds(id) {
+                                STOPPED.into()
+                            } else {
+                                "the request was aborted".into()
+                            });
                         }
                     } else {
                         body.extend_from_slice(&chunk);

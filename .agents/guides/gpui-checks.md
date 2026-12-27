@@ -6,7 +6,7 @@ the first two in about a minute on a warm target dir; the third runs inside debu
 ```sh
 scripts/check-fast.sh              # pattern rules, render reach, clippy, rustfmt on files changed since the last run
 scripts/check-fast.sh --no-clippy  # the pattern layers only (a few seconds)
-scripts/check-fast.sh --all-files  # rustfmt every .rs file under crates/, not only changed ones
+scripts/check-fast.sh --all-files  # rustfmt every .rs file under crates/ and third_party/, not only changed ones
 scripts/lint-patterns.sh           # the ast-grep rules alone, after their own snippet tests
 node scripts/lint-render-reach.mjs # main-thread code that can reach a blocking call
 ```
@@ -83,6 +83,15 @@ Exceptions: a finding a rule can't tell from a real one goes into that rule's `i
 as `pending` and don't fail. `tools/lint-rules/allow.txt` lists statics and consts checked to be safe (`<rule> <path>::<NAME>
 <reason>`). Both lists only shrink: a full scan fails on an entry in either one that no finding matches, so fixed code
 takes its entry with it, and a new finding in a listed file still needs its own entry in `allow.txt` or a fix.
+
+Two counted baselines keep one small file per source file, so two pull requests conflict only when they change the same
+source file's count (#18067). Both only shrink:
+
+- `tools/lint-rules/ratchet/`: `<rule>/<source path>.txt` holds `<count> <reason>`. More findings fail, and so do fewer
+  until `scripts/lint-patterns.sh --update-ratchet` lowers the count or deletes the file.
+- `scripts/gpui-invariants/structure-baselines/`: `<source path>.json` holds `productionLines` for a file over 600
+  production lines and `structBools` for its structs with more than three `bool` fields. More fails; when the source file
+  or struct goes, delete its entry.
 
 `process-wide-view-state` flags a mutable `static` in `ardia-ui` (atomics, `Mutex`, `RwLock`, cells, `static mut`, and a `OnceLock` whose `set()` the file calls).
 Every window and every parallel test shares it, so one's write changes another's (#5490). Keep the state on the view,

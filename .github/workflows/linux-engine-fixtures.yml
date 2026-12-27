@@ -36,6 +36,8 @@ on:
       - "crates/ardia-engine/src/launch.rs"
       - "crates/ardia-engine/src/launch/**"
       - "crates/ardia-engine/src/macos/bridge.mm"
+      - "crates/ardia-engine-ipc/src/process/**"
+      - "crates/ardia-engine-ipc/tests/fixtures/**"
       - "crates/ardia-state/src/commands.rs"
       - "crates/ardia-state/src/live/**"
       - "crates/ardia-omnibox/src/bangs.rs"
@@ -236,13 +238,28 @@ jobs:
           else
             echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT"
           fi
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/matrix-reuse.mjs
       - name: Record what each job covers
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           MATRIX: ${{ steps.shards.outputs.shards }}
           ONLY: ${{ steps.scope.outputs.only }}
-        run: node scripts/ci/matrix-reuse.mjs fixtures --record
+        run: node default-branch/scripts/ci/matrix-reuse.mjs fixtures --record
       - id: reuse
         name: Find jobs that already passed on this commit
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
@@ -255,7 +272,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MATRIX: ${{ steps.shards.outputs.shards }}
           ONLY: ${{ steps.scope.outputs.only }}
-        run: node scripts/ci/matrix-reuse.mjs fixtures
+        run: node default-branch/scripts/ci/matrix-reuse.mjs fixtures
 
   checks:
     name: Linux engine fixtures
@@ -300,6 +317,8 @@ jobs:
             /crates/ardia-engine/src/launch.rs
             /crates/ardia-engine/src/launch/
             /crates/ardia-engine/src/macos/bridge.mm
+            /crates/ardia-engine-ipc/src/process/
+            /crates/ardia-engine-ipc/tests/fixtures/
             /crates/ardia-omnibox/src/bangs.rs
             /crates/ardia-state/src/commands.rs
             /crates/ardia-state/src/live/

@@ -2,7 +2,7 @@ name: Linux
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &linux
       - "crates/**"
       - "third_party/gpui/**"
@@ -106,12 +106,12 @@ env:
   GIT_CONFIG_VALUE_1: "30"
 
 concurrency:
-  group: linux-gpui-${{ inputs.cpu || 'x64' }}-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.version == '' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ inputs.drm && '-drm' || '' }}${{ inputs.build == 'app' && '-app' || '' }}
+  group: linux-gpui-${{ inputs.cpu || 'x64' }}-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci') || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.version == '' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}${{ inputs.drm && '-drm' || '' }}${{ inputs.build == 'app' && '-app' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.version == '' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') }}
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -138,11 +138,12 @@ jobs:
   identity:
     name: identity${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     outputs:
@@ -152,9 +153,16 @@ jobs:
       full: ${{ steps.depth.outputs.full }}
       package_build: ${{ steps.depth.outputs.package_build }}
       arm64_build: ${{ steps.depth.outputs.arm64_build }}
-      install_suites: ${{ steps.depth.outputs.install_suites }}
+      install_suites: ${{ steps.reuse.outputs.install_suites || steps.depth.outputs.install_suites }}
       main_thread_waits: ${{ steps.depth.outputs.main_thread_waits }}
       engine_history: ${{ steps.engine-history.outputs.keys }}
+      reuse_scripts: ${{ steps.reuse.outputs.reuse_scripts }}
+      reuse_x64_build: ${{ steps.reuse.outputs.reuse_x64_build }}
+      reuse_x64_verify: ${{ steps.reuse.outputs.reuse_x64_verify }}
+      reuse_x64_reauth: ${{ steps.reuse.outputs.reuse_x64_reauth }}
+      reuse_x64_install: ${{ steps.reuse.outputs.reuse_x64_install }}
+      reuse_arm64_build: ${{ steps.reuse.outputs.reuse_arm64_build }}
+      reuse_arm64_verify: ${{ steps.reuse.outputs.reuse_arm64_verify }}
     steps:
       - id: started
         run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
@@ -258,7 +266,41 @@ jobs:
               : full ? "Full run: build libardia_app.so, package all formats, smoke test and run install tests."
               : build ? "Fast run: build libardia_app.so with ci-package profile, package tarball/.AppImage and smoke test."
               : "No Linux packaging, platform, engine or dependency file changed, so Linux GPUI skips the build, packaging and smoke test.");
-
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/linux-reuse.mjs
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          SCOPE: ${{ toJSON(steps.depth.outputs) }}
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: node default-branch/scripts/ci/linux-reuse.mjs --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SCOPE: ${{ toJSON(steps.depth.outputs) }}
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: node default-branch/scripts/ci/linux-reuse.mjs
       - id: engine-history
         if: steps.depth.outputs.full == 'true' && inputs.version == '' && inputs.build != 'app' && inputs.cpu != 'arm64'
         run: |
@@ -282,7 +324,7 @@ jobs:
   gpui-x64:
     name: Linux GPUI (x64)
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.reuse_x64_build != 'true' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
@@ -405,7 +447,6 @@ jobs:
         env:
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_EATMYDATA: "1"
-          ARDIA_APT_REPLACE_OSS: "1"
           ARDIA_APT_CACHE: ${{ env.STICKY_ROOT }}/build-apt
         run: |
           set -euo pipefail
@@ -580,7 +621,7 @@ jobs:
   gpui-arm64:
     name: Linux GPUI (arm64)
     needs: [gate, identity]
-    if: ${{ !cancelled() && (inputs.cpu == 'arm64' || (inputs.cpu == '' && needs.identity.outputs.arm64_build == 'true')) && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (inputs.cpu == 'arm64' || (inputs.cpu == '' && needs.identity.outputs.arm64_build == 'true')) && needs.identity.result == 'success' && needs.identity.outputs.reuse_arm64_build != 'true' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-16vcpu-ubuntu-2404-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
@@ -1138,7 +1179,7 @@ jobs:
   gpui-scripts:
     name: Linux GPUI scripts
     needs: [gate, identity]
-    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' || inputs.version != '' && inputs.cpu != 'arm64') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.identity.outputs.reuse_scripts != 'true' && (needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' || inputs.version != '' && inputs.cpu != 'arm64') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -1284,7 +1325,7 @@ jobs:
           - display: Wayland
             suffix: -wayland
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.reuse_x64_verify != 'true' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 90
     permissions:
@@ -1770,7 +1811,7 @@ jobs:
     name: Linux GPUI login password check (x64)${{ matrix.suffix }}
     strategy: *verify_displays
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.main_thread_waits == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.reuse_x64_reauth != 'true' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.main_thread_waits == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -1795,7 +1836,7 @@ jobs:
     name: Linux GPUI verify (arm64)${{ matrix.suffix }}
     strategy: *verify_displays
     needs: [gate, identity]
-    if: ${{ !cancelled() && (inputs.cpu == 'arm64' || (inputs.cpu == '' && needs.identity.outputs.arm64_build == 'true')) && needs.identity.result == 'success' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (inputs.cpu == 'arm64' || (inputs.cpu == '' && needs.identity.outputs.arm64_build == 'true')) && needs.identity.result == 'success' && needs.identity.outputs.reuse_arm64_verify != 'true' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: blacksmith-8vcpu-ubuntu-2404-arm
     timeout-minutes: 90
     permissions:
@@ -1823,7 +1864,7 @@ jobs:
       matrix:
         suite: ${{ fromJSON(needs.identity.outputs.install_suites) }}
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && needs.identity.outputs.reuse_x64_install != 'true' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && inputs.version == '' && inputs.build != 'app' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 90
     permissions:

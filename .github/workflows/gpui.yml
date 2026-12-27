@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &gpui
+      - "**/*.rs"
+      - "!packages/core-rs/**"
+      - "!extras/plugins/pdf-viewer/engine/**"
       - "crates/**"
       - "third_party/**"
       - "packages/core-rs/crates/ardia-crypto/**"
@@ -44,6 +47,7 @@ on:
       - "scripts/ci/tune-runner.sh"
       - "scripts/gpui-checks.sh"
       - "scripts/lib/runtime-shaders.sh"
+      - "scripts/lib/rust-format.sh"
       - "scripts/lib/cargo-path.sh"
       - "scripts/lib/current-copy.sh"
       - "scripts/lib/releases.sh"
@@ -159,6 +163,7 @@ jobs:
       planner_tests_full: ${{ steps.scope.outputs.planner_tests_full }}
       run_lint: ${{ steps.scope.outputs.run_lint }}
       run_linux_clippy: ${{ steps.scope.outputs.run_linux_clippy }}
+      run_engine_smoke: ${{ steps.scope.outputs.run_engine_smoke }}
       run_linux_portable: ${{ steps.scope.outputs.run_linux_portable }}
       run_linux_os: ${{ steps.scope.outputs.run_linux_os }}
       run_macos: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos == 'true' }}
@@ -173,6 +178,7 @@ jobs:
       reuse_planner_tests: ${{ steps.reuse.outputs.reuse_planner_tests }}
       reuse_lint: ${{ steps.reuse.outputs.reuse_lint }}
       reuse_linux: ${{ steps.reuse.outputs.reuse_linux }}
+      reuse_engine_smoke: ${{ steps.reuse.outputs.reuse_engine_smoke }}
       reuse_macos: ${{ steps.reuse.outputs.reuse_macos }}
       reuse_macos_lint: ${{ steps.reuse.outputs.reuse_macos_lint }}
       reuse_bundle: ${{ steps.reuse.outputs.reuse_bundle }}
@@ -196,8 +202,6 @@ jobs:
             /crates/**/Cargo.toml
             /third_party/gpui/**/Cargo.toml
             /scripts/ci/gpui-plan.py
-            /scripts/ci/check-reuse.mjs
-            /scripts/ci/gpui-reuse.mjs
       - id: draft
         name: Resolve draft and full-ci overrides
         env:
@@ -302,12 +306,27 @@ jobs:
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/gpui-reuse.mjs
       - name: Record what each job covers
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           SCOPE: ${{ toJSON(steps.scope.outputs) }}
-        run: node scripts/ci/gpui-reuse.mjs --record
+        run: node default-branch/scripts/ci/gpui-reuse.mjs --record
       - id: reuse
         name: Find jobs that already passed on this commit
         if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
@@ -319,7 +338,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SCOPE: ${{ toJSON(steps.scope.outputs) }}
-        run: node scripts/ci/gpui-reuse.mjs
+        run: node default-branch/scripts/ci/gpui-reuse.mjs
 
   planner-tests:
     name: GPUI planner tests
@@ -1557,7 +1576,7 @@ jobs:
         if: steps.cache-prep.outputs.xwin_warm != 'true' && steps.xwin-cache.outputs.cache-hit == 'true'
         run: cp -a "$RUNNER_TEMP/cargo-xwin/." "$XWIN_CACHE_DIR/"
       - if: steps.cache-prep.outputs.cargo_xwin_warm != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-xwin@0.23.1
       - name: Persist cargo-xwin binary in sticky disk
@@ -1640,6 +1659,9 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_tests == 'true' && needs.plan.outputs.reuse_windows != 'true' }}
     runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "1"
@@ -1848,6 +1870,8 @@ jobs:
           main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || needs.plan.outputs.windows_refresh == 'true' && 'refresh' || '' }}
           use_lld: "true"
           restore_times: "false"
+          fallback_artifact: gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          fallback_workflow: .github/workflows/gpui.yml
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.12"
@@ -1898,7 +1922,11 @@ jobs:
           retention-days: 14
       - name: Keep the incremental state of the slowest crates
         if: steps.env.outputs.save == 'true'
-        run: python -I scripts/ci/gpui-tests.py stage-windows-incremental debug
+        env:
+          LOCK: ${{ steps.env.outputs.lock }}
+        run: |
+          python -I scripts/ci/gpui-tests.py stage-windows-incremental debug
+          printf '%s\n' "$LOCK" > target/gpui-lock-hash
       - name: Enable long-distance compression for the Windows Cargo cache
         if: steps.env.outputs.save == 'true'
         run: |
@@ -1923,10 +1951,111 @@ jobs:
           path: ${{ runner.temp }}/gpui-windows-cache-saved.txt
           overwrite: true
           retention-days: 1
+      - name: Name main's copy of the Windows test cache unless a fresh one exists
+        id: cache-copy
+        if: ${{ success() && steps.env.outputs.save == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        env:
+          COPY: gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          WORKFLOW_PATH: .github/workflows/gpui.yml
+          MATCHED_KEY: ${{ steps.env.outputs.matched_key }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ARTIFACT="$COPY" timeout 30 bash .github/actions/rust-env/windows-cache.sh copy-is-fresh; then exit 0; fi
+          mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - if: steps.cache-copy.outputs.ready == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          path: ${{ runner.temp }}/gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 2
+
+  engine-smoke:
+    name: GPUI engine smoke (${{ matrix.os }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_engine_smoke == 'true' && needs.plan.outputs.reuse_engine_smoke != 'true' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: Linux
+            runner: ubuntu-24.04
+          - os: Windows
+            runner: windows-latest
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      GIT_CONFIG_COUNT: "3"
+      GIT_CONFIG_KEY_2: core.autocrlf
+      GIT_CONFIG_VALUE_2: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            apps/browser/assets/offline-game
+            apps/browser/assets/offline-game-pipeline
+            crates
+            engine
+            packages/ardiacore
+            packages/core-rs
+            scripts/lib
+            scripts/linux
+            scripts/windows
+            third_party/gpui
+      - name: Restore main's Linux engine
+        if: runner.os == 'Linux'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/browser/build-ardiacore/prebuilt-linux-x86_64
+          key: engine-linux-x64-v3-${{ hashFiles('packages/ardiacore/prebuilt-engines-linux.tsv') }}
+          restore-keys: engine-linux-x64-v3-
+      - name: Restore main's Windows engine
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/engine
+          key: engine-win-x64-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
+      - name: Fetch the published Linux engine
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          engine=$(packages/ardiacore/scripts/fetch-engine.sh --arch linux-x86_64 --nearest --deepen)
+          {
+            echo "ARDIA_ENGINE_UNDER_TEST=$engine/chrome"
+            echo "ARDIA_ENGINE_UNDER_TEST_ARGS=--ozone-platform=headless --no-sandbox --disable-gpu --password-store=basic"
+          } >> "$GITHUB_ENV"
+      - name: Fetch the published Windows engine
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $engine = Join-Path $env:RUNNER_TEMP "engine"
+          $chrome = Join-Path $engine "chrome.exe"
+          if (-not (Test-Path -LiteralPath $chrome -PathType Leaf)) {
+            & scripts/windows/fetch-engine.ps1 -Cpu x64 -Out $engine
+          }
+          foreach ($name in "Ardia.test-build", "ArdiaApp.dll") {
+            New-Item (Join-Path $engine $name) -ItemType File -Force | Out-Null
+          }
+          "ARDIA_ENGINE_UNDER_TEST=$chrome" >> $env:GITHUB_ENV
+      - name: The Rust shell drives the published engine
+        run: cargo test --locked -p ardia-engine-ipc --test real_engine -- --nocapture
 
   coverage:
     name: GPUI crates
-    needs: [plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-build]
+    needs: [plan, planner-tests, lint, engine-smoke, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-build]
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1938,6 +2067,7 @@ jobs:
         env:
           PLANNER_TESTS_RESULT: ${{ needs.planner-tests.result }}
           LINT_RESULT: ${{ needs.lint.result }}
+          ENGINE_SMOKE_RESULT: ${{ needs.engine-smoke.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
           MACOS_LINT_RESULT: ${{ needs.macos-lint.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
@@ -1947,6 +2077,7 @@ jobs:
           WINDOWS_RESULT: ${{ needs.windows-build.result }}
           NEED_PLANNER_TESTS: ${{ needs.plan.outputs.run_planner_tests }}
           NEED_LINT: ${{ needs.plan.outputs.run_lint }}
+          NEED_ENGINE_SMOKE: ${{ needs.plan.outputs.run_engine_smoke }}
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
           NEED_MACOS: ${{ needs.plan.outputs.run_macos }}
           NEED_MACOS_LINT: ${{ needs.plan.outputs.run_macos_lint }}
@@ -1955,6 +2086,7 @@ jobs:
           NEED_WINDOWS: ${{ needs.plan.outputs.windows_tests != 'none' }}
           REUSE_PLANNER_TESTS: ${{ needs.plan.outputs.reuse_planner_tests }}
           REUSE_LINT: ${{ needs.plan.outputs.reuse_lint }}
+          REUSE_ENGINE_SMOKE: ${{ needs.plan.outputs.reuse_engine_smoke }}
           REUSE_LINUX: ${{ needs.plan.outputs.reuse_linux }}
           REUSE_MACOS: ${{ needs.plan.outputs.reuse_macos }}
           REUSE_MACOS_LINT: ${{ needs.plan.outputs.reuse_macos_lint }}
@@ -1980,6 +2112,7 @@ jobs:
           fi
           check_job "GPUI planner tests" "$NEED_PLANNER_TESTS" "$PLANNER_TESTS_RESULT" "${REUSE_PLANNER_TESTS:-}"
           check_job "GPUI lint (Linux)" "$need_lint" "$LINT_RESULT" "${REUSE_LINT:-}"
+          check_job "GPUI engine smoke" "$NEED_ENGINE_SMOKE" "$ENGINE_SMOKE_RESULT" "${REUSE_ENGINE_SMOKE:-}"
           check_job "GPUI Linux (x64)" "$NEED_LINUX" "$LINUX_RESULT" "${REUSE_LINUX:-}"
           check_job "GPUI Linux shards" "$NEED_LINUX" "$LINUX_SHARDS_RESULT" "${REUSE_LINUX:-}"
           check_job "GPUI macOS (native)" "$NEED_MACOS" "$MACOS_RESULT" "${REUSE_MACOS:-}"

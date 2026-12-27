@@ -7,6 +7,7 @@
 
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
+#include "base/functional/callback.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 
 class Profile;
@@ -21,7 +22,8 @@ std::string PackNavigations(
     base::span<const sessions::SerializedNavigationEntry> navigations);
 
 void ForgetTabHistories(Profile* profile,
-                        const base::flat_set<std::string>& keys);
+                        const base::flat_set<std::string>& keys,
+                        base::OnceCallback<void(bool deleted)> then);
 
 }
 }

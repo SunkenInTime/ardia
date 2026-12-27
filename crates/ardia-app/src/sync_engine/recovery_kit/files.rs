@@ -1,39 +1,12 @@
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-pub(super) fn still_running(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    if pid == 0 {
-        return false;
-    }
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return GetLastError() == ERROR_ACCESS_DENIED;
-        }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0;
-        CloseHandle(handle);
-        ok && code == STILL_ACTIVE as u32
-    }
-}
+use crate::fs_modes::UnixMode as _;
 
-#[cfg(unix)]
-pub(super) fn still_running(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    let answered = unsafe { libc::kill(pid, 0) };
-    answered == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
+#[cfg_attr(unix, path = "files/unix.rs")]
+#[cfg_attr(windows, path = "files/windows.rs")]
+mod platform;
+
+pub(super) use platform::still_running;
 
 pub struct TempKit(Option<PathBuf>);
 
@@ -66,15 +39,13 @@ pub(super) fn write_private_atomic(
     bytes: &[u8],
 ) -> std::io::Result<()> {
     use std::io::Write;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
 
     let staging = dir.join(format!(".{}{suffix}", uuid::Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&staging)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .unix_mode(0o600)
+        .open(&staging)?;
     let mut guard = TempKit::new(staging.clone());
     file.write_all(bytes)?;
     file.sync_all()?;

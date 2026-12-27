@@ -1489,6 +1489,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     fn mouse_position(&self) -> Point<Pixels>;
     fn modifiers(&self) -> Modifiers;
+    fn live_modifiers(&self) -> Modifiers {
+        self.modifiers()
+    }
     fn capslock(&self) -> Capslock;
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler);
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler>;
@@ -1591,6 +1594,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     ) -> Option<Box<dyn std::any::Any>> {
         None
     }
+
+    #[allow(missing_docs)]
+    fn new_external_surface(&self) -> Result<Rc<dyn crate::PlatformExternalSurface>> {
+        anyhow::bail!("this platform cannot show a surface from another process")
+    }
+
     /// Gives keyboard input to the native view, or back to the window's own
     /// content for `None`.
     fn set_focused_native_view(&self, _id: Option<crate::NativeViewId>) {}

@@ -7,16 +7,23 @@ use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 mod cleared;
+mod clearing;
 mod deleted_profile;
 mod forgotten;
 mod history_keys;
+mod left_histories;
 mod shared_list;
 mod whole_closes;
 pub(crate) use whole_closes::settle_closed_tabs;
 
 pub use cleared::ClearedTabs;
+pub use clearing::{RECENTLY_CLOSED_SHOWN, history_keys_to_clear, recently_closed_to_clear};
 pub use forgotten::{Removed, forget_removed_pages};
-pub use history_keys::{HistoryKeys, drop_history_keys_in_use, history_keys_of};
+pub use history_keys::{HistoryKeys, drop_history_keys_in_use};
+pub use left_histories::{
+    LeftHistory, MAX_CLEARED_HISTORIES, MAX_LEFT_HISTORIES, cleared_histories_of,
+    without_left_histories,
+};
 pub use shared_list::SharedList;
 
 pub const MAX_CLOSED_TABS: usize = 50;
@@ -487,6 +494,7 @@ pub struct ClosedLists {
     pub deleted_groups: SharedList<ClosedGroup>,
     pub cleaned_tabs: SharedList<ClosedTab>,
     pub private_cleaned: indexmap::IndexMap<WindowId, Vec<ClosedTab>>,
+    pub left_histories: SharedList<LeftHistory>,
 }
 
 impl ClosedLists {
@@ -821,79 +829,6 @@ pub fn can_undo_clear(state: &crate::state::BrowserState, window: &WindowId) -> 
             .all(|id| state.closed.tabs.iter().any(|c| c.id == *id))
             && window_fingerprint(state, window, &cleared.profile_id) == cleared.fingerprint
     })
-}
-
-pub const RECENTLY_CLOSED_SHOWN: usize = 10;
-
-pub fn recently_closed_to_clear(
-    state: &crate::state::BrowserState,
-    window: Option<&WindowId>,
-) -> std::collections::HashSet<EntryId> {
-    use crate::windows::WindowKind;
-    let mut gone = std::collections::HashSet::new();
-    let regular = |kind: WindowKind| kind != WindowKind::LittleArdia && kind.has_tabs();
-    let target = window.and_then(|id| state.windows.get(id)).or_else(|| {
-        state
-            .focus_order
-            .iter()
-            .chain(state.window_order.iter())
-            .filter_map(|id| state.windows.get(id))
-            .find(|w| regular(w.kind))
-    });
-    let Some(w) = target.filter(|w| w.kind != WindowKind::Incognito) else {
-        return gone;
-    };
-    let listed = |profile: Option<&ProfileId>, closed_in: Option<&WindowId>| {
-        state.lists_closed_in(w, profile, closed_in)
-    };
-    let closed = &state.closed;
-    let tabs: Vec<&ClosedTab> = closed
-        .tabs
-        .iter()
-        .filter(|c| {
-            !c.tab.profile_id.is_incognito() && listed(Some(&c.tab.profile_id), Some(&c.window_id))
-        })
-        .collect();
-    let windows: Vec<&ClosedWindow> = closed
-        .windows
-        .iter()
-        .filter(|c| listed(c.window.profile_id.as_ref(), None))
-        .collect();
-    let any_regular_open = state
-        .windows
-        .values()
-        .any(|o| matches!(o.kind, WindowKind::Main | WindowKind::Incognito));
-    let reopens_next = closed
-        .windows
-        .last()
-        .filter(|c| c.last_window && !any_regular_open)
-        .map(|c| c.id.clone());
-    let mut newest: Vec<(Millis, &EntryId)> = tabs
-        .iter()
-        .map(|c| (c.closed_at, &c.id))
-        .chain(windows.iter().map(|c| (c.closed_at, &c.id)))
-        .collect();
-    newest.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let shown: std::collections::HashSet<&EntryId> = newest
-        .iter()
-        .take(RECENTLY_CLOSED_SHOWN)
-        .map(|(_, id)| *id)
-        .collect();
-    gone.extend(tabs.iter().map(|c| c.id.clone()));
-    gone.extend(
-        windows
-            .iter()
-            .filter(|c| reopens_next.as_ref() != Some(&c.id) || shown.contains(&c.id))
-            .map(|c| c.id.clone()),
-    );
-    gone.extend(
-        closed
-            .groups
-            .iter()
-            .filter(|g| state.lists_closed_group_in(w, g))
-            .map(|g| g.id.clone()),
-    );
-    gone
 }
 
 #[cfg(test)]

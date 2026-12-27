@@ -1,8 +1,15 @@
-use super::{MockBrowserEngine, MockCall};
+use super::{MockBrowserEngine, MockCall, MockProfile};
 use crate::error::{EngineError, EngineResult};
 use crate::services::{ServiceArgs, ServiceName, parse_service_reply, wipe_value};
 use crate::types::{EngineProfileId, EngineTabId};
 use serde_json::{Value, json};
+use std::path::Path;
+
+impl MockProfile {
+    pub(super) fn is_at(&self, path: &str) -> bool {
+        Path::new(&self.info.path) == Path::new(path)
+    }
+}
 
 impl MockBrowserEngine {
     pub(super) fn run_service(
@@ -68,7 +75,7 @@ impl MockBrowserEngine {
         let entry = state.profiles.values().find(|p| {
             !p.info.off_the_record
                 && !p.info.destroyed
-                && (p.info.path == profile_dir || p.info.name == profile_dir)
+                && (p.is_at(profile_dir) || p.info.name == profile_dir)
         });
         let ids = args["ids"].as_array().into_iter().flatten();
         let grants: Vec<Value> = ids

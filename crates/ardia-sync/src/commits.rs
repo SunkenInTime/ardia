@@ -7,6 +7,7 @@ use ardia_telemetry::Consent;
 use parking_lot::Mutex;
 use serde_json::Value;
 
+use super::links::follow_before_saving;
 use super::outside::EngineOutside;
 use super::store::{
     CommitError, Effect, Entry, Head, HeadId, OpenError, Owed, Scopes, StoreHandle, Txn, new_sgen,
@@ -16,6 +17,9 @@ mod past_oversized;
 
 pub const SCOPE_GEN: &str = "scopeGen";
 const DOC_IDLE_MS: i64 = 5 * 60_000;
+mod replay;
+pub use replay::{note_clock_moves_saved, replay_edits, unsaved_clock_moves};
+
 pub const STALE_COMMITS: &str = "sync_stale_commits";
 
 pub fn sgen_of(state: &ScopeState) -> Option<&str> {
@@ -376,8 +380,8 @@ impl Writer {
         &mut self,
         doc: &Mutex<SyncDoc>,
         scopes: &mut Scopes,
-        live: Live<'_>,
-        step: Step,
+        mut live: Live<'_>,
+        mut step: Step,
     ) -> Result<HeadId, CommitError> {
         let Some(handle) = self.store.clone() else {
             let problem = self
@@ -385,7 +389,7 @@ impl Writer {
                 .unwrap_or_else(|| "sync's state isn't open".into());
             return Err(self.failed(CommitError::Io(problem)));
         };
-        let doc_edit = step.doc_edit;
+        let doc_edit = step.doc_edit.take();
         if self.deferred.is_some() {
             let entries = step.outgoing.is_some()
                 || !step.applying.is_empty()
@@ -395,6 +399,8 @@ impl Writer {
             }
             return self.save_deferred(doc, doc_edit.as_ref());
         }
+        let clocks = self.outside.clocks();
+        follow_before_saving(doc, scopes, &mut live, clocks);
         let mut store = handle.lock();
         if let Some(live_name) = live.name()
             && let Some((records, base)) = &step.touched
@@ -408,7 +414,10 @@ impl Writer {
         let doc_only = doc_edit.is_some();
         let meta = match &doc_edit {
             Some(edit) => match edit.onto(&store.head().doc) {
-                Some(meta) => meta,
+                Some(meta) => SyncDoc {
+                    setup_at: doc.lock().setup_at,
+                    ..meta
+                },
                 None => {
                     drop(store);
                     return Err(no_longer_applies());
@@ -419,20 +428,11 @@ impl Writer {
         #[cfg(test)]
         let ahead = !step.applying.is_empty();
         let live_name = live.name().map(str::to_owned);
-        let mut live = live;
         let (txn, mark_sent, acked, doc_in) = {
             let head = store.head();
-            let mut entries = Vec::new();
+            let mut entries = replay::clock_entries(head, scopes, &step.deltas);
             let mut reset: BTreeSet<String> = BTreeSet::new();
-            let mut each_state = |visit: &mut dyn FnMut(&str, &mut ScopeState)| {
-                for (name, state) in scopes.iter_mut() {
-                    visit(name, state);
-                }
-                if let Live::State(name, state) = &mut live {
-                    visit(name, state);
-                }
-            };
-            each_state(&mut |name, state| {
+            live.every_state(scopes).for_each(|(name, state)| {
                 if doc_only {
                     return;
                 }
@@ -483,10 +483,7 @@ impl Writer {
                     deltas.push(Entry::delta(name, &sgen, state, &token));
                     owed.push(token);
                 };
-                for (name, state) in scopes.iter_mut() {
-                    visit(name, state);
-                }
-                if let Live::State(name, state) = &mut live {
+                for (name, state) in live.every_state(scopes) {
                     visit(name, state);
                 }
             }
@@ -591,6 +588,8 @@ impl Writer {
                 if let Some(edit) = &doc_edit {
                     edit.apply_live(&mut working);
                 }
+                note_clock_moves_saved(&head.scopes, scopes);
+                replay::note_saved(head, scopes, &mut live);
                 super::session_marks::rebase_recorded(&mut working, |name| {
                     let in_working =
                         scopes.contains_key(name) || live_name.as_deref() == Some(name);
@@ -761,17 +760,6 @@ fn merge_links(base: &SyncDoc, mine: &SyncDoc, out: &mut SyncDoc) {
             out.profiles.shift_remove(id);
         }
     }
-}
-
-pub fn replay_edits(base: &SyncDoc, mine: &SyncDoc, theirs: &SyncDoc) -> SyncDoc {
-    let mut out = theirs.clone();
-    merge_map(&base.types, &mine.types, &mut out.types);
-    merge_links(base, mine, &mut out);
-    merge_fields(&base.extra, &mine.extra, &mut out.extra);
-    if mine.folder != base.folder {
-        out.folder = mine.folder.clone();
-    }
-    out
 }
 
 pub fn head_or_legacy_doc(data_dir: &std::path::Path) -> (SyncDoc, Option<String>) {

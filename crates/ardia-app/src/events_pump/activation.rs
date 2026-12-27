@@ -218,8 +218,13 @@ mod tests {
         app.pump();
     }
 
-    fn active_after_press((app, engine, window): &World, tab: &TabId) -> TabId {
-        let payload = serde_json::json!({ "tab": app.engine_tab(tab).unwrap().get() });
+    fn active_after_press(world: &World, tab: &TabId) -> TabId {
+        active_after(world, tab, serde_json::json!({}))
+    }
+
+    fn active_after((app, engine, window): &World, tab: &TabId, data: serde_json::Value) -> TabId {
+        let engine_tab = app.engine_tab(tab).unwrap().get();
+        let payload = serde_json::json!({ "tab": engine_tab, "data": data });
         engine.emit(EngineEvent::Service(ardia_engine::ServiceEvent {
             topic: "tab.pagePress".into(),
             profile: None,
@@ -266,6 +271,34 @@ mod tests {
         .unwrap();
         app.pump();
         assert_eq!(active_after_press(&world, &left), right);
+    }
+
+    #[test]
+    fn a_key_in_the_page_only_folds_the_handoff_card() {
+        let (world, [left, right]) = split_with_the_right_half_selected("press-key");
+        let (app, _, window) = &world;
+        let (reply, _answer) = futures::channel::oneshot::channel();
+        let id = crate::handoff::next_id();
+        let card = ardia_ui::window::page_overlays::HandoffCard {
+            id: id.clone(),
+            site: crate::handoff::site_of("https://bank.example/login"),
+            reason: "Solve the CAPTCHA".into(),
+            hint: None,
+            collapsed: false,
+        };
+        let pending = crate::handoff::Pending {
+            id,
+            connection: 1,
+            card,
+            reply,
+        };
+        app.begin_handoff(left.clone(), pending).unwrap();
+        let key = serde_json::json!({ "key": true });
+        assert_eq!(active_after(&world, &left, key), right);
+        assert!(app.handoff_card(&left).is_some_and(|card| card.collapsed));
+        assert!(!app.bridge.lock().page_presses.contains(window));
+        assert_eq!(active_after_press(&world, &left), left);
+        assert!(app.bridge.lock().page_presses.contains(window));
     }
 
     #[test]

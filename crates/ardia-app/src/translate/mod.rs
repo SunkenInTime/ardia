@@ -1051,9 +1051,7 @@ impl AppCoordinator {
                 }
                 let name = translator.language_name(&target);
                 self.translate_toast(tab, &format!("Translated to {name}"), None, false);
-                let me = Arc::clone(self);
-                let tab = tab.clone();
-                self.spawn(async move { me.follow(&tab, &mine).await });
+                self.spawn(Self::follow(self.weak(), tab.clone(), mine));
             }
             Ok(false) => {
                 if held || self.translate_state(tab).is_idle() {
@@ -1160,51 +1158,58 @@ impl AppCoordinator {
         drain::drain_passages(port).await
     }
 
-    async fn follow(self: &Arc<Self>, tab: &TabId, token: &str) {
+    async fn follow(me: Weak<Self>, tab: TabId, token: String) {
         loop {
             if sleep(Duration::from_millis(FOLLOW_MS)).await.is_err() {
                 return;
             }
-            let current = self.translate_state(tab);
-            if !matches!(current, TranslateState::Translated { .. })
-                || current.token() != Some(token)
-            {
+            let Some(port) = me.upgrade().and_then(|app| app.follow_port(&tab, &token)) else {
                 return;
-            }
-            self.translate_stage(tab, TranslateStage::Follow);
-            let (source, target) = (
-                current.source().unwrap_or_default().to_owned(),
-                current.target().unwrap_or_default().to_owned(),
-            );
-            let port = Rc::new(PageDrain {
-                app: self.weak(),
-                tab: tab.clone(),
-                token: token.to_owned(),
-                source,
-                target,
-                progress: Rc::new(RefCell::new(Progress::default())),
-                on_progress: None,
-                screen: false,
-            });
+            };
             if drain::drain_passages(port).await == Ok(true) {
                 continue;
             }
-            if !self.translate_holds(tab, token) {
+            let Some(app) = me.upgrade().filter(|app| app.translate_holds(&tab, &token)) else {
                 return;
-            }
-            if self
-                .page_language(tab)
+            };
+            if app
+                .page_language(&tab)
                 .await
                 .is_some_and(|page| page.active)
             {
                 continue;
             }
-            if self.translate_holds(tab, token) {
-                self.set_translate_state(tab, TranslateState::default());
-                self.detect_page_language(tab.clone());
+            if app.translate_holds(&tab, &token) {
+                app.set_translate_state(&tab, TranslateState::default());
+                app.detect_page_language(tab);
             }
             return;
         }
+    }
+
+    fn follow_port(&self, tab: &TabId, token: &str) -> Option<Rc<PageDrain>> {
+        let TranslateState::Translated {
+            source,
+            target,
+            token: current,
+        } = self.translate_state(tab)
+        else {
+            return None;
+        };
+        if current != token {
+            return None;
+        }
+        self.translate_stage(tab, TranslateStage::Follow);
+        Some(Rc::new(PageDrain {
+            app: self.weak(),
+            tab: tab.clone(),
+            token: current,
+            source,
+            target,
+            progress: Rc::new(RefCell::new(Progress::default())),
+            on_progress: None,
+            screen: false,
+        }))
     }
 
     async fn revert_page(self: &Arc<Self>, tab: &TabId, quiet: bool) {
@@ -1307,7 +1312,7 @@ impl AppCoordinator {
             bridge.translate.watching.insert(tab.clone(), generation);
             generation
         };
-        let me = Arc::clone(self);
+        let weak = self.weak();
         self.spawn(async move {
             let current = |me: &AppCoordinator| {
                 me.bridge.lock().translate.watching.get(&tab) == Some(&generation)
@@ -1318,7 +1323,10 @@ impl AppCoordinator {
                     .tab(tab.as_str())
                     .is_some_and(|t| t.live.loading)
             };
-            while current(&me) && me.translate_holds(&tab, &token) && loading(&me) {
+            while let Some(me) = weak
+                .upgrade()
+                .filter(|me| current(me) && me.translate_holds(&tab, &token) && loading(me))
+            {
                 let same = me
                     .page_call(&tab, PageOp::Holds, &[json!(token)])
                     .await
@@ -1332,6 +1340,7 @@ impl AppCoordinator {
                     me.set_translate_state(&tab, TranslateState::default());
                     break;
                 }
+                drop(me);
                 if sleep(Duration::from_millis(DOCUMENT_POLL_MS))
                     .await
                     .is_err()
@@ -1339,7 +1348,7 @@ impl AppCoordinator {
                     break;
                 }
             }
-            if current(&me) {
+            if let Some(me) = weak.upgrade().filter(|me| current(me)) {
                 me.bridge.lock().translate.watching.remove(&tab);
             }
         });

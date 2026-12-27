@@ -11,7 +11,7 @@ use super::os_fs::{
 };
 use super::records::approval_hash;
 use super::v3::manifest::MANIFEST_FILE;
-use crate::fs_modes::{NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, mode_of, set_file_mode, set_mode};
+use crate::fs_modes::{NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, set_file_mode};
 
 pub const CURRENT: &str = "current";
 pub const PREVIOUS: &str = "previous";
@@ -742,12 +742,9 @@ fn copy_tree(
     } else {
         relative
     };
-    let mut names: Vec<String> = std::fs::read_dir(source)
-        .map_err(|_| format!("{here} couldn't be read"))?
-        .filter_map(|e| e.ok().map(|e| e.file_name()))
-        .map(|n| n.to_string_lossy().into_owned())
-        .collect();
-    names.sort();
+    let names = std::fs::read_dir(source)
+        .and_then(ardia_fs::listing::sorted_names)
+        .map_err(|_| format!("{here} couldn't be read"))?;
     for name in names {
         let label = shown(&name);
         if name.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f) {
@@ -827,34 +824,6 @@ fn copy_tree(
         }
     }
     Ok(())
-}
-
-fn check_tree(folder: &Path, root: bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return false;
-    };
-    entries.flatten().all(|entry| {
-        let name = entry.file_name();
-        if root && RESERVED.contains(&name.to_string_lossy().as_ref()) {
-            return true;
-        }
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-            return false;
-        };
-        if meta.is_dir() {
-            check_tree(&entry.path(), false)
-        } else {
-            meta.is_file()
-                && os::plain_mode(&meta)
-                && OpenOptions::new()
-                    .read(true)
-                    .open_flags(NO_FOLLOW | NO_WAIT)
-                    .open(entry.path())
-                    .ok()
-                    .and_then(|file| os::link_count(&file))
-                    == Some(1)
-        }
-    })
 }
 
 fn pinned_file_matches(path: &Path, pinned: &super::official::PinnedFile) -> bool {
@@ -943,7 +912,7 @@ fn matches_pinned(folder: &Path, pinned: &super::official::Pinned) -> bool {
 fn holds_approved(folder: &Path, folder_id: &str, approved: &str, programs: &[Program]) -> bool {
     is_real_folder(folder)
         && read_manifest(folder).is_some_and(|text| approval_hash(&text, folder_id) == approved)
-        && check_tree(folder, true)
+        && tree::is_plain(folder, true)
         && programs.iter().all(|p| local_program(folder, &p.path))
 }
 
@@ -959,37 +928,6 @@ fn leases_ready(version_folder: &Path) -> bool {
         }
         Err(_) => false,
     }
-}
-
-fn seal_keeping_root(root: &Path) -> bool {
-    fn walk(path: &Path, is_root: bool) -> bool {
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return false;
-        };
-        if meta.file_type().is_symlink() {
-            return false;
-        }
-        if meta.is_dir() {
-            let Ok(entries) = std::fs::read_dir(path) else {
-                return false;
-            };
-            for entry in entries.flatten() {
-                if !walk(&entry.path(), false) {
-                    return false;
-                }
-            }
-        }
-        if is_root {
-            return true;
-        }
-        let mode = if meta.is_dir() || mode_of(&meta) & 0o111 != 0 {
-            0o555
-        } else {
-            0o444
-        };
-        set_mode(path, mode).is_ok()
-    }
-    walk(root, true)
 }
 
 fn official_pinned(
@@ -1043,7 +981,7 @@ fn stage(
             program.path
         ));
     }
-    if !seal_keeping_root(&staged) {
+    if !tree::seal_keeping_root(&staged) {
         return refuse("its programs couldn't be made read-only".into());
     }
     if std::fs::DirBuilder::new()
@@ -1065,7 +1003,7 @@ fn older_than(path: &Path, seconds: u64) -> bool {
     })
 }
 
-fn sweep_locked(plugin: &str, places: &Places, keep_current: bool) {
+fn sweep_locked(_held: &FileLock, plugin: &str, places: &Places, keep_current: bool) {
     let plugin_store = places.plugin_store(plugin);
     let Ok(entries) = std::fs::read_dir(&plugin_store) else {
         return;
@@ -1124,7 +1062,7 @@ pub fn install_adopting(
     adoption: Option<&LegacyInstall>,
     trusted: Option<std::sync::Arc<Pinned>>,
 ) -> Result<Linked, String> {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return Err("its program folder couldn't be locked".into());
     };
     if let Some(program) = programs.iter().find(|p| !os::launchable_path(&p.path)) {
@@ -1146,15 +1084,14 @@ pub fn install_adopting(
     }
     let base = version_folder_name(version, approved);
     let mut reusable = vec![base.clone()];
-    let mut rebuilt: Vec<String> = std::fs::read_dir(&plugin_store)
-        .map(|dir| {
-            dir.filter_map(|e| e.ok()?.file_name().into_string().ok())
-                .filter(|n| n.starts_with(&format!("{base}-r")))
-                .collect()
-        })
-        .unwrap_or_default();
-    rebuilt.sort();
-    reusable.extend(rebuilt);
+    let stored = std::fs::read_dir(&plugin_store).and_then(ardia_fs::listing::sorted_names);
+    let rebuilt = format!("{base}-r");
+    reusable.extend(
+        stored
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| name.starts_with(&rebuilt)),
+    );
     let pinned = match trusted {
         Some(pinned) => Some(pinned),
         None => official_pinned(folder, folder_id)?,
@@ -1346,7 +1283,7 @@ pub fn install_adopting(
         let keeping = programs.iter().map(|p| p.name.clone()).collect();
         unlink_others(plugin, &keeping, places, bin);
     }
-    sweep_locked(plugin, places, true);
+    sweep_locked(&held, plugin, places, true);
     let linked: Vec<String> = linked.into_iter().map(|(name, _)| name).collect();
     let mut adopted = match &legacy {
         Some(l) if l.outcome == Adoption::Failed => Adoption::Failed,
@@ -1375,7 +1312,7 @@ fn unlink_plugin(plugin: &str, places: &Places) {
     }
 }
 
-fn withdraw_locked(plugin: &str, places: &Places, keep_copy: bool) {
+fn withdraw_locked(held: &FileLock, plugin: &str, places: &Places, keep_copy: bool) {
     unlink_plugin(plugin, places);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
@@ -1388,22 +1325,22 @@ fn withdraw_locked(plugin: &str, places: &Places, keep_copy: bool) {
         pointer::remove(&plugin_store, link);
     }
     if !keep_copy {
-        sweep_locked(plugin, places, false);
+        sweep_locked(held, plugin, places, false);
     }
 }
 
 pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return;
     };
-    withdraw_locked(plugin, places, keep_copy);
+    withdraw_locked(&held, plugin, places, keep_copy);
 }
 
 pub fn remove(plugin: &str, places: &Places) -> bool {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return false;
     };
-    withdraw_locked(plugin, places, false);
+    withdraw_locked(&held, plugin, places, false);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
         return true;
@@ -1452,6 +1389,7 @@ pub fn withdraw_all_but(
 mod launcher;
 mod leases;
 mod os;
+mod tree;
 
 pub(super) use leases::is_leased;
 

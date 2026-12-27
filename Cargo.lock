@@ -271,6 +271,7 @@ dependencies = [
  "ardia-crypto",
  "ardia-dev-dylib",
  "ardia-engine",
+ "ardia-engine-ipc",
  "ardia-fs",
  "ardia-import-core",
  "ardia-import-readers",
@@ -442,6 +443,7 @@ dependencies = [
 name = "ardia-engine"
 version = "0.3.0"
 dependencies = [
+ "ardia-engine-ipc",
  "ardia-profile",
  "base64 0.22.1",
  "cc",
@@ -466,9 +468,12 @@ dependencies = [
 name = "ardia-engine-ipc"
 version = "0.3.0"
 dependencies = [
+ "ardia-fs",
  "ardia-platform",
+ "ardia-telemetry",
  "libc",
  "log",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 
@@ -643,11 +648,15 @@ dependencies = [
  "idna",
  "indexmap",
  "memchr",
+ "parking_lot",
  "percent-encoding",
  "proptest",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
  "unicode-script",
  "url",
 ]

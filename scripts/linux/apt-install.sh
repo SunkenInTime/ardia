@@ -159,13 +159,16 @@ seed_needed_archives() {
   done <<< "$needed"
 }
 
+make_room_for_alsa() {
+  if compgen -G "$cache/debs/libasound2t64_*.deb" >/dev/null && installed liboss4-salsa-asound2 2>/dev/null; then
+    echo "  removing liboss4-salsa-asound2, which conflicts with the saved libasound2t64"
+    sudo dpkg --purge --force-depends liboss4-salsa-asound2
+  fi
+}
+
 offline_dpkg_install() {
   [ -z "${ARDIA_APT_CACHE_EXTRA:-}" ] || return 1
   local started=$SECONDS status=0
-  if [ "${ARDIA_APT_REPLACE_OSS:-0}" = 1 ] && compgen -G "$cache/debs/libasound2t64_*.deb" >/dev/null &&
-      installed liboss4-salsa-asound2 2>/dev/null; then
-    sudo dpkg --purge --force-depends liboss4-salsa-asound2 || return 1
-  fi
   { "${package_command[@]}" dpkg "${dpkg_options[@]}" --auto-deconfigure --refuse-downgrade --skip-same-version -i "$cache/debs/"*.deb; } >"$log" 2>&1 || status=$?
   echo "  dpkg offline: $((SECONDS - started)) s (exit $status)"
   [ "$status" = 0 ] || return 1
@@ -173,6 +176,7 @@ offline_dpkg_install() {
 }
 
 offline_install() {
+  make_room_for_alsa || return 1
   offline_dpkg_install "$@" && return 0
   local deb sources=()
   for deb in "$cache/debs/"*.deb; do

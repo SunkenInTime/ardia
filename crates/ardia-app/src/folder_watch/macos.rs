@@ -450,12 +450,13 @@ impl FolderWatcher {
         });
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> bool {
         self.post(true, |info| {
             let mut state = info.inner().state.lock();
             state.roots.clear();
             stop_stream(&mut state);
         });
+        true
     }
 
     pub fn flush(&self) {

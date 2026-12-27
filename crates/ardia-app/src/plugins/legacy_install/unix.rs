@@ -158,27 +158,21 @@ pub(super) fn is_leased(root: &Root, version: &str) -> bool {
 }
 
 pub(super) fn any_live_lease(leases: &OwnedFd, names: Vec<String>) -> bool {
-    let mut live = false;
     for name in names {
         let Some(pid) = name.parse::<u32>().ok().filter(|p| *p > 0) else {
             continue;
         };
         let info = match atomic::fstat_at(leases, &name) {
             Ok(info) if atomic::is_regular(&info) => info,
-            Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => {
-                live = true;
-                continue;
-            }
+            Err(problem) if problem.kind() != std::io::ErrorKind::NotFound => return true,
             _ => continue,
         };
         let written = u64::try_from(info.st_mtime).unwrap_or(0);
         if process_live_since(pid, written) {
-            live = true;
-        } else if let Some(name) = c_name(&name) {
-            unsafe { libc::unlinkat(leases.as_raw_fd(), name.as_ptr(), 0) };
+            return true;
         }
     }
-    live
+    false
 }
 
 fn remove_tree_at(parent: RawFd, name: &str) {

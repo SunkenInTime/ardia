@@ -22,16 +22,6 @@ use super::model::{CaptureMsg, CaptureRect};
 use super::pane_points;
 
 pub const CAPTURE_HINT: &str = "Drag to capture \u{b7} Esc to cancel";
-pub const CAPTURE_BLOCK_HINT_MAC: &str = "Click or drag to capture \u{b7} \u{2318}-scroll for a bigger or smaller block \u{b7} Esc to cancel";
-pub const CAPTURE_BLOCK_HINT_CTRL: &str = "Click or drag to capture \u{b7} Ctrl-scroll for a bigger or smaller block \u{b7} Esc to cancel";
-
-pub fn capture_block_hint_on(platform: ardia_state::shortcuts::Platform) -> &'static str {
-    if platform.is_mac() {
-        CAPTURE_BLOCK_HINT_MAC
-    } else {
-        CAPTURE_BLOCK_HINT_CTRL
-    }
-}
 pub(super) const RING: f32 = 4.0;
 pub(super) const LENS_PADDING: f32 = ardia_theme::tokens::space::S;
 const HINT_TOP: f32 = 12.0;
@@ -252,7 +242,7 @@ fn hint(c: &Chrome, blocks: bool) -> AnyElement {
                     .text_color(c.p.text)
                     .whitespace_nowrap()
                     .child(if blocks {
-                        capture_block_hint_on(ardia_state::shortcuts::Platform::current())
+                        crate::platform_copy::CAPTURE_BLOCK_HINT
                     } else {
                         CAPTURE_HINT
                     }),

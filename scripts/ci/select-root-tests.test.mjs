@@ -72,7 +72,7 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   }
-  const all = ["code", "repo", "docs", "pin", "vault", "translate"];
+  const all = ["code", "repo", "docs", "pin", "vault", "translate", "site", "dashboard"];
   function check(name, event, expected, baseSha) {
     const { BASE_SHA: _, ...restFilterEnv } = filter.env;
     const env = {
@@ -112,6 +112,20 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   check("push", { before: vault }, ["repo", "vault", "translate"], merge);
   check("push", { before: vault }, all, "");
   check("push", { before: vault, forced: true }, all, merge);
+  const last = git("rev-parse", "HEAD");
+  const shared = commit("packages/core/src/other.ts");
+  check("push", { before: last }, ["code", "repo"]);
+  commit("apps/site/src/page.astro");
+  check("push", { before: shared }, ["repo", "site"]);
+  const page = git("rev-parse", "HEAD");
+  commit("packages/core/src/ingestKeys.ts");
+  check("push", { before: page }, ["code", "repo", "site"]);
+  const keys = git("rev-parse", "HEAD");
+  commit("apps/site/src/data/telemetry.ts");
+  check("push", { before: keys }, ["repo", "site", "dashboard"]);
+  const telemetry = git("rev-parse", "HEAD");
+  commit("apps/dashboard/src/router.tsx");
+  check("push", { before: telemetry }, ["repo", "dashboard"]);
 });
 
 test("full runs and unavailable file lists plan ten shards", () => {
@@ -321,6 +335,17 @@ test("a pull request that changes a file any root test names runs that test", ()
     assert.ok(namedRepoFiles(testFile, sources.get(testFile), tracked).includes(path), `${testFile} still names ${path}`);
   }
   assert.deepEqual(gaps, []);
+});
+
+test("a pull request that changes a root test or one of its checks runs this contract", () => {
+  const checks = globSync("scripts/gpui-invariants/*.mjs").map((file) => file.replace(/\\/g, "/"));
+  assert.ok(checks.includes("scripts/gpui-invariants/plugin-watch-short-reads.mjs"));
+  const picks = (file) => {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    return full || globs.includes(CONTRACT_TEST);
+  };
+  assert.deepEqual([...rootTests(), ...checks, "scripts/gpui-invariants/new.mjs"].filter((file) => !picks(file)), []);
+  assert.ok(!picks("scripts/gpui-checks.sh") && !picks("crates/ardia-ui/src/lib.rs"));
 });
 
 function scannedFiles(source, tracked) {

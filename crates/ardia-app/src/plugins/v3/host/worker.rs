@@ -3,9 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use ardia_shell::{
-    DirectorySource, EngineLimits, HostEmitter, HostModule, RuntimeConfig, ShellRuntime, Signature,
-};
+use ardia_shell::{EngineLimits, HostEmitter, HostModule, RuntimeConfig, ShellRuntime, Signature};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -147,7 +145,7 @@ fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str, slot: WorkerSlot) -> Resul
         return Err(STOPPED.into());
     }
     let modules = worker_modules(&worker_ctx);
-    let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
+    let mut config = RuntimeConfig::new(ctx.loaded.source(&ctx.dir))
         .limits(EngineLimits {
             memory_bytes: WORKER_MEMORY_BYTES,
             turn_budget: WORKER_TURN_BUDGET,

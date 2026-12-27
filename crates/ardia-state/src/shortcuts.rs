@@ -362,7 +362,7 @@ impl Shortcut {
                 ("super" | "win" | "meta", false) => "control",
                 ("opt" | "option" | "alt", _) => "option",
                 ("shift", _) => "shift",
-                ("fn" | "function", true) => "function",
+                ("fn" | "function", _) => "function",
                 _ => return None,
             };
             modifiers.set(role);
@@ -390,6 +390,7 @@ impl Shortcut {
         let mut out = String::new();
         let windows = platform == Platform::Windows;
         for (on, name) in [
+            (self.modifiers.function, "Fn"),
             (self.modifiers.command, "Ctrl"),
             (
                 self.modifiers.control,
@@ -1310,6 +1311,34 @@ mod tests {
                     "{label} on {platform:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_function_key_label_searches_for_its_own_keys() {
+        for (platform, label) in [
+            (Platform::Mac, "⌘🌐T"),
+            (Platform::Windows, "Fn+Ctrl+T"),
+            (Platform::Linux, "Fn+Ctrl+T"),
+        ] {
+            let key = glyph("🌐⌘T");
+            assert_eq!(key.format(platform), label);
+            for key in [key, glyph("🌐F"), glyph("🌐⌃⌥⇧⌘+"), glyph("🌐⇧←")] {
+                let label = key.format(platform);
+                for query in [label.clone(), label.to_lowercase()] {
+                    assert_eq!(
+                        Shortcut::parse_search(&query, platform),
+                        Some(key),
+                        "{query} on {platform:?}"
+                    );
+                }
+            }
+        }
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert_eq!(
+                Shortcut::parse_search("fn ctrl t", platform),
+                Some(glyph("🌐⌘T"))
+            );
         }
     }
 

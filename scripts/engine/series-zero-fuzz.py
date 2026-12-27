@@ -30,6 +30,7 @@ Exit 0: every step applies strictly. 1: a step doesn't. 2: the base is missing, 
 import argparse
 import contextlib
 import functools
+import hashlib
 import http.client
 import importlib
 import io
@@ -53,9 +54,9 @@ packer = importlib.import_module("series-base-pack")
 
 DEFAULT_REPO = os.environ.get("ARDIA_SERIES_BASE_REPO", "ardia-browser/ardia")
 REPACK = "re-run scripts/engine/series-base-pack.py on the builder (spec/engine/build.md, \"The series base archive\")"
-FETCH_ATTEMPTS = 4
-FETCH_BACKOFF_BASE = 1.0
-FETCH_BACKOFF_CAP = 15.0
+FETCH_ATTEMPTS = 7
+FETCH_BACKOFF_BASE = 2.0
+FETCH_BACKOFF_CAP = 60.0
 FETCH_RETRY_CODES = {408, 429}
 SLEEP = time.sleep
 
@@ -371,17 +372,38 @@ def tarball_for(tarballs, platform):
     raise series_base.Problem(f"no --tarball for {platform}")
 
 
-@functools.lru_cache(maxsize=16)
-def tag_directory(version, directory):
-    folder = urllib.parse.quote(directory + "/" if directory else "")
-    url = f"{packer.CHROMIUM_REMOTE}/+/refs/tags/{version}/{folder}?format=JSON"
-    data = io.BytesIO()
-    download(url, directory, data, series_base.MAX_MANIFEST_BYTES)
+def directory_blobs(listing, url):
     try:
-        entries = json.loads(data.getvalue().removeprefix(b")]}'\n"))["entries"]
+        entries = json.loads(listing.removeprefix(b")]}'\n"))["entries"]
         return {entry["name"]: (entry["mode"], entry["id"]) for entry in entries if entry["type"] == "blob"}
     except (ValueError, TypeError, KeyError) as error:
         raise series_base.Problem(f"invalid Chromium directory at {url}: {error}") from error
+
+
+@functools.lru_cache(maxsize=None)
+def tag_directory(version, directory, cache):
+    folder = urllib.parse.quote(directory + "/" if directory else "")
+    url = f"{packer.CHROMIUM_REMOTE}/+/refs/tags/{version}/{folder}?format=JSON"
+    kept = pathlib.Path(cache, f"chromium-{version}-{hashlib.sha256(directory.encode()).hexdigest()}.json")
+    with contextlib.suppress(OSError, series_base.Problem):
+        return directory_blobs(kept.read_bytes(), url)
+    data = io.BytesIO()
+    download(url, directory, data, series_base.MAX_MANIFEST_BYTES)
+    blobs = directory_blobs(data.getvalue(), url)
+    store(kept, data.getvalue())
+    return blobs
+
+
+def store(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, partial = tempfile.mkstemp(prefix=path.name + ".", suffix=".part", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as sink:
+            sink.write(data)
+        os.replace(partial, path)
+    except OSError as error:
+        pathlib.Path(partial).unlink(missing_ok=True)
+        raise series_base.Problem(f"couldn't cache {path.name}: {error}") from error
 
 
 def stage_extensions(row, manifest, scratch, cache, table=series_base.TABLE.with_name("series-extensions.tsv")):
@@ -412,7 +434,7 @@ def stage_extensions(row, manifest, scratch, cache, table=series_base.TABLE.with
         raise series_base.Problem(packer.REPACK + "\n  ".join(blocked.values()))
     for path, (mode, digest) in selected.items():
         directory, name = os.path.split(path)
-        entry = tag_directory(manifest["chromium"], directory).get(name)
+        entry = tag_directory(manifest["chromium"], directory, cache).get(name)
         if not entry or entry[0] != 0o100000 | int(mode, 8):
             raise series_base.Problem(f"{path} is not a regular file with mode {mode} at Chromium's tag")
         url = f"https://raw.githubusercontent.com/chromium/chromium/{pinned}/{urllib.parse.quote(path)}"

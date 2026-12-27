@@ -224,6 +224,7 @@ impl AppCoordinator {
                     .map(|strip| (key.clone(), strip))
             })
         };
+        self.tag_for_restore(tab, info.tab_id);
         if let Some((key, strip)) = waiting {
             self.apply_strip(key, strip);
         }

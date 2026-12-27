@@ -1368,6 +1368,7 @@ impl DesktopShared {
             wants_window: flag("window"),
             popup: rect_of(payload.get("popup")),
             click: OfferClick::told(flag("fromClick"), flag("mouseClick")),
+            user_gesture: flag("userGesture"),
             target_window,
             before,
         };
@@ -4282,6 +4283,7 @@ mod tests {
                     done: Vec::new(),
                     active: Some(second),
                     pinned: 1,
+                    size: Some((1504, 816)),
                 },
             )
             .unwrap();
@@ -4295,6 +4297,7 @@ mod tests {
                     done: vec!["r1".into(), "r2".into()],
                     active: None,
                     pinned: 0,
+                    size: None,
                 },
             )
             .unwrap();
@@ -4314,7 +4317,7 @@ mod tests {
             window_ops(&host),
             vec![
                 (
-                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized", "active": key_of(&engine, second), "pinned": 1 }),
+                    json!({ "op": "extensionWindow", "tabs": [key_of(&engine, second), key_of(&engine, first)], "focused": true, "state": "maximized", "active": key_of(&engine, second), "pinned": 1, "widthDip": 1504, "heightDip": 816 }),
                     0x5000
                 ),
                 (
@@ -4506,6 +4509,7 @@ mod tests {
                     done: Vec::new(),
                     active: Some(tab),
                     pinned: 0,
+                    size: None,
                 },
             )
             .unwrap();
@@ -5563,6 +5567,31 @@ mod tests {
         );
         send(&host, "bridge", Value::String("not an object".into()));
         assert!(events.drain().is_empty());
+    }
+
+    #[test]
+    fn an_offered_tab_counts_as_opened_by_a_person_only_when_the_engine_says_so() {
+        let (engine, host, _, _) = desktop();
+        let events = engine.subscribe();
+        for (told, opened) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(null), false),
+        ] {
+            events.drain();
+            let offer = json!({
+                "adopt": "offered:32", "url": "", "foreground": true, "window": false,
+                "profile": "", "opener": "", "parent": "0", "userGesture": told
+            });
+            send(&host, "tab.opened", offer);
+            let gestures: Vec<bool> = (events.drain().into_iter())
+                .filter_map(|event| match event {
+                    EngineEvent::TabOffered { offer } => Some(offer.user_gesture),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(gestures, [opened], "{told}");
+        }
     }
 
     #[test]

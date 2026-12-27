@@ -154,15 +154,18 @@ fn a_pointer_changes_in_one_step_and_never_leaves_its_name() {
         assert!(pointer::swap(&root, "current", version));
         assert_eq!(pointer::read(&root, "current").as_deref(), Some(version));
         assert_eq!(identity(), first, "the file under the name stays the same");
+        let length = std::fs::metadata(root.join("current")).unwrap().len();
+        assert_eq!(length, 256, "the file keeps its length");
     }
     let entry = root.join("current");
+    let before = std::fs::read(&entry).unwrap();
     let changed = platform::rewrite(
         &folder,
         "current",
         b"4.0.0\r\n",
         |_| Ok(true),
         || {
-            assert_eq!(std::fs::read(&entry).unwrap(), b"3.0.0\r\n");
+            assert_eq!(std::fs::read(&entry).unwrap(), before);
             Ok(())
         },
     );

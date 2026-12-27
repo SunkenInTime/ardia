@@ -8,6 +8,7 @@ pub mod conformance;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod mock;
 pub mod popup;
+pub mod process;
 pub mod scheduling;
 pub mod window;
 
@@ -56,6 +57,7 @@ pub enum HostCapability {
     CanHandoffCallerApp = 1 << 7,
     SupportsIcloudSync = 1 << 8,
     SupportsFolderSync = 1 << 9,
+    AnnouncesSystemWake = 1 << 10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,7 +77,8 @@ impl HostCapabilities {
                 .with(HostCapability::CanJoinFullscreenSpaces, true)
                 .with(HostCapability::CanHandoffCallerApp, true)
                 .with(HostCapability::SupportsIcloudSync, true)
-                .with(HostCapability::SupportsFolderSync, true),
+                .with(HostCapability::SupportsFolderSync, true)
+                .with(HostCapability::AnnouncesSystemWake, true),
             OsKind::Windows => Self::EMPTY
                 .with(HostCapability::AppOwnsWindows, true)
                 .with(HostCapability::QuitsWithLastWindow, true)
@@ -149,6 +152,10 @@ impl HostCapabilities {
     pub const fn supports_folder_sync(self) -> bool {
         self.contains(HostCapability::SupportsFolderSync)
     }
+
+    pub const fn announces_system_wake(self) -> bool {
+        self.contains(HostCapability::AnnouncesSystemWake)
+    }
 }
 
 pub trait PlatformCapabilitiesProvider: Send + Sync {
@@ -169,17 +176,13 @@ impl PlatformCapabilitiesProvider for NativePlatformCapabilities {
     }
 }
 
-pub fn native_capabilities_provider() -> NativePlatformCapabilities {
-    NativePlatformCapabilities
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::{
         HostCapabilities, HostCapability, NativePlatformCapabilities, OsKind,
-        PlatformCapabilitiesProvider, native_capabilities_provider,
+        PlatformCapabilitiesProvider,
     };
 
     #[test]
@@ -209,8 +212,7 @@ mod tests {
 
     #[test]
     fn provider_trait_is_object_safe_and_thread_safe() {
-        let provider: Arc<dyn PlatformCapabilitiesProvider> =
-            Arc::new(native_capabilities_provider());
+        let provider: Arc<dyn PlatformCapabilitiesProvider> = Arc::new(NativePlatformCapabilities);
         assert_eq!(provider.os(), OsKind::current());
         assert_eq!(provider.capabilities(), HostCapabilities::current());
         let boxed: Box<dyn PlatformCapabilitiesProvider> = Box::new(NativePlatformCapabilities);

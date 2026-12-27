@@ -1,4 +1,8 @@
+#[cfg_attr(unix, path = "fs/print/unix.rs")]
+#[cfg_attr(windows, path = "fs/print/windows.rs")]
+mod print;
 mod scan;
+mod watched;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -6,23 +10,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use ardia_fs::file_id::{self, FileId};
 use ardia_shell::{HostModule, Signature};
 use base64::Engine as _;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use self::watched::{Seen, Watched};
 use super::super::ui::{FileDialog, UiOp};
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 use crate::folder_watch::FolderWatcher;
-
-pub type Snapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>, Option<FileId>)>;
 
 pub const MODULE: &str = "ardia/fs";
 pub const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_LISTED: usize = 10_000;
 pub const MAX_WATCHES: usize = 32;
-pub const MAX_WATCHED_ENTRIES: usize = 4096;
 
 fn expand_path(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
@@ -161,14 +162,17 @@ fn remove_path(path: &Path, recursive: bool) -> Result<(), String> {
 }
 
 pub fn list(path: &Path) -> Result<Value, String> {
+    std::fs::read_dir(path)
+        .and_then(listing)
+        .map_err(|error| io_error(path, error))
+}
+
+fn listing(
+    entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> std::io::Result<Value> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(path).map_err(|error| io_error(path, error))? {
-        if out.len() >= MAX_LISTED {
-            break;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
+    for entry in entries.into_iter().take(MAX_LISTED) {
+        let entry = entry?;
         let kind = match entry.file_type() {
             Ok(kind) if kind.is_symlink() => "symlink",
             Ok(kind) if kind.is_dir() => "directory",
@@ -181,37 +185,22 @@ pub fn list(path: &Path) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
-fn snapshot(path: &Path) -> Snapshot {
-    let mut seen = Snapshot::new();
-    let mut note = |path: PathBuf| {
-        if let Ok((meta, id)) = file_id::entry(&path) {
-            seen.insert(path, (meta.len(), meta.modified().ok(), id));
+fn rescan(
+    root: PathBuf,
+    before: Arc<Mutex<Watched>>,
+    emit: impl Fn(PathBuf, &'static str) + Send + Sync + 'static,
+) -> impl Fn() -> bool + Send + Sync + 'static {
+    move || {
+        let (changed, whole) = {
+            let mut before = before.lock();
+            let changed = before.update(Seen::at(&root), watched::stamp);
+            (changed, before.whole())
+        };
+        for (path, kind) in changed {
+            emit(path, kind);
         }
-    };
-    note(path.to_path_buf());
-    if let Ok(entries) = std::fs::read_dir(path) {
-        for entry in entries.flatten().take(MAX_WATCHED_ENTRIES) {
-            note(entry.path());
-        }
+        whole
     }
-    seen
-}
-
-pub fn changes(before: &Snapshot, after: &Snapshot) -> Vec<(PathBuf, &'static str)> {
-    let mut out = Vec::new();
-    for (path, stamp) in after {
-        match before.get(path) {
-            None => out.push((path.clone(), "created")),
-            Some(old) if old != stamp => out.push((path.clone(), "modified")),
-            Some(_) => {}
-        }
-    }
-    for path in before.keys() {
-        if !after.contains_key(path) {
-            out.push((path.clone(), "removed"));
-        }
-    }
-    out
 }
 
 fn watch_path(
@@ -222,27 +211,22 @@ fn watch_path(
         .to_str()
         .ok_or("the watch path must be UTF-8")?
         .to_owned();
-    let baseline = Arc::new(Mutex::new(Snapshot::new()));
-    let previous = Arc::clone(&baseline);
+    let baseline = Arc::new(Mutex::new(Watched::default()));
     let mut initial = baseline.lock();
-    let watched = path.clone();
-    let scan: crate::folder_watch::OnChange = Box::new(move |_| {
-        let changed = {
-            let mut before = previous.lock();
-            let after = snapshot(&watched);
-            let changed = changes(&before, &after);
-            *before = after;
-            changed
-        };
-        for (path, kind) in changed {
-            emit(path, kind);
-        }
-    });
-    let scan = scan::coalesced(scan)?;
-    let watcher = FolderWatcher::with_latency(Duration::from_millis(100), scan);
+    let scan = rescan(path.clone(), Arc::clone(&baseline), emit);
+    let scan = Arc::new(scan::coalesced(scan)?);
+    let on_change = Arc::clone(&scan);
+    let watcher = FolderWatcher::with_latency(
+        Duration::from_millis(100),
+        Box::new(move |paths| on_change(paths)),
+    );
     watcher.watch(vec![root]);
-    *initial = snapshot(&path);
+    *initial = Watched::starting_at(Seen::at(&path));
+    let whole = initial.whole();
     drop(initial);
+    if !whole {
+        scan(Vec::new());
+    }
     if !watcher.watching() {
         return Err("couldn't watch the path for changes".into());
     }
@@ -252,7 +236,7 @@ fn watch_path(
 #[derive(Default)]
 struct Watches {
     next: AtomicU64,
-    live: Mutex<BTreeMap<u64, FolderWatcher>>,
+    live: Mutex<BTreeMap<u64, (FolderWatcher, Arc<()>)>>,
 }
 
 fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<Value, String> {
@@ -265,16 +249,19 @@ fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<
     }
     let id = watches.next.fetch_add(1, Ordering::Relaxed) + 1;
     let ctx = Arc::downgrade(ctx);
+    let wanted = Arc::new(());
+    let still_wanted = Arc::downgrade(&wanted);
     let watcher = watch_path(path, move |changed, kind| {
         if let Some(ctx) = ctx.upgrade() {
-            ctx.emit(
+            ctx.emit_waiting(
                 MODULE,
                 "changed",
                 &json!({ "id": id, "path": changed.to_string_lossy(), "kind": kind }),
+                &|| still_wanted.strong_count() > 0,
             );
         }
     })?;
-    live.insert(id, watcher);
+    live.insert(id, (watcher, wanted));
     Ok(json!(id))
 }
 
@@ -328,67 +315,7 @@ fn print_file(ctx: &PluginCtx, args: &[Value]) -> Result<Value, String> {
         return Ok(json!({"ok": false}));
     }
     ctx.audit.record("fs", &format!("print {}", path.display()));
-    #[cfg(unix)]
-    let ok = {
-        use std::process::{Command, Stdio};
-        let mut child = None;
-        let mut last_error = None;
-        for program in ["/usr/bin/lpr", "/usr/bin/lp", "lpr", "lp"] {
-            let input = file.try_clone().map_err(|e| e.to_string())?;
-            let mut command = Command::new(program);
-            command
-                .stdin(input)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            match crate::spawn::spawn(&mut command) {
-                Ok(spawned) => {
-                    child = Some(spawned);
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    last_error = Some(error);
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        drop(file);
-        let Some(mut child) = child else {
-            return Err(last_error
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "no print command found".into()));
-        };
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                break status.success();
-            }
-            if !ctx.alive() || std::time::Instant::now() >= until {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-    #[cfg(windows)]
-    let ok = {
-        use std::os::windows::ffi::OsStrExt as _;
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        drop(file);
-        let verb: Vec<u16> = "print".encode_utf16().chain([0]).collect();
-        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                verb.as_ptr(),
-                wide.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        result as isize > 32
-    };
+    let ok = print::send(ctx, file, &path)?;
     Ok(json!({"ok":ok}))
 }
 
@@ -398,7 +325,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         let watches = Arc::clone(&watches);
         ctx.teardown.on_close(Box::new(move || {
             let live = std::mem::take(&mut *watches.live.lock());
-            for watcher in live.into_values() {
+            for (watcher, wanted) in live.into_values() {
+                drop(wanted);
                 watcher.stop();
             }
         }));
@@ -588,7 +516,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new().param("id", "number").returns("boolean"),
             move |args| {
                 let id = number_arg(&args, 0, "id")?;
-                let watcher = unwatch_set.live.lock().remove(&id);
+                let watch = unwatch_set.live.lock().remove(&id);
+                let watcher = watch.map(|(watcher, _)| watcher);
                 if let Some(watcher) = &watcher {
                     watcher.stop();
                 }
@@ -646,6 +575,17 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_cant_be_read_to_the_end_is_an_error_not_a_short_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let whole = || std::fs::read_dir(dir.path()).unwrap();
+        let broken = || Err(std::io::Error::other("read failed"));
+        assert_eq!(listing(whole()).unwrap()[0]["name"], "a.txt");
+        assert!(listing(whole().chain([broken()])).is_err());
+        assert!(listing([broken()].into_iter().chain(whole())).is_err());
+    }
+
+    #[test]
     fn reads_stop_at_the_cap_and_refuse_anything_but_a_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("big.txt");
@@ -668,45 +608,6 @@ mod tests {
             assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
             let piped = read(&fifo, "utf8").unwrap_err();
             assert!(piped.contains("isn't a regular file"), "{piped}");
-        }
-    }
-
-    #[test]
-    fn snapshots_report_created_modified_and_removed_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let before = snapshot(dir.path());
-        std::fs::write(dir.path().join("x"), "1").unwrap();
-        let after = snapshot(dir.path());
-        let found = changes(&before, &after);
-        assert!(
-            found
-                .iter()
-                .any(|(path, kind)| path.ends_with("x") && *kind == "created")
-        );
-        std::fs::remove_file(dir.path().join("x")).unwrap();
-        let gone = snapshot(dir.path());
-        assert!(
-            changes(&after, &gone)
-                .iter()
-                .any(|(path, kind)| path.ends_with("x") && *kind == "removed")
-        );
-    }
-
-    #[test]
-    fn a_replaced_entry_is_modified_at_the_same_length_and_times() {
-        let dir = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir_in(dir.path().parent().unwrap()).unwrap();
-        let [file, other] = [&dir, &outside].map(|at| at.path().join("x"));
-        std::fs::write(&file, "three").unwrap();
-        std::fs::write(&other, "seven").unwrap();
-        file_id::give_the_same_times([&file, &other]);
-        for watched in [dir.path(), file.as_path()] {
-            assert_eq!(changes(&snapshot(watched), &snapshot(watched)), []);
-        }
-        let before = [snapshot(dir.path()), snapshot(&file)];
-        std::fs::rename(&other, &file).unwrap();
-        for (before, watched) in before.iter().zip([dir.path(), file.as_path()]) {
-            assert!(changes(before, &snapshot(watched)).contains(&(file.clone(), "modified")));
         }
     }
 
@@ -736,5 +637,37 @@ mod tests {
             watcher.stop();
             assert!(!watcher.watching());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cant_be_listed_for_a_moment_reports_only_real_changes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        for name in ["kept", "removed"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let mode = |mode| {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        let before = Arc::new(Mutex::new(Watched::starting_at(Seen::at(&root))));
+        let scan = rescan(root.clone(), before, move |path, kind| {
+            send.send((path, kind)).unwrap();
+        });
+        mode(0o300);
+        if std::fs::read_dir(&root).is_ok() {
+            mode(0o700);
+            return;
+        }
+        std::fs::write(root.join("new"), "new").unwrap();
+        std::fs::remove_file(root.join("removed")).unwrap();
+        assert!(!scan(), "a short read asks for another");
+        let events = || -> Vec<_> { recv.try_iter().filter(|(path, _)| *path != root).collect() };
+        assert_eq!(events(), [(root.join("removed"), "removed")]);
+        mode(0o700);
+        assert!(scan());
+        assert_eq!(events(), [(root.join("new"), "created")]);
     }
 }

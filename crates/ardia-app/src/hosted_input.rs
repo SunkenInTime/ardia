@@ -66,12 +66,16 @@ fn cycle_window(current: &NSWindow, reverse: bool) -> bool {
     };
     if let Some(last) = others.last() {
         if reverse {
-            last.makeKeyAndOrderFront(None);
+            ardia_engine::macos::platform::show_in_front_with_keyboard(
+                ardia_engine::NativeWindowHandle(std::ptr::from_ref(&*last).cast_mut().cast()),
+            );
             return true;
         }
         current.orderWindow_relativeTo(NSWindowOrderingMode::Below, last.windowNumber());
     }
-    next.makeKeyAndOrderFront(None);
+    ardia_engine::macos::platform::show_in_front_with_keyboard(ardia_engine::NativeWindowHandle(
+        std::ptr::from_ref(&*next).cast_mut().cast(),
+    ));
     true
 }
 

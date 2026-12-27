@@ -264,12 +264,7 @@ impl Durable for RealFs {
             Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(problem) => return Err(problem),
         };
-        let mut names: Vec<String> = entries
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        Ok(names)
+        ardia_fs::listing::sorted_names(entries)
     }
 
     fn exists(&self, path: &Path) -> bool {

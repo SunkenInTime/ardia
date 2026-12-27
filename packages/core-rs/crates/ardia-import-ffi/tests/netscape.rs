@@ -1,3 +1,4 @@
+mod buffers;
 #[path = "../../ardia-import-core/tests/support/mod.rs"]
 mod support;
 
@@ -5,34 +6,19 @@ use std::mem::MaybeUninit;
 use std::ptr;
 
 use ardia_import::{
-    ardia_import_buf, ardia_import_buf_free, ardia_import_bytes, ardia_import_netscape_bookmarks, ardia_import_status,
+    ardia_import_buf, ardia_import_bytes, ardia_import_netscape_bookmarks, ardia_import_status,
     ARDIA_IMPORT_MAX_INPUT_BYTES,
 };
 use ardia_import_core::{netscape_bookmarks, ProfileFile};
+use buffers::{bytes, take};
 use serde_json::{json, Value};
 
 const SIMPLE: &[u8] = b"<DL><p><DT><A HREF=\"javascript:void(0)\" ADD_DATE=\"1700000000\">A</A></DL><p>";
-
-fn bytes(data: &[u8]) -> ardia_import_bytes {
-    ardia_import_bytes {
-        ptr: data.as_ptr(),
-        len: data.len(),
-    }
-}
 
 fn call(html: *const ardia_import_bytes) -> (ardia_import_status, ardia_import_buf) {
     let mut out = MaybeUninit::<ardia_import_buf>::uninit();
     let status = unsafe { ardia_import_netscape_bookmarks(html, out.as_mut_ptr()) };
     (status, unsafe { out.assume_init() })
-}
-
-fn take(mut buf: ardia_import_buf) -> Vec<u8> {
-    assert!(!buf.ptr.is_null() && buf.len > 0);
-    let copy = unsafe { std::slice::from_raw_parts(buf.ptr, buf.len) }.to_vec();
-    unsafe { ardia_import_buf_free(&mut buf) };
-    assert!(buf.ptr.is_null());
-    assert_eq!(buf.len, 0);
-    copy
 }
 
 fn answer(status: ardia_import_status, buf: ardia_import_buf) -> (ardia_import_status, Value) {

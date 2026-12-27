@@ -17,7 +17,13 @@ pub(in crate::plugins) fn is_leased(version_folder: &Path) -> bool {
 pub(super) fn any_live_lease(
     entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>,
 ) -> bool {
-    let mut live = false;
+    any_lease_held(entries, holder_still_running)
+}
+
+pub(super) fn any_lease_held(
+    entries: impl IntoIterator<Item = io::Result<std::fs::DirEntry>>,
+    running: impl Fn(u32, Option<&str>) -> bool,
+) -> bool {
     for entry in entries {
         let Ok(entry) = entry else {
             return true;
@@ -30,16 +36,13 @@ pub(super) fn any_live_lease(
         else {
             continue;
         };
-        let held = lease_text(open(&entry.path(), Links::Refuse)).map_or(true, |text| {
-            text.is_some_and(|text| names_holder(&text, pid))
-        });
-        if held {
-            live = true;
-        } else {
-            let _ = std::fs::remove_file(entry.path());
+        if lease_text(open(&entry.path(), Links::Refuse)).map_or(true, |text| {
+            text.is_some_and(|text| names_holder(&text, pid, &running))
+        }) {
+            return true;
         }
     }
-    live
+    false
 }
 
 fn lease_text(opened: Opened) -> io::Result<Option<String>> {
@@ -55,10 +58,9 @@ fn lease_text(opened: Opened) -> io::Result<Option<String>> {
         .filter(|text| text.len() as u64 <= LEASE_LIMIT))
 }
 
-fn names_holder(text: &str, pid: u32) -> bool {
+fn names_holder(text: &str, pid: u32, running: impl Fn(u32, Option<&str>) -> bool) -> bool {
     if text.trim().is_empty() {
-        return holder_still_running(pid, None);
+        return running(pid, None);
     }
-    parse_holder(text)
-        .is_some_and(|(named, token)| named == pid && holder_still_running(pid, token))
+    parse_holder(text).is_some_and(|(named, token)| named == pid && running(pid, token))
 }

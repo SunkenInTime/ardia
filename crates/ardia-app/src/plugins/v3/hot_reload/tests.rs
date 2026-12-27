@@ -159,6 +159,29 @@ fn a_plan_waiting_to_run_cannot_restart_a_replacement_at_the_same_path() {
 }
 
 #[test]
+fn a_plan_waiting_to_run_never_restarts_a_plugin_that_was_reloaded_meanwhile() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let hot = HotReloader::new(&manager);
+    hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
+    let dir = manager.running(PLUGIN).unwrap().dir.clone();
+    std::fs::write(dir.join("main.ts"), "export const v = 2;\n").unwrap();
+    let (ticket, plan) = hot.rescan_with_epoch(PLUGIN).unwrap();
+
+    manager.reload(PLUGIN).unwrap();
+    hot.track(manager.hot_targets());
+    let reloaded = manager.running(PLUGIN).unwrap();
+    hot.dispatch(PLUGIN, ticket, &plan);
+    assert!(Arc::ptr_eq(&reloaded, &manager.running(PLUGIN).unwrap()));
+    manager.shutdown();
+}
+
+#[test]
 fn a_css_edit_reapplies_page_styles_without_restarting_the_plugin() {
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -204,6 +227,7 @@ fn a_bundled_extension_edit_restages_it_and_reloads_it_in_the_engine() {
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
     assert!(hot.idle(WAIT));
+    assert!(manager.settle_extensions(WAIT));
     let before = manager.running(PLUGIN).unwrap();
     let reloaded = reloads(&engine);
 
@@ -503,4 +527,49 @@ fn only_a_plugin_ardia_installed_is_scanned_in_turn_with_its_updates() {
         expected.map(|(id, free)| (id.to_owned(), free))
     );
     manager.shutdown();
+}
+
+#[test]
+fn a_quit_leaves_hot_reload_behind_when_it_is_still_stopping_at_the_limit() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let running = manager.running(PLUGIN).unwrap();
+    let hot = HotReloader::start(&manager);
+    manager.install_hot(Arc::clone(&hot));
+    let (closed, closing) = std::sync::mpsc::channel();
+    let held = hot.state.lock();
+    let quitting = Arc::clone(&manager);
+    std::thread::spawn(move || {
+        let limit = Instant::now() + Duration::from_millis(100);
+        let _ = closed.send(quitting.shutdown_by(limit));
+    });
+    let answer = closing.recv_timeout(WAIT);
+    let stopped = hot.stopped();
+    let asked = Instant::now();
+    while answer.is_ok() && running.alive() && asked.elapsed() < WAIT {
+        std::thread::yield_now();
+    }
+    let still_runs = running.alive();
+    drop(held);
+    let answer = answer.expect("the quit waits for hot reload without a limit");
+    assert!(stopped, "it can still reload a plugin");
+    assert!(!still_runs, "the plugin wasn't told to stop");
+    assert_eq!(answer.plugins, 1);
+    assert!(!answer.ended, "nobody hears that something is left running");
+}
+
+#[test]
+fn a_quit_with_time_left_waits_for_hot_reload_and_says_everything_ended() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    let hot = HotReloader::start(&manager);
+    manager.install_hot(Arc::clone(&hot));
+    assert!(manager.shutdown_by(Instant::now() + WAIT).ended);
+    assert!(hot.watcher().is_none(), "its watcher was let go of");
 }

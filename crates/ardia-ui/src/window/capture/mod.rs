@@ -7,7 +7,7 @@ mod overlay;
 pub use model::{
     CaptureLookup, CaptureMsg, CapturePress, CaptureRect, CaptureShown, DRAG_SLOP, SMALLEST_DRAG,
 };
-pub use overlay::{CAPTURE_HINT, CaptureScene, LensScene, capture_block_hint_on};
+pub use overlay::{CAPTURE_HINT, CaptureScene, LensScene};
 
 use std::sync::Arc;
 use std::time::Instant;

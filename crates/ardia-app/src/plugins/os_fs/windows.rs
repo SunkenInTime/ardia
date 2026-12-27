@@ -41,21 +41,22 @@ pub fn link_count(file: &std::fs::File) -> Option<u64> {
 pub(crate) mod pointer {
     use crate::plugins::os_fs::busy::publish;
     use crate::plugins::os_fs::pointer::LIMIT;
+    use crate::plugins::os_fs::version_file::{read_whole, text_of};
     use std::path::Path;
 
     pub fn read(folder: &Path, name: &str) -> Option<String> {
         let folder = crate::plugins::beneath::Folder::open(folder).ok()?;
-        let bytes = folder.read_in_one_step(name, LIMIT).ok()??;
-        let text = String::from_utf8(bytes).ok()?;
-        let trimmed = text.trim();
-        (!trimmed.is_empty() && !trimmed.contains(['\r', '\n', '\0'])).then(|| trimmed.to_owned())
+        read_whole(
+            || folder.read_in_one_step(name, LIMIT).ok()?,
+            std::thread::sleep,
+        )
     }
 
     pub fn swap(folder: &Path, name: &str, target: &str) -> bool {
-        if target.is_empty() || target.len() > LIMIT || target.contains(['\r', '\n', '\0']) {
+        let text = text_of(target);
+        if target.is_empty() || text.len() > LIMIT || target.contains(['\r', '\n', '\0']) {
             return false;
         }
-        let text = format!("{target}\r\n");
         let swapped = |folder: crate::plugins::beneath::Folder| {
             publish(
                 || super::rewrite(&folder, name, text.as_bytes(), |_| Ok(true), || Ok(())),

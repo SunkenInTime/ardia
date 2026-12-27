@@ -1,13 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use ardia_state::sync_engine::IndexMap;
+use ardia_state::sync_engine::title_rest::TITLE_REST_MS;
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
 use super::{PIN_TAB, home_window, pinned_members, windows_home_first};
 use crate::adapters::CycleContext;
-
-const TITLE_REST_MS: i64 = 10 * 60_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Page {

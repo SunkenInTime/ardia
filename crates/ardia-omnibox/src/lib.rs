@@ -41,6 +41,7 @@ pub use engines::{
     engine_by_id,
 };
 pub use site_search::{CustomSiteSearch, custom_site_searches_from, validate_site_search};
+pub use suggest::local_store;
 pub use suggest::{
     CommandAction, OpenTabRow, PageRow, SuggestOptions, Suggestion, SuggestionIndex,
     SuggestionResult, build_suggestions,

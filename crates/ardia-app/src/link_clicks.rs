@@ -439,6 +439,13 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn note_clicked_outside_ardia(&self, tab: EngineTabId) {
+        self.bridge
+            .lock()
+            .link_clicks
+            .insert(tab, LinkClick::Unmatched);
+    }
+
     pub(crate) fn keys_behind_link_tab(&self, tab: EngineTabId, disposition: &str) -> Option<u8> {
         if !self.opened_by_click(tab, disposition) {
             return None;

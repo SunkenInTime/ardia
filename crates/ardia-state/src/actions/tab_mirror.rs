@@ -3,7 +3,6 @@ use super::pin_mirror::{
     GroupSpec, Item, Section, chain_of, has_duplicates, innermost_pinned, is_regular, key_field,
     pinned_chain, signature, tree_order, union,
 };
-use super::profile_moves::{shows_profile, windows_moved_out};
 use super::*;
 use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
@@ -143,7 +142,7 @@ fn list_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
     })
 }
 
-pub(super) fn regular_order(s: &BrowserState) -> Vec<WindowId> {
+fn regular_order(s: &BrowserState) -> Vec<WindowId> {
     let mut order: Vec<WindowId> = Vec::new();
     for id in s.focus_order.iter().chain(s.window_order.iter()) {
         if !order.contains(id) && is_regular(s.windows.get(id)) {
@@ -735,12 +734,9 @@ impl Tx<'_> {
         if !turned_on && !list_may_differ(self.s, prev) {
             return;
         }
-        let mut groups_by_profile = by_profile(self.s);
+        let groups_by_profile = by_profile(self.s);
         self.give_each_page_its_own_key(prev, &groups_by_profile);
         let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
-        for (profile, id) in windows_moved_out(self.s, prev, &regular_order(self.s)) {
-            groups_by_profile.entry(profile).or_default().push(id);
-        }
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
                 continue;
@@ -824,7 +820,7 @@ impl Tx<'_> {
             for (i, (id, _)) in sections.iter().enumerate() {
                 if Some(i) == source
                     || want.as_ref().is_some_and(|w| *w == sigs[i])
-                    || !shows_profile(self.s, id, profile)
+                    || !self.s.windows.contains_key(id)
                 {
                     continue;
                 }

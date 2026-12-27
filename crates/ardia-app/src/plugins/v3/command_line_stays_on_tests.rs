@@ -547,6 +547,7 @@ fn update_while_read(
             std::thread::yield_now();
         }
         assert_eq!(machine.installed_build(), before, "replaced while read");
+        assert!(manager.is_running(CONTROL_PLUGIN), "stopped while it waits");
         while_it_waits(&manager);
         updating
     });
@@ -576,13 +577,13 @@ fn an_update_waits_while_the_plugins_folder_is_read() {
 }
 
 #[test]
-fn an_update_that_cant_be_unpacked_never_waits_for_a_read() {
+fn an_update_that_cant_be_unpacked_leaves_the_earlier_copy() {
     let mut machine = Machine::with_command_line_on("damaged while read");
-    let waited = machine.bench.manager.folders().waited();
+    let before = machine.installed_build();
     let damaged = update_while_read(&mut machine, gz(b"no archive"), |_| {});
     assert!(damaged.is_err());
-    assert_eq!(machine.bench.manager.folders().waited(), waited);
     machine.pump();
+    assert_eq!(machine.installed_build(), before);
     machine.assert_on("its update couldn't be unpacked");
 }
 

@@ -25,6 +25,8 @@ End-to-end checks need a built app and are run by hand. Checks written in Node s
 | Release smoke test | `.claude/skills/release/scripts/gpui-smoke.sh` (the `release` skill; CI's `gpui-update-smoke` job) | Every release, whole |
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/benchmarks/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/benchmarks/perf/README.md`) |
+| Password save offer | `node scripts/password-save-check.mjs <Ardia.app>` (Mac) | A sign-in on a real form makes the engine offer to save the login (`chromium-password-bubble-hook.patch`, #11119). Run it when that patch or its Chromium base changes |
+| Saved password edit | `node scripts/password-edit-check.mjs <Ardia.app or Linux package folder>`; `--help` lists what it needs | A password edited in Settings is the one a login form then gets (#14142). On a Mac it runs only in a GitHub-hosted job and can't unlock Settings yet (#14418) |
 
 For plugin restore measurements, add `--control <baseline app> --only launch --seed big --seed-plugin-journal` to the native benchmark. Both sides start each launch with an identical synthetic journal of 10,000 tab changes. Measure the regular one-tab template separately with `--only launch,idle --idle-one-tab --idle 15`. Run `--only launch --sample-startup --trace-startup startup,toplevel,loading,benchmark` separately to capture the first two seconds of native stacks from process discovery alongside the Chromium startup trace. Exclude instrumented launches from timing comparisons.
 
@@ -389,6 +391,12 @@ a harness's `FAIL …` line. Read the issue before re-running: a listed test can
 issues, and delete the entry in the pull request that closes one. `gpui-tests.test.py` fails when a listed test or message is
 gone from the source.
 
+**A CI script waits for its threads through futures, never `Thread.join`.** Up to Python 3.12 (Ubuntu 24.04's `python3`), a
+Ctrl-C that lands in `Thread.join(timeout)` marks the running thread as ended ([python/cpython#90882](https://github.com/python/cpython/issues/90882)),
+so later joins and Python's own exit skip it, and a thread that is still printing crashes the exit with `_enter_buffered_busy`
+(#17946). In `gpui-tests.py`, start every worker through a `WorkerPool`: it holds back a Ctrl-C while a worker starts, then
+stops children until every job has ended (#17986).
+
 **What a label reruns.** Adding `land` or `full-ci` starts `gpui.yml` again, and `scripts/ci/gpui-reuse.mjs` skips each job
 whose newest run on the same head passed. `GPUI crates` accepts that skip, and still compares the Mac report with the Linux
 ones, from the earlier run if it has to. A job runs again when it failed, was cancelled or never ran, when its scope
@@ -401,7 +409,16 @@ everything. A job that reads a new `needs.plan.outputs` value needs it in `JOBS`
 `kani.yml` and `linux-engine-fixtures.yml` follow the same rules through `scripts/ci/matrix-reuse.mjs`, which takes passed jobs
 out of the matrix. Kani drops each job on its own. Fixture shards are dropped together or not at all, since which test runs in
 which shard depends on the number of shards. Fixtures that waited for `land` haven't run yet, so `land` runs them all.
-The query, the scope notice and the fallback those two scripts share with `windows-reuse.mjs` are in `scripts/ci/check-reuse.mjs`.
+
+`rust.yml` follows them through `scripts/ci/rust-reuse.mjs`. Its jobs pass nothing to each other, so each is kept or run again
+on its own. The scope is what the path filter answered: without an answer, everything runs. The labels aren't part of it,
+because they only decide whether the BoringSSL and Mac jobs start, not what those do (`rust-reuse.test.mjs` checks both).
+
+The query, the scope notice and the fallback these scripts share with `windows-reuse.mjs` and `linux-reuse.mjs` are in `scripts/ci/check-reuse.mjs`.
+In all six workflows a pull request runs the default branch's copy of these scripts, so changing them there can't skip its own
+jobs, and a change to them takes effect once it is on main. A job that also needs the pull request's files checks the scripts
+out into `default-branch/`, after it has planned. Each script names its workflow file in `workflowPath`: if a run with the same
+workflow name comes from another file, nothing is reused. `workflow-contracts.test.mjs` checks both for every reuse script.
 
 A push to main that touches `gpui.yml`'s paths tests everything that changed since main's last green `gpui.yml` run. A
 newer push can replace a run that is still waiting; the next one covers its changes too. Without a green run to compare
@@ -432,6 +449,9 @@ Linux, and Windows without `--in-place`, pack the built executables while Cargo 
 reports linked test executables. The final archive list still comes from the selected tests, harnesses and shared
 libraries. Both packing and doctests must finish before pruning the target or writing the manifest. Linux readers
 unmount the disposable overlay during upload and check the unmount result before sticky disk post actions.
+A process left running with a file open under `target` keeps that overlay busy, which fails these jobs. An agent run
+(`scripts/agent/run --ci --runner ubuntu`) stops such processes itself and names them in a warning; still stop what your
+script starts, an emulator for example (#17614).
 The test step lists the chunks and runs them, then the harnesses one at a time (they share the desktop), then the
 `gpui_windows` checks (window icon, foreign window shade, window frame, taskbar icon, file dialogs, shadow knockout,
 `GPUI_WINDOWS_CHECKS` in `gpui-tests.py`, each with its exact passing count) from the built lib test binary
@@ -481,13 +501,18 @@ To repeat a flaky check without the rest, add `--only=<part of its name>`: `carg
 macos_harnesses -- webkit_native --only=early_stop` or `cargo test --locked -p gpui_platform --test attached_macos --
 --only=fades_a_material`. A name that matches nothing fails and lists the names. `webkit_native` can run only its last
 checks this way: the ones written straight into `run()` build on each other. Write a new check as a function in its
-`groups!` list, or in `checks!` for `attached_macos`.
+`groups!` list, or in `checks!` for `attached_macos`. Without `ARDIA_WEBKIT_NATIVE_PART`, `webkit_native` runs every
+part in one process. CI runs one process per part. Each run locks a numbered folder of its own (`own_folder`) for
+`ARDIA_DATA_DIR` and `TMPDIR`, because WebKit's website data is kept per data folder and profile, and its site rules in the
+temp folder. The number is reused, not a process ID, because WebKit never deletes the store it makes for each new folder. The job takes as long as its slowest part (`==> harness webkit_native <part> ended
+after`), so put a slow new check in the shortest one.
 As Cargo reports linked executables, finish `attached_macos` before starting any test lanes. During the
 build, up to two workers draw from the same weighted libtest queue used after Cargo exits. Up to three
-harness lanes run alongside them. Both engine harnesses stream after the attached barrier. Each runs in
+harness lanes run alongside them, and the WebKit lanes, which mostly wait on pages, run in a pool of their own. Both engine harnesses stream after the attached barrier. Each runs in
 its own process. `framework_load` never starts Chromium and `appkit_main_thread` orders its background
 window behind other windows with activation prohibited. Move any future foreground checks to the serial lane.
-Duplicate Cargo messages must never schedule a second run. Run `webkit_native`, `webkit_tab_stores` and
+Duplicate Cargo messages must never schedule a second run. Run `webkit_tab_stores`, each `webkit_native` part
+(`ARDIA_WEBKIT_NATIVE_PART` selects `pages`, `last`, `videos` or `framed-videos`) and
 each `scale` part (`ARDIA_SCALE_PART` selects owner with 4x, auto-hiding sidebar or tabs on top)
 in separate lanes alongside libtest and one sequential lane for the remaining foreground harnesses.
 Reserve one core per foreground lane including WebKit, with at least one libtest worker.

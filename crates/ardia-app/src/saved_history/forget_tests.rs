@@ -4,7 +4,7 @@ use ardia_engine::mock::MockCall;
 use ardia_engine::mock_gate::HeldKind;
 use ardia_engine::{BrowserEngine as _, EngineError};
 use ardia_state::actions::Action;
-use ardia_state::closed::{can_undo_clear, recently_closed_to_clear};
+use ardia_state::closed::{can_undo_clear, cleared_histories_of, recently_closed_to_clear};
 use ardia_state::{BrowserState, ProfileId, TabId};
 use serde_json::json;
 
@@ -341,8 +341,10 @@ impl Run {
         let state = self.world.app.store().snapshot();
         let (needed, named) = (needed(&state), named(&self.world));
         let nobody_needs = |key: &&String| !needed.contains(*key) && state.tab(key).is_none();
-        for key in self.left.difference(&self.excused).filter(nobody_needs) {
-            if !named.contains(key) {
+        let waits = cleared_histories_of(&state, &ProfileId::default_profile());
+        for key in self.left.iter().filter(nobody_needs) {
+            let is_kept = self.excused.contains(key) && waits.iter().any(|(_, one)| one == key);
+            if !named.contains(key) && !is_kept {
                 self.broken
                     .push(format!("{:?}: {key} stays on disk", self.path));
             }

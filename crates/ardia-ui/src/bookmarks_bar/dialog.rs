@@ -10,6 +10,7 @@ use gpui::{
     Window, anchored, deferred, div, point, prelude::*,
 };
 
+use super::entry::search_template;
 use super::{BarCtx, BarUi};
 use crate::content::split_view::visible_pane_rects;
 use crate::content::toolbar::lower_pane_bar;
@@ -352,10 +353,6 @@ pub fn open_all_tabs(ctx: &BarCtx, tabs: Vec<(String, String)>, window: &mut Win
     set_dialog(ctx, dialog, &name, window, cx);
 }
 
-fn template(ctx: &BarCtx) -> String {
-    ctx.host.store().snapshot().default_search_engine().url
-}
-
 pub fn valid(folder: bool, title: &str, url: &str, template: &str) -> bool {
     if folder {
         !title.trim().is_empty()
@@ -365,7 +362,7 @@ pub fn valid(folder: bool, title: &str, url: &str, template: &str) -> bool {
 }
 
 pub fn save(ctx: &BarCtx, cx: &mut App) {
-    let template = template(ctx);
+    let template = search_template(ctx);
     let wanted = match ctx.ui.read(cx).dialog.as_ref() {
         Some(Dialog::Editor {
             bookmark,
@@ -788,7 +785,7 @@ pub fn render(
     let dialog = ui.dialog.as_ref()?;
     let fields = dialog.fields();
     let tree = tree?;
-    let template = template(ctx);
+    let template = search_template(ctx);
     let mut body: Vec<AnyElement> = Vec::new();
     let hang = dialog.hang();
     let (title, width): (SharedString, f32) = match dialog {

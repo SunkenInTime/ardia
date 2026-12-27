@@ -1,4 +1,4 @@
-use ardia_sync_merge::{Listing, RecoveryRead, Transport, TransportError};
+use ardia_sync_merge::{Listing, Millis, RecoveryRead, Transport, TransportError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -33,6 +33,10 @@ pub trait Host {
         known: &[String],
     ) -> Result<RecoveryRead, TransportError> {
         self.read(scope, known).map(RecoveryRead::Listing)
+    }
+
+    fn passed_ms(&self) -> Millis {
+        ardia_sync_merge::clocks::through_sleep_ms()
     }
 }
 

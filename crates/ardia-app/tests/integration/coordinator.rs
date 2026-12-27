@@ -2974,8 +2974,14 @@ fn popups_window_focus_and_extension_install_prompts() {
         h.pump();
         focus_count(&h, &main)
     };
+    h.app.set_ardia_or_its_web_app_in_front(|| true);
     insert(app_page, "foreground_tab");
     assert_eq!((shown(true), shown(true)), (1, 0), "an app's link, once");
+    h.app.set_ardia_or_its_web_app_in_front(|| false);
+    insert(app_page, "foreground_tab");
+    assert_eq!(shown(true), 0, "an app's link over another program");
+    h.app.set_ardia_or_its_web_app_in_front(|| true);
+    assert_eq!(shown(true), 0, "that link once the app is back in front");
     for (opener, disposition, why) in [
         (listed_page, "foreground_tab", "a page Ardia lists"),
         (popup, "foreground_tab", "a popup window"),
@@ -3024,6 +3030,36 @@ fn popups_window_focus_and_extension_install_prompts() {
     h.engine.emit(EngineEvent::TabWillClose { tab: closed });
     h.pump();
     assert_eq!(shown(true), 0, "the app's link closed first");
+    for ours_in_front in [false, true] {
+        h.app
+            .set_ardia_or_its_web_app_in_front(move || ours_in_front);
+        let made = h
+            .engine
+            .simulate_new_browser(None, NewBrowserKind::Normal)
+            .unwrap();
+        h.pump();
+        let state = h.state();
+        let made_win = state
+            .window_order
+            .iter()
+            .find(|id| h.app.engine_window(id) == Some(made))
+            .expect("a window for the app's link");
+        h.engine
+            .simulate_link_tab(made, app_page, "foreground_tab")
+            .unwrap();
+        h.pump();
+        let _ = h.effects();
+        h.engine.emit(EngineEvent::ShowRequested {
+            window: made,
+            active: true,
+        });
+        h.pump();
+        assert_eq!(
+            focus_count(&h, made_win),
+            usize::from(ours_in_front),
+            "a new window for an app's link, Ardia or its app in front: {ours_in_front}"
+        );
+    }
     insert(app_page, "foreground_tab");
     let later = std::time::Instant::now() + Duration::from_secs(60);
     h.app.set_clock(move || later);

@@ -109,7 +109,7 @@ a lost file never undoes your Off.
 | Module | What it does |
 | --- | --- |
 | `ardia/process` | `spawn(command, args, { cwd, env, pty, cols, rows })`, `write`, `closeStdin`, `kill`, `resize`, `list`; events `output`, `exit`. Login `PATH`. Process groups + watchdog (macOS, Linux; plus `PR_SET_PDEATHSIG` on Linux), `KILL_ON_JOB_CLOSE` job objects (Windows). PTY on macOS and Linux. |
-| `ardia/fs` | `pickFile`, `saveFile`, `printFile`, `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
+| `ardia/fs` | `pickFile`, `saveFile`, `printFile`, `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`; see › Watching a folder). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
 | `ardia/net` | `fetchToFile`, streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `closed`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
 | `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. If `kv.json` can't be read, calls fail and nothing is replaced. If it is damaged, storage starts empty and the damaged file is kept beside it as `kv-unreadable-*.json` (newest three, outside the storage limit) until `clear` or the profile is deleted. Local-only and excluded from Ardia Sync by default. |
 | `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
@@ -123,6 +123,16 @@ a lost file never undoes your Off.
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. In a browser window they also run while a web page has focus on macOS, Windows and native Wayland; on Linux X11 a focused page keeps them (#8681). |
 | `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
+
+## Watching a folder
+
+`fs.watch(folder)` follows the folder itself and at most 4,096 of a folder's entries, not what is inside its
+subfolders. In a folder with more, entries it already follows keep their places: their changes and removals are
+reported, but a new entry is reported only once a place is free. `watch` doesn't say when a folder is over the
+limit; `readDir` lists up to 10,000 entries. One scan tries at most 16,384 entries, so in a folder with that many
+unreadable ones the rest can be missed. Reading problems never count as removals, and Ardia scans again on its own.
+After `unwatch`, `changed` events still waiting for room are dropped; one that is already queued, or just being
+queued, can still arrive with the old id.
 
 ## Document files
 
@@ -430,6 +440,9 @@ continuous saves. A rescan compares sizes, times and content hashes, reading at 
 symbolic links, `.git`, `node_modules` and `target`. Files up to 256 KiB are content-hashed; a larger
 file is compared by size and time only. Scans run on the hot reload worker, never on the caller that
 enabled or stopped a plugin.
+
+A save made while a plugin starts, before its folder is watched, counts too. Ardia remembers what each file held
+when the plugin loaded it, compares that once the folder is watched, and reloads what differs.
 
 | Edited | What happens |
 | --- | --- |

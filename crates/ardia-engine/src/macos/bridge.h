@@ -126,6 +126,8 @@ typedef struct ArdiaHostedWindowHooks {
 ArdiaBridgeStatus ardia_bridge_style_browser_window(void *window);
 void ardia_bridge_prepare_little_link_window(void *window);
 void ardia_bridge_bring_little_window_here(void *window);
+void ardia_bridge_show_in_front_with_keyboard(void *window);
+void ardia_bridge_give_keyboard(void *window);
 bool ardia_bridge_close_foreign_window(void *window);
 ArdiaBridgeStatus ardia_bridge_hosted_hooks_install(const ArdiaHostedWindowHooks *hooks);
 ArdiaBridgeStatus ardia_bridge_hosted_hooks_remove(uint64_t *restored);

@@ -160,6 +160,7 @@ fn a_completion_the_host_has_given_up_on_is_dropped() {
         awaits: None,
         from: None,
         awaits_focus: true,
+        created: None,
         noted: now - age,
     };
     assert!(!pending(std::time::Duration::from_secs(1)).expired(now));
@@ -691,4 +692,27 @@ fn an_open_peek_is_the_active_tab_extensions_see() {
     );
     act(&app, Action::ClosePeek { window });
     assert_eq!(last_active(&engine, engine_window), Some(underneath));
+}
+
+#[test]
+fn a_snapshot_that_only_changes_the_size_is_told_apart() {
+    let window = ExtensionWindow {
+        engine_window: EngineWindowId::from_raw(1).unwrap(),
+        tabs: Vec::new(),
+        focused: false,
+        state: ExtensionWindowState::Normal,
+        active: None,
+        pinned: 0,
+        size: Some((1504, 816)),
+    };
+    let resized = ExtensionWindow {
+        size: Some((900, 600)),
+        ..window.clone()
+    };
+    let focused_too = ExtensionWindow {
+        focused: true,
+        ..resized.clone()
+    };
+    assert!(window.differs_only_in_size(&resized));
+    assert!(!window.differs_only_in_size(&focused_too));
 }

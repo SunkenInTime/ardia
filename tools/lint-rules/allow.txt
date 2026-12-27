@@ -111,7 +111,7 @@ file-change-by-times-alone crates/ardia-app/src/favicons.rs::read_cached a cache
 file-change-by-times-alone crates/ardia-telemetry/src/native_crash.rs::read_since crash reports newer than a moment, up to a size
 file-change-by-times-alone crates/ardia-telemetry/src/native_crash/dump_scan.rs::dump_in when a dump was made, and whether it is empty
 idle-wakeup crates/ardia-app/src/plugins/official/fetch.rs::download active plugin transfer cancellation and stall watchdog
-idle-wakeup crates/ardia-app/src/plugins/v3/host/fs.rs::print_file active print command with a deadline and plugin cancellation
+idle-wakeup crates/ardia-app/src/plugins/v3/host/fs/print/unix.rs::send active print command with a deadline and plugin cancellation
 idle-wakeup crates/ardia-app/src/control_ops/logpoints.rs::held_for opening an inspection session until OPENING_WAIT
 idle-wakeup crates/ardia-app/src/intro_music/macos.rs::ramp finite intro volume fade
 idle-wakeup crates/ardia-app/src/update_prewarm.rs::end_group process teardown until its deadline
@@ -147,3 +147,5 @@ panel-opened-quietly crates/ardia-app/src/download_watch.rs::open_downloads_pane
 panel-opened-quietly crates/ardia-app/src/events_pump.rs::set_tab_popover the device chooser a page asks for opens by itself; closing the popup could interrupt someone using it
 panel-opened-quietly crates/ardia-app/src/menu_bridge.rs::for_ui hands a command to the window, which closes the popup itself if the command opens a panel there
 panel-opened-quietly crates/ardia-app/src/site.rs::popup_was_blocked the blocked pop-ups notice opens by itself; closing the popup could interrupt someone using it
+folder-read-error-dropped crates/ardia-app/src/linux_updates.rs::release_folder clears unfinished downloads; one it can't list stays until the next update
+folder-read-error-dropped crates/ardia-hotpatch/src/cgu_graph.rs::scan reads the build output of the developer hot patch tool, which never ships

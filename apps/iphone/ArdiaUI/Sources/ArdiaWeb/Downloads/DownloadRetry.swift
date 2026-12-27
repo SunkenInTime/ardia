@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import ArdiaShell
+import WebKit
 
 nonisolated struct DownloadRetry: Hashable, Sendable {
   let download: String
@@ -11,15 +12,21 @@ extension WebSession {
     self.tab(for: tab).retry = DownloadRetry(download: download, cameFrom: cameFrom)
   }
 
-  func retryAnswered(_ tab: WebTab, starts: Bool) {
-    guard let retry = tab.retry else { return }
+  func downloadAnswered(_ tab: WebTab, starts: Bool) {
+    let retry = tab.retry
     tab.retry = nil
-    guard tab.lastCommittedURL == nil else { return }
-    if starts, let started = downloads.items.last?.id {
+    guard tab.webView?.backForwardList.currentItem == nil else { return }
+    if let retry, starts, let started = downloads.items.last?.id {
       if tab.isPrivate { downloads.removePrivate(ids: [retry.download]) } else { retryStarted?(retry.download, started) }
     }
-    guard let model, !tab.isPrivate || model.tabs.tabs.contains(where: { $0.isPrivate && $0.id != tab.id }) else { return }
-    model.closeTab(id: tab.id, goingBackTo: retry.cameFrom)
+    guard let model, !tab.isPeek, !tab.isPrivate || model.tabs.tabs.contains(where: { $0.isPrivate && $0.id != tab.id }) else { return }
+    if let retry {
+      model.closeTab(id: tab.id, goingBackTo: retry.cameFrom)
+    } else if let opener = tab.openedFrom {
+      model.closeTab(id: tab.id, goingBackTo: opener)
+    } else {
+      model.closeTab(id: tab.id, by: .app)
+    }
     if !tab.isPrivate { emptyTabClosed?(tab.id) }
   }
 }

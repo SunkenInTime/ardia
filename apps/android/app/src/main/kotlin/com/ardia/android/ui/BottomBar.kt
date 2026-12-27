@@ -174,7 +174,7 @@ data class PageBarModel(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PageBar(
+internal fun PageBar(
     model: PageBarModel,
     recentTabs: List<Pair<String, String>>,
     onTabs: () -> Unit,
@@ -184,7 +184,7 @@ fun PageBar(
     onAddress: () -> Unit,
     onMenu: () -> Unit,
     onStep: (Int) -> Unit,
-    onSwipeUp: () -> Unit,
+    pull: DeckPull? = null,
     pager: TabSwipeController? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -193,14 +193,13 @@ fun PageBar(
     val density = LocalDensity.current
     var tabsMenu by remember { mutableStateOf(false) }
     val swipeAt = with(density) { 72.dp.toPx() }
-    val upAt = with(density) { 36.dp.toPx() }
     BarSurface(
-        modifier = modifier.pointerInput(Unit) {
-            var travelled = 0f
+        modifier = modifier.pointerInput(pull) {
             detectVerticalDragGestures(
-                onDragStart = { travelled = 0f },
-                onVerticalDrag = { _, amount -> travelled += amount },
-                onDragEnd = { if (travelled < -upAt) onSwipeUp() },
+                onDragStart = { pull?.begin() },
+                onVerticalDrag = { _, amount -> pull?.by(-amount) },
+                onDragEnd = { pull?.end() },
+                onDragCancel = { pull?.cancel() },
             )
         },
     ) {
@@ -264,7 +263,7 @@ fun PageBar(
                 .background(barFieldFill())
                 .then(
                     if (pager != null) {
-                        Modifier.tabSwipeGesture(pager, onStep, onSwipeUp)
+                        Modifier.tabSwipeGesture(pager, onStep, pull)
                     } else {
                         Modifier.pointerInput(Unit) {
                             var travelled = 0f

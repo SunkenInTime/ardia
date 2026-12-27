@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::epoch::{EngineEpoch, Stamped};
 use crate::frame::{FrameError, MAX_PAYLOAD_LEN, encode_frame};
 use crate::surface::{SurfaceFrame, SurfaceHandle};
@@ -56,13 +58,36 @@ pub enum LossReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabPage {
+    pub tab: u64,
+    pub url: Arc<str>,
+    pub acked: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineEvent {
-    Started { replacing: Option<LossReason> },
+    Started {
+        replacing: Option<LossReason>,
+        pages: Vec<TabPage>,
+    },
     Ready,
-    Lost { reason: LossReason },
-    Overflowed { dropped: u64 },
-    CommandAck { seq: u64 },
-    NavigationCommitted { tab: u64, url: String },
+    Lost {
+        reason: LossReason,
+    },
+    Overflowed {
+        dropped: u64,
+    },
+    Resynced {
+        acked: u64,
+        pages: Vec<TabPage>,
+    },
+    CommandAck {
+        seq: u64,
+    },
+    NavigationCommitted {
+        tab: u64,
+        url: String,
+    },
     Surface(SurfaceFrame),
 }
 

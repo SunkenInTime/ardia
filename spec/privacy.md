@@ -41,7 +41,7 @@ build scripts and docs aren't shipped and aren't scanned.
 | `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com` | Update downloads (GitHub redirects release assets to its asset hosts; Linux and Windows allow only these three), the Windows and Linux update feeds, official plugin downloads | Sparkle's URLSession (Mac), the app's own client (Linux, Windows, plugins) | Yes | App-wide | App-wide | None | Updates: automatic checks or Check for Updates; plugins: you install or update one | Install updates automatically; don't install the plugin | `apps/browser/official-plugins.json`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_self_update_policy.h`, `scripts/windows/engine/src/ardia/win/webui/webui_updates.cc`, `scripts/windows/engine/src/ardia/win/webui/webui_update_policy.h` |
 | `api.github.com` | Linux release list for updates | Chromium system context | Yes | App-wide | App-wide | None | Automatic update checks on | Install updates automatically | `engine/ardiacore-linux/src/ardia/linux/ac_linux_updates_policy.h` |
 | `services.helium.imput.net` | The `!bang` list (`/bangs.json`), refreshed at most once a day when you type `!`; no query is sent | Ephemeral URLSession with no cookies (Mac), Chromium system context (Linux and Windows) | Yes | Any window can start it, a private one included: typing `!` there can start the once-a-day refresh of the public list, with no query, no cookies and no profile | App-wide | None | You type `!` in the address bar | None; the bundled list works offline | `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_bang_list_policy.h` |
-| `www.google.com`, `api.bing.com`, `duckduckgo.com`, `ac.ecosia.org`, `search.brave.com`, `www.startpage.com`, `search.yahoo.com`, `www.baidu.com`, `suggest.yandex.com` | Search suggestions from the profile's search engine as you type | The window profile's Chromium network context | Yes, plus extension and policy proxies | Off | Each window asks with its own profile | Mac and Windows: that engine's own cookies from the profile, as Chrome does, never saved; Linux: none | Suggest while typing on | Settings › Profiles › Suggest while typing | `crates/ardia-omnibox/src/engines.rs`, `engine/chromium/src/chrome/browser/ardia/ac_search_suggest.cc`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_suggest_policy.h` |
+| `www.google.com`, `api.bing.com`, `duckduckgo.com`, `ac.ecosia.org`, `search.brave.com`, `www.startpage.com`, `search.yahoo.com`, `www.baidu.com`, `suggest.yandex.com` | Search suggestions from the profile's search engine as you type | The window profile's Chromium network context | Yes, plus extension and policy proxies | Off | Each window asks with its own profile | Mac and Windows: a built-in engine's own cookies from the profile, as Chrome does, never saved, and none for an extension's engine or a provider from the config; Linux: none | Suggest while typing on | Settings › Profiles › Suggest while typing | `crates/ardia-omnibox/src/engines.rs`, `engine/chromium/src/chrome/browser/ardia/ac_search_suggest.cc`, `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_suggest_policy.h` |
 | A page's icon host (from the page) | The icon a page reports, and the icon the app fetches when its own icon cache (`<data dir>/Favicons`, up to 7 days) has none and Chromium's icon store has none or hasn't answered yet, as on the first paint after launch. A sleeping tab, history row or suggestion with its own icon address also asks for it when Chromium's store only has an icon from another address for that page, which may be another page's icon on the same host. A bookmark with a saved icon address is fetched without asking Chromium's store | The tab's own profile's network context (a private tab's is its off-the-record one, as for the page's own requests) | Yes, plus extension and policy proxies | A private tab's reported icon loads through its own off-the-record profile and the app fetches no missing icon for it; the private window reads regular profiles' local icon stores read-only (see below, #3837) | Only the tab's own profile fetches | Mac: no cookies (the profile's icon fetcher); Linux: Chromium's page image download from the tab, which can send the tab profile's cookies for that host like the page's own requests | Shown tabs only | None | `crates/ardia-app/src/favicons.rs`, `crates/ardia-app/src/icon_loader.rs`, `engine/ardiacore-linux/src/ardia/linux/ac_linux_favicons.cc` |
 | `ssl.gstatic.com` | The icons of Google Docs, Sheets, Slides, Forms and Drawings, one fixed address per app, in the iPhone and Android apps only (see Site icons on phones). The desktop apps share the list but never ask for it | The phone app's own client | Yes | Incognito: the iPhone app never asks; Android asks and keeps the answer in memory only | App-wide | No cookies | A row, tab or widget shows a page of one of those apps and its icon isn't stored | None | `crates/ardia-browsing-core/src/shared_hosts.rs` |
 | A search engine's or scoped site's host (from the engine or page) | `https://<host>/favicon.ico` for the icons in Settings › Profiles › Search and the address bar's scope chip, when no bundled or stored icon exists | The given profile's Chromium network context (Default in Settings, the window's own in the address bar) | Yes, plus extension and policy proxies | Not fetched for a private window's profile | That profile only | No cookies | The row is shown | None | `crates/ardia-app/src/icon_loader.rs` |
@@ -97,6 +97,11 @@ document. The Incognito rules below are the same.
 - The command bar in a private window suggests from the history and bookmarks of the profile it was opened from, as
   Chrome's incognito does. The read is local, and nothing browsed in the private window joins them. Remove from History on
   one of those suggestions removes the page from that profile's history.
+- Each regular profile keeps the addresses, titles and visit counts of up to 10,000 pages of its history in
+  `omnibox-cache.sqlite` in its Chromium folder, so the command bar can suggest them before the engine has started. Like
+  Chromium's own history file it isn't encrypted. Deleting history deletes them there too, and when a time
+  range or everything is deleted inside Chromium, for example by an extension, the file is emptied. Nothing browsed in a
+  private window is written to it (`crates/ardia-app/src/omnibox_cache.rs`).
 - A private window shows the icons the regular profiles have for its pages (as Chrome's incognito shows the original
   profile's), and its own tabs' icons. To find them it reads each regular profile's local icon store, with no network,
   through `favicons.peek` (`ac_favicons_peek`, #3837). The read is read-only: it doesn't mark the icon used
@@ -146,6 +151,22 @@ document. The Incognito rules below are the same.
   Chromium can't remove a record, Ardia asks again each time it reads Chromium's list.
 - Not covered: removing single pages from the history leaves downloads as they are, and the "where from" note macOS and
   Windows keep on a downloaded file stays with the file.
+
+### Tab snapshots kept on this computer
+
+These are the rules for keeping a picture of each visible tab, so the first frame after launch can show it before Chromium starts
+(`crates/ardia-state/src/tab_snapshots.rs`). No build stores one yet (#17732).
+The pictures never leave the computer. They go in `tab-snapshots` in the data folder, readable only by the user's account on macOS and Linux.
+They are not encrypted, like the session and history files beside them.
+
+- Never kept: anything from an Incognito profile or window, any address that isn't `http` or `https` (`file:`, `chrome://`, `ardia://`, extension pages), and pages flagged as sensitive.
+- A file's name is a hash of its tab, profile and address, so a tab that has moved on never finds its old picture.
+- A cut, damaged or swapped file is refused.
+- A tab's picture is deleted when the tab closes, changes address or profile, or its page is flagged as sensitive, when the page is removed from history, and when its profile is deleted.
+  The file goes a moment after the picture stops being shown. If Ardia crashes in that moment, or the system refuses the deletion until Ardia quits,
+  the next launch deletes the file, unless its tab is visible and still on the same page. Then the picture can show once more until the page loads.
+- At launch only the visible tabs' pictures are read. Every other file in the folder is deleted.
+- At most 32 pictures and 24 MiB are kept, 2 MiB each. The least recently used go first.
 
 ## Which crashes an instance may send
 

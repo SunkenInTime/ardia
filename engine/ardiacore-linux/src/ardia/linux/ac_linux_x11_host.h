@@ -10,6 +10,10 @@
 
 class BrowserWindowInterface;
 
+namespace gfx {
+class Rect;
+}
+
 namespace ardiacore::linux_app {
 
 struct WindowGeometry {
@@ -61,6 +65,7 @@ bool X11WindowIsDescendantOf(uint32_t child_xid, uint32_t ancestor_xid);
 void FocusX11PageWindow(uint32_t page_xid);
 uint32_t FocusedX11Window();
 std::optional<WindowGeometry> X11WindowGeometry(uint32_t window_xid);
+gfx::Rect X11WindowBoundsInScreen(uint64_t window_xid);
 
 }
 

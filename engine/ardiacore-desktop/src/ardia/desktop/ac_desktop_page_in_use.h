@@ -7,6 +7,7 @@ class WebContents;
 
 namespace ardia::desktop {
 
+void WatchPostedDocuments(content::WebContents* contents);
 bool PageAnswersForm(content::WebContents* contents);
 bool PageRunsDownload(content::WebContents* contents);
 

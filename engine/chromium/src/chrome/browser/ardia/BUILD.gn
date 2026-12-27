@@ -123,6 +123,12 @@ ardia_sources = [
   "ac_favicon_touch_throttle.h",
   "ac_favicons.cc",
   "ac_history.cc",
+  "ac_ipc_frame.cc",
+  "ac_ipc_frame.h",
+  "ac_ipc_host.cc",
+  "ac_ipc_host.h",
+  "ac_ipc_router.cc",
+  "ac_ipc_router.h",
   "ac_load_signals.h",
   "ac_memory.cc",
   "ac_memory_saver.cc",
@@ -131,6 +137,8 @@ ardia_sources = [
   "ac_passwords_internal.h",
   "ac_passwords_logins.cc",
   "ac_passwords_replace.cc",
+  "ac_private_profile.cc",
+  "ac_private_profile.h",
   "ac_process.cc",
   "ac_profile_deletion.cc",
   "ac_profile_deletion.h",
@@ -145,6 +153,8 @@ ardia_sources = [
   "ac_site_data_clear.cc",
   "ac_site_settings.cc",
   "ac_storage_clears.h",
+  "ac_tab_history_files.cc",
+  "ac_tab_history_files.h",
   "ac_tab_restore.cc",
   "ac_tab_restore.h",
   "ac_tab_restore_history.cc",
@@ -176,9 +186,14 @@ if (is_mac) {
   ]
 }
 
+if (is_win) {
+  ardia_sources += [ "ac_ipc_pipe_win.h" ]
+}
+
 if (!is_win) {
   ardia_sources += [
     "ac_extension_grants.cc",
+    "ac_ipc_channel.h",
     "ac_local_storage.cc",
     "ac_native_hosts.h",
     "ac_passwords_page.cc",
@@ -243,6 +258,7 @@ source_set("ardia") {
     "//chrome/browser/performance_manager/public/user_tuning",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/policy",
+    "//chrome/browser/prefs",
     "//chrome/browser/printing",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",

@@ -1,9 +1,31 @@
 use std::sync::Arc;
 
 use ardia_state::TabId;
+use gpui::{Context, KeyDownEvent, Window};
 
 use super::{share, with_picker};
 use crate::host::UiHost;
+use crate::window::browser_window::BrowserWindowView;
+
+impl BrowserWindowView {
+    pub(crate) fn share_picker_takes_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .map(|tab| tab.id.clone());
+        if let Some(tab) = active
+            && picker_key(&self.host, &tab, &event.keystroke.key)
+        {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+}
 
 pub fn picker_key(host: &Arc<dyn UiHost>, tab: &TabId, key: &str) -> bool {
     let Some(request) = host.display_request(tab) else {

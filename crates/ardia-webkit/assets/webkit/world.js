@@ -229,12 +229,15 @@
       return !!link && /^https?:/.test(link.href) && addressOf(link.href) !== addressOf(location.href);
     };
     let lastPress = null;
+    let pressRequest = null;
     const pressed = (e) => {
       if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
-      const link = leadsAway(e);
-      if (e !== lastPress) ask(link);
-      else if (link) press.link = true;
       lastPress = e;
+      ask(leadsAway(e));
+      pressRequest = press;
+    };
+    const pressedInShadow = (e) => {
+      if (e.isTrusted && e === lastPress && leadsAway(e)) pressRequest.link = true;
     };
     for (const type of ["pointerdown", "keydown"]) addEventListener(type, pressed, true);
     if (told) told.addEventListener("currententrychange", (e) => moved(e.navigationType === "replace"));
@@ -245,6 +248,11 @@
     }
     const heard = (e) => {
       if (!e.isTrusted) return;
+      if (e.target.ownerDocument !== document) {
+        started.delete(e.target);
+        grants.delete(e.target);
+        return;
+      }
       look();
       if (e.type === "play") return play(e.target);
       if (e.type === "loadedmetadata") return loaded(e.target);
@@ -262,7 +270,7 @@
       probe.addEventListener("ardia:shadow-root", () => {
         const root = probe.getRootNode();
         for (const type of shadowEvents) root.addEventListener(type, heardInShadow, true);
-        for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressed, true);
+        for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressedInShadow, true);
       });
     const takeLine = (e) => {
       e.preventDefault();

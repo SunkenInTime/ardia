@@ -25,6 +25,14 @@ pub(crate) struct ShimsFolder {
     pub profile_folder: String,
 }
 
+fn open_if_the_same(app: &InstalledApp, url: &str, open: impl FnOnce(&str) -> bool) -> bool {
+    if !shims::is_still(app, url) {
+        log::warn!("an installed web app isn't opened: its file changed or can't be read");
+        return false;
+    }
+    open(&app.path.to_string_lossy())
+}
+
 impl AppCoordinator {
     pub fn installed_app_for(&self, tab: &TabId) -> Option<InstalledApp> {
         let state = self.store.snapshot();
@@ -49,10 +57,10 @@ impl AppCoordinator {
     pub(crate) fn open_installed_app(
         &self,
         app: &InstalledApp,
+        url: &str,
         failed: impl FnOnce(&AppCoordinator) + 'static,
     ) -> bool {
-        let path = app.path.to_string_lossy().to_string();
-        self.open_file_path_or(&path, failed)
+        open_if_the_same(app, url, |path| self.open_file_path_or(path, failed))
     }
 
     pub(crate) fn installed_app_for_profile(

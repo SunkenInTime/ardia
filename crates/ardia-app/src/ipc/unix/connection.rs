@@ -245,12 +245,11 @@ impl Replier {
     ) -> bool {
         let _counting = crate::counted::carried().enter();
         let peer_state = || match peer {
-            Some(stream) if crate::control_doorbell::peer_left(stream) => {
-                if crate::control_doorbell::peer_hung_up(stream) {
-                    wire::Peer::Gone
-                } else {
-                    wire::Peer::DoneWriting
-                }
+            Some(stream)
+                if crate::control_doorbell::peer_left(stream)
+                    && crate::control_doorbell::peer_hung_up(stream) =>
+            {
+                wire::Peer::Gone
             }
             _ => wire::Peer::Here,
         };

@@ -27,7 +27,7 @@ pub fn waiter(
 
 use crate::platform::relaunch as platform;
 
-pub(super) use platform::{available, program};
+pub(super) use platform::{KEEPS_ENV_DATA_DIR, available, program};
 
 pub(super) fn start(target: &RelaunchTarget) -> std::io::Result<()> {
     let (lifeline, keep) = std::io::pipe()?;

@@ -7,8 +7,8 @@ use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::commands::Command;
 use ardia_state::model::TabLayout;
+use ardia_state::platform::{Platform, PlatformProfile};
 use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, OnLaunch, Settings, SettingsPatch};
-use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
 use ardia_theme::SidebarTextSize;
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*};
@@ -36,7 +36,7 @@ mod app_icon;
 mod platform;
 mod shortcut_names;
 
-use crate::settings::subpages::Preferences;
+use crate::settings::subpages::{Preferences, search_engine};
 use shortcut_names::{PROFILE_ROW_KEYWORDS, fallback_path, menu_path_id, mouse_title};
 pub(crate) use shortcut_names::{conflict_names, profile_shortcut_rows};
 
@@ -423,7 +423,7 @@ pub(super) fn shortcut_map(view: &SettingsWindowView) -> Rc<ardia_state::shortcu
             SameArc(view.state.settings.clone()),
             SameArc(view.state.profile_order.clone()),
         ),
-        |_| view.state.shortcut_map(Platform::current()),
+        |_| view.state.current_shortcut_map(),
     )
 }
 
@@ -443,10 +443,10 @@ fn command_variant_title(id: &str) -> String {
         .unwrap_or_default()
 }
 
-fn custom_switcher_query(map: &ardia_state::shortcuts::ShortcutMap, platform: Platform) -> String {
+fn custom_switcher_query(map: &ardia_state::shortcuts::ShortcutMap) -> String {
     use ardia_state::ctrl_tab_keys as keys;
     match keys::ctrl_tab_custom_target(map) {
-        Some(keys::CtrlTabCustomTarget::Combo(combo)) => combo.format(platform),
+        Some(keys::CtrlTabCustomTarget::Combo(combo)) => combo.current_format(),
         Some(keys::CtrlTabCustomTarget::Command(id)) => command_variant_title(id),
         None => String::new(),
     }
@@ -454,16 +454,15 @@ fn custom_switcher_query(map: &ardia_state::shortcuts::ShortcutMap, platform: Pl
 
 fn custom_ctrl_tab_note(view: &SettingsWindowView) -> Option<AnyElement> {
     use ardia_state::ctrl_tab_keys as keys;
-    let platform = Platform::current();
     let map = shortcut_map(view);
     if keys::ctrl_tab_keys(&map) != keys::CtrlTabKeys::Custom {
         return None;
     }
     let p = view.look.p;
-    let query = custom_switcher_query(&map, platform);
+    let query = custom_switcher_query(&map);
     let restored = keys::ctrl_tab_combos(&map)
         .map(|combos| keys::ctrl_tab_overrides(&view.state.settings.shortcuts, combos, &map));
-    let switch_key = switch_tabs_key(platform);
+    let switch_key = switch_tabs_key(PlatformProfile::current().platform);
     let mut use_ctrl_tab = PushButton::new("ctrl-tab-use", format!("Use {switch_key}"), &p);
     use_ctrl_tab = match restored {
         Some(shortcuts) => {
@@ -546,11 +545,10 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
             if let Some(warning) = auto_hide_conflicts(view) {
                 return Some(warning.into());
             }
-            let platform = Platform::current();
             let keys = shortcut_map(view)
                 .primary("toggleSidebar")
                 .map(|shortcut| {
-                    crate::i18n::tf(" {keys} toggles.", &[("keys", &shortcut.format(platform))])
+                    crate::i18n::tf(" {keys} toggles.", &[("keys", &shortcut.current_format())])
                 })
                 .unwrap_or_default();
             Some(crate::i18n::tf(
@@ -565,13 +563,12 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
             ))
         }
         "appearance.minimalismMode" => {
-            let platform = Platform::current();
             let keys = view
                 .state
-                .shortcut_map(platform)
+                .current_shortcut_map()
                 .primary("toggleMinimalism")
                 .map(|shortcut| {
-                    crate::i18n::tf(" {keys} toggles it.", &[("keys", &shortcut.format(platform))])
+                    crate::i18n::tf(" {keys} toggles it.", &[("keys", &shortcut.current_format())])
                 })
                 .unwrap_or_default();
             Some(crate::i18n::tf(
@@ -1155,10 +1152,10 @@ fn toggle(
 }
 
 pub fn toggle_label(key: &str) -> SharedString {
-    toggle_label_on(ardia_state::shortcuts::Platform::current(), key).into()
+    toggle_label_on(PlatformProfile::current().platform, key).into()
 }
 
-pub fn toggle_label_on(platform: ardia_state::shortcuts::Platform, key: &str) -> String {
+pub fn toggle_label_on(platform: Platform, key: &str) -> String {
     let title = match key {
         "shareDiagnostics" => crate::settings::data::SHARING_TOGGLE,
         "sidebarTextContrast" => "Higher contrast sidebar text",
@@ -2045,11 +2042,10 @@ fn shortcut_sections(
     filter: ShortcutFilter,
     layer: &ardia_state::shortcuts::ShiftLayer,
 ) -> ShortcutSections {
-    let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo = ardia_state::shortcuts::Shortcut::parse_search(query, platform);
-    let combo_keys = combo.map(|combo| (combo, combo.format(platform)));
+    let combo = ardia_state::shortcuts::Shortcut::current_search(query);
+    let combo_keys = combo.map(|combo| (combo, combo.current_format()));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -2152,7 +2148,7 @@ fn other_keys(
 }
 
 fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
-    let platform = Platform::current();
+    let platform = PlatformProfile::current().platform;
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
     let map = crate::keybindings::resolve_bindings_on(&sources, overrides, &view.shift_layer);
@@ -2760,13 +2756,13 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         Custom::PageEngine => crate::settings::engines::page_engine_control(view),
         Custom::WebsiteEngines => crate::settings::engines::website_engines_control(view),
         Custom::SearchEngine => {
-            let engines = view.state.search_engines();
-            let current = view.state.default_search_engine().id;
+            let engines = search_engine::offered_engines(view);
+            let current = search_engine::default_engine(view).id;
             let options = engines
                 .iter()
                 .map(|e| (e.id.clone(), e.name.clone()))
                 .collect();
-            let locked = crate::settings::subpages::controlling_extension(view).is_some();
+            let locked = search_engine::choice_locked(view);
             raw_choice_popup(view, row, &current, options, 160., locked, |value| {
                 vec![set("searchEngine", value.to_owned())]
             })
@@ -2982,8 +2978,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         Custom::TabCorners => tab_corners(view, row),
         Custom::CtrlTab => {
             let (label, command) = if ctrl_tab_is_custom(view) {
-                let platform = Platform::current();
-                let query = custom_switcher_query(&view.state.shortcut_map(platform), platform);
+                let query = custom_switcher_query(&view.state.current_shortcut_map());
                 (
                     "Show shortcut",
                     SharedString::from(format!("{}{query}", super::KEYS_COMMAND)),
@@ -3481,8 +3476,9 @@ fn draws_own_header(row: &Row) -> bool {
 }
 
 pub fn shown_rows(view: &SettingsWindowView, pane: Pane) -> Vec<&'static Row> {
+    let system = view.rows_system();
     rows_for(pane)
-        .filter(|row| row.shown_in(&view.state.settings, &view.system))
+        .filter(|row| row.shown_in(&view.state.settings, &system))
         .collect()
 }
 
@@ -3612,11 +3608,7 @@ pub(super) fn page_blocks(
     }
     let p = view.look.p;
     let gap = |spaced: bool| px(if spaced { space::XXL } else { 0. });
-    let blocks = match page {
-        None => plan(&view.state.settings, &view.system, pane),
-        Some(_) => page_plan(&view.state.settings, &view.system, pane, page),
-    };
-    blocks
+    page_plan(&view.state.settings, &view.rows_system(), pane, page)
         .into_iter()
         .map(|planned| match planned {
             Planned::Links(pages) => Block {
@@ -3640,7 +3632,7 @@ pub(super) fn page_blocks(
                                     .title(destination.title())
                                     .when(destination == Preferences::Search, |row| {
                                         row.child(row_description(
-                                            view.state.default_search_engine().name,
+                                            search_engine::default_engine(view).name,
                                             &p,
                                         ))
                                     })
@@ -3769,7 +3761,7 @@ pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
 const RESULT_ROW_ESTIMATE: f32 = 38.0;
 
 fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
-    let platform = Platform::current();
+    let platform = PlatformProfile::current().platform;
     let Some(combo) = ardia_state::shortcuts::Shortcut::parse_search(&view.query, platform) else {
         return Vec::new();
     };
@@ -3816,7 +3808,7 @@ pub(crate) fn result_list(view: &SettingsWindowView) -> Rc<Listed<&'static Row>>
         (
             view.query.clone(),
             SameArc(view.state.settings.clone()),
-            view.system,
+            view.rows_system(),
         ),
         |(query, settings, system)| {
             Listed::new(

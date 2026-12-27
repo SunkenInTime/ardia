@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn let_go_of_tab(delegate: &PageDelegate) {
     cancel_history_save(delegate);
     save_history_now(delegate);
+    private_lists::keep_as_it_closes(delegate);
     let tab = delegate.ivars().tab.take();
     if let Some(tab) = tab {
         crate::page_events::forget_security(&tab);

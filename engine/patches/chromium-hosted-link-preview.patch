@@ -53,7 +53,46 @@
    }
  }
 
-@@ -846,6 +848,9 @@
+@@ -766,14 +768,17 @@
+ void StatusBubbleViews::SetStatus(const std::u16string& status_text) {
+   if (size_.IsEmpty()) {
+     return;  // We have no bounds, don't attempt to show the popup.
+   }
+
+   if (status_text_ == status_text && !status_text.empty()) {
+     return;
+   }
+
+   if (!IsFrameVisible()) {
++    if (status_text.empty()) {
++      status_text_.clear();
++    }
+     return;  // Don't show anything if the parent isn't visible.
+   }
+
+   status_text_ = status_text;
+@@ -794,14 +799,20 @@
+ void StatusBubbleViews::SetURL(const GURL& url) {
+   url_ = url;
+   if (size_.IsEmpty()) {
+     return;  // We have no bounds, don't attempt to show the popup.
+   }
+
+   if (url.is_empty() && status_text_.empty() && !popup_) {
+     return;
+   }
+
+   InitPopup();
++  if (view_->GetState() != StatusView::BubbleState::kHidden &&
++      !popup_->IsVisible()) {
++    CancelExpandTimer();
++    expand_view_->Stop();
++    view_->HideInstantly();
++  }
+
+   // If we want to clear a displayed URL but there is a status still to
+   // display, display that status instead.
+@@ -846,6 +857,9 @@
      // If bubble is already in expanded state, shift to adjust to new text
      // size (shrinking or expanding). Otherwise delay.
      if (is_expanded_ && !url.is_empty()) {
@@ -63,7 +102,7 @@
        ExpandBubble();
      } else if (url_formatter::FormatUrl(url).length() > url_text_.length()) {
        task_runner_->PostDelayedTask(
-@@ -878,7 +883,9 @@
+@@ -878,7 +892,9 @@
                                       bool left_content) {
    contains_mouse_ = !left_content;
    if (left_content) {
@@ -74,7 +113,7 @@
      return;
    }
    last_mouse_moved_location_ = location;
-@@ -913,6 +920,19 @@
+@@ -913,6 +929,19 @@
    }
    relative_location.set_y(relative_location.y() -
                            (top_left.y() + position_.y()));

@@ -807,7 +807,7 @@ impl CommandPanel {
         window: &WindowId,
         indexed: &IndexedState,
     ) -> Option<SearchScope> {
-        let engines = state.search_engines();
+        let engines = state.search_engines(&Self::profile_of(state, window));
         let hosts = self.tab_hosts(state, window);
         let keywords = keyword_providers(&self.providers);
         keyword_scope_with_hosts(
@@ -923,7 +923,7 @@ impl CommandPanel {
                 result.items.first(),
                 Some(Suggestion::Page { .. } | Suggestion::Search { .. })
             ) {
-            let engines = state.search_engines();
+            let engines = state.search_engines(&Self::profile_of(state, window));
             let hosts = self.tab_hosts(state, window);
             let keywords = keyword_providers(&self.providers);
             let sources = ScopeSources {
@@ -1061,12 +1061,8 @@ impl CommandPanel {
         index: &Arc<SuggestionIndex>,
     ) -> SuggestionResult {
         let profile = Self::profile_of(state, window);
-        let default_engine = state.default_search_engine();
-        let scoped_engine = self
-            .scope
-            .as_ref()
-            .and_then(|scope| scope.engine_id.as_ref())
-            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id));
+        let default_engine = state.default_search_engine(&profile);
+        let scoped_engine = provider_queries::scoped_engine(state, &profile, self.scope.as_ref());
         let bangs = Bangs::bundled_for(&self.typed)
             .map(|bangs| bangs.with_custom(&state.settings.custom_search_engines));
         let active = state.shown_page(window.as_str());
@@ -1607,12 +1603,13 @@ impl CommandPanel {
         let held = held_key(&self.result.items, self.selected_index(), &self.typed);
         self.rebuild(state, window, self.prevent_inline, now, cx);
         self.follow_held(held, cx);
-        self.provider_enter_outcome(state, cx)
+        self.provider_enter_outcome(state, window, cx)
     }
 
     fn provider_enter_outcome(
         &mut self,
         state: &BrowserState,
+        window: &WindowId,
         cx: &mut gpui::App,
     ) -> Option<Outcome> {
         let mut wait = self.provider_enter.take()?;
@@ -1629,7 +1626,7 @@ impl CommandPanel {
             "omnibox_provider_enter_answers",
             1,
         );
-        let engine = state.default_search_engine();
+        let engine = provider_queries::window_search_engine(state, window);
         Some(self.choose(Some(0), wait.disposition, &engine, cx))
     }
 
@@ -1692,12 +1689,8 @@ impl CommandPanel {
         {
             return None;
         }
-        let engine = self
-            .scope
-            .as_ref()
-            .and_then(|s| s.engine_id.as_ref())
-            .and_then(|id| state.search_engines().into_iter().find(|e| &e.id == id))
-            .unwrap_or_else(|| state.default_search_engine());
+        let engine = provider_queries::scoped_engine(state, &profile, self.scope.as_ref())
+            .unwrap_or_else(|| state.default_search_engine(&profile));
         let request = engine.suggest_request(query)?;
         Some((profile, request, self.remote_key()))
     }

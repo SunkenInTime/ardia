@@ -38,7 +38,7 @@ struct Pages {
 }
 
 fn profile_wheel() -> WheelBurst {
-    profile_wheel_on(ardia_state::platform::Platform::current())
+    profile_wheel_on(ardia_state::platform::PlatformProfile::current().platform)
 }
 
 fn profile_wheel_on(platform: ardia_state::platform::Platform) -> WheelBurst {

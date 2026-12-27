@@ -46,6 +46,10 @@ impl Teardown {
     pub(crate) fn dropped(&self) -> bool {
         self.dropped.get()
     }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.destroyed() || self.dropped()
+    }
 }
 
 pub(crate) fn on_drop(teardown: &Teardown) {
@@ -91,6 +95,17 @@ mod tests {
         let code = ERROR_ACCESS_DENIED.to_hresult();
         let result = super::ignore_closed_window(windows::core::Error::from(code));
         assert_eq!(result.unwrap_err().code(), code);
+    }
+
+    #[test]
+    fn a_window_is_closed_once_it_is_dropped_or_destroyed() {
+        let teardown = super::Teardown::default();
+        assert!(!teardown.closed());
+        super::on_drop(&teardown);
+        assert!(teardown.closed());
+        let teardown = super::Teardown::default();
+        teardown.destroyed.set(true);
+        assert!(teardown.closed());
     }
 
     #[test]
