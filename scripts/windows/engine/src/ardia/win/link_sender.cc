@@ -44,6 +44,8 @@ std::wstring ParentProgram() {
 }
 
 void NoteLinkSender(base::CommandLine* command_line) {
+  command_line->RemoveSwitch(kSenderSwitch);
+  command_line->RemoveSwitch(kSenderNameSwitch);
   const std::wstring program = ParentProgram();
   const std::wstring app = link_sender::AppThatSent(
       program, ProgramOf(base::GetCurrentProcessHandle()));
