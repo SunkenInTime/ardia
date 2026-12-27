@@ -509,6 +509,32 @@ fn the_search_bar_keeps_the_global_shortcuts_that_close_it(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn the_search_bars_own_shortcut_opens_and_closes_it(cx: &mut gpui::TestAppContext) {
+    let ids = ardia_state::ids::IdGen::with_launch("search-bar-toggle");
+    let app = crate::AppCoordinator::new(
+        std::sync::Arc::new(crate::test_fixtures::fresh_store(ids)),
+        std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    let mut open_after_a_press = || {
+        let bar = ardia_state::WindowId::new(ardia_ui::little_search::WINDOW_ID);
+        ardia_ui::UiHost::run_app_command(&*app, bar, "searchWithLittleArdia");
+        let toggles = app.take_effects().into_iter();
+        let toggles = toggles
+            .filter(|effect| matches!(effect, crate::ShellEffect::ToggleLittleSearch { .. }));
+        assert_eq!(toggles.count(), 1);
+        cx.update(|cx| shell.toggle_little_search(None, cx));
+        cx.run_until_parked();
+        let windows = cx.windows().into_iter();
+        windows
+            .filter(|w| ardia_ui::little_search::is_bar(*w))
+            .count()
+    };
+    assert_eq!([(); 4].map(|()| open_after_a_press()), [1, 0, 1, 0]);
+}
+
+#[gpui::test]
 fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 

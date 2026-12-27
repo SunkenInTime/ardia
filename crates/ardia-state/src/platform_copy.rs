@@ -400,6 +400,50 @@ pub fn keys_for(text: &str, platform: Platform) -> String {
     key_text(&text, platform).into_owned()
 }
 
+pub fn tour_split_body(platform: Platform) -> String {
+    let text = match platform {
+        Platform::Mac => {
+            "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Drag a tab onto the page to split the window, or press ⌘\\. ⌃⇧] and ⌃⇧[ move between the panes."
+        }
+    };
+    key_text(text, platform).into_owned()
+}
+
+pub fn tour_done_body(platform: Platform) -> String {
+    let text = match platform {
+        Platform::Mac | Platform::Windows => {
+            "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu."
+        }
+        Platform::Linux => {
+            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+        }
+    };
+    key_text(text, platform).into_owned()
+}
+
+pub const fn capture_block_hint(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Click or drag to capture \u{b7} \u{2318}-scroll for a bigger or smaller block \u{b7} Esc to cancel"
+        }
+        Platform::Windows | Platform::Linux => {
+            "Click or drag to capture \u{b7} Ctrl-scroll for a bigger or smaller block \u{b7} Esc to cancel"
+        }
+    }
+}
+
+pub fn current_import_unlock_copy(
+    app: &str,
+    service: &str,
+    browser_name: &str,
+    many: bool,
+) -> (String, String) {
+    import_unlock_copy(PLATFORM, app, service, browser_name, many)
+}
+
 pub const fn current_password_app_pairing_steps(in_applications: bool) -> &'static str {
     password_app_pairing_steps(PLATFORM, in_applications)
 }
@@ -436,6 +480,10 @@ pub const VIEW_DATA_DETAIL: &str = view_data_detail(PLATFORM);
 pub const RESET_BODY: &str = reset_body(PLATFORM);
 pub const PASSWORDS_DETAIL: &str = passwords_detail(PLATFORM);
 pub const PASSWORDS_LOCKED_DETAIL: &str = passwords_locked_detail(PLATFORM);
+pub const CAPTURE_BLOCK_HINT: &str = capture_block_hint(PLATFORM);
+pub const EXTENSION_FOLDER_STAYS: &str = extension_folder_stays(PLATFORM);
+pub const NO_BROWSERS_TO_IMPORT: &str = no_browsers_to_import(PLATFORM);
+pub const FOUND_ON_THIS_COMPUTER: &str = found_on_this_computer(PLATFORM);
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -500,6 +548,9 @@ mod tests {
                 password_manager_apps_note(platform, false),
                 passwords_detail(platform),
                 passwords_locked_detail(platform),
+                &tour_split_body(platform),
+                &tour_done_body(platform),
+                capture_block_hint(platform),
                 &unlock_lead,
                 &unlock_detail,
                 &format!("this {}", computer(platform)),
@@ -773,6 +824,121 @@ mod tests {
     }
 
     #[test]
+    fn tour_and_capture_copy_reads_exactly_as_written_on_each_platform() {
+        for (platform, split, done, hint) in [
+            (
+                Platform::Mac,
+                "Drag a tab onto the page to split the window, or press ⌃⇧=. ⌃⇧] and ⌃⇧[ move between the panes.",
+                "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · ⌘-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+            (
+                Platform::Windows,
+                "Drag a tab onto the page to split the window, or press Ctrl+\\. Win+Shift+] and Win+Shift+[ move between the panes.",
+                "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+            (
+                Platform::Linux,
+                "Drag a tab onto the page to split the window, or press Ctrl+\\. Super+Shift+] and Super+Shift+[ move between the panes.",
+                "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
+            ),
+        ] {
+            assert_eq!(tour_split_body(platform), split, "{platform:?}");
+            assert_eq!(tour_done_body(platform), done, "{platform:?}");
+            assert_eq!(capture_block_hint(platform), hint, "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn import_and_extension_copy_reads_exactly_as_written_on_each_platform() {
+        for (platform, folder, none, found) in [
+            (
+                Platform::Mac,
+                "The extension's folder stays on your Mac.",
+                "No other browsers with data to import were found on this Mac.",
+                "Found on this Mac",
+            ),
+            (
+                Platform::Windows,
+                "The extension's folder stays on your computer.",
+                "No other browsers with data to import were found on this computer.",
+                "Found on this PC",
+            ),
+            (
+                Platform::Linux,
+                "The extension's folder stays on your computer.",
+                "No other browsers with data to import were found on this computer.",
+                "Found on this computer",
+            ),
+        ] {
+            assert_eq!(extension_folder_stays(platform), folder, "{platform:?}");
+            assert_eq!(no_browsers_to_import(platform), none, "{platform:?}");
+            assert_eq!(found_on_this_computer(platform), found, "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn a_quiet_import_reads_exactly_as_written_on_each_platform() {
+        let mac = "{name} hasn't answered yet. Ardia is still waiting for: {part}. macOS may be asking for permission to read {name}'s data. If no answer comes, Ardia goes on without it.";
+        let drive = "{name} hasn't answered yet. Ardia is still waiting for: {part}. Its data may be on a slow or disconnected drive. If no answer comes, Ardia goes on without it.";
+        let keyring = "{name} hasn't answered yet. Ardia is still waiting for: {part}. Your keyring may be asking you to unlock it. If no answer comes, Ardia goes on without it.";
+        for (platform, written) in [
+            (Platform::Mac, [mac, mac]),
+            (Platform::Windows, [drive, drive]),
+            (Platform::Linux, [drive, keyring]),
+        ] {
+            assert_eq!(
+                [false, true].map(|key| import_part_not_answered(platform, key)),
+                written,
+                "{platform:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unlocking_an_import_reads_exactly_as_written_on_each_platform() {
+        let mac_detail = "macOS may ask whether Ardia can use “Chrome Safe Storage” from your keychain: it's the key Chrome encrypts passwords, cookies, cards and open tabs with. Click Allow. Your data stays on this Mac.";
+        let windows = (
+            "Some data is encrypted. Windows opens it for your user account, so Ardia brings it in securely without asking for a password.",
+            "Ardia reads the key Chrome keeps in its Local State, sealed to your Windows account: it's the key Chrome encrypts passwords, cookies, cards and open tabs with. Your data stays on this PC.",
+        );
+        let linux = (
+            "Some data is encrypted, so your keyring may ask you to unlock it to bring the data securely into Ardia.",
+            "Ardia reads Chrome's Safe Storage key from your keyring (GNOME Keyring, KWallet or another Secret Service): it's the key Chrome encrypts passwords, cookies, cards and open tabs with. Your data stays on this computer.",
+        );
+        for (platform, many, (lead, detail)) in [
+            (
+                Platform::Mac,
+                false,
+                (
+                    "Some data is encrypted, so macOS will ask for your computer password to bring it securely into Ardia.",
+                    mac_detail,
+                ),
+            ),
+            (
+                Platform::Mac,
+                true,
+                (
+                    "Some data is encrypted, so macOS will ask for your computer password once for each selected profile.",
+                    mac_detail,
+                ),
+            ),
+            (Platform::Windows, false, windows),
+            (Platform::Windows, true, windows),
+            (Platform::Linux, false, linux),
+            (Platform::Linux, true, linux),
+        ] {
+            assert_eq!(
+                import_unlock_copy(platform, "Ardia", "Chrome Safe Storage", "Chrome", many),
+                (lead.to_owned(), detail.to_owned()),
+                "{platform:?} {many}"
+            );
+        }
+    }
+
+    #[test]
     fn the_current_platform_picks_its_own_settings_copy() {
         let platform = Platform::current();
         for (current, expected) in [
@@ -783,8 +949,18 @@ mod tests {
             (RESET_BODY, reset_body(platform)),
             (PASSWORDS_DETAIL, passwords_detail(platform)),
             (PASSWORDS_LOCKED_DETAIL, passwords_locked_detail(platform)),
+            (CAPTURE_BLOCK_HINT, capture_block_hint(platform)),
+            (EXTENSION_FOLDER_STAYS, extension_folder_stays(platform)),
+            (NO_BROWSERS_TO_IMPORT, no_browsers_to_import(platform)),
+            (FOUND_ON_THIS_COMPUTER, found_on_this_computer(platform)),
         ] {
             assert_eq!(current, expected);
+        }
+        for many in [true, false] {
+            assert_eq!(
+                current_import_unlock_copy("Ardia", "Chrome Safe Storage", "Chrome", many),
+                import_unlock_copy(platform, "Ardia", "Chrome Safe Storage", "Chrome", many)
+            );
         }
         for in_applications in [true, false] {
             assert_eq!(

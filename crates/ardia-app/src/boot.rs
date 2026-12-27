@@ -342,7 +342,8 @@ fn launch(mut config: LaunchConfig) -> anyhow::Result<i32> {
     crate::launch_journey::mark_startup();
     crate::profiling::start(&config.data_dir);
     let ended = platform::launch(config, adopts);
-    if !ardia_telemetry::writes_ended() {
+    let left_running = LEFT_RUNNING.load(std::sync::atomic::Ordering::Acquire);
+    if left_running || !ardia_telemetry::writes_ended() {
         std::mem::forget(instance);
     }
     ended
@@ -484,6 +485,8 @@ pub fn hosted_coordinator(
     })
 }
 
+static LEFT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn run_standalone(
     config: LaunchConfig,
     engine: Arc<dyn BrowserEngine>,
@@ -567,7 +570,9 @@ fn run_standalone(
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
-    coordinator.stop_control_socket_by(quit_by);
+    if !coordinator.stop_extras_by(quit_by) {
+        LEFT_RUNNING.store(true, std::sync::atomic::Ordering::Release);
+    }
     Ok(0)
 }
 

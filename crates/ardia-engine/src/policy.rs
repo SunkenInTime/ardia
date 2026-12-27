@@ -324,8 +324,8 @@ pub fn answer(
 impl crate::EngineBackend {
     pub const fn asks_about_downloads_before_quitting(self) -> bool {
         match self {
-            Self::Linux => false,
-            Self::Mac | Self::Windows | Self::Mock => true,
+            Self::Linux | Self::Windows => false,
+            Self::Mac | Self::Mock => true,
         }
     }
 }

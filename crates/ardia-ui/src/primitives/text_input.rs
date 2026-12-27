@@ -234,7 +234,7 @@ pub fn focus_input(input: &Entity<TextInput>, window: &mut Window, cx: &mut App)
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 pub fn bindings() -> Vec<KeyBinding> {
-    bindings_for(ardia_state::platform::Platform::current())
+    bindings_for(crate::platform::PlatformProfile::current().platform)
 }
 
 pub fn bindings_for(platform: ardia_state::platform::Platform) -> Vec<KeyBinding> {
@@ -256,7 +256,7 @@ pub fn bindings_for(platform: ardia_state::platform::Platform) -> Vec<KeyBinding
         KeyBinding::new("shift-up", SelectUp, context),
         KeyBinding::new("shift-down", SelectDown, context),
     ];
-    if platform.is_mac() {
+    if crate::platform::PlatformCapabilities::for_os(platform).mac_text_field_keys() {
         list.extend([
             KeyBinding::new("alt-backspace", DeleteWordLeft, context),
             KeyBinding::new("cmd-backspace", DeleteToStart, context),

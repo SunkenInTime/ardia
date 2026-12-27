@@ -3782,10 +3782,7 @@ impl PlatformWindow for MacWindow {
             lock.present_mode.detached();
         }
         lock.stop_display_link();
-        if lock
-            .silent_links
-            .needs_new_layer(std::time::Instant::now())
-        {
+        if lock.silent_links.needs_new_layer(std::time::Instant::now()) {
             lock.renew_layer();
         }
         lock.start_display_link(&self.0);
@@ -4919,7 +4916,11 @@ pub(crate) fn keep_link_drawables(window: &dyn PlatformWindow, count: usize) -> 
 
 #[cfg(feature = "test-support")]
 pub(crate) fn kept_link_drawables(window: &dyn PlatformWindow) -> Result<usize> {
-    Ok(test_window_state(window)?.lock().kept_link_drawables.1.len())
+    Ok(test_window_state(window)?
+        .lock()
+        .kept_link_drawables
+        .1
+        .len())
 }
 
 #[cfg(feature = "test-support")]

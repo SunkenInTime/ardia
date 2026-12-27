@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use crate::cloud_folders::{is_inside, known_folder, validated_cloud_root};
+use crate::cloud_folders::platform::known_folder;
+use crate::cloud_folders::{is_inside, validated_cloud_root};
 use crate::host::format_windows_os_version;
 
 pub(crate) fn os_label() -> Option<String> {
@@ -19,7 +20,7 @@ pub(crate) fn os_label() -> Option<String> {
 }
 
 pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {
-    crate::cloud_folders::default_windows_sync_folder()
+    crate::cloud_folders::platform::default_windows_sync_folder()
 }
 
 pub(crate) fn icloud_drive_from_registry() -> Option<PathBuf> {

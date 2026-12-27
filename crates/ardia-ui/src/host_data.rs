@@ -943,7 +943,11 @@ pub fn ago(now: Millis, then: Millis) -> String {
 }
 
 pub fn folder_label(path: &str, home: Option<&str>) -> String {
-    folder_label_on(crate::platform_copy::PLATFORM, path, home)
+    folder_label_on(
+        crate::platform::PlatformProfile::current().platform,
+        path,
+        home,
+    )
 }
 
 pub fn folder_label_on(

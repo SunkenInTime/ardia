@@ -14,6 +14,9 @@ use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedSt
 
 use crate::primitives::text_input;
 
+mod contexts;
+use contexts::{contexts_for, predicates};
+
 #[derive(Clone, PartialEq, Eq, Debug, gpui::Action)]
 #[action(namespace = ardia_ui, no_json)]
 pub struct RunCommand {
@@ -526,28 +529,6 @@ pub fn mouse_action_for(id: &str, flags: u64) -> Box<dyn Action> {
         id: SharedString::from(id.to_owned()),
         shortcut_modifiers: Some(shortcut_modifiers),
     })
-}
-
-fn contexts_for(id: &str) -> &'static [&'static str] {
-    match Command::parse_id(id) {
-        Some((command, _)) if command.is_app_wide() => &[APP_CONTEXT],
-        Some((command, _)) if command.allowed_in_little_ardia() => {
-            &[BROWSER_CONTEXT, LITTLE_CONTEXT]
-        }
-        Some(_) => &[BROWSER_CONTEXT],
-        None => &[],
-    }
-}
-
-fn predicates() -> Vec<(&'static str, Rc<KeyBindingContextPredicate>)> {
-    [APP_CONTEXT, BROWSER_CONTEXT, LITTLE_CONTEXT]
-        .into_iter()
-        .filter_map(|name| {
-            KeyBindingContextPredicate::parse(name)
-                .ok()
-                .map(|predicate| (name, Rc::new(predicate)))
-        })
-        .collect()
 }
 
 pub fn command_bindings(

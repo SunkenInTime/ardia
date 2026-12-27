@@ -3605,6 +3605,9 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
 
                 if focused_window.native_keyboard() {
+                    if !pressed && !plan.modifier {
+                        gpui::note_key_let_go();
+                    }
                     let keystroke = (pressed && !plan.modifier)
                         .then(|| keystroke_from_xkb(keymap_state, state.modifiers, keycode));
                     drop(state);
@@ -3614,7 +3617,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             is_held: false,
                             prefer_character_input: false,
                         };
-                        let used = focused_window.offer_key_before_native_view(event);
+                        let repeat = if repeats {
+                            gpui::NativeRepeat::SeemsTo
+                        } else {
+                            gpui::NativeRepeat::No
+                        };
+                        let used = gpui::dispatch_native_key(repeat, Vec::new(), || {
+                            focused_window.offer_key_before_native_view(event)
+                        });
                         if claims_key(
                             true,
                             true,
@@ -5071,7 +5081,8 @@ mod tests {
             write_clipboard_through_host(None, &text("kept by GPUI")),
             None
         );
-        let through_host = write_clipboard_through_host(Some(host.clone()), &text("https://ardia.dev/"));
+        let through_host =
+            write_clipboard_through_host(Some(host.clone()), &text("https://ardia.dev/"));
         assert_eq!(through_host, Some(true));
         assert_eq!(
             *host.written.borrow(),

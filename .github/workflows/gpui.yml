@@ -4,6 +4,9 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &gpui
+      - "**/*.rs"
+      - "!packages/core-rs/**"
+      - "!extras/plugins/pdf-viewer/engine/**"
       - "crates/**"
       - "third_party/**"
       - "packages/core-rs/crates/ardia-crypto/**"

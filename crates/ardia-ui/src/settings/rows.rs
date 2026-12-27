@@ -149,7 +149,6 @@ pub enum Control {
 pub enum When {
     Always,
     Unavailable,
-    MacOnly,
     Sidebar,
     TopTabs,
     GlassAvailable,
@@ -257,7 +256,6 @@ impl Row {
     pub fn available_in(&self, system: &System) -> bool {
         match self.when {
             When::Unavailable => false,
-            When::MacOnly => ardia_state::platform::Platform::current().is_mac(),
             When::GlassAvailable | When::Glass => crate::look::liquid_glass_available(),
             When::WebKitOffered | When::AutomaticEngine | When::WebKitInUse => system.webkit,
             When::NotDefaultBrowser => system.default_browser.is_some(),
@@ -320,7 +318,6 @@ impl Row {
         match self.when {
             When::Always
             | When::Unavailable
-            | When::MacOnly
             | When::GlassAvailable
             | When::WebKitOffered
             | When::LoginItems
@@ -378,7 +375,9 @@ impl Row {
     }
 }
 
-use super::platform_rows::{ADDRESS_BAR_ACTION, AUTO_UPDATE_EXPLAINS, MIDDLE_CLICK};
+use super::platform_rows::{
+    ADDRESS_BAR_ACTION, AUTO_UPDATE_EXPLAINS, MIDDLE_CLICK, PIP_CAPTIONS, VIDEO_UPSCALING,
+};
 pub use super::platform_rows::{
     APP_ICON_PLACES, AUTO_UPDATE_TITLE, DesktopCapabilities, keys_for, shown_keys,
 };
@@ -891,25 +890,25 @@ pub const ROWS: &[Row] = &[
     row("tabs.videoUpscaling", Tabs, "Media", "Video upscaling", Toggle("videoUpscaling"))
         .says("Sharpens low-resolution video in the tab you're watching, on Apple silicon.")
         .keys("super resolution sharpen video quality")
-        .when(When::MacOnly, ""),
+        .when(VIDEO_UPSCALING, ""),
     row("tabs.pipCaptions", Tabs, "Picture in Picture captions", "Preview", Control::Custom(C::CaptionPreview))
         .keys("pip captions subtitles closed captions preview reset defaults")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionSize", Tabs, "Picture in Picture captions", "Text size", Control::Custom(C::CaptionSize))
         .keys("pip captions subtitles closed captions font size scale")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionOpacity", Tabs, "Picture in Picture captions", "Background opacity", Control::Custom(C::CaptionOpacity))
         .keys("pip captions subtitles closed captions transparency background")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionWeight", Tabs, "Picture in Picture captions", "Text weight", Segmented("pipCaptionWeight", &[("regular", "Regular"), ("medium", "Medium"), ("bold", "Bold")]))
         .keys("pip captions subtitles closed captions font weight bold")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionPosition", Tabs, "Picture in Picture captions", "Position", Segmented("pipCaptionPosition", &[("top", "Top"), ("bottom", "Bottom")]))
         .keys("pip captions subtitles closed captions placement top bottom")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     row("tabs.pipCaptionLines", Tabs, "Picture in Picture captions", "Maximum lines", Control::Custom(C::CaptionLines))
         .keys("pip captions subtitles closed captions line limit")
-        .when(When::MacOnly, ""),
+        .when(PIP_CAPTIONS, ""),
     command_bar::TABS_NEW_TAB_OPENS,
     command_bar::TABS_NEW_TAB_URL,
     row("tabs.newTabPosition", Tabs, "New tabs", "Add new tabs", Control::Custom(C::NewTabPosition))

@@ -330,6 +330,8 @@ pub fn windows_roaming_path(id: &str) -> Option<&'static str> {
     Some(match id {
         "firefox" => "Mozilla/Firefox",
         "zen" => "zen",
+        "opera" => "Opera Software/Opera Stable",
+        "operaGX" => "Opera Software/Opera GX Stable",
         _ => return None,
     })
 }

@@ -1153,7 +1153,11 @@ fn a_quit_that_waits_for_an_answer_brings_its_question_forward() {
 fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
     use ardia_engine::EngineBackend;
 
-    for (backend, ardia_asks) in [(EngineBackend::Linux, true), (EngineBackend::Mac, false)] {
+    for (backend, ardia_asks) in [
+        (EngineBackend::Linux, true),
+        (EngineBackend::Windows, true),
+        (EngineBackend::Mac, false),
+    ] {
         let (app, _) = plain_app_on(backend);
         open_window(&app, WindowKind::Main, None, None);
         app.pump();
@@ -1173,6 +1177,52 @@ fn ardia_asks_about_downloads_itself_where_the_engine_does_not() {
         app.quit_with_downloads_confirmed(current_attempt(&app));
         assert!(quits(&app) && app.is_shutting_down(), "Quit quits");
     }
+}
+
+#[test]
+fn a_repeated_system_quit_shows_the_open_question_and_never_asks_or_quits_again() {
+    let warnings = crate::close_warnings::WarningCaptureGuard::new();
+    let repeated = || EngineEvent::MenuCommand {
+        command: "terminateRepeated".into(),
+        arg: None,
+    };
+    let (app, mock) = plain_app();
+    open_window(&app, WindowKind::Main, None, None);
+    app.pump();
+    app.dispatch_action(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+        from_sync: false,
+    })
+    .unwrap();
+    app.take_effects();
+    let repeat = || {
+        mock.emit(repeated());
+        app.pump();
+        let effects = app.take_effects();
+        assert!(
+            effects
+                .iter()
+                .all(|effect| *effect == ShellEffect::ComeForwardToAsk { window: None }),
+            "{effects:?}"
+        );
+        assert!(warnings.take_reply().is_none(), "it never asks again");
+        effects.len()
+    };
+    assert_eq!(repeat(), 0, "no quit is open");
+    mock.emit(system_quit());
+    app.pump();
+    assert!(comes_forward(&app), "the question itself");
+    let _unanswered = warnings.take_reply().expect("the quit asks");
+    let asking = current_attempt(&app);
+    for _ in 0..2 {
+        assert_eq!(repeat(), 1, "the open question comes forward");
+        assert_eq!(current_attempt(&app), asking, "it is still the same one");
+    }
+    assert!(terminate_answers(&mock).is_empty() && !app.is_shutting_down());
+    app.end_quit_attempt(asking);
+    app.take_effects();
+    assert_eq!(terminate_answers(&mock), [false]);
+    assert_eq!(repeat(), 0, "it was answered");
 }
 
 #[test]

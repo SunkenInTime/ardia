@@ -1542,10 +1542,10 @@ fn missing_top_apps(s: &BrowserState) -> BTreeSet<(ProfileId, String)> {
 #[test]
 fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
     let mut runner = TestRunner::deterministic();
-    let step = (op(), any::<u8>(), any::<u8>(), 0u8..7);
+    let step = (op(), any::<u8>(), any::<u8>(), 0u8..8);
     let sequences = proptest::collection::vec(step, 1..60);
     let mut checked = 0;
-    for n in 0..400 {
+    for n in 0..450 {
         let steps = sequences.new_tree(&mut runner).expect("steps").current();
         let mut w = sharing_top_apps(2 + n % 2);
         let away = w.create_profile("Away");
@@ -1582,7 +1582,9 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             };
             let first = shown.filter(is_tile).take(1).cloned().collect();
             let tile = brought.map_or(first, |tab| vec![tab]);
-            let action = if *kind == 0 {
+            let action = if *kind == 7 {
+                Action::CloseWindow { window }
+            } else if *kind == 0 {
                 Action::SwitchProfile { window, profile }
             } else if *kind == 5 {
                 Action::DropTabsInProfile {
@@ -1612,8 +1614,8 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
                 continue;
             }
             checked += 1;
-            let moves_out = kind > &2 && !leads_to_a_sharing_profile;
-            if moves_out {
+            let moves = (3..7).contains(kind);
+            if moves && !leads_to_a_sharing_profile {
                 continue;
             }
             let (had, has) = (shared_top_apps(&before), shared_top_apps(&w.state));
@@ -1629,7 +1631,7 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             let joined_the_same_pin = |id: &TabId| {
                 let was = &before.tabs[id];
                 let mut there = w.state.tabs.values().filter(|t| t.profile_id == target);
-                *kind > 2
+                moves
                     && was.url == was.pin_home()
                     && there.any(|t| {
                         t.is_pinned()

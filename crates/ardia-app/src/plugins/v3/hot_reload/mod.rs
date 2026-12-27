@@ -21,6 +21,7 @@ use parking_lot::{Condvar, Mutex};
 use super::manager::Manager;
 use super::manifest::ManifestV3;
 use crate::folder_watch::FolderWatcher;
+use crate::quit_stops::{Ends, StillRuns, one_that_runs};
 use fingerprint::Fingerprint;
 use loaded::Loaded;
 use plan::Plan;
@@ -109,6 +110,7 @@ pub struct HotReloader {
     state: Mutex<State>,
     idle: Condvar,
     stopped: AtomicBool,
+    workers: Mutex<Option<(StillRuns, Ends)>>,
     auto: bool,
     scanner: Scanner,
 }
@@ -147,6 +149,7 @@ impl HotReloader {
             }),
             idle: Condvar::new(),
             stopped: AtomicBool::new(false),
+            workers: Mutex::new(Some(one_that_runs())),
             auto,
             scanner,
         })
@@ -460,19 +463,31 @@ impl HotReloader {
             .collect()
     }
 
+    fn no_worker_runs(&self) {
+        self.state.lock().working = false;
+        self.idle.notify_all();
+    }
+
     fn spawn_worker(self: &Arc<Self>) {
+        let workers = self.workers.lock();
+        let running = workers.as_ref().map(|(running, _)| running.clone());
+        drop(workers);
+        let Some(running) = running else {
+            self.no_worker_runs();
+            return;
+        };
         let me = Arc::clone(self);
         let reading = self
             .manager
             .upgrade()
             .map(|manager| manager.begin_reading());
         let spawned = crate::counted::thread_under(WORKER, crate::counted::token(), move || {
+            let _running = running;
             let _reading = reading;
             me.drain();
         });
         if spawned.is_err() {
-            self.state.lock().working = false;
-            self.idle.notify_all();
+            self.no_worker_runs();
             log::warn!(target: "ardia_app::plugins::v3", "couldn't start a hot reload");
         }
     }
@@ -532,7 +547,8 @@ impl HotReloader {
             let watched = state.watched.get(id);
             watched.is_some_and(|watched| watched.epoch == ticket.epoch)
         };
-        let Some(outcome) = manager.apply_hot_reload_if(id, plan, || same_watch() && same_start())
+        let Some(outcome) = manager
+            .apply_hot_reload_if(id, plan, || !self.stopped() && same_watch() && same_start())
         else {
             return;
         };
@@ -559,16 +575,20 @@ impl HotReloader {
         self.stopped.store(true, Ordering::Release);
     }
 
-    pub fn stop(&self) {
+    pub(super) fn start_no_more_workers(&self) -> Option<Ends> {
+        self.workers.lock().take().map(|(_, ends)| ends)
+    }
+
+    pub fn stop(&self) -> bool {
         self.reload_nothing_more();
-        if let Some(watcher) = self.watcher.lock().take() {
-            watcher.stop();
-        }
+        let watcher = self.watcher.lock().take();
+        let ended = watcher.is_none_or(|watcher| watcher.stop());
         let mut state = self.state.lock();
         state.watched.clear();
         state.queue.clear();
         state.baselines.clear();
         state.settle = Settle::new(QUIET, LONGEST_WAIT);
         state.armed = false;
+        ended
     }
 }

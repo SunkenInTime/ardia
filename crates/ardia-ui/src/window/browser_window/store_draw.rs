@@ -229,7 +229,9 @@ impl BrowserWindowView {
     }
 
     pub(super) fn restyle_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::platform::Platform::current().is_mac()
+        if crate::platform::PlatformProfile::current()
+            .capabilities
+            .prepares_updates_early()
             && window.is_window_active()
             && self
                 .host

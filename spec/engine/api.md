@@ -720,7 +720,7 @@ Each event goes on exactly one topic, and each has one source. These names are d
 - `TAB_TOPIC_EVENTS`, the tab state the app derives from the `tab` topic, so it has one source: `title`, `url`,
   `loading`, `progress`, `navigationState`, `committed`, `themeColor`, `zoom`, `audio`, `favicon`, `statusText`,
   `findMatches`, `failLoad`, `rendererGone`, `security`, `focus`, `discarded`, `becameDownload`, `popupBlocked`,
-  `unresponsive`, `responsive`, `fullscreen`, and the app-driven `tabInserted`, `tabRemoved`, `tabActivated`,
+  `unresponsive`, `responsive`, `questionShown`, `fullscreen`, and the app-driven `tabInserted`, `tabRemoved`, `tabActivated`,
   `willClose`. `shownTitle` has no `tab` counterpart, so it stays on `bridge`.
 - `APP_OWNED_EVENTS`: `started`. `DesktopEngine::run_with_args` publishes `Started` itself, so the engine's copy
   would be a second one.

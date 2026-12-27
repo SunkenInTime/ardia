@@ -1,4 +1,4 @@
-use ardia_state::actions::{Action, NewTab, ProfilePatch};
+use ardia_state::actions::{Action, NewTab, ProfileLane, ProfilePatch};
 use ardia_state::model::TabPin;
 use ardia_state::{ProfileId, TabId, WindowId};
 
@@ -347,4 +347,95 @@ fn a_top_app_brought_into_a_sharing_profile_reaches_the_other_device_once() {
             "B shows {b_shows}: nothing goes back and forth"
         );
     }
+}
+#[test]
+fn a_top_app_survives_its_last_window_and_a_move_on_both_devices() {
+    let mut wrong = Vec::new();
+    for (step, want, shown) in [
+        ("closed", [1; 4], &["both", "Personal", "Work"][..]),
+        ("moved to Away", [1; 4], &["both", "Personal", "Work"]),
+        ("moved to Away in the background", [0; 4], &["both"]),
+    ] {
+        for b_shows in shown.iter().copied() {
+            let case = format!("{step}, B shows {b_shows}");
+            let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+            let home = default_profile();
+            let work = create_profile(&a.store, "Work");
+            share_top_apps(&a, &work);
+            let away = create_profile(&a.store, "Away");
+            let (window, mail) = window_on_only_mail(&a, TabPin::TILE);
+            let two = open_win(&a.store, &work, Some(NEWS));
+            if step == "closed" {
+                let s = a.store.snapshot();
+                let mut copies = s.windows[&two].tab_ids.iter();
+                let copy = copies.find(|id| s.tabs[*id].url == MAIL).unwrap().clone();
+                edit(
+                    &a,
+                    Action::DropTabsInProfile {
+                        tabs: vec![copy],
+                        profile: work.clone(),
+                        before: None,
+                        lane: ProfileLane::Row,
+                    },
+                );
+                let (tab, pin) = (mail.clone(), Some(TabPin::TILE));
+                edit(&a, Action::SetPin { tab, pin });
+            }
+            let path = pstr(folder.path());
+            a.engine.turn_on(&path).unwrap();
+            a.cycles(2);
+            let there = create_profile(&b.store, "Work");
+            share_top_apps(&b, &there);
+            b.engine.enter_phrase(&path, &a.words()).unwrap();
+            let both = || {
+                for _ in 0..4 {
+                    b.cycles(1);
+                    a.cycles(1);
+                }
+            };
+            both();
+            if b_shows != "Work" {
+                open_win(&b.store, &home, None);
+            }
+            if b_shows != "Personal" {
+                open_win(&b.store, &there, Some(NEWS));
+            }
+            both();
+            let holding = || {
+                let has = |m: &Mac, p: &ProfileId| {
+                    let s = m.store.snapshot();
+                    let shown = s.tabs.values().filter(|t| t.profile_id == *p);
+                    let pinned = shown.filter(|t| t.pin.is_some() && t.pin_home() == MAIL);
+                    let aside = s.persisted.parked_pins.get(p).into_iter();
+                    let aside = aside.flat_map(|park| &park.tabs);
+                    pinned.count() + aside.filter(|t| t.snapshot.url == MAIL).count()
+                };
+                [
+                    has(&a, &home),
+                    has(&a, &work),
+                    has(&b, &home),
+                    has(&b, &there),
+                ]
+            };
+            assert_eq!(holding(), [1; 4], "{case}: Mail is once everywhere first");
+            if step == "closed" {
+                edit(&a, Action::CloseWindow { window });
+            } else {
+                edit(
+                    &a,
+                    Action::MoveTabsToProfile {
+                        tabs: vec![mail],
+                        profile: away,
+                        before: None,
+                        background: step.ends_with("background"),
+                    },
+                );
+            }
+            both();
+            if holding() != want {
+                wrong.push(format!("{case}: {:?}", holding()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

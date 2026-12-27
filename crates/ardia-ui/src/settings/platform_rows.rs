@@ -36,6 +36,18 @@ pub(super) const MIDDLE_CLICK: When = if CAPABILITIES.offers_middle_click_autosc
     When::Unavailable
 };
 
+pub(super) const PIP_CAPTIONS: When = if CAPABILITIES.pip_captions() {
+    When::Always
+} else {
+    When::Unavailable
+};
+
+pub(super) const VIDEO_UPSCALING: When = if CAPABILITIES.video_upscaling() {
+    When::Always
+} else {
+    When::Unavailable
+};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DesktopCapabilities {
     pub global_shortcut: bool,

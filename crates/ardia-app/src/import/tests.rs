@@ -2,6 +2,7 @@ use super::*;
 
 mod arc_gone;
 mod linux_folders;
+mod windows_opera;
 
 #[cfg(unix)]
 mod unix;

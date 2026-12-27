@@ -125,6 +125,7 @@ MAC_BUNDLE = (
 BACKENDS = {"linux": {"gpui_linux"}, "windows": {"gpui_windows"}, "macos": {"gpui_macos", "gpui_apple"}}
 MOBILE_ONLY = frozenset({"ardia-mobile", "ardia-mobile-store", "ardia-uniffi-bindgen"})
 MOBILE_ONLY_PATHS = ("crates/ardia-mobile/*", "crates/ardia-mobile-store/*", "crates/ardia-uniffi-bindgen/*")
+FORMATTED_ELSEWHERE = MOBILE_ONLY_PATHS + ("packages/core-rs/*", "extras/plugins/pdf-viewer/engine/*")
 MACOS_IGNORED = ("*/proofs/*", "*.md")
 PLANNER_ONLY = (
     "scripts/ci/gpui-plan.py", "scripts/ci/gpui-*.test.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/known-issues.json",
@@ -991,6 +992,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None, 
     packages = {path: pkg for path, pkg in packages.items() if pkg["name"] not in MOBILE_ONLY | {"ardia-test-features"}}
     workspace_names = {pkg["name"] for pkg in packages.values()}
     ignored_paths = MOBILE_ONLY_PATHS + PLANNER_ONLY
+    rust_source = any(path.endswith(".rs") and not matches(path, FORMATTED_ELSEWHERE) for path in paths)
     paths = [path for path in paths if not matches(path, ignored_paths) and is_gpui_input(packages, path)]
     active_paths = set(paths)
     changes = {path: platforms for path, platforms in (changes or {}).items() if path in active_paths}
@@ -1080,7 +1082,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None, 
     windows_tests_run = windows_tests_run or windows_refresh
     windows_any = windows_lint or windows_tests_run
     run_linux_clippy = linux or clippy_only or checks_script
-    run_lint = linux or windows_lint or macos or lint_only or clippy_only or checks_script
+    run_lint = linux or windows_lint or macos or lint_only or clippy_only or checks_script or rust_source
 
     def affected(inputs):
         touched = set().union(*(roots[path] for path in inputs))

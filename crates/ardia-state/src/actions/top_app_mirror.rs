@@ -6,6 +6,7 @@ use super::*;
 use crate::closed::{ParkedPins, ParkedTab};
 
 mod brought;
+mod set_aside;
 
 #[derive(Clone, Copy)]
 pub(super) enum WindowRestore {
@@ -322,7 +323,6 @@ impl Tx<'_> {
                 order.push(id.clone());
             }
         }
-        let had_place = |p: &ProfileId| shown_anywhere(prev, p);
         for circle in &circles {
             let turned_on = joining.contains(&circle_key(circle));
             if !turned_on && writing {
@@ -381,9 +381,7 @@ impl Tx<'_> {
                     {
                         return Some(section_of(prev, win, &member.profile));
                     }
-                    (!had_place(&member.profile)
-                        && prev.persisted.parked_pins.contains_key(&member.profile))
-                    .then(|| parked_section(prev, &member.profile))
+                    set_aside::before(prev, authored, member)
                 })
                 .collect();
             let old: Vec<_> = previous

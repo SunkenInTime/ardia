@@ -817,7 +817,22 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
-      - env:
+      - id: ready
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROWS: ${{ toJSON(needs.*.outputs) }}
+          BUILD: ${{ needs.plan.outputs.build }}
+          MACRUNNER: ${{ needs.plan.outputs.macrunner }}
+        run: |
+          code=0
+          python3 -I scripts/engine/ci/tables_complete.py --rows-json "$ROWS" --wanted "$BUILD" --wanted "$MACRUNNER" || code=$?
+          case "$code" in
+            0) echo "open=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "open=false" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+      - if: steps.ready.outputs.open == 'true'
+        env:
           GH_TOKEN: ${{ github.token }}
           ROWS: ${{ toJSON(needs.*.outputs) }}
         run: scripts/engine/ci/commit-tables.sh --rows-json "$ROWS" --run "${{ github.run_id }}-${{ github.run_attempt }}"

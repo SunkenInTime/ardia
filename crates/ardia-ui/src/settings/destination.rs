@@ -1,4 +1,5 @@
 use ardia_state::ProfileId;
+use ardia_state::platform::PlatformProfile;
 use gpui::App;
 
 use crate::settings::rows::Pane;
@@ -192,7 +193,7 @@ impl SettingsDestination {
             });
         }
         Some(match lower.as_str() {
-            "captions" if ardia_state::platform::Platform::current().is_mac() => {
+            "captions" if PlatformProfile::current().capabilities.pip_captions() => {
                 SettingsDestination {
                     reveal: Some("tabs.pipCaptions"),
                     ..Self::pane(Pane::Tabs)

@@ -1446,6 +1446,104 @@ mod appkit {
         Ok(())
     }
 
+    mod repeated_quits {
+        use std::ffi::{CStr, c_char, c_void};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Sel};
+
+        static COMMANDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        pub static ASKING: AtomicBool = AtomicBool::new(false);
+
+        pub unsafe extern "C" fn note(_: *mut c_void, json: *const c_char) {
+            let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+            let event: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            if let Some(command) = event["command"].as_str() {
+                COMMANDS.lock().unwrap().push(command.to_owned());
+            }
+        }
+
+        pub fn commands() -> Vec<String> {
+            std::mem::take(&mut *COMMANDS.lock().unwrap())
+        }
+
+        pub extern "C-unwind" fn terminate_like_the_engine(
+            app: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+        ) {
+            if ASKING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            unsafe {
+                let delegate: *mut AnyObject = msg_send![app, delegate];
+                let _: usize = msg_send![delegate, applicationShouldTerminate: app];
+            }
+        }
+    }
+
+    const REPEATED_QUIT_CHILD: &str = "--repeated-quit-child";
+
+    fn a_quit_repeated_while_one_is_asked_about_is_reported_child(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Imp};
+        use repeated_quits::{ASKING, commands, note};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::install_bridge_host_for_test(note)
+            .map_err(|e| format!("the bridge takes this host: {e}"))?;
+        let engine: Imp = unsafe {
+            std::mem::transmute::<extern "C-unwind" fn(_, _, _), Imp>(
+                repeated_quits::terminate_like_the_engine as extern "C-unwind" fn(_, _, _),
+            )
+        };
+        let class: *const AnyClass = objc2::class!(NSApplication);
+        unsafe {
+            objc2::ffi::class_replaceMethod(
+                class.cast_mut(),
+                objc2::sel!(terminate:),
+                engine,
+                c"v@:@".as_ptr(),
+            )
+        };
+        for _ in 0..2 {
+            platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        }
+        let quit = || {
+            let _: () = unsafe { msg_send![&*app, terminate: std::ptr::null_mut::<AnyObject>()] };
+            commands()
+        };
+        for round in ["the first", "a later"] {
+            let first = quit();
+            ensure(
+                first == ["terminateRequested"],
+                format!("{round} quit asks once: {first:?}"),
+            )?;
+            for _ in 0..2 {
+                let again = quit();
+                ensure(
+                    again == ["terminateRepeated"],
+                    format!("a quit while {round} one waits is reported: {again:?}"),
+                )?;
+            }
+            platform::answer_terminate(false, 0).map_err(|e| format!("answering no: {e}"))?;
+            ASKING.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn a_quit_repeated_while_one_is_asked_about_is_reported(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        the_child_check_passes(REPEATED_QUIT_CHILD, "repeated quit")
+    }
+
     mod terminate_replies {
         use std::sync::atomic::{AtomicI8, Ordering};
 
@@ -2126,6 +2224,10 @@ mod appkit {
             Some(OPEN_CHECK_CHILD) => Some(("open", open_path_child)),
             Some(NORMAL_START_CHILD) => Some(("normal start", normal_start_child)),
             Some(HIDDEN_START_CHILD) => Some(("hidden start", hidden_start_child)),
+            Some(REPEATED_QUIT_CHILD) => Some((
+                "repeated quit",
+                a_quit_repeated_while_one_is_asked_about_is_reported_child,
+            )),
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
             }
@@ -2140,7 +2242,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 26] = [
+        let checks: [(&str, Check); 27] = [
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
@@ -2156,6 +2258,10 @@ mod appkit {
             (
                 "a hosted quit asks the host with no app delegate and after one is set",
                 a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
+            ),
+            (
+                "a quit repeated while one is asked about is reported",
+                a_quit_repeated_while_one_is_asked_about_is_reported,
             ),
             (
                 "a system quit nobody holds is cancelled instead of waiting forever",

@@ -398,6 +398,13 @@ impl ControlServer {
         !self.shared.stop.load(Ordering::Acquire)
             && self.shared.alive.load(Ordering::Acquire) == self.threads.len()
     }
+
+    pub fn stop_accepting(&self) {
+        self.shared.reader_wait.stop();
+        self.shared.stop.store(true, Ordering::Release);
+        let streams = self.shared.streams.lock();
+        streams.slots.values().for_each(Pipe::cancel_without_a_peer);
+    }
 }
 
 impl Drop for ControlServer {
@@ -405,17 +412,13 @@ impl Drop for ControlServer {
         let _own_scope = self.scope.enter();
         #[cfg(test)]
         super::TEARDOWNS.with(|count| *count += 1);
-        self.shared.reader_wait.stop();
-        self.shared.stop.store(true, Ordering::Release);
+        self.stop_accepting();
         crate::control_events::stop_all();
         crate::control_decide::stop_responders();
         crate::control_tabs::release_all_holds();
         let open = std::mem::take(&mut *self.shared.streams.lock());
-        for pipe in open.slots.values() {
-            pipe.cancel();
-        }
-        let served: Vec<_> = open.peers.into_iter().collect();
-        crate::control_ops::devtools::close_served(&served);
+        open.slots.values().for_each(Pipe::cancel);
+        crate::control_ops::devtools::close_served(&open.peers.into_iter().collect::<Vec<_>>());
         for thread in self.threads.drain(..) {
             super::join_unless_current(thread);
         }
@@ -726,6 +729,32 @@ pub(crate) mod tests {
             other.run(|| super::super::TEARDOWNS.with(|count| *count)),
             0
         );
+    }
+
+    #[test]
+    fn a_pipe_told_to_stop_accepting_serves_nobody_before_it_is_taken_down() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _) = app_with_control();
+        let dir = tempfile::tempdir().unwrap();
+        let server =
+            ControlServer::start(dir.path().join(crate::control_protocol::SOCKET_NAME), &app)
+                .unwrap();
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::yield_now();
+            }
+        };
+        until("every pipe waits for a client", &|| {
+            server.shared.streams.lock().slots.len() == server.threads.len()
+        });
+        server.stop_accepting();
+        until("no pipe waits any more", &|| {
+            server.shared.alive.load(Ordering::Acquire) == 0
+        });
+        assert!(Pipe::open(server.pipe()).is_err());
+        assert!(!server.healthy());
     }
 
     #[test]

@@ -100,7 +100,7 @@ impl AppCoordinator {
         fresh.then_some(id)
     }
 
-    fn show_open_quit_question(&self) {
+    pub(crate) fn show_open_quit_question(&self) {
         let Some(attempt) = *self.quit_attempt.lock() else {
             return;
         };

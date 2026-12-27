@@ -27,3 +27,11 @@ test("a later quit brings back every question the engine still waits for (#17656
   assert.match(body, /\basking_tab\b/, "a page's question, such as Leave site?");
   assert.match(body, /\bComeForwardToAsk\b/, "an open question comes to the front");
 });
+
+test("macOS reports a quit that is repeated while one is still asked about (#17647)", () => {
+  const bridge = read("crates/ardia-engine/src/macos/bridge.mm");
+  const body = (signature) => bridge.slice(bridge.indexOf(signature), bridge.indexOf("\n}\n", bridge.indexOf(signature)));
+  assert.match(body("bool AskBeforeTerminating() {"), /\bInstallTerminateHook\(\);/, "the engine's terminate: returns without a word while a quit is asked about");
+  assert.match(body("void TerminateReportingRepeats("), /if \(gTerminateAsks == asks\) Emit\(@\{[^}]*@"terminateRepeated"\}\);/);
+  assert.match(production(read(`${app}/events_pump.rs`)), /command == "terminateRepeated" => \{\s*self\.show_open_quit_question\(\);\s*\}/);
+});

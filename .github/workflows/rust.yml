@@ -430,7 +430,7 @@ jobs:
           fmt_log="$RUNNER_TEMP/core-rs-fmt.log"
           fmt_pid=""
           trap 'if [ -n "$fmt_pid" ]; then kill "$fmt_pid" 2>/dev/null || true; wait "$fmt_pid" 2>/dev/null || true; fi' EXIT
-          cargo fmt --check >"$fmt_log" 2>&1 &
+          { cargo fmt --check && git ls-files -z 'tests/boringssl/*.rs' | xargs -0 rustfmt --edition 2021 --check --; } >"$fmt_log" 2>&1 &
           fmt_pid=$!
           clippy_rc=0
           cargo clippy --locked --all-targets --all-features -- -D warnings || clippy_rc=$?

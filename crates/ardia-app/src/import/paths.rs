@@ -69,20 +69,17 @@ impl BrowserDefinition {
                     .join("Library/Application Support")
                     .join(self.data_path?),
             ),
-            Platform::Windows => match self.family {
-                Family::Firefox => Some(
-                    places
-                        .roaming_app_data()
-                        .join(windows_roaming_path(self.id)?),
-                ),
-                Family::Arc | Family::Chromium | Family::Safari => {
-                    let local = places.local_app_data();
-                    windows_store_package(self.id)
-                        .and_then(|package| windows_package_folder(&local, package))
-                        .map(|folder| folder.join("User Data"))
-                        .or_else(|| Some(local.join(windows_data_path(self.id)?)))
-                }
-            },
+            Platform::Windows => {
+                let local = places.local_app_data();
+                windows_store_package(self.id)
+                    .and_then(|package| windows_package_folder(&local, package))
+                    .map(|folder| folder.join("User Data"))
+                    .or_else(|| Some(local.join(windows_data_path(self.id)?)))
+                    .or_else(|| {
+                        let path = windows_roaming_path(self.id)?;
+                        Some(places.roaming_app_data().join(path))
+                    })
+            }
             Platform::Linux => {
                 let mut folders = places.linux_folders(self.linux_path?);
                 for path in self.linux_also {

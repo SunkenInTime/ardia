@@ -224,7 +224,10 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
         }
     };
     let show_tip = tooltip(SharedString::from(tip(&update)), c.p);
-    let prepare = (crate::platform::Platform::current().is_mac() && update.downloaded)
+    let prepare = (crate::platform::PlatformProfile::current()
+        .capabilities
+        .prepares_updates_early()
+        && update.downloaded)
         .then(|| c.host.clone());
     PushButton::tinted(
         "update-button",
