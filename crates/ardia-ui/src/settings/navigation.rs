@@ -1,4 +1,6 @@
+use super::data::{SettingsCall, SettingsQuery};
 use super::rows::{Pane, Row};
+use super::{SettingsWindowView, panes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Preferences {
@@ -139,6 +141,32 @@ impl Detail {
                 }
             }
         })
+    }
+}
+
+impl SettingsWindowView {
+    pub(super) fn recheck(&self, detail: Option<&Detail>) {
+        let (Some(detail), Some(p)) = (detail, panes::selected_profile(self)) else {
+            return;
+        };
+        let shown = match detail {
+            Detail::Passwords => vec![
+                SettingsQuery::Passwords(p.clone()),
+                SettingsQuery::NeverSaved(p),
+            ],
+            Detail::Addresses => vec![SettingsQuery::Addresses(p)],
+            Detail::Cards => vec![SettingsQuery::Cards(p)],
+            Detail::Sites => vec![
+                SettingsQuery::SiteOrigins(p.clone()),
+                SettingsQuery::Zooms(p),
+            ],
+            Detail::Site(origin) => vec![
+                SettingsQuery::Site(p.clone(), origin.clone()),
+                SettingsQuery::Zooms(p),
+            ],
+            _ => return,
+        };
+        drop(self.host.settings_call(SettingsCall::Recheck(shown)));
     }
 }
 

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use ardia_state::omnibox::SuggestRequest;
+use ardia_state::omnibox::engines::SearchEngine;
 use ardia_state::omnibox::providers::{PluginProvider, ProviderRow};
 use ardia_state::{BrowserState, ProfileId, WindowId};
 use futures::FutureExt as _;
@@ -9,10 +10,23 @@ use gpui::{Context, Window};
 use crate::host::UiHost;
 use crate::omnibox::hero::{HOOK_PROVIDER_PREFIX, PROVIDER_DEADLINE_MS};
 use crate::omnibox::{
-    ActiveProvider, CommandPanel, ProviderAnswer, ProviderQuery, active_providers,
+    ActiveProvider, CommandPanel, ProviderAnswer, ProviderQuery, SearchScope, active_providers,
 };
 
 pub const REMOTE_DEBOUNCE_MS: u64 = 120;
+
+pub fn scoped_engine(
+    state: &BrowserState,
+    profile: &ProfileId,
+    scope: Option<&SearchScope>,
+) -> Option<SearchEngine> {
+    let id = scope?.engine_id.as_ref()?;
+
+    state
+        .search_engines(profile)
+        .into_iter()
+        .find(|e| &e.id == id)
+}
 
 pub fn discover_providers(
     host: &dyn UiHost,
@@ -34,6 +48,10 @@ pub fn window_profile(state: &BrowserState, window: &WindowId) -> ProfileId {
         .window(window.as_str())
         .map(|w| w.profile_id.clone())
         .unwrap_or_else(|| state.last_active_profile())
+}
+
+pub fn window_search_engine(state: &BrowserState, window: &WindowId) -> SearchEngine {
+    state.default_search_engine(&window_profile(state, window))
 }
 
 pub struct RemoteAsk {

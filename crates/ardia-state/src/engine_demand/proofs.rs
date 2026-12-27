@@ -1,30 +1,80 @@
 use super::*;
 
 #[derive(Clone, Copy)]
+enum Shows {
+    Shell,
+    Web(PageEngine),
+    Pdf {
+        view: TabView,
+        at_request: bool,
+        moving: bool,
+        request: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy)]
 struct Page {
-    content: PageContent,
+    shows: Shows,
     awake: bool,
 }
 
 impl Page {
     fn any() -> Self {
-        let content = match kani::any::<u8>() % 3 {
-            0 => PageContent::Native,
-            1 => PageContent::Web(PageEngine::Webkit),
-            _ => PageContent::Web(PageEngine::Chromium),
+        let shows = match kani::any::<u8>() % 4 {
+            0 => Shows::Shell,
+            1 => Shows::Web(PageEngine::Webkit),
+            2 => Shows::Web(PageEngine::Chromium),
+            _ => Shows::Pdf {
+                view: TabView {
+                    shown: kani::any(),
+                    native_pdf: kani::any(),
+                    committed: kani::any(),
+                },
+                at_request: kani::any(),
+                moving: kani::any(),
+                request: kani::any(),
+            },
         };
         Self {
-            content,
+            shows,
             awake: kani::any(),
+        }
+    }
+
+    fn content(self) -> PageContent {
+        match self.shows {
+            Shows::Shell => PageContent::Native,
+            Shows::Web(engine) => PageContent::Web(engine),
+            Shows::Pdf {
+                view,
+                at_request,
+                moving,
+                request,
+            } => {
+                if pdf_needs_no_engine(view, at_request, moving, request) {
+                    PageContent::Native
+                } else {
+                    PageContent::Web(PageEngine::Chromium)
+                }
+            }
         }
     }
 
     fn runs_in_chromium(self, webkit: bool) -> bool {
         self.awake
-            && match self.content {
-                PageContent::Native => false,
-                PageContent::Web(PageEngine::Webkit) => !webkit,
-                PageContent::Web(PageEngine::Chromium) => true,
+            && match self.shows {
+                Shows::Shell => false,
+                Shows::Web(PageEngine::Webkit) => !webkit,
+                Shows::Web(PageEngine::Chromium) => true,
+                Shows::Pdf {
+                    view,
+                    at_request,
+                    moving,
+                    request,
+                } => {
+                    let unseen = view.committed.is_none() || view.committed != request;
+                    !view.native_pdf || moving || (!at_request && unseen)
+                }
             }
     }
 }
@@ -36,7 +86,11 @@ fn any_pages() -> [Page; 3] {
 fn demand(pages: [Page; 3], webkit: bool) -> ProfileEngineDemand {
     let mut demand = ProfileEngineDemand::default();
     for page in pages {
-        demand = demand.with(EngineRequirement::of_page(page.content, page.awake, webkit));
+        demand = demand.with(EngineRequirement::of_page(
+            page.content(),
+            page.awake,
+            webkit,
+        ));
     }
     demand
 }
@@ -78,7 +132,7 @@ fn closing_or_sleeping_every_chromium_page_makes_the_engine_evictable() {
             if kani::any() {
                 page.awake = false;
             } else {
-                page.content = PageContent::Native;
+                page.shows = Shows::Shell;
             }
         }
     }

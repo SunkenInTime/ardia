@@ -312,6 +312,8 @@ pub struct Bridge {
     pub(crate) profile_load_waiters: HashMap<ProfileId, Vec<crate::installed_apps::Deferred>>,
     pub next_profile_wait: u64,
     pub profile_generations: HashMap<ProfileId, u64>,
+    pub(crate) search_engine_reads:
+        HashMap<ProfileId, crate::extensions::changes::search_engines::Reads>,
     pub stale_profile_recoveries: HashMap<ProfileId, u32>,
     pub recovering_stale_folders: HashSet<String>,
     pub profile_failures: HashMap<ProfileId, u32>,
@@ -332,6 +334,7 @@ pub struct Bridge {
     pub(crate) little_page_downloads:
         HashMap<EngineTabId, crate::little_downloads::LittlePageDownloads>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
+    pub(crate) web_app_links: HashMap<EngineTabId, WindowId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
@@ -369,6 +372,7 @@ pub struct Bridge {
     pub(crate) chromium_groups: crate::chromium_groups::ChromiumGroups,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub profile_switch_refocus: HashMap<WindowId, (ProfileId, TabId)>,
+    pub(crate) swipe_tail: crate::reconcile::swipe_tail::SwipeTail,
     pub default_page_zoom: HashMap<(EngineProfileId, u64), u64>,
     pub followed_page_zoom: Option<u64>,
     pub tab_icons: HashMap<TabId, TabIcon>,
@@ -421,6 +425,7 @@ pub struct Bridge {
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
     pub gpui_requested: HashSet<WindowId>,
     pub(crate) placed_windows: HashSet<WindowId>,
+    pub(crate) exact_places: HashMap<WindowId, Option<u64>>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,

@@ -24,7 +24,7 @@ LINT_ONLY = (
 CLIPPY_ONLY = ("clippy.toml",)
 CHECKS_SCRIPTS = (
     "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
-    "scripts/lib/current-copy.sh", "scripts/agent/deadline",
+    "scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh", "scripts/agent/deadline",
 )
 MAC_BUNDLE_ONLY = ("scripts/release/gpui-premain-dylibs.mjs",)
 GPUI_INPUTS = (
@@ -43,7 +43,7 @@ GPUI_INPUTS = (
     "engine/patches/build/chromium-originals/resources/*", "engine/patches/build/chromium-originals/*/resources/*",
     ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", "scripts/gpui-checks.sh",
-    "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh",
+    "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh", "scripts/lib/rust-format.sh",
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",
@@ -122,6 +122,9 @@ MAC_BUNDLE = (
     "crates/*.icns", "engine/chromium/*.icns",
     "engine/*/resources/*", *MAC_SOURCES,
 )
+ENGINE_SMOKE_INPUTS = (
+    "crates/ardia-engine-ipc/*", "crates/ardia-engine/*", "crates/ardia-platform/src/process*", "engine/*",
+)
 BACKENDS = {"linux": {"gpui_linux"}, "windows": {"gpui_windows"}, "macos": {"gpui_macos", "gpui_apple"}}
 MOBILE_ONLY = frozenset({"ardia-mobile", "ardia-mobile-store", "ardia-uniffi-bindgen"})
 MOBILE_ONLY_PATHS = ("crates/ardia-mobile/*", "crates/ardia-mobile-store/*", "crates/ardia-uniffi-bindgen/*")
@@ -141,13 +144,14 @@ MACOS_FILESYSTEM_CRATES = frozenset({
     "ardia-app", "ardia-fs", "ardia-import-readers", "ardia-profile", "ardia-sync", "ardia-ui",
 })
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
+DIFF_BATCH = 200
 LINUX_SHARDS = 8
 APP_ONLY_SHARDS = 6
-BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
+BRACE_TOKEN = re.compile(r'''\{|\}|"|'|/[*/]|br#*"|r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
 CFG_TOKEN = re.compile(r'\w+|"(?:[^"\\]|\\.)*"|[(),=]')
-MODULE = re.compile(r"\bmod\s+(\w+)\s*([;{])")
-INCLUDED_SOURCE = re.compile(r'\binclude!\s*\(\s*"([^"]+\.rs)"\s*\)')
+MODULE = re.compile(r"mod(?<!\wmod)\s+(\w+)\s*([;{])")
+INCLUDED_SOURCE = re.compile(r'include!(?<!\winclude!)\s*\(\s*"([^"]+\.rs)"\s*\)')
 INNER_CFG = re.compile(r"#!\[cfg\(([^\]]+)\)\]")
 LEADING_INNER_ATTRS = re.compile(r"\A(?:\s*#!\[[^\]]+\])*")
 OUTER_CFG = re.compile(r"#\[cfg\(([^\]]+)\)\]")
@@ -836,6 +840,22 @@ def brace_end(text, open_pos):
     return length
 
 
+def diff_hunks(base, paths):
+    def diff(batch):
+        return subprocess.check_output(
+            ["git", "diff", "--no-renames", "--no-color", "-U0", base, "HEAD", "--", *batch], cwd=ROOT,
+        ).decode("utf-8", "replace")
+
+    hunks = {}
+    for start in range(0, len(paths), DIFF_BATCH):
+        for section in re.split(r"^diff --git ", diff(paths[start:start + DIFF_BATCH]), flags=re.MULTILINE)[1:]:
+            header = section.partition("\n")[0]
+            path = header[(len(header) + 5) // 2:]
+            if header == f"a/{path} b/{path}":
+                hunks[path] = HUNK.findall(section)
+    return {path: hunks[path] if path in hunks else HUNK.findall(diff([path])) for path in paths}
+
+
 def code_analysis(base, paths):
     paths = [path for path in paths if not platform_path(path) and matches(path, ("*.rs", "*Cargo.toml"))]
     if not paths:
@@ -877,11 +897,7 @@ def code_analysis(base, paths):
         allowed = build_platforms(builds, prefer_production=prefer_production)
         return set(allowed) if allowed and allowed != ALL_OS else set()
 
-    for path in paths:
-        diff = subprocess.check_output(
-            ["git", "diff", "--no-renames", "--no-color", "-U0", base, "HEAD", "--", path], cwd=ROOT,
-        )
-        hunks = HUNK.findall(diff.decode("utf-8", "replace"))
+    for path, hunks in diff_hunks(base, paths).items():
         platforms = set()
         tested = set()
         for side, revision in ((0, base), (2, "HEAD")):
@@ -993,6 +1009,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None, 
     workspace_names = {pkg["name"] for pkg in packages.values()}
     ignored_paths = MOBILE_ONLY_PATHS + PLANNER_ONLY
     rust_source = any(path.endswith(".rs") and not matches(path, FORMATTED_ELSEWHERE) for path in paths)
+    engine_smoke = any(matches(path, ENGINE_SMOKE_INPUTS) and not path.endswith(".md") for path in paths)
     paths = [path for path in paths if not matches(path, ignored_paths) and is_gpui_input(packages, path)]
     active_paths = set(paths)
     changes = {path: platforms for path, platforms in (changes or {}).items() if path in active_paths}
@@ -1152,6 +1169,7 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None, 
         "full": workspace,
         "run_lint": run_lint,
         "run_linux_clippy": run_linux_clippy,
+        "run_engine_smoke": workspace or engine_smoke,
         "run_linux_portable": linux,
         "run_linux_os": linux_os,
         "linux_visual": "ardia-ui" in linux_names,
@@ -1195,7 +1213,7 @@ def package_rules(platform, *, push=True):
     if platform == "linux":
         build += (
             "packages/ardiacore/prebuilt-engines-linux*.tsv", "packages/ardiacore/scripts/fetch-engine.sh",
-            "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh",
+            "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh", "scripts/lib/git-fetch",
             "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh",
         )
         if push:

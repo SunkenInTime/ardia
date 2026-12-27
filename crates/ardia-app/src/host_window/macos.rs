@@ -276,6 +276,10 @@ pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<
     })
 }
 
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, _: &WindowId) -> bool {
+    coordinator.platform_focus_window().is_none() && crate::main_thread::mac::app_active()
+}
+
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {
     MainThreadMarker::new()?;
     unsafe {
@@ -343,7 +347,7 @@ pub fn corner_sample(window: &gpui::Window) -> Option<CornerSample> {
 }
 
 pub fn request_hidden_frame(window: &mut gpui::Window) {
-    window.redraw_this_turn();
+    window.serve_frame_this_turn();
 }
 
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {

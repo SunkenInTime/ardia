@@ -2223,7 +2223,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     any other instead of waiting for an opener to save it.
 - **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
   help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
-  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  adds a registry (`ardia_app_windows`) that `ac_desktop_extension_windows.cc`, shared with the Windows host, turns on
+  at start.
   - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
     first, and the active tab is the one on screen.
   - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls
@@ -2231,7 +2232,8 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     window events in Firefox's order.
   - `tabs.move`, `windows.create`, `windows.update` (`focused`, `state`) and `windows.remove` come back to the app
     as request events. Each call answers once a snapshot lists its id in `done`, except `windows.remove`, which is
-    never listed there and answers once its window leaves the registry. A request the app refuses fails with the
+    never listed there and answers once extensions have been told that the window's last tab and then the window are
+    gone. A page that takes longer than the 3 s doesn't turn that into an error. A request the app refuses fails with the
     app's `extensionRequestFailed` message; one that gets no answer fails after 3 s.
   - `windows.create` answers once the tabs it opened have an engine tab, so the answer lists them. A tab that never
     gets one, or a window that never gets the focus or the state asked for, holds the answer for 2 s, and then it lists
@@ -2240,7 +2242,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   - A window's bounds match stock Chromium: its place on the screen and its size, in DIPs. The host asks the X server
     on X11. Wayland tells no app where its window is, so there it is always at 0,0, and the size comes with the
     app's snapshot, about 100 ms after a resize. `windows.onBoundsChanged` isn't sent.
-  - Bounds requests are refused. `tabs.update({active: true})` doesn't yet switch the app's tab.
+  - Bounds requests are refused. `tabs.update({active: true})` switches the app's tab (`chromium-extension-tab-activation.patch`, shared with Windows).
   - A host without the `ArdiaShell.extensionWindows` capability gets no new traffic. Protocol: `spec/engine/api.md`.
 - **Install prompts.** These are never auto-accepted. They show in the window of the tab that asked and end with that
   tab. Nothing installs without Add Extension. Popups size between 25×25 and 800×600, within the window.

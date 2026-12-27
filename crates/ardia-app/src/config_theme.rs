@@ -109,11 +109,12 @@ pub struct ConfigTheme {
     data_dir: Option<PathBuf>,
     config_dir: PathBuf,
     cli_dir: Option<PathBuf>,
+    hooks_dirs: Vec<PathBuf>,
     on_change: Box<dyn Fn() + Send + Sync>,
     shown: Mutex<Shown>,
     reconciling: Mutex<()>,
     watch: Mutex<Watch>,
-    watched: Mutex<Vec<String>>,
+    watched: Mutex<watching::Watched>,
     #[cfg(test)]
     meanwhile: Mutex<Option<watching::Meanwhile>>,
     problems_hook: Mutex<Option<ProblemsHook>>,
@@ -135,11 +136,12 @@ impl ConfigTheme {
         ConfigTheme {
             config_dir,
             cli_dir: None,
+            hooks_dirs: Vec::new(),
             on_change: Box::new(on_change),
             shown: Mutex::new(Shown::default()),
             reconciling: Mutex::new(()),
             watch: Mutex::new(Watch::default()),
-            watched: Mutex::new(Vec::new()),
+            watched: Mutex::new(watching::Watched::default()),
             #[cfg(test)]
             meanwhile: Mutex::new(None),
             problems_hook: Mutex::new(None),
@@ -152,6 +154,11 @@ impl ConfigTheme {
 
     fn with_command_line_dir(mut self, dir: Option<PathBuf>) -> Self {
         self.cli_dir = dir;
+        self
+    }
+
+    fn with_hooks_dirs(mut self, dirs: Vec<PathBuf>) -> Self {
+        self.hooks_dirs = dirs;
         self
     }
 
@@ -337,6 +344,7 @@ impl ConfigTheme {
                     shown.problems = problems.clone();
                 }
                 drop(shown);
+                self.follow_links(&ThemeName::Own, used);
                 self.tell_problems(&problems);
                 return false;
             };
@@ -502,6 +510,10 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         coordinator.config.data_dir.as_deref(),
     )
     .filter(|_| !coordinator.config.scratch);
+    let hooks_dirs =
+        crate::plugins::folders::hooks_folders(&config_dir, coordinator.config.data_dir.as_deref())
+            .filter(|_| !coordinator.config.scratch)
+            .collect();
     let theme = ConfigTheme::new(config_dir, move || {
         if let Some(c) = signal.upgrade() {
             c.theme_stale();
@@ -509,6 +521,7 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
         }
     })
     .with_command_line_dir(command_line_dir)
+    .with_hooks_dirs(hooks_dirs)
     .with_data_dir(coordinator.config.data_dir.clone());
     let theme = Arc::new(theme);
     let sizer: Weak<AppCoordinator> = Arc::downgrade(coordinator);

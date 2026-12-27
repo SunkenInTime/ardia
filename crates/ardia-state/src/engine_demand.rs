@@ -29,6 +29,7 @@ pub enum PageContent {
 pub struct TabView {
     pub shown: bool,
     pub native_pdf: bool,
+    pub committed: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,7 +53,20 @@ pub fn shell_draws(url: &str) -> bool {
         )
 }
 
-fn content_of(state: &BrowserState, tab: &Tab, native_pdf: bool) -> PageContent {
+const fn pdf_needs_no_engine(
+    view: TabView,
+    at_request: bool,
+    moving: bool,
+    request: Option<u64>,
+) -> bool {
+    let arrived = match (view.committed, request) {
+        (Some(committed), Some(request)) => committed == request,
+        _ => false,
+    };
+    view.native_pdf && !moving && (at_request || arrived)
+}
+
+fn content_of(state: &BrowserState, tab: &Tab, view: TabView) -> PageContent {
     if tab.live.new_tab_home == Some(NewTabHome::WaitingForExtension) {
         return PageContent::Web(PageEngine::Chromium);
     }
@@ -62,14 +76,17 @@ fn content_of(state: &BrowserState, tab: &Tab, native_pdf: bool) -> PageContent 
     if drawn(asked) && drawn(&tab.url) {
         return PageContent::Native;
     }
+    let moving = tab.live.loading || pending.is_some_and(|next| next != tab.url);
+    if !needs_chromium(&tab.url)
+        && pdf_needs_no_engine(view, asked == tab.url, moving, tab.page.navigation_seq())
+    {
+        return PageContent::Native;
+    }
     if [asked, tab.url.as_str()]
         .into_iter()
         .any(|url| needs_chromium(url) && !drawn(url))
     {
         return PageContent::Web(PageEngine::Chromium);
-    }
-    if native_pdf && asked == tab.url && pending.is_none_or(|next| next == tab.url) {
-        return PageContent::Native;
     }
     if drawn(asked) {
         let mut committed = tab.clone();
@@ -106,14 +123,23 @@ impl EngineRequirement {
         view: TabView,
     ) -> Self {
         Self::of_page(
-            content_of(state, tab, view.native_pdf),
+            content_of(state, tab, view),
             is_awake(tab, view.shown),
             os.webkit_engine_option(),
         )
     }
 
-    pub fn of_surface(settings: &Settings, os: PlatformCapabilities, url: &str) -> Self {
-        let content = if shell_draws(url) {
+    pub fn of_surface(
+        settings: &Settings,
+        os: PlatformCapabilities,
+        url: &str,
+        native_section: impl Fn(&str) -> bool,
+    ) -> Self {
+        let in_settings = matches!(
+            app_url_route(url),
+            Some(AppRoute::Settings(Some(section))) if native_section(&section)
+        );
+        let content = if in_settings || shell_draws(url) {
             PageContent::Native
         } else if needs_chromium(url) {
             PageContent::Web(PageEngine::Chromium)

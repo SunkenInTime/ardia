@@ -47,7 +47,7 @@ pub(crate) fn chrome(kinds: &[&str]) -> ImportPlan {
     )
 }
 
-fn begin(app: &AppCoordinator, plan: &ImportPlan) -> u64 {
+pub(super) fn begin(app: &AppCoordinator, plan: &ImportPlan) -> u64 {
     app.begin_import(
         &plan.source_name,
         stages_for(&ImportRequest {
@@ -80,7 +80,7 @@ pub(crate) fn apply_counted(
     }
 }
 
-fn settle(app: &AppCoordinator) {
+pub(super) fn settle(app: &AppCoordinator) {
     for _ in 0..80 {
         app.pump();
         app.poll_parked();
@@ -92,7 +92,7 @@ pub(crate) fn stage(app: &AppCoordinator, key: &str) -> ardia_ui::host_data::Imp
     app.import_progress().unwrap().stage(key).cloned().unwrap()
 }
 
-fn history_rows(rows: usize) -> ReadProfile {
+pub(super) fn history_rows(rows: usize) -> ReadProfile {
     ReadProfile {
         history: Some(Ok((0..rows)
             .map(|n| HistoryEntry {

@@ -32,6 +32,14 @@ pub fn bring_little_window_here(window: crate::types::NativeWindowHandle) {
     unsafe { ffi::ardia_bridge_bring_little_window_here(window.0) };
 }
 
+pub fn show_in_front_with_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_show_in_front_with_keyboard(window.0) };
+}
+
+pub fn give_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_give_keyboard(window.0) };
+}
+
 pub fn close_foreign_window(window: crate::types::NativeWindowHandle) -> bool {
     unsafe { ffi::ardia_bridge_close_foreign_window(window.0) }
 }

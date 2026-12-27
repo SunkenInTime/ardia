@@ -1927,6 +1927,41 @@ fn sync_status_probing_and_checklist_persistence() {
 }
 
 #[test]
+fn an_extensions_suggestions_are_asked_for_without_cookies() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        engine.set_service_handler("ac_search_suggest", |_, _| {
+            Ok(json!({ "status": 200, "body": "[\"a\", []]" }))
+        });
+    });
+    let queued = h.attach_queue();
+    let profile = h.app.store().snapshot().last_active_profile();
+    let added = serde_json::from_value(json!({
+        "profile": profile.as_str(), "extensionId": "ext", "extensionName": "Ext", "name": "Ext",
+        "keyword": "ex", "url": "https://ext.example/?q=%s",
+        "suggestUrl": "https://ext.example/suggest?q=%s", "isDefault": true
+    }))
+    .expect("an extension's engine");
+    let engines = ardia_state::omnibox::all_engines(&[], &[added], "");
+    let built_in = engines.iter().find(|e| e.id == "google").expect("google");
+    let added = engines
+        .iter()
+        .find(|e| e.extension.is_some())
+        .expect("added");
+    for engine in [built_in, added] {
+        let request = engine.suggest_request("a").expect("a request");
+        let reply = h.app.search_suggestions(profile.clone(), request);
+        poll_queue(&queued, None, 2);
+        assert!(futures::executor::block_on(reply).is_ok());
+    }
+    let asked: Vec<_> = h
+        .service_calls("ac_search_suggest")
+        .iter()
+        .map(|call| call["cookies"].clone())
+        .collect();
+    assert_eq!(asked, [json!(true), json!(false)]);
+}
+
+#[test]
 fn dropped_suggestions_stop_and_devtools_notifies_page_layout() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         engine.set_service_handler("ac_search_suggest", |_, _| {
@@ -2345,4 +2380,200 @@ fn a_privacy_grant_at_runtime_reaches_the_settings_extension_list() {
         json!({"id": "icloud", "apis": ["storage", "privacy"]}),
     );
     h.pump_until(|app| apis(app) == Some(json!(["storage", "privacy"])));
+}
+
+fn finder_record(profile: &ProfileId) -> Value {
+    json!({
+        "profile": profile.as_str(), "extensionId": "aaa", "extensionName": "Finder",
+        "name": "Finder", "keyword": "find", "url": "https://find.example/?q=%s",
+        "isDefault": true,
+    })
+}
+
+fn finder_listing() -> Value {
+    json!({ "engines": [
+        { "name": "Google", "keyword": "google.com", "url": "https://google.com/?q=%s" },
+        { "name": "Finder", "keyword": "find", "url": "https://find.example/?q=%s", "default": true,
+          "extension": { "id": "aaa", "name": "Finder" } },
+    ] })
+}
+
+fn profiles_with_extension_engines(app: &AppCoordinator) -> Vec<String> {
+    app.store()
+        .snapshot()
+        .settings
+        .extension_search_engines
+        .iter()
+        .map(|e| e.profile.clone())
+        .collect()
+}
+
+#[test]
+fn a_search_engine_saved_for_a_removed_extension_is_forgotten_after_launch() {
+    let personal = ProfileId::default_profile();
+    let unknown = ProfileId::new("");
+    forgets_saved_engines_after_launch("staleengine", &[&personal, &unknown]);
+    forgets_saved_engines_after_launch("unknownprofileengine", &[&unknown]);
+}
+
+fn forgets_saved_engines_after_launch(name: &str, profiles: &[&ProfileId]) {
+    let store = fresh_store(name);
+    let records: Vec<Value> = profiles.iter().map(|id| finder_record(id)).collect();
+    store
+        .dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("extensionSearchEngines", json!(records)),
+            from_sync: false,
+        })
+        .unwrap();
+    let engine = Arc::new(MockBrowserEngine::started());
+    let shared: Arc<dyn BrowserEngine> = engine.clone();
+    let app = AppCoordinator::new(Arc::new(store), shared, CoordinatorConfig::default());
+    app.start();
+    app.pump();
+    let h = Harness { engine, app };
+    let saved: Vec<&str> = profiles.iter().map(|id| id.as_str()).collect();
+    assert_eq!(profiles_with_extension_engines(&h.app), saved);
+
+    h.pump_until(|app| profiles_with_extension_engines(app).is_empty());
+}
+
+#[test]
+fn extension_search_engines_follow_each_profiles_own_extensions() {
+    type Listings = std::collections::HashMap<String, Option<Value>>;
+    let listings: Arc<Mutex<Listings>> = Arc::default();
+    let answers = listings.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |dir, _| {
+            match answers.lock().get(dir) {
+                Some(Some(listing)) => Ok(listing.clone()),
+                Some(None) => Err(ardia_engine::EngineError::MissingService("engines".into())),
+                None => Ok(json!({ "engines": [] })),
+            }
+        });
+    });
+    let personal = ProfileId::default_profile();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .unwrap();
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: h.window(),
+            profile: work.clone(),
+        })
+        .unwrap();
+    h.app.pump();
+    let [personal_dir, work_dir] =
+        [&personal, &work].map(|p| h.app.service_profile_dir(p).unwrap());
+    let change = |dir: &str, listing: Option<Value>| {
+        listings.lock().insert(dir.to_owned(), listing);
+        h.engine.emit(EngineEvent::Service(ServiceEvent {
+            topic: "extensions.changed".into(),
+            profile: Some(dir.to_owned()),
+            off_the_record: false,
+            payload: json!({}),
+        }));
+        h.app.pump();
+    };
+
+    change(&work_dir, Some(finder_listing()));
+    h.pump_until(|app| profiles_with_extension_engines(app) == [work.as_str()]);
+    let state = h.app.store().snapshot();
+    assert_eq!(state.default_search_engine(&work).name, "Finder");
+    assert_eq!(state.default_search_engine(&personal).id, "google");
+
+    change(&personal_dir, Some(finder_listing()));
+    h.pump_until(|app| profiles_with_extension_engines(app) == [work.as_str(), personal.as_str()]);
+
+    let reads = h.service_calls("ac_search_engines_list").len();
+    change(&work_dir, None);
+    h.pump_until(|_| h.service_calls("ac_search_engines_list").len() > reads);
+    h.app.pump();
+    assert_eq!(profiles_with_extension_engines(&h.app).len(), 2);
+
+    change(&work_dir, Some(json!({ "engines": [] })));
+    h.pump_until(|app| profiles_with_extension_engines(app) == [personal.as_str()]);
+}
+
+#[test]
+fn a_late_search_engine_reply_never_replaces_a_newer_one() {
+    let listing = Arc::new(Mutex::new(finder_listing()));
+    let answer = listing.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |_, _| {
+            Ok(answer.lock().clone())
+        });
+    });
+    h.pump_until(|app| profiles_with_extension_engines(app).len() == 1);
+    h.engine.gate().hold_services(&["ac_search_engines_list"]);
+    let ask_again = |waiting: usize| {
+        h.emit_service("extensions.changed", json!({}));
+        h.pump_until(|_| h.engine.gate().held().len() == waiting);
+    };
+
+    ask_again(1);
+    *listing.lock() = json!({ "engines": [] });
+    ask_again(2);
+    let held = h.engine.gate().held();
+    assert!(h.engine.gate().release(held[1].id));
+    h.pump_until(|app| profiles_with_extension_engines(app).is_empty());
+    assert!(h.engine.gate().release(held[0].id));
+    for _ in 0..8 {
+        h.app.poll_parked();
+        h.app.pump();
+    }
+
+    assert!(profiles_with_extension_engines(&h.app).is_empty());
+}
+
+#[test]
+fn a_reply_from_before_an_extension_was_removed_is_never_saved_after_it() {
+    let listing = Arc::new(Mutex::new(json!({ "engines": [] })));
+    let answer = listing.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |_, _| {
+            Ok(answer.lock().clone())
+        });
+    });
+    let reads = || h.service_calls("ac_search_engines_list").len();
+    h.pump_until(|_| reads() == 1);
+    h.app.pump();
+    h.engine.gate().hold_services(&["ac_search_engines_list"]);
+    *listing.lock() = finder_listing();
+    h.emit_service("extensions.changed", json!({}));
+    h.pump_until(|_| h.engine.gate().held().len() == 1);
+
+    *listing.lock() = json!({ "engines": [] });
+    h.emit_service("extensions.changed", json!({}));
+    let before_the_removal = h.engine.gate().held()[0].id;
+    assert!(h.engine.gate().release(before_the_removal));
+    for _ in 0..8 {
+        h.app.poll_parked();
+        h.app.pump();
+        assert!(profiles_with_extension_engines(&h.app).is_empty());
+    }
+}
+
+#[test]
+fn a_failed_read_is_tried_again_without_another_extension_change() {
+    let failures = Arc::new(Mutex::new(0));
+    let failed = failures.clone();
+    let h = Harness::new(CoordinatorConfig::default(), move |engine| {
+        engine.set_service_handler("ac_search_engines_list", move |_, _| {
+            let mut failed = failed.lock();
+            *failed += 1;
+            if *failed == 1 {
+                return Err(ardia_engine::EngineError::MissingService("engines".into()));
+            }
+            Ok(finder_listing())
+        });
+    });
+    h.pump_until(|app| profiles_with_extension_engines(app).len() == 1);
+    assert_eq!(*failures.lock(), 2);
 }

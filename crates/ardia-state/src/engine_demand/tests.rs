@@ -42,11 +42,8 @@ const CHROMIUM_ONLY: [&str; 11] = [
     "https://chromewebstore.google.com/detail/x",
 ];
 
-const WEB: [&str; 3] = [
-    SITE,
-    "file:///tmp/report.pdf",
-    "https://site.example/paper.pdf",
-];
+const PDF: &str = "https://site.example/paper.pdf";
+const WEB: [&str; 3] = [SITE, "file:///tmp/report.pdf", PDF];
 
 fn on(platform: Platform) -> PlatformCapabilities {
     PlatformCapabilities::for_os(platform)
@@ -101,7 +98,11 @@ fn every_case(url: &str, mut check: impl FnMut(&Case, EngineRequirement)) {
                 for os in Platform::ALL {
                     for shown in [false, true] {
                         for native_pdf in [false, true] {
-                            let view = TabView { shown, native_pdf };
+                            let view = TabView {
+                                shown,
+                                native_pdf,
+                                committed: tab.page.navigation_seq(),
+                            };
                             let case = Case {
                                 os,
                                 mode,
@@ -166,7 +167,11 @@ fn a_surface_outside_the_tabs_is_judged_by_its_address() {
     for &mode in EngineMode::ALL {
         settings.engine_mode = mode;
         for os in Platform::ALL {
-            let needs = |url| EngineRequirement::of_surface(&settings, on(os), url);
+            let needs = |url| {
+                EngineRequirement::of_surface(&settings, on(os), url, |section| {
+                    section.eq_ignore_ascii_case("general")
+                })
+            };
             for url in DRAWN_BY_THE_SHELL {
                 assert_eq!(needs(url), EngineRequirement::None, "{url}");
             }
@@ -180,6 +185,36 @@ fn a_surface_outside_the_tabs_is_judged_by_its_address() {
                 EngineRequirement::Chromium
             };
             assert_eq!(needs(SITE), expected);
+        }
+    }
+}
+
+#[test]
+fn a_settings_section_needs_nothing_only_when_the_caller_draws_it() {
+    let settings = Settings::default();
+    for os in Platform::ALL {
+        let needs = |url, drawn: &[&str]| {
+            EngineRequirement::of_surface(&settings, on(os), url, |section| {
+                drawn.contains(&section.to_lowercase().as_str())
+            })
+        };
+        for url in [
+            "ardia://settings/general",
+            "ardia://settings/General/",
+            "ardia://settings/general?from=menu#top",
+        ] {
+            assert_eq!(needs(url, &["general"]), EngineRequirement::None, "{url}");
+            assert_eq!(needs(url, &[]), EngineRequirement::Chromium, "{url}");
+        }
+        assert_eq!(
+            needs("ardia://settings/cookies", &["general"]),
+            EngineRequirement::Chromium
+        );
+        for url in CHROMIUM_ONLY {
+            if url != "ardia://settings/cookies" {
+                let all = EngineRequirement::of_surface(&settings, on(os), url, |_| true);
+                assert_eq!(all, EngineRequirement::Chromium, "{url}");
+            }
         }
     }
 }
@@ -227,15 +262,97 @@ fn a_native_pdf_stops_counting_once_its_tab_goes_somewhere_else() {
     let view = TabView {
         shown: true,
         native_pdf: true,
+        ..TabView::default()
     };
     let need = |tab: &Tab| EngineRequirement::of_tab(&fresh(), on(Platform::Linux), tab, view);
-    let mut tab = tab_at("https://site.example/paper.pdf");
+    let mut tab = tab_at(PDF);
+    assert_eq!(need(&tab), EngineRequirement::None);
+    tab.page = TabPage::LOADED;
+    tab.live.loading = true;
+    assert_eq!(need(&tab), EngineRequirement::Chromium);
+    tab.live.loading = false;
     assert_eq!(need(&tab), EngineRequirement::None);
     tab.page.request(SITE);
     tab.live.navigation = Some(SITE.to_owned());
     assert_eq!(need(&tab), EngineRequirement::Chromium);
     tab.live.navigation = None;
     assert_eq!(need(&tab), EngineRequirement::Chromium);
+}
+
+#[test]
+fn a_native_pdf_reached_from_another_page_needs_nothing_once_its_request_commits() {
+    let ids = IdGen::with_launch("engine-demand-pdf");
+    for typed in [
+        SITE,
+        HISTORY,
+        BLANK,
+        FLAGS,
+        "https://chromewebstore.google.com/",
+    ] {
+        let mut state = fresh();
+        let open = Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some(SITE.into()),
+            frame: None,
+        };
+        let window = state.apply(open, 2, &ids).expect("a window").window;
+        let window = window.expect("its id");
+        let id = state.active_tab(window.as_str()).expect("a tab").id.clone();
+        let go = |state: &mut BrowserState, url: &str| {
+            let action = Action::Navigate {
+                tab: id.clone(),
+                input: url.to_owned(),
+            };
+            state.apply(action, 3, &ids).expect("a navigation");
+        };
+        let report = |state: &mut BrowserState, url: Option<&str>, loading: bool| {
+            let action = Action::UpdatePage {
+                tab: id.clone(),
+                update: PageUpdate {
+                    url: url.map(str::to_owned),
+                    loading: Some(loading),
+                    ..PageUpdate::default()
+                },
+            };
+            state.apply(action, 4, &ids).expect("a page update");
+        };
+        let need = |state: &BrowserState, committed: Option<u64>| {
+            let view = TabView {
+                shown: true,
+                native_pdf: true,
+                committed,
+            };
+            EngineRequirement::of_tab(state, on(Platform::Linux), &state.tabs[&id], view)
+        };
+
+        go(&mut state, typed);
+        report(&mut state, Some(PDF), false);
+        let arrived = state.tabs[&id].page.navigation_seq();
+        assert!(arrived.is_some(), "{typed}");
+        assert_eq!(need(&state, None), EngineRequirement::Chromium, "{typed}");
+        assert_eq!(need(&state, arrived), EngineRequirement::None, "{typed}");
+
+        report(&mut state, None, true);
+        assert_eq!(need(&state, arrived), EngineRequirement::Chromium);
+        report(&mut state, None, false);
+        assert_eq!(need(&state, arrived), EngineRequirement::None);
+
+        report(&mut state, Some("view-source:https://site.example/"), false);
+        assert_eq!(need(&state, arrived), EngineRequirement::Chromium);
+        report(&mut state, Some(PDF), false);
+        assert_eq!(need(&state, arrived), EngineRequirement::None);
+
+        go(&mut state, SITE);
+        assert_eq!(need(&state, arrived), EngineRequirement::Chromium);
+        report(&mut state, Some(PDF), false);
+        assert_eq!(state.tabs[&id].live.navigation, None);
+        assert_eq!(
+            need(&state, arrived),
+            EngineRequirement::Chromium,
+            "a late report of the PDF doesn't finish the next request"
+        );
+    }
 }
 
 #[test]
@@ -359,7 +476,7 @@ impl Walk {
             let demand =
                 ProfileEngineDemand::of_tabs(state, on(os), state.tabs.values(), |tab| TabView {
                     shown: active == Some(&tab.id),
-                    native_pdf: false,
+                    ..TabView::default()
                 });
             let wanted = self.wants_chromium(state, os);
             let expected = match (wanted, *running) {

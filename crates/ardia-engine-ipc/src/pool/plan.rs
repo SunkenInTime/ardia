@@ -34,6 +34,7 @@ pub(super) enum PlanInput {
     Use(ProfileKey),
     Release(ProfileKey),
     Demand(ProfileKey),
+    Failed(EngineLease),
     Stopped(EngineLease),
     Shutdown,
 }
@@ -89,7 +90,7 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn apply(&mut self, slots: &mut [Slot], now_ms: u64, input: PlanInput) {
-        use PlanInput::{Demand, Release, Shutdown, Stopped, Use};
+        use PlanInput::{Demand, Failed, Release, Shutdown, Stopped, Use};
         self.closing |= input == Shutdown;
         for slot in slots {
             match input {
@@ -102,9 +103,12 @@ impl Plan {
                 Demand(key) if slot.key == key => {
                     slot.wanted = slot.in_use && !self.closing && !slot.is_live();
                 }
+                Failed(lease) if slot.phase == Phase::Live(lease) => {
+                    slot.phase = Phase::Stopping(lease);
+                }
                 Stopped(lease) if slot.lease() == Some(lease) => slot.phase = Phase::Cold,
                 Shutdown => slot.wanted = false,
-                Use(_) | Release(_) | Demand(_) | Stopped(_) => {}
+                Use(_) | Release(_) | Demand(_) | Failed(_) | Stopped(_) => {}
             }
         }
     }

@@ -77,11 +77,23 @@ nonisolated struct DesignTokenGuardTests {
     #expect(offenders.isEmpty, "Unexpected raw color literals in: \(offenders.joined(separator: ", "))")
   }
 
-  @Test func `an alert with a default button drops the Space's tint`() throws {
-    let marked = try Self.sourceFiles().filter { $0.text.contains(".keyboardShortcut(.defaultAction)") }
-    #expect(!marked.isEmpty)
-    let tinted = marked.filter { !$0.text.contains(".tint(nil)") }.map(\.relativePath)
-    #expect(tinted.isEmpty, "iOS draws the default button blue and its text in the tint: \(tinted.joined(separator: ", "))")
+  static let ownDialogPattern = #"(?<!\$0)\.(?:alert|confirmationDialog)\((?!message:|let )"#
+
+  @Test func `every dialog drops the Space's colour`() throws {
+    let files = try Self.sourceFiles()
+    let own = try Self.matchCounts(Self.ownDialogPattern, in: files)
+    #expect(own.isEmpty, "Put the dialog in .asks { $0.alert(…) }, or its buttons take the Space's colour and get hard to read: \(own.keys.sorted().joined(separator: ", "))")
+    #expect(files.filter { $0.text.contains(".asks {") }.count >= 12)
+  }
+
+  @Test func `the dialog check finds a dialog outside asks`() throws {
+    let found = try Self.matchCounts(Self.ownDialogPattern, in: [
+      ("Plain.swift", "    content\n      .alert(\"Delete?\", isPresented: $shown) {}"),
+      ("Sheet.swift", "    .confirmationDialog(\"Delete?\", isPresented: $shown) {}"),
+      ("Asks.swift", "    .asks {\n      $0.alert(\"Delete?\", isPresented: $shown) {}\n    }"),
+      ("Kind.swift", "    case .alert(let message): ask(.alert(message: message))"),
+    ])
+    #expect(Set(found.keys) == ["Plain.swift", "Sheet.swift"])
   }
 
   @Test func `no hardcoded token corner radii outside ArdiaDesign`() throws {

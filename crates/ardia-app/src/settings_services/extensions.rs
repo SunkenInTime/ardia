@@ -11,8 +11,7 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         let source = profile_filter.map(engine_profile_of_folder);
         let known = {
-            let mut bridge = self.bridge.lock();
-            let services = &mut bridge.settings_services;
+            let services = &self.bridge.lock().settings_services;
             let known: HashSet<_> = services
                 .values
                 .keys()
@@ -27,15 +26,6 @@ impl AppCoordinator {
                 })
                 .cloned()
                 .collect();
-            for query in &known {
-                if let SettingsQuery::Extensions(profile) = query {
-                    let generation = services
-                        .extension_generations
-                        .entry(profile.clone())
-                        .or_default();
-                    *generation = generation.wrapping_add(1);
-                }
-            }
             known
         };
         self.refetch_settings_queries(known);

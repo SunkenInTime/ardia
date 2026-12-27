@@ -94,6 +94,8 @@ pub(crate) mod session_end;
 pub(crate) mod setup_driver;
 #[path = "../shell/linux.rs"]
 pub(crate) mod shell_backend;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[cfg(test)]
 #[path = "../spawn/linux_tests.rs"]
 mod spawn_tests;

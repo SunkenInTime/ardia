@@ -91,7 +91,7 @@ impl AppCoordinator {
         };
         if !state.settings.command_bar_history
             || listed.is_incognito()
-            || !starts_a_typed_watch(url, &state.search_engines())
+            || !starts_a_typed_watch(url, &state.search_engines(&listed.profile_id))
         {
             return;
         }

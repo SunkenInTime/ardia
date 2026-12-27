@@ -1743,6 +1743,239 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    static LOSES_KEPT_PAGES: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    static OWN_DECISION: std::sync::OnceLock<objc2::runtime::Imp> = std::sync::OnceLock::new();
+
+    unsafe extern "C-unwind" fn decide_after_losing_kept_pages(
+        page: *mut AnyObject,
+        name: objc2::runtime::Sel,
+        web: *mut AnyObject,
+        action: *mut AnyObject,
+        preferences: *mut AnyObject,
+        handler: *mut AnyObject,
+    ) {
+        type Decide = unsafe extern "C-unwind" fn(
+            *mut AnyObject,
+            objc2::runtime::Sel,
+            *mut AnyObject,
+            *mut AnyObject,
+            *mut AnyObject,
+            *mut AnyObject,
+        );
+        let own = OWN_DECISION.get().expect("the page's own decision");
+        let own: Decide = unsafe { std::mem::transmute(*own) };
+        if !LOSES_KEPT_PAGES.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            return unsafe { own(page, name, web, action, preferences, handler) };
+        }
+        let handler: Retained<AnyObject> = unsafe { msg_send![handler, copy] };
+        let kept = [page, web, action, preferences]
+            .map(|one| unsafe { Retained::retain(one) }.expect("an argument of the decision"));
+        let decide: block2::RcBlock<dyn Fn()> = block2::RcBlock::new(move || {
+            let [page, web, action, preferences] =
+                kept.each_ref().map(|one| Retained::as_ptr(one).cast_mut());
+            let handler = Retained::as_ptr(&handler).cast_mut();
+            unsafe { own(page, name, web, action, preferences, handler) };
+        });
+        unsafe {
+            let setup: Retained<AnyObject> = msg_send![web, configuration];
+            let store: Retained<AnyObject> = msg_send![&*setup, websiteDataStore];
+            let all: Retained<AnyObject> =
+                msg_send![class!(WKWebsiteDataStore), allWebsiteDataTypes];
+            let ever: Retained<AnyObject> = msg_send![class!(NSDate), distantPast];
+            let _: () = msg_send![
+                &*store,
+                removeDataOfTypes: &*all,
+                modifiedSince: &*ever,
+                completionHandler: &*decide
+            ];
+        }
+    }
+
+    fn lose_kept_pages_at_the_next_decision() {
+        OWN_DECISION.get_or_init(|| {
+            let class = AnyClass::get(c"ArdiaGpuiWebKitPage").expect("the page class");
+            let decide =
+                objc2::sel!(webView:decidePolicyForNavigationAction:preferences:decisionHandler:);
+            let method = class.instance_method(decide).expect("the decision");
+            let own = method.implementation();
+            let ours: objc2::runtime::Imp =
+                unsafe { std::mem::transmute(decide_after_losing_kept_pages as *const ()) };
+            unsafe { method.set_implementation(ours) };
+            own
+        });
+        LOSES_KEPT_PAGES.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn a_history_step_shows_its_page_after_webkit_lost_the_copy_it_kept(run: &mut Run, base: &str) {
+        type StepBy = fn(&TabId, &WKWebView);
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-lost-step");
+        let (first, second) = ("/strict", "/theme");
+        let opened = page::open(spec(&tab, format!("{base}{first}"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let arrives = |path: &str, go: &dyn Fn()| {
+            let before = page::document_count(&tab);
+            go();
+            wait(60, || {
+                page::document_count(&tab) > before && settled_on(path)
+            })
+        };
+        let ready = opened
+            && window.is_some()
+            && wait(60, || settled_on(first))
+            && arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+        let steps: [(&str, bool, StepBy); 6] = [
+            ("Back", false, |tab, _| page::go_back(tab)),
+            ("Forward", true, |tab, _| page::go_forward(tab)),
+            ("a swipe back", false, |_, web| {
+                let _: Option<Retained<AnyObject>> = unsafe { msg_send![web, goBack] };
+            }),
+            ("a swipe forward", true, |_, web| {
+                let _: Option<Retained<AnyObject>> = unsafe { msg_send![web, goForward] };
+            }),
+            ("a page's own step back", false, |tab, _| {
+                page::evaluate(tab, "history.back()", Box::new(|_| {}));
+            }),
+            ("a page's own step forward", true, |tab, _| {
+                page::evaluate(tab, "history.forward()", Box::new(|_| {}));
+            }),
+        ];
+        let mut placed = ready;
+        for (name, forward, step) in steps {
+            let path = if forward { second } else { first };
+            let web = page::web_of(&tab).expect("an open page");
+            let target = history_entry(&web, if forward { 1 } else { -1 });
+            page::forget_lost_step_waits_for_test();
+            lose_kept_pages_at_the_next_decision();
+            let came = placed && arrives(path, &|| step(&tab, &web));
+            let lost = page::saw_lost_step_for_test();
+            let entry = history_entry(&web, 0);
+            placed = came
+                && lost
+                && target.is_some()
+                && entry.as_ref().map(Retained::as_ptr) == target.as_ref().map(Retained::as_ptr);
+            if !placed {
+                eprintln!("{name}: lost={lost}, came={came}, {}", load_state(&tab));
+            }
+            run.check(
+                &format!("{name} shows its page after WebKit lost the copy it kept"),
+                placed,
+            );
+        }
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
+    }
+
+    fn a_lost_history_step_is_not_repeated_after_stop(run: &mut Run, base: &str) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-lost-step-stopped");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let first = opened && window.is_some() && wait(60, || settled_on("/strict"));
+        page::load(&tab, &format!("{base}/theme"));
+        let ready = first && wait(60, || settled_on("/theme"));
+        let shown = page::document_count(&tab);
+        page::forget_lost_step_waits_for_test();
+        page::hold_lost_step_waits_for_test();
+        lose_kept_pages_at_the_next_decision();
+        page::go_back(&tab);
+        let stuck = ready && wait(60, page::saw_lost_step_for_test);
+        page::stop(&tab);
+        page::end_lost_step_waits_for_test();
+        pump(Duration::from_secs(2));
+        let stayed = page::document_count(&tab) == shown;
+        if !stuck || !stayed {
+            eprintln!("after Stop: stuck={stuck}, {}", load_state(&tab));
+        }
+        run.check("a lost step isn't repeated after Stop", stuck && stayed);
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
+    }
+
+    fn after_stop_on_a_lost_step_back_and_forward_count_from_the_page_shown(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-lost-step-left");
+        let paths = ["/strict", "/theme", "/again", "/third"];
+        let opened = page::open(spec(&tab, format!("{base}{}", paths[0]), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let arrives = |path: &str, go: &dyn Fn()| {
+            let before = page::document_count(&tab);
+            go();
+            wait(60, || {
+                page::document_count(&tab) > before && settled_on(path)
+            })
+        };
+        let mut ready = opened && window.is_some() && wait(60, || settled_on(paths[0]));
+        for path in &paths[1..] {
+            ready &= arrives(path, &|| page::load(&tab, &format!("{base}{path}")));
+        }
+        ready &= arrives(paths[2], &|| page::go_back(&tab));
+        let back: fn(&TabId) = page::go_back;
+        let forward: fn(&TabId) = page::go_forward;
+        for (name, there, next, lands) in [
+            ("Back, then Back", 1, back, 1),
+            ("Back, then Forward", 1, forward, 3),
+            ("Forward, then Back", 3, back, 1),
+            ("Forward, then Forward", 3, forward, 3),
+        ] {
+            let (step, home) = if there == 1 {
+                (back, forward)
+            } else {
+                (forward, back)
+            };
+            ready &= arrives(paths[there], &|| step(&tab));
+            ready &= arrives(paths[2], &|| home(&tab));
+            page::forget_lost_step_waits_for_test();
+            page::hold_lost_step_waits_for_test();
+            lose_kept_pages_at_the_next_decision();
+            step(&tab);
+            let stuck = ready && wait(60, page::saw_lost_step_for_test);
+            page::stop(&tab);
+            page::end_lost_step_waits_for_test();
+            let web = page::web_of(&tab).expect("an open page");
+            let offered = page::can_go_back(&web) && page::can_go_forward(&web);
+            let ended = settled_on(paths[2]);
+            let landed = arrives(paths[lands], &|| next(&tab));
+            if !(stuck && ended && offered && landed) {
+                eprintln!(
+                    "{name}: stuck={stuck}, ended={ended}, offered={offered}, {}",
+                    load_state(&tab)
+                );
+            }
+            run.check(&format!("Stop ends a lost step: {name}"), stuck && ended);
+            run.check(
+                &format!("after that Stop, the next step counts from the page shown: {name}"),
+                stuck && offered && landed,
+            );
+            let home = if lands == 1 { forward } else { back };
+            ready &= landed && arrives(paths[2], &|| home(&tab));
+        }
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
+    }
+
     fn a_history_step_over_a_running_load_keeps_its_place(
         run: &mut Run,
         base: &str,
@@ -3390,6 +3623,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_history_step_over_a_running_load_keeps_its_place(base, server),
+        a_history_step_shows_its_page_after_webkit_lost_the_copy_it_kept(base),
+        a_lost_history_step_is_not_repeated_after_stop(base),
+        after_stop_on_a_lost_step_back_and_forward_count_from_the_page_shown(base),
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
         webkit_switch_frame_follows_native_visibility(base),
         worker_opener_follows_native_visibility(base),

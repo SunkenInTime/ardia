@@ -92,6 +92,7 @@ pub(crate) mod gesture_forwarding;
 mod gesture_present;
 pub(crate) mod hosted;
 pub(crate) mod key_appearance;
+pub(crate) mod keyboard_holder;
 pub(crate) mod layout_writes;
 use layout_writes::Writer;
 mod debug_stall;
@@ -732,7 +733,7 @@ unsafe fn apply_simple_fullscreen_plan(
         // Changing the style mask makes AppKit resign the window's key status and
         // first responder, so keyboard input stops reaching the editor. Re-make the
         // window key and restore the GPUI view as first responder.
-        let _: () = msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+        keyboard_holder::show_in_front_with_keyboard(&*native_window.cast::<NSWindow>());
         let _: Bool = msg_send![native_window, makeFirstResponder: native_view];
     }
 }
@@ -2329,8 +2330,7 @@ impl MacWindow {
             }
 
             if focus && show && host_window.is_none() {
-                let _: () =
-                    msg_send![native_window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                keyboard_holder::show_in_front_with_keyboard(&*native_window.cast::<NSWindow>());
             } else if show && host_window.is_none() {
                 let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
             }
@@ -3000,8 +3000,7 @@ impl PlatformWindow for MacWindow {
                 if_window_not_closed(closed, || unsafe {
                     let _: () = msg_send![window, moveTabToNewWindow: ptr::null_mut::<AnyObject>()];
                     if !check.load(Ordering::Acquire) {
-                        let _: () =
-                            msg_send![window, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
+                        keyboard_holder::show_in_front_with_keyboard(&*window.cast::<NSWindow>());
                     }
                 });
             })
@@ -3308,20 +3307,23 @@ impl PlatformWindow for MacWindow {
                         unsafe { msg_send![class!(NSApplication), sharedApplication] };
                     let app_active: Bool = unsafe { msg_send![app, isActive] };
                     let ordered_index: NSInteger = unsafe { msg_send![window, orderedIndex] };
-                    if activation_is_redundant(
-                        app_active.as_bool(),
-                        window.isKeyWindow(),
-                        window.isVisible(),
-                        window.isMiniaturized(),
-                        ordered_index,
-                    ) {
+                    let blocked = keyboard_holder::a_question_blocks_the_app(window);
+                    if !blocked
+                        && activation_is_redundant(
+                            app_active.as_bool(),
+                            window.isKeyWindow(),
+                            window.isVisible(),
+                            window.isMiniaturized(),
+                            ordered_index,
+                        )
+                    {
                         return;
                     }
                     if !window.isVisible() {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
                     }
-                    window.makeKeyAndOrderFront(None);
+                    keyboard_holder::show_in_front_with_keyboard(window);
                 }
             })
             .detach();

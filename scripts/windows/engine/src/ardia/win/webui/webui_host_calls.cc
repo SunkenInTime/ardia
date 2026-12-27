@@ -504,7 +504,7 @@ void ShellHostView::Invoke(const std::string& method,
   if (method == "ArdiaShell.shellPainted") {
     if (!painted_) {
       painted_ = true;
-      MarkStartSettled();
+      MarkStartSettledOnWorker();
       Note("shell painted in window " + config_.window_id);
     }
     return std::move(done).Run(true, base::Value());

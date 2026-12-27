@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -28,6 +29,8 @@ class ShallowEngineTests(unittest.TestCase):
         scripts = source / 'scripts/linux'
         scripts.mkdir(parents=True)
         shutil.copy2(HERE / 'fetch-engine.sh', scripts)
+        (source / 'scripts/lib').mkdir()
+        shutil.copy2(HERE.parent / 'lib/git-fetch', source / 'scripts/lib')
         (scripts / 'runtime_files.py').write_text("""
 import os, sys
 with open(os.environ['LOG'], 'a') as log:
@@ -131,6 +134,21 @@ exec "$@"
 
     def test_shallow_retry_stops_at_first_match(self):
         self.check_depths(['--deepen=32'] * 2)
+
+    def test_waits_while_another_git_holds_the_shallow_lock(self):
+        (self.repo / 'attempted').touch()
+        lock = self.repo / '.git/shallow.lock'
+        lock.touch()
+        refused = subprocess.run(['git', 'fetch', '--deepen=1'], cwd=self.repo, capture_output=True, text=True)
+        self.assertIn('shallow.lock', refused.stderr)
+        done = threading.Timer(2, lock.unlink)
+        done.start()
+        self.addCleanup(done.cancel)
+        result = self.fetch('--nearest', '--deepen')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), str(self.cached))
+        self.assertIn('waiting for it', result.stderr)
+        self.assertNotIn('attempt 1 of 2', result.stderr)
 
     def test_missing_history_escalates_to_full(self):
         self.check_depths(['--deepen=32'] * 2 + ['--deepen=200', '--unshallow'], WAIT_FULL='1')

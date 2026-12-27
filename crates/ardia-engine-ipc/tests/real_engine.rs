@@ -9,8 +9,10 @@ use ardia_engine_ipc::{
 };
 
 const ENGINE: &str = "ARDIA_ENGINE_UNDER_TEST";
+const ENGINE_ARGS: &str = "ARDIA_ENGINE_UNDER_TEST_ARGS";
 const DEADLINE: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_millis(5);
+const SHUTDOWN_GRACE_MS: u64 = 20_000;
 
 struct Profile(PathBuf);
 
@@ -89,6 +91,10 @@ fn the_shell_drives_the_built_engine() {
     profile.push(data.0.join("Chromium"));
     let mut launch = EngineLaunch::new(PathBuf::from(program));
     launch.args = vec!["--ardia-out-of-process-engine".into(), profile];
+    let extra = std::env::var(ENGINE_ARGS).unwrap_or_default();
+    launch
+        .args
+        .extend(extra.split_whitespace().map(std::ffi::OsString::from));
     launch
         .envs
         .push(("ARDIA_DATA_DIR".into(), data.0.clone().into()));
@@ -102,6 +108,7 @@ fn the_shell_drives_the_built_engine() {
             supervisor: SupervisorConfig {
                 startup_timeout_ms: 45_000,
                 hang_timeout_ms: 60_000,
+                shutdown_grace_ms: SHUTDOWN_GRACE_MS,
                 max_consecutive_restarts: 0,
                 ..SupervisorConfig::default()
             },
@@ -141,9 +148,23 @@ fn the_shell_drives_the_built_engine() {
         wait_for(&mut client, &mut events, |event| *event == committed),
         "{events:?}"
     );
+    let closed = client.submit_command(Command::Close { tab: 1 });
+    assert!(closed.is_ok(), "{closed:?}");
+    let acknowledged = EngineEvent::CommandAck {
+        seq: closed.map_or(0, |seq| seq.0),
+    };
+    assert!(
+        wait_for(&mut client, &mut events, |event| *event == acknowledged),
+        "{events:?}"
+    );
     assert_eq!(host.total_restarts(), 0);
     let io_threads = host.io_threads();
+    let asked = Instant::now();
     host.shutdown();
+    assert!(
+        asked.elapsed() < Duration::from_millis(SHUTDOWN_GRACE_MS),
+        "the engine never quit when asked, so the host killed it"
+    );
     let begin = Instant::now();
     while io_threads.live() > 0 && begin.elapsed() < DEADLINE {
         thread::sleep(SETTLE);

@@ -38,7 +38,9 @@ constexpr net::NetworkTrafficAnnotationTag kSuggestAnnotation =
           "Asks the user's search engine for query completions while the user "
           "types in the address bar or command bar, as Chrome's omnibox does."
         trigger: "The user types a query with search suggestions turned on."
-        data: "The text typed so far, and the search engine's own cookies."
+        data:
+          "The text typed so far. Only a search engine built into Ardia also "
+          "gets its own cookies."
         destination: WEBSITE
       }
       policy {
@@ -52,7 +54,7 @@ class SuggestState : public ProfileState {
  public:
   explicit SuggestState(Profile* profile) : ProfileState(profile) {}
 
-  void Fetch(int id, const GURL& url, Reply reply) {
+  void Fetch(int id, const GURL& url, bool cookies, Reply reply) {
     Stop(id);
     while (pending_.size() >= kMaxSuggestsInFlight) {
       Stop(pending_.begin()->first);
@@ -61,6 +63,9 @@ class SuggestState : public ProfileState {
     request->url = url;
     request->method = "GET";
     request->redirect_mode = network::mojom::RedirectMode::kError;
+    request->credentials_mode =
+        cookies ? network::mojom::CredentialsMode::kInclude
+                : network::mojom::CredentialsMode::kOmitBug_775438_Workaround;
     request->load_flags = net::LOAD_DO_NOT_SAVE_COOKIES;
     request->site_for_cookies = net::SiteForCookies::FromUrl(url);
     Pending& pending = pending_[id];
@@ -134,7 +139,7 @@ AC_PROFILE_CALL(ac_search_suggest, ardia::OffTheRecord::kAllow) {
     return call.TakeReply().Error("a suggestion request needs an id");
   }
   ardia::StateFor<ardia::SuggestState>(call.profile())
-      .Fetch(id, url, call.TakeReply());
+      .Fetch(id, url, call.Bool("cookies"), call.TakeReply());
 }
 
 AC_PROFILE_CALL(ac_search_suggest_stop, ardia::OffTheRecord::kAllow) {

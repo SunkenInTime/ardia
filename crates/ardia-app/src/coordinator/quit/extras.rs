@@ -44,6 +44,11 @@ impl AppCoordinator {
                 if let Some(scripts) = scripts {
                     scripts.stop_for_quit(&mut stops);
                 }
+                let following = self.omnibox_cache.lock().take();
+                if let Some((changes, suggestions)) = following {
+                    drop(changes);
+                    stops.wait_for(suggestions);
+                }
                 let plugins_ended = self.retire_plugins_v3_by(deadline);
                 self.plugin_ui.disconnect();
                 let socket_ended = self.stop_control_socket_by(deadline);

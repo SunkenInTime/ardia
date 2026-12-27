@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,7 @@ copyFileSync(join(repo, "scripts", "ci", "gpui-tests.py"), join(tree, "scripts",
 copyFileSync(join(repo, "scripts", "gpui-checks.sh"), join(tree, "scripts", "gpui-checks.sh"));
 copyFileSync(join(repo, "scripts", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
+copyFileSync(join(repo, "scripts", "lib", "rust-format.sh"), join(tree, "scripts", "lib", "rust-format.sh"));
 copyFileSync(join(repo, "scripts", "agent", "deadline"), join(tree, "scripts", "agent", "deadline"));
 chmodSync(join(tree, "scripts", "gpui-checks.sh"), 0o755);
 chmodSync(join(tree, "scripts", "agent", "deadline"), 0o755);
@@ -87,11 +88,11 @@ function hostEnv() {
 }
 
 let runs = 0;
-function run(args, { os = "Darwin", metal = false, env = {} } = {}) {
+function run(args, { os = "Darwin", metal = false, env = {}, at = tree } = {}) {
   const log = join(root, `run-${++runs}.log`);
   writeFileSync(log, "");
-  const result = spawnSync(join(tree, "scripts", "gpui-checks.sh"), args, {
-    cwd: tree,
+  const result = spawnSync(join(at, "scripts", "gpui-checks.sh"), args, {
+    cwd: at,
     encoding: "utf8",
     env: {
       ...hostEnv(),
@@ -301,6 +302,24 @@ test("fmt checks every workspace member and every Rust file cargo fmt can't reac
   }
 });
 
+test("fmt works in a checkout whose path holds characters sed would read as syntax", () => {
+  for (const name of ["a|b", "a&b [c].*", "a\\1/é"]) {
+    const at = join(root, "odd", name);
+    cpSync(tree, at, { recursive: true });
+    const formatted = join(root, "formatted-odd.txt");
+    writeFileSync(formatted, `Formatting ${at}/crates/ardia-app/reached.rs\n`);
+    writeFileSync(join(at, "crates", "ardia-app", "reached.rs"), "drift\n");
+    for (const [text, status] of [["clean\n", 0], ["drift\n", 1]]) {
+      writeFileSync(join(at, "outside.rs"), text);
+      const result = run(["fmt"], { at, env: { FAKE_FORMATTED: formatted } });
+      const label = `${name}: ${result.stdout}${result.stderr}`;
+      assert.equal(result.status, status, label);
+      assert.deepEqual(result.calls.filter((line) => line.startsWith("rustfmt")), ["rustfmt --edition 2024 --check"], label);
+      assert.equal(result.stdout.includes(`Diff in ${at}/outside.rs:1:`), status === 1, label);
+    }
+  }
+});
+
 test("fmt reads file names as data, checks files a sparse checkout left out, and skips only the vendored PDF engine under extras", () => {
   const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
   const names = ["-dash.rs", "third_party/é.rs", "third_party/a|e id;&.rs", "extras/plugins/other/lib.rs", "apps/left-out.rs"];
@@ -342,7 +361,7 @@ test("a failed cargo metadata stops the run instead of building without the feat
   assert.deepEqual(result.cargo, []);
 });
 
-const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: hostEnv() });
+const realCargo = spawnSync("cargo", ["metadata", "--locked", "--offline", "--format-version", "1"], { cwd: repo, encoding: "utf8", maxBuffer: 1 << 28, env: { ...hostEnv(), RUSTUP_AUTO_INSTALL: "0" }, timeout: 60_000, killSignal: "SIGKILL" });
 const offlineWorkspace = realCargo.status === 0 ? false : "needs cargo and this workspace's dependencies already fetched";
 
 test("every flag the real workspace gets is one Cargo accepts, and it turns runtime_shaders on wherever gpui_apple builds", { skip: offlineWorkspace }, () => {

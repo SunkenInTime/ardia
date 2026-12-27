@@ -479,6 +479,18 @@ impl AppCoordinator {
             .retain(|_, state| matches!(state, HistoryLoadState::Carrying { .. }));
     }
 
+    pub(crate) fn reload_engine_history(&self, profile: &ProfileId) {
+        let mut bridge = self.bridge.lock();
+        if !matches!(
+            bridge.history_loaded.get(profile),
+            Some(HistoryLoadState::Carrying { .. })
+        ) {
+            bridge.history_loaded.remove(profile);
+        }
+        drop(bridge);
+        self.wake();
+    }
+
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
         for profile in state.profile_order.iter() {
@@ -567,6 +579,11 @@ impl AppCoordinator {
                     deleted.extend(urls.iter().copied().map(str::to_owned));
                 }
             }
+        }
+        if reload {
+            let engines = owners.iter().map(|profile| state.engine_profile(profile));
+            self.store
+                .commit_histories(|histories| engines.for_each(|engine| histories.wiped(engine)));
         }
         if urls.is_empty() {
             return;
@@ -793,6 +810,53 @@ mod tests {
     }
 
     #[test]
+    fn an_import_asks_for_the_history_again_from_every_load_state() {
+        let (app, profile, other) = history_app();
+        let ticket = Arc::new(());
+        let later = app.clock_now() + Duration::from_secs(5);
+        let states = [
+            (None, false),
+            (Some(HistoryLoadState::Pending(ticket.clone())), false),
+            (Some(HistoryLoadState::Ready), false),
+            (Some(HistoryLoadState::RetryAt(later)), false),
+            (
+                Some(HistoryLoadState::Carrying {
+                    ticket,
+                    deleted: HashSet::new(),
+                }),
+                true,
+            ),
+        ];
+        for (before, keeps_its_carry) in states {
+            {
+                let mut bridge = app.bridge.lock();
+                bridge.history_loaded.clear();
+                bridge
+                    .history_loaded
+                    .insert(other.clone(), HistoryLoadState::Ready);
+                if let Some(before) = before {
+                    bridge.history_loaded.insert(profile.clone(), before);
+                }
+            }
+            app.reload_engine_history(&profile);
+            let begun = HistoryLoad::begin(&app, &app.store.snapshot(), &profile);
+            assert_eq!(begun.is_none(), keeps_its_carry);
+            assert!(HistoryLoad::begin(&app, &app.store.snapshot(), &other).is_none());
+        }
+    }
+
+    #[test]
+    fn an_import_overtakes_a_history_load_that_asked_before_it() {
+        let (app, profile, _) = history_app();
+        let early = HistoryLoad::begin(&app, &app.store.snapshot(), &profile).unwrap();
+        app.reload_engine_history(&profile);
+        assert!(!early.current(&app));
+        let fresh = HistoryLoad::begin(&app, &app.store.snapshot(), &profile).unwrap();
+        early.finish(&app, Ok(ReplaceLibraryOutcome::Applied));
+        assert!(fresh.current(&app));
+    }
+
+    #[test]
     fn engine_deletions_publish_once_per_batch() {
         let (app, profile, _) = history_app();
         let load = HistoryLoad::begin(&app, &app.store.snapshot(), &profile).unwrap();
@@ -841,6 +905,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wipe_inside_chromium_leaves_nothing_to_save_for_the_next_launch() {
+        let (app, profile, _) = history_app();
+        let mut history = History::default();
+        history.record_visit("https://gone.example/", "", None, 10);
+        app.store
+            .commit_histories(|histories| histories.load(String::new(), Arc::new(history)));
+        app.engine_history_changed(&ServiceEvent {
+            topic: "history.changed".into(),
+            profile: Some("Default".into()),
+            off_the_record: false,
+            payload: json!({"changes":[{"kind":"deleted","all":true}]}),
+        });
+        let state = app.store.snapshot();
+        assert!(state.engine_profile(&profile).is_empty());
+        assert!(state.history.settled("").unwrap().is_empty());
+        assert!(!app.history_ready(&profile));
+    }
+
+    #[test]
     fn mixed_deletions_keep_other_profiles_and_invalidate_only_the_named_load() {
         let (app, profile, other) = history_app();
         let mut history = History::default();
@@ -870,7 +953,7 @@ mod tests {
             ]}),
         });
         let state = app.store.snapshot();
-        assert_eq!(app.store.revision() - revision, 1);
+        assert_eq!(app.store.revision() - revision, 2);
         assert!(!app.history_ready(&profile));
         assert!(app.history_ready(&other));
         assert_eq!(state.history_of(&other).unwrap().len(), 3);

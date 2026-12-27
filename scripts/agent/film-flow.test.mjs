@@ -70,6 +70,7 @@ const EXPECTED_SCENARIOS = [
   "group-merge",
   "peek",
   "split-view",
+  "profile-switch",
   "swipe-history",
   "page-overlays",
   "update-button",

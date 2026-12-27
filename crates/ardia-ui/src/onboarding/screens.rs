@@ -843,16 +843,18 @@ impl OnboardingWindowView {
 
     fn engine_section(&mut self, fcx: &flow::Context, cx: &mut Context<Self>) -> AnyElement {
         let ink = self.ink();
-        let current = self.flow.resolve_str("searchEngine", fcx);
+        let current = self.chosen_engine(fcx).id;
+        let profile = self.profile();
+        let controlled = self.state.controlling_search_extension(&profile).is_some();
         #[expect(
             clippy::needless_collect,
             reason = "the collect ends the borrow of self before the &mut self and cx calls below"
         )]
         let engines: Vec<_> = self
             .state
-            .search_engines()
+            .search_engines(&profile)
             .into_iter()
-            .filter(|e| copy::ENGINES.contains(&e.id.as_str()) || e.id == current)
+            .filter(|e| e.id == current || (!controlled && copy::ENGINES.contains(&e.id.as_str())))
             .collect();
         let dark = self.look.dark;
         let grid = parts::tile_grid()
@@ -1339,13 +1341,7 @@ impl OnboardingWindowView {
                 Vec::new(),
             ),
             QuestionId::Engine => {
-                let current = s("searchEngine");
-                let name = self
-                    .state
-                    .search_engines()
-                    .into_iter()
-                    .find(|e| e.id == current)
-                    .map_or_else(|| "your engine".to_owned(), |e| e.name);
+                let name = self.chosen_engine(&fcx).name;
                 (
                     flow::pick(flow, &["searchEngine"], &fcx),
                     vec![format!("Search with {name}")],

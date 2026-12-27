@@ -123,6 +123,7 @@ desktop=$exports/applications/$app.desktop
 test -f "$desktop" || fail "no exported $app.desktop"
 grep -q "^Exec=.*flatpak run .*--command=ardia .*$app @@u %U @@" "$desktop" || fail "the exported entry does not open links in $app: $(grep ^Exec= "$desktop")"
 grep -q "^MimeType=.*x-scheme-handler/https;" "$desktop" || fail "the exported entry does not take https links"
+grep -q "^MimeType=.*application/pdf;" "$desktop" || fail "the exported entry does not take PDFs"
 grep -q "^Icon=$app$" "$desktop" || fail "the exported entry has no $app icon"
 test -f "$exports/icons/hicolor/256x256/apps/$app.png" || fail "no exported icon"
 for window in little settings import; do

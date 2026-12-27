@@ -473,6 +473,7 @@ pub fn hosted_coordinator(
             }
             coordinator.after_first_windows(crate::auto_clean_up::start);
             owner_writes.run(&coordinator);
+            coordinator.start_omnibox_cache(config.chromium_data_dir());
             coordinator.start_plugins(&config.data_dir, config.scratch, plugins);
             coordinator.start_user_scripts(&config.data_dir);
             ipc::start_ipc(&config, &coordinator);
@@ -537,6 +538,7 @@ fn run_standalone(
     let plugins =
         crate::plugins::v3::Launch::preload(&coordinator, &config.data_dir, config.scratch);
     owner_writes.run(&coordinator);
+    coordinator.start_omnibox_cache(config.chromium_data_dir());
     engine.set_policy(Arc::new(AppPolicy::new(coordinator.weak(), Vec::new())));
     crate::telemetry::started(&coordinator);
     crate::auto_clean_up::start(&coordinator);

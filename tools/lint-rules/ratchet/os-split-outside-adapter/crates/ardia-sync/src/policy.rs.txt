@@ -1,0 +1,1 @@
+1 history: sync defaults per OS in one table

@@ -15,6 +15,7 @@ use ardia_mobile_sync::{
     FolderError, FsFolder, FsStore, Limits, LocalBrowsing, LocalFile, LocalStore, LocalTabRecord,
     LocalVisitRecord, MemoryFolder, MemoryStore, SyncEngine, SyncError, SyncFolder,
 };
+use ardia_sync_merge::clocks::Clocks;
 use ardia_sync_merge::scope::{ApplyRecords, parse_sync_file};
 use ardia_sync_merge::{
     Adapter, Clock, ExtractContext, Extraction, IndexMap, IndexSet, Listing, ScopeOptions,
@@ -58,9 +59,16 @@ fn counter_ids(prefix: char) -> IdSource {
     })
 }
 
+fn elapsed(now: i64) -> Clocks {
+    Clocks {
+        wall: now,
+        passed: now - START,
+    }
+}
+
 fn options(now: i64, prefix: char) -> EngineOptions {
     EngineOptions {
-        now: Arc::new(move || now),
+        clocks: Arc::new(move || elapsed(now)),
         file_ids: counter_ids(prefix),
         ..EngineOptions::default()
     }
@@ -1212,7 +1220,7 @@ fn a_trimmed_send_batch_is_journaled_before_it_goes_out_and_only_its_sends_count
             "file:///sync/",
             Arc::clone(&store) as Arc<dyn LocalStore>,
             EngineOptions {
-                now: Arc::new(move || now.load(Ordering::SeqCst)),
+                clocks: Arc::new(move || elapsed(now.load(Ordering::SeqCst))),
                 file_ids: counter_ids(prefix),
                 ..EngineOptions::default()
             },
@@ -1298,7 +1306,7 @@ impl TitledPhone {
         let at = Arc::clone(&clock);
         SyncEngine::prepare_fresh(store.as_ref(), device, &[]).unwrap();
         let options = EngineOptions {
-            now: Arc::new(move || at.load(Ordering::SeqCst)),
+            clocks: Arc::new(move || elapsed(at.load(Ordering::SeqCst))),
             file_ids: counter_ids('t'),
             ..EngineOptions::default()
         };

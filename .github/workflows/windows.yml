@@ -577,7 +577,8 @@ jobs:
           target: ${{ env.TARGET }}
           use_lld: "true"
           restore_times: "false"
-          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
+          fallback_artifact: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          fallback_workflow: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
       - &restore-windows-crates
         id: crates-cache
         if: env.PACKAGE_BUILD == 'true'
@@ -789,12 +790,12 @@ jobs:
       - &name-cache-copy
         name: Name main's copy of the Cargo cache unless a fresh one exists
         id: cache-copy
-        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && inputs.version == '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && github.ref == 'refs/heads/main' && (inputs.version == '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') || inputs.version != '' && github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/release.yml@', github.repository))) }}
         continue-on-error: true
         shell: bash
         env:
-          COPY: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-          WORKFLOW_PATH: .github/workflows/windows.yml
+          COPY: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          WORKFLOW_PATH: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
           MATCHED_KEY: ${{ steps.env.outputs.matched_key }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -806,12 +807,12 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-          path: ${{ runner.temp }}/windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          name: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          path: ${{ runner.temp }}/windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
           archive: false
           overwrite: true
           if-no-files-found: error
-          retention-days: 3
+          retention-days: ${{ inputs.version != '' && 7 || 3 }}
       - &save-windows-crates
         if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.crates-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1586,7 +1587,8 @@ jobs:
           target: aarch64-pc-windows-msvc
           use_lld: "true"
           restore_times: "false"
-          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
+          fallback_artifact: windows-${{ env.SLUG }}${{ inputs.version != '' && '-release' || '' }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          fallback_workflow: .github/workflows/${{ inputs.version != '' && 'release' || 'windows' }}.yml
       - *restore-windows-crates
       - *probe-windows-python
       - *windows-python

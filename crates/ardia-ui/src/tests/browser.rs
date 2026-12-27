@@ -19,7 +19,7 @@ use gpui::{
     Pixels, TestAppContext, Window, point, px,
 };
 
-use super::support::{Browser, OpenWindow, SteppedClock, handle_of};
+use super::support::{Browser, OpenWindow, SteppedClock, handle_of, profile_of};
 use crate::UiHost;
 use crate::host_data::HostTopics;
 use crate::mock::HostCall;
@@ -978,7 +978,10 @@ fn custom_site_search_tab_to_search_uses_site_url_while_keeping_google_default(
     assert!(!asks_in_scope);
     b.keys(cx, "enter");
     assert_eq!(b.active_tab().url, "https://prshv.com/search?q=test%20xyz");
-    assert_eq!(b.state().default_search_engine().id, "google");
+    assert_eq!(
+        b.state().default_search_engine(&profile_of(&b)).id,
+        "google"
+    );
 }
 
 #[gpui::test]

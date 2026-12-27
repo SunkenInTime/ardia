@@ -25,18 +25,18 @@ def forward(sig, frame=None):
         signal.setitimer(signal.ITIMER_REAL, max(args.k, 1e-6))
     try:
         os.killpg(child.pid, sig)
-    except ProcessLookupError:
-        pass
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 def expire(sig, frame):
     global timeout_status
     if terminating:
-        timeout_status = 137
-        forward(signal.SIGKILL)
-    else:
+        if forward(signal.SIGKILL):
+            timeout_status = 137
+    elif forward(stop) and timeout_status is None:
         timeout_status = 124
-        forward(stop)
 
 
 signal.signal(signal.SIGALRM, expire)

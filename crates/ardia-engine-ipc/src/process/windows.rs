@@ -5,8 +5,9 @@ use std::process::{Child, Command, Stdio};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 
 use super::EngineChannel;
@@ -47,7 +48,7 @@ pub fn engine_side_channel() -> io::Result<EngineChannel> {
 }
 
 impl Tree {
-    pub(super) fn signal(&self, child: &mut Child) -> io::Result<()> {
+    pub(super) fn signal(&self, child: &mut Child, _reaped: bool) -> io::Result<()> {
         let ended = if self.job.terminate() {
             Ok(())
         } else {
@@ -55,6 +56,10 @@ impl Tree {
         };
         self.gates.release_threads_waiting_for_the_engine();
         ended
+    }
+
+    pub(super) fn is_empty(&self, _leader: &Child) -> io::Result<bool> {
+        Ok(self.job.running()? == 0)
     }
 }
 
@@ -100,6 +105,24 @@ impl Job {
 
     fn terminate(&self) -> bool {
         unsafe { TerminateJobObject(self.handle, 1) != 0 }
+    }
+
+    fn running(&self) -> io::Result<u32> {
+        let mut counts = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let size = u32::try_from(std::mem::size_of_val(&counts)).map_err(io::Error::other)?;
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.handle,
+                JobObjectBasicAccountingInformation,
+                (&raw mut counts).cast(),
+                size,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(counts.ActiveProcesses)
     }
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { cacheOf, writeJson, pr, fixture } from "./ci-status-fixtures.mjs";
@@ -66,4 +66,77 @@ test("the pause comes from GitHub's own refusal, never from rate_limit, and last
   const ended = Date.now() / 1000;
   assert.equal(late.length, 2);
   for (const until of late) assert.ok(until >= started + 300 && until <= ended + 300, `pauses until ${until - started} s after the start`);
+});
+
+const DEBUG_OUTPUT = (body) => `* Request at 2026-12-27 15:24:35.623214 +0530 IST m=+0.012102876
+* Request to https://api.github.com/repos/example/repo/actions/runs
+> GET /repos/example/repo/actions/runs HTTP/1.1
+> Host: api.github.com
+> Accept: */*
+> Authorization: token ████████████████████
+> Content-Type: application/json; charset=utf-8
+> Time-Zone: Asia/Kolkata
+> User-Agent: GitHub CLI 2.106.1
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/2.0 403 Forbidden
+< Content-Type: application/json
+
+${JSON.stringify(body, null, 2)}
+
+* Request took 600.125µs
+`;
+
+function threePolls(t, { headers = [], message, body = { message } }, extra = {}) {
+  const { env, dir, run, calls } = fixture(t);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(dir, "debug"), DEBUG_OUTPUT(body));
+  writeFileSync(join(dir, "answer"), ["HTTP/2.0 403 Forbidden", ...headers, "", JSON.stringify(body)].join("\r\n"));
+  writeFileSync(join(dir, "error"), `gh: ${message}\n`);
+  writeFileSync(
+    join(bin, "gh"),
+    `#!/bin/bash
+echo "$*" >> "$FAKE_GH_LOG"
+case "\${GH_DEBUG-unset}:$DEBUG" in unset:true | unset:1 | unset:yes | unset:api) debug=1 ;; unset:* | :* | 0:* | false:* | no:*) debug= ;; *) debug=1 ;; esac
+[ -z "$debug" ] || cat "$FAKE_DIR/debug" >&2
+cat "$FAKE_DIR/answer"
+cat "$FAKE_DIR/error" >&2
+exit 1
+`,
+  );
+  chmodSync(join(bin, "gh"), 0o755);
+  for (let poll = 0; poll < 3; poll++) assert.equal(run(["--serve"], { AC_CI_ONCE: "1", PATH: `${bin}:${env.PATH}`, ...extra }).status, 0);
+  const { limited, errors } = JSON.parse(readFileSync(join(cacheOf(env), "status.json"), "utf8"));
+  return { limited, errors, requests: calls().filter((line) => line.startsWith("api ")).length };
+}
+
+const resetIn = (seconds) => Math.floor(Date.now() / 1000) + seconds;
+const spentHeaders = (reset) => ["X-Ratelimit-Remaining: 0", `X-Ratelimit-Reset: ${reset}`];
+
+test("a spent limit pauses both APIs after one refusal each, also when gh is asked for debug output", (t) => {
+  for (const debug of [{}, { GH_DEBUG: "api" }, { GH_DEBUG: "1" }, { GH_DEBUG: undefined, DEBUG: "api" }]) {
+    const reset = resetIn(240);
+    const primary = threePolls(t, { headers: spentHeaders(reset), message: "API rate limit exceeded for user ID 1. (HTTP 403)" }, debug);
+    assert.deepEqual({ limited: primary.limited, requests: primary.requests }, { limited: { graphql: reset, core: reset }, requests: 2 }, JSON.stringify(debug));
+    const secondary = threePolls(t, { message: "You have exceeded a secondary rate limit. (HTTP 403)" }, debug);
+    assert.deepEqual({ paused: Object.keys(secondary.limited).sort(), requests: secondary.requests }, { paused: ["core", "graphql"], requests: 2 }, JSON.stringify(debug));
+  }
+});
+
+test("GitHub's headers alone say that a limit is spent, whatever gh's error says", (t) => {
+  const reset = resetIn(240);
+  for (const message of ["Forbidden (HTTP 403)", `${"x".repeat(400)} API rate limit exceeded`]) {
+    const { limited, requests } = threePolls(t, { headers: spentHeaders(reset), message });
+    assert.deepEqual({ limited, requests }, { limited: { graphql: reset, core: reset }, requests: 2 });
+  }
+});
+
+test("a refusal for another reason pauses nothing, even when its body talks about a rate limit", (t) => {
+  const refused = { headers: ["X-Ratelimit-Remaining: 4000", `X-Ratelimit-Reset: ${resetIn(240)}`], message: "Resource not accessible (HTTP 403)", body: { message: "Resource not accessible", hint: "not the rate limit" } };
+  for (const debug of [{}, { GH_DEBUG: "api" }]) {
+    const { limited, errors, requests } = threePolls(t, refused, debug);
+    assert.deepEqual({ limited, requests }, { limited: {}, requests: 6 });
+    assert.match(errors[0], /^graphql: gh: Resource not accessible/, "the reader sees gh's own error, not its debug output");
+  }
 });

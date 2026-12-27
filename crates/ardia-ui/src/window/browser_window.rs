@@ -86,6 +86,7 @@ mod store_draw;
 mod swipes;
 mod switch_redraw;
 mod switcher_focus;
+mod theme_blend;
 mod toolbar_popovers;
 
 use frame_lists::ShownToasts;
@@ -247,6 +248,7 @@ pub struct BrowserWindowView {
     cover_turns: crate::window::page_full_screen::CoverTurns,
     uncover_tick: Option<Task<()>>,
     root_draw: Entity<()>,
+    theme_blend: theme_blend::ThemeBlend,
     #[cfg(test)]
     root_renders: u64,
     sidebar_pane: PaneSlot<SidebarSpec>,
@@ -580,6 +582,7 @@ impl BrowserWindowView {
                 .update(cx, |view, cx| view.request_close(window, cx))
                 .is_err()
         });
+        let theme_blend = theme_blend::ThemeBlend::new(window_id.as_str(), cx);
         let mut view = BrowserWindowView {
             host,
             asked_decorations: crate::window::client_frame::wanted_decorations(
@@ -676,6 +679,7 @@ impl BrowserWindowView {
             cover_turns: Default::default(),
             uncover_tick: None,
             root_draw: cx.new(|_| ()),
+            theme_blend,
             #[cfg(test)]
             root_renders: 0,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
@@ -2428,7 +2432,8 @@ impl BrowserWindowView {
         if !self.panel.is_open() {
             return;
         }
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let disposition = if alternate {
             crate::omnibox::Disposition::NewTab
         } else {
@@ -2494,7 +2499,8 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let url = resolve_input(&input, &engine.url);
         if self.open_native_app_url(&input, &url, window, cx) {
             return;
@@ -5603,10 +5609,8 @@ impl BrowserWindowView {
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
         let dock_moving = self.dock_moving(now);
-        if toolbar_gliding
-            || self.peek.running(now)
-            || crate::sidebar::pager::settling(self.window_id.as_str())
-        {
+        self.follow_theme_blend(&layout, strip_cover, window, cx);
+        if toolbar_gliding || self.peek.running(now) {
             window.request_interactive_frame();
         } else if fading
             || toast_motion
@@ -5820,11 +5824,9 @@ impl BrowserWindowView {
         };
         crate::window::chrome_look::note(self.gpui_window, &chrome);
         crate::sidebar::hover_card::run_pending_leave(self.window_id.as_str(), window, cx);
-        let backdrop_fallback = self.backdrop.fallback(window);
-        crate::sidebar::hover_card::note_painted_backdrop(
-            self.window_id.as_str(),
-            self.backdrop.panel_fallback(window),
-        );
+        let painted_backdrop =
+            self.theme_blend
+                .place(&mut self.backdrop, self.window_id.as_str(), window);
         if crate::window::hover_hold::note(&chrome) {
             crate::sidebar::hover_card::interrupt_now(self.window_id.as_str(), window, cx);
             crate::sidebar::strip_hover::interrupt_now(self.window_id.as_str());
@@ -6344,7 +6346,7 @@ impl BrowserWindowView {
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| view.pointer_exited = false))
-            .children(backdrop_fallback)
+            .children(painted_backdrop)
             .child(pointer_tracker(cx))
             .child(crate::sidebar::tab_switcher::press_catcher(
                 self.window_id.as_str(),

@@ -255,6 +255,9 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
             window: window?,
             profile,
             kind: NewBrowserKind::parse(&text(event, "kind")),
+            frame: event
+                .get("frame")
+                .and_then(|frame| serde_json::from_value(frame.clone()).ok()),
         },
         "tabInserted" => {
             let (window, tab) = in_window()?;
@@ -928,7 +931,20 @@ mod tests {
             Some(EngineEvent::WindowCreatedByEngine {
                 window: window(3),
                 profile: EngineProfileId::from_raw(1),
-                kind: NewBrowserKind::Popup
+                kind: NewBrowserKind::Popup,
+                frame: None
+            })
+        );
+        assert_eq!(
+            decoded(json!({
+                "event": "windowCreatedByEngine", "window": 3, "profile": 1, "kind": "normal",
+                "frame": { "x": -100.0, "y": 210.0, "width": 900.0, "height": 700.0 }
+            })),
+            Some(EngineEvent::WindowCreatedByEngine {
+                window: window(3),
+                profile: EngineProfileId::from_raw(1),
+                kind: NewBrowserKind::Normal,
+                frame: Some(Rect::new(-100.0, 210.0, 900.0, 700.0))
             })
         );
     }

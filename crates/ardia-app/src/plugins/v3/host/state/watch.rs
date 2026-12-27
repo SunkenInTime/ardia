@@ -10,7 +10,7 @@ struct StateSnapshot {
     window_order: Arc<Vec<WindowId>>,
     profile_order: Weak<Vec<ProfileId>>,
     settings: Weak<ardia_state::settings::Settings>,
-    history: Weak<ardia_state::state::HistoryMap>,
+    history: Weak<ardia_state::history::HistoryMap>,
     bookmarks: Weak<ardia_state::state::BookmarkMap>,
     downloads: Weak<ardia_state::downloads::DownloadList>,
     closed: Weak<ardia_state::closed::ClosedLists>,

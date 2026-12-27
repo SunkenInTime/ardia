@@ -13,7 +13,7 @@ pub fn put_back(scopes: &mut IndexMap<String, ScopeState>, saved: IndexMap<Strin
     for (name, state) in scopes {
         if let Some(replaced) = live.get_mut(name) {
             state.runtime.snapshot_wait = replaced.runtime.snapshot_wait.take();
-            state.runtime.clock = replaced.runtime.clock;
+            state.runtime.clock = state.runtime.clock.or(replaced.runtime.clock);
         }
     }
 }

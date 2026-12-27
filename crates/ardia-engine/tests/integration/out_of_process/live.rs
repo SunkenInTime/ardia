@@ -194,11 +194,12 @@ fn a_crash_brings_every_open_tab_back_in_the_next_engine() {
 
     engine.tab_command(closed, TabCommand::CloseNow).unwrap();
     let crashing = engine.open_tab(CRASH_URL).unwrap();
+    let queued = engine.open_tab("https://ardia.dev/queued").unwrap();
     events.clear();
     assert!(
         wait_until(|| {
             engine.poll(&mut events);
-            shown(&events).len() == 2
+            shown(&events).len() == 3
                 && surface(&engine, kept) == Some((EngineEpoch(2), (800, 600)))
         }),
         "the replacement engine never got the open tabs back: {events:?}"
@@ -208,8 +209,15 @@ fn a_crash_brings_every_open_tab_back_in_the_next_engine() {
         BTreeMap::from([
             (kept, "https://ardia.dev/kept".to_owned()),
             (crashing, CRASH_URL.to_owned()),
+            (queued, "https://ardia.dev/queued".to_owned()),
         ])
     );
+    let last = engine.open_tab("https://ardia.dev/last").unwrap();
+    assert!(wait_until(|| {
+        engine.poll(&mut events);
+        shown(&events).contains_key(&last)
+    }));
+    assert_eq!(events.len(), 4, "a tab loaded twice: {events:?}");
     assert_eq!(surface(&engine, closed), None);
 }
 

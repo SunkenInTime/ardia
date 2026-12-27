@@ -9,6 +9,7 @@ use list_folders::ListTabs;
 
 mod dedupe;
 mod list_folders;
+mod open_twins;
 mod own_pages;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -829,6 +830,7 @@ impl Tx<'_> {
         }
         let latest = by_profile(self.s);
         self.link_list_copies(&latest);
+        self.join_folders_to_their_pins();
     }
 
     pub(crate) fn unshare_tabs(&mut self, prev: &BrowserState) {

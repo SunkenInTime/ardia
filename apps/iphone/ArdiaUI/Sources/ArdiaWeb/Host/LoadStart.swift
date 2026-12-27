@@ -1,6 +1,6 @@
 import Foundation
 
-let progressBeforeLoadStarts = 0.1
+nonisolated let progressBeforeLoadStarts = 0.1
 
 struct LoadStart<Load: AnyObject> {
   private enum PageLoad { case none, expected, asked }

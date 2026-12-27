@@ -207,6 +207,7 @@ pub struct System {
     pub official_ai: bool,
     pub desktop: DesktopCapabilities,
     pub top_tabs: Option<bool>,
+    pub search_controlled: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -233,7 +234,8 @@ impl Row {
             self.control,
             Control::Cards(..)
                 | Control::Custom(
-                    Custom::SyncSection
+                    Custom::SecureDns
+                        | Custom::SyncSection
                         | Custom::ProfileBar
                         | Custom::ProfileColour
                         | Custom::Containers
@@ -361,10 +363,7 @@ impl Row {
             When::SharedDownloads => !settings.separate_download_folders,
             When::KeptSites => settings.memory_saver || settings.busy_tab_warnings,
             When::MemorySaver => settings.memory_saver,
-            When::ExtensionSearch => settings
-                .extension_search_engines
-                .iter()
-                .any(|e| e.is_default),
+            When::ExtensionSearch => system.search_controlled == Some(true),
             When::SeparateDownloads => settings.separate_download_folders,
             When::Calendar => system.calendar,
             When::TabHoverMenu => settings.show_tab_hover_menu,
@@ -738,6 +737,8 @@ pub const ROWS: &[Row] = &[
         .when(When::Updater, ""),
     row("general.version", General, "Updates", "Version", Control::Custom(C::Version))
         .keys("version update about check for updates now engine chromium license"),
+    row("general.secureDns", General, "Privacy", "Use secure DNS", Control::Custom(C::SecureDns))
+        .keys("dns over https doh custom dns provider encrypted cloudflare google quad9 nextdns"),
     row("general.shareDiagnostics", General, "Privacy", crate::settings::data::SHARING_TOGGLE, Control::Custom(C::ShareDiagnostics))
         .keys("telemetry analytics diagnostics crash share anonymous crash reports and usage stats"),
     row("general.crashDetails", General, "Privacy", "What's sent", Link(Act::Command(crate::settings::general_subpages::OPEN_CRASH_DETAILS)))
@@ -1518,6 +1519,19 @@ mod tests {
     }
 
     #[test]
+    fn secure_dns_search_finds_the_general_privacy_control() {
+        for term in ["secure dns", "dns over https", "doh", "custom dns", "quad9"] {
+            assert_eq!(
+                top_hit(term, &Settings::default()),
+                Some("general.secureDns"),
+                "{term}"
+            );
+        }
+        let dns = row("general.secureDns");
+        assert_eq!((dns.pane, dns.section), (Pane::General, "Privacy"));
+    }
+
+    #[test]
     fn hidden_helper_text_is_still_searchable() {
         for (id, query) in [
             ("tabs.balancedTopApps", "four"),
@@ -1721,11 +1735,13 @@ mod tests {
                 keep_on_top: true,
             },
             top_tabs: None,
+            search_controlled: None,
         }
     }
 
     fn linux_system() -> System {
         System {
+            default_browser: Some(false),
             app_icons: true,
             sync_on: true,
             updater: true,
@@ -1737,6 +1753,7 @@ mod tests {
 
     fn windows_system() -> System {
         System {
+            default_browser: Some(false),
             app_icons: true,
             sync_on: true,
             updater: true,
@@ -1889,11 +1906,29 @@ mod tests {
     }
 
     #[test]
+    fn default_browser_is_shown_and_found_only_when_another_browser_is_default() {
+        let settings = Settings::default();
+        let browser = row("general.defaultBrowser");
+        for mut system in [mac_system(), linux_system(), windows_system()] {
+            assert!(browser.shown_in(&settings, &system));
+            assert!(found_by_title(browser, &settings, &system));
+
+            system.default_browser = Some(true);
+            assert!(!browser.shown_in(&settings, &system));
+            assert!(!found_by_title(browser, &settings, &system));
+
+            system.default_browser = None;
+            assert!(!browser.available_in(&system));
+            assert!(!browser.shown_in(&settings, &system));
+            assert!(!found_by_title(browser, &settings, &system));
+        }
+    }
+
+    #[test]
     fn rows_for_mac_only_system_features_leave_linux_and_windows() {
         let settings = Settings::default();
         let mac = mac_system();
         for id in [
-            "general.defaultBrowser",
             "general.openAtLogin",
             "tabs.littleArdiaShortcutFromAnyApp",
             "tabs.tabReorderHaptics",

@@ -14,7 +14,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)engineWillShutDown;
 - (void)engineQuitCancelled;
 - (nullable ArdiaCoreWindow*)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile*)profile
-                                                        type:(NSString*)type;
+                                                        type:(NSString*)type
+                                                       frame:(NSRect)frame;
 - (void)engine:(ArdiaCoreEngine*)engine
     permissionRequest:(NSDictionary<NSString*, id>*)request
                   tab:(ArdiaCoreTab*)tab;

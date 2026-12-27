@@ -32,10 +32,12 @@ struct ReadingListView: View {
       guard !Task.isCancelled else { return }
       load = result
     }
-    .alert(Text(failedEdit?.failureTitle ?? ""), isPresented: failureShown, presenting: failedEdit) { _ in
-      Button("OK", role: .cancel) {}
-    } message: { _ in
-      Text("Your Reading List was reloaded to show what’s saved.")
+    .asks {
+      $0.alert(Text(failedEdit?.failureTitle ?? ""), isPresented: failureShown, presenting: failedEdit) { _ in
+        Button("OK", role: .cancel) {}
+      } message: { _ in
+        Text("Your Reading List was reloaded to show what’s saved.")
+      }
     }
   }
 

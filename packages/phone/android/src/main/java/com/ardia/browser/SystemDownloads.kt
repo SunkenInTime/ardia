@@ -32,7 +32,7 @@ sealed interface DownloadOutcome {
     val fileName: String
     val isPrivate: Boolean
 
-    data class Finished(override val fileName: String, val uri: Uri?, override val isPrivate: Boolean = false) : DownloadOutcome
+    data class Finished(override val fileName: String, val uri: Uri?, override val isPrivate: Boolean = false, val bytes: Long? = null) : DownloadOutcome
 
     data class Failed(override val fileName: String, val reason: DownloadFailure = DownloadFailure.Network, override val isPrivate: Boolean = false) : DownloadOutcome
 }
@@ -203,6 +203,7 @@ class SystemDownloads(
         val isLive = DownloadRules.liveCheckFor(download, sessions)
         var target: Uri? = null
         var name = requestedName
+        var bytes = 0L
         try {
             val pageMade = download.source != null || DataUrls.isData(download.url)
             val (finalUrl, response) = open(download, isLive, call)
@@ -230,7 +231,7 @@ class SystemDownloads(
                     return DownloadOutcome.Failed(name, DownloadFailure.Storage)
                 }
                 var lastReport = 0L
-                output.use {
+                bytes = output.use {
                     DownloadRules.copy(response.body, output, total, call, isLive, downloadsFolderSpace) { written ->
                         val now = System.nanoTime()
                         if (now - lastReport > REPORT_INTERVAL_NANOS) {
@@ -241,7 +242,7 @@ class SystemDownloads(
                 }
             }
             publishWhileLive(entry, target!!, isLive)
-            return DownloadOutcome.Finished(storedName(target!!) ?: name, target)
+            return DownloadOutcome.Finished(storedName(target!!) ?: name, target, bytes = bytes)
         } catch (error: DownloadRefused) {
             target?.let(::discard)
             return DownloadOutcome.Failed(name, error.failure)

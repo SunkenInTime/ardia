@@ -30,6 +30,8 @@ use crate::settings::panes::{self, Block};
 
 pub use crate::platform_copy::passwords_detail;
 
+pub mod search_engine;
+
 pub const COMMAND: &str = "settings:sub:";
 pub const OPEN: &str = "settings:sub:open:";
 pub const OPEN_PASSWORDS: &str = "settings:sub:open:passwords";
@@ -156,8 +158,19 @@ impl SubState {
     }
 
     pub(crate) fn open_editor(&mut self, sheet: Sheet) {
-        self.editor += 1;
+        self.renew_editor();
         self.sheet = Some(sheet);
+    }
+
+    pub(crate) fn renew_editor(&mut self) -> u64 {
+        self.editor += 1;
+        self.editor
+    }
+
+    pub(crate) fn finish_reset(&mut self, editor: u64, name: String) {
+        if self.editor == editor && matches!(self.sheet, Some(Sheet::ResetId { .. })) {
+            self.sheet = Some(Sheet::ResetId { done: Some(name) });
+        }
     }
 
     pub fn set_style(
@@ -209,6 +222,7 @@ pub fn prepare_detail(
     view.sub.import_status = None;
     view.sub.export_status = None;
     view.sub.site_status = None;
+    view.recheck(detail);
     if detail == Some(&Detail::Passwords) {
         let search = view
             .sub
@@ -964,8 +978,7 @@ fn site_page(view: &SettingsWindowView, profile: &ProfileId, origin: &str) -> An
             .iter()
             .find(|(v, _)| *v == current)
             .map_or(current, |(_, label)| label);
-        let items = data::SITE_VALUES
-            .iter()
+        let items = crate::site::choices::site_values_for(setting.kind)
             .map(|(v, title)| MenuItem {
                 label: SharedString::new_static(title),
                 checked: *v == current,
@@ -1125,13 +1138,15 @@ fn site_search_row(
 fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
     let settings = &view.state.settings;
+    let profile = search_engine::search_profile(view);
     let engines = ardia_state::omnibox::engines::all_engines(
         &settings.custom_search_engines,
-        &settings.extension_search_engines,
+        &view.state.extension_search_engines(&profile),
         "",
     );
-    let selected = default_engine_id(view);
-    let locked = controlling_extension(view).is_some();
+    let controlling = view.state.controlling_search_extension(&profile);
+    let selected = view.state.default_search_engine(&profile).id;
+    let locked = controlling.is_some();
     let custom: Vec<_> = engines.iter().filter(|e| e.custom).collect();
     let from_extensions: Vec<_> = engines.iter().filter(|e| e.extension.is_some()).collect();
     let mut out = vec![collection_card(
@@ -1160,23 +1175,6 @@ fn other_engines_page(view: &SettingsWindowView) -> AnyElement {
         );
     }
     div().children(out).into_any_element()
-}
-
-pub fn controlling_extension(
-    view: &SettingsWindowView,
-) -> Option<&ardia_state::omnibox::engines::ExtensionSearchEngine> {
-    view.state
-        .settings
-        .extension_search_engines
-        .iter()
-        .find(|engine| engine.is_default)
-}
-
-fn default_engine_id(view: &SettingsWindowView) -> String {
-    match controlling_extension(view) {
-        Some(engine) => ardia_state::omnibox::engines::extension_engine_id(&engine.extension_id),
-        None => view.state.settings.search_engine.clone(),
-    }
 }
 
 pub fn engine_description(engine: &ardia_state::omnibox::engines::SearchEngine) -> String {
@@ -2425,7 +2423,7 @@ pub fn run(
         return;
     };
     if let Some(action) = rest.strip_prefix("searchController:") {
-        let Some(engine) = controlling_extension(view) else {
+        let Some(engine) = search_engine::controlling_extension(view) else {
             return;
         };
         let profile = ProfileId::new(engine.profile.clone());

@@ -10,13 +10,14 @@ struct Page {
     resize: Option<Command>,
     url_waits: bool,
     resize_waits: bool,
-    loading: Option<CommandSeq>,
+    load: Option<CommandSeq>,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Pages {
     open: BTreeMap<EngineTabId, Page>,
     closing: Vec<EngineTabId>,
+    acked: Option<CommandSeq>,
 }
 
 fn navigate(tab: EngineTabId, url: &str) -> Command {
@@ -62,6 +63,7 @@ impl Pages {
     }
 
     pub(super) fn replay(&mut self) {
+        self.acked = None;
         for page in self.open.values_mut() {
             page.url_waits = true;
         }
@@ -75,16 +77,23 @@ impl Pages {
     }
 
     pub(super) fn acknowledged(&mut self, seq: CommandSeq) {
-        for page in self.open.values_mut() {
-            page.loading.take_if(|loading| *loading <= seq);
-        }
+        self.acked = self.acked.max(Some(seq));
     }
 
     pub(super) fn committed(&mut self, tab: EngineTabId, url: &str) -> bool {
+        self.committed_after(self.acked, tab, url)
+    }
+
+    pub(super) fn committed_after(
+        &mut self,
+        acked: Option<CommandSeq>,
+        tab: EngineTabId,
+        url: &str,
+    ) -> bool {
         let Some(page) = self.open.get_mut(&tab) else {
             return false;
         };
-        if !page.url_waits && page.loading.is_none() && navigate(tab, url).fits_in_a_frame() {
+        if !page.url_waits && page.load <= acked && navigate(tab, url).fits_in_a_frame() {
             page.url = url.to_owned();
         }
         true
@@ -100,7 +109,7 @@ impl Pages {
         }
         for (tab, page) in &mut self.open {
             if page.url_waits {
-                page.loading = Some(submit(navigate(*tab, &page.url))?);
+                page.load = Some(submit(navigate(*tab, &page.url))?);
                 page.url_waits = false;
             }
             if page.resize_waits

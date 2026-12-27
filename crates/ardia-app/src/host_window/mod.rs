@@ -66,6 +66,8 @@ pub trait HostWindowBridge: Send + Sync {
 
     fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool>;
 
+    fn behind_an_engine_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
+
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion>;
 
     fn set_window_role(&self, handle: HostWindowHandle, role: WindowRole);
@@ -123,6 +125,10 @@ impl HostWindowBridge for NativeHostWindowBridge {
 
     fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
         backend::is_key_window(coordinator, window)
+    }
+
+    fn behind_an_engine_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
+        backend::behind_an_engine_window(coordinator, window)
     }
 
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion> {
@@ -253,6 +259,10 @@ pub fn set_zoomed(
 
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     with_bridge(|bridge| bridge.is_key_window(coordinator, window))
+}
+
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    with_bridge(|bridge| bridge.behind_an_engine_window(coordinator, window))
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {

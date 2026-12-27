@@ -181,3 +181,23 @@ fn a_clock_that_drifts_a_little_moves_nothing_until_it_adds_up() {
         assert_eq!(moves, moved * 1000, "{second}");
     }
 }
+
+#[test]
+fn going_back_to_a_copy_from_before_a_jump_moves_its_waits_once() {
+    for jump in [-5 * DAY, 5 * DAY] {
+        for noticed in [false, true] {
+            let mut state = ScopeState::default();
+            state.damaged.insert("file".to_owned(), NOW);
+            state.follow_clock(NOW, 0);
+            let mut live = IndexMap::from([("app".to_owned(), state)]);
+            let before = IndexMap::from([("app".to_owned(), live["app"].clone_with_clock())]);
+            if noticed {
+                live["app"].follow_clock(NOW + jump, 0);
+            }
+            put_back(&mut live, before);
+            live["app"].follow_clock(NOW + jump, 0);
+            assert_eq!(live["app"].damaged["file"], NOW + jump, "{jump}, {noticed}");
+            assert_eq!(live["app"].take_clock_moves(), jump, "{jump}, {noticed}");
+        }
+    }
+}

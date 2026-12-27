@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ardia_engine_ipc::MAX_PAYLOAD_LEN;
 
@@ -219,4 +219,191 @@ fn an_overflow_neither_loses_the_newest_load_nor_stops_following_the_page() {
     pages.replay();
     settle(&mut pages, &mut engine);
     assert_eq!(engine.shown[&1].0, "https://b/followed-link");
+}
+
+type LastPage = Option<(CommandSeq, String)>;
+
+#[derive(Clone, Debug)]
+enum Told {
+    Started(LastPage),
+    Acked(CommandSeq),
+    Committed(String),
+    Resynced(CommandSeq, LastPage),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Load,
+    FollowLink,
+    Work,
+    Overflow,
+    Crash,
+    Poll,
+}
+
+#[derive(Default)]
+struct World {
+    pages: Pages,
+    engine: u64,
+    known_engine: u64,
+    seq: u64,
+    acked: u64,
+    names: u32,
+    queue: VecDeque<(u64, String)>,
+    told: Vec<Told>,
+    last_page: LastPage,
+    open: Option<String>,
+    on_newest_load: bool,
+    wanted: String,
+    seen: String,
+}
+
+impl World {
+    fn settled() -> Self {
+        let mut world = Self::default();
+        world.take(Turn::Load);
+        world.settle();
+        world
+    }
+
+    fn name(&mut self, kind: &str) -> String {
+        self.names += 1;
+        format!("https://a/{kind}/{}", self.names)
+    }
+
+    fn flush(&mut self) {
+        let reaches_the_engine = self.engine == self.known_engine;
+        let (seq, queue) = (&mut self.seq, &mut self.queue);
+        let flushed = self.pages.flush(|command| {
+            *seq += 1;
+            if reaches_the_engine && let Command::Navigate { url, .. } = command {
+                queue.push_back((*seq, url));
+            }
+            Ok(CommandSeq(*seq))
+        });
+        assert!(flushed.is_ok());
+    }
+
+    fn commit(&mut self, url: String) {
+        self.open = Some(url.clone());
+        self.last_page = Some((CommandSeq(self.acked), url.clone()));
+        self.told.push(Told::Committed(url));
+    }
+
+    fn recover(&mut self, page: LastPage) -> Option<String> {
+        let (acked, url) = page?;
+        assert!(self.pages.committed_after(Some(acked), tab(1), &url));
+        Some(url)
+    }
+
+    fn take(&mut self, turn: Turn) {
+        match turn {
+            Turn::Load => {
+                self.wanted = self.name("load");
+                self.on_newest_load = false;
+                assert_eq!(self.pages.load(tab(1), self.wanted.clone()), Ok(()));
+                self.flush();
+            }
+            Turn::FollowLink => {
+                if self.open.is_some() {
+                    let url = self.name("link");
+                    if self.on_newest_load {
+                        self.wanted = url.clone();
+                    }
+                    self.commit(url);
+                }
+            }
+            Turn::Work => {
+                if let Some((seq, url)) = self.queue.pop_front() {
+                    self.acked = seq;
+                    self.told.push(Told::Acked(CommandSeq(seq)));
+                    self.on_newest_load = url == self.wanted;
+                    self.commit(url);
+                }
+            }
+            Turn::Overflow => {
+                if self
+                    .told
+                    .pop_if(|told| !matches!(told, Told::Started(_)))
+                    .is_some()
+                {
+                    let resync = Told::Resynced(CommandSeq(self.acked), self.last_page.clone());
+                    self.told.push(resync);
+                }
+            }
+            Turn::Crash => {
+                self.engine += 1;
+                self.acked = 0;
+                self.queue.clear();
+                self.open = None;
+                self.on_newest_load = false;
+                self.told = vec![Told::Started(self.last_page.clone())];
+            }
+            Turn::Poll => {
+                for told in std::mem::take(&mut self.told) {
+                    match told {
+                        Told::Started(page) => {
+                            self.known_engine = self.engine;
+                            self.recover(page);
+                            self.pages.replay();
+                        }
+                        Told::Acked(seq) => self.pages.acknowledged(seq),
+                        Told::Committed(url) => {
+                            assert!(self.pages.committed(tab(1), &url));
+                            self.seen = url;
+                        }
+                        Told::Resynced(acked, page) => {
+                            self.pages.acknowledged(acked);
+                            if let Some(url) = self.recover(page) {
+                                self.seen = url;
+                            }
+                        }
+                    }
+                }
+                self.flush();
+            }
+        }
+    }
+
+    fn settle(&mut self) {
+        self.take(Turn::Poll);
+        while !self.queue.is_empty() {
+            self.take(Turn::Work);
+        }
+        self.take(Turn::Poll);
+    }
+}
+
+#[test]
+fn every_six_turn_sequence_ends_on_the_page_the_user_was_last_on() {
+    let turns = [
+        Turn::Load,
+        Turn::FollowLink,
+        Turn::Work,
+        Turn::Overflow,
+        Turn::Crash,
+        Turn::Poll,
+    ];
+    for walk in 0..turns.len().pow(6) {
+        let mut world = World::settled();
+        let mut taken = Vec::new();
+        let mut rest = walk;
+        for _ in 0..6 {
+            let turn = turns[rest % turns.len()];
+            rest /= turns.len();
+            taken.push(turn);
+            world.take(turn);
+        }
+        world.settle();
+        assert_eq!(world.open.as_ref(), Some(&world.wanted), "after {taken:?}");
+        assert_eq!(world.seen, world.wanted, "after {taken:?}");
+
+        world.take(Turn::Crash);
+        world.settle();
+        assert_eq!(
+            world.open.as_ref(),
+            Some(&world.wanted),
+            "a crash went back after {taken:?}"
+        );
+    }
 }

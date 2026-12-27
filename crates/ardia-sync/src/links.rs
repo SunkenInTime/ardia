@@ -207,6 +207,7 @@ pub fn shared_data_chain(
 }
 
 mod setup_wait;
+pub use setup_wait::follow_before_saving;
 use setup_wait::{follow_clock, move_setup, pairing_overdue};
 
 pub fn app_scope_of(doc: &mut SyncDoc, scopes: &mut Scopes, clocks: Clocks) {

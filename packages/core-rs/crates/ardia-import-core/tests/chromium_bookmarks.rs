@@ -203,3 +203,30 @@ fn error_codes_match_the_import_result_codes() {
     assert_eq!(ImportError::Unreadable.code(), "unreadable");
     assert_eq!(ImportError::TooLarge.to_string(), "tooLarge");
 }
+
+#[test]
+fn standard_folders_of_both_files_are_read_before_operas_own() {
+    let file = |key: &str, name: &str| {
+        let link = json!({"type":"url","name":name,"url":format!("https://{name}.example/")});
+        let folder = json!({"type":"folder","name":name,"children":[link]});
+        let roots = match key {
+            "bookmark_bar" => json!({ key: folder }),
+            _ => json!({"custom_root": { key: folder }}),
+        };
+        json!({ "roots": roots }).to_string()
+    };
+    let (dials, bar) = (file("speedDial", "dial"), file("bookmark_bar", "bar"));
+    let roles = |max_nodes: usize, local: &str, account: &str| -> Vec<String> {
+        let limits = Limits {
+            max_nodes,
+            ..Limits::default()
+        };
+        let [local, account] = [local, account].map(|text| ProfileFile::Bytes(text.as_bytes()));
+        let folders = chromium_bookmarks_with(local, account, &limits).unwrap().children;
+        folders.into_iter().flatten().filter_map(|folder| folder.role).collect()
+    };
+    for (local, account) in [(&dials, &bar), (&bar, &dials)] {
+        assert_eq!(roles(2, local, account), ["toolbar"]);
+        assert_eq!(roles(4, local, account), ["toolbar", "speedDial"]);
+    }
+}

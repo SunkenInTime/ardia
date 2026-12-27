@@ -16,6 +16,25 @@ inline constexpr int kNoTab = -1;
 inline constexpr int kNoWindow = -1;
 inline constexpr int kCurrentWindow = -2;
 inline constexpr int kFocusElsewhere = -3;
+inline constexpr int kDefaultWidth = 1280;
+inline constexpr int kDefaultHeight = 820;
+
+struct WindowFrame {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+
+  friend bool operator==(const WindowFrame&, const WindowFrame&) = default;
+};
+
+inline WindowFrame InsideBorder(const WindowFrame& outer,
+                                int border_width,
+                                int border_height) {
+  return {outer.x + border_width / 2, outer.y + border_height / 2,
+          std::max(1, outer.width - border_width),
+          std::max(1, outer.height - border_height)};
+}
 
 struct WindowKey {
   uint64_t app_window = 0;
@@ -112,6 +131,10 @@ class Membership {
   std::map<int, uint64_t> listed_in_;
   std::set<WindowKey> reserved_;
 };
+
+inline bool HasFocus(uint64_t app_window, uint64_t holder, bool app_says) {
+  return holder == 0 ? app_says : app_window == holder;
+}
 
 inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {
   return opener_window != kNoWindow && opener_window == wanted_window;
@@ -306,6 +329,15 @@ inline void KeepClosingWindows(const Snapshot& before,
       after.windows.push_back(std::move(leaving));
     }
   }
+}
+
+enum class Removal { kWaiting, kDone, kRefused };
+
+inline Removal RemovalState(bool open, bool announced, bool expired) {
+  if (!open && (!announced || expired)) {
+    return Removal::kDone;
+  }
+  return expired ? Removal::kRefused : Removal::kWaiting;
 }
 
 inline std::vector<Event> Diff(const Snapshot& before,

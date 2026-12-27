@@ -41,14 +41,16 @@ fn any_key() -> ProfileKey {
 
 fn any_input() -> PlanInput {
     let key = any_key();
-    match kani::any::<u8>() % 5 {
+    let lease = EngineLease {
+        key,
+        serial: kani::any_where(|serial: &u64| *serial < SERIALS),
+    };
+    match kani::any::<u8>() % 6 {
         0 => PlanInput::Use(key),
         1 => PlanInput::Release(key),
         2 => PlanInput::Demand(key),
-        3 => PlanInput::Stopped(EngineLease {
-            key,
-            serial: kani::any_where(|serial: &u64| *serial < SERIALS),
-        }),
+        3 => PlanInput::Failed(lease),
+        4 => PlanInput::Stopped(lease),
         _ => PlanInput::Shutdown,
     }
 }

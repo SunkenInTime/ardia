@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -30,6 +31,8 @@ function answer(body, options) {
   return JSON.parse(ran.stdout.trim().split("\n").at(-1));
 }
 
+const FILE = answer("print(json.dumps(film.APP.file))");
+
 function scratch(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "film-macos-app-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -58,7 +61,7 @@ test("only an unexpired app from main's Agent check in this repository is found 
     return answer(`artifact = json.loads(${JSON.stringify(JSON.stringify(artifact))})
 artifact["name"] = artifact["name"].replace("NAME", film.name_of("${SHA}"))
 film.output = lambda *command: json.dumps({"path": ${JSON.stringify(path)}} if command[-1].endswith("/runs/7") else {"artifacts": [artifact]})
-print(json.dumps(film.find("${SHA}")))`);
+print(json.dumps(film.find(film.name_of("${SHA}"))))`);
   };
   assert.equal(found(), `7/${nameOf(SHA)}`);
   assert.equal(found({ name: nameOf(OTHER) }), null, "another base commit");
@@ -73,9 +76,9 @@ test("a GitHub lookup that hangs is stopped, and the film builds its own before 
   const bin = scratch(t);
   writeFileSync(join(bin, "gh"), "#!/bin/sh\nexec sleep 50\n", { mode: 0o755 });
   const began = Date.now();
-  const ran = python(`film.SECONDS["gh"] = 0.2\nprint(json.dumps(film.find("${SHA}")))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
+  const ran = python(`film.SECONDS["gh"] = 1\nprint(json.dumps(film.find(film.name_of("${SHA}"))))`, { env: { PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(ran.stdout.trim(), "null", ran.stderr);
-  assert.match(ran.stderr, /film-macos-app: couldn't look for a kept build.*gave no answer in 0\.2 seconds/);
+  assert.match(ran.stderr, /film-macos-app: couldn't look for a kept build.*was stopped after 1 seconds/);
   assert.ok(Date.now() - began < 40_000);
 });
 
@@ -84,15 +87,17 @@ function lab(t) {
   const repo = join(dir, "repo");
   const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
   for (const folder of ["scripts/agent", ".agent-check-tools/scripts/ci", "target"]) mkdirSync(join(repo, folder), { recursive: true });
-  for (const one of ["film-macos-app", "film-linux-app"]) cpSync(join(root, "scripts/agent", one), join(repo, "scripts/agent", one));
+  for (const one of ["film-macos-app", "film-linux-app", "deadline"]) cpSync(join(root, "scripts/agent", one), join(repo, "scripts/agent", one));
+  cpSync(join(root, "scripts/lib/git-fetch"), join(repo, "scripts/lib/git-fetch"));
   cpSync(join(root, "scripts/ci/gpui-cache-times.py"), join(repo, ".agent-check-tools/scripts/ci/gpui-cache-times.py"));
   const builder = `#!/bin/bash
 set -e
 echo "$(cat source) $*" >> "${dir}/builds"
+if [ -n "\${ARDIACORE_FRAMEWORK:-}" ]; then cp "$ARDIACORE_FRAMEWORK/Chromium Framework" "${dir}/framework"; ARDIACORE_ENGINE_TABLE=/dev/null ARDIA_ENGINE_CACHE="${dir}"; else rm -f "${dir}/framework"; fi
 cat "$ARDIACORE_ENGINE_TABLE" > "${dir}/engine"
 [ -e "$ARDIA_ENGINE_CACHE/downloaded" ] || cp "$ARDIACORE_ENGINE_TABLE" "$ARDIA_ENGINE_CACHE/downloaded"
 cat "$ARDIA_ENGINE_CACHE/downloaded" > "${dir}/bundled"
-env | grep -vE "ENGINE_(TABLE|CACHE)" | grep -E 'RUSTFLAGS|CARGO_(PROFILE|INCREMENTAL|TARGET_DIR)|^ARDIA' | sort > "${dir}/env" || true
+env | grep -vE "ENGINE_(TABLE|CACHE)|ARDIACORE_FRAMEWORK" | grep -E 'RUSTFLAGS|CARGO_(PROFILE|INCREMENTAL|TARGET_DIR)|^ARDIA' | sort > "${dir}/env" || true
 [ ! -e "${dir}/broken" ]
 while [ "$1" != --out ]; do shift; done
 rm -rf "$2/Ardia.app"
@@ -100,6 +105,11 @@ mkdir -p "$2/Ardia.app/Contents/MacOS"
 cat source > "$2/Ardia.app/Contents/MacOS/ardia"
 chmod +x "$2/Ardia.app/Contents/MacOS/ardia"
 ln -s MacOS "$2/Ardia.app/Contents/Current"
+for part in Resources/ContentRules/rulesets.json Resources/HSTS/hosts.bin Resources/Extensions/ublock/manifest.json Frameworks/libardia_translate.dylib Frameworks/libardia_popovers.dylib; do
+  mkdir -p "$2/Ardia.app/Contents/$(dirname "$part")"
+  [ "$part" = "$(cat "${dir}/fails" 2>/dev/null)" ] || echo part > "$2/Ardia.app/Contents/$part"
+done
+if [ -e "${dir}/read" ]; then mkdir -p "$CARGO_TARGET_DIR/debug"; echo "$CARGO_TARGET_DIR/debug/ardia: $(cat "${dir}/read")" > "$CARGO_TARGET_DIR/debug/ardia.d"; fi
 echo "==> ready: $2/Ardia.app"
 `;
   writeFileSync(join(repo, "scripts/build-gpui-macos.sh"), builder, { mode: 0o755 });
@@ -190,14 +200,14 @@ test("an app that is cut short, altered or filed under another name is built aga
   const films = lab(t);
   const downloaded = keepFirst(films);
   const manifest = readFileSync(join(downloaded, "manifest.json"), "utf8");
-  const archive = readFileSync(join(downloaded, "Ardia.app.tar"));
+  const archive = readFileSync(join(downloaded, FILE));
   const damage = [
-    () => writeFileSync(join(downloaded, "Ardia.app.tar"), archive.subarray(1)),
-    () => rmSync(join(downloaded, "Ardia.app.tar")),
+    () => writeFileSync(join(downloaded, FILE), archive.subarray(1)),
+    () => rmSync(join(downloaded, FILE)),
     () => writeFileSync(join(downloaded, "manifest.json"), manifest.replace(films.base, films.head)),
   ];
   damage.forEach((harm, index) => {
-    writeFileSync(join(downloaded, "Ardia.app.tar"), archive);
+    writeFileSync(join(downloaded, FILE), archive);
     writeFileSync(join(downloaded, "manifest.json"), manifest);
     harm();
     const again = films.before({ runner: `damaged-${index}` });
@@ -245,6 +255,64 @@ test("an app gets its commit's own engine, or the newest one its commit lists, n
   assert.match(readFileSync(join(films.dir, "bundled"), "utf8"), /engine-listed/, "an engine listed since isn't taken from the older one's download");
 });
 
+test("the after app bundles the engine of a run only when it is whole and built from this checkout's engine sources", (t) => {
+  const films = lab(t);
+  const folder = join(films.dir, "downloads/9/engine-dev-mac-arm64");
+  const archive = join(folder, "ArdiaCore-abc.tar.xz");
+  const pack = (...parents) => {
+    const tree = mkdtempSync(join(films.dir, "tree-"));
+    for (const parent of parents) {
+      const framework = join(tree, parent, "Chromium Framework.framework");
+      mkdirSync(join(framework, "Versions/1"), { recursive: true });
+      writeFileSync(join(framework, "Versions/1/Chromium Framework"), "framework of run 9");
+      symlinkSync("1", join(framework, "Versions/Current"));
+      symlinkSync("Versions/Current/Chromium Framework", join(framework, "Chromium Framework"));
+    }
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    execFileSync("tar", ["-cJf", archive, "-C", tree, "."]);
+    writeFileSync(`${archive}.sha256`, `${createHash("sha256").update(readFileSync(archive)).digest("hex")}  ArdiaCore-abc.tar.xz\n`);
+    for (const beside of ["symbols", "source"]) writeFileSync(join(folder, `ArdiaCore-abc-${beside}.tar.xz`), beside);
+    writeFileSync(join(folder, "engine-key"), `${OWN}\n`);
+  };
+  const after = (...engine) => films.run(["after", ...engine, "--out", films.out]);
+  const bundled = () => existsSync(join(films.dir, "framework")) && readFileSync(join(films.dir, "framework"), "utf8");
+  assert.match(after("--engine", "9").stderr, /pass --download 9\/engine-dev-mac-arm64/);
+  pack("engine");
+  for (const again of [1, 2]) {
+    const ran = after("--engine", "9");
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, new RegExp(`checked engine ${OWN.slice(0, 12)} of run 9, framework SHA-256 ${createHash("sha256").update("framework of run 9").digest("hex")}`), `film ${again}`);
+    assert.equal(bundled(), "framework of run 9");
+    assert.equal(films.app(), "head");
+  }
+  writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+  assert.match(after().stdout, /after: built and kept/);
+  assert.match(after().stdout, /after: reused/);
+  assert.equal(bundled(), false, "without --engine the app gets its commit's engine");
+  const fresh = after("--engine", "9");
+  assert.match(fresh.stderr, /isn't kept, because it holds the engine of run 9/);
+  assert.doesNotMatch(fresh.stdout, /reused|kept/);
+  assert.equal(bundled(), "framework of run 9", "a kept app with another engine isn't used");
+  const builds = films.built().length;
+  for (const [harm, why] of [
+    [() => writeFileSync(archive, "cut short"), /doesn't match its checksum/],
+    [() => writeFileSync(join(folder, "engine-key"), `${OLDER}\n`), /this checkout's engine sources make/],
+    [() => cpSync(archive, join(folder, "ArdiaCore-two.tar.xz")), /brought 2 engine archives/],
+    [() => rmSync(archive), /brought 0 engine archives/],
+    [() => pack("one", "two"), /holds 2 frameworks/],
+    [() => pack(), /holds 0 frameworks/],
+  ]) {
+    pack("engine");
+    harm();
+    const refused = after("--engine", "9");
+    assert.equal(refused.status, 1, String(why));
+    assert.match(refused.stderr, why);
+  }
+  assert.equal(films.built().length, builds, "a refused engine stops the film before anything compiles");
+  assert.equal(answer("print(json.dumps(film.APP.engine_artifact))"), "engine-dev-mac-arm64");
+});
+
 test("--help names the runner and system that before and after accept", () => {
   const [runner, [, cpu, , version]] = answer("print(json.dumps([film.APP.runner, film.APP.system]))");
   const shown = spawnSync("python3", ["-I", "-B", script, "--help"], { encoding: "utf8", timeout: 60_000 });
@@ -266,7 +334,7 @@ test("nothing compiles outside CI or on another system", (t) => {
 test("Agent check keeps only an app this run built, for 3 days, never from a fork, and bounds its downloads", (t) => {
   const bash = (run, env) => spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", run], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
   const dir = scratch(t);
-  const find = step("Find the before build to keep for later films");
+  const find = step("Find the builds to keep for later films");
   const outputs = (...folders) => {
     const temp = mkdtempSync(join(dir, "temp-"));
     for (const folder of folders) {
@@ -280,14 +348,17 @@ test("Agent check keeps only an app this run built, for 3 days, never from a for
   };
   const name = nameOf(SHA);
   assert.equal(outputs(), "", "a reused app leaves no folder, so nothing is uploaded");
-  assert.equal(outputs(name), `name=${name}\npath=TEMP/film-macos-app/${name}\n`);
+  assert.equal(outputs(name), `before-name=${name}\nbefore-path=TEMP/film-macos-app/${name}\n`);
   assert.equal(outputs(`${name}-x`), "");
   assert.match(find.if, /inputs\.runner == 'macos'/);
   assert.match(find.if, /!github\.event\.repository\.fork/);
   const keep = step("Keep the before build for later films");
   assert.equal(keep.with["retention-days"], 3);
-  assert.equal(keep.with.path, "${{ steps.film.outputs.path }}");
+  assert.equal(keep.with.path, "${{ steps.film.outputs.before-path }}");
   assert.equal(keep["continue-on-error"], true);
+  const after = name.replace("arm64-", "arm64-after-");
+  assert.equal(outputs(after), `after-name=${after}\nafter-path=TEMP/film-macos-app/${after}\n`);
+  assert.equal(step("Keep the after build for later films").with["retention-days"], 1);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
@@ -296,4 +367,74 @@ test("Agent check keeps only an app this run built, for 3 days, never from a for
   assert.equal(download(`7/${name}`), 0, "a missing app doesn't stop the film");
   assert.notEqual(download("7/linux-ci-bins-x64"), 0);
   assert.equal(readFileSync(join(dir, "limits"), "utf8"), "600 gh\n600 gh\n");
+});
+
+test("an after app is unpacked instead of built again while only the film changes", (t) => {
+  const films = lab(t);
+  writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+  const after = (runner) => films.run(["after", "--out", films.out], { runner });
+  const first = after("one");
+  assert.match(first.stdout, /after: built and kept/, first.stderr);
+  cpSync(join(films.dir, "one/film-macos-app"), join(films.dir, "downloads/9"), { recursive: true });
+  mkdirSync(join(films.repo, "film"));
+  writeFileSync(join(films.repo, "film/run.sh"), "another take");
+  films.git("add", ".");
+  films.git("commit", "-q", "-m", "film");
+  rmSync(films.out, { recursive: true });
+  const again = after("two");
+  assert.match(again.stdout, /after: reused/, again.stderr);
+  assert.equal(films.app(), "head");
+  assert.equal(films.built().length, 1);
+});
+
+test("an app that came out without a part the build can go on without is filmed but not kept, before and after", (t) => {
+  const parts = answer("print(json.dumps(macos.BUILT_WITHOUT))");
+  for (const [part, place] of Object.entries(parts)) {
+    const films = lab(t);
+    writeFileSync(join(films.dir, "read"), join(films.repo, "source"));
+    writeFileSync(join(films.dir, "fails"), place.replace("*", "hosts.bin"));
+    for (const side of [["before", "--before", films.base], ["after"]]) {
+      const ran = films.run([...side, "--out", films.out]);
+      assert.equal(ran.status, 0, ran.stderr);
+      assert.match(ran.stdout, new RegExp(`${side[0]}: built /`), part);
+      assert.ok(ran.stderr.includes(`this build isn't kept, because it came out without ${part}; a download may have failed`), ran.stderr);
+      assert.equal(existsSync(join(films.dir, "first/film-macos-app")), false, `${side[0]} without ${part}`);
+      assert.equal(films.app(), side[0] === "before" ? "base" : "head");
+    }
+    rmSync(join(films.dir, "fails"));
+    assert.match(films.before().stdout, /before: built and kept/, `once ${part} is back`);
+  }
+});
+
+test("the parts an app is checked for are the ones the build script goes on without", () => {
+  const builder = readFileSync(join(root, "scripts/build-gpui-macos.sh"), "utf8");
+  const said = [...builder.matchAll(/warning: [^\n]*(?:could not be (?:built|prepared|compiled))[^\n]*/g)].map(([line]) => line);
+  assert.equal(said.length, 4, `a new part that may be left out needs a line in film-macos-app's BUILT_WITHOUT: ${said.join("\n")}`);
+  for (const part of ["Resources/ContentRules/", "Resources/HSTS/", "Resources/Extensions", "libardia_translate.dylib libardia_popovers.dylib"]) assert.ok(builder.includes(part), part);
+});
+
+test("an app is packed with zstd where there is one, and a machine that can't read it builds again", (t) => {
+  const dir = scratch(t);
+  const [bare, zstd] = ["bare", "zstd"].map((name) => join(dir, name));
+  for (const folder of [bare, zstd]) mkdirSync(folder);
+  for (const tool of "awk bash cat chmod cp cut date dirname env git grep head kill ln mkdir mktemp mv node perl ps python3 readlink rm sed seq sh sleep sort tail tar touch tr uname wc".split(" ")) {
+    symlinkSync(execFileSync("bash", ["-c", `type -P ${tool}`], { encoding: "utf8" }).trim(), join(bare, tool));
+  }
+  writeFileSync(join(zstd, "zstd"), `#!/bin/sh\ncase " $* " in *" -d "*) exec tail -c +5 ;; esac\nprintf '\\050\\265\\057\\375'\nexec cat\n`, { mode: 0o755 });
+  const [without, having] = [{ PATH: bare }, { PATH: `${zstd}:${bare}` }];
+  const file = (env) => answer("print(json.dumps(film.APP.file))", { env });
+  assert.deepEqual([file(without), file(having)], ["Ardia.app.tar", "Ardia.app.tar.zst"]);
+  const films = lab(t);
+  const before = (runner, env) => {
+    const ran = films.before({ runner, env });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(films.app(), "base");
+    return ran.stdout;
+  };
+  assert.match(before("first", having), /before: built and kept/);
+  const folder = join(films.dir, "first/film-macos-app", films.name);
+  assert.deepEqual([...readFileSync(join(folder, file(having))).subarray(0, 4)], [0x28, 0xb5, 0x2f, 0xfd], "zstd's own first bytes");
+  cpSync(folder, join(films.dir, "downloads/9", films.name), { recursive: true });
+  assert.match(before("without", without), /before: built and kept/);
+  assert.match(before("having", having), /before: reused/);
 });

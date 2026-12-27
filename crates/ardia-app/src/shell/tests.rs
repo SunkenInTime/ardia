@@ -448,6 +448,58 @@ fn only_the_mac_shell_keeps_running_once_the_last_window_closes(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn a_window_an_extension_places_partly_off_the_screen_opens_exactly_there(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ardia_engine::commands::{ExtensionWindowRequest, ExtensionWindowState, WindowPlace};
+    use ardia_engine::{EngineBackend, EngineEvent, Rect};
+    use ardia_state::windows::WindowKind;
+
+    use crate::extension_windows::tests::{settle, world_on};
+
+    if !ardia_ui::window::saved_frame::APP_SAVES_FRAMES {
+        return;
+    }
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    cx.update(ardia_ui::bind_global_keybindings);
+    let (app, engine, first) = world_on(true, EngineBackend::Mock);
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    engine.emit(EngineEvent::ExtensionWindowRequest(
+        ExtensionWindowRequest::CreateWindow {
+            request: "c1".into(),
+            tabs: Vec::new(),
+            urls: vec!["https://placed.test/".into()],
+            focused: true,
+            state: ExtensionWindowState::Normal,
+            popup: false,
+            place: Some(WindowPlace {
+                bounds: Rect::new(-100.0, 80.0, 900.0, 500.0),
+                display: None,
+            }),
+            profile: None,
+            incognito: false,
+        },
+    ));
+    settle(&app);
+    let state = app.store().snapshot();
+    let placed = state.window_order.iter().find(|window| **window != first);
+    let placed = placed.expect("a new window").clone();
+    cx.update(|cx| shell.open_browser_window(placed.clone(), WindowKind::Main, None, cx));
+    let handle = app.gpui_window(&placed).expect("the window opens");
+    let bounds = handle
+        .update(cx, |_, window, _| window.window_bounds().get_bounds())
+        .expect("the window is open");
+    let sides = [
+        bounds.origin.x,
+        bounds.origin.y,
+        bounds.size.width,
+        bounds.size.height,
+    ];
+    assert_eq!(sides.map(f32::from), [-100.0, 80.0, 900.0, 500.0]);
+}
+
+#[gpui::test]
 fn a_relaunch_in_the_same_pump_as_the_last_window_closing_opens_a_window(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -583,6 +635,52 @@ fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::
         Vec::<bool>::new(),
         "a launch with open -g stays in the background, as the old app did"
     );
+}
+
+#[gpui::test]
+fn a_web_app_link_checks_what_is_in_front_when_the_window_comes_forward(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge};
+    use ardia_engine::MockBrowserEngine;
+    use ardia_ui::UiHost;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let bridge = FakeHostWindowBridge::for_profile(DesktopProfile::LinuxX11);
+    let _bridge = crate::host_window::install_test_bridge(bridge.clone());
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("web-app-link"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    app.open_home_window_now(None);
+    let window = app.store().snapshot().window_order[0].clone();
+    let effect = crate::ShellEffect::FocusWindowBehindWebApp {
+        window: window.clone(),
+    };
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    bridge.set_behind_an_engine_window(true);
+    cx.update(|cx| shell.apply(effect.clone(), cx));
+    assert_eq!(shell.pending_focus, None, "no window to bring forward yet");
+
+    let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    let other: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    app.register_gpui_window(window, browser);
+    other
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    for (behind, expected) in [(false, other), (true, browser)] {
+        bridge.set_behind_an_engine_window(behind);
+        cx.update(|cx| {
+            shell.apply(effect.clone(), cx);
+            assert_eq!(cx.active_window(), Some(expected), "behind: {behind}");
+        });
+    }
 }
 
 #[gpui::test]

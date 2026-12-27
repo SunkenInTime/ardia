@@ -1,12 +1,21 @@
 use std::collections::HashSet;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::invariants::{FIRST, KEYS, PRIVATE, SECOND, SLOTS, Slots, checked_step};
+use super::keeper::{self, report};
 use super::plan::{
     EngineLease, Phase, Plan, PlanInput, PoolConfig, ProfileId, ProfileKey, Slot, Step,
 };
+use super::{EnginePool, PoolEvent};
+use crate::host::tests::silent_engine_that_outlives_its_host;
+use crate::teardown::tests::{REFUSED, really_kill, refused_teardown};
+use crate::{EngineLaunch, HostConfig};
 
 const NOW: u64 = 10;
 const IDLE_AFTER: u64 = 2;
+const DEADLINE: Duration = Duration::from_secs(10);
 const NOBODY: PlanInput = PlanInput::Use(ProfileKey::Regular(ProfileId(99)));
 
 fn pool(max_live_engines: usize, idle_evict_after_ms: Option<u64>) -> (Plan, Slots) {
@@ -53,6 +62,7 @@ fn inputs(slots: &Slots) -> Vec<PlanInput> {
         inputs.push(PlanInput::Use(slot.key));
         inputs.push(PlanInput::Release(slot.key));
         inputs.push(PlanInput::Demand(slot.key));
+        inputs.extend(slot.lease().map(PlanInput::Failed));
         inputs.extend(slot.lease().map(PlanInput::Stopped));
     }
     inputs
@@ -110,7 +120,7 @@ fn every_reachable_state_keeps_the_pool_rules() {
                     .iter()
                     .any(|slot| slot.wanted && matches!(slot.phase, Phase::Stopping(_)))
             });
-            assert_eq!(waits_for_its_old_engine, cap < SLOTS || idle.is_some());
+            assert!(waits_for_its_old_engine);
             let keeps_idle_engines = seen
                 .iter()
                 .any(|(slots, _)| slots.iter().any(|slot| slot.is_live() && !slot.in_use));
@@ -204,4 +214,138 @@ fn a_closed_session_stops_before_an_idle_profile_does() {
     assert_eq!(plan.next_step(&mut slots, NOW), session);
     assert_eq!(plan.next_step(&mut slots, NOW), None);
     assert!(slots[1].is_live());
+}
+
+#[test]
+fn an_engine_that_failed_on_its_own_is_replaced_only_once_it_is_gone() {
+    let (mut plan, mut slots) = pool(4, None);
+    run(&mut plan, &mut slots, &started(FIRST));
+    let old = slots[0].lease();
+    let failed = old.map(PlanInput::Failed).unwrap_or(NOBODY);
+    let demand = PlanInput::Demand(FIRST);
+    run(&mut plan, &mut slots, &[(1, failed), (2, demand)]);
+    assert_eq!(slots[0].phase, old.map_or(Phase::Cold, Phase::Stopping));
+    let stopped = old.map(PlanInput::Stopped).unwrap_or(NOBODY);
+    run(&mut plan, &mut slots, &[(3, stopped)]);
+    assert!(slots[0].is_live());
+    assert_ne!(slots[0].lease(), old);
+}
+
+fn pumped(pool: &mut EnginePool) -> Vec<(EngineLease, PoolEvent)> {
+    let mut events = Vec::new();
+    pool.pump(NOW, &mut events, 64);
+    events.retain(|(_, event)| !matches!(event, PoolEvent::Engine(_)));
+    events
+}
+
+fn pool_with_nothing_to_run() -> EnginePool {
+    let config = PoolConfig {
+        max_live_engines: 4,
+        idle_evict_after_ms: Some(0),
+    };
+    EnginePool::new(config, HostConfig::default(), |_| {
+        EngineLaunch::new("/nonexistent/ardia-engine")
+    })
+}
+
+#[test]
+fn a_profile_stays_closed_after_a_failed_teardown_until_its_tree_is_gone() {
+    let mut pool = pool_with_nothing_to_run();
+    let profile = ProfileId(1);
+    pool.set_in_use(NOW, profile, true);
+    assert!(pool.demand(NOW, FIRST));
+    pool.stopped = channel();
+    let keeper = pool.stopped.0.clone();
+    pool.set_in_use(NOW, profile, false);
+    let old = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let retired = [(old, PoolEvent::Started), (old, PoolEvent::Retired)];
+    assert_eq!(pumped(&mut pool), retired);
+
+    pool.set_in_use(NOW, profile, true);
+    assert!(pool.demand(NOW, FIRST));
+    assert!(keeper.send((old, Err(REFUSED))).is_ok());
+    let failed = [(old, PoolEvent::TeardownFailed(REFUSED))];
+    assert_eq!(pumped(&mut pool), failed);
+    assert_eq!(pumped(&mut pool), []);
+    assert!(!pool.is_drained());
+
+    assert!(keeper.send((old, Ok(()))).is_ok());
+    let new = EngineLease {
+        key: FIRST,
+        serial: 2,
+    };
+    assert_eq!(pumped(&mut pool), [(new, PoolEvent::Started)]);
+}
+
+#[test]
+fn a_keeper_reports_a_failed_teardown_and_then_that_the_tree_is_gone() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let pool = pool_with_nothing_to_run();
+    report(lease, refused_teardown(), &pool.link(), really_kill());
+    let reports: Vec<_> = pool.stopped.1.try_iter().collect();
+    assert_eq!(reports, [(lease, Err(REFUSED)), (lease, Ok(()))]);
+}
+
+#[test]
+fn a_keeper_whose_engine_never_ends_stops_retrying_once_its_pool_is_dropped() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let pool = pool_with_nothing_to_run();
+    let link = pool.link();
+    let (retry, retries) = channel();
+    let (end, ended) = channel();
+    let teardown = refused_teardown();
+    thread::spawn(move || {
+        let refuse = Box::new(move |_: &mut _, _| {
+            let _ignored_after_the_test = retry.send(());
+            Err(REFUSED)
+        });
+        report(lease, teardown, &link, refuse);
+        let _ignored_after_the_test = end.send(());
+    });
+    for _ in 0..2 {
+        assert!(retries.recv_timeout(DEADLINE).is_ok());
+    }
+    assert!(ended.try_recv().is_err());
+    drop(pool);
+    assert!(
+        ended.recv_timeout(DEADLINE).is_ok(),
+        "the keeper still retries for a pool that is gone"
+    );
+}
+
+#[test]
+fn a_silent_engine_that_outlives_its_host_is_still_reported_and_ended() {
+    let lease = EngineLease {
+        key: FIRST,
+        serial: 1,
+    };
+    let mut pool = pool_with_nothing_to_run();
+    let engine = keeper::start(lease, pool.link(), silent_engine_that_outlives_its_host);
+    assert!(engine.is_ok(), "{:?}", engine.as_ref().err());
+    pool.engines.extend(engine);
+    pool.slots.push(Slot {
+        phase: Phase::Live(lease),
+        ..Slot::open(FIRST)
+    });
+    let begin = Instant::now();
+    let mut events = Vec::new();
+    while !pool.is_drained() && begin.elapsed() < DEADLINE {
+        events.extend(pumped(&mut pool));
+        thread::sleep(Duration::from_millis(1));
+    }
+    let failed = [
+        (lease, PoolEvent::Failed),
+        (lease, PoolEvent::TeardownFailed(REFUSED)),
+    ];
+    assert_eq!(events, failed);
+    assert!(pool.is_drained());
 }

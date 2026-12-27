@@ -346,6 +346,7 @@ test("each suite builds one command, and only its own scope", () => {
   assert.equal(byName.get("state").jobs, 4);
   assert.equal(byName.get("desktop-transitions").jobs, 4);
   assert.equal(byName.get("sync-core").jobs, 4);
+  assert.equal(byName.get("engine-ipc").jobs, 4);
   assert.equal(byName.get("profile").jobs, 2);
 });
 

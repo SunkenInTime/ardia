@@ -22,6 +22,7 @@ use gpui_platform::{
 use serde_json::{Value, json};
 
 use super::native_notices::{self, notice_watch_ended, parse_notice};
+use super::page_placement::place_args;
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -88,32 +89,6 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
 
 pub(crate) fn clipboard_write_args(text: &str) -> String {
     json!({ "op": "writeClipboardText", "text": text }).to_string()
-}
-
-pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> String {
-    let mut args = json!({
-        "view": view.to_string(),
-        "seq": seq.to_string(),
-        "x": placement.frame.origin.x,
-        "y": placement.frame.origin.y,
-        "width": placement.frame.size.width,
-        "height": placement.frame.size.height,
-        "clipX": placement.visible.origin.x - placement.frame.origin.x,
-        "clipY": placement.visible.origin.y - placement.frame.origin.y,
-        "clipWidth": placement.visible.size.width,
-        "clipHeight": placement.visible.size.height,
-        "scale": placement.scale,
-    });
-    let radii = placement.radii;
-    if radii != gpui::Corners::default() {
-        args["radii"] = json!([
-            radii.top_left,
-            radii.top_right,
-            radii.bottom_right,
-            radii.bottom_left
-        ]);
-    }
-    args.to_string()
 }
 
 static DISPLAY_DISPATCH_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
@@ -568,13 +543,20 @@ impl HostLoop for TableLoop {
         self.call_host("keyboard.claim", &args.to_string(), 0, ignore_reply);
     }
 
-    fn place_native_view(&self, window: u64, view: u64, placement: NativeViewFrame, seq: u64) {
+    fn place_native_view(
+        &self,
+        window: u64,
+        view: u64,
+        placement: NativeViewFrame,
+        seq: u64,
+        shown_now: bool,
+    ) {
         if window == 0 || view == 0 || self.wayland_display.is_none() {
             return;
         }
         self.call_host(
             "page.place",
-            &place_args(view, &placement, seq),
+            &place_args(view, &placement, seq, shown_now),
             window,
             ignore_reply,
         );
@@ -737,51 +719,6 @@ mod tests {
         ] {
             assert!(!rounds_pages(older), "{older}");
         }
-    }
-
-    #[test]
-    fn a_page_is_placed_with_its_frame_and_a_clip_relative_to_that_frame() {
-        let placement = NativeViewFrame {
-            frame: gpui::Bounds {
-                origin: gpui::point(10, 20),
-                size: gpui::size(800, 600),
-            },
-            visible: gpui::Bounds {
-                origin: gpui::point(110, 20),
-                size: gpui::size(300, 600),
-            },
-            scale: 1.5,
-            radii: gpui::Corners::default(),
-        };
-        let args: Value = serde_json::from_str(&place_args(77, &placement, 12)).unwrap();
-        assert_eq!(args["view"], "77");
-        assert_eq!(args["seq"], "12");
-        assert_eq!(
-            [&args["x"], &args["y"], &args["width"], &args["height"]],
-            [&json!(10), &json!(20), &json!(800), &json!(600)]
-        );
-        assert_eq!(
-            [
-                &args["clipX"],
-                &args["clipY"],
-                &args["clipWidth"],
-                &args["clipHeight"]
-            ],
-            [&json!(100), &json!(0), &json!(300), &json!(600)]
-        );
-        assert_eq!(args["scale"], 1.5);
-        assert!(args.get("radii").is_none(), "a square view says nothing");
-        let popup = NativeViewFrame {
-            radii: gpui::Corners {
-                top_left: 12.0,
-                top_right: 11.0,
-                bottom_right: 10.0,
-                bottom_left: 9.0,
-            },
-            ..placement
-        };
-        let args: Value = serde_json::from_str(&place_args(77, &popup, 13)).unwrap();
-        assert_eq!(args["radii"], json!([12.0, 11.0, 10.0, 9.0]));
     }
 
     #[test]

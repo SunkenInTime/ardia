@@ -519,7 +519,7 @@ pub fn cookies(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fixture;
 
@@ -697,7 +697,7 @@ mod tests {
         assert_eq!(outcome.undecryptable, 2);
     }
 
-    fn cbc_sealed(prefix: &[u8], key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+    pub(crate) fn cbc_sealed(prefix: &[u8], key: &[u8; 16], plain: &[u8]) -> Vec<u8> {
         use aes::cipher::BlockEncryptMut;
         let mut buffer = plain.to_vec();
         buffer.resize(plain.len() + 16, 0);

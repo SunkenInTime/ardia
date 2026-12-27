@@ -8,7 +8,7 @@ use parking_lot::{Mutex, RwLock};
 use rusqlite::{Connection, ErrorCode, Params, Row, ToSql, Transaction, params};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{cmp::Reverse, fs, io};
 
 pub const DATABASE_FILE: &str = "omnibox-cache.sqlite";
@@ -19,8 +19,9 @@ const SETUP: &str = "PRAGMA busy_timeout = 250; PRAGMA locking_mode = EXCLUSIVE;
 const SCHEMA: &str = "CREATE TABLE pages (url TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, visit_count INTEGER NOT NULL, typed_count INTEGER NOT NULL, last_visit_ms INTEGER NOT NULL, is_bookmark INTEGER NOT NULL, favicon_url TEXT, host TEXT NOT NULL) STRICT, WITHOUT ROWID";
 const STAMP: &str = "SELECT user_version || ' ' || coalesce((SELECT group_concat(sql) FROM sqlite_schema), '') FROM pragma_user_version";
 const HISTORY: &str = "INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = CASE WHEN is_bookmark OR excluded.title = '' THEN title ELSE excluded.title END, visit_count = excluded.visit_count, typed_count = excluded.typed_count, last_visit_ms = excluded.last_visit_ms, favicon_url = coalesce(excluded.favicon_url, favicon_url)";
+const REPLACE_HISTORY: &str = "INSERT INTO pages VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = CASE WHEN is_bookmark THEN title ELSE excluded.title END, visit_count = excluded.visit_count, typed_count = excluded.typed_count, last_visit_ms = excluded.last_visit_ms, favicon_url = excluded.favicon_url";
 const BOOKMARK: &str = "INSERT INTO pages VALUES (?1, ?2, 0, 0, 0, 1, ?6, ?7) ON CONFLICT(url) DO UPDATE SET title = excluded.title, is_bookmark = 1, favicon_url = coalesce(excluded.favicon_url, favicon_url)";
-const UNMARK: &str = "UPDATE pages SET is_bookmark = 0 WHERE is_bookmark = 1 RETURNING url";
+const UNMARK: &str = "UPDATE pages SET is_bookmark = 0, title = '', favicon_url = NULL WHERE is_bookmark = 1 RETURNING url";
 const SWEEP: &str = "DELETE FROM pages WHERE is_bookmark = 0 AND visit_count = 0 RETURNING url";
 const EVICT: &str = "DELETE FROM pages WHERE url IN (SELECT url FROM pages WHERE is_bookmark = 0 ORDER BY typed_count > 0 OR visit_count > 2, last_visit_ms, url LIMIT max(0, (SELECT count(*) FROM pages) - ?1)) RETURNING url";
 const UNVISIT: &str = "UPDATE pages SET visit_count = 0, typed_count = 0, last_visit_ms = 0, favicon_url = NULL WHERE";
@@ -74,7 +75,8 @@ impl StorablePage {
 pub struct SyncTicket(u64);
 
 fn web_url(text: &str) -> Option<String> {
-    let parsed = url::Url::parse(text).ok().filter(|_| is_clean_url(text))?;
+    let text = Some(text).filter(|text| text.len() <= MAX_INDEXED_SHOWN && is_clean_url(text))?;
+    let parsed = url::Url::parse(text).ok()?;
     let plain = matches!(parsed.scheme(), "http" | "https")
         && parsed.username().is_empty()
         && parsed.password().is_none();
@@ -133,6 +135,7 @@ pub struct LocalStore {
     disk: Mutex<Connection>,
     pages: RwLock<BTreeMap<String, Indexed>>,
     deletions: AtomicU64,
+    still_on_disk: AtomicBool,
 }
 
 impl LocalStore {
@@ -151,6 +154,7 @@ impl LocalStore {
             disk: Mutex::new(conn),
             pages: RwLock::new(pages),
             deletions: AtomicU64::new(STORES.fetch_add(1 << 32, Ordering::SeqCst)),
+            still_on_disk: AtomicBool::new(false),
         })
     }
 
@@ -177,10 +181,30 @@ impl LocalStore {
         })
     }
 
+    pub fn replace_history(&self, history: &[StorablePage]) -> Result<()> {
+        let unvisit = format!("{UNVISIT} url = ?1 RETURNING url");
+        self.write(Change::Deletion, &|tx| {
+            let mut changed: BTreeMap<_, _> = history.iter().map(|new| (&new.0.url, new)).collect();
+            let mut touched = Vec::new();
+            for (url, Indexed { page, .. }) in self.pages.read().iter() {
+                let new = changed.get(url).map(|new| &new.0);
+                if new == Some(page) {
+                    changed.remove(url);
+                } else if new.is_none() && page.visit_count > 0 {
+                    touched.extend(urls(tx, &unvisit, [url])?);
+                }
+            }
+            touched.extend(put(tx, REPLACE_HISTORY, changed.into_values())?);
+            Ok(touched)
+        })
+    }
+
     pub fn replace_bookmarks(&self, bookmarks: &[StorablePage]) -> Result<()> {
         refuse_if(bookmarks.len() > MOST_BOOKMARKS, "too many bookmarks")?;
         self.write(Change::Bookmarks, &|tx| {
-            Ok([urls(tx, UNMARK, [])?, put(tx, BOOKMARK, bookmarks)?].concat())
+            let mut touched = urls(tx, UNMARK, [])?;
+            touched.extend(put(tx, BOOKMARK, bookmarks)?);
+            Ok(touched)
         })
     }
 
@@ -210,20 +234,30 @@ impl LocalStore {
 
     fn write(&self, change: Change, work: Work<'_>) -> Result<()> {
         let mut disk = self.disk.lock();
-        let written = commit(&mut disk, change, work);
+        let ready = self.discard_refused();
+        let written = ready.and_then(|()| commit(&mut disk, change, work));
         if change == Change::Deletion {
             self.deletions.fetch_add(1, Ordering::SeqCst);
         }
         if change != Change::History && written.is_err() {
             self.pages.write().clear();
+            self.still_on_disk.store(true, Ordering::SeqCst);
             *disk = load(Path::new(":memory:"))?.0;
-            discard(&self.path)?;
+            self.discard_refused()?;
         }
         let rows = written?;
         let mut pages = self.pages.write();
         for (url, row) in rows {
             pages.remove(&url);
             pages.extend(row.map(|row| (url, row)));
+        }
+        Ok(())
+    }
+
+    fn discard_refused(&self) -> Result<()> {
+        if self.still_on_disk.load(Ordering::SeqCst) {
+            discard(&self.path)?;
+            self.still_on_disk.store(false, Ordering::SeqCst);
         }
         Ok(())
     }
@@ -252,8 +286,14 @@ fn commit(conn: &mut Connection, change: Change, work: Work<'_>) -> Result<Refre
     Ok(rows)
 }
 
-fn put(tx: &Transaction<'_>, sql: &str, pages: &[StorablePage]) -> Result<Vec<String>> {
+fn put<'a>(
+    tx: &Transaction<'_>,
+    sql: &str,
+    pages: impl IntoIterator<Item = &'a StorablePage>,
+) -> Result<Vec<String>> {
     let mut insert = tx.prepare_cached(sql)?;
+    let pages = pages.into_iter();
+    let mut touched = Vec::with_capacity(pages.size_hint().0);
     for StorablePage(page) in pages {
         insert.execute(params![
             page.url,
@@ -264,8 +304,9 @@ fn put(tx: &Transaction<'_>, sql: &str, pages: &[StorablePage]) -> Result<Vec<St
             page.favicon_url,
             site_of(&page.url)
         ])?;
+        touched.push(page.url.clone());
     }
-    Ok(pages.iter().map(|page| page.0.url.clone()).collect())
+    Ok(touched)
 }
 
 fn urls(tx: &Transaction<'_>, sql: &str, values: impl Params) -> Result<Vec<String>> {

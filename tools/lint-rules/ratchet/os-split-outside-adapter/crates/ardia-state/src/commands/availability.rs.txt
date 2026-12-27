@@ -1,0 +1,1 @@
+2 history: the table of commands each OS can't run; new per-OS commands go here

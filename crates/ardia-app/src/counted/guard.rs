@@ -78,10 +78,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     ("import.rs save_imported_folders thread", "no-telemetry"),
-    (
-        "import_readers/dia_tabs/macos.rs drain thread",
-        "no-telemetry",
-    ),
     ("import_run/mod.rs run_locked thread", "token-captured"),
     ("import_run/unlock.rs unlock_browser thread", "no-telemetry"),
     ("intro_music/macos.rs play thread", "no-telemetry"),

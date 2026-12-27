@@ -93,6 +93,7 @@ impl Arrangement {
         let (window, profile) = match action {
             Action::MoveTab { tab: id, .. } | Action::SetPin { tab: id, .. } => tab(id),
             Action::MoveTabs { tabs, .. }
+            | Action::MoveTabsBehind { tabs, .. }
             | Action::PinTabs { tabs, .. }
             | Action::DropPinnedRows { tabs, .. }
             | Action::CreateGroup { tabs, .. }

@@ -775,6 +775,12 @@ impl Browser {
         self.redraw(cx);
     }
 
+    pub fn next_frame(&self, cx: &mut TestAppContext) -> usize {
+        cx.in_window(self.handle.into(), |_, window, cx| {
+            window.simulate_next_frame(cx)
+        })
+    }
+
     pub fn redraw(&self, cx: &mut TestAppContext) {
         self.handle
             .update(cx, |_, window, cx| {

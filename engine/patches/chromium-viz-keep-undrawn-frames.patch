@@ -1,0 +1,224 @@
+Lets the browser name frame sinks that keep their normal frame rate while nothing draws them.
+
+viz sends a client at most one BeginFrame a second once more than three of its frames in a row weren't drawn. A
+background tab the command line holds is visible to its page but in no window, so nothing draws it: after its first
+visible changes every frame, and the mouse input that waits for one, took a second.
+
+HostFrameSinkManager::KeepUndrawnFrames replaces the whole set of named sinks on each call, and an empty set ends every
+exemption. Sinks below a named one, such as cross-process iframes, are exempt too, also when they attach later. The set
+is sent again after the GPU process restarts. Every other limit on BeginFrames still applies.
+
+A full-page or DevTools screenshot of such a page copies its next surface (Chromium's kCDPScreenshotNewSurface path)
+instead of waiting for a redraw to be presented, which never happens while nothing draws an idle page.
+
+diff --git a/components/viz/host/host_frame_sink_manager.cc b/components/viz/host/host_frame_sink_manager.cc
+--- a/components/viz/host/host_frame_sink_manager.cc
++++ b/components/viz/host/host_frame_sink_manager.cc
+@@ -444,6 +444,18 @@ void HostFrameSinkManager::Throttle(const std::vector<FrameSinkId>& ids,
+   frame_sink_manager_->Throttle(ids, interval);
+ }
+ 
++void HostFrameSinkManager::KeepUndrawnFrames(
++    const std::vector<FrameSinkId>& ids) {
++  frame_sink_ids_kept_undrawn_ = ids;
++  if (frame_sink_manager_) {
++    frame_sink_manager_->KeepUndrawnFrames(ids);
++  }
++}
++
++bool HostFrameSinkManager::KeepsUndrawnFrames(const FrameSinkId& id) const {
++  return std::ranges::contains(frame_sink_ids_kept_undrawn_, id);
++}
++
+ void HostFrameSinkManager::StartThrottlingAllFrameSinks(
+     base::TimeDelta interval) {
+   frame_sink_manager_->StartThrottlingAllFrameSinks(interval);
+@@ -531,6 +543,10 @@ void HostFrameSinkManager::RegisterAfterConnectionLoss() {
+     }
+   }
+ 
++  if (!frame_sink_ids_kept_undrawn_.empty()) {
++    frame_sink_manager_->KeepUndrawnFrames(frame_sink_ids_kept_undrawn_);
++  }
++
+   // Re-arm pending non-empty frame notifications, since the new Viz instance
+   // has no knowledge of them. This happens before any CompositorFrameSink is
+   // recreated, so the client still cannot paint before Viz is armed.
+diff --git a/components/viz/host/host_frame_sink_manager.h b/components/viz/host/host_frame_sink_manager.h
+--- a/components/viz/host/host_frame_sink_manager.h
++++ b/components/viz/host/host_frame_sink_manager.h
+@@ -324,6 +324,8 @@ class VIZ_HOST_EXPORT HostFrameSinkManager
+           destination_token);
+ 
+   void Throttle(const std::vector<FrameSinkId>& ids, base::TimeDelta interval);
++  void KeepUndrawnFrames(const std::vector<FrameSinkId>& ids);
++  bool KeepsUndrawnFrames(const FrameSinkId& id) const;
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval);
+   void StopThrottlingAllFrameSinks();
+ 
+@@ -483,6 +485,8 @@ class VIZ_HOST_EXPORT HostFrameSinkManager
+   // If |frame_sink_manager_remote_| connection was lost.
+   bool connection_was_lost_ = false;
+ 
++  std::vector<FrameSinkId> frame_sink_ids_kept_undrawn_;
++
+   base::RepeatingClosure connection_lost_callback_;
+ 
+   base::flat_map<blink::ViewTransitionToken, base::OnceClosure>
+diff --git a/components/viz/service/frame_sinks/compositor_frame_sink_support.cc b/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
+@@ -1544,7 +1544,7 @@ bool CompositorFrameSinkSupport::ShouldSendBeginFrame(
+     // active frame requests that it doesn't.
+     uint64_t num_undrawn_frames = active_frame_index - last_drawn_frame_index_;
+     should_throttle_undrawn_frames =
+-        can_throttle_if_unresponsive_or_excessive &&
++        !keep_undrawn_frames_ && can_throttle_if_unresponsive_or_excessive &&
+         num_undrawn_frames > kUndrawnFrameLimit &&
+         surface->GetActiveFrameMetadata().may_throttle_if_undrawn_frames;
+   }
+diff --git a/components/viz/service/frame_sinks/compositor_frame_sink_support.h b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.h
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.h
+@@ -173,6 +173,8 @@ class VIZ_SERVICE_EXPORT CompositorFrameSinkSupport
+   // regardless of any other throttling.
+   void SetAllowThrottling(bool allowed);
+ 
++  void SetKeepUndrawnFrames(bool keep) { keep_undrawn_frames_ = keep; }
++
+   // If other clients are interactive, reduce frame cadence if `throttled`.
+ 
+   // SurfaceClient implementation.
+@@ -541,6 +543,8 @@ class VIZ_SERVICE_EXPORT CompositorFrameSinkSupport
+ 
+   FrameSinkThrottler throttler_;
+ 
++  bool keep_undrawn_frames_ = false;
++
+   // The set of surfaces owned by this frame sink that have pending frame.
+   base::flat_set<raw_ptr<Surface, CtnExperimental>> pending_surfaces_;
+ 
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.cc
+@@ -479,6 +479,7 @@ void FrameSinkManagerImpl::RegisterFrameSinkHierarchy(
+ 
+   // Now the hierarchy has been updated, update throttling.
+   UpdateThrottling();
++  ApplyKeptUndrawnFrames();
+ 
+   for (auto& observer : observer_list_) {
+     observer.OnRegisteredFrameSinkHierarchy(parent_frame_sink_id,
+@@ -542,6 +543,7 @@ void FrameSinkManagerImpl::UnregisterFrameSinkHierarchy(
+ 
+   // Now the hierarchy has been updated, update throttling.
+   UpdateThrottling();
++  ApplyKeptUndrawnFrames();
+ 
+   // Delete the FrameSinkSourceMapping for |parent_frame_sink_id| if empty.
+   if (mapping.children.empty() && mapping.parent.empty() && !mapping.source) {
+@@ -807,6 +809,7 @@ void FrameSinkManagerImpl::RegisterCompositorFrameSinkSupport(
+   }
+ 
+   UpdateThrottlingRecursively(frame_sink_id);
++  ApplyKeptUndrawnFrames();
+ 
+   if (frame_counter_) {
+     frame_counter_->AddFrameSink(frame_sink_id, support->is_root(),
+@@ -1323,6 +1326,31 @@ void FrameSinkManagerImpl::Throttle(const std::vector<FrameSinkId>& ids,
+   UpdateThrottling();
+ }
+ 
++void FrameSinkManagerImpl::KeepUndrawnFrames(
++    const std::vector<FrameSinkId>& ids) {
++  frame_sink_ids_kept_undrawn_ = base::flat_set<FrameSinkId>(ids);
++  for (auto& [id, support] : support_map_) {
++    support->SetKeepUndrawnFrames(false);
++  }
++  ApplyKeptUndrawnFrames();
++}
++
++void FrameSinkManagerImpl::ApplyKeptUndrawnFrames() {
++  if (frame_sink_ids_kept_undrawn_.empty()) {
++    return;
++  }
++  for (auto& [id, support] : support_map_) {
++    support->SetKeepUndrawnFrames(false);
++  }
++  for (const auto& id : frame_sink_ids_kept_undrawn_) {
++    RecurseChildren(id, [this](const FrameSinkId& frame_sink_id) {
++      if (auto* support = GetFrameSinkForId(frame_sink_id)) {
++        support->SetKeepUndrawnFrames(true);
++      }
++    });
++  }
++}
++
+ void FrameSinkManagerImpl::StartThrottlingAllFrameSinks(
+     base::TimeDelta interval) {
+   global_throttle_interval_ = interval;
+diff --git a/components/viz/service/frame_sinks/frame_sink_manager_impl.h b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+--- a/components/viz/service/frame_sinks/frame_sink_manager_impl.h
++++ b/components/viz/service/frame_sinks/frame_sink_manager_impl.h
+@@ -209,6 +209,7 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+       const DebugRendererSettings& debug_settings) override;
+   void Throttle(const std::vector<FrameSinkId>& ids,
+                 base::TimeDelta interval) override;
++  void KeepUndrawnFrames(const std::vector<FrameSinkId>& ids) override;
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval) override;
+   void StopThrottlingAllFrameSinks() override;
+   void ClearUnclaimedViewTransitionResources(
+@@ -549,6 +550,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   // requires throttling on affected frame sinks to be started or stopped.
+   void UpdateThrottling();
+ 
++  void ApplyKeptUndrawnFrames();
++
+   // Applies throttling to all descendants of `throttled_roots`, and disables
+   // throttling for all descendants of `captured_roots` (e.g. during video
+   // capture).
+@@ -669,6 +672,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
+   // Ids of the frame sinks that have been requested to throttle.
+   base::flat_set<FrameSinkId> frame_sink_ids_to_throttle_;
+ 
++  base::flat_set<FrameSinkId> frame_sink_ids_kept_undrawn_;
++
+   // The throttling interval which defines how often BeginFrames are sent for
+   // frame sinks in `frame_sink_ids_to_throttle_`, if
+   // `global_throttle_interval_` is unset or if this interval is longer than
+diff --git a/components/viz/test/test_frame_sink_manager.h b/components/viz/test/test_frame_sink_manager.h
+--- a/components/viz/test/test_frame_sink_manager.h
++++ b/components/viz/test/test_frame_sink_manager.h
+@@ -92,6 +92,7 @@ class TestFrameSinkManagerImpl : public mojom::FrameSinkManager {
+       const DebugRendererSettings& debug_settings) override {}
+   void Throttle(const std::vector<FrameSinkId>& ids,
+                 base::TimeDelta interval) override {}
++  void KeepUndrawnFrames(const std::vector<FrameSinkId>& ids) override {}
+   void StartThrottlingAllFrameSinks(base::TimeDelta interval) override {}
+   void StopThrottlingAllFrameSinks() override {}
+   void ClearUnclaimedViewTransitionResources(
+diff --git a/content/browser/renderer_host/render_widget_host_impl.cc b/content/browser/renderer_host/render_widget_host_impl.cc
+--- a/content/browser/renderer_host/render_widget_host_impl.cc
++++ b/content/browser/renderer_host/render_widget_host_impl.cc
+@@ -2368,7 +2368,8 @@ void RenderWidgetHostImpl::GetSnapshotFromBrowser(
+   if (from_surface) {
+     pending_surface_browser_snapshots_.insert(
+         std::make_pair(snapshot_id, std::move(callback)));
+-    if (base::FeatureList::IsEnabled(features::kCDPScreenshotNewSurface)) {
++    if (GetHostFrameSinkManager()->KeepsUndrawnFrames(frame_sink_id_) ||
++        base::FeatureList::IsEnabled(features::kCDPScreenshotNewSurface)) {
+       // 1. Force content redraw in the renderer.
+       blink_widget_->ForceRedraw(base::DoNothing());
+       // 2. Force a repaint to ensure that surface is updated.
+diff --git a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
+--- a/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
++++ b/services/viz/privileged/mojom/compositing/frame_sink_manager.mojom
+@@ -207,6 +207,8 @@ interface FrameSinkManager {
+   Throttle(
+       array<FrameSinkId> frame_sink_ids, mojo_base.mojom.TimeDelta interval);
+ 
++  KeepUndrawnFrames(array<FrameSinkId> frame_sink_ids);
++
+   // Throttles all current and future frame sinks to send BeginFrames at an
+   // interval at least as long as |interval|. Because there is a single viz
+   // process, which itself contains a single host frame sink manager, calling

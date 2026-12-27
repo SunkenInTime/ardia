@@ -14,7 +14,7 @@ const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
 const gate = createRequire(import.meta.url)("../../.github/land/gate.cjs");
 const IDS = {
-  planner_tests: ["planner-tests"], lint: ["lint"], linux: ["linux", "linux-test", "linux-shards"], macos: ["macos"],
+  planner_tests: ["planner-tests"], lint: ["lint"], linux: ["linux", "linux-test", "linux-shards"], engine_smoke: ["engine-smoke"], macos: ["macos"],
   macos_lint: ["macos-lint"], bundle: ["bundle"], windows_lint: ["windows-lint"], windows: ["windows-build"],
 };
 const HEAVY = Object.values(IDS).flat().filter((id) => id !== "linux-test");
@@ -137,7 +137,7 @@ test("a job reruns when main added a crate that widens what it covers", () => {
 test("land after a green full-ci run reuses it, and full-ci after a narrower run reruns what it widens", () => {
   assert.deepEqual(started(decide([suite(10, {}, { scope: FULL })], { scope: FULL }), FULL), []);
   const widened = decide([suite(10)], { scope: FULL });
-  assert.deepEqual(started(widened, FULL), HEAVY.filter((id) => id !== "bundle"));
+  assert.deepEqual(started(widened, FULL), HEAVY.filter((id) => id !== "bundle" && id !== "engine-smoke"));
   assert.equal(widened.reuse_bundle, "true", "a job full-ci doesn't widen is still reused");
   const narrower = { ...SCOPE, windows_lint_crates_csv: "less" };
   assert.ok(started(decide([suite(10, DRAFT_SKIPPED, { draft: true, scope: narrower })])).includes("windows-lint"));
@@ -213,6 +213,8 @@ test("the lookup runs only for a label's first attempt, and never for a push or 
   assert.ok(jobs.plan.steps.indexOf(pinned) > jobs.plan.steps.findIndex((item) => item.id === "scope") && jobs.plan.steps.indexOf(pinned) < jobs.plan.steps.indexOf(recorder));
 });
 
+const namesOf = ({ name, strategy }) => strategy?.matrix.include?.map((entry) => name.replace("${{ matrix.os }}", entry.os)) ?? [name];
+
 test("every plan output a job reads decides whether it can be reused", () => {
   for (const [job, ids] of Object.entries(IDS)) {
     const { if: _, ...first } = jobs[ids[0]];
@@ -220,7 +222,7 @@ test("every plan output a job reads decides whether it can be reused", () => {
     const read = new Set([...text.matchAll(/needs\.plan\.outputs\.(\w+)/g)].map(([, name]) => name));
     assert.ok(read.delete(`reuse_${job}`), `${job} skips when it can be reused`);
     assert.deepEqual([...read].sort(), [...JOBS[job].reads].sort(), job);
-    assert.deepEqual(JOBS[job].checks, ids.filter((id) => id !== "linux-test").map((id) => jobs[id].name), job);
+    assert.deepEqual(JOBS[job].checks, ids.filter((id) => id !== "linux-test").flatMap((id) => namesOf(jobs[id])), job);
   }
   const outputs = [...Object.keys(JOBS).map((job) => `reuse_${job}`), "reports_verified", "linux_reports_run", "macos_reports_run"];
   for (const name of outputs) assert.equal(jobs.plan.outputs[name], `\${{ steps.reuse.outputs.${name} }}`);

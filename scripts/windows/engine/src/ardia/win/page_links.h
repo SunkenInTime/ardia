@@ -43,6 +43,7 @@ class PageLinks : public content::WebContentsObserver,
                                  blink::AssociatedInterfaceRegistry& registry);
   static void Configure(const base::DictValue& args);
   static base::DictValue Config();
+  static void Refresh(content::WebContents* contents);
   static void NoteMouse(const ui::MouseEvent& event, const std::string& page);
   static std::optional<gfx::PointF> RecentClickPoint(const std::string& page);
 

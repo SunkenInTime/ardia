@@ -14,6 +14,7 @@ export const JOBS = {
     checks: ["GPUI Linux (x64) build", "GPUI Linux shards"],
     reads: ["full", "linux_crates_csv", "linux_shards", "linux_unify_crates_csv", "linux_visual", "run_linux_os", "run_linux_portable"],
   },
+  engine_smoke: { checks: ["GPUI engine smoke (Linux)", "GPUI engine smoke (Windows)"], reads: ["run_engine_smoke"] },
   macos: {
     checks: ["GPUI macOS (native)"],
     reads: ["full", "macos_all_tests", "macos_attached", "macos_crates_csv", "macos_unify_crates_csv", "macos_visual", "run_linux_portable", "run_macos"],

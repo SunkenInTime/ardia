@@ -36,7 +36,7 @@ mod app_icon;
 mod platform;
 mod shortcut_names;
 
-use crate::settings::subpages::Preferences;
+use crate::settings::subpages::{Preferences, search_engine};
 use shortcut_names::{PROFILE_ROW_KEYWORDS, fallback_path, menu_path_id, mouse_title};
 pub(crate) use shortcut_names::{conflict_names, profile_shortcut_rows};
 
@@ -2756,13 +2756,13 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         Custom::PageEngine => crate::settings::engines::page_engine_control(view),
         Custom::WebsiteEngines => crate::settings::engines::website_engines_control(view),
         Custom::SearchEngine => {
-            let engines = view.state.search_engines();
-            let current = view.state.default_search_engine().id;
+            let engines = search_engine::offered_engines(view);
+            let current = search_engine::default_engine(view).id;
             let options = engines
                 .iter()
                 .map(|e| (e.id.clone(), e.name.clone()))
                 .collect();
-            let locked = crate::settings::subpages::controlling_extension(view).is_some();
+            let locked = search_engine::choice_locked(view);
             raw_choice_popup(view, row, &current, options, 160., locked, |value| {
                 vec![set("searchEngine", value.to_owned())]
             })
@@ -3046,6 +3046,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         | Custom::ShortcutList
         | Custom::PluginList
         | Custom::AppIcon
+        | Custom::SecureDns
         | Custom::SearchControlled
         | Custom::InstalledExtensions => div().into_any_element(),
         Custom::ExportBookmarks => crate::settings::subpages::export_bookmarks_control(view),
@@ -3361,6 +3362,7 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             revealed_block(view, row, div().child(profile_bar(view)))
         }
         Control::Custom(Custom::ProfileColour) => profile_colour(view, row),
+        Control::Custom(Custom::SecureDns) => super::secure_dns::section(view, row),
         Control::Custom(Custom::Containers) => crate::settings::containers::section(view, row),
         Control::Custom(Custom::TabIndicator) => tab_indicator(view, row),
         Control::Custom(Custom::TabLayout) => tab_layout(view, row),
@@ -3476,8 +3478,9 @@ fn draws_own_header(row: &Row) -> bool {
 }
 
 pub fn shown_rows(view: &SettingsWindowView, pane: Pane) -> Vec<&'static Row> {
+    let system = view.rows_system();
     rows_for(pane)
-        .filter(|row| row.shown_in(&view.state.settings, &view.system))
+        .filter(|row| row.shown_in(&view.state.settings, &system))
         .collect()
 }
 
@@ -3607,11 +3610,7 @@ pub(super) fn page_blocks(
     }
     let p = view.look.p;
     let gap = |spaced: bool| px(if spaced { space::XXL } else { 0. });
-    let blocks = match page {
-        None => plan(&view.state.settings, &view.system, pane),
-        Some(_) => page_plan(&view.state.settings, &view.system, pane, page),
-    };
-    blocks
+    page_plan(&view.state.settings, &view.rows_system(), pane, page)
         .into_iter()
         .map(|planned| match planned {
             Planned::Links(pages) => Block {
@@ -3635,7 +3634,7 @@ pub(super) fn page_blocks(
                                     .title(destination.title())
                                     .when(destination == Preferences::Search, |row| {
                                         row.child(row_description(
-                                            view.state.default_search_engine().name,
+                                            search_engine::default_engine(view).name,
                                             &p,
                                         ))
                                     })
@@ -3811,7 +3810,7 @@ pub(crate) fn result_list(view: &SettingsWindowView) -> Rc<Listed<&'static Row>>
         (
             view.query.clone(),
             SameArc(view.state.settings.clone()),
-            view.system,
+            view.rows_system(),
         ),
         |(query, settings, system)| {
             Listed::new(

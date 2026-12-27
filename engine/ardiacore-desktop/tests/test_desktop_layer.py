@@ -15,7 +15,7 @@ LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
                     'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
-                    'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
+                    'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
                     'ac_desktop_tab_calls.h', 'ac_desktop_tab_policy.h',
@@ -1211,6 +1211,63 @@ int main() {
 }
 """)
 
+    def test_an_offered_tab_says_whether_a_person_opened_it(self):
+        patches = REPO / 'engine/patches'
+        self.assertIn('chromium chromium-new-tab-user-gesture.patch linux,win', (patches / 'series').read_text().splitlines())
+        patch = (patches / 'chromium-new-tab-user-gesture.patch').read_text()
+        self.assertIn('+          params->user_gesture && params->original_user_gesture);', patch)
+        extension = (patches / 'chromium-extension-tab-opener.patch').read_text()
+        self.assertIn('   navigate_params.user_gesture = false;', extension)
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.assertIn('  g_ardia_new_tab_navigation = &OpenedByUser::Note;', core)
+        build = core[core.index('DesktopOpenedTab DesktopHostCore::BuildOpenedTab('):]
+        self.assertRegex(build[:build.index('\n}\n')],
+                         r'Set\("userGesture",\s*OpenedByUser::FromWebContents\(contents\) != nullptr\);')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_only_the_last_navigation_decides_whether_a_person_opened_the_tab(self):
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        opened = core[core.index('class OpenedByUser :'):core.index('WEB_CONTENTS_USER_DATA_KEY_IMPL(OpenedByUser);')]
+        self.compile_and_run(r"""
+#include <cassert>
+#include <map>
+#include <memory>
+#define WEB_CONTENTS_USER_DATA_KEY_DECL() static_assert(true)
+namespace content {
+struct Data { virtual ~Data() = default; };
+struct WebContents {
+  std::map<const void*, std::unique_ptr<Data>> data;
+  void RemoveUserData(const void* key) { data.erase(key); }
+};
+template <typename T>
+class WebContentsUserData : public Data {
+ public:
+  explicit WebContentsUserData(WebContents&) {}
+  static const void* UserDataKey() { static const int key = 0; return &key; }
+  static void CreateForWebContents(WebContents* contents) {
+    if (!FromWebContents(contents)) contents->data[UserDataKey()].reset(new T(contents));
+  }
+  static T* FromWebContents(WebContents* contents) {
+    auto found = contents->data.find(UserDataKey());
+    return found == contents->data.end() ? nullptr : static_cast<T*>(found->second.get());
+  }
+};
+}
+""" + opened + r"""
+int main() {
+  content::WebContents clicked, by_itself;
+  assert(!OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, true);
+  OpenedByUser::Note(&by_itself, false);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  assert(!OpenedByUser::FromWebContents(&by_itself));
+  OpenedByUser::Note(&clicked, true);
+  assert(OpenedByUser::FromWebContents(&clicked));
+  OpenedByUser::Note(&clicked, false);
+  assert(!OpenedByUser::FromWebContents(&clicked));
+}
+""")
+
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_tab_offer_omits_an_opener_with_a_different_profile(self):
         core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
@@ -2010,149 +2067,6 @@ class CommittedQuitStallTests(unittest.TestCase):
         quit_app = win[win.index('void QuitApp() {'):]
         quit_app = quit_app[:quit_app.index('\n}\n')]
         self.assertLess(quit_app.index('WatchQuitCancelled();'), quit_app.index('chrome::CloseAllBrowsersAndQuit();'))
-
-
-class LetGoInAppWindowTests(unittest.TestCase):
-    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
-    def test_a_page_that_moves_into_an_app_window_leaves_its_tab_and_no_other_move_does(self):
-        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
-        moved = core[core.index('void DesktopHostCore::LetGoOnceInAppWindow('):]
-        moved = moved[:moved.index('\n}\n\n}') + 3]
-        program = LET_GO_STUBS + moved + LET_GO_CASES
-        with tempfile.TemporaryDirectory(prefix='ardia-let-go-') as directory:
-            source = pathlib.Path(directory) / 'let_go.cc'
-            source.write_text(program)
-            binary = pathlib.Path(directory) / 'let_go'
-            built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', str(source), '-o', str(binary)],
-                                   capture_output=True, text=True, timeout=120)
-            self.assertEqual(built.returncode, 0, built.stderr)
-            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-
-
-LET_GO_STUBS = r"""
-#include <cassert>
-#include <functional>
-#include <map>
-#include <memory>
-#include <string>
-#include <tuple>
-#include <utility>
-#include <vector>
-#define FROM_HERE 0
-std::vector<std::function<void()>> g_tasks;
-namespace base {
-template <class T> struct WeakPtr {
-  std::shared_ptr<T*> held;
-  T* get() const { return held ? *held : nullptr; }
-  explicit operator bool() const { return get(); }
-  T* operator->() const { return get(); }
-};
-template <class T> struct Weak {
-  std::shared_ptr<T*> held;
-  explicit Weak(T* owner) : held(std::make_shared<T*>(owner)) {}
-  ~Weak() { *held = nullptr; }
-  WeakPtr<T> GetWeakPtr() { return {held}; }
-};
-template <class F> struct RepeatingCallback;
-template <class R, class... A> struct RepeatingCallback<R(A...)> {
-  std::function<R(A...)> run;
-  explicit operator bool() const { return bool(run); }
-  R Run(A... a) const { return run(a...); }
-};
-template <class M, class S, class... A> std::function<void()> BindOnce(M method, WeakPtr<S> self, A... a) {
-  return [=] { if (S* on = self.get()) (on->*method)(a...); };
-}
-struct SingleThreadTaskRunner {
-  static SingleThreadTaskRunner* GetCurrentDefault() { static SingleThreadTaskRunner runner; return &runner; }
-  void PostTask(int, std::function<void()> task) { g_tasks.push_back(std::move(task)); }
-};
-}
-void RunTasks() { for (auto& task : std::exchange(g_tasks, {})) task(); }
-struct BrowserWindowInterface {
-  enum Type { TYPE_NORMAL, TYPE_POPUP, TYPE_APP };
-  Type type = TYPE_NORMAL;
-  base::Weak<BrowserWindowInterface> weak{this};
-  Type GetType() const { return type; }
-  base::WeakPtr<BrowserWindowInterface> GetWeakPtr() { return weak.GetWeakPtr(); }
-};
-struct Browser : BrowserWindowInterface {};
-namespace content {
-struct WebContents {
-  Browser* in = nullptr;
-  base::Weak<WebContents> weak{this};
-  base::WeakPtr<WebContents> GetWeakPtr() { return weak.GetWeakPtr(); }
-};
-}
-std::vector<content::WebContents*> g_shown;
-namespace ardiacore { void NoteTabShownByHost(content::WebContents* contents, bool shown) { if (shown) g_shown.push_back(contents); } }
-struct DesktopTabObserver {
-  std::string key_;
-  bool closed = false;
-  std::vector<std::pair<std::string, bool>> released;
-  static std::map<content::WebContents*, DesktopTabObserver*>& All() { static std::map<content::WebContents*, DesktopTabObserver*> all; return all; }
-  static DesktopTabObserver* FromWebContents(content::WebContents* c) { auto it = All().find(c); return it == All().end() ? nullptr : it->second; }
-  static int TabIdOf(content::WebContents*) { return 0; }
-  const std::string& key() const { return key_; }
-  bool closed_by_host() const { return closed; }
-  void set_closed_by_host() { closed = true; }
-  void ReleaseKey(bool notify = false) { released.push_back({key_, notify}); key_.clear(); }
-};
-enum class TabRemovedReason { kDeleted, kInsertedIntoOtherTabStrip };
-struct TabStripModelChange { struct Remove { struct One { content::WebContents* contents; TabRemovedReason remove_reason; }; std::vector<One> contents; }; };
-struct DesktopHostCore {
-  using HideIfShown = base::RepeatingCallback<void(Browser*, const std::string&)>;
-  std::map<std::string, content::WebContents*> tabs_;
-  std::map<int, int> offers_;
-  content::WebContents* closing_tab_by_host_ = nullptr;
-  bool moving_tab_ = false;
-  base::Weak<DesktopHostCore> weak_factory_{this};
-  static Browser* BrowserOf(content::WebContents* c) { return c->in; }
-  void LetGoOnceInAppWindow(base::WeakPtr<content::WebContents>, base::WeakPtr<BrowserWindowInterface>, HideIfShown);
-  void HandleTabRemoved(Browser*, const TabStripModelChange::Remove&, base::RepeatingCallback<void(Browser*, const std::string&)>);
-};
-"""
-
-
-LET_GO_CASES = r"""
-int main() {
-  DesktopHostCore core;
-  std::vector<std::tuple<Browser*, std::string, bool>> hidden;
-  DesktopHostCore::HideIfShown hide{[&](Browser* from, const std::string& key) { hidden.push_back({from, key, core.tabs_.contains(key)}); }};
-  Browser page, other;
-  Browser app;
-  app.type = BrowserWindowInterface::TYPE_APP;
-  const auto move = [&](Browser* into, bool by_host) {
-    auto contents = std::make_unique<content::WebContents>();
-    DesktopTabObserver observer{.key_ = "k"};
-    DesktopTabObserver::All()[contents.get()] = &observer;
-    core.tabs_ = {{"k", contents.get()}};
-    hidden.clear();
-    g_shown.clear();
-    core.moving_tab_ = by_host;
-    contents->in = nullptr;
-    core.HandleTabRemoved(&page, {{{contents.get(), TabRemovedReason::kInsertedIntoOtherTabStrip}}}, hide);
-    core.moving_tab_ = false;
-    assert(core.tabs_.contains("k") && observer.released.empty());
-    if (!into) {
-      contents.reset();
-      RunTasks();
-      return observer;
-    }
-    contents->in = into;
-    RunTasks();
-    DesktopTabObserver::All().clear();
-    return observer;
-  };
-  DesktopTabObserver gone = move(&app, false);
-  assert((gone.released == std::vector<std::pair<std::string, bool>>{{"k", true}}));
-  assert(core.tabs_.empty() && g_shown.size() == 1);
-  assert((hidden == std::vector<std::tuple<Browser*, std::string, bool>>{{&page, "k", true}}));
-  assert(move(&other, false).released.empty() && core.tabs_.size() == 1 && hidden.empty());
-  assert(move(&app, true).released.empty() && core.tabs_.size() == 1 && hidden.empty());
-  assert(move(nullptr, false).released.empty() && hidden.empty());
-}
-"""
 
 
 class DesktopProfileOpsTests(unittest.TestCase):
@@ -3753,7 +3667,7 @@ def patch_function(text, signature):
 
 class ExtensionWindowsWiringTests(unittest.TestCase):
     patch = (REPO / 'engine/patches/chromium-extension-app-windows.patch').read_text()
-    host = (LINUX / 'ac_linux_extension_windows.cc').read_text()
+    host = (DESKTOP / 'ac_desktop_extension_windows.cc').read_text()
     app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
 
     def test_a_move_resolves_the_current_window_before_planning(self):
@@ -3795,11 +3709,49 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         removed = text[text.index('ardia_closing ='):]
         self.assertLess(removed.index('DispatchTabRemovedEvent('), removed.index('ardia_app_windows::TabGone(web_contents);'))
 
+    def test_a_removal_answers_after_the_events_and_a_slow_page_is_no_error(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertLess(refresh.index('announced_ = std::move(after);'), refresh.index('Dispatch(event, '))
+        self.assertLess(refresh.index('Dispatch(event, '), refresh.index('FinishRemovals();'))
+        self.assertEqual(self.patch.count('FinishRemovals();'), 1)
+        asked = patch_function(self.patch, '+  policy::Removal RemovalOf(')
+        for source in ('Current().Find(request.window_id)', 'announced_.Find(request.window_id)'):
+            self.assertIn(source, asked)
+        for caller, expired in (('+  void FinishRemovals() {', 'false'), ('+  void ExpireRequest(', 'true')):
+            body = self.patch[self.patch.index(caller):]
+            body = body[:body.index('\n+  }\n+\n')]
+            self.assertRegex(body, r'RemovalOf\([^)]*, %s\) == policy::Removal::kDone' % expired)
+
+    def test_a_new_window_carries_the_bounds_an_extension_asked_for(self):
+        create = patch_function(self.patch, 'WindowsCreateFunction::CreateArdiaWindow(')
+        for side in ('left', 'top', 'width', 'height'):
+            self.assertIn(f'create_data_->{side}', create)
+        self.assertLess(create.index('SetWindowBounds(*create_data_, *bounds)'), create.index('CreateAppWindow('))
+        self.assertIn('return RespondNow(Error(std::move(bounds_error)));', create)
+        self.assertRegex(create, r'tabs, urls, focused, state, bounds, window_profile,')
+        registry = patch_function(self.patch, '+bool CreateAppWindow(')
+        self.assertRegex(registry, r'SendCreateWindow\(request, tabs, urls, focused, state,\n\+\s+bounds, profile\)')
+        send = self.host[self.host.index('DesktopExtensionWindows::SendCreateWindow('):]
+        send = send[:send.index('\n}\n')]
+        self.assertIn('delegate_->PlaceInApp(*bounds)', send)
+        for side in ('x', 'y', 'width', 'height'):
+            self.assertIn(f'sides.Set("{side}", frame.{side}());', send)
+        self.assertIn('payload.Set("bounds", std::move(sides));', send)
+        self.assertRegex(send, r'if \(place\.display\) \{\s+payload\.Set\("display", HandleText\(place\.display\)\);')
+
+    def test_the_default_size_is_the_apps(self):
+        policy = (DESKTOP / 'ac_desktop_extension_windows_policy.h').read_text()
+        engine = [int(re.search(rf'kDefault{side} = (\d+);', policy)[1]) for side in ('Width', 'Height')]
+        window = (REPO / 'crates/ardia-ui/src/window/mod.rs').read_text()
+        app = re.search(r'pub const DEFAULT_SIZE: \[f32; 2\] = \[([\d.]+), ([\d.]+)\];', window)
+        self.assertEqual(engine, [int(float(side)) for side in app.groups()])
+
     def test_window_bounds_are_dips_on_the_screen(self):
-        bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
-        bounds = bounds[:bounds.index('\n}\n')]
-        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n    return X11WindowBoundsInScreen\(app_window\);')
-        self.assertIn('WaylandSizeInDip(found->second.size)', bounds)
+        self.assertIn('delegate_->WindowBounds(', self.host)
+        bounds = self.app_host[self.app_host.index('gfx::Rect WindowBounds('):]
+        bounds = bounds[:bounds.index('\n  }\n\n')]
+        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n      return linux_app::X11WindowBoundsInScreen\(app_window\);')
+        self.assertIn('WaylandSizeInDip(described)', bounds)
         self.assertIn('args.FindInt("widthDip")', self.host)
         self.assertIn('args.FindInt("heightDip")', self.host)
         x11 = (LINUX / 'ac_linux_x11_host.cc').read_text()

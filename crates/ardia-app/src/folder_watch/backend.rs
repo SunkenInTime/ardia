@@ -303,6 +303,8 @@ fn recursive_mode(mode: WatchMode) -> RecursiveMode {
 }
 
 impl FolderWatcher {
+    pub(crate) const WATCHES_ONE_FOLDER_ALONE: bool = true;
+
     pub fn with_latency(_latency: std::time::Duration, on_change: OnChange) -> FolderWatcher {
         Self::build(false, on_change)
     }
@@ -359,11 +361,7 @@ impl FolderWatcher {
         } else {
             state.backoff.repair_due(now)
         };
-        let next = state
-            .roots
-            .iter()
-            .map(|root| Root::new(root.watched.clone()))
-            .collect();
+        let next = state.roots.iter().map(Root::again).collect();
         if rebuild {
             state.backoff.rebuilt(now);
         }
@@ -454,7 +452,7 @@ impl FolderWatcher {
         let moved_on = state
             .roots
             .iter()
-            .any(|root| root.stream != root.real && Root::new(root.watched.clone()) != *root);
+            .any(|root| root.stream != root.real && root.again() != *root);
         if moved_on {
             deliver(shared, recheck());
         }
@@ -498,12 +496,19 @@ impl FolderWatcher {
         self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
     }
 
+    pub(crate) fn watch_with_names(&self, paths: Vec<String>, names: Vec<PathBuf>) {
+        self.watch_roots(Root::list(paths, names));
+    }
+
     pub fn rearm(&self) {
         let _ = Self::refresh(&self.shared, true, false);
     }
 
     pub(crate) fn watch_paths(&self, paths: Vec<PathBuf>) {
-        let next = paths.into_iter().map(Root::new).collect();
+        self.watch_roots(paths.into_iter().map(Root::new).collect());
+    }
+
+    fn watch_roots(&self, next: Vec<Root>) {
         let mut state = self.shared.state.lock();
         Self::set_roots(&self.shared, &mut state, next, false);
     }

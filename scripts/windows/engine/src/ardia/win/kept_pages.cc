@@ -125,6 +125,7 @@ std::vector<int> KeptBy(const PageNode* page) {
 
 void AskBeforeDiscards() {
   performance_manager::policies::g_ardia_keeps_page = &KeepsPage;
+  performance_manager::policies::g_ardia_memory_saver_keeps_page = &KeepsPage;
 }
 
 }

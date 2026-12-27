@@ -1,52 +1,24 @@
+mod queries;
+mod secret;
+
 use ardia_state::ProfileId;
 use ardia_state::extension_rules::{ExtensionInstallSource, is_extension_id, web_store_detail_url};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum SettingsQuery {
-    Passwords(ProfileId),
-    NeverSaved(ProfileId),
-    PasswordsUnlocked(ProfileId),
-    Addresses(ProfileId),
-    Cards(ProfileId),
-    SiteOrigins(ProfileId),
-    Site(ProfileId, String),
-    Zooms(ProfileId),
-    Extensions(ProfileId),
-    HiddenElements(ProfileId),
-    SavedInstallId,
-    ControlApprovals,
-}
+pub use queries::SettingsQuery;
+pub use secret::Secret;
 
-impl SettingsQuery {
-    pub fn profile(&self) -> Option<&ProfileId> {
-        Some(match self {
-            SettingsQuery::Passwords(p)
-            | SettingsQuery::NeverSaved(p)
-            | SettingsQuery::PasswordsUnlocked(p)
-            | SettingsQuery::Addresses(p)
-            | SettingsQuery::Cards(p)
-            | SettingsQuery::SiteOrigins(p)
-            | SettingsQuery::Site(p, _)
-            | SettingsQuery::Zooms(p)
-            | SettingsQuery::Extensions(p)
-            | SettingsQuery::HiddenElements(p) => p,
-            SettingsQuery::SavedInstallId | SettingsQuery::ControlApprovals => return None,
-        })
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(…)")
-    }
+#[derive(Clone, Debug, PartialEq)]
+pub enum DnsRequest {
+    Read,
+    Off,
+    Automatic,
+    Secure(Secret),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsCall {
+    SecureDns(DnsRequest),
     UnlockPasswords(ProfileId),
     RevealPassword {
         profile: ProfileId,
@@ -129,6 +101,7 @@ pub enum SettingsCall {
     StopWatch,
     ViewMyData,
     RevokeApproval(String),
+    Recheck(Vec<SettingsQuery>),
     AddExtensionFromLink(ProfileId, String),
     ChooseUnpackedExtension(ProfileId),
     InstallUnpackedExtension {
@@ -179,10 +152,12 @@ impl SettingsCall {
             | SettingsCall::InstallUnpackedExtension { profile, .. }
             | SettingsCall::RestoreHiddenElements { profile, .. }
             | SettingsCall::SaveUserFilters { profile, .. } => profile,
-            SettingsCall::ResetAnonymousId
+            SettingsCall::SecureDns(_)
+            | SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData
-            | SettingsCall::RevokeApproval(_) => return None,
+            | SettingsCall::RevokeApproval(_)
+            | SettingsCall::Recheck(_) => return None,
         })
     }
 
@@ -235,10 +210,12 @@ impl SettingsCall {
             | SettingsCall::AddExtensionFromLink(..)
             | SettingsCall::ChooseUnpackedExtension(_)
             | SettingsCall::ReadUserFilters(_)
+            | SettingsCall::SecureDns(_)
             | SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData
-            | SettingsCall::RevokeApproval(_) => Vec::new(),
+            | SettingsCall::RevokeApproval(_)
+            | SettingsCall::Recheck(_) => Vec::new(),
         }
     }
 }

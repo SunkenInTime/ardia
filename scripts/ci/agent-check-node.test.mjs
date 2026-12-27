@@ -91,3 +91,11 @@ test("agent-check installs Node and ast-grep unless main's copy of the script sa
   for (const step of gated) assert.ok(steps.indexOf(step) > at);
   assert.ok(steps.findIndex((step) => step.id === "command") > steps.indexOf(gated[1]));
 });
+
+test("the workflow still sets what lets worktree-setup install packages on its machines, and its Node brings corepack and our pnpm", () => {
+  const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  const workflow = read(".github/workflows/agent-check.yml");
+  assert.match(workflow, /^ {6}AGENT_NONCE: \$\{\{ inputs\.nonce \}\}$/m);
+  assert.match(workflow, /^ {10}node-version: 24$/m, "Node 25 no longer brings corepack: install pnpm another way first");
+  assert.match(JSON.parse(read("package.json")).packageManager, /^pnpm@\d+\.\d+\.\d+/);
+});

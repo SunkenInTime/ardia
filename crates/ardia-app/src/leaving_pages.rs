@@ -147,6 +147,9 @@ impl AppCoordinator {
 
     pub(crate) fn note_pages_on_screen(&self, window: &WindowId, shown: Vec<ViewToken>) {
         let gone = self.bridge.lock().leaving_pages.show(window, shown);
+        if !gone.is_empty() {
+            self.require_reconcile();
+        }
         for left in gone {
             self.close_leaving_page(left);
         }
@@ -253,6 +256,28 @@ mod tests {
                 .engine
                 .tab_info(self.page)
                 .is_ok_and(|info| !info.closed)
+        }
+    }
+
+    #[test]
+    fn reporting_a_page_switch_only_reconciles_when_other_work_requires_it() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let closing = Closing::new();
+        let app = &closing.world.app;
+        let old = closing.view(&closing.world.front);
+        let new = closing.view(&closing.world.hidden[0]);
+        for dirty in [false, true] {
+            for views in [&[old, new][..], &[new], &[], &[old]] {
+                let before = app.reconcile_runs();
+                if dirty {
+                    app.mark_dirty();
+                }
+                closing.show(views);
+                let bridge = app.bridge.lock();
+                let shown = bridge.leaving_pages.on_screen.get(&closing.window);
+                assert_eq!(shown.map(Vec::as_slice).unwrap_or_default(), views);
+                assert_eq!(app.reconcile_runs(), before + u64::from(dirty));
+            }
         }
     }
 

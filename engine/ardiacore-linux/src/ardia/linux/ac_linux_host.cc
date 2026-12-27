@@ -20,6 +20,7 @@
 #include "ardia/linux/ac_linux_app_host.h"
 #include "ardia/desktop/ac_desktop_policy.h"
 #include "ardia/linux/ac_linux_contract.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_page_keys.h"
 #include "ardia/linux/ac_linux_pointer_regions.h"
 #include "ardia/linux/ac_linux_report.h"
@@ -3251,6 +3252,7 @@ bool ShellHostView::TabClaimed(content::WebContents* contents) {
 
 void ShellHostView::NoteUnclaimedTab(content::WebContents* contents, bool active) {
   if (!contents || TabId(contents) <= 0 || TabClaimed(contents)) return;
+  ardia::desktop::WatchPostedDocuments(contents);
   const int id = TabId(contents);
   unclaimed_[id] = {contents->GetWeakPtr(), active};
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -8336,6 +8338,7 @@ TabBinding::TabBinding(ShellHostView* owner, content::WebContents* contents,
       key_(std::move(key)) {
   StartMedia();
   ardiacore::TrackLinuxAutofillFocus(contents_);
+  ardia::desktop::WatchPostedDocuments(contents_);
 }
 
 TabBinding::~TabBinding() {
@@ -8612,6 +8615,7 @@ void TabBinding::Rebind(content::WebContents* contents) {
   wake_ready_pending = false;
   StartMedia();
   ardiacore::TrackLinuxAutofillFocus(contents_);
+  ardia::desktop::WatchPostedDocuments(contents_);
   if (viewport_ && viewport_->GetVisible()) viewport_->SetWebContents(contents);
 }
 

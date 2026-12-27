@@ -114,6 +114,24 @@ mod macos {
         }
     }
 
+    fn layer_once_listed(window: &AnyObject, seconds: u64) -> Result<i64, String> {
+        let asked = std::time::Instant::now();
+        let mut answer = window_server_layer(window);
+        if let Err(problem) = &answer {
+            println!("waiting, because {problem}");
+        }
+        pump_until(seconds, || {
+            if answer.is_err() {
+                answer = window_server_layer(window);
+                if answer.is_ok() {
+                    println!("the window server listed it after {:?}", asked.elapsed());
+                }
+            }
+            answer.is_ok()
+        });
+        answer.map_err(|problem| format!("{problem}, {seconds} s after it was shown"))
+    }
+
     fn text_of(string: *mut AnyObject) -> String {
         if string.is_null() {
             return String::new();
@@ -1472,7 +1490,7 @@ mod macos {
             shown.as_bool()
         });
         ensure(visible, "activating the hosted window ordered it in")?;
-        let layer = window_server_layer(&host);
+        let layer = layer_once_listed(&host, 5);
         ensure(
             layer.as_ref().is_ok_and(|layer| *layer < 0),
             match &layer {
@@ -1501,6 +1519,27 @@ mod macos {
         let shown: Bool = unsafe { msg_send![&*host, isVisible] };
         ensure(shown.as_bool(), "the window is shown")?;
         window_server_layer(&host).map(drop)
+    }
+
+    fn a_window_handed_over_late_is_judged_once_the_window_server_lists_it() -> Result<(), String> {
+        let host = host_window(class!(NSWindow));
+        unsafe {
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
+        }
+        let shown: Bool = unsafe { msg_send![&*host, isVisible] };
+        let at_once = window_server_layer(&host);
+        let without_a_wait = layer_once_listed(&host, 0);
+        dispatch2::DispatchQueue::main().exec_async(|| unsafe {
+            let _: () = msg_send![class!(CATransaction), commit];
+        });
+        let layer = layer_once_listed(&host, 5);
+        ensure(shown.as_bool(), "AppKit calls the window shown")?;
+        ensure(
+            at_once.is_err() && without_a_wait.is_err(),
+            format!("the window isn't handed over yet: {at_once:?}, {without_a_wait:?}"),
+        )?;
+        layer.map(drop)
     }
 
     fn a_check_that_fails_leaves_no_window_behind() -> Result<(), String> {
@@ -1586,7 +1625,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 15] = [
+        let checks: [(&str, Check); 16] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1630,6 +1669,10 @@ mod macos {
             (
                 "the window server lists a window as soon as it is shown",
                 the_window_server_lists_a_window_as_soon_as_it_is_shown,
+            ),
+            (
+                "a window handed over late is judged once the window server lists it",
+                a_window_handed_over_late_is_judged_once_the_window_server_lists_it,
             ),
             (
                 "a check that fails leaves no window behind",

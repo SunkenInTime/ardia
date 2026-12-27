@@ -303,14 +303,13 @@ impl BrowserStore {
         let persister = BackgroundThread::spawn("ardia-state-save", move || {
             persist_loop(&worker, files, pin_guard)
         })?;
-        Ok((
-            BrowserStore {
-                shared,
-                persister: Some(persister),
-                clock: Box::new(now_ms),
-            },
-            report,
-        ))
+        let store = BrowserStore {
+            shared,
+            persister: Some(persister),
+            clock: Box::new(now_ms),
+        };
+        store.save_a_restored_copy(&dir, &report);
+        Ok((store, report))
     }
 
     pub fn ids(&self) -> &IdGen {
@@ -595,11 +594,25 @@ impl BrowserStore {
                 _ => return ReplaceLibraryOutcome::Stale,
             }
             let mut next = (*current).clone();
-            Arc::make_mut(&mut next.history).insert(engine.to_owned(), history);
+            Arc::make_mut(&mut next.history).load(engine.to_owned(), history);
             self.publish_library(next, Topics::HISTORY, stamp);
         }
         self.deliver();
         ReplaceLibraryOutcome::Applied
+    }
+
+    pub fn commit_histories(&self, change: impl FnOnce(&mut crate::history::HistoryMap)) {
+        let stamp = self.stamp_now();
+        {
+            let _commit = self.shared.committing.lock();
+            if !self.admits() {
+                return;
+            }
+            let mut next = (*self.snapshot()).clone();
+            change(Arc::make_mut(&mut next.history));
+            self.publish_library(next, Topics::HISTORY, stamp);
+        }
+        self.deliver();
     }
 
     fn publish_library(&self, next: BrowserState, topics: Topics, stamp: UpdateStamp) {
@@ -895,6 +908,7 @@ mod download_progress;
 mod flush;
 mod noted_deletion;
 mod published;
+mod restored_copy;
 mod retries;
 mod save;
 mod session_saves;

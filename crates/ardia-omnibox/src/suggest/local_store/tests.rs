@@ -27,6 +27,41 @@ fn a_delete_the_disk_refuses_removes_the_file() {
 }
 
 #[test]
+fn replacing_the_history_keeps_a_changed_icon() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = LocalStore::open(folder.path()).unwrap();
+    let mut page = seen(&(0, 1, 0, 1_000));
+    for icon in ["https://a.example/old.png", "https://a.example/new.png"] {
+        page.favicon_url = Some(icon.to_owned());
+        store
+            .replace_history(&storable([page.clone()].into_iter()))
+            .unwrap();
+        assert_eq!(store.query_instant("", 0, 9), [page.clone()]);
+    }
+}
+
+#[test]
+fn nothing_is_stored_while_a_refused_delete_is_still_on_disk() {
+    let folder = tempfile::tempdir().unwrap();
+    let pages = storable([seen(&(0, 1, 0, 1_000))].into_iter());
+    let store = LocalStore::open(folder.path()).unwrap();
+    store.record_history(store.sync_ticket(), &pages).unwrap();
+    let refuse_writes = "PRAGMA query_only = ON";
+    store.disk.lock().execute_batch(refuse_writes).unwrap();
+    let stuck = folder.path().join(format!("{DATABASE_FILE}-journal"));
+    fs::create_dir(&stuck).unwrap();
+
+    assert!(store.delete_url(URLS[0]).is_err());
+    assert!(store.record_history(store.sync_ticket(), &pages).is_err());
+    assert!(store.clear_all().is_err());
+    assert!(store.query_instant("", 0, 9).is_empty());
+
+    fs::remove_dir(&stuck).unwrap();
+    store.record_history(store.sync_ticket(), &pages).unwrap();
+    assert_eq!(store.query_instant("", 0, 9).len(), 1);
+}
+
+#[test]
 fn a_ticket_from_before_a_reopen_is_refused() {
     let folder = tempfile::tempdir().unwrap();
     let store = LocalStore::open(folder.path()).unwrap();
@@ -68,6 +103,7 @@ type Seen = (usize, u32, u32, Millis);
 #[derive(Clone, Debug)]
 enum Step {
     Record(Vec<Seen>),
+    Replace(Vec<Seen>),
     Bookmark(Vec<usize>),
     DeleteUrl(usize),
     DeleteHost(usize),
@@ -163,6 +199,12 @@ impl<'a> World<'a> {
                 self.store.record_history(now, &rows).unwrap();
                 self.learn(history);
             }
+            Step::Replace(history) => {
+                let rows = storable(history.iter().map(seen));
+                self.store.replace_history(&rows).unwrap();
+                self.forget(|at, _| history.iter().all(|row| row.0 != at));
+                self.learn(history);
+            }
             Step::Bookmark(marks) => {
                 let rows = storable(marks.iter().map(|&at| seen(&(at, 0, 0, 0))));
                 self.store.replace_bookmarks(&rows).unwrap();
@@ -220,6 +262,7 @@ impl<'a> World<'a> {
             disk: Mutex::new(load(Path::new(":memory:")).unwrap().0),
             pages: RwLock::default(),
             deletions: AtomicU64::new(0),
+            still_on_disk: AtomicBool::new(false),
         };
         drop(std::mem::replace(&mut self.store, closed));
         self.store = without_syncing(self.folder);
@@ -262,6 +305,8 @@ fn every_reachable_state_survives_every_step() {
         steps.push(Step::DeleteUrl(at));
     }
     steps.extend([vec![], vec![0], vec![1], vec![0, 1]].map(Step::Bookmark));
+    steps.extend([vec![], vec![(0, 2, 0, old)]].map(Step::Replace));
+    steps.push(Step::Replace(vec![(0, 1, 1, new), (1, 2, 0, old)]));
     steps.extend([0, 2].map(Step::DeleteHost));
     steps.extend([0, new, new + 1].map(Step::DeleteSince));
 
@@ -297,6 +342,7 @@ fn history() -> impl Strategy<Value = Vec<Seen>> {
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         3 => history().prop_map(Step::Record),
+        1 => history().prop_map(Step::Replace),
         2 => prop::collection::hash_set(0..URLS.len(), 0..4)
             .prop_map(|marks| Step::Bookmark(marks.into_iter().collect())),
         1 => (0..URLS.len()).prop_map(Step::DeleteUrl),

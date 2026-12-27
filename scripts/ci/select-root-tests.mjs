@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const TEST_PROGRESS = new URL("./root-test-progress.mjs", import.meta.url).href;
 const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
 const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
@@ -50,6 +51,7 @@ export const CONVENTIONS_OWNED_TESTS = new Set([
   "scripts/ci/apt-update.test.mjs",
   "scripts/ci/mobile-tests-run.test.mjs",
   "scripts/ci/test-files-run.test.mjs",
+  "scripts/code-map.test.mjs",
   "scripts/design-tokens-check.test.mjs",
   "scripts/parity-check.test.mjs",
   "scripts/telemetry-schema-check.test.mjs",
@@ -555,12 +557,33 @@ export function knownIssueNotices(output, issues) {
     .map((text) => `::notice::KNOWN ISSUE #${issue}: ${text} has failed before, see https://github.com/ardia-browser/ardia/issues/${issue}`));
 }
 
-function stopWithChildren(child) {
-  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).stdout ?? "";
-  const rows = table.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
-  const family = [child.pid];
-  for (const parent of family) family.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
-  for (const pid of [...family, -child.pid]) {
+function processFamily(pid) {
+  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,etime=,args="], { encoding: "utf8", maxBuffer: 1 << 26 }).stdout ?? "";
+  const rows = [...table.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/gm)].map(([, id, parent, group, age, args]) => ({ pid: Number(id), parent: Number(parent), group: Number(group), age, args, depth: 0 }));
+  const family = [];
+  const add = (row, depth) => {
+    if (family.includes(row)) return;
+    family.push(Object.assign(row, { depth }));
+    for (const child of rows.filter(({ parent }) => parent === row.pid)) add(child, depth + 1);
+  };
+  for (const row of rows.filter((each) => each.pid === pid)) add(row, 0);
+  for (const row of rows.filter(({ group }) => group === pid)) add(row, 1);
+  return family;
+}
+
+export function whatHangs(progress, family) {
+  const events = progress.split("\n").filter((line) => line.endsWith("}")).map((line) => JSON.parse(line));
+  const finished = events.filter((event) => event.finished);
+  const ended = new Set(finished.map((event) => event.finished));
+  const running = events.filter((event) => event.started && !ended.has(event.started));
+  const tests = running.length ? `Still running: ${running.map(({ name }) => `"${name}"`).join(", ")}`
+    : finished.length ? `No test was running, the last one that finished was "${finished.at(-1).name}"`
+      : "No test had started, so the file itself hangs while it loads";
+  return [`${tests} (${finished.length} finished)`, "Its processes, with how long each has run:", ...family.map(({ pid, depth, age, args }) => `  ${"  ".repeat(depth)}${pid} ${age} ${args.length > 200 ? `${args.slice(0, 80)} … ${args.slice(-120)}` : args}`)].join("\n");
+}
+
+function stop(child, family) {
+  for (const pid of [...family.map((row) => row.pid), child.pid, -child.pid]) {
     try {
       process.kill(pid, "SIGKILL");
     } catch {}
@@ -574,14 +597,15 @@ function runTestFile(unit) {
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
+    const progress = join(reports, "progress");
     const child = spawn(process.execPath, [
-      "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--test",
+      "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--import", TEST_PROGRESS, "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
       file,
     ], {
       stdio: ["ignore", "pipe", "pipe"],
-      env: part ? { ...process.env, ROOT_TEST_PART: part } : process.env,
+      env: { ...process.env, ROOT_TEST_PROGRESS: progress, ...(part ? { ROOT_TEST_PART: part } : {}) },
       detached: true,
     });
     let timedOut = false;
@@ -590,8 +614,10 @@ function runTestFile(unit) {
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
     const deadline = setTimeout(() => {
       timedOut = true;
-      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n`));
-      stopWithChildren(child);
+      const family = processFamily(child.pid);
+      const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
+      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n${whatHangs(seen, family)}\n`));
+      stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
     }, limit);

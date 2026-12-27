@@ -4,12 +4,12 @@
 # Warnings are printed and counted but do not fail. Findings listed in tools/lint-rules/pending.txt ("<rule> <path> <reason>")
 # are reported as pending, for code another change is replacing. Statics and consts listed in tools/lint-rules/allow.txt
 # ("<rule> <path>::<NAME> <reason>") are accepted; NAME is the static or const a finding sits on, else its enclosing fn.
-# tools/lint-rules/ratchet.txt ("<rule> <path> <count> <reason>") holds a file at most <count> findings of a rule; more is an
+# tools/lint-rules/ratchet/<rule>/<path>.txt ("<count> <reason>") holds a file at most <count> findings of a rule; more is an
 # error, and on a full scan fewer is an error until --update-ratchet lowers the count. On a full scan an entry in any list
 # that no finding matches is an error. Findings on lines changed since ARDIA_DESIGN_BASE for the rules in
 # tools/lint-rules/design-system.cjs are errors whatever the lists say.
 # A full scan also runs tools/lint-rules/adapter-traits.cjs: a trait written once per OS may not have default methods.
-# Each rule's valid/invalid snippets run first, in under a second; a failing one ends it (--test is the same). --update-ratchet lowers ratchet.txt to the current counts.
+# Each rule's valid/invalid snippets run first, in under a second; a failing one ends it (--test is the same). --update-ratchet lowers the ratchet files to the current counts.
 # Install ast-grep with `brew install ast-grep` (or `cargo install ast-grep --locked`).
 set -euo pipefail
 
@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 scope=partial
 [ ${#paths[@]} -eq 0 ] && { paths=(crates packages/core-rs/crates/ardia-crypto/src packages/core-rs/crates/ardia-import-core/src); scope=full; }
-gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-sync-gpu-wait-on-high-refresh|phase-match-drops-cancel|unsafe-value-before-its-check)$'
+gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|compose-table-read-on-main|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-sync-gpu-wait-on-high-refresh|phase-match-drops-cancel|unbounded-retained-cache|unsafe-value-before-its-check|vec-remove-zero|x11-sync-on-another-connection)$'
 
 if ! rule_tests="$(ast-grep test --skip-snapshot-tests 2>&1)"; then
   grep -v '^PASS ' <<<"$rule_tests" || true
@@ -83,14 +83,8 @@ try {
     if (rule && spot) allowed.set(`${rule} ${spot}`, { reason: reason.join(" "), used: false });
   }
 } catch {}
-const ratchetPath = "tools/lint-rules/ratchet.txt";
-const ratchet = new Map();
-try {
-  for (const line of fs.readFileSync(ratchetPath, "utf8").split("\n")) {
-    const [rule, path, count, ...reason] = line.trim().split(/\s+/);
-    if (rule && path) ratchet.set(`${rule} ${path}`, { limit: Number(count), reason: reason.join(" "), found: [] });
-  }
-} catch {}
+const { RATCHET, lowerRatchet, readRatchet } = require("./tools/lint-rules/split-baselines.cjs");
+const ratchet = readRatchet();
 const sources = new Map();
 const fnHeader = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s+"[^"]*")\s+)*fn\s+([A-Za-z_]\w*)/;
 function enclosingFn(file, line) {
@@ -141,7 +135,7 @@ for (const [spot, entry] of ratchet) {
   ratcheted += Math.min(count, entry.limit);
   if (count > entry.limit) {
     errors += count - entry.limit;
-    console.log(`error[ratchet]: ${spot} has ${count} findings, ${ratchetPath} allows ${entry.limit} (${entry.reason})\n  --> ${entry.found.join("\n  --> ")}\n`);
+    console.log(`error[ratchet]: ${spot} has ${count} findings, ${entry.file} allows ${entry.limit} (${entry.reason})\n  --> ${entry.found.join("\n  --> ")}\n`);
   } else if (scanned && count < entry.limit && process.argv[2] !== "update") {
     errors += 1;
     console.log(`error[ratchet]: ${spot} dropped to ${count} from ${entry.limit}; lower it with scripts/lint-patterns.sh --update-ratchet\n`);
@@ -152,15 +146,7 @@ if (process.argv[2] === "update") {
     console.log("lint-patterns: --update-ratchet needs a full scan; drop the paths");
     process.exit(2);
   }
-  const kept = [];
-  for (const line of fs.readFileSync(ratchetPath, "utf8").split("\n")) {
-    const [rule, path, count, ...reason] = line.trim().split(/\s+/);
-    if (!rule || !path) continue;
-    const now = Math.min(ratchet.get(`${rule} ${path}`).found.length, Number(count));
-    if (now > 0) kept.push([rule, path, now, ...reason].join(" "));
-  }
-  fs.writeFileSync(ratchetPath, kept.length ? `${kept.join("\n")}\n` : "");
-  console.log(`lint-patterns: wrote ${ratchetPath} (${kept.length} entries)`);
+  console.log(`lint-patterns: lowered ${RATCHET} (${lowerRatchet(ratchet)} entries)`);
 }
 for (const [spot, allow] of allowed) {
   if (scanned && !allow.used) {

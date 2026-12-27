@@ -41,6 +41,8 @@ mod idle_pages_tests;
 #[cfg(test)]
 mod join_claims_tests;
 #[cfg(test)]
+mod last_pin_tests;
+#[cfg(test)]
 mod main_handshake_tests;
 #[cfg(test)]
 mod moved_pin_tests;
@@ -72,7 +74,6 @@ use ardia_state::sync_api::{
     google_drive_location,
 };
 use ardia_state::sync_engine::Clock;
-use ardia_state::sync_engine::clocks::Clocks;
 use ardia_state::sync_engine::scope::{
     ScopeOptions, ScopeState, SyncScopeArgs, TransportError, compact, put_back, restore_saved,
     sync_scope, take_session_base_writes,
@@ -953,7 +954,10 @@ impl SyncEngine {
         let inner_ref = self.inner.lock();
         let cx = self.context(&inner_ref, &device, None);
         drop(inner_ref);
-        let mut app = self.inner.lock().scopes.get(APP_SCOPE).cloned();
+        let inner_ref = self.inner.lock();
+        let app = inner_ref.scopes.get(APP_SCOPE);
+        let mut app = app.map(ScopeState::clone_with_clock);
+        drop(inner_ref);
         adapters::settings::settle_from_saved_sync(&cx, app.as_mut(), settings_synced);
         if let Some(app) = app {
             self.inner.lock().scopes.insert(APP_SCOPE.to_owned(), app);
@@ -1647,6 +1651,7 @@ impl SyncEngine {
             ..
         } = inner;
         let doc: &Mutex<SyncDoc> = doc;
+        let clocks = writer.outside().clock_source();
         let clock = clock.get_or_insert_with(|| Clock::new(device, doc.lock().clock.as_deref()));
         let mut state = scopes.shift_remove(scope).unwrap_or_default();
         if writer.needs_reset(scope, &state)
@@ -1690,19 +1695,17 @@ impl SyncEngine {
                 }
                 written
             };
-            let before_apply = view.map(|view| {
-                Box::new(move || {
-                    view.refresh();
-                }) as Box<dyn FnMut()>
-            });
+            let before_apply =
+                view.map(|view| Box::new(move || drop(view.refresh())) as Box<dyn FnMut()>);
             let before_durable = |durable: ardia_state::sync_engine::scope::Durable| {
                 let mut held = held.borrow_mut();
                 session_marks::moved(&mut doc.lock(), held.0, durable.session_writes);
                 Ok(())
             };
-            let now = || now_ms();
+            let now = || clocks().wall;
             #[allow(unused_mut)]
             let mut options = ScopeOptions {
+                through_sleep: &|| clocks().passed,
                 expired: history.then_some(&expired as &dyn Fn(&str, &Value, i64) -> bool),
                 persist: Some(Box::new(persist)),
                 hold_apply: Some(&hold),
@@ -1799,7 +1802,7 @@ impl SyncEngine {
                     });
             }
             writer.owe_acks(retired.unlinked);
-            links::app_scope_of(&mut meta, scopes, Clocks::read());
+            links::app_scope_of(&mut meta, scopes, writer.outside().clocks());
             links::freeze_removals(&mut meta, scopes, &state);
         }
         #[cfg(test)]
@@ -1821,9 +1824,10 @@ impl SyncEngine {
             if let Some(app) = scopes.get_mut(APP_SCOPE) {
                 links::settle_after_app(&mut meta, app, &self.host.state());
             }
+            let clocks = writer.outside().clocks();
             let ready = scopes
                 .get(APP_SCOPE)
-                .is_some_and(|app| app.joined && links::ready_to_pair(&meta, app, Clocks::read()));
+                .is_some_and(|app| app.joined && links::ready_to_pair(&meta, app, clocks));
             if ready && !self.quitting.load(Ordering::Acquire) {
                 links::link_profiles(&mut meta, scopes, &self.host);
                 view.refresh();
@@ -1982,7 +1986,7 @@ impl SyncEngine {
                 enabled: true,
                 folder: Some(folder.to_owned()),
                 device_id: Some(device.to_owned()),
-                setup_at: Some(now_ms()),
+                setup_at: Some(writer.outside().clocks().wall),
                 joining,
                 ..SyncDoc::default()
             };
@@ -2542,7 +2546,9 @@ impl SyncEngine {
                 }
                 held.clone()
             };
-            let prior_scopes = scopes.clone();
+            let prior = scopes.iter();
+            let prior_scopes = prior.map(|(name, s)| (name.clone(), s.clone_with_clock()));
+            let prior_scopes: Scopes = prior_scopes.collect();
             let mut meta = prior_doc.clone();
             let mut adds = Vec::new();
             let added =

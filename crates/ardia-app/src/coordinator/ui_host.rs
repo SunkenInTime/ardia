@@ -40,7 +40,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
-        self.without_typed_text(tabs)
+        self.without_unsaved_work(tabs)
     }
 
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
@@ -586,11 +586,10 @@ impl UiHost for AppCoordinator {
 
     fn make_default_browser(&self) {
         let consent = ardia_telemetry::counts::consent_in_scope();
-        ardia_telemetry::counts::add_for(consent.as_ref(), "default_browser_prompts_opened", 1);
         if !self.config.background {
             let coordinator = self.weak();
-            crate::system_probe::make_default_browser(move || {
-                if crate::system_probe::reprobe_default_browser() {
+            crate::system_probe::make_default_browser(move |accepted| {
+                if accepted {
                     ardia_telemetry::counts::add_for(
                         consent.as_ref(),
                         "default_browser_prompts_accepted",
@@ -1799,7 +1798,9 @@ impl UiHost for AppCoordinator {
 
     fn pages_on_screen(&self, window_id: &WindowId, pages: Vec<ardia_engine::ViewToken>) {
         let window_id = window_id.clone();
-        self.post(move |coordinator| coordinator.note_pages_on_screen(&window_id, pages));
+        self.post_effect_under(crate::counted::token(), move |coordinator| {
+            coordinator.note_pages_on_screen(&window_id, pages);
+        });
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {

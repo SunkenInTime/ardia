@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "./lib/scratch-git.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "check-fast-shaders-")));
@@ -23,6 +24,7 @@ function makeTree(name, crates) {
   mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
   copyFileSync(join(repo, "scripts", "check-fast.sh"), join(tree, "scripts", "check-fast.sh"));
   copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
+  copyFileSync(join(repo, "scripts", "lib", "rust-format.sh"), join(tree, "scripts", "lib", "rust-format.sh"));
   tool(join(tree, "scripts"), "lint-patterns.sh", 'echo "patterns: 0 findings"');
   writeFileSync(join(tree, "scripts", "lint-render-reach.mjs"), 'console.log("reach: 0 findings");\n');
   for (const crate of crates) mkdirSync(join(tree, "crates", crate), { recursive: true });
@@ -188,5 +190,116 @@ test("gpui-checks.sh and check-fast.sh share one copy of the probe", () => {
     const source = readFileSync(join(repo, "scripts", script), "utf8");
     assert.match(source, /^\. "\$\w+\/scripts\/lib\/runtime-shaders\.sh"$/m, script);
     assert.doesNotMatch(source, /xcrun -sdk "|runtime_shaders_needed\(\) \{|set_shader_flags\(\) \{|has_runtime_shaders/, script);
+  }
+});
+
+test("fmt checks changed and new files whatever their names are, and remembers the ones that failed", () => {
+  const names = ["crates/ardia-ui/café.rs", "crates/ardia-ui/new 日本.rs", 'crates/ardia-ui/a"b\\c.rs', "crates/ardia-ui/cut.rs\nb.rs"];
+  const unchanged = "crates/ardia-ui/cut.rs";
+  const oneLine = (name) => name.replace("\n", " and ");
+  const listed = (list) => list.map(oneLine).sort();
+  const fake = join(root, "fmt-bin");
+  mkdirSync(fake);
+  tool(fake, "cargo", "exit 0");
+  tool(fake, "rustfmt", [
+    'names=; while [ $# -gt 0 ]; do case "$1" in --edition) shift ;; --) shift; names=1; break ;; esac; shift; done',
+    "status=0",
+    'one() { head -1 "$1" >> "$FAKE_LOG"; if grep -q broken "$1"; then echo "error: expected item"; status=1; elif grep -q drift "$1"; then printf "Diff in %s:1:\\n" "$2"; status=1; fi; }',
+    'if [ -z "$names" ]; then copy=$(mktemp); cat > "$copy"; one "$copy" "<stdin>"; rm "$copy"; exit $status; fi',
+    'for file in "$@"; do one "$file" "$PWD/$file"; if grep -q "mod lost" "$file"; then echo "Error writing files: failed to resolve mod lost"; status=1; fi; done',
+    "exit $status",
+  ].join("\n"));
+  const parent = "crates/ardia-ui/parent.rs";
+  for (const all of [false, true]) {
+    for (const { path, major } of shells) {
+      const tree = makeTree(`a|b ${all} ${major}`, ["ardia-ui"]);
+      const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
+      git("init", "-q");
+      writeFileSync(join(tree, names[0]), "clean\n");
+      writeFileSync(join(tree, unchanged), `${unchanged}\n`);
+      git("add", "crates");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+      const fill = (name, text, age = 0) => {
+        writeFileSync(join(tree, name), `${oneLine(name)}\n${text}\n`);
+        const time = Date.now() / 1000 - age;
+        utimesSync(join(tree, name), time, time);
+      };
+      for (const name of names) fill(name, "drift");
+      fill(parent, "mod lost;", 60);
+      const log = join(root, `fmt-${all}-${major}.log`);
+      const check = (args) => {
+        writeFileSync(log, "");
+        const result = spawnSync(path, [join(tree, "scripts", "check-fast.sh"), "--no-clippy", ...args], {
+          cwd: tree, encoding: "utf8", env: { ...hostEnv(), PATH: `${fake}:${process.env.PATH}`, FAKE_LOG: log },
+        });
+        return { ...result, files: readFileSync(log, "utf8").split("\n").filter(Boolean).sort() };
+      };
+      const label = `all files ${all}, bash ${major}`;
+      const first = check(all ? ["--all-files"] : []);
+      assert.equal(first.status, 1, `${label}: ${first.stdout}${first.stderr}`);
+      assert.deepEqual(first.files, listed([...names, parent, ...(all ? [unchanged] : [])]), `${label}: a name with a line break never stands for the file its first line names`);
+      assert.doesNotMatch(first.stdout, /failed to resolve/, `${label}: a module of a checked file is never opened through it`);
+      const failed = readFileSync(join(tree, "target", "check-fast", "fmt-failed-names"), "utf8").split("\0").filter(Boolean).sort();
+      assert.deepEqual(failed, [...names].sort(), label);
+      assert.deepEqual(check([]).files, listed(all ? [...names, parent] : names), `${label}: a failed file is checked again`);
+      for (const name of names) fill(name, "clean", 60);
+      const clean = check(all ? ["--all-files"] : []);
+      assert.equal(clean.status, 0, `${label}: ${clean.stdout}${clean.stderr}`);
+      assert.match(check([]).stdout, /nothing changed since the last check/, label);
+      fill(names[0], "broken");
+      for (const time of ["first", "second"]) {
+        const broken = check([]);
+        assert.equal(broken.status, 1, `${label}: a file rustfmt can't read fails the ${time} time too`);
+        assert.deepEqual(broken.files, [names[0]], label);
+      }
+    }
+  }
+});
+
+test("after a failed --all-files, the next run checks what cargo fmt named and everything changed since the last check", () => {
+  const fake = join(root, "cargo-bin");
+  mkdirSync(fake);
+  tool(fake, "cargo", 'cat "$FAKE_CARGO"; exit "$FAKE_EXIT"');
+  tool(fake, "rustfmt", 'head -1 >> "$FAKE_LOG"');
+  for (const { path, major } of shells) {
+    const tree = makeTree(`cargo ${major}`, ["ardia-ui"]);
+    const git = (...args) => execFileSync("git", ["-C", tree, ...args]);
+    const [reached, late, outside] = ["reached", "late", "outside"].map((name) => `crates/ardia-ui/${name}.rs`);
+    const write = (name, age) => {
+      writeFileSync(join(tree, name), `${name}\n`);
+      utimesSync(join(tree, name), Date.now() / 1000 - age, Date.now() / 1000 - age);
+    };
+    git("init", "-q");
+    write(reached, 600);
+    write(outside, 600);
+    git("add", "crates");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "first");
+    const log = join(root, `cargo-${major}.log`);
+    const said = join(root, `cargo-${major}.txt`);
+    const check = (args, lines = [], exit = 0) => {
+      writeFileSync(log, "");
+      writeFileSync(said, lines.map((line) => `${line}\n`).join(""));
+      const result = spawnSync(path, [join(tree, "scripts", "check-fast.sh"), "--no-clippy", ...args], {
+        cwd: tree, encoding: "utf8", env: { ...hostEnv(), PATH: `${fake}:${process.env.PATH}`, FAKE_LOG: log, FAKE_CARGO: said, FAKE_EXIT: String(exit) },
+      });
+      return { ...result, files: readFileSync(log, "utf8").split("\n").filter(Boolean).sort() };
+    };
+    const opened = (...names) => names.map((name) => `Formatting ${tree}/${name}`);
+    const checkedAt = (age) => utimesSync(join(tree, "target", "check-fast", "fmt-stamp"), Date.now() / 1000 - age, Date.now() / 1000 - age);
+    assert.match(check([]).stdout, /nothing changed since the last check/);
+    checkedAt(300);
+
+    const named = check(["--all-files"], [...opened(reached), `Diff in ${tree}/${reached}:3:`], 1);
+    assert.equal(named.status, 1, `bash ${major}: ${named.stdout}${named.stderr}`);
+    assert.deepEqual(named.files, [outside], `bash ${major}: cargo fmt already opened the other one`);
+    assert.deepEqual(check([]).files, [reached], `bash ${major}: the file cargo fmt named, although it didn't change`);
+    assert.match(check([]).stdout, /nothing changed since the last check/, `bash ${major}: it was fine this time`);
+
+    checkedAt(300);
+    write(late, 60);
+    const unnamed = check(["--all-files"], [...opened(reached, late), "error: this file contains an unclosed delimiter"], 101);
+    assert.equal(unnamed.status, 1, `bash ${major}: ${unnamed.stdout}${unnamed.stderr}`);
+    assert.deepEqual(unnamed.files, [outside]);
+    assert.deepEqual(check([]).files, [late], `bash ${major}: cargo fmt named no file, so what changed since the last good check counts as unchecked`);
   }
 });

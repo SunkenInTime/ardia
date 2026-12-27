@@ -107,7 +107,7 @@ A function missing from one file is then a compile error, which is the point. So
 | an empty function for Linux or Windows | "Un-baselined non-macOS stub" from `scripts/parity-check.mjs` | implement it, or list it with a reason |
 | a matrix row that claims a stub works | "Silent no-op" from the same script | set `tracked:#N` |
 
-Old cases are held in `tools/lint-rules/ratchet.txt` (`native`: needs the OS, `history`: could be shared today) and `tools/lint-rules/adapter-traits.json`. Both only shrink.
+Old cases are held in `tools/lint-rules/ratchet/os-split-outside-adapter` (one file per source file; `native`: needs the OS, `history`: could be shared today) and `tools/lint-rules/adapter-traits.json`. Both only shrink.
 
 ## Product Design Decisions
 

@@ -345,7 +345,7 @@ impl Shell {
             window_id: window.clone(),
             host_window: external(host),
             background,
-            first_opening: self.coordinator.opens_for_the_first_time(&window),
+            opening: self.coordinator.opening_of(&window),
             from_link: crate::little_handoff::opened_by_link(&window),
         };
         let ui: Arc<dyn UiHost> = self.coordinator.clone();

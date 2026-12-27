@@ -83,7 +83,7 @@ fn on_main(job: impl FnOnce() + Send + 'static) {
     };
 }
 
-fn on_main_after(seconds: f64, job: impl FnOnce() + Send + 'static) {
+pub(crate) fn on_main_after(seconds: f64, job: impl FnOnce() + Send + 'static) {
     let carried = crate::counted::carried();
     let boxed: Box<Job> = Box::new(Box::new(move || {
         let _counting = carried.enter();

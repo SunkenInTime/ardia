@@ -17,6 +17,8 @@ pub fn through_sleep_ms() -> Millis {
     platform::through_sleep_ms()
 }
 
+pub type ClockSource = std::sync::Arc<dyn Fn() -> Clocks + Send + Sync>;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Clocks {
     pub wall: Millis,

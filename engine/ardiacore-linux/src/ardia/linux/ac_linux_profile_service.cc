@@ -16,6 +16,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/ardia/ac_private_profile.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
@@ -69,7 +70,7 @@ class ChromeProfiles : public Registry::Backend, public ProfileObserver {
 
   Profile* CreateOffTheRecord(Profile* original) override {
     if (!Usable(original) || original->IsOffTheRecord()) return nullptr;
-    return original->GetPrimaryOTRProfile(true);
+    return ardia::OpenPrivateProfile(original);
   }
 
   void Later(std::function<void()> task) override {

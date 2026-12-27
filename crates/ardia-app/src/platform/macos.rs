@@ -258,6 +258,8 @@ pub(crate) mod scroll_zoom_device_kinds;
 pub(crate) mod sidebar_edge;
 #[path = "../ipc/unix/macos.rs"]
 pub(crate) mod socket_access;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[path = "../updater/staged_copies/macos.rs"]
 pub(crate) mod staged_copies;
 #[path = "../symbols/macos.rs"]

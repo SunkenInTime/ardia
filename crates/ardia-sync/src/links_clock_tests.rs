@@ -1,9 +1,10 @@
 use ardia_state::sync_engine::scope::{
-    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, sync_scope,
+    Listing, ScopeOptions, SyncScopeArgs, Transport, TransportError, restore_saved, sync_scope,
 };
 use ardia_state::sync_engine::{Adapter, Clock};
 
 use super::*;
+use crate::commits::{Live, note_clock_moves_saved, unsaved_clock_moves};
 
 const NOW: i64 = 1_790_000_000_000;
 const HOUR: i64 = 3_600_000;
@@ -119,4 +120,170 @@ fn the_setup_time_of_a_computer_that_has_joined_stays_as_it_is() {
         app_scope_of(&mut doc, &mut scopes, at(now));
         assert_eq!(doc.setup_at, Some(NOW + DAY));
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Event {
+    TimePasses,
+    ClockJumpsAhead,
+    ClockJumpsBack,
+    RoundStarts,
+    AppScopeSyncs,
+    Saves,
+    SavesASetting,
+    GoesBackToTheSavedState,
+    Restarts,
+}
+
+const EVENTS: [Event; 9] = [
+    Event::TimePasses,
+    Event::ClockJumpsAhead,
+    Event::ClockJumpsBack,
+    Event::RoundStarts,
+    Event::AppScopeSyncs,
+    Event::Saves,
+    Event::SavesASetting,
+    Event::GoesBackToTheSavedState,
+    Event::Restarts,
+];
+
+struct Computer {
+    doc: parking_lot::Mutex<SyncDoc>,
+    scopes: Scopes,
+    saved_doc: SyncDoc,
+    saved_scopes: Scopes,
+    clocks: Clocks,
+    waited: i64,
+    since_start: i64,
+    jump_unsaved: bool,
+    jump_lost: bool,
+}
+
+impl Computer {
+    fn joins() -> Computer {
+        let (mut doc, mut scopes) = (joining(), Scopes::new());
+        app_scope_of(&mut doc, &mut scopes, at(NOW));
+        scopes.get_mut(APP_SCOPE).unwrap().await_since = Some(NOW);
+        Computer {
+            saved_doc: doc.clone(),
+            saved_scopes: scopes.clone(),
+            doc: parking_lot::Mutex::new(doc),
+            scopes,
+            clocks: at(NOW),
+            waited: 0,
+            since_start: 0,
+            jump_unsaved: false,
+            jump_lost: false,
+        }
+    }
+
+    fn jumps(&mut self, by: i64) {
+        self.clocks.wall += by;
+        self.jump_unsaved = true;
+    }
+
+    fn fork(&self) -> Computer {
+        let scopes = self.scopes.iter();
+        Computer {
+            doc: parking_lot::Mutex::new(self.doc.lock().clone()),
+            scopes: scopes
+                .map(|(name, state)| (name.clone(), state.clone_with_clock()))
+                .collect(),
+            saved_doc: self.saved_doc.clone(),
+            saved_scopes: self.saved_scopes.clone(),
+            ..*self
+        }
+    }
+
+    fn follows_the_clock(&mut self) {
+        follow_before_saving(&self.doc, &mut self.scopes, &mut Live::None, self.clocks);
+    }
+
+    fn does(&mut self, event: Event) {
+        match event {
+            Event::TimePasses => {
+                self.clocks.wall += 13 * HOUR;
+                self.clocks.passed += 13 * HOUR;
+                self.waited += 13 * HOUR;
+                self.since_start += 13 * HOUR;
+            }
+            Event::ClockJumpsAhead => self.jumps(5 * DAY),
+            Event::ClockJumpsBack => self.jumps(-5 * DAY),
+            Event::RoundStarts => {
+                app_scope_of(self.doc.get_mut(), &mut self.scopes, self.clocks);
+            }
+            Event::AppScopeSyncs => {
+                let app = self.scopes.get_mut(APP_SCOPE).unwrap();
+                app.follow_computer_clock(self.clocks);
+            }
+            Event::Saves => {
+                self.follows_the_clock();
+                self.saved_doc = self.doc.lock().clone();
+                self.saved_scopes = self.scopes.clone();
+                note_clock_moves_saved(&self.saved_scopes, &mut self.scopes);
+                self.jump_unsaved = false;
+            }
+            Event::SavesASetting => {
+                self.follows_the_clock();
+                self.saved_doc.setup_at = self.doc.lock().setup_at;
+                let moves = unsaved_clock_moves(&self.saved_scopes, &self.scopes, &[]);
+                self.saved_scopes.extend(moves);
+                note_clock_moves_saved(&self.saved_scopes, &mut self.scopes);
+                self.jump_unsaved = false;
+            }
+            Event::GoesBackToTheSavedState => {
+                restore_saved(&mut self.scopes, self.saved_scopes.clone());
+            }
+            Event::Restarts => {
+                self.doc = parking_lot::Mutex::new(self.saved_doc.clone());
+                self.scopes = self.saved_scopes.clone();
+                self.since_start = 0;
+                self.jump_lost |= self.jump_unsaved;
+                self.does(Event::Saves);
+            }
+        }
+    }
+
+    fn waits(&self) -> (i64, i64) {
+        let app = &self.scopes[APP_SCOPE];
+        let (now, setup) = (app.waits_now(self.clocks), self.doc.lock().setup_at);
+        (now - setup.unwrap(), now - app.await_since.unwrap())
+    }
+}
+
+fn try_every_order(computer: &Computer, done: &mut Vec<Event>, tried: &mut (usize, usize)) {
+    if done.len() == 6 {
+        return;
+    }
+    for event in EVENTS {
+        let mut computer = computer.fork();
+        computer.does(event);
+        done.push(event);
+        let looks_at_the_clock = matches!(
+            event,
+            Event::RoundStarts | Event::Saves | Event::SavesASetting | Event::Restarts
+        );
+        if looks_at_the_clock && computer.jump_lost {
+            tried.1 += 1;
+            if computer.since_start > DAY {
+                let app = &computer.scopes[APP_SCOPE];
+                let over = pairing_overdue(&computer.doc.lock(), app, computer.clocks);
+                assert!(over, "{done:?}");
+            }
+        } else if looks_at_the_clock {
+            tried.0 += 1;
+            let waited = computer.waited;
+            assert_eq!(computer.waits(), (waited, waited), "{done:?}");
+        }
+        try_every_order(&computer, done, tried);
+        done.pop();
+    }
+}
+
+#[test]
+fn no_order_of_jumps_saves_and_restarts_changes_a_wait_that_was_saved() {
+    let mut tried = (0, 0);
+    try_every_order(&Computer::joins(), &mut Vec::new(), &mut tried);
+    let (kept, lost) = tried;
+    assert!(kept > 100_000 && lost > 10_000, "{kept} kept, {lost} lost");
 }

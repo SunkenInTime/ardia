@@ -2366,5 +2366,9 @@ mod isolated_views {
         assert_eq!(root_renders(cx, &renders, &plain), 1);
         stale.set(false);
         assert_eq!(root_renders(cx, &renders, &plain), 0);
+        stale.set(true);
+        cx.update(|window, _| window.splice_without_asking(root.entity_id()));
+        assert_eq!(root_renders(cx, &renders, &plain), 0);
+        assert_eq!(Rc::strong_count(&stale), 1, "the probe is dropped");
     }
 }

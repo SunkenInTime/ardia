@@ -72,10 +72,12 @@ struct DuoSidebar: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(variant == .overlay ? "Sidebar" : "Tabs")
-    .alert(groupEditor?.title ?? "", isPresented: groupEditorShown, presenting: groupEditor) { editor in
-      TextField(TabGroupCopy.name, text: $groupName)
-      Button(editor.confirm) { commit(editor) }
-      Button(TabGroupCopy.cancel, role: .cancel) { groupEditor = nil }
+    .asks {
+      $0.alert(groupEditor?.title ?? "", isPresented: groupEditorShown, presenting: groupEditor) { editor in
+        TextField(TabGroupCopy.name, text: $groupName)
+        Button(editor.confirm) { commit(editor) }
+        Button(TabGroupCopy.cancel, role: .cancel) { groupEditor = nil }
+      }
     }
     .task(id: PinsLoad(spaceID: spaces?.currentSpaceID, opening: sidebar.openings)) { await loadPins() }
     .onChange(of: sidebar.openings) { resetIncognito() }

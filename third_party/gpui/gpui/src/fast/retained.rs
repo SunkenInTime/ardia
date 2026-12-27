@@ -749,6 +749,17 @@ impl Window {
             .insert(view, Rc::new(stale));
     }
 
+    #[allow(missing_docs)]
+    pub fn splice_without_asking(&mut self, view: EntityId) {
+        self.retained_state.stale_probes.remove(&view);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn splice_probes(&self) -> usize {
+        self.retained_state.stale_probes.len()
+    }
+
     /// Sets whether a view is drawn again from what it drew on the last frame
     /// while nothing it depends on has changed, which is the default. A view
     /// depends on itself, on every entity and global read while it was

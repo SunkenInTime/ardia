@@ -34,6 +34,7 @@ pub struct TabOffer {
     pub wants_window: bool,
     pub popup: Option<Rect>,
     pub click: OfferClick,
+    pub user_gesture: bool,
     pub target_window: Option<EngineWindowId>,
     pub before: Option<EngineTabId>,
 }

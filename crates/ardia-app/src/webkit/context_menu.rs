@@ -28,9 +28,12 @@ impl crate::coordinator::AppCoordinator {
             MenuCommand::Search { text, engine, mode } => {
                 let state = self.store().snapshot();
                 let named = if engine.is_empty() {
-                    Some(state.default_search_engine())
+                    Some(state.default_search_engine(&listed.profile_id))
                 } else {
-                    state.search_engines().into_iter().find(|e| e.id == engine)
+                    state
+                        .search_engines(&listed.profile_id)
+                        .into_iter()
+                        .find(|e| e.id == engine)
                 };
                 let Some(named) = named else {
                     log::debug!("a WebKit menu search named an engine that's gone");
@@ -398,11 +401,12 @@ mod tests {
         for (label, command) in [("bb8-split", link), ("bb8-split-search", search)] {
             let (app, window) = menu_app(label);
             let opened = match &command {
-                MenuCommand::Search { text, .. } => app
-                    .store()
-                    .snapshot()
-                    .default_search_engine()
-                    .search_url(text),
+                MenuCommand::Search { text, .. } => {
+                    let state = app.store().snapshot();
+                    state
+                        .default_search_engine(&state.last_active_profile())
+                        .search_url(text)
+                }
                 MenuCommand::Open { url, .. } => url.clone(),
                 _ => unreachable!(),
             };
@@ -465,9 +469,10 @@ mod tests {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
         let (app, window) = menu_app("bb8-search");
         let state = app.store().snapshot();
-        let default = state.default_search_engine();
+        let profile = state.last_active_profile();
+        let default = state.default_search_engine(&profile);
         let other = state
-            .search_engines()
+            .search_engines(&profile)
             .into_iter()
             .find(|e| e.id != default.id)
             .expect("a second built-in engine");

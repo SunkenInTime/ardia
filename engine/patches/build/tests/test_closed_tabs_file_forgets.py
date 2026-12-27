@@ -1,4 +1,5 @@
 from pathlib import Path
+import configparser
 import hashlib
 import os
 import re
@@ -12,10 +13,14 @@ NAME = 'chromium-closed-tabs-file-forgets.patch'
 PATCH = REPO / 'engine/patches' / NAME
 SERIES = REPO / 'engine/patches/series'
 WINDOWS_ACCEPTED = REPO / 'scripts/windows/engine/accepted-patches.txt'
-PINS = REPO / 'scripts/engine/series-extensions.tsv'
+PINS = REPO / 'engine/patches/build/helium-pins.ini'
+COPIED_FROM = '320e043c27115e490236803d38a3bac84239eff5'
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/closed-tabs-file'
 CORE = 'components/sessions/core'
-BACKEND = [f'{CORE}/command_storage_backend.h', f'{CORE}/command_storage_backend.cc']
+BACKEND = {
+    f'{CORE}/command_storage_backend.h': 'bca7490aa84240df3b81842a1d543f64ff1261fc46c258393b4f32d6d399a7cd',
+    f'{CORE}/command_storage_backend.cc': '8c3ebfb986a762c3652f15ffc6c69d788aa9402eeed442dc0b3c17fa16b46381',
+}
 COMPILER = shutil.which('clang++') or shutil.which('g++')
 STOPPED = 9
 ALL, KEPT = 'plum,fig,pear', 'fig,pear'
@@ -53,13 +58,14 @@ class Registered(unittest.TestCase):
         self.assertIn(NAME, WINDOWS_ACCEPTED.read_text().splitlines())
 
     def test_the_copied_files_are_the_pinned_chromium_ones(self):
-        pins = [line.split('\t') for line in PINS.read_text().splitlines()]
-        for path in BACKEND:
+        pins = configparser.ConfigParser()
+        pins.read(PINS)
+        self.assertEqual(pins['chromium']['commit'], COPIED_FROM,
+                         f'Chromium moved: copy its {", ".join(BACKEND)} into {FIXTURE.name}, update COPIED_FROM and the '
+                         'hashes, and check that second_to_last_path_with_valid_marker_ still names the only older file')
+        for path, digest in BACKEND.items():
             with self.subTest(path):
-                pinned = {digest for _, _, _, digest, name in pins if name == path}
-                self.assertEqual(pinned, {hashlib.sha256((FIXTURE / path).read_bytes()).hexdigest()},
-                                 f'{PINS.name} pins another {path}: copy that one into {FIXTURE.name} and check that '
-                                 'second_to_last_path_with_valid_marker_ still names the only older file')
+                self.assertEqual(hashlib.sha256((FIXTURE / path).read_bytes()).hexdigest(), digest)
 
     def test_a_removal_saves_only_after_the_entries_are_gone(self):
         restore = patch_for(f'{CORE}/tab_restore_service_impl.cc')

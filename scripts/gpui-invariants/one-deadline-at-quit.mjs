@@ -14,7 +14,8 @@ test("every part that can write to the data folder at quit counts until it has e
   const extras = bodyOf("coordinator/quit/extras.rs", "stop_extras_here");
   assert.match(extras, /config_theme::stop\(&mut stops\)/, "the theme's folder watcher");
   assert.match(extras, /scripts\.stop_for_quit\(&mut stops\)/, "the user script worker");
-  assert.match(extras, /stops\.ended_by\(deadline\)/, "and both are waited for until the quit's deadline");
+  assert.match(extras, /drop\(changes\);\s*stops\.wait_for\(suggestions\)/, "the suggestions cache");
+  assert.match(extras, /stops\.ended_by\(deadline\)/, "and all are waited for until the quit's deadline");
   assert.match(bodyOf("config_theme.rs", "stop"), /\.stop_for_quit\(stops\)/);
   for (const [path, name] of [["config_theme/watching.rs", "stop_for_quit"], ["plugins/v3/manager_ops.rs", "close_by"], ["plugins/v3/manager_safe.rs", "stop_hot_reload"]]) {
     assert.doesNotMatch(bodyOf(path, name), /\.stop\(\);\s*true/, `${path}: a watcher's stop can give up on a handler that still runs, so pass its answer on`);

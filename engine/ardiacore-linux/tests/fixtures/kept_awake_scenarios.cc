@@ -103,6 +103,8 @@ const std::vector<Reason> kReasons = {
        w.item.state = on ? download::DownloadItem::IN_PROGRESS
                          : download::DownloadItem::COMPLETE;
      }},
+    {"the command line working in the tab", 103,
+     [](World& w, bool on) { w.contents.held = on; }},
     {"a live connection", 106,
      [](World& w, bool on) { w.main.live_connection = on; }},
     {"a live connection in an embedded page", 106,

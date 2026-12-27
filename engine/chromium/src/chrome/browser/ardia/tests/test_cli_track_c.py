@@ -212,6 +212,9 @@ int main() {
             "ardiacore::InstallLinuxAgentPermissionPrompts();",
             "g_ardia_will_create_subresource_url_loader_factory =",
             "g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;",
+            "ardia::InstallCliVisibleTabs();",
+            "ardia::InstallCliConsoleRing();",
+            "ardia::InstallCliNetworkRing();",
         ):
             self.assertIn(hook, linux_host)
             self.assertLess(linux_host.index(hook), gpui_return)

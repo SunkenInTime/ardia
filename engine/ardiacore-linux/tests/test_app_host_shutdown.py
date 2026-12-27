@@ -6,7 +6,9 @@ import unittest
 from support import VALUES, compile_and_run, method as extract, ROOT
 
 APP_HOST = (ROOT / 'src/ardia/linux/ac_linux_app_host.cc').read_text()
-SHUTDOWN_PATHS = ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {', '  void CommitQuit(bool restart) {',
+SHUTDOWN_PATHS = ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {',
+                  '  static void FinishFailedStart(std::unique_ptr<ScopedKeepAlive> keep_alive,',
+                  '  void CommitQuit(bool restart) {',
                   '  void WatchCommittedQuit(bool restart) {', '  void CheckCommittedQuit() {',
                   '  void StopWatchingCommittedQuit() {')
 
@@ -30,9 +32,16 @@ struct NullLog {
 enum class KeepAliveOrigin { APP_CONTROLLER, REMOTE_DEBUGGING };
 enum class KeepAliveRestartOption { DISABLED };
 int live_keep_alives = 0;
+bool main_message_loop_running = false;
+int unpins_before_run_loop = 0;
 struct ScopedKeepAlive {
   ScopedKeepAlive(KeepAliveOrigin, KeepAliveRestartOption) { ++live_keep_alives; }
-  ~ScopedKeepAlive() { --live_keep_alives; }
+  ~ScopedKeepAlive() {
+    --live_keep_alives;
+    if (live_keep_alives == 0 && !main_message_loop_running) {
+      ++unpins_before_run_loop;
+    }
+  }
 };
 
 std::unique_ptr<ScopedKeepAlive> remote_debugging_keep_alive;
@@ -85,6 +94,15 @@ struct CommittedQuitWatch {
 int64_t now_ms = 0;
 namespace base {
 inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
+inline std::function<void()> BindOnce(
+    void (*fn)(std::unique_ptr<ScopedKeepAlive>, bool),
+    std::unique_ptr<ScopedKeepAlive> keep_alive,
+    bool relaunch) {
+  auto holder = std::make_shared<std::unique_ptr<ScopedKeepAlive>>(std::move(keep_alive));
+  return [fn, holder = std::move(holder), relaunch] {
+    fn(std::move(*holder), relaunch);
+  };
+}
 template <class T> std::function<void()> BindOnce(void (T::*fn)(), T* self) {
   return [fn, self] { if (self) (self->*fn)(); };
 }
@@ -117,6 +135,7 @@ struct SingleThreadTaskRunner {
   std::vector<std::function<void()>> posted;
   void PostTask(int, std::function<void()> task) { posted.push_back(std::move(task)); }
   void RunAll() {
+    main_message_loop_running = true;
     auto tasks = std::move(posted);
     for (auto& task : tasks) task();
   }
@@ -133,6 +152,13 @@ Lifecycle& TheLifecycle() { static Lifecycle lifecycle; return lifecycle; }
 
 struct WaylandHooks {};
 void InstallWaylandHooks(WaylandHooks) {}
+namespace content { class WebContents; }
+namespace ardia {
+using CliVisibleHoldObserver = void (*)(content::WebContents*, bool);
+void WatchHolds(content::WebContents*, bool) {}
+CliVisibleHoldObserver cli_hold_observer = nullptr;
+void SetCliVisibleHoldObserver(CliVisibleHoldObserver observer) { cli_hold_observer = observer; }
+}
 int extension_install_prompt_uninstalls = 0;
 int extension_side_panel_uninstalls = 0;
 namespace ardia::desktop {
@@ -145,7 +171,6 @@ bool (*g_ardia_linux_defer_quit)() = nullptr;
 bool (*g_ardia_linux_automation_window)(const BrowserWindowInterface*) = nullptr;
 namespace content { class WebContents; }
 int (*g_ardia_linux_tab_shown)(content::WebContents*) = nullptr;
-bool (*g_ardia_show_tab_for_extension)(content::WebContents*, void*) = nullptr;
 bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*, bool) = nullptr;
 bool PresentsEveryPage(BrowserWindowInterface*, bool) { return true; }
 
@@ -155,6 +180,7 @@ template <class T> struct WeakFactory {
   T* GetWeakPtr() { return self; }
   void InvalidateWeakPtrs() { self = nullptr; }
 };
+bool x11_relaunch = false;
 int app_stops = 0;
 void AppStop() { ++app_stops; }
 
@@ -193,7 +219,7 @@ struct LinuxAppHost {
   void CallIntoApp(void (*fn)()) { fn(); }
   void DetachAllWindows() {}
   void StopWatchingBrowsers() {}
-  static bool PrepareX11Relaunch() { return false; }
+  static bool PrepareX11Relaunch() { return x11_relaunch; }
   void Emit(std::string_view topic, base::DictValue payload) {
     assert(topic == "bridge");
     bridge_events.push_back(*payload.FindString("event"));
@@ -227,9 +253,11 @@ int main() {
     LinuxAppHost host;
     assert(live_keep_alives == 2);
     g_ardia_linux_present_companion = &PresentsEveryPage;
+    ardia::SetCliVisibleHoldObserver(&ardia::WatchHolds);
     host.StopLibrary();
     assert(app_stops == 1 && host.library_stopped_ && host.quit_committed_);
     assert(!g_ardia_linux_present_companion);
+    assert(!ardia::cli_hold_observer);
     assert(extension_install_prompt_uninstalls == 1);
     assert(extension_side_panel_uninstalls == 1);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
@@ -242,20 +270,56 @@ int main() {
     LaunchedWithRemoteDebugging();
     LinuxAppHost host;
     g_ardia_linux_present_companion = &PresentsEveryPage;
+    ardia::SetCliVisibleHoldObserver(&ardia::WatchHolds);
     host.FailStart("library missing");
     assert(extension_install_prompt_uninstalls == 2);
     assert(extension_side_panel_uninstalls == 2);
     assert(!g_ardia_linux_present_companion);
+    assert(!ardia::cli_hold_observer);
     assert(!host.keep_alive_ && !remote_debugging_keep_alive && live_keep_alives == 0);
   }
   {
+    main_message_loop_running = false;
+    unpins_before_run_loop = 0;
+    x11_relaunch = false;
     LaunchedWithRemoteDebugging();
     base::SingleThreadTaskRunner runner;
     LinuxAppHost host;
     host.ui_task_runner_ = &runner;
     host.FailStart("refused");
+    assert(unpins_before_run_loop == 0 && live_keep_alives == 2 && !host.keep_alive_);
     runner.RunAll();
+    assert(unpins_before_run_loop == 0);
     assert(engine_calls == std::vector<std::string>{"quit"} && live_keep_alives == 0);
+  }
+  {
+    main_message_loop_running = false;
+    unpins_before_run_loop = 0;
+    x11_relaunch = false;
+    engine_calls.clear();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    host.FailStart("refused without devtools");
+    assert(unpins_before_run_loop == 0 && live_keep_alives == 1 && !host.keep_alive_);
+    runner.RunAll();
+    assert(unpins_before_run_loop == 0);
+    assert(engine_calls == std::vector<std::string>{"quit"} && live_keep_alives == 0);
+  }
+  {
+    main_message_loop_running = false;
+    unpins_before_run_loop = 0;
+    x11_relaunch = true;
+    LaunchedWithRemoteDebugging();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    host.FailStart("wayland fallback");
+    assert(unpins_before_run_loop == 0 && live_keep_alives == 2 && !host.keep_alive_);
+    runner.RunAll();
+    assert(unpins_before_run_loop == 0);
+    assert(engine_calls == std::vector<std::string>{"restart"} && live_keep_alives == 0);
+    x11_relaunch = false;
   }
   {
     LaunchedWithRemoteDebugging();
@@ -420,6 +484,19 @@ class LinuxAppHostShutdownTests(unittest.TestCase):
         self.assertEqual(quitting, ['CommitQuit', 'FailStart', 'StopLibrary'])
         for name in quitting:
             self.assertIn('ChromeDevToolsManagerDelegate::AllowBrowserToClose();', bodies[name], name)
+
+    def test_fail_start_defers_keep_alive_release_until_run_loop(self):
+        fail_start = extract(APP_HOST, '  void FailStart(const std::string& reason) {')
+        no_runner = fail_start.index('if (!ui_task_runner_) {')
+        before_check = fail_start[:no_runner]
+        self.assertNotIn('keep_alive_.reset()', before_check)
+        self.assertNotIn('AllowBrowserToClose()', before_check)
+        self.assertIn('FinishFailedStart', fail_start[no_runner:])
+        finish = extract(APP_HOST, '  static void FinishFailedStart(std::unique_ptr<ScopedKeepAlive> keep_alive,')
+        self.assertIn('keep_alive.reset();', finish)
+        self.assertIn('ChromeDevToolsManagerDelegate::AllowBrowserToClose();', finish)
+        self.assertLess(finish.index('keep_alive.reset();'), finish.index('chrome::AttemptRestart();'))
+        self.assertLess(finish.index('AllowBrowserToClose();'), finish.index('chrome::CloseAllBrowsersAndQuit();'))
 
 
 if __name__ == '__main__':
