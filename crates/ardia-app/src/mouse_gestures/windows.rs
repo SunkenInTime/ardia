@@ -1,7 +1,10 @@
+mod windows_trail;
+
+pub(crate) use windows_trail::trail_report;
+
 use std::cell::Cell;
 use std::sync::{Arc, Weak};
 
-use serde_json::Value;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::MK_RBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
@@ -16,8 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::coordinator::AppCoordinator;
 use crate::mouse_gestures::{
-    GestureAction, Point, RELEASE_WATCH_SECONDS, Release, Site, Tracker, coordinator, enabled,
-    tracker,
+    GestureAction, Point, RELEASE_WATCH_SECONDS, Release, Site, Tracker, Verdict, coordinator,
+    enabled, tracker,
 };
 use crate::platform::pointer_hook::keys_held;
 use crate::pointer::PointerKeys;
@@ -41,10 +44,7 @@ pub fn driving<R>(run: impl FnOnce() -> R) -> R {
 
 pub fn cancel() {
     tracker(Tracker::cancel);
-}
-
-pub(crate) fn trail_report() -> Value {
-    Value::Null
+    windows_trail::close();
 }
 
 pub fn shut_down() {
@@ -53,6 +53,7 @@ pub fn shut_down() {
 }
 
 fn finish() -> Option<Press> {
+    windows_trail::close();
     let press = PRESS.take()?;
     unsafe {
         KillTimer(std::ptr::null_mut(), press.timer);
@@ -90,7 +91,7 @@ fn run(site: &Site, action: GestureAction) -> bool {
 pub(crate) fn takes(event: &MSG) -> bool {
     match event.message {
         WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => began(event, enabled(), page_at),
-        WM_MOUSEMOVE => moved(event),
+        WM_MOUSEMOVE => moved(event, windows_trail::draw),
         WM_RBUTTONUP => ended(event, enabled(), page_at, run),
         _ => false,
     }
@@ -132,7 +133,7 @@ fn began(event: &MSG, on: bool, page_at: impl FnOnce(&MSG) -> Option<(Site, f64)
     true
 }
 
-fn moved(event: &MSG) -> bool {
+fn moved(event: &MSG, draw: impl FnOnce(HWND, f64, &[Point], Option<&'static str>)) -> bool {
     let Some(press) = PRESS.get() else {
         return false;
     };
@@ -143,7 +144,9 @@ fn moved(event: &MSG) -> bool {
     if unsafe { GetCapture() } != press.event.hwnd {
         cancel();
     }
-    tracker(|t| t.drag(point(event, press.scale)));
+    if let Verdict::Draw { points, title } = tracker(|t| t.drag(point(event, press.scale))) {
+        draw(press.event.hwnd, press.scale, &points, title);
+    }
     true
 }
 
@@ -376,7 +379,10 @@ mod tests {
                 }
                 Step::Shake | Step::Stroke => {
                     x -= if *step == Step::Stroke { 60 } else { 1 };
-                    assert_eq!(moved(&page.event(WM_MOUSEMOVE, HELD, x)), now.held);
+                    assert_eq!(
+                        moved(&page.event(WM_MOUSEMOVE, HELD, x), |_, _, _, _| {}),
+                        now.held
+                    );
                     now.drawn |= now.held && *step == Step::Stroke;
                 }
                 Step::Release | Step::ReleaseOverAnotherPage => {
@@ -394,7 +400,7 @@ mod tests {
                     now.spoiled = true;
                 }
                 Step::MoveWithTheButtonUp => {
-                    assert!(!moved(&page.event(WM_MOUSEMOVE, 0, x)));
+                    assert!(!moved(&page.event(WM_MOUSEMOVE, 0, x), |_, _, _, _| {}));
                     now.held = false;
                 }
                 Step::TurnOff => {
@@ -440,6 +446,44 @@ mod tests {
                         check(&page, &[&[Step::Press], state, &[step], ending].concat());
                     }
                 }
+            }
+        });
+    }
+
+    type Ending = (&'static str, fn(&Page));
+
+    #[test]
+    fn the_line_shows_while_drawing_and_goes_whatever_ends_the_gesture() {
+        ControlScope::fresh().run(|| {
+            let page = Page::open();
+            let endings: [Ending; 6] = [
+                ("let go", |page| {
+                    let site = |_: &MSG| page.site();
+                    ended(&page.event(WM_RBUTTONUP, 0, 20), true, site, |_, _| true);
+                }),
+                ("the button came up unseen", |page| {
+                    takes(&page.event(WM_MOUSEMOVE, 0, 20));
+                }),
+                ("another drag took the mouse", |page| {
+                    unsafe { ReleaseCapture() };
+                    watched(page.0, 0, true, false);
+                }),
+                ("another app came to the front", |page| {
+                    watched(page.0, 0, true, true);
+                }),
+                ("the setting went off", |_| cancel()),
+                ("Ardia quits", |_| shut_down()),
+            ];
+            for (ending, end) in endings {
+                began(&page.event(WM_RBUTTONDOWN, HELD, 100), true, |_| {
+                    page.site()
+                });
+                assert!(trail_report().is_null(), "{ending}: nothing is drawn yet");
+                takes(&page.event(WM_MOUSEMOVE, HELD, 20));
+                assert_eq!(trail_report()["title"], "Back", "{ending}");
+                end(&page);
+                assert!(trail_report().is_null(), "{ending}");
+                shut_down();
             }
         });
     }
