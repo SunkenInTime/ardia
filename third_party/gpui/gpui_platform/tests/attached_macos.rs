@@ -7725,7 +7725,7 @@ mod macos {
                 });
                 Some(gpui::accesskit::TreeUpdate {
                     nodes: vec![(root_id, root), (button_id, button)],
-                    tree: Some(gpui::accesskit::Tree::new(root_id)),
+                    tree: Some(gpui::accesskit::TreeInfo::new(root_id)),
                     tree_id: gpui::accesskit::TreeId::ROOT,
                     focus: button_id,
                 })

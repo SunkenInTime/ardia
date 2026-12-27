@@ -2,7 +2,7 @@ import argparse
 from collections import Counter
 import concurrent.futures
 from concurrent.futures import CancelledError, ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import faulthandler
 import filecmp
 import json
@@ -146,6 +146,7 @@ GPU_HANG = "kIOGPUCommandBufferCallbackErrorHang"
 GPU_RESET_REPORTS = Path("/Library/Logs/DiagnosticReports")
 GPU_RESET_FACTS = ("Date/Time:", "Application:", "Path:")
 GPU_RESET_WAIT = 5
+GPU_RESET_BUDGET = 15
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 MACOS_WEBKIT_NATIVE_PARTS = ("videos", "framed-videos", "last", "pages")
@@ -1920,33 +1921,52 @@ def tracked_child(command, label, **options):
                 RUNNING.pop(process, None)
 
 
-def read_as_root(*command):
+def read_as_root(budget, *command):
+    if not budget.remaining(1):
+        return None
     try:
-        shown = subprocess.run(
-            ["sudo", "-n", *map(str, command)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
+        with tempfile.TemporaryFile() as shown:
+            process = subprocess.Popen(
+                ["sudo", "-n", *map(str, command)],
+                stdin=subprocess.DEVNULL, stdout=shown, stderr=subprocess.DEVNULL,
+            )
+            try:
+                process.wait(timeout=budget.remaining(GPU_RESET_BUDGET))
+            except subprocess.TimeoutExpired:
+                with suppress(OSError):
+                    process.kill()
+                return None
+            return read_log(shown)
+    except OSError:
         return ""
-    return shown.stdout.decode(errors="replace")
 
 
-def recent_gpu_resets():
-    return set(read_as_root("find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2").splitlines())
+def gpu_reset_budget():
+    return Deadline(TEST_DEADLINE.remaining(GPU_RESET_BUDGET), clock=TEST_DEADLINE.clock)
 
 
-def gpu_resets(earlier, wait=GPU_RESET_WAIT):
-    deadline = time.monotonic() + wait
-    while not (reports := recent_gpu_resets() - earlier) and time.monotonic() < deadline:
-        time.sleep(SIGNAL_CHECK_SECONDS)
+def recent_gpu_resets(budget):
+    found = read_as_root(budget, "find", GPU_RESET_REPORTS, "-name", "*.gpuRestart", "-mmin", "-2")
+    return set((found or "").splitlines())
+
+
+def gpu_resets(earlier):
+    budget = gpu_reset_budget()
+    wait = Deadline(budget.remaining(GPU_RESET_WAIT), clock=budget.clock)
+    while not (reports := recent_gpu_resets(budget) - earlier) and (pause := wait.remaining(SIGNAL_CHECK_SECONDS)):
+        time.sleep(pause)
     told = []
     for path in sorted(reports):
-        rows = [line for line in read_as_root("cat", path).splitlines() if line.startswith(GPU_RESET_FACTS)]
-        told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or ["unreadable"])]))
-    return "\n".join(told) or f"no new GPU reset report from macOS within {wait} s"
+        report = read_as_root(budget, "cat", path)
+        rows = [line for line in (report or "").splitlines() if line.startswith(GPU_RESET_FACTS)]
+        missing = "not read: no time left" if report is None else "unreadable"
+        told.append("\n".join([f"GPU reset {Path(path).name}", *(rows or [missing])]))
+    return "\n".join(told) or f"no new GPU reset report from macOS within {wait.seconds:.0f} s"
 
 
 def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancelled=None):
-    earlier_resets = recent_gpu_resets() if sys.platform == "darwin" and os.environ.get("CI") else set()
+    looks_for_resets = sys.platform == "darwin" and bool(os.environ.get("CI"))
+    earlier_resets = recent_gpu_resets(gpu_reset_budget()) if looks_for_resets else set()
     limit = bounded(timeout, label)
     print(f"==> start {label}", flush=True)
     with tempfile.TemporaryFile() if capture_output else nullcontext() as log, tracked_child(
@@ -1979,7 +1999,7 @@ def run_logged(command, *, cwd, env, timeout, label, capture_output=True, cancel
         if log is None:
             return code, ""
         output = read_log(log)
-        if code and GPU_HANG in output and sys.platform == "darwin":
+        if code and GPU_HANG in output and looks_for_resets:
             output += f"\n{gpu_resets(earlier_resets)}\n"
         return code, output
 

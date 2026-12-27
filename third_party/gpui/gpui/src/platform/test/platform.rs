@@ -34,6 +34,7 @@ pub(crate) struct TestPlatform {
     pub(crate) active_window: RefCell<Option<TestWindow>>,
     displays: RefCell<Vec<TestDisplay>>,
     pub(crate) clipboard_refuses: Cell<bool>,
+    pub(crate) windows_to_refuse: Cell<usize>,
     pub(crate) pointer_position: Cell<Option<(crate::DisplayId, crate::Point<crate::Pixels>)>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
     pub(crate) active_cursor: Mutex<CursorStyle>,
@@ -266,6 +267,7 @@ impl TestPlatform {
             active_cursor: Default::default(),
             displays: RefCell::new(vec![TestDisplay::new()]),
             clipboard_refuses: Cell::new(false),
+            windows_to_refuse: Cell::new(0),
             pointer_position: Cell::new(None),
             displays_changed_callback: Default::default(),
             active_window: Default::default(),
@@ -647,6 +649,10 @@ impl Platform for TestPlatform {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn crate::PlatformWindow>> {
+        if let Some(left) = self.windows_to_refuse.get().checked_sub(1) {
+            self.windows_to_refuse.set(left);
+            anyhow::bail!("the platform refused the window");
+        }
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut renderer = match self.headless_renderer_factory.as_ref() {
             Some(factory) => factory()?,

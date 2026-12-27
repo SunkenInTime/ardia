@@ -3,7 +3,8 @@
 Prints, as JSON, the named controls of every window the apps on this D-Bus
 session expose through AT-SPI, in the shape scripts/lib/gpui-ux-probe.swift
 prints for macOS: {"windows": [{"title", "nodes": [{"role", "label", "value",
-"x", "y", "w", "h"}]}]}, with points measured from the window's top left. Web
+"states", "actions", "x", "y", "w", "h"}]}]}, where actions is null for a
+control that didn't answer, and with points measured from the window's top left. Web
 pages are left out. --enable first turns accessibility on for the session, as a
 screen reader does. Needs at-spi2-core, python3-gi and gir1.2-atspi-2.0. The
 values of text fields are printed, so its output belongs in memory, not a log."""
@@ -35,10 +36,19 @@ def value_of(node):
         return ''
 
 
+def actions_of(node):
+    try:
+        offered = node.get_action_iface()
+        return [Atspi.Action.get_action_name(offered, index) for index in range(Atspi.Action.get_n_actions(offered))] if offered else []
+    except GLib.Error:
+        return None
+
+
 def describe(node, origin):
     box = node.get_extents(Atspi.CoordType.WINDOW)
     return {
         'role': node.get_role_name() or '', 'label': node.get_name() or '', 'value': value_of(node),
+        'states': sorted(state.value_nick for state in node.get_state_set().get_states()), 'actions': actions_of(node),
         'x': box.x - origin[0], 'y': box.y - origin[1], 'w': box.width, 'h': box.height,
     }
 

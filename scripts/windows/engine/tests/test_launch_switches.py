@@ -336,6 +336,15 @@ int main() {
 """
 
 
+def required_compiler(test):
+    compiler = shutil.which('clang++') or shutil.which('c++')
+    if compiler is None:
+        if 'CI' in os.environ:
+            test.fail('a C++ compiler is required for the launch switches fixture in CI')
+        test.skipTest('requires clang++ or c++')
+    return compiler
+
+
 def build_memory_fixture(directory):
     main = (WIN / 'main.cc').read_text()
     desktop = ROOT.parents[2] / 'engine/ardiacore-desktop/src'
@@ -379,6 +388,20 @@ class LaunchSwitches(unittest.TestCase):
                 r'AddDefaultEnabledFeatures\(\s*command_line,\s*ardia_win::launch_features::kCanvas2dDeferredFlush\)',
             )
 
+    def test_both_windows_launch_paths_turn_off_approval_debugging_unless_asked_for(self):
+        required_compiler(self)
+        feature = 'DevToolsAcceptDebuggingConnections'
+        with tempfile.TemporaryDirectory(prefix='ardia-windows-launch-switches-') as directory:
+            binary = build_memory_fixture(Path(directory))
+            for mode in ('Hosted', 'WebUI'):
+                for args, disabled in [([], 1), ([f'--enable-features={feature}'], 0)]:
+                    with self.subTest(mode=mode, args=args):
+                        switches = subprocess.check_output([binary, mode, *args], text=True).splitlines()
+                        lists = {name: [f for s in switches if s.startswith(f'--{name}-features=')
+                                        for f in s.split('=', 1)[1].split(',')] for name in ('enable', 'disable')}
+                        self.assertEqual(lists['disable'].count(feature), disabled)
+                        self.assertEqual(lists['enable'].count(feature), 1 - disabled)
+
     def test_the_app_starts_in_its_own_profile_unless_told_otherwise(self):
         startup = function((WIN / 'main.cc').read_text(), 'void AddLaunchSwitches(')
         self.assertIn('''  if (!command_line->HasSwitch(switches::kProfileDirectory)) {
@@ -391,8 +414,8 @@ class LaunchSwitches(unittest.TestCase):
         self.assertIn('payload.Set("newWindow", command_line.HasSwitch("new-window"));', relaunched)
         self.assertLess(relaunched.index('payload.Set("newWindow"'), relaunched.index('Emit("relaunch", std::move(payload));'))
 
-    @unittest.skipUnless(shutil.which('clang++') or shutil.which('c++'), 'no C++ compiler')
     def test_only_a_launch_that_opens_or_removes_a_web_app_goes_to_chromium(self):
+        compiler = required_compiler(self)
         main = (WIN / 'main.cc').read_text()
         startup = function(main, 'void AddLaunchSwitches(')
         choice = startup[startup.index('  if (ChromiumOpensWebApp(*command_line))'):startup.index('  command_line->AppendSwitch(switches::kNoFirstRun);')]
@@ -409,7 +432,7 @@ inline constexpr char kNoStartupWindow[] = "no-startup-window";""")
             cpp = Path(directory) / 'fixture.cc'
             binary = Path(directory) / 'fixture'
             cpp.write_text(source)
-            built = subprocess.run([shutil.which('clang++') or 'c++', '-std=c++20', '-I', str(ROOT / 'src'), str(cpp), '-o', str(binary)],
+            built = subprocess.run([compiler, '-std=c++20', '-I', str(ROOT / 'src'), str(cpp), '-o', str(binary)],
                                    capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -424,11 +447,7 @@ inline constexpr char kNoStartupWindow[] = "no-startup-window";""")
         self.assertEqual(relaunched.count('urls.Append('), 1)
 
     def test_disk_cache_size_and_feature_switches_preserve_explicit_overrides(self):
-        compiler = shutil.which('clang++') or shutil.which('c++')
-        if compiler is None:
-            if 'CI' in os.environ:
-                self.fail('a C++ compiler is required for the launch switches fixture in CI')
-            self.skipTest('requires clang++ or c++')
+        compiler = required_compiler(self)
 
         main = (WIN / 'main.cc').read_text()
         extracted = launch_helpers(main) + '\n' + function(main, 'bool BrowserProcess(')

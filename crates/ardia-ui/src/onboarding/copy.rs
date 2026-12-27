@@ -124,11 +124,20 @@ pub const PINNABLE_SITES: [PinnableSite; 12] = [
     site("spotify", "Spotify", "https://open.spotify.com/"),
 ];
 
-pub const OUTRO_COMMANDS: [(&str, &str); 3] = [
-    ("newTab", "Open a new tab"),
-    ("focusCommandBar", "Go anywhere from the command bar"),
-    ("toggleSidebar", "Hide the sidebar for more room"),
-];
+pub fn outro_commands(tabs_on_top: bool) -> [(&'static str, &'static str); 3] {
+    [
+        ("newTab", "Open a new tab"),
+        ("focusCommandBar", "Go anywhere from the command bar"),
+        (
+            "toggleSidebar",
+            if tabs_on_top {
+                "Hide the tabs for more room"
+            } else {
+                "Hide the sidebar for more room"
+            },
+        ),
+    ]
+}
 
 pub fn duration_title(minutes: f64) -> String {
     if let Some((_, title)) = TIDY_AFTER

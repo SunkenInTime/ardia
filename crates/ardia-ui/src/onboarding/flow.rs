@@ -1,5 +1,6 @@
 use ardia_state::BrowserState;
 use ardia_state::model::TabLayout;
+use ardia_state::omnibox::engines::SearchEngine;
 use ardia_state::settings::Settings;
 use serde_json::{Map, Value, json};
 
@@ -424,6 +425,7 @@ pub struct Context {
     pub settings: Map<String, Value>,
     pub chosen: Vec<String>,
     pub inferred: Vec<String>,
+    pub engines: Vec<SearchEngine>,
     pub glass: bool,
     pub plugins_offered: bool,
 }
@@ -442,6 +444,7 @@ impl Context {
         }
         Context {
             settings,
+            engines: super::chosen_engine::engines_in(state, window),
             chosen: state.settings_meta.chosen.clone(),
             inferred: state.settings_meta.inferred.clone(),
             glass: true,
@@ -553,7 +556,7 @@ impl Flow {
 
     pub fn resolve(&self, key: &str, cx: &Context) -> Value {
         if let Some(value) = self.draft.get(key) {
-            return value.clone();
+            return cx.offered(key, value);
         }
         if let Some(preset) = self.draft_preset()
             && !cx.chosen.iter().any(|k| k == key)

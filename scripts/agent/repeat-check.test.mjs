@@ -10,7 +10,7 @@ import { cargoTest, chanceByLuck, notTheSame, reader, shellQuoted, summary, verd
 
 const script = fileURLToPath(new URL("./repeat-check.mjs", import.meta.url));
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "repeat-check-")));
-test.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+test.after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const FLAKY = `import { mkdirSync } from "node:fs";
 import { state } from "./state.mjs";
