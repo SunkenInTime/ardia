@@ -185,8 +185,11 @@ impl KeyRepeats {
     }
 
     fn held_names(&self) -> Vec<String> {
-        let names = self.held.iter().flat_map(|(_, names)| names.clone());
-        names.collect()
+        self.held
+            .iter()
+            .flat_map(|(_, names)| names)
+            .cloned()
+            .collect()
     }
 
     fn stop_watching_when_all_are_up(&self, xcb: &XCBConnection) -> anyhow::Result<()> {
@@ -430,7 +433,11 @@ mod tests {
             assert_eq!(repeats.repeat(&newer), Yes);
             assert_eq!(repeats.repeat(&key(470, as_of.wrapping_sub(1))), No);
             repeats.forget_dispatched();
-            assert_eq!(repeats.repeat(&older), Yes, "a long wait wraps the sequence");
+            assert_eq!(
+                repeats.repeat(&older),
+                Yes,
+                "a long wait wraps the sequence"
+            );
         }
     }
 }

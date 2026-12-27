@@ -495,7 +495,7 @@ pub(crate) fn draw_scene_masked(
 
 struct OpaquePass {
     viewport: Option<D3D11_VIEWPORT>,
-    runs: std::vec::IntoIter<Range<u32>>,
+    runs: smallvec::IntoIter<[Range<u32>; 3]>,
 }
 
 impl OpaquePass {
@@ -515,7 +515,6 @@ impl OpaquePass {
                 run,
             )?;
         }
-        // The opaque pass wrote the batch start behind the draw state's back.
         frame.state.forget();
         Ok(())
     }
@@ -577,8 +576,6 @@ impl<'a> Draw<'a> {
         if occlusion.is_empty() {
             return self.instances(pipeline, range.start, range.len(), None);
         }
-        // Hidden quads are skipped; the depth buffer culls what a
-        // partly covered one has under later opaque rectangles.
         crate::fast::occlusion::visible_runs(range, |i| occlusion.hides_quad(&scene.quads[i]))
             .into_iter()
             .try_for_each(|run| self.instances(pipeline, run.start, run.len(), None))

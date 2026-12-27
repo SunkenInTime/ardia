@@ -1,7 +1,10 @@
 use ardia_state::Action;
+use ardia_state::tab_use::KeptOpen;
 
 use super::{CLEANUP_IDLE_MS, CalendarEvent, CalendarHub, MEETING_FALLBACK_TITLE};
 use crate::live::now_ms;
+
+const ASK_AGAIN_MS: i64 = 5 * 60_000;
 
 impl CalendarHub {
     pub(super) fn group_call(
@@ -198,6 +201,7 @@ impl CalendarHub {
                 .filter_map(|id| state.tab(id.as_str()).map(|t| t.last_active_at))
                 .fold(m.ended_at.unwrap_or(0), i64::max);
             if now - last_use >= CLEANUP_IDLE_MS
+                && self.group_holds_nothing(&state, group, now)
                 && store.close_group_unless_in_use(&group.id) == Ok(true)
             {
                 self.live
@@ -205,4 +209,32 @@ impl CalendarHub {
             }
         }
     }
+
+    fn group_holds_nothing(
+        &self,
+        state: &ardia_state::BrowserState,
+        group: &ardia_state::groups::TabGroup,
+        now: i64,
+    ) -> bool {
+        let open = KeptOpen::of(state);
+        if group
+            .tab_ids
+            .iter()
+            .any(|tab| open.keeps(tab) || state.in_pinned_container(tab.as_str()))
+        {
+            return false;
+        }
+        {
+            let mut asked = self.groups_asked_at.lock();
+            asked.retain(|_, at| (0..ASK_AGAIN_MS).contains(&(now - *at)));
+            if asked.contains_key(&group.id) {
+                return false;
+            }
+            asked.insert(group.id.clone(), now);
+        }
+        self.live.without_unsaved_work(group.tab_ids.to_vec()).len() == group.tab_ids.len()
+    }
 }
+
+#[cfg(test)]
+mod tests;

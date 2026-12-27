@@ -37,6 +37,8 @@ ardia_sources = [
   "ac_cli_hit_probe_internal.h",
   "ac_cli_hit_tester.cc",
   "ac_cli_hit_tester.h",
+  "ac_cli_kept_frames.cc",
+  "ac_cli_kept_frames.h",
   "ac_cli_lean_mode.cc",
   "ac_cli_lean_mode.h",
   "ac_cli_mojo_hit_probe.cc",
@@ -123,6 +125,12 @@ ardia_sources = [
   "ac_favicon_touch_throttle.h",
   "ac_favicons.cc",
   "ac_history.cc",
+  "ac_ipc_frame.cc",
+  "ac_ipc_frame.h",
+  "ac_ipc_host.cc",
+  "ac_ipc_host.h",
+  "ac_ipc_router.cc",
+  "ac_ipc_router.h",
   "ac_load_signals.h",
   "ac_memory.cc",
   "ac_memory_saver.cc",
@@ -131,6 +139,8 @@ ardia_sources = [
   "ac_passwords_internal.h",
   "ac_passwords_logins.cc",
   "ac_passwords_replace.cc",
+  "ac_private_profile.cc",
+  "ac_private_profile.h",
   "ac_process.cc",
   "ac_profile_deletion.cc",
   "ac_profile_deletion.h",
@@ -140,6 +150,7 @@ ardia_sources = [
   "ac_scripts_policy.h",
   "ac_search_engines.cc",
   "ac_search_suggest.cc",
+  "ac_secure_dns.cc",
   "ac_sensitive_args.cc",
   "ac_sensitive_args.h",
   "ac_site_data_clear.cc",
@@ -178,9 +189,14 @@ if (is_mac) {
   ]
 }
 
+if (is_win) {
+  ardia_sources += [ "ac_ipc_pipe_win.h" ]
+}
+
 if (!is_win) {
   ardia_sources += [
     "ac_extension_grants.cc",
+    "ac_ipc_channel.h",
     "ac_local_storage.cc",
     "ac_native_hosts.h",
     "ac_passwords_page.cc",
@@ -240,11 +256,13 @@ source_set("ardia") {
     "//chrome/browser/extensions",
     "//chrome/browser/extensions/api/passwords_private",
     "//chrome/browser/lifetime",
+    "//chrome/browser/net",
     "//chrome/browser/password_manager/factories",
     "//chrome/browser/pdf",
     "//chrome/browser/performance_manager/public/user_tuning",
     "//chrome/browser/picture_in_picture",
     "//chrome/browser/policy",
+    "//chrome/browser/prefs",
     "//chrome/browser/printing",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/search_engines",
@@ -269,6 +287,7 @@ source_set("ardia") {
     "//components/component_updater",
     "//components/content_settings/core/browser",
     "//components/content_settings/core/common",
+    "//components/country_codes",
     "//components/crx_file",
     "//components/device_reauth",
     "//components/download/content/public",
@@ -317,10 +336,12 @@ source_set("ardia") {
     "//services/network/public/mojom",
     "//skia",
     "//components/viz/common",
+    "//components/viz/host",
     "//ui/gfx/codec",
     "//third_party/blink/public/common",
     "//third_party/boringssl",
     "//ui/base",
+    "//ui/compositor",
     "//ui/gfx",
     "//ui/views",
     "//url",
@@ -363,7 +384,6 @@ source_set("ardia") {
       "//components/dbus",
       "//dbus",
       "//ui/aura",
-      "//ui/compositor",
       "//ui/events",
       "//ui/ozone",
     ]

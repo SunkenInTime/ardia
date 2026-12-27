@@ -203,12 +203,14 @@ attempts whose `Bookmarks` file failed, so their ratio to the sum of `_rust` and
 
 ### Results
 
-- `ardia_import_chromium_bookmarks` reads a Chromium profile's `Bookmarks` and `AccountBookmarks` (Chrome, Edge,
-  Brave, Arc, Dia, Vivaldi, Opera, Helium) and writes the `bookmarks` field of the existing `ImportResult`: a folder
-  titled `Bookmarks` whose children are the non-empty `bookmark_bar`, `other` and `synced` roots with `role`
-  `toolbar`, `other` and `mobile`. Nodes carry `type`, `title`, `url` (links), `children` (folders), `dateAdded`
-  (milliseconds since 1970, when known) and `role` (roots). An `AccountBookmarks` root's children join the root with
-  the same role; a new role goes last.
+- `ardia_import_chromium_bookmarks` reads a Chromium profile's `Bookmarks` and `AccountBookmarks` (Chrome, Edge, Brave,
+  Arc, Dia, Vivaldi, Opera, Helium) and writes the `bookmarks` field of the existing `ImportResult`: a folder titled
+  `Bookmarks` whose children are the non-empty `bookmark_bar`, `other` and `synced` roots with `role` `toolbar`, `other`
+  and `mobile`. Opera keeps more folders under `custom_root`: its non-empty `speedDial`, `unsorted`, `userRoot`,
+  `pinboard` and `unsyncedPinboard` follow, with those keys as `role`. Its `trash` is left out. Nodes carry `type`,
+  `title`, `url` (links), `children` (folders), `dateAdded` (milliseconds since 1970, when known) and `role` (roots). An
+  `AccountBookmarks` root's children join the root with the same role; a new role goes last, but before Opera's folders,
+  which are read after the standard roots of both files.
 - `ardia_import_netscape_bookmarks` reads a Netscape bookmarks file (the HTML that Chrome, Edge, Firefox, Safari and
   most other browsers export) into the same field: a folder titled `Bookmarks` holding the file's folders and links in
   order. A folder carries `role` `toolbar` (`PERSONAL_TOOLBAR_FOLDER="true"` or Safari's `com.apple.FavoritesBar`),

@@ -7,8 +7,13 @@ use ardia_ui::host::UpdateChannel;
 
 use super::{Failure, Held, note_block};
 
+#[cfg_attr(unix, path = "at_quit/unix.rs")]
+#[cfg_attr(windows, path = "at_quit/windows.rs")]
+mod platform;
+
+pub use platform::session_ending;
+
 pub(crate) const START_LIMIT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
 const INSTALLER_ARGS: [&str; 4] = [
     "/VERYSILENT",
     "/SUPPRESSMSGBOXES",
@@ -39,7 +44,6 @@ pub(crate) fn answer_within<T: Send + 'static>(
     Ok(answer)
 }
 
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 fn start_or_retry(
     gave_up: &AtomicBool,
     ways: [u32; 2],
@@ -114,42 +118,10 @@ pub fn reopens_after(install: QuitInstall, session_ending: impl FnOnce() -> bool
     install == QuitInstall::Refused && !session_ending()
 }
 
-#[cfg(windows)]
-pub fn session_ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
-#[cfg(not(windows))]
-pub fn session_ending() -> bool {
-    false
-}
-
-#[cfg(windows)]
 pub(super) fn spawn_installer(path: &Path, gave_up: &AtomicBool) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
-    let start = |flags: u32| {
-        Command::new(path)
-            .args(INSTALLER_ARGS)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(flags)
-            .spawn()
-    };
-    start_or_retry(gave_up, [CREATE_BREAKAWAY_FROM_JOB, 0], |flags| {
-        start(flags).map(drop)
+    start_or_retry(gave_up, platform::START_FLAGS, |flags| {
+        platform::start(path, &INSTALLER_ARGS, flags)
     })
-}
-
-#[cfg(not(windows))]
-pub(super) fn spawn_installer(_path: &Path, _gave_up: &AtomicBool) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "the Windows installer runs only on Windows",
-    ))
 }
 
 #[cfg(test)]

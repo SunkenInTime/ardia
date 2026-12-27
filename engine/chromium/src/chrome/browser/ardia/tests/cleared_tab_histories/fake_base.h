@@ -32,6 +32,8 @@ struct Disk {
   std::map<std::string, std::string> files;
   std::set<std::string> stuck;
   std::set<std::string> locked;
+  std::set<std::string> stuck_once_written;
+  std::optional<int> writes_left;
   bool profile_exists = true;
   bool profile_goes_after_a_look = false;
 };
@@ -46,6 +48,10 @@ inline bool CreateDirectory(const FilePath&) {
 }
 inline bool WriteFile(const FilePath& path, const std::string& data) {
   if (!g_disk.profile_exists) {
+    return false;
+  }
+  if (g_disk.writes_left && (*g_disk.writes_left)-- <= 0) {
+    g_disk.files[path.path] = data.substr(0, data.size() - 1);
     return false;
   }
   g_disk.files[path.path] = data;
@@ -63,6 +69,9 @@ inline bool ReplaceFile(const FilePath& from, const FilePath& to, void*) {
   }
   g_disk.files[to.path] = g_disk.files[from.path];
   g_disk.files.erase(from.path);
+  if (g_disk.stuck_once_written.erase(to.path)) {
+    g_disk.stuck.insert(to.path);
+  }
   return true;
 }
 inline bool ReadFileToString(const FilePath& path, std::string* data) {

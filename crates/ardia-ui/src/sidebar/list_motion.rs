@@ -14,9 +14,12 @@ use crate::sidebar::motion_clock;
 mod close_gap;
 #[cfg(test)]
 mod flip_tests;
+mod places;
 mod reveal;
 
 pub use close_gap::{close_gap, closing_gap, hits_at_rest};
+pub use places::places_revision;
+use places::with_places_mut;
 pub use reveal::{REVEAL_MASK_REACH, Revealing, emerging, revealing};
 
 pub const SLIDE_MS: u64 = duration::BASE.as_millis() as u64;
@@ -519,8 +522,7 @@ fn observe(
     let root = root(&key.0);
     let now_pass = pass(&key.0);
     let busy = crate::sidebar::drag_motion::busy(&key.0);
-    PLACES.with(|places| {
-        let mut places = places.borrow_mut();
+    with_places_mut(|places| {
         let fresh_place = places.get(key).is_some_and(|p| {
             if p.origin == origin {
                 painted_last_frame(p.frame, frame)
@@ -602,8 +604,7 @@ pub fn capture_places<R>(run: impl FnOnce() -> R) -> (R, Vec<PlaceShot>) {
 
 pub fn replay_places(window: &str, shots: &[PlaceShot], moved: Point<f32>) {
     let now_pass = pass(window);
-    PLACES.with(|places| {
-        let mut places = places.borrow_mut();
+    with_places_mut(|places| {
         for shot in shots {
             if shot.key.0 == window
                 && let Some(place) = places.get_mut(&shot.key)
@@ -619,8 +620,8 @@ pub fn replay_places(window: &str, shots: &[PlaceShot], moved: Point<f32>) {
 
 fn touch(key: &(String, TabId), profile: &str) {
     let frame = origin(&key.0, profile).map_or(0, |(_, _, frame)| frame);
-    PLACES.with(|places| {
-        if let Some(place) = places.borrow_mut().get_mut(key) {
+    with_places_mut(|places| {
+        if let Some(place) = places.get_mut(key) {
             place.pass = pass(&key.0);
             place.frame = frame;
         }
@@ -726,8 +727,7 @@ pub fn note_closes(window: &str, closed: &[TabId]) {
     }
     crate::sidebar::tab_badge_motion::forget_tabs(window, closed);
     let gap = ardia_theme::layout::sidebar::row_gap();
-    let removed: f32 = PLACES.with(|places| {
-        let mut places = places.borrow_mut();
+    let removed: f32 = with_places_mut(|places| {
         closed
             .iter()
             .filter_map(|tab| places.remove(&(window.to_owned(), tab.clone())))

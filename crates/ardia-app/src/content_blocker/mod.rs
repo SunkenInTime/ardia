@@ -2569,10 +2569,12 @@ mod tests {
         }
 
         fn on(backend: ardia_engine::EngineBackend) -> Self {
-            let world = crate::tab_lifecycle::tests::World::on(backend, 0);
+            let world = crate::tab_lifecycle::tests::World::on(backend, 0, |app| {
+                let mut bridge = app.bridge.lock();
+                bridge.blocker.launch.settle();
+                bridge.blocker.idle_after = Some(Duration::from_millis(50));
+            });
             let app = &world.app;
-            app.bridge.lock().blocker.launch.settle();
-            app.bridge.lock().blocker.idle_after = Some(Duration::from_millis(50));
             world.engine.set_evaluator(|_, _| {
                 Ok(Some(
                     json!({"value": {"lists": ["easylist"], "whitelist": []}}),
@@ -2667,6 +2669,18 @@ mod tests {
                 })
                 .count()
         }
+    }
+
+    #[test]
+    fn a_blocker_world_starts_with_no_launch_read_or_idle_wait_left_running() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = BlockerWorld::new();
+        let bridge = world.world.app.bridge.lock();
+        assert!(!bridge.blocker.launch_reading, "the launch read still runs");
+        assert!(
+            bridge.blocker.idle_watching.is_empty(),
+            "a wait for the blocker's page to go idle started before the test"
+        );
     }
 
     #[test]

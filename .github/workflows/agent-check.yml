@@ -62,6 +62,7 @@ jobs:
         shell: bash
     steps:
       - name: Inputs
+        timeout-minutes: 5
         run: |
           [[ "$AGENT_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit id"; exit 1; }
           [[ "$AGENT_NONCE" =~ ^[A-Za-z0-9._-]{1,80}$ ]] || { echo "::error::nonce has characters outside A-Za-z0-9._-"; exit 1; }
@@ -74,22 +75,39 @@ jobs:
           fi
       - name: Download artifacts of other runs
         if: inputs.downloads != ''
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          limit=$(command -v timeout || command -v gtimeout || true)
+          limit() { if command -v timeout >/dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
+          fetch() { limit 600 gh run download "${1%%/*}" -R "$GITHUB_REPOSITORY" -n "${1#*/}" -D "$RUNNER_TEMP/agent-downloads/$1" || [[ "$1" == */film-linux-app-* || "$1" == */film-macos-app-* ]]; }
+          fetching=()
           for wanted in $AGENT_DOWNLOAD_LIST; do
-            ${limit:+"$limit" 600} gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted" || [[ "$wanted" == */film-linux-app-* || "$wanted" == */film-macos-app-* ]]
+            fetch "$wanted" &
+            fetching+=("$!")
           done
+          failed=0
+          for one in ${fetching[@]+"${fetching[@]}"}; do wait "$one" || failed=1; done
+          exit "$failed"
       - name: Line endings as committed
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        env: &drop-stalled-transfers
+          GIT_CONFIG_COUNT: "2"
+          GIT_CONFIG_KEY_0: http.lowSpeedLimit
+          GIT_CONFIG_VALUE_0: "1000"
+          GIT_CONFIG_KEY_1: http.lowSpeedTime
+          GIT_CONFIG_VALUE_1: "30"
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: The workflow's own CI scripts, from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        env: *drop-stalled-transfers
         with:
           ref: ${{ github.workflow_sha }}
           path: .agent-check-tools
@@ -99,17 +117,20 @@ jobs:
             /scripts/linux/apt-install.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - run: echo /.agent-check-tools/ >> .git/info/exclude
+      - timeout-minutes: 5
+        run: echo /.agent-check-tools/ >> .git/info/exclude
       - id: sticky_reader
         name: Mount Linux build sticky disk (read-only)
         if: inputs.runner == 'ubuntu'
         uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
+        timeout-minutes: 5
         with:
           key: gpui-linux-build-v1
           path: /home/runner/.gpui-cache/linux
           commit: "false"
       - name: Isolate Linux sticky disk writes
         if: inputs.runner == 'ubuntu' && steps.sticky_reader.outcome == 'success'
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           sticky=/home/runner/.gpui-cache/linux
@@ -132,9 +153,11 @@ jobs:
           echo "$sticky/cargo/bin" >> "$GITHUB_PATH"
       - id: xcode
         if: runner.os == 'macOS'
+        timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/xcode-cache-build.sh
       - id: cargo-cache
         if: inputs.runner == 'macos'
+        timeout-minutes: 5
         env:
           PREFIX: gpui-macos-v4
           XCODE: ${{ steps.xcode.outputs.build }}
@@ -147,6 +170,7 @@ jobs:
           fi
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: inputs.runner == 'macos'
+        timeout-minutes: 10
         with:
           path: |
             ~/.cargo/registry/index
@@ -161,6 +185,7 @@ jobs:
             ${{ steps.cargo-cache.outputs.legacy_main && format('{0}-', steps.cargo-cache.outputs.legacy_main) || '' }}
       - name: Exclude Rust and the workspace from Windows Defender
         if: runner.os == 'Windows'
+        timeout-minutes: 5
         shell: powershell
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"), (Join-Path $env:USERPROFILE ".rustup")) | Where-Object { $_ } | Select-Object -Unique
@@ -179,6 +204,7 @@ jobs:
           fi
           .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
       - name: Toolchain
+        timeout-minutes: 15
         run: |
           RUSTUP_INIT_HOST="$AGENT_RUST_HOST" .agent-check-tools/scripts/ci/rustup.sh
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:$PATH"
@@ -221,9 +247,11 @@ jobs:
           rustc -vV
       - if: runner.os == 'Windows'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        timeout-minutes: 5
         with:
           python-version: "3.12"
       - name: Reuse Cargo artifacts for unchanged sources
+        timeout-minutes: 5
         run: |
           if [[ -d target/macos-incremental ]]; then
             rm -rf target/debug/incremental && mkdir -p target/debug && mv target/macos-incremental target/debug/incremental
@@ -234,26 +262,32 @@ jobs:
       - id: android
         name: Does the command need the Android Rust core
         if: runner.os == 'Linux' && runner.arch == 'X64'
+        timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/agent-check-android.sh plan | tee -a "$GITHUB_OUTPUT"
       - id: android-core
         if: steps.android.outputs.needed == 'true'
         continue-on-error: true
         uses: ./.agent-check-tools/.github/actions/android-core
+        timeout-minutes: 10
         with:
           lock_hash: ${{ steps.android.outputs.lock_hash }}
           fallback_artifact: "true"
       - name: Drop the Android core unless it matches the sources
         if: steps.android.outputs.needed == 'true'
+        timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/agent-check-android.sh verify
       - id: node
         name: Does the command need Node
+        timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/agent-check-node.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: steps.node.outputs.needed != 'false'
+        timeout-minutes: 5
         with:
           node-version: 24
       - name: ast-grep for the lint step
         if: steps.node.outputs.needed != 'false'
+        timeout-minutes: 5
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
@@ -265,6 +299,7 @@ jobs:
         run: .agent-check-tools/scripts/ci/clear-windows-desktop.ps1
       - name: Run
         id: command
+        timeout-minutes: 60
         env:
           AGENT_DOWNLOADS: ${{ runner.temp }}/agent-downloads
         run: |
@@ -275,6 +310,7 @@ jobs:
       - name: Pack the artifact
         id: pack
         if: ${{ !cancelled() && inputs.artifact != '' && steps.command.outcome != 'skipped' }}
+        timeout-minutes: 10
         env:
           AGENT_ARTIFACT_LIMIT_MB: "1024"
         run: |
@@ -290,31 +326,49 @@ jobs:
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        timeout-minutes: 10
         with:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz
           retention-days: 1
-      - name: Find the before build to keep for later films
+      - name: Find the builds to keep for later films
         id: film
         if: ${{ !cancelled() && !github.event.repository.fork && (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && steps.command.outcome != 'skipped' }}
+        timeout-minutes: 5
         run: |
           for kept in "$RUNNER_TEMP"/film-linux-app/*/manifest.json "$RUNNER_TEMP"/film-macos-app/*/manifest.json; do
             folder=$(dirname "$kept")
             name=$(basename "$folder")
-            if [[ -f "$kept" && "$name" =~ ^film-(linux-app-x64|macos-app-arm64)-[0-9a-f]{40}-[0-9a-f]{16}$ ]]; then printf 'name=%s\npath=%s\n' "$name" "$folder" >> "$GITHUB_OUTPUT"; fi
+            if [[ -f "$kept" && "$name" =~ ^film-(linux-app-x64|macos-app-arm64)-(after-)?[0-9a-f]{40}-[0-9a-f]{16}$ ]]; then
+              side=${BASH_REMATCH[2]:-before-}
+              printf '%sname=%s\n%spath=%s\n' "$side" "$name" "$side" "$folder" >> "$GITHUB_OUTPUT"
+            fi
           done
       - name: Keep the before build for later films
-        if: ${{ !cancelled() && steps.film.outputs.name != '' }}
+        if: ${{ !cancelled() && steps.film.outputs.before-name != '' }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        timeout-minutes: 10
         with:
-          name: ${{ steps.film.outputs.name }}
-          path: ${{ steps.film.outputs.path }}
+          name: ${{ steps.film.outputs.before-name }}
+          path: ${{ steps.film.outputs.before-path }}
           if-no-files-found: error
           compression-level: 1
           retention-days: 3
+      - name: Keep the after build for later films
+        if: ${{ !cancelled() && steps.film.outputs.after-name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        timeout-minutes: 10
+        with:
+          name: ${{ steps.film.outputs.after-name }}
+          path: ${{ steps.film.outputs.after-path }}
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 1
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
+        timeout-minutes: 5
         run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers
 
   cleanup:

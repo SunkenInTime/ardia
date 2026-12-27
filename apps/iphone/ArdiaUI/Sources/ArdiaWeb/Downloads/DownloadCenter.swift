@@ -369,6 +369,10 @@ extension DownloadCenter: WKDownloadDelegate {
     let file = directory.appending(path: item.name)
     let protection: FileProtectionType = item.isPrivate ? .complete : .completeUntilFirstUserAuthentication
     try? FileManager.default.setAttributes([.protectionKey: protection], ofItemAtPath: file.path(percentEncoded: false))
+    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, let index = items.firstIndex(where: { $0.id == id }) {
+      items[index].received = Int64(size)
+      items[index].expected = Int64(size)
+    }
     finish(id, phase: .finished(file))
   }
 

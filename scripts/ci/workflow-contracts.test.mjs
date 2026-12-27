@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { globSync, readFileSync } from "node:fs";
+import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { earlierRuns } from "./check-reuse.mjs";
 
 const { parse } = requirePackage("yaml");
 
@@ -80,4 +84,131 @@ test("a Windows engine job reinstalls a package dpkg only half knows, and skips 
   };
   assert.equal(asked("echo 'install ok installed'"), false);
   for (const status of ["echo 'install ok unpacked'", "echo 'deinstall ok config-files'", "return 1"]) assert.equal(asked(status), true, status);
+});
+
+function announced(t, { run }) {
+  const dir = mkdtempSync(join(tmpdir(), "engine-notice-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const summary = join(dir, "summary.md");
+  const { status, stdout, stderr } = spawnSync("bash", ["--norc", "-e", "-c", run], { encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_STEP_SUMMARY: summary } });
+  assert.equal(status, 0, stderr);
+  return { notice: stdout, summary: readFileSync(summary, "utf8") };
+}
+
+test("a pull request whose engine build waits for /engine says so in a notice and the job summary", async (t) => {
+  const { steps } = workflow("engine-ci.yml").jobs.gate;
+  const { script } = steps.find(({ id }) => id === "decide").with;
+  const AsyncFunction = (async () => {}).constructor;
+  const decide = async ({ permission = "read", base = "main", head = "a" } = {}) => {
+    const outputs = {};
+    const summary = { addRaw: () => summary, write: async () => {} };
+    const core = { setOutput: (name, value) => (outputs[name] = value), info: () => {}, summary };
+    const pull = { number: 5, user: { login: "engine-notice-stranger" }, base: { ref: base }, head: { sha: head } };
+    const github = {
+      rest: { pulls: { get: async () => ({ data: pull }) }, repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission } }) } },
+      paginate: async () => [],
+    };
+    const context = { repo: { owner: "o", repo: "r" }, payload: { pull_request: { number: 5, head: { sha: "a" } } } };
+    await new AsyncFunction("require", "process", "github", "context", "core", script)(createRequire(import.meta.url), { env: { GITHUB_WORKSPACE: ROOT } }, github, context, core);
+    return outputs;
+  };
+  assert.deepEqual(await decide(), { run: "false", awaiting: "true" });
+  assert.deepEqual(await decide({ permission: "write" }), { run: "true" });
+  assert.deepEqual(await decide({ base: "release" }), { run: "false" });
+  assert.deepEqual(await decide({ head: "b" }), { run: "false" });
+
+  const step = steps.find((entry) => entry.if === "steps.decide.outputs.awaiting == 'true'");
+  assert.ok(step, "the gate announces a build that waits for /engine");
+  const { notice, summary } = announced(t, step);
+  assert.match(notice, /^::notice::Engine build skipped — comment \/engine to trigger a build\b/);
+  assert.match(summary, /^Engine build skipped — comment `\/engine` to trigger a build\b/);
+
+  const draft = steps.find(({ id }) => id === "draft").with.script;
+  assert.match(draft, /core\.notice\("[^"]*comment \/engine/);
+  assert.match(draft, /core\.summary\.addRaw\("[^"]*`\/engine`/);
+});
+
+test("a pull request says that engine builds and /engine are off while ENGINE_CI_ENABLED isn't true", (t) => {
+  const { checks, gate } = workflow("engine-ci.yml").jobs;
+  assert.ok(gate.if.startsWith("vars.ENGINE_CI_ENABLED == 'true' && "), gate.if);
+  const step = checks.steps.find((entry) => entry.if === "github.event_name == 'pull_request' && vars.ENGINE_CI_ENABLED != 'true'");
+  assert.ok(step, "Engine CI's checks announce that the gate is off");
+  const { notice, summary } = announced(t, step);
+  assert.match(notice, /^::notice::Engine build skipped — /);
+  for (const text of [notice, summary]) {
+    for (const part of ["Engine build skipped", "/engine", "ENGINE_CI_ENABLED", "gh workflow run engine-ci.yml --ref <branch>"]) assert.ok(text.includes(part), part);
+  }
+});
+
+const DEFAULT_BRANCH = "${{ github.event.repository.default_branch }}";
+const onPull = ({ if: condition = "true" }) => new Function("github", `return ${String(condition).replace(/^\$\{\{|\}\}$/g, "")}`)({ event_name: "pull_request" });
+const reuseCall = ({ run = "" }) => run.match(/^node (?:([\w-]+)\/)?scripts\/ci\/([\w-]+-reuse)\.mjs(?: (?!-)(\w+))?(?: --record)?$/);
+const modulesOf = (path) => [path, ...[...read(path).matchAll(/ from "\.\/([^"]+)"/g)].flatMap(([, name]) => modulesOf(`scripts/ci/${name}`))];
+
+function unpinned(steps) {
+  return steps.filter(({ run = "" }) => run.includes("-reuse.mjs")).filter((step) => {
+    const [, path, script] = reuseCall(step) ?? [];
+    if (!script || !step.if?.startsWith("github.event_name == 'pull_request'")) return true;
+    const checkouts = steps.slice(0, steps.indexOf(step)).filter((other) => other.uses?.startsWith("actions/checkout@") && onPull(other));
+    const there = checkouts.filter((checkout) => checkout.with.path === path);
+    const { ref, repository, "sparse-checkout": listed = "" } = there[0]?.with ?? {};
+    const files = listed.trim().split("\n");
+    return there.length !== 1 || there[0] !== checkouts.at(-1) || ref !== DEFAULT_BRANCH || repository !== undefined ||
+      !modulesOf(`scripts/ci/${script}.mjs`).every((file) => files.includes(`/${file}`));
+  });
+}
+
+const reusing = globSync(".github/workflows/*.{yml,yaml}", { cwd: ROOT }).flatMap((file) => {
+  const { name, jobs } = parse(read(file), { merge: true });
+  return Object.entries(jobs ?? {}).filter(([, { steps = [] }]) => steps.some(({ run = "" }) => run.includes("-reuse.mjs"))).map(([job, { steps }]) => ({ file, name, job, steps }));
+});
+
+test("a pull request runs the default branch's copy of every reuse script, never its own", () => {
+  for (const { file, job, steps } of reusing) {
+    assert.deepEqual(unpinned(steps).map(({ run }) => run), [], `${file} ${job}`);
+    const at = steps.findIndex((step) => step.uses?.startsWith("actions/checkout@") && step.with.ref === DEFAULT_BRANCH);
+    const broken = (change) => {
+      const copy = structuredClone(steps);
+      change(copy, copy[at]);
+      return unpinned(copy).length;
+    };
+    const calls = steps.filter(reuseCall).length;
+    assert.ok(calls >= 2, `${file} records and looks up`);
+    for (const [why, change] of [
+      ["the pull request's own commit", (_, pinned) => delete pinned.with.ref],
+      ["a chosen commit", (_, pinned) => { pinned.with.ref = "${{ github.event.pull_request.head.sha }}"; }],
+      ["another repository", (_, pinned) => { pinned.with.repository = "${{ github.event.pull_request.head.repo.full_name }}"; }],
+      ["another folder", (_, pinned) => { pinned.with.path = "elsewhere"; }],
+      ["a checkout pushes alone get", (_, pinned) => { pinned.if = "github.event_name == 'push'"; }],
+      ["a missing module", (_, pinned) => { pinned.with["sparse-checkout"] = pinned.with["sparse-checkout"].replace("/scripts/ci/check-reuse.mjs\n", ""); }],
+      ["a later checkout over it", (copy, pinned) => copy.splice(at + 1, 0, { uses: pinned.uses, with: {} })],
+    ]) assert.equal(broken(change), calls, `${file}: ${why}`);
+  }
+});
+
+test("every reuse script counts only runs of the workflow file that calls it", async () => {
+  const callers = new Map();
+  for (const { file, name, steps } of reusing) {
+    for (const [, , script, kind = ""] of steps.map(reuseCall).filter(Boolean)) callers.set(`${script} ${kind}`, { file, name, script, kind });
+  }
+  const scripts = globSync("scripts/ci/*-reuse.mjs", { cwd: ROOT }).filter((path) => path !== join("scripts", "ci", "check-reuse.mjs"));
+  assert.equal(new Set([...callers.values()].map(({ script }) => script)).size, scripts.length, "every reuse script has a workflow");
+  assert.equal(callers.size, reusing.length, "no two workflows share a lookup");
+  const connection = (nodes) => ({ totalCount: nodes.length, nodes });
+  for (const { file, name, script, kind } of callers.values()) {
+    const { earlierRuns: ownRuns, WORKFLOWS } = await import(`./${script}.mjs`);
+    if (WORKFLOWS) assert.deepEqual(Object.keys(WORKFLOWS).sort(), [...callers.values()].filter((other) => other.script === script).map((other) => other.kind).sort());
+    const found = (from) => {
+      const nodes = [{
+        createdAt: new Date(1_000).toISOString(), workflowRun: { databaseId: 1, event: "pull_request", file: from, workflow: { name } },
+        checkRuns: connection([]), ready: connection([]), draft: connection([]),
+      }];
+      const repository = { pullRequest: { headRefOid: "s", baseRefName: "main", timelineItems: { nodes: [] } }, object: { associatedPullRequests: connection([]), checkSuites: connection(nodes) } };
+      const options = { repository, sha: "s", number: 7, defaultBranch: "main", runId: 99, now: 2_000 };
+      return (WORKFLOWS ? earlierRuns({ ...WORKFLOWS[kind], ...options }) : ownRuns(options)).length;
+    };
+    assert.equal(found({ path: file }), 1, `${script} ${kind} finds ${file}`);
+    for (const other of [...reusing.map((entry) => entry.file).filter((path) => path !== file), ".github/workflows/posing.yml"]) assert.equal(found({ path: other }), 0, `${script} ${kind} takes ${other} for ${file}`);
+    assert.equal(found(null), 0, `${script} ${kind} accepts an unknown file`);
+  }
 });

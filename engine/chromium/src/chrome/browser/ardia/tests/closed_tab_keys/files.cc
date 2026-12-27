@@ -4,6 +4,7 @@ namespace base {
 struct FilePath {
   std::string path;
   FilePath AppendASCII(const std::string& name) const { return {path + "/" + name}; }
+  FilePath AddExtensionASCII(const std::string& extension) const { return {path + "." + extension}; }
 };
 std::string HexEncode(const std::string& text) {
   return "hex-" + text;
@@ -49,8 +50,14 @@ int main() {
   TabKeyBinding open{&one, "open"};
   TabKeyBinding elsewhere{&two, "asleep"};
   LiveBindings() = {&open, &elsewhere};
-  const std::vector<std::string> files = {"histories/hex-asleep", "histories/hex-closed"};
-  for (const std::set<std::string>& stuck : {std::set<std::string>{}, {files[0]}, {files[1]}, {files[0], files[1]}}) {
+  const std::vector<std::string> files = {"histories/hex-asleep", "histories/hex-asleep.new", "histories/hex-closed", "histories/hex-closed.new"};
+  for (unsigned some = 0; some < 16; ++some) {
+    std::set<std::string> stuck;
+    for (unsigned at = 0; at < files.size(); ++at) {
+      if (some & (1u << at)) {
+        stuck.insert(files[at]);
+      }
+    }
     base::g_tried.clear();
     base::g_stuck = stuck;
     std::optional<bool> answer;
@@ -60,5 +67,8 @@ int main() {
     g_tasks.clear();
     assert(base::g_tried == files && answer == stuck.empty());
   }
+  base::g_tried.clear();
+  DeleteTabHistory({files[0]});
+  assert(base::g_tried == std::vector<std::string>({files[0], files[1]}));
   std::puts("closed tab files scenarios passed");
 }

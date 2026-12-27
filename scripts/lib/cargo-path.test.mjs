@@ -200,7 +200,7 @@ test("the lookup checker flags every way a script reached for ~/.cargo/bin alone
   assert.deepEqual(homeOnlyCargoLookups("scripts/x.ps1", '$rustupDirs = @($(if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME "bin" }), $(if ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".cargo\\bin" }))'), []);
 });
 
-test("scripts find cargo and rustup through scripts/lib/cargo-path.sh, never in ~/.cargo/bin alone", () => {
+test("scripts find cargo and rustup through their shared helper, never in one home folder alone", () => {
   const known = new Set(["scripts/ci/rustup.sh"]);
   const dirs = ["scripts", ...["apps", "packages"].flatMap((top) => fs.readdirSync(path.join(repo, top)).map((name) => `${top}/${name}/scripts`))].filter((dir) => fs.existsSync(path.join(repo, dir)));
   const offenders = [];
@@ -213,8 +213,8 @@ test("scripts find cargo and rustup through scripts/lib/cargo-path.sh, never in 
       offenders.push(...homeOnlyCargoLookups(name, fs.readFileSync(file, "utf8")));
     }
   }
-  assert.deepEqual(offenders, [], "source scripts/lib/cargo-path.sh and call ardia_cargo_on_path with the tools the script needs");
   for (const name of known) assert.ok(fs.existsSync(path.join(repo, name)), `${name} is gone; drop it from the baseline`);
+  assert.deepEqual(offenders, [], "source scripts/lib/cargo-path.sh and call ardia_cargo_on_path with the tools the script needs");
 });
 
 const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];

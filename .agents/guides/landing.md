@@ -90,7 +90,8 @@ or calls a script other than its reviewed entry point.
 ## Opt-in, holds and waivers
 
 - `land`: the author's opt-in. Without it the Land gate fails and the shepherd leaves the PR alone (no stall note,
-  no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it.
+  no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it. A verified engine tables PR gets it from CI:
+  see [Engine tables PRs](#engine-tables-prs).
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
 - `ai-review-waived` (or legacy `codex-waived`): land without a passing AI review of the head. Use it in one of two cases:
   - CodeRabbit skipped the head, failed to run or is down, and no maintainer chose another review;
@@ -122,6 +123,32 @@ or calls a script other than its reviewed entry point.
   heavy jobs on a draft, so their green says little. Such a run has its own concurrency group, so it can't cancel the ready
   one, and its first job's name ends in ` (draft)`. The gate ignores it when a ready run exists and otherwise waits with `Ran
   only as a draft`. A workflow that skips work on a draft needs both, which `scripts/ci/workflow-paths.test.mjs` checks (#13411).
+
+## Engine tables PRs
+
+`.github/workflows/land-tables.yml` (`.github/land/engine-tables.cjs`) checks every head of a PR from an
+`engine-tables/<run>` branch of this repository and adds `land` once all of this holds:
+
+- the diff changes only the four `packages/ardiacore/prebuilt-engines*.tsv` tables and
+  `scripts/windows/engine/prebuilt.json`, and GitHub listed as many files as the PR says it changes;
+- a table only gains rows, each for a key it doesn't have yet. The Windows pin moves to a new key whose source commit
+  comes after the old one, with the Chromium version that commit builds;
+- each row's release is a prerelease that Engine CI published from a commit on `main`, and its archive has the name and
+  URL a build downloads;
+- the row's SHA-256 equals the one in the archive's `<asset>.published.json` and GitHub's own digest of the archive, and
+  that file names the row's key and asset.
+
+The branch is one `github-actions[bot]` commit on `main`, which passes the CLA check. Don't rebase, re-author or push to
+it: the PR may be someone else's, and the branch cleanup only recognizes the bot's own commit.
+
+Anything else fails the `Land tables / verify` check, which turns the Land gate red, and adds no label. That includes
+rows carried over from another key (the fourth field) and a pin that rolls back, which a person moves to a branch
+with another name and lands as usual. If GitHub couldn't be read, re-run the job.
+
+The label waives nothing: the Land gate still needs every other check, the AI review and a closing issue, and the merge
+stays by hand while auto-merge is off. To stop a verified PR, add `hold`: a later push adds `land` again.
+The workflow's name doesn't start with `engine` because `scripts/ci/engine-trust.test.mjs` bans `pull_request_target`
+there; it runs only the default branch's code and reads the PR through the API.
 
 ## Visual proof
 

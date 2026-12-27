@@ -5,18 +5,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use ardia_state::actions::Action;
+use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
 use ardia_state::model::TabPin;
-use ardia_state::persistence::session::{LoadOptions, SessionData};
+use ardia_state::persistence::session::{LoadOptions, SessionData, SessionSource};
 use ardia_state::settings::SettingsPatch;
+use ardia_state::store::{load_state, now_ms};
 use ardia_state::sync_api::SyncState;
-use ardia_state::{BrowserState, BrowserStore, ProfileId};
+use ardia_state::{BrowserState, BrowserStore, DataDir, ProfileId, TabId, WindowId};
 use serde_json::Value;
 use tempfile::TempDir;
 
 use super::adapters::DeviceDetails;
-use super::adapters::pinned::PIN_TAB;
+use super::adapters::pinned::{PIN_TAB, pinned_members};
 use super::crash_tests::{FaultFs, edit_stored_doc, stored_doc};
 use super::keys::FileKeyStore;
 use super::session_marks::session_mark;
@@ -731,4 +732,172 @@ fn stale_share_cleanup_only_targets_the_confirmed_version() {
     record.v = serde_json::json!({"o": "replacement"});
     assert!(ignores_share(&scopes[APP_SCOPE]));
     assert!(!super::links::removed_record_keys(&doc, &scopes, &state).contains(&share));
+}
+
+fn act(m: &Mac, action: Action) {
+    let before = m.store.snapshot();
+    m.store.dispatch(action).unwrap();
+    m.engine.note_pin_choices(&before, &m.store.snapshot());
+}
+
+fn open_page(m: &Mac, window: &WindowId, url: &str) -> TabId {
+    let tab = NewTab {
+        url: Some(url.to_owned()),
+        ..NewTab::default()
+    };
+    let window = window.clone();
+    let made = m.store.dispatch(Action::NewTab { window, tab });
+    made.unwrap().tab.unwrap()
+}
+
+fn make_folder(m: &Mac, window: &WindowId, name: &str) {
+    let tab = open_page(m, window, &format!("https://in-{name}.example/"));
+    act(
+        m,
+        Action::GroupTabs {
+            tabs: vec![tab],
+            name: name.to_owned(),
+            pinned: true,
+        },
+    );
+}
+
+fn tab_on(m: &Mac, url: &str) -> TabId {
+    let s = m.store.snapshot();
+    let mut tabs = s.tabs.values();
+    tabs.find(|t| t.url == url).expect(url).id.clone()
+}
+
+fn pins_and_folders(m: &Mac) -> BTreeSet<String> {
+    let s = m.store.snapshot();
+    let members = pinned_members(&s);
+    let kept = s
+        .tabs
+        .values()
+        .filter(|t| t.pin.is_some() || members.contains(&t.id));
+    let folders = s.groups.values().filter(|g| g.pinned);
+    kept.map(|t| t.pin_home().to_owned())
+        .chain(folders.map(|g| format!("folder {}", g.name)))
+        .collect()
+}
+
+fn open_pages(m: &Mac) -> Vec<String> {
+    let s = m.store.snapshot();
+    let mut pages: Vec<String> = s.tabs.values().map(|t| t.url.clone()).collect();
+    pages.sort();
+    pages
+}
+
+fn opened_from_a_copy(session: &str) -> BrowserState {
+    let (folder, now) = (tmp(), now_ms());
+    let at = now - 90_000_000;
+    let copy = format!("{{\"backupAt\":{at},\"session\":{session}}}");
+    std::fs::write(folder.path().join("session-backup-1.json"), copy).unwrap();
+    let dir = DataDir::new(folder.path());
+    let (state, report, _) = load_state(&dir, LoadOptions::default(), now);
+    assert!(matches!(report.source, SessionSource::Backup { .. }));
+    state
+}
+
+#[test]
+fn a_start_from_yesterdays_copy_changes_nothing_on_the_other_computer() {
+    const KEPT: &str = "https://kept.example/";
+    const UNPINNED: &str = "https://unpinned.example/";
+    const CLOSED: &str = "https://closed.example/";
+    const PINNED: &str = "https://pinned.example/";
+    let me = default_profile();
+    let changes = [
+        "nothing",
+        "a pin added",
+        "a pin removed",
+        "a folder added",
+        "a folder deleted",
+        "a tab opened",
+        "a tab closed",
+        "everything",
+    ];
+    for change in changes {
+        let (folder, mut a, b) = (tmp(), mac("copy-a"), mac("copy-b"));
+        create_profile(&a.store, "Work");
+        let window = open_win(&a.store, &me, Some(CLOSED));
+        for url in [KEPT, UNPINNED] {
+            let tab = open_page(&a, &window, url);
+            let pin = Some(TabPin::Row);
+            act(&a, Action::SetPin { tab, pin });
+        }
+        make_folder(&a, &window, "Old");
+        let path = a.turn_on_dir(folder.path());
+        join(&b, &path, &a.words());
+        open_win(&b.store, &me, None);
+        let both = |a: &Mac| {
+            for _ in 0..4 {
+                b.cycles(1);
+                a.cycles(1);
+            }
+        };
+        both(&a);
+        assert_eq!(pins_and_folders(&b), pins_and_folders(&a), "{change}");
+        let yesterday = session(&a).session_json();
+
+        let happens = |what: &str| change == what || change == "everything";
+        if happens("a pin added") {
+            let tab = open_page(&a, &window, PINNED);
+            let pin = Some(TabPin::Row);
+            act(&a, Action::SetPin { tab, pin });
+        }
+        if happens("a pin removed") {
+            let tab = tab_on(&a, UNPINNED);
+            act(&a, Action::SetPin { tab, pin: None });
+        }
+        if happens("a folder added") {
+            make_folder(&a, &window, "New");
+        }
+        if happens("a folder deleted") {
+            let s = a.store.snapshot();
+            let mut groups = s.groups.values();
+            let group = groups.find(|g| g.name == "Old").unwrap().id.clone();
+            act(&a, Action::DeleteGroup { group });
+        }
+        if happens("a tab opened") {
+            open_page(&a, &window, "https://opened.example/");
+        }
+        if happens("a tab closed") {
+            let tabs = vec![tab_on(&a, CLOSED)];
+            act(
+                &a,
+                Action::CloseTabs {
+                    tabs,
+                    last_closes_window: false,
+                },
+            );
+        }
+        both(&a);
+        let there = pins_and_folders(&b);
+        let pages_there = open_pages(&b);
+        assert_eq!(there, pins_and_folders(&a), "{change}");
+        assert_eq!(there.contains(PINNED), happens("a pin added"), "{change}");
+        assert_ne!(
+            there.contains(UNPINNED),
+            happens("a pin removed"),
+            "{change}"
+        );
+        assert_eq!(
+            there.contains("folder New"),
+            happens("a folder added"),
+            "{change}"
+        );
+        assert_ne!(
+            there.contains("folder Old"),
+            happens("a folder deleted"),
+            "{change}"
+        );
+        assert!(has_remote(&b, "Work"), "{change}");
+
+        relaunch(&mut a, opened_from_a_copy(&yesterday), "copy-a2");
+        both(&a);
+        assert_eq!(pins_and_folders(&b), there, "{change}: the other computer");
+        assert_eq!(open_pages(&b), pages_there, "{change}: the other computer");
+        assert_eq!(pins_and_folders(&a), there, "{change}: this computer");
+        assert!(has_remote(&b, "Work"), "{change}: Work is still there");
+    }
 }

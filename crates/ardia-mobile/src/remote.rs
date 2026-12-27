@@ -388,6 +388,7 @@ pub struct Bookmark {
 pub struct StoredFile {
     pub name: String,
     pub made_ms: i64,
+    pub bytes: Option<i64>,
 }
 
 #[uniffi::remote(Enum)]

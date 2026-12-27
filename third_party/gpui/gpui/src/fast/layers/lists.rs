@@ -3416,6 +3416,7 @@ pub(crate) fn end_paint_rows(window: &mut Window, cx: &mut App, id: Option<&Glob
         has_paths: false,
         overlay: Rc::from([]),
         view_layouts: Rc::default(),
+        max_view_depth: 0,
         a11y: None,
     });
     finish_records(window, id, &mut frame, records);

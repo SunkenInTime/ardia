@@ -68,7 +68,7 @@ impl Tx<'_> {
                 tab.page = TabPage::IDLE;
             }
             None => {
-                if let Some(url) = spec.url.as_deref().map(|u| self.resolve_url(u))
+                if let Some(url) = spec.url.as_deref().map(|u| self.resolve_url(u, &profile))
                     && !url.is_empty()
                 {
                     tab.url = url;
@@ -89,7 +89,7 @@ impl Tx<'_> {
             if let Some(home) = spec
                 .pinned_url
                 .as_deref()
-                .and_then(|u| pin_address(&self.resolve_url(u)))
+                .and_then(|u| pin_address(&self.resolve_url(u, &profile)))
             {
                 tab.pinned_url = Some(home);
             } else if tab.pinned_url.is_none() {
@@ -378,6 +378,11 @@ impl Tx<'_> {
         if !target.kind.has_tabs() {
             return Err(ActionError::Invalid("this window doesn't hold tabs"));
         }
+        if target.kind == WindowKind::LittleArdia && target.id != tab.window_id {
+            return Err(ActionError::Invalid(
+                "a Little Ardia window holds only its own tab",
+            ));
+        }
         if target.kind == WindowKind::Incognito && !tab.profile_id.is_incognito()
             || (tab.profile_id.is_incognito() && target.id != tab.window_id)
         {
@@ -436,9 +441,23 @@ impl Tx<'_> {
             {
                 self.close_window(&from, false);
             }
-            self.activate(id);
+            if !self.arrives_behind(&tab.profile_id, id, window) {
+                self.activate(id);
+            }
         }
         Ok(())
+    }
+
+    fn arrives_behind(&mut self, profile: &ProfileId, id: &TabId, window: &WindowId) -> bool {
+        if !self.moves_behind || self.s.active_tab(window.as_str()).is_none() {
+            return false;
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.active_tab_ids
+                .entry(profile.clone())
+                .or_insert_with(|| id.clone());
+        }
+        true
     }
 
     pub(super) fn navigate(&mut self, id: &TabId, input: &str) -> Result<(), ActionError> {
@@ -467,7 +486,7 @@ impl Tx<'_> {
                 Ok(())
             };
         }
-        let url = self.resolve_url(input);
+        let url = self.resolve_url(input, &tab.profile_id);
         if url.is_empty() {
             return Err(ActionError::Invalid("there is nothing to open"));
         }

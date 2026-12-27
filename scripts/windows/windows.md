@@ -256,23 +256,26 @@ The bullets below that name the React Native app describe what it did, for an up
   `app start failed: <reason>`, and quits from inside the run loop, so the process exits 0. It used to call
   `QuitApp()` before the run loop and CHECK-crash at `browser_process_impl.cc:1959` with nothing on screen (#2044).
   The app hands back its reason through `ArdiaAppStartFailure`.
-- A start that crashes or fails before it has run for 15 s counts as unfinished (`launch-starts.txt` in the data
-  folder; a quit before then counts as finished). After two unfinished starts in a row, the next one moves the
-  state Ardia restores at launch (`session.json`, `launch-look.json`, `switches-cache.json`, `bookmarks-cache.json`)
-  to `Recovery\<date-time>` in the data folder, deletes Chromium's graphics caches (`GrShaderCache`,
-  `GraphiteDawnCache`, `ShaderCache`, `GPUPersistentCache` and the profile's `GPUCache`, `DawnGraphiteCache`,
-  `DawnWebGPUCache`: a relaunch differs from a first run in what the first session wrote there), and says so once it
-  has opened, so a profile that crashes Ardia at every start opens again on its own. The app then copies the newest
-  set-aside `session.json` back and opens it with its tabs unloaded (`crates/ardia-state/src/launch_rescue.rs`), since
-  Task Manager or a power cut counts as an unfinished start too. It notes the folder it tried in `launch-rescue.json`
-  first, and forgets it once a start has settled. If the guard fires again before that, the app opens empty, so a session
-  that crashes Ardia every time gets an empty start after at most four crashes. When Windows asks before a sign-out, the
-  app saves and then renames `launch-starts.txt` to `launch-starts-before-sign-out.txt` (`launch_rescue::SignOut`): the
-  guard reads a missing file as 0, so that start doesn't count. If the sign-out is cancelled, the file gets its name back,
-  unless the guard has written a new one because the start has finished meanwhile (#14549). Nothing in `Recovery` is changed or
-  deleted. The other three files are caches or looks that Ardia rebuilds, so they stay there. Chromium's profile (bookmarks,
-  history, passwords, cookies) isn't touched. #2097's recording (the app gone about 4 s after its window appears, at
-  every launch after onboarding) is that shape; the launch log now kept in `Logs` says what ended it.
+- A start that crashes or fails before it has run for 15 s counts as unfinished (`launch-starts.txt` in the data folder;
+  a quit before then counts as finished). The 15 s run on the main thread, so a start that hangs doesn't count as
+  finished, but a worker writes the file. A quit writes it itself, or waits for the worker's write (`start_settled.h`).
+  After two unfinished starts in a row, the next one moves the state Ardia restores at launch (`session.json`,
+  `launch-look.json`, `switches-cache.json`, `bookmarks-cache.json`) to `Recovery\<date-time>` in the data folder,
+  deletes Chromium's graphics caches (`GrShaderCache`, `GraphiteDawnCache`, `ShaderCache`, `GPUPersistentCache` and the
+  profile's `GPUCache`, `DawnGraphiteCache`, `DawnWebGPUCache`: a relaunch differs from a first run in what the first
+  session wrote there), and says so once it has opened, so a profile that crashes Ardia at every start opens again on
+  its own. The app then copies the newest set-aside `session.json` back and opens it with its tabs unloaded
+  (`crates/ardia-state/src/launch_rescue.rs`), since Task Manager or a power cut counts as an unfinished start too. It
+  notes the folder it tried in `launch-rescue.json` first, and forgets it once a start has settled. If the guard fires
+  again before that, the app opens empty, so a session that crashes Ardia every time gets an empty start after at most
+  four crashes. When Windows asks before a sign-out, the app saves and then renames `launch-starts.txt` to
+  `launch-starts-before-sign-out.txt` (`launch_rescue::SignOut`): the guard reads a missing file as 0, so that start
+  doesn't count. If the sign-out is cancelled, the file gets its name back, unless the guard has written a new one
+  because the start has finished meanwhile (#14549). Nothing in `Recovery` is changed or deleted, so a set-aside session older
+  than the daily copy that would open isn't brought back: Ardia has saved since (#15861). The other three files
+  are caches or looks that Ardia rebuilds, so they stay there. Chromium's profile (bookmarks, history, passwords,
+  cookies) isn't touched. #2097's recording (the app gone about 4 s after its window appears, at every launch after
+  onboarding) is that shape; the launch log now kept in `Logs` says what ended it.
 - **Crash reports.** The GPUI app reads `<profile>\Crashpad\reports`, where the profile is the one the engine reports (`crates/ardia-telemetry/src/native_crash/dump_folder.rs`), and nothing when `BREAKPAD_DUMP_LOCATION` is set or `host.info` doesn't say `crashesStayInProfile` (#13317). The module and `.ts` files below served the retired shell. `ArdiaApp.crashReports(since)` lists the minidumps Chromium's crash handler (Crashpad) wrote after
   `since` (milliseconds), so the telemetry owner's native-crash report (`reportNativeCrashes`, the same consent as the
   Mac and Linux) can name what ended a run on the next launch. It used to answer an empty list, so a Windows crash left
@@ -328,9 +331,9 @@ The bullets below that name the React Native app describe what it did, for an up
   log says `launch links: <n> held until the app listens` and `<n> sent to the app`; telemetry counts them as
   `launch_command_line_links` in the hourly `usage_counts`.
 - Ardia is a browser Windows knows about once installed: the installer writes the per-user registration Chromium's
-  own `ShellUtil` would, unsuffixed (`ArdiaHTM` is Chromium's ProgID for this install mode): the ProgID, whose open
+  own `ShellUtil` would, unsuffixed (`ArdiaHTM` and, for PDFs, `ArdiaPDF` are Chromium's ProgIDs for this install mode): the ProgIDs, whose open
   command is `"<app>\Ardia.exe" --single-argument %1` (the form the first-launch and relaunch paths read as one
-  address), `StartMenuInternet\Ardia` with Capabilities for http, https and `.htm .html .shtml .svg .webp .xht .xhtml`,
+  address), `StartMenuInternet\Ardia` with Capabilities for http, https and `.htm .html .pdf .shtml .svg .webp .xht .xhtml`,
   `RegisteredApplications\Ardia`, and `OpenWithProgids` entries, all in HKCU, all removed by the uninstaller. The
   installer does it, not the engine: Chromium registers itself only from its own installer or its settings page, and
   Ardia ships neither. `installer-check.ps1` checks every key after install and that none is left after uninstall.
@@ -392,33 +395,15 @@ The bullets below that name the React Native app describe what it did, for an up
   app text field is focused while the keyboard is in a page of the field's own window (the command bar, the find bar,
   an empty pane's search field), `ArdiaFocus.takeKeyboardFromPage` activates that window. A page that hides or
   closes leaves full screen, as the Mac's does.
-- Win+Up, Win+Down, Win+Left, Win+Right, Win+Z and their chains work while a page has the keyboard, as natively as
-  with the sidebar (#2148). The shell acts on the window that was in front when the Windows key went down (CI showed
-  an arrow sent later, with the app window in front, still ignored), and a page's own window can't be snapped, so
-  nothing moved. `MenuKeyboard`'s thread hook sees the Windows key go down over a page; when the foreground window is
-  then a page window owned by one of the app's browser or Little Ardia windows (and the instance isn't a background
-  one; a pop-up window's page keeps today's behaviour), the app window takes the foreground at once (same thread, so
-  nothing is taken from another app) and the hook remembers the page. The user's own keys then reach the shell with
-  the app window as its target; nothing is ever sent with `SendInput`, so the shell acts on the arrow's key-down, a
-  held arrow repeats, Win+Left then Up in one press works, and Snap Assist and the snap layouts are the system's. The
-  keyboard goes back to the remembered page through the follow path (`snapKeyHandedBack` to `followHandedBack`, which
-  asks the window's Peek page, or else its shown tab, to follow): at once on the key-up of any other key pressed with
-  the Windows key (V, the period, H, a letter, a digit), so clipboard history, the emoji panel and dictation still
-  type into the page; 150 ms after the Windows key is let go if the app window is still in front and not minimized;
-  or, when Start, Snap Assist or another program came to the front, as soon as the app window is in front again. The
-  shell eats the Windows key's own key-up when a tap opens Start, so the key counts as let go once it is no longer
-  physically down. The page is let go if it or its window goes away, another window of the app comes to the front, the
-  window is minimized, or 5 s pass; if the Windows key is up and another program is still in front then, the page is
-  asked to follow anyway, and the follow path gives it the keyboard when the window is activated again, as Windows
-  gives it back to the last active window today. The page sees one blur and focus. The launch log counts the pages
-  held and given back ("snap keys: … so far"). The launch check presses the five keys with the sidebar and with a page
-  focused, quickly and with the Windows key held 300 ms around the arrow, presses Win+Left then Up in one press and
-  compares it with the sidebar's, presses Win+V, Win+. and a Windows key tap from a page's text box, each dismissed
-  with Escape, and checks after each where the keyboard is and that typing still reaches the box; a pop-up window's
-  page must keep the keyboard, and the pop-up its place, through Win+Up. No clipboard or emoji panel opens on the CI
-  runner, so the check proves that the text box keeps the keyboard, not that a panel inserts into it; the keyboard is
-  back in the page at the key-up of V or the period, before a panel item is picked. Win+Shift+Left and Right need a
-  second monitor and aren't checked.
+- Win+Up, Win+Down, Win+Left, Win+Right, Win+Z and Win+Shift+Left or Right work while a page of a browser or Little
+  Ardia window has the keyboard (#2148, #15027, #15924). A page's own window can't be snapped or moved to another
+  monitor, so `page_keys.rs` gives the app window the keyboard at the arrow or Z, on purpose, and the page gets it
+  back 150 ms after the Windows key is up. Its window gets it only while its tab is still the shown page, since a
+  split keeps a left pane in sight; in a split or Peek the page Ardia asked for meanwhile gets it, unless docked
+  DevTools had it. The thread hook never sees those key-downs, so a low-level keyboard hook is in place while the
+  Windows key is down over a page, for 5 s at most. It passes every key on and keeps none. No other key moves the
+  keyboard: giving it back at the key-up of V or the period closed the clipboard and emoji panels. A Windows runner
+  has one monitor; a signed virtual display driver adds a second, which is how Win+Shift+Left and Right were filmed.
 - Find in page is the app's bar, as on the Mac. Ctrl+F in a page reaches the app's `findInPage` through `MenuKeyboard`'s
   thread keyboard hook, which sees keys meant for the page windows (the hosted windows have no Chromium shortcuts), so
   Chromium's own find bar never shows. React Native for Windows fires both `onKeyDown` and `onSubmitEditing` for one

@@ -574,6 +574,7 @@ struct SwitchSource {
     via: Option<SwitchVia>,
     icons: bool,
     corrected: bool,
+    dispatch: Option<Duration>,
 }
 
 fn take_switch_source(
@@ -596,6 +597,8 @@ fn take_switch_source(
         via: Some(intent.via),
         icons: intent.icons,
         corrected: intent.corrected,
+        dispatch: (intent.via != SwitchVia::Switcher)
+            .then(|| now.saturating_duration_since(intent.at)),
     }
 }
 
@@ -613,6 +616,9 @@ impl SwitchSource {
             json!(self.via.map_or(UNATTRIBUTED_SWITCH, SwitchVia::name)),
         );
         props.insert("switch_ms".into(), json!(elapsed.as_millis() as u64));
+        if let Some(dispatch) = self.dispatch {
+            props.insert("dispatch_ms".into(), json!(dispatch.as_millis() as u64));
+        }
         props.insert("profiles".into(), json!(profiles));
         props
     }
@@ -632,8 +638,8 @@ pub fn profile_switched(browser: &BrowserWindow, profiles: usize, window: &mut g
     let Some(pending) = pending else {
         return;
     };
-    window.on_next_frame(move |window, _| {
-        window.on_next_frame(move |_, cx| {
+    window.watch_next_frame(move |window, _| {
+        window.watch_next_frame(move |_, cx| {
             let elapsed = start.elapsed();
             let capture = pending.at_frame(ardia_telemetry::ids::now_ms());
             cx.background_executor()
@@ -666,14 +672,16 @@ mod tests {
         let now = Instant::now();
         let mut intents = SwitchIntents::default();
         remember_switch_intent(&mut intents, "w", "b", SwitchVia::Swipe, false, now);
-        let source = take_switch_source(&mut intents, "w", "b", now);
+        let applied = now + Duration::from_millis(12);
+        let source = take_switch_source(&mut intents, "w", "b", applied);
         intents.clear();
         remember_switch_intent(&mut intents, "w", "b", SwitchVia::Switcher, true, now);
         let props = source.properties(5, Duration::from_micros(16_667));
         assert_eq!(props["via"], "swipe");
         assert_eq!(props["profiles"], 5);
         assert_eq!(props["switch_ms"], 16);
-        assert_eq!(props.len(), 4);
+        assert_eq!(props["dispatch_ms"], 12);
+        assert_eq!(props.len(), 5);
     }
 
     #[test]

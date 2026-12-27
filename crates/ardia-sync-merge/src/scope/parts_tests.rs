@@ -468,7 +468,7 @@ pub(in crate::scope) fn round_when(
         device: "ME",
         now: &|| at,
         options: ScopeOptions {
-            through_sleep: || PASSED.get(),
+            through_sleep: &|| PASSED.get(),
             ..ScopeOptions::default()
         },
     });

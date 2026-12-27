@@ -149,3 +149,86 @@ fn no_engine_rows_without_webkit(cx: &mut TestAppContext) {
     assert!(!more.iter().any(|item| item.id == "site-other-engine"));
     assert!(more.iter().any(|item| item.id == "site-settings"));
 }
+
+#[gpui::test]
+fn searching_a_selection_uses_the_engine_of_the_tab_it_is_in(cx: &mut gpui::TestAppContext) {
+    let browser = super::support::Browser::open(cx);
+    browser.act(
+        cx,
+        ardia_state::Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        },
+    );
+    let work = browser
+        .state()
+        .profiles
+        .values()
+        .find(|p| p.name == "Work")
+        .map(|p| p.id.clone())
+        .expect("the Work profile");
+    browser.patch(
+        cx,
+        ardia_state::settings::SettingsPatch::new().set(
+            "extensionSearchEngines",
+            serde_json::json!([{
+                "profile": work.as_str(), "extensionId": "aaa", "extensionName": "Finder",
+                "name": "Finder", "keyword": "find", "url": "https://find.example/?q=%s",
+                "isDefault": true,
+            }]),
+        ),
+    );
+    browser.act(
+        cx,
+        ardia_state::Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: Some("https://work.example/".into()),
+                profile: Some(work.clone()),
+                background: true,
+                ..Default::default()
+            },
+        },
+    );
+    let tab = browser
+        .state()
+        .tabs
+        .values()
+        .find(|t| t.profile_id == work)
+        .map(|t| t.id.clone())
+        .expect("a Work tab");
+    assert_ne!(
+        browser
+            .state()
+            .window(browser.window.as_str())
+            .unwrap()
+            .profile_id,
+        work
+    );
+
+    browser.update(cx, |view, window, cx| {
+        view.site_msg(
+            crate::site::SiteMsg::Answer(
+                tab,
+                crate::site::SiteAnswer::SearchSelection {
+                    text: "rust book".into(),
+                    platform: false,
+                    shift: false,
+                    alt: false,
+                },
+            ),
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    assert!(
+        browser
+            .state()
+            .tabs
+            .values()
+            .any(|t| t.url.starts_with("https://find.example/?q=rust"))
+    );
+}

@@ -11,6 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
 use crate::folder_watch::FolderWatcher;
+use crate::quit_stops::{Ends, Stops, one_that_runs};
 
 mod engine;
 mod reconcile;
@@ -447,6 +448,7 @@ enum Step {
 
 pub struct UserScripts {
     shared: Arc<Shared>,
+    worker_ends: Mutex<Option<Ends>>,
     #[cfg(test)]
     watcher: Weak<FolderWatcher>,
     coordinator: Weak<AppCoordinator>,
@@ -469,8 +471,10 @@ impl UserScripts {
                 shared.notice();
             }
         })));
+        let (running, ends) = one_that_runs();
         let controller = Arc::new(Self {
             shared: Arc::clone(&shared),
+            worker_ends: Mutex::new(Some(ends)),
             #[cfg(test)]
             watcher: Arc::downgrade(&watcher),
             coordinator: Arc::downgrade(coordinator),
@@ -479,7 +483,10 @@ impl UserScripts {
         let started = crate::counted::thread_under(
             "ardia-user-scripts",
             crate::counted::token(),
-            move || worker(shared, watcher, weak),
+            move || {
+                let _running = running;
+                worker(shared, watcher, weak);
+            },
         );
         if let Err(problem) = started {
             log::warn!("[scripts] the Scripts watcher couldn't start: {problem}");
@@ -496,6 +503,14 @@ impl UserScripts {
             inner.retry_at = None;
         }
         self.shared.changed.notify_all();
+    }
+
+    pub(crate) fn stop_for_quit(&self, stops: &mut Stops) {
+        self.stop();
+        let worker = self.worker_ends.lock().take();
+        if let Some(worker) = worker {
+            stops.wait_for(worker);
+        }
     }
 
     pub fn sync(&self) {

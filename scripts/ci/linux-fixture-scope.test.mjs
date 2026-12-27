@@ -107,6 +107,7 @@ test("real pull requests: macOS and UI crate changes run a few modules, engine, 
       "engine/ardiacore-linux/tests/test_contract.py",
       "engine/ardiacore-linux/tests/test_extensions.py",
       "engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py",
+      "engine/chromium/src/chrome/browser/ardia/tests/test_private_profile.py",
       "engine/patches/build/tests/test_bookmark_sync_key.py",
       "engine/patches/build/tests/test_tab_console_flood.py",
       "engine/patches/build/tests/test_web_app_clean_up_keeps_containers.py",
@@ -490,4 +491,11 @@ test("linux-fixtures.sh --pure-python passes only for AST-verified pure-Python t
   assert.match(workflow, /echo "need_apt=\$need_apt"/);
   assert.match(workflow, /id: linux-setup\n {8}if: steps\.shard-needs\.outputs\.need_apt == 'true'/);
   assert.match(workflow, /name: Stock Chromium\n {8}if: steps\.shard-needs\.outputs\.need_apt == 'true'/);
+});
+
+test("patch docs are checked before land, since a patch change runs no fixture until then", () => {
+  assert.equal(scope(["engine/patches/series", "spec/engine/build.md"], suiteFiles(), triggerGlobs()), null);
+  const conventions = readFileSync(join(REPO, ".github/workflows/conventions.yml"), "utf8");
+  assert.match(conventions, /^ {2}pull_request:$/m);
+  assert.match(conventions, /^ {10}python3 -IB engine\/patches\/build\/tests\/test_patch_docs\.py$/m);
 });

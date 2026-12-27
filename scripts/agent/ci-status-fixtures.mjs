@@ -25,6 +25,8 @@ writeFileSync(
 echo "$*" >> "$FAKE_GH_LOG"
 [ -z "$FAKE_GH_PARENT_LOG" ] || echo "$PPID" >> "$FAKE_GH_PARENT_LOG"
 [ -n "$FAKE_GH_DOWN" ] && { echo "\${FAKE_GH_DOWN_MESSAGE:-HTTP 403: API rate limit exceeded}" >&2; exit 1; }
+[ "$GH_TOKEN" = "expired" ] && { echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; }
+[ -n "$FAKE_GH_LISTS_DOWN" ] && case "$*" in *"actions/runs?status=$FAKE_GH_LISTS_DOWN"*) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;; esac
 [ -n "$FAKE_GH_SPENT_UNTIL" ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}' "$FAKE_GH_SPENT_UNTIL"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; }
 [ -n "$FAKE_GH_SLOW" ] && sleep "$FAKE_GH_SLOW"
 case "$*" in "api graphql"*) [ -n "$FAKE_GH_GRAPHQL_DOWN" ] && { echo "gh: API rate limit already exceeded for user ID 1." >&2; exit 1; } ;; esac

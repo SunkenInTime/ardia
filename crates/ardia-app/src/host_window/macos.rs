@@ -216,11 +216,20 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
     })
 }
 
+fn visible(ns: *mut AnyObject) -> bool {
+    let visible: bool = unsafe { msg_send![ns, isVisible] };
+    let miniaturized: bool = unsafe { msg_send![ns, isMiniaturized] };
+    visible && !miniaturized
+}
+
 pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
-    with_native(coordinator, window, |ns| unsafe {
-        let visible: bool = msg_send![ns, isVisible];
-        let miniaturized: bool = msg_send![ns, isMiniaturized];
-        visible && !miniaturized
+    with_native(coordinator, window, visible).unwrap_or(false)
+}
+
+pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    with_native(coordinator, window, |ns| {
+        let state: usize = unsafe { msg_send![ns, occlusionState] };
+        visible(ns) && state & OCCLUSION_VISIBLE != 0
     })
     .unwrap_or(false)
 }
@@ -274,6 +283,10 @@ pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<
         }
         unsafe { msg_send![ns, isKeyWindow] }
     })
+}
+
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, _: &WindowId) -> bool {
+    coordinator.platform_focus_window().is_none() && crate::main_thread::mac::app_active()
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {
@@ -343,7 +356,7 @@ pub fn corner_sample(window: &gpui::Window) -> Option<CornerSample> {
 }
 
 pub fn request_hidden_frame(window: &mut gpui::Window) {
-    window.redraw_this_turn();
+    window.serve_frame_this_turn();
 }
 
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {

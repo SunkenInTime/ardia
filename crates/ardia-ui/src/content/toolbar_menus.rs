@@ -57,10 +57,12 @@ pub fn reload_menu(
     sections(vec![vec![reload, hard], vec![blocking], vec![clear]])
 }
 
-pub fn paste_target(state: &BrowserState, paste: &PasteAction) -> String {
+pub fn paste_target(state: &BrowserState, tab: &TabId, paste: &PasteAction) -> String {
     match paste {
         PasteAction::Go(url) => url.clone(),
-        PasteAction::Search(query) => state.default_search_engine().search_url(query),
+        PasteAction::Search(query) => state
+            .default_search_engine(&state.tab_profile(tab))
+            .search_url(query),
     }
 }
 
@@ -103,7 +105,11 @@ fn may_copy_screenshot_with_capture(
 }
 
 pub fn may_copy_screenshot(state: &BrowserState, tab: &TabId) -> bool {
-    may_copy_screenshot_on(ardia_state::platform::Platform::current(), state, tab)
+    may_copy_screenshot_on(
+        ardia_state::platform::PlatformProfile::current().platform,
+        state,
+        tab,
+    )
 }
 
 pub fn may_copy_screenshot_on(
@@ -164,7 +170,7 @@ pub fn url_bar_menu(
                 .icon(glyph)
                 .msg(Msg::Navigate {
                     tab: tab.clone(),
-                    input: paste_target(state, paste),
+                    input: paste_target(state, tab, paste),
                 })
                 .entry(),
         );

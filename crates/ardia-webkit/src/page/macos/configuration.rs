@@ -1,5 +1,8 @@
 use super::*;
 
+mod removal;
+pub use removal::*;
+
 pub(super) fn stored_override(profile: &str, host: &str) -> Option<f64> {
     ZOOMS.with(|z| {
         z.borrow()
@@ -38,6 +41,11 @@ fn scope() -> String {
     standardized.to_string()
 }
 
+fn store_uuid(profile: &str) -> Option<Retained<NSUUID>> {
+    let text = uuid_string(&store_identifier(&scope(), profile));
+    NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(&text))
+}
+
 pub(super) fn data_store(
     mtm: MainThreadMarker,
     profile: &str,
@@ -56,14 +64,10 @@ pub(super) fn data_store(
         s.borrow_mut()
             .entry(profile.to_owned())
             .or_insert_with(|| {
-                let text = uuid_string(&store_identifier(&scope(), profile));
-                let store =
-                    match NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(&text)) {
-                        Some(uuid) => unsafe {
-                            WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm)
-                        },
-                        None => unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) },
-                    };
+                let store = match store_uuid(profile) {
+                    Some(uuid) => unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) },
+                    None => unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) },
+                };
                 crate::notification_workers::attach_workers(&store, profile);
                 store
             })
@@ -109,6 +113,26 @@ pub(super) fn base_preferences(preferences: &WKPreferences) {
         let pip: bool = msg_send![preferences, respondsToSelector: sel!(_setAllowsPictureInPictureMediaPlayback:)];
         if pip {
             let _: () = msg_send![preferences, _setAllowsPictureInPictureMediaPlayback: true];
+        }
+    }
+    decode_protected_video_in_webkit(preferences);
+}
+
+fn decode_protected_video_in_webkit(preferences: &WKPreferences) {
+    unsafe {
+        let listed: bool = msg_send![WKPreferences::class(), respondsToSelector: sel!(_features)];
+        let settable: bool =
+            msg_send![preferences, respondsToSelector: sel!(_setEnabled:forFeature:)];
+        if !listed || !settable {
+            return;
+        }
+        let name = NSString::from_str("VideoRendererUseDecompressionSessionForProtected");
+        let features: Retained<NSArray<AnyObject>> = msg_send![WKPreferences::class(), _features];
+        for feature in features.iter() {
+            let key: Retained<NSString> = msg_send![&*feature, key];
+            if key.isEqualToString(&name) {
+                let _: () = msg_send![preferences, _setEnabled: true, forFeature: &*feature];
+            }
         }
     }
 }

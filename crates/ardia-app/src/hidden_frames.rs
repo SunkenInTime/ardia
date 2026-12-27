@@ -188,6 +188,51 @@ mod tests {
         assert_eq!(nudged.get(), 1, "a dirty hidden window waits for one nudge");
     }
 
+    #[gpui::test]
+    fn a_hidden_window_that_checks_each_presented_frame_goes_quiet(cx: &mut gpui::TestAppContext) {
+        cx.update(keep_drawing);
+        let (drawn, checked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let (drawn, checked) = (Rc::clone(&drawn), Rc::clone(&checked));
+                move |window, _| {
+                    window
+                        .on_frame_presented(move |_, window, _| {
+                            drawn.set(drawn.get() + 1);
+                            let checked = Rc::clone(&checked);
+                            window.on_next_frame(move |_, _| checked.set(checked.get() + 1));
+                        })
+                        .detach();
+                    Blank
+                }
+            })
+            .into();
+        let one_second = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..60 {
+                cx.executor().advance_clock(HIDDEN_FRAME_PACE);
+                cx.run_until_parked();
+                let wanted = cx
+                    .update_window(window, |_, window, _| window.wants_frame())
+                    .unwrap();
+                if wanted {
+                    cx.simulate_display_frame(window);
+                    cx.run_until_parked();
+                }
+            }
+            (drawn.replace(0), checked.replace(0))
+        };
+        one_second(cx);
+        assert_eq!(one_second(cx), (0, 0), "an idle hidden window drew");
+
+        cx.update_window(window, |_, window, _| window.refresh())
+            .unwrap();
+        assert_eq!(
+            one_second(cx),
+            (1, 1),
+            "one change draws once, and its check still runs"
+        );
+    }
+
     #[test]
     fn hidden_windows_are_nudged_unless_the_frame_tap_films_them() {
         assert!(nudges_hidden_windows_when(true, false));

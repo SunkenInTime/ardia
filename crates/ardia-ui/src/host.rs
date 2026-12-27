@@ -41,12 +41,20 @@ pub struct RetiringPage {
     pub above: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Opening {
+    #[default]
+    Restored,
+    New,
+    ExactPlace(Option<gpui::DisplayId>),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct OpenWindowTarget {
     pub window_id: WindowId,
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
-    pub first_opening: bool,
+    pub opening: Opening,
     pub from_link: bool,
 }
 
@@ -1035,8 +1043,16 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
 
-    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
+    fn switcher_keys_held(
+        &self,
+        _binding: ardia_state::shortcuts::Modifiers,
+        _live: gpui::Modifiers,
+    ) -> bool {
         true
+    }
+
+    fn switcher_keys_queued(&self) -> bool {
+        false
     }
 
     fn video_tour(&self) -> bool {

@@ -40,7 +40,7 @@ void Policy() {
   assert(!open_urls::ShellTakesLaunch(Running(std::vector<std::string>(open_urls::kLaunchUrls + 1, "https://example.com/"))));
   for (const char* chromium : {"app", "app-id", "incognito", "guest", "kiosk", "new-window", "headless", "no-startup-window",
                                "silent-launch", "profile-directory", "profile-email", "load-and-launch-app",
-                               "install-chrome-app"}) {
+                               "install-chrome-app", "ardia-out-of-process-engine"}) {
     assert(open_urls::SwitchKeepsChromiumOpening(chromium));
     assert(!open_urls::ShellTakesLaunch(Running({"https://example.com/"}, {"user-data-dir", chromium})));
   }

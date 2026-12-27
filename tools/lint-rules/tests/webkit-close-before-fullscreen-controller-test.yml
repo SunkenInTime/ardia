@@ -1,0 +1,10 @@
+id: webkit-close-before-fullscreen-controller
+valid:
+  - 'fn end_page(web: &WKWebView) { outlive_fullscreen_controllers(web); unsafe { let _: () = msg_send![web, _close]; } }'
+  - 'fn close(window: &AnyObject) { unsafe { let _: () = msg_send![window, close]; } }'
+  - 'fn can_close(web: &WKWebView) -> bool { unsafe { msg_send![web, respondsToSelector: sel!(_close)] } }'
+invalid:
+  - 'fn end_page(web: &WKWebView) { unsafe { if responds(web, sel!(_close)) { let _: () = msg_send![web, _close]; } } }'
+  - 'fn end_page(web: &WKWebView) { unsafe { let _: () = msg_send![web, _close]; } outlive_fullscreen_controllers(web); }'
+  - 'fn end_page(web: &WKWebView, other: &WKWebView) { outlive_fullscreen_controllers(other); unsafe { let _: () = msg_send![web, _close]; } }'
+  - 'fn end_page(page: &Page) { unsafe { let _: () = msg_send![&*page.web, _close]; } }'

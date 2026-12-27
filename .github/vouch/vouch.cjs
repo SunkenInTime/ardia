@@ -63,6 +63,7 @@ const GATED_WORKFLOWS = [
   "bot.yml",
   "mobile-core.yml",
   "arch.yml",
+  "mac-keyboard.yml",
   "macos-scripts.yml",
   "linux.yml",
   "linux-engine-fixtures.yml",

@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 ENGINE = pathlib.Path(__file__).resolve().parents[1]
@@ -1006,6 +1007,163 @@ class Workflow(unittest.TestCase):
         self.assertEqual(missing, [], "add these to engine-series.yml's paths")
 
 
+class ShiftedPatches(unittest.TestCase):
+    PATH = "chrome/f.cc"
+    SERIES = "chromium early.patch linux\nchromium late.patch linux\nlayer engine/ardiacore-linux linux\n"
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="ac-shifted-test-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.repo, self.base = pathlib.Path(self.dir, "repo"), pathlib.Path(self.dir, "base")
+        for name in ("series-zero-fuzz.py", "series_base.py", "series-base-pack.py"):
+            self.copy(ENGINE / name, f"scripts/engine/{name}")
+        self.copy(series_base.REPO / "engine/patches/series.py", "engine/patches/series.py")
+        for name in (*series_base.STEP3_FILES, "pathguard.py"):
+            self.copy(series_base.BUILD / name, f"engine/patches/build/{name}")
+        self.write("engine/patches/build/ardia_resources.txt", "")
+        self.write("engine/patches/series", self.SERIES)
+        self.copy(series_base.REPO / "engine/ardiacore-linux/apply.sh", "engine/ardiacore-linux/apply.sh")
+        self.write("engine/ardiacore-linux/copies.tsv", "packages/shared/page.js\tardia/core/page.js\n")
+        for name in ("packages/shared/page.js", "engine/ardiacore-linux/src/ardia/linux/a.cc",
+                     "engine/ardiacore-linux/src/ardia/core/a.h"):
+            self.write(name, "text\n")
+        (self.base / "chrome").mkdir(parents=True)
+        (self.base / self.PATH).write_text(ORIGINAL)
+        self.git("init", "-q")
+        self.early(1)
+        self.late(1)
+        self.commit()
+
+    def copy(self, source, name):
+        target = self.repo / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+    def write(self, name, text):
+        (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / name).write_text(text)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+
+    def early_text(self, added):
+        return edited(ORIGINAL, l5="line 5\n" + "early\n" * added)
+
+    def early(self, added):
+        with tempfile.TemporaryDirectory(dir=self.dir) as scratch:
+            made = make_patch(scratch, "early.patch", self.PATH, ORIGINAL, self.early_text(added))
+            shutil.copy2(made, self.repo / "engine/patches/early.patch")
+
+    def late(self, added):
+        before = self.early_text(added)
+        after = before.replace("line 12\n", "twelve\n").replace("line 30\n", "thirty\n")
+        with tempfile.TemporaryDirectory(dir=self.dir) as scratch:
+            made = make_patch(scratch, "late.patch", self.PATH, before, after)
+            shutil.copy2(made, self.repo / "engine/patches/late.patch")
+
+    def check(self, base=None):
+        result = subprocess.run([sys.executable, "-B", str(self.repo / "scripts/engine/series-zero-fuzz.py"), "--platform",
+                                 "linux", "--base", str(base or self.base), "--offsets", "warn", "--strict-since", "HEAD^"],
+                                capture_output=True, text=True, cwd=self.dir)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_growing_a_patch_fails_when_a_later_one_it_does_not_edit_shifts(self):
+        self.early(4)
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("this change shifts 1 patches it doesn't edit", text)
+        self.assertIn("FAIL offset late.patch\n       chrome/f.cc hunk #1 lands at an offset on linux (+3)\n"
+                      "       chrome/f.cc hunk #2 lands at an offset on linux (+3)\n", text)
+        self.late(4)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--amend", "-m", "refreshed")
+        code, text = self.check()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("offset late.patch", text)
+
+    def test_an_offset_from_before_stays_a_warning_for_the_next_change(self):
+        self.early(4)
+        self.commit()
+        self.write("engine/patches/notes.txt", "unrelated\n")
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 0, text)
+        self.assertIn("== warning: 1 patches you didn't change land 2 hunks", text)
+
+    def test_reordering_the_series_counts_as_a_shift(self):
+        self.early(4)
+        self.late(4)
+        self.commit()
+        self.write("engine/patches/series", "\n".join(sorted(self.SERIES.splitlines(), key=lambda line: "early" in line)))
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 1, text)
+        self.assertIn("FAIL offset late.patch", text)
+
+    def test_a_start_whose_checker_stops_is_an_error_not_a_pass(self):
+        self.write("engine/patches/build/helium-pins.ini", "")
+        self.commit()
+        self.copy(series_base.BUILD / "helium-pins.ini", "engine/patches/build/helium-pins.ini")
+        self.early(4)
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 2, text)
+        self.assertIn("the check of HEAD^ stopped", text)
+
+    def test_a_start_whose_base_is_missing_only_lists_the_shift(self):
+        warned = {"late.patch": [("chrome/f.cc", 1, {"linux": (12, 3)})]}
+        answer = mock.Mock(returncode=2, stderr="", stdout="== linux/x64: 2 steps\nerror: no series base\n")
+        out = io.StringIO()
+        with mock.patch.object(checker, "export_series"), contextlib.redirect_stdout(out), \
+                mock.patch.object(checker.subprocess, "run", return_value=answer):
+            self.assertIsNone(checker.offsets_at("HEAD^", []))
+        self.assertEqual(out.getvalue(), "HEAD^: error: no series base\n")
+        self.assertEqual(checker.split_shifted(warned, set()), (warned, {}))
+        self.assertEqual(checker.split_shifted(warned, {("late.patch", "chrome/f.cc", 1)}), ({}, warned))
+
+    def test_a_start_with_a_failing_step_names_it_and_only_lists_the_shift(self):
+        for broken, said in (("packages/shared/gone.js\tardia/core/page.js\n", "FAIL layer engine/ardiacore-linux (series:3)\n"),
+                             ("packages/shared/page.js\n", "engine/ardiacore-linux/apply.sh --paths: error: copies.tsv:1")):
+            with self.subTest(said):
+                self.early(1)
+                self.write("engine/ardiacore-linux/copies.tsv", broken)
+                self.commit()
+                self.write("engine/ardiacore-linux/copies.tsv", "packages/shared/page.js\tardia/core/page.js\n")
+                self.early(4)
+                self.commit()
+                code, text = self.check()
+                self.assertEqual(code, 0, text)
+                self.assertRegex(text, r"(?m)^HEAD\^: .*" + re.escape(said))
+                self.assertIn("the series at HEAD^ doesn't apply cleanly", text)
+
+    def test_the_export_holds_everything_the_real_linux_layer_copies(self):
+        layer = "engine/ardiacore-linux"
+        rows = [line.split("\t") for line in (series_base.REPO / layer / "copies.tsv").read_text().splitlines() if line]
+        self.assertTrue([source for source, _ in rows if not source.startswith("engine/")])
+        exported, tree = pathlib.Path(self.dir, "exported"), pathlib.Path(self.dir, "tree")
+        exported.mkdir()
+        checker.export_series("HEAD", str(exported))
+        for source, target in rows:
+            if source.startswith("engine/chromium/src/"):
+                (tree / target).parent.mkdir(parents=True, exist_ok=True)
+                (tree / target).write_text("")
+        for mode in ([], ["--check"]):
+            result = subprocess.run([str(exported / layer / "apply.sh"), *mode], env=dict(os.environ, CHROMIUM_SRC=str(tree)),
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_only_the_hunks_this_change_shifts_fail(self):
+        old, new = ("chrome/f.cc", 1, {"linux": (12, 3)}), ("chrome/f.cc", 2, {"linux": (30, 5)})
+        self.assertEqual(checker.split_shifted({"late.patch": [old, new]}, {("late.patch", "chrome/f.cc", 1)}),
+                         ({"late.patch": [new]}, {"late.patch": [old]}))
+
+
 class RealSeries(unittest.TestCase):
     def test_every_patch_path_is_safe_to_pack(self):
         series = series_base.load_series()
@@ -1148,6 +1306,53 @@ class Extend(unittest.TestCase):
         self.assertEqual((scratch / path).read_bytes(), files[path][0])
         self.assertEqual(series_base.normal_mode((scratch / path).stat().st_mode), files[path][1])
 
+    def staged_again(self, cache, archive, pins):
+        checker.tag_directory.cache_clear()
+        scratch = pathlib.Path(tempfile.mkdtemp(dir=self.dir))
+        manifest = series_base.extract(archive, scratch)
+        checker.stage_extensions({"sha256": series_base.sha256_file(archive)}, manifest, scratch, cache, pins)
+        return (scratch / "components/store/new.cc").read_bytes()
+
+    def test_a_later_check_asks_no_server_and_a_damaged_listing_is_downloaded_again(self):
+        _, archive = self.base_archive()
+        cache, pins = os.path.join(self.dir, "cache"), pathlib.Path(self.dir, "pins.tsv")
+        digest = hashlib.sha256(b"store\n").hexdigest()
+        pins.write_text(f"{series_base.sha256_file(archive)}\t{packer.git_head(self.src)}\t644\t{digest}\t"
+                        "components/store/new.cc\n")
+        with self.extension_sources(b"store\n") as download:
+            self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+            self.assertEqual(download.call_count, 2)
+        with mock.patch.object(checker.packer, "helium_pin", return_value=packer.git_head(self.src)), \
+                mock.patch.object(checker.packer, "helium_for_check", return_value=self.checkouts), \
+                mock.patch("urllib.request.urlopen", side_effect=AssertionError("it asked a server")):
+            self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+        listing, = pathlib.Path(cache).glob("*.json")
+        good = listing.read_bytes()
+        for damaged in (b"", good[:-9], b"[]", b"{}"):
+            listing.write_bytes(damaged)
+            with self.subTest(damaged=damaged[:9]), self.extension_sources(b"unused") as download:
+                self.assertEqual(self.staged_again(cache, archive, pins), b"store\n")
+                self.assertEqual(download.call_count, 1)
+            self.assertEqual(listing.read_bytes(), good)
+
+    def test_listings_of_other_versions_and_folders_are_kept_apart(self):
+        cache = os.path.join(self.dir, "cache")
+        asked = []
+
+        def listing(url, timeout=None):
+            asked.append(url)
+            entry = {"type": "blob", "mode": 0o100644, "id": str(len(asked)) * 40, "name": "f.cc"}
+            return io.BytesIO(b")]}'\n" + json.dumps({"entries": [entry]}).encode())
+
+        self.addCleanup(checker.tag_directory.cache_clear)
+        places = [("1.2.3.4", "a/b"), ("1.2.3.5", "a/b"), ("1.2.3.4", "a"), ("1.2.3.4", "")]
+        with mock.patch("urllib.request.urlopen", side_effect=listing):
+            for _ in range(2):
+                checker.tag_directory.cache_clear()
+                got = [checker.tag_directory(version, folder, cache)["f.cc"][1][0] for version, folder in places]
+                self.assertEqual(got, ["1", "2", "3", "4"])
+        self.assertEqual(len(asked), len(places))
+
     def test_extensions_reject_changed_bytes_unsafe_paths_and_preexisting_entries(self):
         manifest, archive = self.base_archive()
         digest = series_base.sha256_file(archive)
@@ -1229,6 +1434,34 @@ class Extend(unittest.TestCase):
             with self.subTest(path=path):
                 with self.assertRaises(series_base.Problem):
                     packer.pristine_extensions(self.src, self.checkouts, [path], "HEAD")
+
+    def test_helium_is_read_once_however_many_files_are_checked(self):
+        asked = []
+
+        def git(checkout, *args, **kwargs):
+            asked.append(args)
+            return real(checkout, *args, **kwargs)
+
+        real = packer.pinned_git
+        packer.helium_selectors.cache_clear()
+        paths = [f"components/store/{name}.cc" for name in ("new", "helium", "domsub", *(f"more{at}" for at in range(40)))]
+        with mock.patch.object(packer, "pinned_git", side_effect=git):
+            blocked = packer.step3_blockers(paths, self.checkouts, named=set())
+        self.assertEqual(sorted(blocked), ["components/store/domsub.cc", "components/store/helium.cc"])
+        self.assertIn("helium/patches/core/p.patch", blocked["components/store/helium.cc"])
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertLessEqual(len(asked), 3)
+
+    def test_another_helium_commit_is_read_for_itself(self):
+        path = "components/store/new.cc"
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
+        pathlib.Path(self.helium, "patches/core/later.patch").write_text(f"+++ b/{path}\n")
+        git = ["git", "-C", self.helium, "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["add", "."], check=True)
+        subprocess.run(git + ["commit", "-qm", "later"], check=True)
+        later = packer.git_head(self.helium)
+        self.assertEqual(packer.helium_mentions([(self.helium, later)], path), ["helium/patches/core/later.patch"])
+        self.assertEqual(packer.helium_mentions(self.checkouts, path), [])
 
     def test_a_patch_the_series_lists_under_any_name_still_names_its_file(self):
         pathlib.Path(self.helium, "patches/core/update.diff").write_text("+++ b/components/store/new.cc\n")
@@ -1355,6 +1588,8 @@ class Extend(unittest.TestCase):
             self.assertEqual(got, os.path.join(self.dir, "cache", "helium", f"helium-{self.pinned[:12]}"))
             self.assertEqual(packer.helium_mentions([(got, self.pinned)], "components/store/helium.cc"),
                              [f"helium-{self.pinned[:12]}/patches/core/p.patch"])
+        with mock.patch.object(packer, "helium_url", side_effect=AssertionError("it fetched again")):
+            self.assertEqual(packer.helium_checkout("helium", "helium-chromium", self.pinned, cache=cache), got)
         self.assertEqual(packer.helium_checkout("helium", "helium-chromium", self.pinned, beside=self.dir, cache=cache),
                          self.helium)
         with self.assertRaises(series_base.Problem):
@@ -1395,7 +1630,7 @@ class FetchRetry(unittest.TestCase):
                 return False
 
         msg = email.message.Message()
-        msg["Retry-After"] = "3"
+        msg["Retry-After"] = "30"
         outcomes = [
             urllib.error.HTTPError("https://example/base.tar.xz", 503, "Unavailable", email.message.Message(), io.BytesIO(b"")),
             urllib.error.HTTPError("https://example/base.tar.xz", 429, "Too Many", msg, io.BytesIO(b"")),
@@ -1414,7 +1649,7 @@ class FetchRetry(unittest.TestCase):
                     mock.patch("sys.stderr", new_callable=io.StringIO):
                 got = checker.fetch(row, cache, "o/r", sleep=sleeps.append)
             self.assertEqual(pathlib.Path(got).read_bytes(), payload)
-            self.assertEqual(sleeps, [1.0, 3.0, 4.0])
+            self.assertEqual(sleeps, [2.0, 30.0, 8.0])
 
         sleeps.clear()
         with tempfile.TemporaryDirectory() as cache:
@@ -1424,6 +1659,36 @@ class FetchRetry(unittest.TestCase):
                     checker.fetch(row, cache, "o/r", sleep=sleeps.append)
             self.assertEqual(sleeps, [])
             self.assertEqual(os.listdir(cache), [])
+
+    def fetch_through_an_outage(self, seconds):
+        payload = b"archive-bytes"
+        clock = [0.0]
+
+        def busy_server(url, timeout=None):
+            if clock[0] < seconds:
+                raise urllib.error.HTTPError(url, 503, "Backend.max_conn reached", {}, io.BytesIO(b""))
+            return contextlib.closing(io.BytesIO(payload))
+
+        def sleep(delay):
+            clock[0] += delay
+
+        with tempfile.TemporaryDirectory() as cache, contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("urllib.request.urlopen", side_effect=busy_server):
+            path = checker.fetch_pinned("https://example/f", "f", hashlib.sha256(payload).hexdigest(), cache, sleep)
+            self.assertEqual(pathlib.Path(path).read_bytes(), payload)
+        return clock[0]
+
+    def test_a_download_outlasts_a_file_server_that_is_busy_for_two_minutes(self):
+        for outage in (1, 7, 30, 60, 90, 120):
+            with self.subTest(outage=outage):
+                self.assertGreaterEqual(self.fetch_through_an_outage(outage), outage)
+
+    def test_a_download_gives_up_on_a_file_server_that_stays_busy(self):
+        with self.assertRaisesRegex(series_base.Problem, "couldn't download .*Backend.max_conn reached"):
+            self.fetch_through_an_outage(float("inf"))
+        waits = [checker.fetch_retry_delay(OSError(), attempt) for attempt in range(checker.FETCH_ATTEMPTS - 1)]
+        self.assertLessEqual(sum(waits), 150)
+        self.assertEqual(waits, sorted(waits))
 
 
 if __name__ == "__main__":

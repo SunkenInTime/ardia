@@ -5,6 +5,7 @@
 #include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
@@ -82,6 +83,7 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
       .before_unload =
           contents->NeedToFireBeforeUnload() && (!use || use->used),
       .download = ardia::desktop::PageRunsDownload(contents),
+      .cli_hold = ardia::HasOwnVisibleCapture(contents),
       .live_connection = HasLiveConnection(contents),
       .web_lock = use && use->web_lock,
       .indexed_db_lock = use && use->indexed_db_lock,

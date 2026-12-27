@@ -132,8 +132,10 @@ struct SiteSearchEditor: View {
         }
       }
       .onChange(of: draft) { refusal = nil }
-      .confirmationDialog(String(localized: "Delete This Site Search?"), isPresented: $removing, titleVisibility: .visible) {
-        Button(String(localized: "Delete"), role: .destructive, action: remove)
+      .asks {
+        $0.confirmationDialog(String(localized: "Delete This Site Search?"), isPresented: $removing, titleVisibility: .visible) {
+          Button(String(localized: "Delete"), role: .destructive, action: remove)
+        }
       }
     }
     .presentationDetents([.medium, .large])

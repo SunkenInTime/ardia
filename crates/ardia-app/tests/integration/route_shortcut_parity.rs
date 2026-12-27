@@ -103,16 +103,26 @@ fn every_internal_route_and_settings_section_resolves_and_unsafe_app_urls_are_re
         ("airtraffic", Pane::Automations, None),
         ("livefolders", Pane::Automations, None),
         ("calendar", Pane::Automations, None),
-        (
-            "engines",
-            Pane::Advanced,
-            Some(Detail::Preferences(
-                ardia_ui::settings::subpages::Preferences::WebEngine,
-            )),
-        ),
     ];
+    let web_engine: &[(&str, Pane, Option<Detail>)] = &[(
+        "engines",
+        Pane::Advanced,
+        Some(Detail::Preferences(
+            ardia_ui::settings::subpages::Preferences::WebEngine,
+        )),
+    )];
+    let engine_choices = ardia_state::platform::PlatformProfile::current()
+        .capabilities
+        .webkit_engine_option();
+    if !engine_choices {
+        assert_eq!(app_link_action("ardia://settings/engines"), None);
+        assert_eq!(admit_incoming_url("ardia://settings/engines"), None);
+    }
 
-    for (section, expected_pane, expected_detail) in expected_sections {
+    for (section, expected_pane, expected_detail) in expected_sections
+        .iter()
+        .chain(web_engine.iter().filter(|_| engine_choices))
+    {
         let resolved = SettingsDestination::from_section(section, profile.clone())
             .unwrap_or_else(|| panic!("section {section} must resolve"));
         assert_eq!(resolved.pane, *expected_pane, "section {section} pane");

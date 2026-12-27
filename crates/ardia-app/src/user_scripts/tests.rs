@@ -448,6 +448,36 @@ fn a_generation_committed_before_the_status_write_is_published_instead_of_the_st
 }
 
 #[test]
+fn a_quit_counts_the_worker_as_running_until_it_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = rig(dir.path(), true);
+    write_generation(dir.path(), 1, "one");
+    let start = || UserScripts::start_with_options(&rig.app, dir.path().to_path_buf(), FAST);
+    let stop = |scripts: &UserScripts| {
+        let mut stops = crate::quit_stops::Stops::new();
+        scripts.stop_for_quit(&mut stops);
+        stops
+    };
+    let idle = start();
+    assert!(stop(&idle).ended_by(Instant::now() + Duration::from_secs(60)));
+
+    let writing = start();
+    let (inside, began) = std::sync::mpsc::channel();
+    let (finish, finishing) = std::sync::mpsc::channel::<()>();
+    let finishing = Mutex::new(finishing);
+    *writing.shared.before_publish.lock() = Some(Arc::new(move || {
+        let _ = inside.send(());
+        let _ = finishing.lock().recv();
+    }));
+    pump_until(&rig.app, "the status write", || began.try_recv().is_ok());
+    assert!(
+        !stop(&writing).ended_by(Instant::now()),
+        "the worker is still writing status.json"
+    );
+    drop(finish);
+}
+
+#[test]
 fn a_generation_committed_right_after_the_status_write_is_still_applied() {
     let dir = tempfile::tempdir().unwrap();
     let rig = rig(dir.path(), true);

@@ -809,15 +809,16 @@ fn tld_of<'a>(labels: &[&'a str]) -> &'a str {
 }
 
 pub fn display_host(host: &str) -> String {
+    let (name, rest) = crate::readable::split_name(host);
+    format!("{}{rest}", display_name(name))
+}
+
+fn display_name(host: &str) -> String {
     if host.len() > MAX_HOST_BYTES + 1 {
         return host.to_owned();
     }
     let lower = host.to_lowercase();
-    if !lower.split('.').any(|label| {
-        label
-            .get(..4)
-            .is_some_and(|h| h.eq_ignore_ascii_case("xn--"))
-    }) {
+    if !has_punycode_label(&lower) {
         return host.to_owned();
     }
     let labels: Vec<&str> = lower.split('.').collect();
@@ -844,7 +845,7 @@ pub fn display_host(host: &str) -> String {
 }
 
 pub fn host_spoof_reason(host: &str) -> Option<SpoofReason> {
-    let lower = host.to_lowercase();
+    let lower = crate::readable::split_name(host).0.to_lowercase();
     let labels: Vec<&str> = lower.split('.').collect();
     let tld = tld_of(&labels);
     for label in &labels {
@@ -1007,6 +1008,57 @@ mod tests {
         assert!(many.len() > MAX_HOST_BYTES + 1);
         assert_eq!(display_host(&many), many);
         assert_eq!(shown("münchen.de"), "münchen.de");
+    }
+
+    #[test]
+    fn a_port_or_a_path_never_hides_a_lookalike() {
+        for host in [
+            "xn--ggle-graa.com",
+            "www.xn--ggle-graa.com",
+            "login.xn--ggle-graa.com",
+            "xn--pypal-mra.com",
+            "xn--pple-43d.com",
+            "xn--80ak6aa92e.com",
+            "xn--80ak6aa92e",
+            "xn--ing-ooa.dk",
+            "xn--ing-ooa.is",
+            "xn--blbr-roah.dk",
+            "xn--5ca.dk",
+            "xn--bcher-kva.de",
+            "example.com",
+            "localhost",
+        ] {
+            for rest in [
+                ":8443",
+                ":443",
+                ":",
+                ":80/a",
+                "/",
+                "/a.dk",
+                "?a=b.dk",
+                "#a.dk",
+                "@evil.dk",
+                ":pw@evil.dk",
+                "\\evil.dk",
+            ] {
+                let with_rest = format!("{host}{rest}");
+                assert_eq!(
+                    display_host(&with_rest),
+                    format!("{}{rest}", display_host(host))
+                );
+                assert_eq!(host_spoof_reason(&with_rest), host_spoof_reason(host));
+            }
+        }
+        assert_eq!(
+            display_host("xn--ggle-graa.com:8443"),
+            "xn--ggle-graa.com:8443"
+        );
+        assert_eq!(
+            host_spoof_reason("xn--ggle-graa.com:8443"),
+            Some(SpoofReason::TopDomainLookalike)
+        );
+        assert_eq!(display_host("xn--blbr-roah.dk:8443"), "blåbær.dk:8443");
+        assert_eq!(display_host("[::1]:8443"), "[::1]:8443");
     }
 
     #[test]

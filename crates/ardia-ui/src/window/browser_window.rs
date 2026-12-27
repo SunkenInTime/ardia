@@ -86,6 +86,7 @@ mod store_draw;
 mod swipes;
 mod switch_redraw;
 mod switcher_focus;
+mod theme_blend;
 mod toolbar_popovers;
 
 use frame_lists::ShownToasts;
@@ -160,6 +161,7 @@ pub struct BrowserWindowView {
     pub(crate) switcher_took_page_focus: bool,
     pub(crate) thumbnail_visible: std::cell::Cell<bool>,
     pub(crate) switcher_modifiers: ardia_state::shortcuts::Modifiers,
+    pub(crate) switcher_release: switcher_focus::SwitcherRelease,
     pub(crate) panel: CommandPanel,
     pub(crate) find_input: Entity<TextInput>,
     pub(crate) replace_input: Entity<TextInput>,
@@ -246,6 +248,7 @@ pub struct BrowserWindowView {
     cover_turns: crate::window::page_full_screen::CoverTurns,
     uncover_tick: Option<Task<()>>,
     root_draw: Entity<()>,
+    theme_blend: theme_blend::ThemeBlend,
     #[cfg(test)]
     root_renders: u64,
     sidebar_pane: PaneSlot<SidebarSpec>,
@@ -411,9 +414,9 @@ impl BrowserWindowView {
         let emit = Emit::new(cx.weak_entity(), Self::handle);
         let panel = CommandPanel::new(cx);
         let find_input =
-            cx.new(|cx| TextInput::new(crate::content::find_bar::FIND_PLACEHOLDER, cx));
+            cx.new(|cx| TextInput::exact(crate::content::find_bar::FIND_PLACEHOLDER, cx));
         let replace_input =
-            cx.new(|cx| TextInput::new(crate::content::find_bar::REPLACE_PLACEHOLDER, cx));
+            cx.new(|cx| TextInput::exact(crate::content::find_bar::REPLACE_PLACEHOLDER, cx));
         let rename_input = cx.new(|cx| TextInput::new("Name", cx));
         let people = cx.new(|_| {
             crate::profiles::layer::PeopleLayer::new(Arc::clone(&host), window_id.clone())
@@ -562,6 +565,7 @@ impl BrowserWindowView {
                 | HostTopics::MENU_CLOSED
                 | HostTopics::MENU_BAR
                 | HostTopics::PAGE_PRESSED
+                | HostTopics::SWITCHER_KEYS
                 | HostTopics::PEOPLE,
             window,
             cx,
@@ -578,6 +582,7 @@ impl BrowserWindowView {
                 .update(cx, |view, cx| view.request_close(window, cx))
                 .is_err()
         });
+        let theme_blend = theme_blend::ThemeBlend::new(window_id.as_str(), cx);
         let mut view = BrowserWindowView {
             host,
             asked_decorations: crate::window::client_frame::wanted_decorations(
@@ -592,6 +597,7 @@ impl BrowserWindowView {
             switcher_took_page_focus: false,
             thumbnail_visible: std::cell::Cell::new(false),
             switcher_modifiers: ardia_state::shortcuts::Modifiers::NONE,
+            switcher_release: Default::default(),
             panel,
             find_input,
             replace_input,
@@ -673,6 +679,7 @@ impl BrowserWindowView {
             cover_turns: Default::default(),
             uncover_tick: None,
             root_draw: cx.new(|_| ()),
+            theme_blend,
             #[cfg(test)]
             root_renders: 0,
             sidebar_pane: PaneSlot::new(crate::window::panes::draw_sidebar, cx),
@@ -909,10 +916,15 @@ impl BrowserWindowView {
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open
             && !self.removed
-            && !self.host.switcher_keys_held(self.switcher_modifiers)
+            && !self
+                .host
+                .switcher_keys_held(self.switcher_modifiers, window.live_modifiers())
         {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
+        }
+        if topics.contains(HostTopics::SWITCHER_KEYS) {
+            self.commit_switcher_after_queued_keys(window, cx);
         }
         if topics.contains(HostTopics::MENU_CLOSED) {
             self.retry_page_focus_after_menu(window, cx);
@@ -1084,14 +1096,6 @@ impl BrowserWindowView {
             self.abandon_swipe(cx);
         }
         field_load::publish_active(self.gpui_window, &self.state, &self.window_id, cx);
-        if changed
-            && topics.intersects(
-                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
-            )
-        {
-            self.panel
-                .warm_active_index(&self.state, &self.window_id, cx);
-        }
         self.applied_revision = self.applied_revision.max(revision);
         self.forget_viewport_focus_if_active_changed();
         if changed {
@@ -1162,6 +1166,13 @@ impl BrowserWindowView {
         }
         let now = crate::sidebar::motion_clock::now();
         let switched = browser.profile_id != self.shown_profile;
+        if changed
+            && topics.intersects(
+                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
+            )
+        {
+            self.warm_active_index(switched, cx);
+        }
         if self
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
@@ -2420,7 +2431,8 @@ impl BrowserWindowView {
         if !self.panel.is_open() {
             return;
         }
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let disposition = if alternate {
             crate::omnibox::Disposition::NewTab
         } else {
@@ -2486,7 +2498,8 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let engine = self.state.default_search_engine();
+        let engine =
+            crate::omnibox::provider_queries::window_search_engine(&self.state, &self.window_id);
         let url = resolve_input(&input, &engine.url);
         if self.open_native_app_url(&input, &url, window, cx) {
             return;
@@ -3655,30 +3668,26 @@ impl BrowserWindowView {
     fn focus_committed_page(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_refocus_in_flight.push(tab.clone());
         let view = cx.weak_entity();
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |window, cx| {
-                let host = view
-                    .update(cx, |this, cx| {
-                        if !this.take_commit_refocus_in_flight(&tab) {
-                            None
-                        } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
-                            Some(Arc::clone(&this.host))
-                        } else {
-                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
-                            None
-                        }
-                    })
-                    .ok()
-                    .flatten();
-                if let Some(host) = host {
-                    ardia_telemetry::counts::count("page_focus_restored_after_commit");
-                    host.focus_page(tab);
-                    window.tell_window_manager_focus_moved();
-                }
-            });
-            window.request_redraw();
+        engine_page_focus::after_two_frames(window, move |window, cx| {
+            let host = view
+                .update(cx, |this, cx| {
+                    if !this.take_commit_refocus_in_flight(&tab) {
+                        None
+                    } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
+                        Some(Arc::clone(&this.host))
+                    } else {
+                        this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
+                        None
+                    }
+                })
+                .ok()
+                .flatten();
+            if let Some(host) = host {
+                ardia_telemetry::counts::count("page_focus_restored_after_commit");
+                host.focus_page(tab);
+                window.tell_window_manager_focus_moved();
+            }
         });
-        window.request_redraw();
     }
 
     fn page_keeps_keys_after_commit(&self, tab: &TabId, window: &Window, cx: &App) -> bool {
@@ -5595,10 +5604,8 @@ impl BrowserWindowView {
         let toolbar_gliding = toolbar_moving
             && crate::content::auto_hide::with_motion(&self.window_id, |m| m.gliding(now));
         let dock_moving = self.dock_moving(now);
-        if toolbar_gliding
-            || self.peek.running(now)
-            || crate::sidebar::pager::settling(self.window_id.as_str())
-        {
+        self.follow_theme_blend(&layout, strip_cover, window, cx);
+        if toolbar_gliding || self.peek.running(now) {
             window.request_interactive_frame();
         } else if fading
             || toast_motion
@@ -5812,11 +5819,9 @@ impl BrowserWindowView {
         };
         crate::window::chrome_look::note(self.gpui_window, &chrome);
         crate::sidebar::hover_card::run_pending_leave(self.window_id.as_str(), window, cx);
-        let backdrop_fallback = self.backdrop.fallback(window);
-        crate::sidebar::hover_card::note_painted_backdrop(
-            self.window_id.as_str(),
-            self.backdrop.panel_fallback(window),
-        );
+        let painted_backdrop =
+            self.theme_blend
+                .place(&mut self.backdrop, self.window_id.as_str(), window);
         if crate::window::hover_hold::note(&chrome) {
             crate::sidebar::hover_card::interrupt_now(self.window_id.as_str(), window, cx);
             crate::sidebar::strip_hover::interrupt_now(self.window_id.as_str());
@@ -6336,7 +6341,7 @@ impl BrowserWindowView {
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| view.pointer_exited = false))
-            .children(backdrop_fallback)
+            .children(painted_backdrop)
             .child(pointer_tracker(cx))
             .child(crate::sidebar::tab_switcher::press_catcher(
                 self.window_id.as_str(),
@@ -6348,19 +6353,7 @@ impl BrowserWindowView {
             .text_color(p.text)
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
-                    let modifiers = event.modifiers;
-                    let held = crate::sidebar::tab_switcher::keys_held_in(
-                        crate::platform::current(cx),
-                        view.switcher_modifiers,
-                        &modifiers,
-                    );
-                    if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
-                        view.handle(
-                            Msg::command(crate::sidebar::tab_switcher::COMMIT_ID),
-                            window,
-                            cx,
-                        );
-                    }
+                    view.switcher_modifiers_changed(event.modifiers, window, cx);
                 },
             ))
             .capture_key_down(cx.listener(Self::share_picker_takes_key))

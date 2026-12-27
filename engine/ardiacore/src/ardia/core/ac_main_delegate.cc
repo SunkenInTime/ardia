@@ -29,6 +29,7 @@
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
+#include "chrome/browser/ardia/ac_ipc_channel.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/chrome_content_browser_client.h"
@@ -79,6 +80,7 @@ bool IsBundledComponentExtension(const extensions::ExtensionId& extension_id) {
 
 constexpr const char* kSwitchesThatOpenTheProfile[] = {
     "allow-insecure-localhost",
+    "ardia-out-of-process-engine",
     "auto-open-devtools-for-tabs",
     "custom-devtools-frontend",
     "devtools-flags",
@@ -385,6 +387,9 @@ std::optional<int> ACMainDelegate::BasicStartupComplete() {
     g_ardia_background_instance = BackgroundInstance();
     DecideTestGateAtStartup();
     KeepRealProfileClosed(command_line, "at startup");
+    if (OutOfProcessEngine()) {
+      ardia::ipc::HoldShellSocket();
+    }
     GuardSafeStorageKey(*command_line);
     command_line->AppendSwitch(switches::kNoStartupWindow);
     command_line->AppendSwitch(switches::kNoFirstRun);

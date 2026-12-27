@@ -154,6 +154,8 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
     Some(geometry)
 }
 
+pub use self::is_visible as is_shown_on_screen;
+
 pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
     geometry(coordinator, window).is_some_and(|geometry| geometry.is_visible_on_screen())
 }
@@ -187,6 +189,20 @@ pub fn set_zoomed(
 
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     geometry(coordinator, window).map(|geometry| geometry.is_key())
+}
+
+pub fn behind_an_engine_window(coordinator: &AppCoordinator, _: &WindowId) -> bool {
+    covered_by_our_own(
+        coordinator.platform_focus_window(),
+        crate::platform::screen_capture::process_in_front,
+    )
+}
+
+pub(crate) fn covered_by_our_own(
+    keyboard: Option<WindowId>,
+    process_in_front: impl FnOnce() -> Option<u32>,
+) -> bool {
+    keyboard.is_none() && process_in_front() == Some(std::process::id())
 }
 
 pub fn key_window_occlusion() -> Option<KeyWindowOcclusion> {

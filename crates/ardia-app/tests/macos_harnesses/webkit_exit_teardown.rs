@@ -2,6 +2,9 @@ pub(crate) fn run() {
     std::process::exit(macos::run());
 }
 
+#[path = "../common/webkit_fullscreen_close.rs"]
+mod fullscreen_close;
+
 mod macos {
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -28,6 +31,7 @@ mod macos {
     use objc2_foundation::{NSString, NSURL, NSURLRequest};
     use objc2_web_kit::{WKNavigationActionPolicy, WKWebView, WKWebpagePreferences};
 
+    use super::fullscreen_close::{self, Moment};
     use crate::common::native::pump_until;
 
     const CHILD_SCRATCH: &str = "ARDIA_WEBKIT_EXIT_TEARDOWN_SCRATCH";
@@ -47,7 +51,7 @@ mod macos {
     const NAVIGATION_NEVER_WAITED: i32 = 48;
     const WAITING_NAVIGATION_NOT_CANCELLED: i32 = 49;
     const WAITING_NAVIGATION_ANSWERED_AGAIN: i32 = 50;
-    const CHILD_DEADLINE: Duration = Duration::from_secs(120);
+    const CHILD_DEADLINE: Duration = Duration::from_secs(180);
 
     struct Survivor {
         object: Weak<AnyObject>,
@@ -70,15 +74,39 @@ mod macos {
         CloseMainPump,
         InFlightDownload,
         WaitingNavigation,
+        ClosedAskingForFullscreen,
+        ClosedEnteringFullscreen,
+        ClosedAfterFailedFullscreen,
+        ClosedInFullscreen,
+        ClosedLeavingFullscreen,
+        ClosedAfterFullscreenCrash,
     }
 
     impl Scenario {
-        const ALL: [Scenario; 4] = [
+        const ALL: [Scenario; 10] = [
             Scenario::Pages,
             Scenario::CloseMainPump,
             Scenario::InFlightDownload,
             Scenario::WaitingNavigation,
+            Scenario::ClosedAskingForFullscreen,
+            Scenario::ClosedEnteringFullscreen,
+            Scenario::ClosedAfterFailedFullscreen,
+            Scenario::ClosedInFullscreen,
+            Scenario::ClosedLeavingFullscreen,
+            Scenario::ClosedAfterFullscreenCrash,
         ];
+
+        fn fullscreen_moment(self) -> Option<Moment> {
+            match self {
+                Scenario::ClosedAskingForFullscreen => Some(Moment::Asking),
+                Scenario::ClosedEnteringFullscreen => Some(Moment::Entering),
+                Scenario::ClosedAfterFailedFullscreen => Some(Moment::FailedEntering),
+                Scenario::ClosedInFullscreen => Some(Moment::Showing),
+                Scenario::ClosedLeavingFullscreen => Some(Moment::Leaving),
+                Scenario::ClosedAfterFullscreenCrash => Some(Moment::Crashed),
+                _ => None,
+            }
+        }
 
         fn name(self) -> &'static str {
             match self {
@@ -86,6 +114,12 @@ mod macos {
                 Scenario::CloseMainPump => "close-main-pump",
                 Scenario::InFlightDownload => "in-flight-download",
                 Scenario::WaitingNavigation => "waiting-navigation",
+                Scenario::ClosedAskingForFullscreen => "closed-asking-for-fullscreen",
+                Scenario::ClosedEnteringFullscreen => "closed-entering-fullscreen",
+                Scenario::ClosedAfterFailedFullscreen => "closed-after-failed-fullscreen",
+                Scenario::ClosedInFullscreen => "closed-in-fullscreen",
+                Scenario::ClosedLeavingFullscreen => "closed-leaving-fullscreen",
+                Scenario::ClosedAfterFullscreenCrash => "closed-after-fullscreen-crash",
             }
         }
 
@@ -109,6 +143,24 @@ mod macos {
                 Scenario::WaitingNavigation => {
                     "close_main_pump cancels a navigation waiting on site settings once, on the main thread, and its late lookup touches nothing"
                 }
+                Scenario::ClosedAskingForFullscreen => {
+                    "a WebKit page closed as it asks for full screen outlives its full screen controller"
+                }
+                Scenario::ClosedEnteringFullscreen => {
+                    "a WebKit page closed while it enters full screen outlives its full screen controller"
+                }
+                Scenario::ClosedAfterFailedFullscreen => {
+                    "a WebKit page closed after macOS refused it full screen outlives its full screen controller"
+                }
+                Scenario::ClosedInFullscreen => {
+                    "a WebKit page closed in full screen outlives its full screen controller"
+                }
+                Scenario::ClosedLeavingFullscreen => {
+                    "a WebKit page closed while it leaves full screen outlives its full screen controller"
+                }
+                Scenario::ClosedAfterFullscreenCrash => {
+                    "a WebKit page closed after its process dies in full screen outlives its full screen controller"
+                }
             }
         }
 
@@ -125,6 +177,9 @@ mod macos {
                 }
                 Scenario::WaitingNavigation => {
                     "close_main_pump with a navigation waiting on site settings crashed during exit"
+                }
+                _ => {
+                    "closing a WebKit page crashed as its full screen controller let go (WebFullScreenManagerProxy)"
                 }
             }
         }
@@ -395,6 +450,11 @@ mod macos {
             }
             Scenario::InFlightDownload => download_survivors(&scratch),
             Scenario::WaitingNavigation => return waiting_navigation(),
+            _ => {
+                return scenario
+                    .fullscreen_moment()
+                    .map_or(0, |moment| fullscreen_close::close_during(moment, &scratch));
+            }
         };
         let survivors = match survivors {
             Ok(survivors) => survivors,
@@ -505,6 +565,15 @@ mod macos {
             Some(WAITING_NAVIGATION_ANSWERED_AGAIN) => Some(
                 "finishing a drained site settings lookup answered a navigation or reused its id",
             ),
+            Some(fullscreen_close::NEVER_REACHED) => {
+                Some("the page never reached that full screen state, so closing it proved nothing")
+            }
+            Some(fullscreen_close::CONTROLLER_LEAKED) => {
+                Some("the closed page's full screen controller was never let go")
+            }
+            Some(fullscreen_close::WEB_VIEW_LEAKED) => {
+                Some("the closed page's web view was kept after its full screen controller went")
+            }
             _ => Some(scenario.crashed()),
         };
         match verdict {
@@ -528,8 +597,23 @@ mod macos {
                 .unwrap_or(Scenario::Pages);
             return child(scenario, PathBuf::from(scratch));
         }
+        if !fullscreen_close::asks_again_after_every_refusal() {
+            eprintln!("FAIL the full screen cases don't ask again after macOS refuses");
+            return 1;
+        }
         let failures = Scenario::ALL
             .into_iter()
+            .filter(|scenario| {
+                let runs = scenario.fullscreen_moment().is_none()
+                    || fullscreen_close::opens_windows_here();
+                if !runs {
+                    eprintln!(
+                        "skipped {}: opens a real full screen window; set ARDIA_TEST_DESKTOP=1 on a Mac nobody is using",
+                        scenario.name()
+                    );
+                }
+                runs
+            })
             .filter(|scenario| !verify(*scenario))
             .count();
         i32::from(failures > 0)

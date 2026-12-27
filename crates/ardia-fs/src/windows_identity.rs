@@ -1,8 +1,12 @@
+use std::io;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::{
-    GetLengthSid, GetTokenInformation, IsValidSid, PSID, TOKEN_INFORMATION_CLASS, TOKEN_OWNER,
-    TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
+    GetLengthSid, GetTokenInformation, IsValidSid, PSECURITY_DESCRIPTOR, PSID,
+    TOKEN_INFORMATION_CLASS, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -76,4 +80,64 @@ pub fn process_user(pid: u32) -> Option<Vec<u8>> {
     }
     let process = Owned(process);
     token_user(process.0)
+}
+
+pub fn sid_string(sid: &[u8]) -> Option<String> {
+    if sid.len() < 8
+        || sid.len() < 8 + 4 * usize::from(sid[1])
+        || unsafe { IsValidSid(sid.as_ptr() as PSID) } == 0
+    {
+        return None;
+    }
+    let mut text: *mut u16 = null_mut();
+    if unsafe { ConvertSidToStringSidW(sid.as_ptr() as PSID, &mut text) } == 0 || text.is_null() {
+        return None;
+    }
+    let mut length = 0usize;
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    let out = String::from_utf16(unsafe { std::slice::from_raw_parts(text, length) }).ok();
+    unsafe { LocalFree(text as HLOCAL) };
+    out
+}
+
+pub fn owner_only_sddl(user_sid: &str) -> String {
+    format!("D:P(A;;GA;;;{user_sid})")
+}
+
+pub struct Descriptor(PSECURITY_DESCRIPTOR);
+
+impl Descriptor {
+    pub fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+}
+
+impl Drop for Descriptor {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { LocalFree(self.0 as HLOCAL) };
+        }
+    }
+}
+
+pub fn owner_only(user_sid: &str) -> io::Result<Descriptor> {
+    let sddl: Vec<u16> = owner_only_sddl(user_sid)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        )
+    };
+    if made == 0 || descriptor.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Descriptor(descriptor))
 }

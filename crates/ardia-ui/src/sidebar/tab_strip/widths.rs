@@ -28,11 +28,11 @@ impl StripWidths {
     pub(super) fn missing_in(
         &mut self,
         font: FontId,
-        texts: &[(String, f32)],
+        mut texts: Vec<(String, f32)>,
     ) -> Vec<(String, f32)> {
         self.measure_in(font);
-        let missing = |(text, size): &&(String, f32)| self.width(text, size.to_bits()).is_none();
-        texts.iter().filter(missing).cloned().collect()
+        texts.retain(|(text, size)| self.width(text, size.to_bits()).is_none());
+        texts
     }
 
     pub(super) fn width(&self, text: &str, size_bits: u32) -> Option<f32> {
@@ -111,5 +111,26 @@ impl StripWidths {
                 self.count = self.count.saturating_sub(1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_labels_keep_their_storage_and_are_measured_again_in_a_new_font() {
+        let mut widths = StripWidths::default();
+        widths.measure_in(FontId(1));
+        widths.note(("First".into(), 12f32.to_bits()), 30.);
+        let labels = vec![("First".to_owned(), 12.), ("Second".to_owned(), 12.)];
+        let buffer = labels.as_ptr();
+        let second = labels[1].0.as_ptr();
+        let missing = widths.missing_in(FontId(1), labels);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing.as_ptr(), buffer);
+        assert_eq!(missing[0].0.as_ptr(), second);
+        let first = vec![("First".to_owned(), 12.)];
+        assert_eq!(widths.missing_in(FontId(2), first).len(), 1);
     }
 }

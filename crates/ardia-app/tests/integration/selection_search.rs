@@ -129,7 +129,13 @@ fn linux_sends_the_default_to_chromiums_page_menu_on_start_and_when_it_changes()
             .set("extensionSearchEngines", extension(true))
             .set("searchEngine", "google"),
     );
-    assert_eq!(h.state().default_search_engine().name, "Example Search");
+    let state = h.state();
+    assert_eq!(
+        state
+            .default_search_engine(&state.last_active_profile())
+            .name,
+        "Example Search"
+    );
     assert_eq!(
         requests(),
         google,
@@ -250,4 +256,30 @@ fn page_plugin_actions_are_available_only_in_windows_that_can_show_them(
     };
     assert!(offered(&main));
     assert!(!offered(&h.active(&little)));
+}
+
+#[test]
+fn the_page_menu_goes_back_to_the_earlier_choice_when_an_extension_is_gone() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+        let h = Harness::started(
+            fresh_store("gone-extension-search"),
+            MockBrowserEngine::started().reporting(backend),
+            CoordinatorConfig::default(),
+        );
+        h.engine_choice("bing");
+        h.settings(SettingsPatch::new().set(
+            "extensionSearchEngines",
+            json!([{
+                "profile": "default", "extensionId": "example", "extensionName": "Example",
+                "name": "Example Search", "keyword": "ex", "url": "https://example.org/?q=%s",
+                "isDefault": false,
+            }]),
+        ));
+        h.engine_choice("extension:example");
+        let sent = default_search_requests(&h);
+        assert_eq!(sent.last().unwrap()["name"], "Example Search");
+        h.settings(SettingsPatch::new().set("extensionSearchEngines", json!([])));
+        assert_eq!(default_search_requests(&h)[0]["name"], "Bing");
+    }
 }

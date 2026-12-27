@@ -151,10 +151,7 @@ impl BrowserWindowView {
         let view = cx.weak_entity();
         window.on_next_frame(move |_, cx| {
             cx.defer(move |cx| {
-                let _ = view.update(cx, |view, cx| {
-                    view.panel
-                        .warm_active_index(&view.state, &view.window_id, cx);
-                });
+                let _ = view.update(cx, |view, cx| view.warm_active_index(false, cx));
             });
         });
     }
@@ -229,7 +226,9 @@ impl BrowserWindowView {
     }
 
     pub(super) fn restyle_on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::platform::Platform::current().is_mac()
+        if crate::platform::PlatformProfile::current()
+            .capabilities
+            .prepares_updates_early()
             && window.is_window_active()
             && self
                 .host

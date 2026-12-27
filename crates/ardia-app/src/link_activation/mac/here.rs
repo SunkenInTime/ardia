@@ -18,7 +18,9 @@ fn bring_with(window: &AnyObject, active: bool, show_here: impl FnOnce(&AnyObjec
     }
     show_here(window);
     if active {
-        let _: () = unsafe { msg_send![window, makeKeyWindow] };
+        ardia_engine::macos::platform::give_keyboard(ardia_engine::NativeWindowHandle(
+            std::ptr::from_ref(window).cast_mut().cast(),
+        ));
     }
 }
 

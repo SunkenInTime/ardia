@@ -1,5 +1,6 @@
 use ardia_state::BrowserState;
 use ardia_state::commands::Command;
+use ardia_state::platform::PlatformCapabilities;
 use ardia_state::shortcuts::Platform;
 use ardia_state::windows::BrowserWindow;
 
@@ -11,7 +12,7 @@ use crate::primitives::controls::IconButton;
 use crate::primitives::icons::Icon;
 
 pub fn shown_on(platform: Platform) -> bool {
-    !platform.is_mac()
+    PlatformCapabilities::for_os(platform).app_menu_button()
 }
 
 pub fn button(

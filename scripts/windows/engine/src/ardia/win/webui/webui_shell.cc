@@ -76,7 +76,7 @@ void RefuseMissingBundle() {
     ::MessageBoxW(nullptr, text.c_str(), L"Ardia",
                   MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
   }
-  MarkStartSettled();
+  MarkStartSettledBeforeQuit();
   QuitApp();
 }
 

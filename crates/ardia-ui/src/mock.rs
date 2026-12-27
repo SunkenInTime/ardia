@@ -369,7 +369,7 @@ struct Recorded {
     remembered_pictures: Vec<TabId>,
     finished_tab_switches: Vec<(WindowId, TabId)>,
     pages_on_screen: Vec<Vec<ardia_engine::ViewToken>>,
-    switcher_keys_up: bool,
+    switcher_keys: keyboard::SwitcherKeys,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
     sidebar_edges: HashMap<WindowId, crate::sidebar::edge_peek::SidebarEdgeSink>,
@@ -612,14 +612,6 @@ impl MockUiHost {
 
     pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
         std::mem::take(&mut self.recorded.lock().finished_tab_switches)
-    }
-
-    pub fn close_menu(&self, keys_up: bool) {
-        let mut recorded = self.recorded.lock();
-        recorded.switcher_keys_up = keys_up;
-        recorded.menus.native_menu_open = false;
-        drop(recorded);
-        self.signal.emit(HostTopics::MENU_CLOSED);
     }
 
     pub fn set_native_menu_open(&self, open: bool) {
@@ -1526,8 +1518,12 @@ impl UiHost for MockUiHost {
         accepted
     }
 
-    fn switcher_keys_held(&self, _binding: ardia_state::shortcuts::Modifiers) -> bool {
-        !self.recorded.lock().switcher_keys_up
+    fn switcher_keys_held(&self, _: ardia_state::shortcuts::Modifiers, _: gpui::Modifiers) -> bool {
+        !self.recorded.lock().switcher_keys.up
+    }
+
+    fn switcher_keys_queued(&self) -> bool {
+        self.recorded.lock().switcher_keys.queued > 0
     }
 
     fn video_tour(&self) -> bool {
@@ -2584,11 +2580,8 @@ impl UiHost for MockUiHost {
         call: crate::settings::data::SettingsCall,
     ) -> crate::settings::data::CallReply {
         let variant = format!("{call:?}");
-        let variant = variant
-            .split(['(', ' ', '{'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let variant = variant.split(['(', ' ', '{']).next().unwrap_or_default();
+        let can_wait = variant != "Recheck";
         self.record(HostCall::Settings(call));
         let reply = {
             let mut recorded = self.recorded.lock();
@@ -2599,7 +2592,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        if let Some(held) = &mut self.recorded.lock().settings_held {
+        if can_wait && let Some(held) = &mut self.recorded.lock().settings_held {
             held.push(answer);
             return receiver;
         }

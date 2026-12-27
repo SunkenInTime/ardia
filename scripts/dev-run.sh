@@ -14,7 +14,10 @@ and signed once per key and then only has its executable swapped:
        whenever it is another file, so current_exe() stays inside Ardia.app and the linker's ad hoc signature
        is kept; with --entitlements it is a copy-on-write clone signed with Ardia.entitlements instead
 The key is rebuilt when Info.plist, Ardia.entitlements, scripts/build-gpui-macos.sh, the prebuilt engine table
-or engine/patches/series is newer than it, when the bundled engine is gone, or with --rebundle.
+or engine/patches/series is newer than it, when the ArdiaCore.h the app builds with ($ARDIACORE_HEADER_DIR, or the
+repository's) isn't the one the bundle was made with, when ARDIACORE_ALLOW_PUBLIC_MISMATCH=1 made the bundle and is
+no longer set, when the bundled engine is gone, or with --rebundle. The engine is then picked again, so one built with
+another ArdiaCore.h is never kept.
 
 Builds link with -C link-arg=-Wl,-no_deduplicate (dev only; release builds keep deduplication), use
 [profile.dev-fast] when Cargo.toml has it and the ardia-app dev-dylib feature when it exists (ardia-app's
@@ -118,6 +121,9 @@ app="$out/Ardia.app"
 dst="$app/Contents/MacOS/ardia"
 stamp="$out/.dev-bundle-key"
 framework_record="$out/.dev-bundle-framework"
+header_record="$out/.dev-bundle-header"
+mismatch_record="$out/.dev-bundle-mismatch"
+header="${ARDIACORE_HEADER_DIR:-$repo/engine/ardiacore/src/ardia/core/public}/ArdiaCore.h"
 resources="$repo/crates/ardia-app/resources"
 entitlements_file="$resources/Ardia.entitlements"
 
@@ -159,6 +165,8 @@ framework=""
 bundle_current() {
   [[ $rebundle -eq 0 && -f "$stamp" && -x "$dst" && -n "$framework" && -x "$framework/Chromium Framework" ]] || return 1
   [[ -x "$app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework" ]] || return 1
+  cmp -s "$header" "$header_record" || return 1
+  [[ ! -e "$mismatch_record" || "${ARDIACORE_ALLOW_PUBLIC_MISMATCH:-}" == 1 ]] || return 1
   local input
   for input in "$resources/Info.plist" "$entitlements_file" "$repo/scripts/build-gpui-macos.sh" \
     "$repo/packages/ardiacore/prebuilt-engines.tsv" "$repo/engine/patches/series"; do
@@ -234,6 +242,9 @@ assemble() {
   CARGO_TARGET_DIR="$build_target" bash "$repo/scripts/build-gpui-macos.sh" "${bundler_flags[@]}"
   engine_key="$("$repo/engine/engine-key.sh" --platform macos HEAD 2>/dev/null)" || engine_key=unknown
   printf '%s\n' "$framework" >"$framework_record"
+  cp -f "$header" "$header_record"
+  rm -f "$mismatch_record"
+  [[ "${ARDIACORE_ALLOW_PUBLIC_MISMATCH:-}" != 1 ]] || : >"$mismatch_record"
   printf '%s:%s:%s\n' "$engine_key" "$(sha256 "$resources/Info.plist")" "$(sha256 "$entitlements_file")" >"$stamp"
 }
 
@@ -264,7 +275,12 @@ link_dylib() {
   [[ -L "$linked" || ! -f "$built" ]] || ln -s "$built" "$linked"
 }
 
-if ! bundle_current && [[ -z "$framework" || ! -x "$framework/Chromium Framework" ]]; then
+if ! bundle_current; then
+  if [[ $skip_build -eq 1 && -x "$bin" ]]; then
+    [[ ! "$header" -nt "$bin" ]] || fail "$bin was built before $header changed; drop --skip-build"
+    [[ ! -f "$header_record" || "$bin" -nt "$header_record" ]] || cmp -s "$header" "$header_record" \
+      || fail "$bin was built with another ArdiaCore.h than $header; drop --skip-build"
+  fi
   framework="$(bash "$repo/scripts/build-gpui-macos.sh" --print-framework)" || fail "couldn't resolve Chromium Framework.framework"
 fi
 [[ $skip_build -eq 1 ]] || build

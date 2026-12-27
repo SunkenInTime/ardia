@@ -157,19 +157,12 @@ impl AppCoordinator {
 
     fn open_in_app(&self, tab: &TabId) -> Result<(), String> {
         let reparented = match (self.engine(), self.engine_tab(tab)) {
-            (Some(engine), Some(engine_tab)) => {
-                self.bridge.lock().reparenting_tabs.insert(engine_tab);
-                let answer = engine.tab_action(
-                    engine_tab,
-                    TabAction::ExecuteChromeCommand {
-                        command: IDC_OPEN_IN_PWA_WINDOW,
-                    },
-                );
-                if !matches!(answer, Ok(true)) {
-                    self.bridge.lock().reparenting_tabs.remove(&engine_tab);
-                }
-                answer
-            }
+            (Some(engine), Some(engine_tab)) => engine.tab_action(
+                engine_tab,
+                TabAction::ExecuteChromeCommand {
+                    command: IDC_OPEN_IN_PWA_WINDOW,
+                },
+            ),
             _ => Ok(false),
         };
         match reparented {

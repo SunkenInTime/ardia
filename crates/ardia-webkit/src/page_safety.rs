@@ -16,7 +16,9 @@ mod saved_lists;
 use crate::page_events::PageEvent;
 use crate::page_text::{self as text, Interstitial};
 use crate::{certs, downloads};
-use saved_lists::{SavedList, Unwritten, saved_history};
+use saved_lists::{
+    HistorySave, SavedList, Unwritten, history_generation, history_marker, saved_history,
+};
 
 type Answered = Box<dyn FnOnce(isize, Option<String>)>;
 type Cancelled = Box<dyn FnOnce()>;
@@ -2263,7 +2265,13 @@ impl ClearAnswer {
 }
 
 enum HistoryOutcome {
-    Done,
+    Snapshot {
+        file: PathBuf,
+        written: bool,
+        waits: bool,
+        lost: bool,
+    },
+    Flushed(std::sync::mpsc::Sender<()>),
     SnapshotFailed,
     Cleared(PathBuf),
     StillOnDisk(PathBuf),
@@ -2276,13 +2284,7 @@ enum HistoryOutcome {
 
 fn run_history_job(job: HistoryJob) -> HistoryOutcome {
     match job {
-        HistoryJob::Write(save) => match saved_lists::write_and_settle(save) {
-            Ok(_) => HistoryOutcome::Done,
-            Err(problem) => {
-                log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
-                HistoryOutcome::SnapshotFailed
-            }
-        },
+        HistoryJob::Write(save) => saved_lists::write_and_settle(save),
         HistoryJob::Remove(folder) => match remove_history(&folder, None) {
             Ok(()) => HistoryOutcome::Cleared(folder),
             Err(not_removed) => {
@@ -2317,10 +2319,7 @@ fn run_history_job(job: HistoryJob) -> HistoryOutcome {
             }
         },
         HistoryJob::Answer(folder, answer) => HistoryOutcome::Answer(folder, answer),
-        HistoryJob::Flush(done) => {
-            let _ = done.send(());
-            HistoryOutcome::Done
-        }
+        HistoryJob::Flush(done) => HistoryOutcome::Flushed(done),
     }
 }
 
@@ -2408,6 +2407,7 @@ struct HistoryBacklog {
     jobs: VecDeque<crate::counted::Counted<HistoryJob>>,
     serviced: bool,
     snapshot_failed: bool,
+    waiting: VecDeque<PathBuf>,
     uncleared: HashSet<PathBuf>,
     in_trash: HashSet<PathBuf>,
     last_removal: HashMap<PathBuf, bool>,
@@ -2503,12 +2503,23 @@ impl HistoryQueue {
                 | HistoryJob::EmptyTrash(folder) => Some(folder.clone()),
                 _ => None,
             };
-            let outcome =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(run_history_job)))
-                    .unwrap_or_else(|_| {
-                        clearing.map_or(HistoryOutcome::SnapshotFailed, HistoryOutcome::StillOnDisk)
-                    });
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.run(|job| {
+                    if matches!(job, HistoryJob::Flush(_)) {
+                        self.write_all_that_wait();
+                    }
+                    run_history_job(job)
+                })
+            }))
+            .unwrap_or_else(|_| {
+                clearing.map_or(HistoryOutcome::SnapshotFailed, HistoryOutcome::StillOnDisk)
+            });
+            let room = matches!(outcome, HistoryOutcome::Snapshot { written: true, .. });
             self.record(outcome);
+            if room && let Some(save) = self.next_that_waits() {
+                let again = crate::counted::Counted::new(HistoryJob::Write(save));
+                self.backlog().jobs.push_front(again);
+            }
         }
     }
 
@@ -2520,7 +2531,19 @@ impl HistoryQueue {
                 drop(backlog);
                 answer.give(ok);
             }
-            HistoryOutcome::Done => {}
+            HistoryOutcome::Flushed(done) => {
+                drop(backlog);
+                let _ = done.send(());
+            }
+            HistoryOutcome::Snapshot {
+                file, waits, lost, ..
+            } => {
+                backlog.waiting.retain(|waiting| *waiting != file);
+                backlog.snapshot_failed |= lost;
+                if waits {
+                    backlog.waiting.push_back(file);
+                }
+            }
             HistoryOutcome::SnapshotFailed => backlog.snapshot_failed = true,
             HistoryOutcome::Cleared(folder) => {
                 backlog.uncleared.remove(&folder);
@@ -2582,7 +2605,10 @@ impl HistoryQueue {
         let backlog = self.backlog();
         Settled::of(
             true,
-            !backlog.snapshot_failed && backlog.uncleared.is_empty() && backlog.in_trash.is_empty(),
+            !backlog.snapshot_failed
+                && backlog.waiting.is_empty()
+                && backlog.uncleared.is_empty()
+                && backlog.in_trash.is_empty(),
         )
     }
 }
@@ -2836,14 +2862,6 @@ fn remove_history(
     empty_own_trash(&parent, &name)
 }
 
-fn history_marker(folder: &std::path::Path, kind: &str) -> PathBuf {
-    let name = folder
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    folder.with_file_name(format!("{name}.{kind}"))
-}
-
 const MAX_COPIED_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 const COPIED_HISTORY_WAITS: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -2901,8 +2919,11 @@ pub fn keep_copied_history(waiting: impl Fn(&TabId) -> bool) {
     private_lists::retain_open(waiting);
 }
 
-fn take_copied_history(spec: &PageSpec) -> Option<SavedList> {
+fn take_copied_history(spec: &PageSpec, restore: bool) -> Option<SavedList> {
     let copied = COPIED_HISTORY.with(|copies| copies.borrow_mut().remove(&spec.tab))?;
+    if !restore || spec.private {
+        return None;
+    }
     let folder = history_folder(&spec.profile)?;
     let current = copied.profile == spec.profile
         && copied.generation == history_generation(&folder)
@@ -2910,10 +2931,11 @@ fn take_copied_history(spec: &PageSpec) -> Option<SavedList> {
     current.then_some((copied.url, copied.state))
 }
 
-fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> {
-    let copied = take_copied_history(spec);
+fn history_to_restore(spec: &PageSpec) -> Option<SavedHistory> {
+    let restore = spec.history == crate::page::OpeningHistory::Saved && !spec.url.is_empty();
+    let copied = take_copied_history(spec, restore);
     let private = private_lists::take(spec);
-    if spec.url.is_empty() {
+    if !restore {
         return None;
     }
     let folder = history_folder(&spec.profile)?;
@@ -2926,8 +2948,7 @@ fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> 
             .filter(of_this_page)
             .or_else(|| saved_history(&folder, &spec.tab).filter(of_this_page))?
     };
-    let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
-    responds.then_some(SavedHistory { state, generation })
+    Some(SavedHistory { state, generation })
 }
 
 fn history_still_current(profile: &str, generation: u64) -> bool {
@@ -2937,6 +2958,9 @@ fn history_still_current(profile: &str, generation: u64) -> bool {
 }
 
 fn apply_history(web: &WKWebView, state: &[u8]) -> bool {
+    if !responds(web, sel!(setInteractionState:)) {
+        return false;
+    }
     unsafe {
         let data: Retained<AnyObject> = msg_send![
             objc2::class!(NSData),
@@ -3026,23 +3050,6 @@ struct HistoryWrites {
 fn history_writes() -> &'static SafetyMutex<HistoryWrites> {
     static WRITES: SafetyOnce<SafetyMutex<HistoryWrites>> = SafetyOnce::new();
     WRITES.get_or_init(|| SafetyMutex::new(HistoryWrites::default()))
-}
-
-struct HistorySave {
-    file: PathBuf,
-    folder: PathBuf,
-    body: serde_json::Value,
-    state: Arc<[u8]>,
-    ticket: u64,
-    generation: u64,
-    epoch: Option<Option<String>>,
-}
-
-fn history_generation(folder: &std::path::Path) -> u64 {
-    history_writes()
-        .lock()
-        .map(|w| w.generations.get(folder).copied().unwrap_or(0))
-        .unwrap_or(0)
 }
 
 fn forget_open_history(profile: &str) {
@@ -3192,6 +3199,7 @@ fn write_history(save: HistorySave) -> std::io::Result<bool> {
         ticket,
         generation,
         epoch,
+        saved,
     } = save;
     let uncached = epoch.is_none()
         && history_writes()
@@ -3238,7 +3246,7 @@ fn write_history(save: HistorySave) -> std::io::Result<bool> {
     }
     let _ = std::fs::create_dir_all(folder);
     let partial = file.with_extension("partial");
-    let written = std::fs::write(&partial, data);
+    let written = saved_lists::write_dated(&partial, &data, saved);
     let publishing = history_publishing();
     let current = history_writes()
         .lock()
@@ -3287,6 +3295,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
         ticket,
         generation,
         epoch,
+        saved: std::time::SystemTime::now(),
     })
 }
 
@@ -3595,6 +3604,7 @@ mod history_tests {
             ticket: 1,
             generation: history_generation(&folder),
             epoch: None,
+            saved: std::time::SystemTime::now(),
         };
         let writer = std::thread::spawn(move || write_history(save).is_ok());
         let waiting = || {
@@ -3650,6 +3660,7 @@ mod history_tests {
             ticket: 1,
             generation: history_generation(&folder),
             epoch: None,
+            saved: std::time::SystemTime::now(),
         };
         let clearing = folder.clone();
         hook_history(&folder, HistoryHookPoint::MarkerRead, move || {
@@ -3695,6 +3706,7 @@ mod history_tests {
             ticket: 1,
             generation: history_generation(&folder),
             epoch: Some(Some("before".into())),
+            saved: std::time::SystemTime::now(),
         };
         std::fs::write(&marker, "after the clear").unwrap();
         write_history(save).unwrap();
@@ -3722,6 +3734,7 @@ mod history_tests {
             ticket,
             generation,
             epoch: None,
+            saved: std::time::SystemTime::now(),
         };
         queue_history(HistoryJob::Write(save(1, generation)));
         if let Ok(mut writes) = history_writes().lock() {
@@ -3752,6 +3765,7 @@ mod history_tests {
             ticket,
             generation,
             epoch: None,
+            saved: std::time::SystemTime::now(),
         };
         let read = || {
             std::fs::read(&file)
@@ -3769,6 +3783,45 @@ mod history_tests {
         write_history(save(3, generation, "before the clear")).unwrap();
         assert_eq!(read().as_deref(), Some("newer"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_fresh_open_consumes_the_copy_without_restoring_either_list() {
+        use crate::page::OpeningHistory;
+        use saved_lists::SAVED_HISTORY_LOOKUPS;
+        let dir = tempfile::tempdir().unwrap();
+        let previous = HISTORY_DIR.replace(Some(dir.path().to_owned()));
+        let mut spec = PageSpec {
+            tab: TabId::new("fresh"),
+            profile: "Default".into(),
+            private: false,
+            url: "https://fresh.example/".into(),
+            zoom: 1.0,
+            muted: false,
+            inspectable: false,
+            hidden_until_painted: false,
+            backdrop: None,
+            generation: 1,
+            history: OpeningHistory::Fresh,
+            sink: Arc::new(|_, _| {}),
+        };
+        let folder = history_folder(&spec.profile).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(text::hex_upper(spec.tab.as_str()));
+        snapshot_file(&file, &spec.url, None);
+        copy_history(&spec.tab, &spec.tab, &spec.profile);
+        let copied = || COPIED_HISTORY.with_borrow(|copies| copies.contains_key(&spec.tab));
+        assert!(copied());
+        SAVED_HISTORY_LOOKUPS.set(0);
+        assert!(history_to_restore(&spec).is_none());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 0);
+        assert!(!copied());
+        assert!(history_to_restore(&spec).is_none());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 0);
+        spec.history = OpeningHistory::Saved;
+        assert!(history_to_restore(&spec).is_some());
+        assert_eq!(SAVED_HISTORY_LOOKUPS.get(), 1);
+        HISTORY_DIR.set(previous);
     }
 
     #[test]
@@ -3832,6 +3885,111 @@ mod history_tests {
         assert_eq!(woken(), kept, "so it stays in memory");
     }
 
+    #[test]
+    fn lists_that_couldnt_be_written_are_written_once_the_disk_takes_them() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pRETRIED");
+        let file = |name: &str| folder.join(text::hex_upper(name));
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        let save = |name: &str, ticket: u64| {
+            saved_lists::queue_save(HistorySave {
+                file: file(name),
+                ticket,
+                saved: hour_ago,
+                ..snapshot(&folder, "https://slept.example/")
+            });
+        };
+        let soon = std::time::Duration::from_secs(5);
+        let quit = || history_queue().saved_by(std::time::Instant::now() + soon);
+        let slept = ["first", "second", "third", "fourth"];
+        let in_the_way = |name: &str| file(name).with_extension("partial");
+        let fail_all = |from: u64| {
+            for name in slept {
+                std::fs::create_dir_all(in_the_way(name)).unwrap();
+                let _ = std::fs::remove_file(file(name));
+            }
+            (from..)
+                .zip(slept)
+                .for_each(|(ticket, name)| save(name, ticket));
+            assert!(!quit().succeeded, "the disk takes nothing");
+        };
+        let take = |name: &str| std::fs::remove_dir(in_the_way(name)).unwrap();
+        let written = |name: &&str| file(name).exists();
+
+        fail_all(1);
+        ["first", "third", "fourth"].into_iter().for_each(take);
+        assert!(!quit().succeeded, "one of them still isn't saved");
+        assert_eq!(
+            slept.each_ref().map(written),
+            [true, false, true, true],
+            "one that still fails holds up no other"
+        );
+        let modified = std::fs::metadata(file("first")).unwrap().modified();
+        assert_eq!(modified.unwrap(), hour_ago, "with the time it was saved");
+        take("second");
+        assert!(quit().succeeded, "every list reached the disk in the end");
+        assert!(file("second").exists());
+
+        fail_all(5);
+        slept.into_iter().for_each(take);
+        save("open", 9);
+        let (done, finished) = std::sync::mpsc::channel();
+        let answer = ClearAnswer::new(Box::new(move |_| {
+            let _ = done.send(());
+        }));
+        queue_history(HistoryJob::Answer(folder.clone(), answer));
+        finished.recv_timeout(soon).unwrap();
+        assert_eq!(
+            slept.each_ref().map(written),
+            [true; 4],
+            "a write that works brings the others along"
+        );
+    }
+
+    #[test]
+    fn a_list_just_too_big_for_a_file_is_not_tried_again() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pHUGE");
+        let most_text = 32 * 1024 * 1024;
+        saved_lists::queue_save(HistorySave {
+            state: vec![1; most_text / 4 * 3 - 1].into(),
+            ..snapshot(&folder, "https://huge.example/")
+        });
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(history_queue().saved_by(soon).succeeded, "it is no failure");
+        assert!(!folder.join("TAB").exists());
+        assert!(
+            saved_lists::again(&folder.join("TAB")).is_some(),
+            "in memory"
+        );
+        assert!(history_queue().backlog().waiting.is_empty());
+    }
+
+    #[test]
+    fn a_list_a_clear_of_recent_data_kept_is_still_written() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let folder = history_folder("Default").unwrap();
+        let now = std::time::SystemTime::now();
+        let minutes = |count: u64| std::time::Duration::from_secs(count * 60);
+        refuse_history_worker(true);
+        saved_lists::queue_save(HistorySave {
+            saved: now - minutes(61),
+            ..snapshot(&folder, "https://slept.example/")
+        });
+        let cutoff = (now - minutes(60)).duration_since(std::time::UNIX_EPOCH);
+        clear_default(Some(cutoff.unwrap().as_secs_f64() * 1000.0));
+        refuse_history_worker(false);
+        let drained =
+            history_saved_by(std::time::Instant::now() + std::time::Duration::from_secs(5));
+        set_history_dir(None);
+        assert!(drained.succeeded);
+        assert!(folder.join("TAB").exists());
+    }
+
     fn own_history_queue() {
         OWN_HISTORY_QUEUE.with(|own| own.set(Some(Box::leak(Box::default()))));
     }
@@ -3845,6 +4003,7 @@ mod history_tests {
             ticket: 1,
             generation: history_generation(folder),
             epoch: None,
+            saved: std::time::SystemTime::now(),
         }
     }
 
@@ -4271,6 +4430,33 @@ mod history_tests {
             saved_lists::restorable_snapshot(&folder, &kept),
             "a kept snapshot still restores after the clear"
         );
+    }
+
+    #[test]
+    fn a_time_limited_clear_goes_by_when_a_list_was_saved_not_when_it_was_written() {
+        own_history_queue();
+        let dir = tempfile::tempdir().unwrap();
+        set_history_dir(Some(dir.path().to_path_buf()));
+        let folder = history_folder("Default").unwrap();
+        let minutes = |count: u64| std::time::Duration::from_secs(count * 60);
+        let now = std::time::SystemTime::now();
+        let tabs = [("before", now - minutes(61)), ("inside", now - minutes(59))];
+        for (name, saved) in tabs {
+            saved_lists::queue_save(HistorySave {
+                file: folder.join(text::hex_upper(name)),
+                saved,
+                ..snapshot(&folder, "https://slept.example/")
+            });
+        }
+        let soon = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(history_saved_by(soon()).succeeded, "both are written now");
+        let cutoff = (now - minutes(60)).duration_since(std::time::UNIX_EPOCH);
+        clear_default(Some(cutoff.unwrap().as_secs_f64() * 1000.0));
+        let drained = history_saved_by(soon());
+        set_history_dir(None);
+        assert!(drained.succeeded);
+        let left = tabs.map(|(name, _)| saved_history(&folder, &TabId::new(name)).is_some());
+        assert_eq!(left, [true, false], "only the list saved before the cutoff");
     }
 
     #[test]

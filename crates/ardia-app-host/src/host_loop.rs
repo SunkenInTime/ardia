@@ -22,6 +22,7 @@ use gpui_platform::{
 use serde_json::{Value, json};
 
 use super::native_notices::{self, notice_watch_ended, parse_notice};
+use super::page_placement::place_args;
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -55,6 +56,7 @@ thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
     static DISPLAY_DISPATCH: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
     static NOTICE_WATCH_DUE: Cell<bool> = const { Cell::new(false) };
+    static NOTICE_WATCH_RENEWING: Cell<bool> = const { Cell::new(false) };
     static NOTICE_TABLE: RefCell<Weak<TableLoop>> = const { RefCell::new(Weak::new()) };
 }
 
@@ -78,48 +80,15 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
         return;
     }
     if let Some(table) = NOTICE_TABLE.with_borrow(Weak::upgrade) {
+        native_notices::hold_the_rest_of_this_turn();
+        table.post_task(Duration::ZERO, Box::new(native_notices::start_a_turn));
         NOTICE_WATCH_DUE.set(true);
-        let rearm = Rc::downgrade(&table);
-        table.post_task(
-            Duration::ZERO,
-            Box::new(move || {
-                native_notices::deliver_held();
-                if let Some(table) = rearm.upgrade() {
-                    table.watch_for_due_notices();
-                }
-            }),
-        );
+        table.watch_for_due_notices();
     }
 }
 
 pub(crate) fn clipboard_write_args(text: &str) -> String {
     json!({ "op": "writeClipboardText", "text": text }).to_string()
-}
-
-pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> String {
-    let mut args = json!({
-        "view": view.to_string(),
-        "seq": seq.to_string(),
-        "x": placement.frame.origin.x,
-        "y": placement.frame.origin.y,
-        "width": placement.frame.size.width,
-        "height": placement.frame.size.height,
-        "clipX": placement.visible.origin.x - placement.frame.origin.x,
-        "clipY": placement.visible.origin.y - placement.frame.origin.y,
-        "clipWidth": placement.visible.size.width,
-        "clipHeight": placement.visible.size.height,
-        "scale": placement.scale,
-    });
-    let radii = placement.radii;
-    if radii != gpui::Corners::default() {
-        args["radii"] = json!([
-            radii.top_left,
-            radii.top_right,
-            radii.bottom_right,
-            radii.bottom_left
-        ]);
-    }
-    args.to_string()
 }
 
 static DISPLAY_DISPATCH_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
@@ -385,9 +354,13 @@ impl TableLoop {
     }
 
     fn watch_for_due_notices(&self) {
+        if NOTICE_WATCH_RENEWING.replace(true) {
+            return;
+        }
         while NOTICE_WATCH_DUE.replace(false) {
             self.ask_for_native_notice();
         }
+        NOTICE_WATCH_RENEWING.set(false);
     }
 
     fn ask_for_native_notice(&self) {
@@ -570,13 +543,20 @@ impl HostLoop for TableLoop {
         self.call_host("keyboard.claim", &args.to_string(), 0, ignore_reply);
     }
 
-    fn place_native_view(&self, window: u64, view: u64, placement: NativeViewFrame, seq: u64) {
+    fn place_native_view(
+        &self,
+        window: u64,
+        view: u64,
+        placement: NativeViewFrame,
+        seq: u64,
+        shown_now: bool,
+    ) {
         if window == 0 || view == 0 || self.wayland_display.is_none() {
             return;
         }
         self.call_host(
             "page.place",
-            &place_args(view, &placement, seq),
+            &place_args(view, &placement, seq, shown_now),
             window,
             ignore_reply,
         );
@@ -742,51 +722,6 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_placed_with_its_frame_and_a_clip_relative_to_that_frame() {
-        let placement = NativeViewFrame {
-            frame: gpui::Bounds {
-                origin: gpui::point(10, 20),
-                size: gpui::size(800, 600),
-            },
-            visible: gpui::Bounds {
-                origin: gpui::point(110, 20),
-                size: gpui::size(300, 600),
-            },
-            scale: 1.5,
-            radii: gpui::Corners::default(),
-        };
-        let args: Value = serde_json::from_str(&place_args(77, &placement, 12)).unwrap();
-        assert_eq!(args["view"], "77");
-        assert_eq!(args["seq"], "12");
-        assert_eq!(
-            [&args["x"], &args["y"], &args["width"], &args["height"]],
-            [&json!(10), &json!(20), &json!(800), &json!(600)]
-        );
-        assert_eq!(
-            [
-                &args["clipX"],
-                &args["clipY"],
-                &args["clipWidth"],
-                &args["clipHeight"]
-            ],
-            [&json!(100), &json!(0), &json!(300), &json!(600)]
-        );
-        assert_eq!(args["scale"], 1.5);
-        assert!(args.get("radii").is_none(), "a square view says nothing");
-        let popup = NativeViewFrame {
-            radii: gpui::Corners {
-                top_left: 12.0,
-                top_right: 11.0,
-                bottom_right: 10.0,
-                bottom_left: 9.0,
-            },
-            ..placement
-        };
-        let args: Value = serde_json::from_str(&place_args(77, &popup, 13)).unwrap();
-        assert_eq!(args["radii"], json!([12.0, 11.0, 10.0, 9.0]));
-    }
-
-    #[test]
     fn a_wayland_dispatch_runs_only_on_the_thread_that_installed_it() {
         remember_display_dispatch_thread(true);
         assert!(display_dispatch_belongs_here());
@@ -880,6 +815,7 @@ mod tests {
         ENGINE.take();
         native_notices::stop_listening();
         NOTICE_WATCH_DUE.set(false);
+        NOTICE_WATCH_RENEWING.set(false);
         REGISTRY.with_borrow_mut(|registry| registry.tasks.clear());
         let table = Rc::new(TableLoop {
             post_task: engine_post,
@@ -909,18 +845,14 @@ mod tests {
         }));
         let mut page = Some(0);
         let mut opened = 0;
-        let send = |notice: &str| {
-            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
-            deliver_notice();
-        };
         for step in steps {
             match step {
                 Step::PageCommits if page.is_some() => {
-                    send(r#"{"page":"9","event":"committed","seq":"1"}"#);
+                    engine_notes(r#"{"page":"9","event":"committed","seq":"1"}"#);
                 }
                 Step::PageCloses if page.is_some() => {
                     page = None;
-                    send(r#"{"page":"9","event":"gone"}"#);
+                    engine_notes(r#"{"page":"9","event":"gone"}"#);
                 }
                 Step::PageOpensAtTheSameAddress if page.is_none() => {
                     opened += 1;
@@ -959,24 +891,101 @@ mod tests {
         fake_table();
     }
 
-    #[test]
-    fn a_focus_that_arrives_while_a_frame_draws_reaches_gpui_after_it_and_in_order() {
-        let table = fake_table();
+    fn engine_notes(notice: &str) {
+        ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
+        deliver_notice();
+    }
+
+    fn hear_everything(table: &TableLoop) -> Rc<RefCell<Vec<NativeViewNotice>>> {
         let heard: Rc<RefCell<Vec<NativeViewNotice>>> = Rc::default();
         table.watch_native_views(Box::new({
             let heard = heard.clone();
             move |notice| heard.borrow_mut().push(notice)
         }));
-        let queue = |notice: &str| {
-            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
-        };
-        queue(r#"{"page":"9","event":"committed","seq":"1"}"#);
-        deliver_notice();
+        heard
+    }
+
+    #[test]
+    fn a_pointer_lock_is_heard_before_the_engine_goes_on_whatever_came_just_before() {
+        const BEFORE: [&str; 6] = [
+            r#"{"page":"9","event":"committed","seq":"1"}"#,
+            r#"{"page":"9","event":"focused"}"#,
+            r#"{"page":"8","event":"gone"}"#,
+            r#"{"page":"9","event":"pointer_unlocked"}"#,
+            r#"{"page":"9","event":"unknown"}"#,
+            "a frame draws",
+        ];
+        const LENGTH: u32 = 4;
+        for sequence in 0..BEFORE.len().pow(LENGTH) {
+            let table = fake_table();
+            let heard = hear_everything(&table);
+            for at in 0..LENGTH {
+                match BEFORE[sequence / BEFORE.len().pow(at) % BEFORE.len()] {
+                    "a frame draws" => table.settle_native_view_notices(),
+                    notice => engine_notes(notice),
+                }
+            }
+            engine_notes(r#"{"page":"9","event":"pointer_locked"}"#);
+            assert_eq!(
+                heard.borrow().last(),
+                Some(&NativeViewNotice::PointerLock(9, true)),
+                "the engine asks the compositor for the lock as soon as this returns: {sequence}"
+            );
+            assert!(
+                ENGINE.with_borrow(|engine| engine.watch.is_some() && engine.notices.is_empty()),
+                "no notice waits in the engine: {sequence}"
+            );
+        }
+        fake_table();
+    }
+
+    #[test]
+    fn a_second_commit_in_one_turn_still_waits_for_the_next() {
+        let table = fake_table();
+        ENGINE.with_borrow_mut(|engine| {
+            for seq in 1..=3 {
+                engine.notices.push_back(format!(
+                    r#"{{"page":"9","event":"committed","seq":"{seq}"}}"#
+                ));
+            }
+        });
+        let heard = hear_everything(&table);
+        assert_eq!(*heard.borrow(), vec![NativeViewNotice::Committed(9, 1)]);
+        run_tasks();
+        assert_eq!(
+            *heard.borrow(),
+            vec![
+                NativeViewNotice::Committed(9, 1),
+                NativeViewNotice::Committed(9, 2),
+                NativeViewNotice::Committed(9, 3),
+            ]
+        );
+        engine_notes(r#"{"page":"9","event":"committed","seq":"4"}"#);
+        assert_eq!(
+            heard.borrow().last(),
+            Some(&NativeViewNotice::Committed(9, 4)),
+            "the first one of a turn is told at once"
+        );
+    }
+
+    #[test]
+    fn a_focus_that_arrives_while_a_frame_draws_reaches_gpui_after_it_and_in_order() {
+        let table = fake_table();
+        let heard = hear_everything(&table);
+        engine_notes(r#"{"page":"9","event":"committed","seq":"1"}"#);
+        run_tasks();
         heard.borrow_mut().clear();
-        queue(r#"{"page":"8","event":"focused"}"#);
-        queue(r#"{"page":"7","event":"focused"}"#);
-        queue(r#"{"page":"8","event":"gone"}"#);
-        queue(r#"{"page":"7","event":"committed","seq":"2"}"#);
+        ENGINE.with_borrow_mut(|engine| {
+            for notice in [
+                r#"{"page":"8","event":"focused"}"#,
+                r#"{"page":"7","event":"focused"}"#,
+                r#"{"page":"8","event":"gone"}"#,
+                r#"{"page":"7","event":"committed","seq":"2"}"#,
+            ] {
+                engine.notices.push_back(notice.to_owned());
+            }
+        });
+        NOTICE_WATCH_DUE.set(true);
         table.settle_native_view_notices();
         assert_eq!(*heard.borrow(), vec![NativeViewNotice::Gone(8)]);
         run_tasks();
@@ -999,21 +1008,12 @@ mod tests {
             move |notice| {
                 heard.borrow_mut().push(notice);
                 if matches!(notice, NativeViewNotice::Focused(7)) {
-                    ENGINE.with_borrow_mut(|engine| {
-                        engine
-                            .notices
-                            .push_back(r#"{"page":"7","event":"gone"}"#.to_owned());
-                    });
-                    deliver_notice();
+                    engine_notes(r#"{"page":"7","event":"gone"}"#);
                 }
             }
         }));
-        let queue = |notice: &str| {
-            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
-        };
-        queue(r#"{"page":"9","event":"committed","seq":"1"}"#);
-        deliver_notice();
-        queue(r#"{"page":"7","event":"focused"}"#);
+        engine_notes(r#"{"page":"9","event":"committed","seq":"1"}"#);
+        engine_notes(r#"{"page":"7","event":"focused"}"#);
         table.settle_native_view_notices();
         heard.borrow_mut().clear();
         native_notices::deliver_held();

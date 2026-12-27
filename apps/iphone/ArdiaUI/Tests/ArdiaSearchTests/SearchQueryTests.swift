@@ -26,6 +26,18 @@ struct SearchQueryTests {
     )
   }
 
+  @Test func `a long address keeps its end when its host is shown in letters`() {
+    let start = "https://" + String(repeating: "å", count: 50) + ".dk/?q="
+    let address = start + String(repeating: "x", count: SearchInput.longestQuery - start.utf16.count)
+    #expect(address.utf8.count > SearchInput.longestQuery)
+    let query = makeQuery()
+    query.update(address)
+    #expect(query.text == address)
+    #expect(SearchInput.typed(address) == address)
+    query.update(address + "y")
+    #expect(query.text == address)
+  }
+
   @Test func `typing quickly asks the core once, for the last text`() async {
     let omnibox = FakeOmnibox(remote: false)
     let query = makeQuery(omnibox: omnibox)

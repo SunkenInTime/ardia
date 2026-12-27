@@ -125,8 +125,8 @@ pub fn open_browser_window(
         state.settings.window_buttons,
     ));
     if window::saved_frame::APP_SAVES_FRAMES {
-        let first = target.first_opening;
-        if let Some(aside) = window::saved_frame::restore(&mut options, &browser, first, cx) {
+        let opening = target.opening;
+        if let Some(aside) = window::saved_frame::restore(&mut options, &browser, opening, cx) {
             window::saved_frame::note(&host, &browser.id, (aside, false));
         }
     }

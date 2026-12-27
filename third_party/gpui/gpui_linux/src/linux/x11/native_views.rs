@@ -23,6 +23,10 @@ use x11rb::{
 
 use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step};
 
+mod first_frame;
+
+use first_frame::{Change, FirstFrame, covers_a_page_below};
+
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 
@@ -439,6 +443,8 @@ struct AttachedView {
     view_shaped: bool,
     background: PageBackground,
     opaque_host: bool,
+    watches_frames: bool,
+    first_frame: FirstFrame,
     host_pixel: u32,
     radii: Corners<Pixels>,
     applied_shape: ContainerShape,
@@ -505,7 +511,10 @@ pub(crate) struct X11NativeViews {
     window: xproto::Window,
     focus_moved: xproto::Atom,
     moved_to: Cell<Option<xproto::Window>>,
+    asked_for: Cell<Option<NativeViewId>>,
     shapes: bool,
+    damage: Cell<Option<bool>>,
+    change_began_at: Cell<u16>,
     window_shape: Cell<Option<WindowShape>>,
     scale: Cell<f32>,
     views: RefCell<Vec<AttachedView>>,
@@ -564,7 +573,10 @@ impl X11NativeViews {
             window,
             focus_moved,
             moved_to: Cell::new(None),
+            asked_for: Cell::new(None),
             shapes,
+            damage: Cell::new(None),
+            change_began_at: Cell::new(0),
             window_shape: Cell::default(),
             scale: Cell::new(1.),
             views: RefCell::default(),
@@ -746,6 +758,7 @@ impl X11NativeViews {
             return None;
         }
         let view_shaped = self.watch_shape(view);
+        let watches_frames = opaque_host && self.shapes && self.reports_damage();
         self.views.borrow_mut().push(AttachedView {
             id,
             view,
@@ -756,6 +769,8 @@ impl X11NativeViews {
             view_shaped,
             background: PageBackground::Fills,
             opaque_host,
+            watches_frames,
+            first_frame: FirstFrame::Hidden,
             host_pixel: OPAQUE_HOST_UNSET_PIXEL,
             radii: Corners::default(),
             applied_shape: ContainerShape::default(),
@@ -786,8 +801,10 @@ impl X11NativeViews {
             return;
         };
         attached.view_shaped = shaped;
+        self.change_begins();
         self.apply_container_shape(attached, true);
         self.settle_background(attached);
+        self.first_frame_changes(attached, Change::Reshaped);
         self.xcb.flush().log_err();
     }
 
@@ -800,7 +817,9 @@ impl X11NativeViews {
             return;
         }
         attached.radii = radii;
+        self.change_begins();
         if self.apply_container_shape(attached, false) {
+            self.first_frame_changes(attached, Change::Reshaped);
             self.xcb.flush().log_err();
         }
     }
@@ -881,6 +900,9 @@ impl X11NativeViews {
         self.window_mapped.set(mapped);
         for attached in self.views.borrow_mut().iter_mut() {
             self.settle_background(attached);
+            if attached.first_frame.keeps_page_below() {
+                self.set_backgrounds(attached);
+            }
         }
         self.xcb.flush().log_err();
     }
@@ -894,14 +916,7 @@ impl X11NativeViews {
             return;
         };
         attached.background = background;
-        let attributes = xproto::ChangeWindowAttributesAux::new();
-        let attributes = match background {
-            PageBackground::Fills => attributes.background_pixel(CHROMIUM_PAGE_PIXEL),
-            PageBackground::KeepsPicture => attributes.background_pixmap(x11rb::NONE),
-        };
-        self.xcb
-            .change_window_attributes(attached.view, &attributes)
-            .log_err();
+        self.set_page_background(attached);
     }
 
     fn copy_shape(&self, from: xproto::Window, to: xproto::Window, (x, y): (i16, i16)) {
@@ -988,12 +1003,16 @@ impl X11NativeViews {
             return false;
         }
         attached.host_pixel = pixel;
-        self.xcb
-            .change_window_attributes(
-                attached.container,
-                &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
-            )
-            .log_err();
+        if attached.watches_frames {
+            self.set_backgrounds(attached);
+        } else {
+            self.xcb
+                .change_window_attributes(
+                    attached.container,
+                    &xproto::ChangeWindowAttributesAux::new().background_pixel(pixel),
+                )
+                .log_err();
+        }
         self.xcb
             .clear_area(false, attached.container, 0, 0, 0, 0)
             .log_err();
@@ -1101,6 +1120,7 @@ impl X11NativeViews {
     }
 
     fn release(&self, mut attached: AttachedView) {
+        self.first_frame_changes(&mut attached, Change::Gone);
         attached.placement = None;
         self.settle_background(&mut attached);
         let released = !attached.view_alive || self.return_view(&attached);
@@ -1180,6 +1200,7 @@ impl X11NativeViews {
             if attached.view == view && attached.view_alive {
                 attached.view_alive = false;
                 attached.placement = None;
+                self.first_frame_changes(attached, Change::Gone);
                 self.xcb.unmap_window(attached.container).log_err();
             }
         }
@@ -1338,29 +1359,40 @@ impl X11NativeViews {
                 placements.push((native_view.id, placement, native_view.background));
             }
         }
+        self.change_begins();
+        let mut placed = Vec::new();
         let mut changed = false;
         let mut repainted = false;
         let mut input_changed = false;
         {
             let mut views = self.views.borrow_mut();
-            for attached in views.iter_mut() {
-                let shown = placements
-                    .iter()
-                    .find(|(id, _, _)| *id == attached.id)
-                    .filter(|_| attached.view_alive);
-                let placement = shown.map(|(_, placement, _)| *placement);
-                if let Some((_, _, background)) = shown {
-                    repainted |= self.paint_host_background(attached, *background);
+            for attached in views.iter_mut().filter(|attached| attached.view_alive) {
+                let Some(at) = placements.iter().position(|(id, _, _)| *id == attached.id) else {
+                    continue;
+                };
+                let (_, placement, background) = placements[at];
+                let covers_a_page =
+                    covers_a_page_below(placement, placements[..at].iter().map(|below| below.1));
+                if attached.placement.is_none() {
+                    self.first_frame_changes(attached, Change::Shown { covers_a_page });
                 }
-                if attached.placement != placement {
-                    attached.placement = placement;
+                repainted |= self.paint_host_background(attached, background);
+                if attached.placement != Some(placement) {
+                    attached.placement = Some(placement);
+                    input_changed |= self.apply_host_input(attached);
+                    input_changed |= self.apply_click_catch(attached);
                     self.apply_placement(attached);
+                    placed.push(attached.id);
                     changed = true;
-                } else if rescaled {
-                    changed |= self.apply_container_shape(attached, false);
+                } else if rescaled && self.apply_container_shape(attached, false) {
+                    self.first_frame_changes(attached, Change::Reshaped);
+                    changed = true;
                 }
-                input_changed |= self.apply_host_input(attached);
-                input_changed |= self.apply_click_catch(attached);
+                if attached.first_frame.keeps_page_below() && !covers_a_page {
+                    self.first_frame_changes(attached, Change::Uncovered);
+                    placed.push(attached.id);
+                    repainted = true;
+                }
             }
         }
         if *self.stacked.borrow() != shown_order {
@@ -1376,6 +1408,19 @@ impl X11NativeViews {
             }
             *self.stacked.borrow_mut() = shown_order;
             changed = true;
+        }
+        for attached in self.views.borrow_mut().iter_mut() {
+            let shown = placements.iter().any(|(id, _, _)| *id == attached.id);
+            if placed.contains(&attached.id) {
+                self.first_frame_changes(attached, Change::Placed);
+            } else if attached.placement.is_some() && !shown {
+                attached.placement = None;
+                self.apply_placement(attached);
+                self.first_frame_changes(attached, Change::Gone);
+                changed = true;
+            }
+            input_changed |= self.apply_host_input(attached);
+            input_changed |= self.apply_click_catch(attached);
         }
         if changed {
             if let Some(focused) = self.focused.get() {
@@ -1465,6 +1510,7 @@ impl X11NativeViews {
             .set_input_focus(xproto::InputFocus::PARENT, target, time)
             .log_err();
         self.moved_to.set(Some(target));
+        self.asked_for.set(None);
         self.tell_window_manager_focus_moved();
     }
 
@@ -1492,6 +1538,7 @@ impl X11NativeViews {
             .map(|attached| attached.view);
         if let Some(view) = target {
             self.move_focus(view, time);
+            self.asked_for.set(Some(id));
         }
         target.is_some()
     }
@@ -1505,6 +1552,7 @@ impl X11NativeViews {
 
     pub(crate) fn window_lost_focus(&self) {
         self.moved_to.set(None);
+        self.asked_for.set(None);
         self.view_may_return.set(true);
         self.step(Cause::FocusLost);
     }
@@ -1760,6 +1808,10 @@ impl X11NativeViews {
     }
 
     pub(crate) fn view_focused(&self, id: NativeViewId) {
+        let answers_us = self.asked_for.get() == Some(id);
+        if answers_us {
+            self.asked_for.set(None);
+        }
         let still_focused = self
             .container_of(id)
             .is_some_and(|container| self.input_focus_ancestors().contains(&container));
@@ -1768,7 +1820,9 @@ impl X11NativeViews {
                 self.tell_window_manager_focus_moved();
             }
             self.note_view_with_keys(Some(id));
-            self.notify_focused(id);
+            if !answers_us {
+                self.notify_focused(id);
+            }
         }
     }
 

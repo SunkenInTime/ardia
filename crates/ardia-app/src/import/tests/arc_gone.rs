@@ -220,7 +220,7 @@ fn tabs_that_fail_to_land_are_reported_and_a_retry_adds_each_once() {
     };
     assert!(!expected.is_empty());
     let app = lands();
-    app.bridge.lock().import_batches_refused = 1;
+    app.bridge.lock().import_batches_refused = usize::MAX;
     left.import(&app, &plan);
     for kind in ["tabs", "spaces", "pinnedTabs"] {
         let state = stage(&app, kind).state;
@@ -229,6 +229,7 @@ fn tabs_that_fail_to_land_are_reported_and_a_retry_adds_each_once() {
             "{kind} is {state:?}"
         );
     }
+    app.bridge.lock().import_batches_refused = 0;
     assert!(pages(&app).len() < expected.len());
     let notes = app.import_progress().unwrap().notes.join(" ");
     assert!(notes.contains("couldn't be added"), "{notes}");

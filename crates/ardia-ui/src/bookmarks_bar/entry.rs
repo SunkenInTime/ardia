@@ -18,3 +18,8 @@ pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> A
         })
         .into_any_element()
 }
+
+pub(super) fn search_template(ctx: &BarCtx) -> String {
+    let state = ctx.host.store().snapshot();
+    state.default_search_engine(&ctx.profile).url
+}

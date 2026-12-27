@@ -108,6 +108,8 @@ Environment:
   ARDIA_ENGINE_CACHE   Where prebuilt engines are kept, one folder per key (<key:12>-mac-x64 for Intel)
                        (default: ~/Library/Caches/ardia-engines)
   ARDIA_STRICT_ENGINE  1 for --strict-engine
+  ARDIACORE_ALLOW_PUBLIC_MISMATCH
+                       1 bundles an engine built with another ArdiaCore.h anyway (engine work only)
   ARDIA_ENGINE_GH_DEADLINE
                        Seconds the gh fallback may take to download the engine after curl fails (default 1800)
 
@@ -118,6 +120,12 @@ SHA-256 and kept in ARDIA_ENGINE_CACHE/<key:12>. When no engine is published for
 downloaded, a debug dev build bundles the newest complete engine in ARDIA_ENGINE_CACHE for its CPU instead,
 warns which key it asked for and which it used, and records ArdiaEngineMatch "nearest"; a release, CI or
 --strict-engine build fails.
+
+A dev build takes only an engine built with the same ArdiaCore.h as the app, because the app crashes when an
+engine makes a call it doesn't have. The header is read from the engine's own commit or release tag, here or on
+GitHub, and kept beside it in ARDIA_ENGINE_CACHE. Cached engines with another header are skipped, and the build fails when none
+is left, or when the engine it was told to use (--engine-commit, or a downloaded one passed with --framework)
+has another one.
 
 Run it hidden, without taking focus:
   open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-scratch <out>/Ardia.app
@@ -308,6 +316,8 @@ engine_cache="${ARDIA_ENGINE_CACHE:-$HOME/Library/Caches/ardia-engines}"
 engine_cache_suffix="$(engine_cpu_suffix "$engine_cpu")"
 prebuilt_repo="${ARDIACORE_PREBUILT_REPO:-ardia-browser/ardia}"
 prebuilt_table="packages/ardiacore/$(mac_engine_table "${arch:-arm64}")"
+public_header="engine/ardiacore/src/ardia/core/public/ArdiaCore.h"
+app_header="${ARDIACORE_HEADER_DIR:-$repo/${public_header%/*}}/ArdiaCore.h"
 
 prebuilt_row() {
   local key="$1" row=""
@@ -398,25 +408,103 @@ engine_strict() {
   [[ -n "${CI:-}" && "${CI}" != false && "${CI}" != 0 ]]
 }
 
-newest_cached_engine() {
-  local dir name newest=""
-  for dir in "$engine_cache"/*; do
+fetch_engine_header() {
+  local dir="$1" ref="$2" partial
+  [[ -n "$ref" ]] || return 1
+  partial="$(mktemp "$dir/.header.XXXXXX")" || return 1
+  if git -C "$repo" show "$ref:$public_header" >"$partial" 2>/dev/null || curl -fsSL --retry 2 --connect-timeout 5 --max-time 20 -o "$partial" \
+    "https://raw.githubusercontent.com/$prebuilt_repo/$ref/$public_header"; then
+    mv -f "$partial" "$dir/ArdiaCore.h" && return 0
+  fi
+  rm -f "$partial"
+  return 1
+}
+
+engine_header_verdict() {
+  local dir="$1" ref="$2" scratch="" verdict=1
+  if [[ ! -s "$dir/ArdiaCore.h" ]]; then
+    if [[ $dry -eq 1 || "$dir" != "$engine_cache"/* || ! -w "$dir" ]]; then
+      scratch="$(mktemp -d "${TMPDIR:-/tmp}/engine-header.XXXXXX")" || return 2
+      dir="$scratch"
+    fi
+    fetch_engine_header "$dir" "$ref" || verdict=2
+  fi
+  if [[ $verdict -eq 1 ]] && cmp -s "$dir/ArdiaCore.h" "$app_header"; then verdict=0; fi
+  [[ -z "$scratch" ]] || rm -rf "$scratch"
+  return "$verdict"
+}
+
+engine_ref() {
+  local dir="$1" ref=""
+  if [[ -s "$dir/.complete" ]]; then
+    ref="$(awk '{ print $2; exit }' "$dir/.complete")"
+  elif [[ -s "$dir/engine-match" ]]; then
+    ref="$(sed -n '1s/^.* source=\([0-9a-f]\{40\}\).*$/\1/p' "$dir/engine-match")"
+    [[ -n "$ref" ]] || ref="$(sed -n -e '1s/^.* version=\(engine-[0-9a-f]*\) .*$/\1/p' -e '1s/^.* version=\([0-9][^ ]*\) .*$/v\1/p' "$dir/engine-match")"
+  elif [[ -s "$dir/ci-engine.json" ]]; then
+    ref="$(sed -n 's/^.*"head": *"\([0-9a-f]\{40\}\)".*$/\1/p' "$dir/ci-engine.json")"
+  fi
+  printf '%s' "$ref"
+}
+
+engine_was_downloaded() {
+  [[ -n "$1" && ( -e "$1/.complete" || -e "$1/engine-match" || -e "$1/ci-engine.json" ) ]]
+}
+
+header_problem() {
+  if [[ "$1" -eq 1 ]]; then
+    printf 'was built with another ArdiaCore.h than %s' "$app_header"
+  else
+    printf "can't be checked against %s: neither git nor GitHub has the ArdiaCore.h it was built with" "$app_header"
+  fi
+}
+
+header_advice="The app crashes when an engine makes a call it doesn't have. Build the engine and pass --local-engine, \
+pass --framework <path> (scripts/engine/fetch-ci-engine.sh downloads one Engine CI built), or check out a commit with a published engine. \
+ARDIACORE_ALLOW_PUBLIC_MISMATCH=1 bundles it anyway"
+
+require_engine_header() {
+  local dir="$1" ref="$2" shown="$3" verdict=0
+  engine_header_verdict "$dir" "$ref" || verdict=$?
+  [[ $verdict -ne 0 ]] || return 0
+  [[ "${ARDIACORE_ALLOW_PUBLIC_MISMATCH:-}" == 1 ]] || fail "the engine $shown $(header_problem "$verdict"). $header_advice"
+  printf 'build-gpui-macos: WARNING: the engine %s %s (bundling it anyway: ARDIACORE_ALLOW_PUBLIC_MISMATCH=1)\n' "$shown" "$(header_problem "$verdict")" >&2
+}
+
+cached_engines() {
+  local mark dir name
+  while IFS= read -r mark; do
+    dir="${mark%/.complete}"
     name="${dir##*/}"
     [[ "${name:0:12}" =~ ^[0-9a-f]{12}$ && "${name:12}" == "$engine_cache_suffix" ]] || continue
     [[ -f "$dir/.complete" && -x "$dir/$framework_name/Chromium Framework" ]] || continue
     [[ "$(awk '{ print $1; exit }' "$dir/.complete")" == "${name:0:12}"* ]] || continue
-    if [[ -z "$newest" || "$dir/.complete" -nt "$newest/.complete" ]]; then
-      newest="$dir"
+    printf '%s\n' "$dir"
+  done < <(ls -1t "$engine_cache"/*/.complete 2>/dev/null)
+}
+
+cached_engine() {
+  local dir key tag verdict engines
+  engines="$(cached_engines)"
+  [[ -n "$engines" ]] || fail "no engine is cached in $engine_cache to fall back to; pass --framework <path> or --local-engine"
+  while IFS= read -r dir; do
+    read -r key tag <"$dir/.complete"
+    verdict=0
+    engine_header_verdict "$dir" "$tag" || verdict=$?
+    if [[ $verdict -ne 0 ]]; then
+      printf 'build-gpui-macos: the cached engine %s (%s) %s\n' "${key:0:12}" "$tag" "$(header_problem "$verdict")" >&2
+      [[ "${ARDIACORE_ALLOW_PUBLIC_MISMATCH:-}" == 1 ]] || continue
     fi
-  done
-  [[ -n "$newest" ]] || return 1
-  printf '%s' "$newest"
+    printf '%s' "$dir"
+    return 0
+  done <<<"$engines"
+  fail "no engine cached in $engine_cache fits this app. $header_advice"
 }
 
 prebuilt_match() {
   local picked head line
   local -a pathspecs=()
-  picked="$("$repo/engine/engine-key.sh" --platform macos "$engine_commit" 2>/dev/null)" || { printf 'unknown'; return; }
+  picked="$("$repo/engine/engine-key.sh" --platform macos "$engine_source" 2>/dev/null)" || { printf 'unknown'; return; }
   head="$("$repo/engine/engine-key.sh" --platform macos HEAD 2>/dev/null)" || { printf 'unknown'; return; }
   while IFS= read -r line; do
     [[ -n "$line" ]] && pathspecs+=("$line")
@@ -436,6 +524,7 @@ newest_published_key() {
 engine_match=""
 if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
   engine_match="local"
+  given_framework="$framework"
   if [[ -z "$framework" ]]; then
     if [[ $local_engine -eq 1 ]]; then
       framework="$default_framework"
@@ -443,7 +532,8 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
       keyed_by_table=0
       if [[ "$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)" -ef "$repo" ]]; then
         [[ -x "$repo/engine/engine-key.sh" ]] || fail "engine/engine-key.sh is missing; pass --framework or --local-engine"
-        engine_key="$("$repo/engine/engine-key.sh" --platform macos "$engine_commit" 2>/dev/null)" \
+        engine_source="$(git -C "$repo" rev-parse -q --verify "$engine_commit^{commit}" 2>/dev/null)" || engine_source="$engine_commit"
+        engine_key="$("$repo/engine/engine-key.sh" --platform macos "$engine_source" 2>/dev/null)" \
           || fail "couldn't compute the engine key of $engine_commit; pass --engine-commit, --framework or --local-engine"
       else
         engine_strict && fail "$repo has no .git, so its engine key can't be computed and a release, CI or --strict-engine build can't pick its engine; pass --framework <path>"
@@ -458,11 +548,15 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
         elif [[ $print_framework -eq 0 ]]; then
           engine_match="$(prebuilt_match)"
         fi
+        if ! engine_strict && [[ -d "${framework%/*}" ]]; then
+          source_ref="$(engine_ref "${framework%/*}")"
+          [[ $keyed_by_table -eq 1 || "$source_ref" != "engine-${engine_key:0:12}" ]] || source_ref="$engine_source"
+          require_engine_header "${framework%/*}" "$source_ref" "${engine_key:0:12}"
+        fi
       elif engine_strict; then
         fail "a release, CI or --strict-engine build bundles only the engine for its own key ${engine_key:0:12}, never a cached one"
       else
-        cached="$(newest_cached_engine)" \
-          || fail "no engine is cached in $engine_cache to fall back to; pass --framework <path> or --local-engine"
+        cached="$(cached_engine)" || exit 1
         framework="$cached/$framework_name"
         engine_match="nearest"
         if [[ $keyed_by_table -eq 1 ]]; then
@@ -479,6 +573,12 @@ if [[ $bundle_framework -eq 1 || $print_framework -eq 1 ]]; then
   [[ "$framework" == /* ]] || framework="$PWD/$framework"
   if [[ -d "$framework" ]]; then
     framework="$(cd "$framework" && pwd)"
+  fi
+  if [[ -n "$given_framework" ]] && ! engine_strict; then
+    engine_dir="$(cd "$framework" 2>/dev/null && cd -P .. && pwd || true)"
+    if engine_was_downloaded "$engine_dir"; then
+      require_engine_header "$engine_dir" "$(engine_ref "$engine_dir")" "$framework"
+    fi
   fi
   if [[ ! -x "$framework/Chromium Framework" ]]; then
     if [[ $dry -eq 1 ]]; then

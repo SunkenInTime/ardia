@@ -75,6 +75,16 @@ impl DisplaySources for X11Sources {
     }
 }
 
+pub(crate) fn process_in_front() -> Option<u32> {
+    if crate::boot::native_wayland_host() {
+        return None;
+    }
+    let display = Display::open()?;
+    let active = display.atom("_NET_ACTIVE_WINDOW")?;
+    let window = display.number(display.root, active, AtomEnum::WINDOW)?;
+    display.number(window, display.atom("_NET_WM_PID")?, AtomEnum::CARDINAL)
+}
+
 struct Monitor {
     number: u32,
     name: String,
@@ -124,6 +134,16 @@ impl Display {
             .trim_end_matches('\0')
             .to_owned();
         (!text.is_empty()).then_some(text)
+    }
+
+    fn number(&self, window: Window, property: u32, kind: AtomEnum) -> Option<u32> {
+        self.conn
+            .get_property(false, window, property, kind, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .next()
     }
 
     fn monitors(&self) -> Vec<Monitor> {
@@ -236,16 +256,9 @@ impl Display {
         if title.is_empty() && app.is_empty() {
             return None;
         }
-        let pid = net_pid.and_then(|atom| {
-            self.conn
-                .get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1)
-                .ok()?
-                .reply()
-                .ok()?
-                .value32()?
-                .next()
-                .and_then(|pid| i32::try_from(pid).ok())
-        });
+        let pid = net_pid
+            .and_then(|atom| self.number(window, atom, AtomEnum::CARDINAL))
+            .and_then(|pid| i32::try_from(pid).ok());
         Some(DisplaySource {
             id: format!("window:{window}:0"),
             kind: SourceKind::Window,

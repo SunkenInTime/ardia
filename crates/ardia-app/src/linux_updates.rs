@@ -1,9 +1,9 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_crypto::RustCrypto;
 use ardia_ui::host::UpdateChannel;
@@ -20,6 +20,7 @@ use crate::linux_update_kind::{
     RpmRepositories, folder_name, is_folder_name,
 };
 use crate::net::Transport;
+use crate::platform::spawn_answer::{Keeps, answer};
 use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 use crate::windows_updates::{Failure, RELEASE_FEED, fetch_capped};
 
@@ -49,7 +50,7 @@ pub const HELPER_REASONS: [&str; 10] = [
     "timeout",
 ];
 const DISCARDING_REASONS: [&str; 4] = ["signature", "checksum", "manifest", "notNewer"];
-const MAX_HELPER_OUTPUT: u64 = 4096;
+const MAX_HELPER_OUTPUT: usize = 4096;
 const MAX_REPOSITORY_FILE_BYTES: u64 = 64 * 1024;
 const PARTIAL_SUFFIX: &str = ".partial";
 
@@ -369,78 +370,25 @@ pub struct HelperRun {
 }
 
 pub fn run_helper(command: &mut Command, deadline: Duration) -> HelperRun {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let Ok(mut child) = crate::spawn::spawn(command) else {
+    let deadline = Instant::now() + deadline;
+    let keeps = Keeps {
+        stdout: Some(MAX_HELPER_OUTPUT),
+        stderr: None,
+        stops_children: false,
+    };
+    let Ok(answer) = answer(command, keeps, || Instant::now() >= deadline) else {
         return HelperRun::default();
     };
-    let reader = child.stdout.take().map(|stdout| {
-        let carried = crate::counted::carried();
-        std::thread::spawn(move || {
-            let _counting = carried.enter();
-            let mut stdout = stdout;
-            let mut kept = String::new();
-            let _ = (&mut stdout)
-                .take(MAX_HELPER_OUTPUT)
-                .read_to_string(&mut kept);
-            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
-            kept
-        })
-    });
-    let pid = child.id() as libc::pid_t;
-    let (exited_tx, exited) = std::sync::mpsc::channel();
-    let carried = crate::counted::carried();
-    std::thread::spawn(move || {
-        let _counting = carried.enter();
-        wait_without_reaping(pid);
-        exited_tx.send(()).ok();
-    });
-    let exit = exited
-        .recv_timeout(deadline)
-        .ok()
-        .and_then(|()| child.wait().ok());
-    let (exit, timed_out) = match exit {
-        Some(status) => (Some(status), false),
-        None if child.kill().is_ok() => {
-            let _ = child.wait();
-            (None, true)
-        }
-        None => (child.wait().ok(), false),
-    };
-    let output = reader
-        .filter(|_| !timed_out)
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
     HelperRun {
         launched: true,
-        timed_out,
-        exit: exit.and_then(|status| status.code()),
-        last_line: output
-            .lines()
-            .rev()
-            .find(|line| !line.is_empty())
-            .unwrap_or("")
+        timed_out: answer.is_none(),
+        exit: answer.as_ref().and_then(|answer| answer.status.code()),
+        last_line: answer
+            .as_ref()
+            .and_then(|answer| std::str::from_utf8(&answer.stdout).ok())
+            .and_then(|output| output.lines().rev().find(|line| !line.is_empty()))
+            .unwrap_or_default()
             .to_owned(),
-    }
-}
-
-fn wait_without_reaping(pid: libc::pid_t) {
-    loop {
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let waited = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        if waited == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-        {
-            return;
-        }
     }
 }
 

@@ -464,6 +464,154 @@ mod appkit {
         ensure(!app.isActive(), "the app never activates")
     }
 
+    mod asking {
+        use std::sync::Mutex;
+
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+        use objc2_app_kit::{
+            NSApplication, NSBackingStoreType, NSEventMask, NSWindow, NSWindowStyleMask,
+        };
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
+
+        static ASKED: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+        macro_rules! recording_window {
+            ($class:ident, $name:literal) => {
+                define_class!(
+                    #[unsafe(super(NSWindow))]
+                    #[thread_kind = MainThreadOnly]
+                    pub struct $class;
+
+                    impl $class {
+                        #[unsafe(method(makeKeyAndOrderFront:))]
+                        fn show(&self, sender: Option<&AnyObject>) {
+                            ASKED.lock().unwrap().push($name);
+                            let _: () = unsafe { msg_send![super(self), makeKeyAndOrderFront: sender] };
+                        }
+
+                        #[unsafe(method(makeKeyWindow))]
+                        fn take(&self) {
+                            ASKED.lock().unwrap().push($name);
+                            let _: () = unsafe { msg_send![super(self), makeKeyWindow] };
+                        }
+                    }
+                );
+            };
+        }
+        recording_window!(Page, "window");
+        recording_window!(Question, "question");
+
+        pub fn window<W: ClassType + MainThreadOnly>(mtm: MainThreadMarker) -> Retained<W> {
+            unsafe {
+                msg_send![
+                    W::alloc(mtm),
+                    initWithContentRect: NSRect::new(NSPoint::new(0., 0.), NSSize::new(260., 218.)),
+                    styleMask: NSWindowStyleMask::Titled,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false
+                ]
+            }
+        }
+
+        pub fn pump(app: &NSApplication, seconds: f64) {
+            let end = NSDate::dateWithTimeIntervalSinceNow(seconds);
+            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(
+                NSEventMask::Any,
+                Some(&end),
+                unsafe { NSDefaultRunLoopMode },
+                true,
+            ) {
+                app.sendEvent(&event);
+            }
+        }
+
+        pub fn by(act: impl FnOnce()) -> Vec<&'static str> {
+            ASKED.lock().unwrap().clear();
+            act();
+            let mut asked = std::mem::take(&mut *ASKED.lock().unwrap());
+            asked.dedup();
+            asked
+        }
+    }
+
+    const QUESTION_KEYBOARD_CHILD: &str = "--question-keyboard-child";
+
+    fn a_question_that_blocks_the_app_keeps_the_keyboard(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        if std::env::var_os("CI").is_none() && std::env::var_os("ARDIA_TEST_DESKTOP").is_none() {
+            println!(
+                "skipped: takes the keyboard; set ARDIA_TEST_DESKTOP=1 on a Mac nobody is using"
+            );
+            return Ok(());
+        }
+        the_child_check_passes(QUESTION_KEYBOARD_CHILD, "question keyboard")
+    }
+
+    fn a_question_that_blocks_the_app_keeps_the_keyboard_child(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        let app = NSApplication::sharedApplication(mtm);
+        let page: Retained<asking::Page> = asking::window(mtm);
+        let question: Retained<asking::Question> = asking::window(mtm);
+        unsafe {
+            page.setReleasedWhenClosed(false);
+            question.setReleasedWhenClosed(false);
+        }
+        let handle = NativeWindowHandle(Retained::as_ptr(&page).cast_mut().cast());
+        let show = || asking::by(|| platform::show_in_front_with_keyboard(handle));
+        let give = || asking::by(|| platform::give_keyboard(handle));
+        ensure(show() == ["window"], "nothing asks, so the window is shown")?;
+        ensure(
+            give() == ["window"],
+            "nothing asks, so the window gets the keyboard",
+        )?;
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+        asking::pump(&app, 1.);
+        let session = app.beginModalSessionForWindow(&question);
+        let holder = || {
+            asking::pump(&app, 0.2);
+            app.isActive().then(|| {
+                app.keyWindow()
+                    .is_some_and(|holder| std::ptr::eq(&*holder, &**question))
+            })
+        };
+        let (shown, after_showing) = (show(), holder());
+        let (given, after_giving) = (give(), holder());
+        unsafe { app.endModalSession(session) };
+        let held = [after_showing, after_giving];
+        ensure(
+            !held.contains(&Some(false)),
+            format!("macOS says another window has the keyboard ({held:?})"),
+        )?;
+        let checked = held == [Some(true); 2];
+        ensure(
+            checked || std::env::var_os("ARDIA_REQUIRE_KEYBOARD").is_none(),
+            format!("macOS has to say who has the keyboard every time ({held:?})"),
+        )?;
+        println!(
+            "{}",
+            if checked {
+                "macOS says the question has the keyboard"
+            } else {
+                "who has the keyboard wasn't checked, because macOS didn't put this app in front"
+            }
+        );
+        ensure(
+            shown == ["window", "question"],
+            format!("{shown:?} asked for the keyboard; the question must be last"),
+        )?;
+        ensure(given == ["question"], format!("{given:?} got the keyboard"))?;
+        question.orderOut(None);
+        ensure(give() == ["window"], "the question is answered")?;
+        page.orderOut(None);
+        Ok(())
+    }
+
     fn dialogs_answer_without_showing_in_background(_: MainThreadMarker) -> Result<(), String> {
         let samples = || {
             ardia_profile::report::totals().spans[ardia_profile::Span::EngineReply as usize].count
@@ -1446,6 +1594,104 @@ mod appkit {
         Ok(())
     }
 
+    mod repeated_quits {
+        use std::ffi::{CStr, c_char, c_void};
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Sel};
+
+        static COMMANDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        pub static ASKING: AtomicBool = AtomicBool::new(false);
+
+        pub unsafe extern "C" fn note(_: *mut c_void, json: *const c_char) {
+            let json = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+            let event: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            if let Some(command) = event["command"].as_str() {
+                COMMANDS.lock().unwrap().push(command.to_owned());
+            }
+        }
+
+        pub fn commands() -> Vec<String> {
+            std::mem::take(&mut *COMMANDS.lock().unwrap())
+        }
+
+        pub extern "C-unwind" fn terminate_like_the_engine(
+            app: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+        ) {
+            if ASKING.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            unsafe {
+                let delegate: *mut AnyObject = msg_send![app, delegate];
+                let _: usize = msg_send![delegate, applicationShouldTerminate: app];
+            }
+        }
+    }
+
+    const REPEATED_QUIT_CHILD: &str = "--repeated-quit-child";
+
+    fn a_quit_repeated_while_one_is_asked_about_is_reported_child(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Imp};
+        use repeated_quits::{ASKING, commands, note};
+
+        let app = NSApplication::sharedApplication(mtm);
+        platform::install_bridge_host_for_test(note)
+            .map_err(|e| format!("the bridge takes this host: {e}"))?;
+        let engine: Imp = unsafe {
+            std::mem::transmute::<extern "C-unwind" fn(_, _, _), Imp>(
+                repeated_quits::terminate_like_the_engine as extern "C-unwind" fn(_, _, _),
+            )
+        };
+        let class: *const AnyClass = objc2::class!(NSApplication);
+        unsafe {
+            objc2::ffi::class_replaceMethod(
+                class.cast_mut(),
+                objc2::sel!(terminate:),
+                engine,
+                c"v@:@".as_ptr(),
+            )
+        };
+        for _ in 0..2 {
+            platform::ask_before_terminating().map_err(|e| format!("installing: {e}"))?;
+        }
+        let quit = || {
+            let _: () = unsafe { msg_send![&*app, terminate: std::ptr::null_mut::<AnyObject>()] };
+            commands()
+        };
+        for round in ["the first", "a later"] {
+            let first = quit();
+            ensure(
+                first == ["terminateRequested"],
+                format!("{round} quit asks once: {first:?}"),
+            )?;
+            for _ in 0..2 {
+                let again = quit();
+                ensure(
+                    again == ["terminateRepeated"],
+                    format!("a quit while {round} one waits is reported: {again:?}"),
+                )?;
+            }
+            platform::answer_terminate(false, 0).map_err(|e| format!("answering no: {e}"))?;
+            ASKING.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    fn a_quit_repeated_while_one_is_asked_about_is_reported(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        the_child_check_passes(REPEATED_QUIT_CHILD, "repeated quit")
+    }
+
     mod terminate_replies {
         use std::sync::atomic::{AtomicI8, Ordering};
 
@@ -2126,6 +2372,14 @@ mod appkit {
             Some(OPEN_CHECK_CHILD) => Some(("open", open_path_child)),
             Some(NORMAL_START_CHILD) => Some(("normal start", normal_start_child)),
             Some(HIDDEN_START_CHILD) => Some(("hidden start", hidden_start_child)),
+            Some(REPEATED_QUIT_CHILD) => Some((
+                "repeated quit",
+                a_quit_repeated_while_one_is_asked_about_is_reported_child,
+            )),
+            Some(QUESTION_KEYBOARD_CHILD) => Some((
+                "question keyboard",
+                a_question_that_blocks_the_app_keeps_the_keyboard_child,
+            )),
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
             }
@@ -2140,7 +2394,11 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 26] = [
+        let checks: [(&str, Check); 28] = [
+            (
+                "a question that blocks the app keeps the keyboard",
+                a_question_that_blocks_the_app_keeps_the_keyboard,
+            ),
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
@@ -2156,6 +2414,10 @@ mod appkit {
             (
                 "a hosted quit asks the host with no app delegate and after one is set",
                 a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
+            ),
+            (
+                "a quit repeated while one is asked about is reported",
+                a_quit_repeated_while_one_is_asked_about_is_reported,
             ),
             (
                 "a system quit nobody holds is cancelled instead of waiting forever",

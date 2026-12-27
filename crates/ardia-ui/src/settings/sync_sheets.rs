@@ -13,10 +13,11 @@ use gpui::{
 };
 
 use crate::host::{Confirmation, NativeMenuItem};
-use crate::host_data::{SyncStatus, ago, folder_label_on};
+use crate::host_data::{SyncStatus, ago, folder_label, folder_label_on};
 use crate::look::Palette;
 use crate::msg::Msg;
-use crate::platform_copy::{PLATFORM, Platform};
+use crate::platform::PlatformProfile;
+use crate::platform_copy;
 use crate::primitives::controls::{ButtonKind, Checkbox, Notice, NoticeTone, PushButton};
 use crate::primitives::icons::{Icon, icon, symbol_icon};
 use crate::primitives::sheets::{Dialog, dialog_actions};
@@ -41,24 +42,27 @@ pub const TICK: Duration = Duration::from_secs(30);
 pub const PREFIX: &str = "settings:sync:";
 
 pub fn platform_copy() -> Vec<String> {
-    platform_copy_on(PLATFORM)
+    platform_copy_on(PlatformProfile::current())
 }
 
-pub fn platform_copy_on(platform: Platform) -> Vec<String> {
-    let mut copy = vec![stop_subtitle_on(platform), off_detail_on(platform, None)];
+pub fn platform_copy_on(profile: PlatformProfile) -> Vec<String> {
+    let mut copy = vec![
+        platform_copy::sync_stop_subtitle(profile.platform),
+        off_detail_on(profile, None),
+    ];
     let off = FolderInfo {
         in_icloud: true,
         icloud_available: false,
         ..FolderInfo::default()
     };
-    if cloud_drive_off_on(platform, Some(&off)) {
+    if cloud_drive_off_on(profile, Some(&off)) {
         let shown = cloud_drive_off_copy();
         copy.extend([shown.title, shown.detail, shown.button.to_owned()]);
     }
-    if offers_folder_prompt(platform, None) {
+    if offers_folder_prompt_on(profile, None) {
         copy.extend([
             CHOOSE_FOLDER_TITLE.to_owned(),
-            choose_folder_detail(platform),
+            platform_copy::choose_sync_folder_detail(profile.platform),
         ]);
     }
     copy
@@ -266,7 +270,7 @@ fn phrase_input(
         return input;
     }
     let style = crate::primitives::text_input::text_field_style(&view.look);
-    let input = cx.new(|cx| TextInput::new("Enter your 24-word recovery phrase", cx).multiline());
+    let input = cx.new(|cx| TextInput::exact("Enter your 24-word recovery phrase", cx).multiline());
     input.update(cx, |input, cx| input.set_style(style, cx));
     view.sync.phrase_watch = Some(cx.subscribe_in(
         &input,
@@ -367,48 +371,59 @@ pub use menus::{
 };
 
 pub fn no_icloud(info: Option<&FolderInfo>) -> bool {
-    no_icloud_on(PLATFORM, info)
+    no_icloud_on(PlatformProfile::current(), info)
 }
 
-pub fn no_icloud_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
-    platform.is_mac()
+pub fn no_icloud_on(profile: PlatformProfile, info: Option<&FolderInfo>) -> bool {
+    profile.capabilities.sync_uses_icloud_drive()
         && info.is_some_and(|info| info.path == info.default_path && !info.icloud_available)
 }
 
-pub fn cloud_drive_off_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
-    platform.is_mac() && info.is_some_and(|i| i.in_icloud && !i.icloud_available)
+pub fn cloud_drive_off(info: Option<&FolderInfo>) -> bool {
+    cloud_drive_off_on(PlatformProfile::current(), info)
+}
+
+pub fn cloud_drive_off_on(profile: PlatformProfile, info: Option<&FolderInfo>) -> bool {
+    profile.capabilities.sync_uses_icloud_drive()
+        && info.is_some_and(|i| i.in_icloud && !i.icloud_available)
 }
 
 pub fn needs_folder(info: Option<&FolderInfo>) -> bool {
-    needs_folder_on(PLATFORM, info)
+    needs_folder_on(PlatformProfile::current(), info)
 }
 
-pub fn needs_folder_on(platform: Platform, info: Option<&FolderInfo>) -> bool {
+pub fn needs_folder_on(profile: PlatformProfile, info: Option<&FolderInfo>) -> bool {
     info.is_none_or(|info| {
-        crate::sync_api::chosen_folder(platform, Some(info.path.clone()), |_| info.has_sync_data)
-            .is_none()
+        crate::sync_api::chosen_folder(profile.platform, Some(info.path.clone()), |_| {
+            info.has_sync_data
+        })
+        .is_none()
     })
 }
 
 pub fn phrase_folder_ready(change: PhraseChange, info: Option<&FolderInfo>) -> bool {
-    phrase_folder_ready_on(PLATFORM, change, info)
+    phrase_folder_ready_on(PlatformProfile::current(), change, info)
 }
 
 pub fn phrase_folder_ready_on(
-    platform: Platform,
+    profile: PlatformProfile,
     change: PhraseChange,
     info: Option<&FolderInfo>,
 ) -> bool {
     info.is_some_and(|info| match change {
         PhraseChange::None => !info.path.trim().is_empty(),
         PhraseChange::PickThenEnter | PhraseChange::ChooseThenReenter => {
-            !needs_folder_on(platform, Some(info))
+            !needs_folder_on(profile, Some(info))
         }
     })
 }
 
-pub fn offers_folder_prompt(platform: Platform, info: Option<&FolderInfo>) -> bool {
-    !platform.is_mac() && needs_folder_on(platform, info)
+pub fn offers_folder_prompt(info: Option<&FolderInfo>) -> bool {
+    offers_folder_prompt_on(PlatformProfile::current(), info)
+}
+
+pub fn offers_folder_prompt_on(profile: PlatformProfile, info: Option<&FolderInfo>) -> bool {
+    !profile.capabilities.sync_uses_icloud_drive() && needs_folder_on(profile, info)
 }
 
 pub const NO_FOLDER_LABEL: &str = "No sync folder chosen";
@@ -434,13 +449,6 @@ pub fn locked_phrase_folder(info: Option<FolderInfo>, saved: Option<String>) -> 
 }
 
 pub const CHOOSE_FOLDER_TITLE: &str = "Choose a sync folder";
-
-pub fn choose_folder_detail(platform: Platform) -> String {
-    format!(
-        "Pick any folder that syncs across your devices, {}.",
-        crate::platform_copy::synced_folder_examples(platform)
-    )
-}
 
 pub struct CloudDriveOffCopy {
     pub title: String,
@@ -1027,14 +1035,14 @@ pub fn home() -> Option<String> {
 }
 
 pub fn label_of(info: &FolderInfo) -> String {
-    label_of_on(PLATFORM, info)
+    label_of_on(PlatformProfile::current(), info)
 }
 
-pub fn label_of_on(platform: Platform, info: &FolderInfo) -> String {
+pub fn label_of_on(profile: PlatformProfile, info: &FolderInfo) -> String {
     if crate::sync_api::google_drive_account(&info.path).is_some() {
         "Google Drive".into()
     } else {
-        folder_label_on(platform, &info.path, home().as_deref())
+        folder_label_on(profile.platform, &info.path, home().as_deref())
     }
 }
 
@@ -1045,7 +1053,7 @@ pub fn saved_label(path: &str) -> String {
     {
         return format!("~{rest}");
     }
-    folder_label_on(PLATFORM, path, home().as_deref())
+    folder_label(path, home().as_deref())
 }
 
 fn recovery_kit_sheet(
@@ -1437,30 +1445,6 @@ fn joined_sheet(view: &SettingsWindowView) -> AnyElement {
         .into_any_element()
 }
 
-pub const QR_NOTE: &str = qr_note(PLATFORM);
-
-pub const fn qr_note(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Mac => {
-            "Click Show Code. On your iPhone, open Ardia, tap Sync With Computer, and scan the code. For another Mac, you can also scan it with your iPhone’s camera and paste the words there with Universal Clipboard."
-        }
-        Platform::Windows | Platform::Linux => {
-            "Click Show Code. On your phone, open Ardia and scan the code. For another computer, enter the 24 words there instead."
-        }
-    }
-}
-
-pub fn connect_subtitle() -> String {
-    connect_subtitle_on(PLATFORM)
-}
-
-pub fn connect_subtitle_on(platform: Platform) -> String {
-    format!(
-        "On your other {}, open Ardia › Settings › General › Sync and choose the same sync folder. Then click Enter Recovery Phrase and enter the 24 words of your recovery phrase.",
-        crate::platform_copy::computer(platform)
-    )
-}
-
 pub fn numbered(index: usize) -> String {
     format!("{:>2} ", index + 1)
 }
@@ -1506,7 +1490,7 @@ fn connect_sheet(
         .text_size(px(type_size::small()))
         .line_height(px(line_height::body()))
         .text_color(p.text_secondary)
-        .child(QR_NOTE)
+        .child(platform_copy::SYNC_QR_NOTE)
         .children(feedback.map(|feedback| {
             let notice = match feedback {
                 RecoveryFeedback::CodeHidden => Notice::new(
@@ -1562,7 +1546,7 @@ fn connect_sheet(
         .on_dismiss(view.emit.dismiss(command("close")))
         .child(sheet_title(
             "Connect Another Device",
-            Some(connect_subtitle().into()),
+            Some(platform_copy::current_sync_connect_subtitle().into()),
             None,
             &p,
         ))
@@ -1598,7 +1582,9 @@ fn connect_sheet(
                         "sync-copy-words",
                         "Copy Words",
                         ButtonKind::Plain,
-                        matches!(PLATFORM, Platform::Linux),
+                        !PlatformProfile::current()
+                            .capabilities
+                            .copies_recovery_words(),
                         cmd("copyWords"),
                     ))
                     .into_any_element(),
@@ -1617,35 +1603,13 @@ fn connect_sheet(
         .into_any_element()
 }
 
-pub fn stop_subtitle() -> String {
-    stop_subtitle_on(PLATFORM)
-}
-
-pub fn stop_subtitle_on(platform: Platform) -> String {
-    format!(
-        "Syncing will stop on this device. To sync with your other devices again, you’ll need one that is still syncing, or the recovery phrase from your Recovery Kit. You can also set up sync from scratch in an empty folder. Everything on this {} stays as it is.",
-        crate::platform_copy::computer(platform)
-    )
-}
-
-pub fn delete_subtitle() -> String {
-    delete_subtitle_on(PLATFORM)
-}
-
-pub fn delete_subtitle_on(platform: Platform) -> String {
-    format!(
-        "Would you also like to permanently delete your synced data from the sync folder? This will stop syncing on all your other devices too. To sync again, you’ll need to set up each device from scratch. Your data on each {} stays.",
-        crate::platform_copy::computer(platform)
-    )
-}
-
 fn stop_sheet(view: &SettingsWindowView) -> AnyElement {
     let p = view.look.p;
     Dialog::sheet("sync-stop-sheet", SheetSize::S, &p)
         .on_dismiss(view.emit.dismiss(command("close")))
         .child(sheet_title(
             "Stop Syncing This Device?",
-            Some(stop_subtitle().into()),
+            Some(platform_copy::current_sync_stop_subtitle().into()),
             None,
             &p,
         ))
@@ -1692,7 +1656,7 @@ fn delete_sheet(view: &SettingsWindowView, understood: bool, busy: bool) -> AnyE
             Some(if view.sync_status.folder.as_deref().and_then(crate::sync_api::google_drive_account).is_some() {
                 "Remove the shared sync from Google Drive? This stops sync on all devices. Uploads that were already in progress can leave encrypted files in Drive. Your data on each device stays.".into()
             } else {
-                delete_subtitle().into()
+                platform_copy::current_sync_delete_subtitle().into()
             }),
             None,
             &p,
@@ -1829,17 +1793,17 @@ pub fn sync_icon(on: bool, p: &Palette) -> AnyElement {
 }
 
 pub fn off_detail(info: Option<&FolderInfo>) -> String {
-    off_detail_on(PLATFORM, info)
+    off_detail_on(PlatformProfile::current(), info)
 }
 
-pub fn off_detail_on(platform: Platform, info: Option<&FolderInfo>) -> String {
+pub fn off_detail_on(profile: PlatformProfile, info: Option<&FolderInfo>) -> String {
     if info.is_some_and(|i| i.has_sync_data) {
         return "Synced data found. Enter your recovery phrase to join.".to_owned();
     }
-    match info.filter(|info| !needs_folder_on(platform, Some(info))) {
+    match info.filter(|info| !needs_folder_on(profile, Some(info))) {
         Some(info) => format!(
             "End-to-end encrypted through {}.",
-            label_of_on(platform, info)
+            label_of_on(profile, info)
         ),
         None => "End-to-end encrypted through a synced folder you choose.".to_owned(),
     }
@@ -2071,14 +2035,12 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                     ),
                 ],
             ));
-        } else if offers_folder_prompt(PLATFORM, info.as_ref())
-            && !crate::sync_api::google_drive_offered()
-        {
+        } else if offers_folder_prompt(info.as_ref()) && !crate::sync_api::google_drive_offered() {
             rows.push(row(
                 &p,
                 None,
                 Some(CHOOSE_FOLDER_TITLE.into()),
-                Some(choose_folder_detail(PLATFORM)),
+                Some(platform_copy::current_choose_sync_folder_detail()),
                 vec![button(
                     view,
                     "sync-choose",
@@ -2104,7 +2066,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
         .collect();
     let all_tabs = synced.iter().filter(|profile| profile.sync_tabs).count();
     let offline = engine.state == SyncState::Offline;
-    let cloud_drive_off = cloud_drive_off_on(PLATFORM, info.as_ref());
+    let cloud_drive_off = cloud_drive_off(info.as_ref());
     let uses_drive = info
         .as_ref()
         .is_some_and(|i| crate::sync_api::google_drive_account(&i.path).is_some());
@@ -2293,6 +2255,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
 
     #[test]
     fn copy_reads_like_the_old_sheets() {
@@ -2305,11 +2268,15 @@ mod tests {
             "~/Desktop/Ardia Recovery Kit.pdf"
         );
         assert!(
-            stop_subtitle_on(Platform::Mac).ends_with("Everything on this Mac stays as it is.")
+            platform_copy::sync_stop_subtitle(Platform::Mac)
+                .ends_with("Everything on this Mac stays as it is.")
         );
-        assert!(delete_subtitle_on(Platform::Mac).ends_with("Your data on each Mac stays."));
         assert!(
-            connect_subtitle_on(Platform::Mac)
+            platform_copy::sync_delete_subtitle(Platform::Mac)
+                .ends_with("Your data on each Mac stays.")
+        );
+        assert!(
+            platform_copy::sync_connect_subtitle(Platform::Mac)
                 .starts_with("On your other Mac, open Ardia › Settings")
         );
         assert_eq!(
@@ -2321,9 +2288,18 @@ mod tests {
             default_path: "/x/Ardia Sync".into(),
             ..FolderInfo::default()
         };
-        assert!(no_icloud_on(Platform::Mac, Some(&info)));
-        assert!(!no_icloud_on(Platform::Windows, Some(&info)));
-        assert!(!no_icloud_on(Platform::Linux, Some(&info)));
+        assert!(no_icloud_on(
+            PlatformProfile::for_os(Platform::Mac),
+            Some(&info)
+        ));
+        assert!(!no_icloud_on(
+            PlatformProfile::for_os(Platform::Windows),
+            Some(&info)
+        ));
+        assert!(!no_icloud_on(
+            PlatformProfile::for_os(Platform::Linux),
+            Some(&info)
+        ));
         let ids: Vec<String> = more_menu_items(true, true)
             .into_iter()
             .map(|i| {
@@ -2388,7 +2364,7 @@ mod tests {
     fn the_off_row_explains_the_folder() {
         for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
             assert_eq!(
-                off_detail_on(platform, None),
+                off_detail_on(PlatformProfile::for_os(platform), None),
                 "End-to-end encrypted through a synced folder you choose."
             );
         }
@@ -2397,13 +2373,13 @@ mod tests {
             ..FolderInfo::default()
         };
         assert_eq!(
-            off_detail_on(Platform::Mac, Some(&info)),
+            off_detail_on(PlatformProfile::for_os(Platform::Mac), Some(&info)),
             "End-to-end encrypted through iCloud Drive › Ardia Sync."
         );
         info.has_sync_data = true;
         for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
             assert_eq!(
-                off_detail_on(platform, Some(&info)),
+                off_detail_on(PlatformProfile::for_os(platform), Some(&info)),
                 "Synced data found. Enter your recovery phrase to join."
             );
         }
@@ -2414,7 +2390,7 @@ mod tests {
         let info = FolderInfo::default();
         assert!(needs_folder(Some(&info)) && needs_folder(None));
         assert_eq!(
-            off_detail_on(Platform::Linux, Some(&info)),
+            off_detail_on(PlatformProfile::for_os(Platform::Linux), Some(&info)),
             "End-to-end encrypted through a synced folder you choose."
         );
         let chosen = FolderInfo {
@@ -2423,7 +2399,10 @@ mod tests {
             ..FolderInfo::default()
         };
         assert!(!needs_folder(Some(&chosen)));
-        assert!(off_detail_on(Platform::Linux, Some(&chosen)).ends_with("Ardia Sync."));
+        assert!(
+            off_detail_on(PlatformProfile::for_os(Platform::Linux), Some(&chosen))
+                .ends_with("Ardia Sync.")
+        );
     }
 
     fn windows_and_linux_sync_copy(platform: Platform) -> Vec<String> {
@@ -2434,15 +2413,18 @@ mod tests {
             ..FolderInfo::default()
         };
         let mut copy = vec![
-            off_detail_on(platform, None),
-            off_detail_on(platform, Some(&FolderInfo::default())),
-            off_detail_on(platform, Some(&cloud_folder)),
-            choose_folder_detail(platform),
+            off_detail_on(PlatformProfile::for_os(platform), None),
+            off_detail_on(
+                PlatformProfile::for_os(platform),
+                Some(&FolderInfo::default()),
+            ),
+            off_detail_on(PlatformProfile::for_os(platform), Some(&cloud_folder)),
+            platform_copy::choose_sync_folder_detail(platform),
             CHOOSE_FOLDER_TITLE.to_owned(),
-            stop_subtitle_on(platform),
-            delete_subtitle_on(platform),
-            connect_subtitle_on(platform),
-            qr_note(platform).to_owned(),
+            platform_copy::sync_stop_subtitle(platform),
+            platform_copy::sync_delete_subtitle(platform),
+            platform_copy::sync_connect_subtitle(platform),
+            platform_copy::sync_qr_note(platform).to_owned(),
             format!(
                 "This {} Is Syncing",
                 crate::platform_copy::computer_title(platform)
@@ -2452,8 +2434,14 @@ mod tests {
                 crate::platform_copy::file_manager(platform)
             ),
         ];
-        assert!(!no_icloud_on(platform, Some(&cloud_folder)));
-        assert!(!cloud_drive_off_on(platform, Some(&cloud_folder)));
+        assert!(!no_icloud_on(
+            PlatformProfile::for_os(platform),
+            Some(&cloud_folder)
+        ));
+        assert!(!cloud_drive_off_on(
+            PlatformProfile::for_os(platform),
+            Some(&cloud_folder)
+        ));
         copy.retain(|text| !text.is_empty());
         copy
     }
@@ -2471,7 +2459,7 @@ mod tests {
                 assert!(!text.contains(" \\Ardia Sync"), "{platform:?}: {text}");
             }
             assert!(
-                choose_folder_detail(platform)
+                platform_copy::choose_sync_folder_detail(platform)
                     .contains("OneDrive, Dropbox, Google Drive, or Syncthing")
             );
         }
@@ -2499,10 +2487,16 @@ mod tests {
                     path: path.into(),
                     ..FolderInfo::default()
                 };
-                assert!(needs_folder_on(platform, Some(&info)), "{path}");
-                assert!(offers_folder_prompt(platform, Some(&info)), "{path}");
+                assert!(
+                    needs_folder_on(PlatformProfile::for_os(platform), Some(&info)),
+                    "{path}"
+                );
+                assert!(
+                    offers_folder_prompt_on(PlatformProfile::for_os(platform), Some(&info)),
+                    "{path}"
+                );
                 assert_eq!(
-                    off_detail_on(Platform::Linux, Some(&info)),
+                    off_detail_on(PlatformProfile::for_os(Platform::Linux), Some(&info)),
                     "End-to-end encrypted through a synced folder you choose."
                 );
             }
@@ -2510,23 +2504,38 @@ mod tests {
                 path: "/home/me/Dropbox/Ardia Sync".into(),
                 ..FolderInfo::default()
             };
-            assert!(!needs_folder_on(platform, Some(&chosen)));
+            assert!(!needs_folder_on(
+                PlatformProfile::for_os(platform),
+                Some(&chosen)
+            ));
             for path in stale {
                 let populated = FolderInfo {
                     path: path.into(),
                     has_sync_data: true,
                     ..FolderInfo::default()
                 };
-                assert!(!needs_folder_on(platform, Some(&populated)), "{path}");
+                assert!(
+                    !needs_folder_on(PlatformProfile::for_os(platform), Some(&populated)),
+                    "{path}"
+                );
             }
         }
         let mac = FolderInfo {
             path: "/Users/me/Library/Mobile Documents/com~apple~CloudDocs/Ardia Sync".into(),
             ..FolderInfo::default()
         };
-        assert!(!needs_folder_on(Platform::Mac, Some(&mac)));
-        assert!(!offers_folder_prompt(Platform::Mac, None));
-        assert!(offers_folder_prompt(Platform::Linux, None));
+        assert!(!needs_folder_on(
+            PlatformProfile::for_os(Platform::Mac),
+            Some(&mac)
+        ));
+        assert!(!offers_folder_prompt_on(
+            PlatformProfile::for_os(Platform::Mac),
+            None
+        ));
+        assert!(offers_folder_prompt_on(
+            PlatformProfile::for_os(Platform::Linux),
+            None
+        ));
     }
 
     #[test]
@@ -2580,25 +2589,37 @@ mod tests {
         assert_eq!(locked_phrase_folder(Some(other), Some("  ".into())), None);
         for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
             assert!(
-                phrase_folder_ready_on(platform, PhraseChange::None, Some(&disconnected)),
+                phrase_folder_ready_on(
+                    PlatformProfile::for_os(platform),
+                    PhraseChange::None,
+                    Some(&disconnected)
+                ),
                 "{platform:?}"
             );
             assert!(!phrase_folder_ready_on(
-                platform,
+                PlatformProfile::for_os(platform),
                 PhraseChange::None,
                 Some(&blank)
             ));
             assert!(!phrase_folder_ready_on(
-                platform,
+                PlatformProfile::for_os(platform),
                 PhraseChange::None,
                 Some(&FolderInfo::default())
             ));
-            assert!(!phrase_folder_ready_on(platform, PhraseChange::None, None));
+            assert!(!phrase_folder_ready_on(
+                PlatformProfile::for_os(platform),
+                PhraseChange::None,
+                None
+            ));
         }
         for platform in [Platform::Windows, Platform::Linux] {
             for change in [PhraseChange::PickThenEnter, PhraseChange::ChooseThenReenter] {
                 assert!(
-                    !phrase_folder_ready_on(platform, change, Some(&disconnected)),
+                    !phrase_folder_ready_on(
+                        PlatformProfile::for_os(platform),
+                        change,
+                        Some(&disconnected)
+                    ),
                     "{platform:?} {change:?}"
                 );
             }
@@ -2608,7 +2629,7 @@ mod tests {
     #[test]
     fn stopping_anywhere_offers_a_fresh_start_in_an_empty_folder() {
         for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
-            let subtitle = stop_subtitle_on(platform);
+            let subtitle = platform_copy::sync_stop_subtitle(platform);
             assert!(
                 subtitle.contains("from scratch in an empty folder") && !subtitle.contains("first"),
                 "{subtitle}"
@@ -2632,7 +2653,10 @@ mod tests {
             in_icloud: true,
             ..FolderInfo::default()
         };
-        assert!(cloud_drive_off_on(Platform::Mac, Some(&off)));
-        assert!(qr_note(Platform::Mac).contains("Universal Clipboard"));
+        assert!(cloud_drive_off_on(
+            PlatformProfile::for_os(Platform::Mac),
+            Some(&off)
+        ));
+        assert!(platform_copy::sync_qr_note(Platform::Mac).contains("Universal Clipboard"));
     }
 }

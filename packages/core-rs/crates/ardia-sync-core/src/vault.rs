@@ -27,10 +27,6 @@ pub fn file_name(id: &str) -> String {
     format!("{id}.{FILE_EXTENSION}")
 }
 
-pub fn relative_path(chain_tag: &str, scope_tag: &str, id: &str) -> String {
-    format!("{chain_tag}/{scope_tag}/{}", file_name(id))
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listing {
     pub open: Vec<String>,

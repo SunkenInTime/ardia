@@ -1,6 +1,7 @@
 use parking_lot::Mutex;
 
 use super::super::handshake::socket_config;
+use super::super::outgoing_wait::wait_outgoing_slice;
 use super::*;
 
 #[derive(Clone, Default)]

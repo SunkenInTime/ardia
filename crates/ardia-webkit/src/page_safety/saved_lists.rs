@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -6,6 +7,17 @@ use super::*;
 const MOST_KEPT_AFTER_A_FAILURE: usize = 64 * 1024 * 1024;
 
 pub(super) type SavedList = (String, Arc<[u8]>);
+
+pub(super) struct HistorySave {
+    pub(super) file: PathBuf,
+    pub(super) folder: PathBuf,
+    pub(super) body: serde_json::Value,
+    pub(super) state: Arc<[u8]>,
+    pub(super) ticket: u64,
+    pub(super) generation: u64,
+    pub(super) epoch: Option<Option<String>>,
+    pub(super) saved: SystemTime,
+}
 
 struct Kept {
     ticket: u64,
@@ -39,28 +51,45 @@ impl Unwritten {
         self.0.insert(file.to_path_buf(), kept);
     }
 
-    fn settle(&mut self, file: &Path, ticket: u64, written: bool) {
+    fn settle(&mut self, file: &Path, ticket: u64, written: bool) -> bool {
         let Some(kept) = self.0.get_mut(file).filter(|kept| kept.ticket == ticket) else {
-            return;
+            return false;
         };
         if written {
             self.0.remove(file);
-            return;
+            return false;
         }
         kept.failed = true;
+        let mut dropped = false;
         while self.failed_bytes() > MOST_KEPT_AFTER_A_FAILURE {
             let failed = self.0.iter().filter(|(_, kept)| kept.failed);
             let Some(oldest) = failed.min_by_key(|(_, kept)| kept.ticket) else {
-                return;
+                break;
             };
             let oldest = oldest.0.clone();
             self.0.remove(&oldest);
+            dropped = true;
         }
+        dropped
     }
 
     fn failed_bytes(&self) -> usize {
         let failed = self.0.values().filter(|kept| kept.failed);
         failed.map(|kept| kept.list.1.len()).sum()
+    }
+
+    fn again(&self, file: &Path) -> Option<HistorySave> {
+        let kept = self.0.get(file).filter(|kept| kept.failed)?;
+        Some(HistorySave {
+            file: file.to_path_buf(),
+            folder: file.parent()?.to_path_buf(),
+            body: serde_json::json!({ "version": 1, "url": kept.list.0 }),
+            state: kept.list.1.clone(),
+            ticket: kept.ticket,
+            generation: kept.generation,
+            epoch: None,
+            saved: kept.saved,
+        })
     }
 
     pub(super) fn clear(&mut self, folder: &Path, since: Option<SystemTime>, generation: u64) {
@@ -83,24 +112,86 @@ pub(super) fn queue_save(save: HistorySave) {
     if let (Some(url), Ok(mut writes)) = (save.body["url"].as_str(), history_writes().lock()) {
         let list = (url.to_owned(), save.state.clone());
         let unwritten = &mut writes.unwritten;
-        unwritten.keep(
-            &save.file,
-            (save.ticket, save.generation),
-            SystemTime::now(),
-            list,
-        );
+        unwritten.keep(&save.file, (save.ticket, save.generation), save.saved, list);
     }
     queue_history(HistoryJob::Write(save));
 }
 
-pub(super) fn write_and_settle(save: HistorySave) -> std::io::Result<bool> {
-    let (file, ticket) = (save.file.clone(), save.ticket);
-    let written = write_history(save);
-    if let Ok(mut writes) = history_writes().lock() {
-        let in_its_file = matches!(written, Ok(true));
-        writes.unwritten.settle(&file, ticket, in_its_file);
+pub(super) fn again(file: &Path) -> Option<HistorySave> {
+    let writes = history_writes().lock().ok()?;
+    writes.unwritten.again(file)
+}
+
+impl HistoryQueue {
+    pub(super) fn next_that_waits(&self) -> Option<HistorySave> {
+        loop {
+            let file = self.backlog().waiting.pop_front()?;
+            if let Some(save) = again(&file) {
+                return Some(save);
+            }
+        }
     }
-    written
+
+    pub(super) fn write_all_that_wait(&self) {
+        let waiting = self.backlog().waiting.len();
+        for _ in 0..waiting {
+            let Some(save) = self.next_that_waits() else {
+                return;
+            };
+            self.record(run_history_job(HistoryJob::Write(save)));
+        }
+    }
+}
+
+pub(super) fn write_and_settle(save: HistorySave) -> HistoryOutcome {
+    let (file, ticket, generation) = (save.file.clone(), save.ticket, save.generation);
+    let result = write_history(save);
+    if let Err(problem) = &result {
+        log::warn!("[webkit] a tab history snapshot couldn't be written: {problem}");
+    }
+    let written = matches!(result, Ok(true));
+    let (mut waits, mut lost) = (false, result.is_err());
+    if let Ok(mut writes) = history_writes().lock() {
+        let dropped = writes.unwritten.settle(&file, ticket, written);
+        let kept = writes.unwritten.0.get(&file);
+        lost = dropped || (result.is_err() && kept.is_none());
+        waits = kept.is_some_and(|kept| {
+            kept.ticket == ticket && (result.is_err() || kept.generation != generation)
+        });
+    }
+    HistoryOutcome::Snapshot {
+        file,
+        written,
+        waits,
+        lost,
+    }
+}
+
+pub(super) fn write_dated(path: &Path, data: &[u8], saved: SystemTime) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    if let Err(problem) = file.write_all(data) {
+        let _ = std::fs::remove_file(path);
+        return Err(problem);
+    }
+    if let Err(problem) = file.set_modified(saved) {
+        log::warn!("[webkit] a tab history file has the time it was written: {problem}");
+    }
+    Ok(())
+}
+
+pub(super) fn history_marker(folder: &Path, kind: &str) -> PathBuf {
+    let name = folder
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    folder.with_file_name(format!("{name}.{kind}"))
+}
+
+pub(super) fn history_generation(folder: &Path) -> u64 {
+    history_writes()
+        .lock()
+        .map(|w| w.generations.get(folder).copied().unwrap_or(0))
+        .unwrap_or(0)
 }
 
 pub(super) fn restorable_snapshot(folder: &Path, saved: &serde_json::Value) -> bool {
@@ -121,7 +212,14 @@ fn saved_in_a_cleared_range(folder: &Path, saved: std::time::SystemTime) -> bool
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SAVED_HISTORY_LOOKUPS: Cell<usize> = const { Cell::new(0) };
+}
+
 pub(super) fn saved_history(folder: &Path, tab: &TabId) -> Option<SavedList> {
+    #[cfg(test)]
+    SAVED_HISTORY_LOOKUPS.set(SAVED_HISTORY_LOOKUPS.get() + 1);
     if history_marker(folder, "forgotten").exists() {
         return None;
     }
@@ -177,14 +275,21 @@ mod tests {
 
     #[test]
     fn a_waking_tab_gets_its_newest_list_in_every_order_of_saves_writes_failures_and_clears() {
-        const STEPS: [&str; 5] = ["save", "write", "write fails", "clear", "clear recent"];
+        const STEPS: [&str; 6] = [
+            "save",
+            "write",
+            "write fails",
+            "retry",
+            "clear",
+            "clear recent",
+        ];
         const LENGTH: u32 = 8;
         let file = Path::new("/tabs/p1/TAB");
         for order in 0..STEPS.len().pow(LENGTH) {
             let mut unwritten = Unwritten::default();
-            let mut queued: VecDeque<(u64, u64)> = VecDeque::new();
+            let mut queued: VecDeque<((u64, u32), u64)> = VecDeque::new();
             let mut memory: Option<(u64, u32)> = None;
-            let mut disk = memory;
+            let (mut disk, mut newest) = (memory, memory);
             let (mut ticket, mut generation) = (0, 0);
             let mut left = order;
             for now in 0..LENGTH {
@@ -194,8 +299,9 @@ mod tests {
                     "save" => {
                         ticket += 1;
                         unwritten.keep(file, (ticket, generation), at(now), list(ticket));
-                        queued.push_back((ticket, generation));
+                        queued.push_back(((ticket, now), generation));
                         memory = Some((ticket, now));
+                        newest = memory;
                     }
                     "clear" | "clear recent" => {
                         generation += 1;
@@ -206,16 +312,30 @@ mod tests {
                         };
                         let cutoff = (step == "clear recent").then(|| at(since));
                         unwritten.clear(Path::new("/tabs/p1"), cutoff, generation);
-                        memory = memory.filter(|(_, saved)| *saved < since);
-                        disk = disk.filter(|(_, written)| *written < since);
+                        for kept in [&mut memory, &mut disk, &mut newest] {
+                            *kept = kept.filter(|(_, saved)| *saved < since);
+                        }
+                    }
+                    "retry" => {
+                        let Some(retried) = unwritten.again(file) else {
+                            continue;
+                        };
+                        assert_eq!(retried.generation, generation, "order {order}");
+                        assert_eq!(
+                            Some((retried.ticket, retried.saved)),
+                            memory.map(|(newest, saved)| (newest, at(saved))),
+                            "order {order}"
+                        );
+                        (disk, memory) = (memory, None);
+                        unwritten.settle(file, retried.ticket, true);
                     }
                     _ => {
-                        let Some((saved, from)) = queued.pop_front() else {
+                        let Some(((saved, at_save), from)) = queued.pop_front() else {
                             continue;
                         };
                         let written = step == "write" && from == generation;
                         if written {
-                            disk = Some((saved, now));
+                            disk = Some((saved, at_save));
                             memory = memory.filter(|(newest, _)| *newest != saved);
                         }
                         unwritten.settle(file, saved, written);
@@ -225,9 +345,8 @@ mod tests {
                 let wanted = memory.map(|(newest, _)| list(newest));
                 assert_eq!(woken, wanted, "order {order}, after {step}");
                 let restored = woken.or_else(|| disk.map(|(on_disk, _)| list(on_disk)));
-                if !matches!(step, "clear" | "clear recent") && generation == 0 {
-                    let newest = (ticket > 0).then(|| list(ticket));
-                    assert_eq!(restored, newest, "order {order}, after {step}");
+                if let Some((newest, _)) = newest {
+                    assert_eq!(restored, Some(list(newest)), "order {order}, after {step}");
                 }
             }
         }
@@ -241,12 +360,32 @@ mod tests {
         unwritten.settle(&file(0), 1, true);
         assert!(unwritten.0.is_empty());
         let big = MOST_KEPT_AFTER_A_FAILURE / 2;
-        for name in 1..=3 {
+        let dropped = [1, 2, 3].map(|name| {
             let state = (String::new(), vec![0; big].into());
             unwritten.keep(&file(name), (name, 0), at(0), state);
-            unwritten.settle(&file(name), name, false);
-        }
+            unwritten.settle(&file(name), name, false)
+        });
+        assert_eq!(dropped, [false, false, true], "a lost list is reported");
         let kept = |name| unwritten.list(&file(name), 0).is_some();
         assert_eq!([kept(1), kept(2), kept(3)], [false, true, true]);
+    }
+
+    #[test]
+    fn a_list_dropped_from_memory_leaves_the_tab_its_older_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("pDROPPED");
+        std::fs::create_dir(&folder).unwrap();
+        let tab = TabId::new("dropped");
+        let file = folder.join(text::hex_upper(tab.as_str()));
+        let older = br#"{"version":1,"url":"https://1.example/","state":"AQEB"}"#;
+        write_dated(&file, older, at(1)).unwrap();
+        let unwritten = |change: &dyn Fn(&mut Unwritten)| {
+            change(&mut history_writes().lock().unwrap().unwritten);
+        };
+        unwritten(&|lists| lists.keep(&file, (2, 0), at(2), list(2)));
+        assert_eq!(saved_history(&folder, &tab), Some(list(2)));
+        unwritten(&|lists| drop(lists.0.remove(&file)));
+        let left = saved_history(&folder, &tab);
+        assert_eq!(left, Some(list(1)), "an older list is better than none");
     }
 }

@@ -5,7 +5,9 @@ use objc2::{class, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSString, NSURL};
 
-pub const SETTINGS_CAN_CHANGE_SYSTEM: bool = true;
+pub fn settings_can_change_system() -> bool {
+    true
+}
 
 pub fn login_item_supported() -> bool {
     true
@@ -47,7 +49,9 @@ pub fn is_default_browser() -> bool {
     }
 }
 
-pub fn make_default_browser(done: impl FnOnce() + Send + 'static) {
+pub fn make_default_browser(done: impl FnOnce(bool) + Send + 'static) {
+    let done = move || done(crate::system_probe::reprobe_default_browser());
+    ardia_telemetry::counts::count("default_browser_prompts_opened");
     let Some(app) = bundle_url() else {
         return done();
     };

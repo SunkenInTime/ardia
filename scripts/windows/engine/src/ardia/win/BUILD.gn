@@ -121,6 +121,7 @@ source_set("win") {
     "shutdown_threads.cc",
     "shutdown_threads.h",
     "start_failure.h",
+    "start_settled.h",
     "tab_calls.cc",
     "tab_calls.h",
     "tab_events.cc",

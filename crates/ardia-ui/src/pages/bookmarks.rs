@@ -1244,10 +1244,7 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
         .child(measure_width(&keys.ui))
         .on_key_down(move |event, _, cx| {
             let key = event.keystroke.key.as_str();
-            let command = crate::keybindings::primary_modifier_on(
-                ardia_state::shortcuts::Platform::current(),
-                &event.keystroke.modifiers,
-            );
+            let command = crate::keybindings::primary_held(&event.keystroke.modifiers);
             if key == "backspace" || key == "delete" {
                 let doomed = keys.ui.read(cx).selection.in_order(&key_list);
                 keys.remove(doomed, cx);

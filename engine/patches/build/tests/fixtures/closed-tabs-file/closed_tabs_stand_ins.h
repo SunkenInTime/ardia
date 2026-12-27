@@ -56,6 +56,8 @@ inline constexpr int kStopped = 9;
 inline int steps_left = -1;
 inline bool power_cut = false;
 inline std::set<std::string> failing;
+inline std::set<std::string> held;
+inline std::vector<std::pair<int64_t, std::function<void()>>> later;
 inline std::map<fs::path, bool> written;
 
 inline void End(int code) {
@@ -77,7 +79,7 @@ inline void Step() {
 }
 
 inline bool Fails(const std::string& what) {
-  return failing.erase(what) > 0;
+  return held.contains(what) || failing.erase(what) > 0;
 }
 
 }
@@ -244,6 +246,12 @@ struct TimeDelta {
 inline TimeDelta Microseconds(int64_t us) {
   return {us};
 }
+inline TimeDelta Seconds(int64_t seconds) {
+  return {seconds * 1000000};
+}
+inline TimeDelta operator*(TimeDelta delta, int64_t times) {
+  return {delta.us * times};
+}
 struct Time {
   int64_t us = 0;
   static Time FromDeltaSinceWindowsEpoch(TimeDelta delta) { return {delta.us}; }
@@ -292,6 +300,21 @@ class expected {
 
 using OnceClosure = std::function<void()>;
 
+template <typename T>
+class WeakPtrFactory {
+ public:
+  explicit WeakPtrFactory(T* owner) : owner_(owner) {}
+  T* GetWeakPtr() { return owner_; }
+  void InvalidateWeakPtrs() { fake::later.clear(); }
+
+ private:
+  T* owner_;
+};
+template <typename T>
+OnceClosure BindOnce(void (T::*method)(), T* owner) {
+  return [=] { (owner->*method)(); };
+}
+
 inline std::string NumberToString(int64_t number) {
   return std::to_string(number);
 }
@@ -332,6 +355,9 @@ inline void UmaHistogramCounts100(const std::string&, int) {}
 class SequencedTaskRunner {
  public:
   void PostTask(int, OnceClosure task) { task(); }
+  void PostDelayedTask(int, OnceClosure task, TimeDelta delay) {
+    fake::later.emplace_back(delay.us / 1000000, std::move(task));
+  }
 };
 class SingleThreadTaskRunner {
  public:
@@ -343,10 +369,15 @@ template <typename T>
 class RefCountedDeleteOnSequence {
  public:
   explicit RefCountedDeleteOnSequence(scoped_refptr<SequencedTaskRunner>) {}
-  SequencedTaskRunner* owning_task_runner() { return nullptr; }
+  SequencedTaskRunner* owning_task_runner() {
+    static SequencedTaskRunner runner;
+    return &runner;
+  }
 };
 template <typename T>
-class DeleteHelper {};
+struct DeleteHelper {
+  static void Delete(T* object) { delete object; }
+};
 
 }
 

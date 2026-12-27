@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use crate::quit_stops::Stops;
+use crate::quit_stops::{Ends, Stops};
 
 use super::super::crash_guard::{self, UnsavedLaunch};
 use super::super::host::PluginCtx;
@@ -299,16 +299,15 @@ impl Manager {
         }
     }
 
-    pub(super) fn stop_hot_reload(&self, stops: &mut Stops) {
-        let hot = self.hot.lock().take();
-        if let Some(hot) = hot {
-            hot.reload_nothing_more();
-            let hot = ManuallyDrop::new(hot);
-            stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
-                ManuallyDrop::into_inner(hot).stop();
-                true
-            });
-        }
+    pub(super) fn stop_hot_reload(&self, stops: &mut Stops) -> Option<Ends> {
+        let hot = self.hot.lock().take()?;
+        hot.reload_nothing_more();
+        let scans = hot.start_no_more_workers();
+        let hot = ManuallyDrop::new(hot);
+        stops.stop_on_a_thread("ardia-plugins-v3-hot-stop", move || {
+            ManuallyDrop::into_inner(hot).stop()
+        });
+        scans
     }
 
     pub fn last_reload_ms(&self, id: &str) -> Option<f64> {

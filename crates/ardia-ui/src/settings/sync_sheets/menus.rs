@@ -1,4 +1,5 @@
-use ardia_state::platform_copy::{PLATFORM, Platform, file_manager};
+use ardia_state::platform::{Platform, PlatformCapabilities, PlatformProfile};
+use ardia_state::platform_copy::file_manager;
 
 use crate::host::NativeMenuItem;
 
@@ -22,7 +23,7 @@ pub fn more_menu_items(has_data: bool, no_icloud: bool) -> Vec<NativeMenuItem> {
 }
 
 pub fn advanced_menu_items(locked: bool, folder_exists: bool) -> Vec<NativeMenuItem> {
-    advanced_menu_items_on(PLATFORM, locked, folder_exists)
+    advanced_menu_items_on(PlatformProfile::current().platform, locked, folder_exists)
 }
 
 pub fn advanced_menu_items_on(
@@ -52,20 +53,29 @@ pub fn advanced_menu_items_on(
 }
 
 pub fn kit_menu_items() -> Vec<NativeMenuItem> {
-    kit_menu_items_on(PLATFORM)
+    kit_menu_items_on(PlatformProfile::current().platform)
 }
 
 pub fn kit_menu_items_on(platform: Platform) -> Vec<NativeMenuItem> {
-    let text = NativeMenuItem::new("kitText", "Save as Text…", "doc.plaintext");
-    let copy = NativeMenuItem::new("kitCopy", "Copy", "doc.on.doc");
-    match platform {
-        Platform::Mac => vec![
-            copy,
-            NativeMenuItem::new("kitShare", "Share…", "square.and.arrow.up"),
-            NativeMenuItem::separator(),
-            text,
-        ],
-        Platform::Windows => vec![copy, NativeMenuItem::separator(), text],
-        Platform::Linux => vec![text],
+    let offers = PlatformCapabilities::for_os(platform);
+    let mut items = Vec::new();
+    if offers.copies_recovery_kit() {
+        items.push(NativeMenuItem::new("kitCopy", "Copy", "doc.on.doc"));
     }
+    if offers.shares_recovery_kit() {
+        items.push(NativeMenuItem::new(
+            "kitShare",
+            "Share…",
+            "square.and.arrow.up",
+        ));
+    }
+    if !items.is_empty() {
+        items.push(NativeMenuItem::separator());
+    }
+    items.push(NativeMenuItem::new(
+        "kitText",
+        "Save as Text…",
+        "doc.plaintext",
+    ));
+    items
 }

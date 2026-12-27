@@ -271,12 +271,6 @@ def result_of(future):
     return future.result(timeout=0)
 
 
-def join_all(threads):
-    for thread in threads:
-        while thread.is_alive():
-            thread.join(timeout=SIGNAL_CHECK_SECONDS)
-
-
 @contextlib.contextmanager
 def worker_pool(workers):
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
@@ -303,7 +297,7 @@ def is_retryable_http(code):
 def is_local_fs_error(error):
     if isinstance(error, LocalFilesystemError):
         return True
-    return isinstance(error, OSError) and error.errno in LOCAL_FS_ERRNOS
+    return isinstance(error, OSError) and not isinstance(error, ssl.SSLError) and error.errno in LOCAL_FS_ERRNOS
 
 
 class ArtifactUnavailableError(RuntimeError):
@@ -1082,16 +1076,19 @@ class StreamUnpacker:
         self.aborted = False
         self.error = None
         self.procs = []
-        self.threads = []
+        self.workers = []
         self._start_thread(self._run_base_and_overlay)
 
     def _start_thread(self, target, *args):
-        thread = threading.Thread(target=self._run_guarded, args=(target, *args), daemon=True)
+        ended = concurrent.futures.Future()
+        thread = threading.Thread(target=self._run_guarded, args=(ended, target, *args), daemon=True)
         with self.lock:
-            self.threads.append(thread)
+            self.workers.append(ended)
         thread.start()
 
-    def _run_guarded(self, target, *args):
+    def _run_guarded(self, ended, target, *args):
+        if not ended.set_running_or_notify_cancel():
+            return
         try:
             target(*args)
         except BaseException as error:
@@ -1103,6 +1100,8 @@ class StreamUnpacker:
                 self.aborted = True
                 self.cond.notify_all()
             self._terminate_procs()
+        finally:
+            ended.set_result(None)
 
     def _spawn(self, args, **kwargs):
         with self.lock:
@@ -1254,8 +1253,9 @@ class StreamUnpacker:
 
     def finish(self):
         with self.lock:
-            threads = list(self.threads)
-        join_all(threads)
+            workers = list(self.workers)
+        for ended in workers:
+            result_of(ended)
         with self.lock:
             if self.error is not None:
                 raise self.error
@@ -1266,8 +1266,10 @@ class StreamUnpacker:
             self.cond.notify_all()
         self._terminate_procs()
         with self.lock:
-            threads = list(self.threads)
-        join_all(threads)
+            workers = list(self.workers)
+        for ended in workers:
+            if not ended.cancel():
+                result_of(ended)
         clear_unpack_root(self.root, self.parts)
 
 

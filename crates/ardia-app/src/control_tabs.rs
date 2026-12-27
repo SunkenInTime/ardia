@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use ardia_state::actions::Action;
 use ardia_state::model::{PageKind, TabPin};
+use ardia_state::pin_share::page_tab_of;
 use ardia_state::{BrowserState, TabId, WindowId};
 use serde_json::{Map, Value, json};
 
@@ -330,6 +331,10 @@ fn whole_number(value: f64) -> Value {
     } else {
         json!(value)
     }
+}
+
+fn page_row(state: &BrowserState, asked: &TabId) -> Value {
+    tab_row(state, page_tab_of(state, asked).as_str())
 }
 
 pub fn tab_row(state: &BrowserState, id: &str) -> Value {
@@ -810,7 +815,7 @@ impl AppCoordinator {
                 .map_err(|problem| {
                     ControlError::new("failed", format!("Ardia didn't do that: {problem}."))
                 })?;
-                Ok(tab_row(&self.store().snapshot(), tab.as_str()))
+                Ok(page_row(&self.store().snapshot(), &tab))
             }
             "tabs.reload" | "tabs.back" | "tabs.forward" => {
                 let tab = tab_of(&state, params.get("tab"))?;
@@ -917,7 +922,7 @@ impl AppCoordinator {
                 if let Err(problem) = self.dispatch_action(action) {
                     log::debug!("{method} changed nothing: {problem}");
                 }
-                Ok(tab_row(&self.store().snapshot(), tab.as_str()))
+                Ok(page_row(&self.store().snapshot(), &tab))
             }
             "closed.list" => {
                 let window = window_or_focused(&state, text("window"))?;

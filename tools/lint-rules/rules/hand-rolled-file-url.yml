@@ -2,7 +2,7 @@ id: hand-rolled-file-url
 language: rust
 severity: error
 message: "Building a file:// URL by hand; use ardia_state::omnibox::local_file::{file_url_of_path, directory_file_url_of_path, local_file_url_of_path} so Windows drive, \\\\?\\ and UNC paths and reserved characters come out right"
-note: "Hand-rolled builders split on '/' only, so C:\\Users\\me became file://C%3A%5CUsers%5Cme/ (#12069). Allowed: crates/ardia-omnibox/src/local_file.rs (the shared builder itself), crates/ardia-app/src/native_ui/shell/freedesktop.rs (freedesktop URIs from raw POSIX path bytes that may not be UTF-8), and the omnibox's typed-address path in crates/ardia-omnibox/src/url.rs (ratchet.txt), where a typed # or ? keeps its URL meaning."
+note: "Hand-rolled builders split on '/' only, so C:\\Users\\me became file://C%3A%5CUsers%5Cme/ (#12069). Allowed: crates/ardia-omnibox/src/local_file.rs (the shared builder itself), crates/ardia-app/src/native_ui/shell/freedesktop.rs (freedesktop URIs from raw POSIX path bytes that may not be UTF-8), and the omnibox's typed-address path in crates/ardia-omnibox/src/url.rs (tools/lint-rules/ratchet/hand-rolled-file-url), where a typed # or ? keeps its URL meaning."
 files:
   - crates/**/src/**/*.rs
 ignores:

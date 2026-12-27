@@ -15,6 +15,11 @@ void InstallCliVisibleTabs();
 
 base::ScopedClosureRunner KeepTabVisible(content::WebContents* contents);
 
+bool HasOwnVisibleCapture(content::WebContents* contents);
+
+void SetCliVisibleHoldObserver(
+    void (*observer)(content::WebContents* contents, bool held));
+
 }
 
 #endif

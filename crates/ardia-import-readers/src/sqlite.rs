@@ -89,12 +89,12 @@ unsafe extern "C" {
     ) -> c_int;
 }
 
-#[cfg(test)]
-pub(crate) fn write_database(path: &Path, sql: &str) {
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn write_database(path: &Path, sql: &str) {
     write_database_then(path, sql, || {});
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(crate) fn write_database_then(path: &Path, sql: &str, while_open: impl FnOnce()) {
     const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
     let name = CString::new(path.to_string_lossy().as_bytes()).unwrap();

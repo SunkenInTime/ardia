@@ -41,18 +41,30 @@ impl StepTarget for OpeningPage {
         };
         let list = unsafe { self.web.backForwardList() };
         let target = match step {
-            Step::Back | Step::LeaveError => unsafe { list.backItem() },
-            Step::Forward => unsafe { list.forwardItem() },
+            Step::Back => entry_beside_shown(&self.web, -1),
+            Step::Forward => entry_beside_shown(&self.web, 1),
+            Step::LeaveError => unsafe { list.backItem() },
             Step::ReachMissedEntry => delegate.ivars().history_step.borrow().missed().cloned(),
+            Step::RepeatLost => delegate.ivars().lost_step.borrow_mut().take_lost(),
             Step::Reload { .. } | Step::ProceedThroughError => None,
         };
-        if target.is_some() && delegate.ivars().stopped_load.get().unshown() {
+        let repeats = step == Step::RepeatLost;
+        if target.is_some() && !repeats && delegate.ivars().stopped_load.get().unshown() {
             stop_load(&delegate, &self.web);
+        }
+        if let Some(target) = &target {
+            let mut lost_step = delegate.ivars().lost_step.borrow_mut();
+            lost_step.aims_at(target.clone());
         }
         let entry = target.as_deref().map(item_url);
         let shown = Some(current_url(&self.web));
         let (sent, asked) = unsafe {
             match step {
+                Step::Back | Step::Forward if shown_at(&self.web) != 0 => {
+                    let next = target.as_deref();
+                    let sent = next.and_then(|item| self.web.goToBackForwardListItem(item));
+                    (sent, entry)
+                }
                 Step::Back => (self.web.goBack(), entry),
                 Step::Forward => (self.web.goForward(), entry),
                 Step::Reload { from_origin } => match take_error_reload(&delegate) {
@@ -84,6 +96,14 @@ impl StepTarget for OpeningPage {
                     history_step.repairing(sent.clone());
                     (sent, entry)
                 }
+                Step::RepeatLost => {
+                    let sent = target
+                        .as_deref()
+                        .and_then(|item| self.web.goToBackForwardListItem(item));
+                    let mut lost_step = delegate.ivars().lost_step.borrow_mut();
+                    lost_step.went_again(sent.clone());
+                    (sent, entry)
+                }
                 Step::ProceedThroughError => match take_proceed(&delegate) {
                     Some(url) => (start_loading(&self.web, &url), Some(url)),
                     None => (None, None),
@@ -95,22 +115,6 @@ impl StepTarget for OpeningPage {
         }
         note_asked(&delegate, asked.filter(|_| sent.is_some()));
         note_sent(&delegate, sent);
-    }
-}
-
-pub(super) fn note_history_step(delegate: &PageDelegate, action: &WKNavigationAction) {
-    if unsafe { action.navigationType() } != WKNavigationType::BackForward {
-        return;
-    }
-    let asked = unsafe { action.request() }.URL();
-    let navigation = main_frame_navigation(action)
-        .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) });
-    if let Some(navigation) = navigation {
-        delegate.ivars().history_step.borrow_mut().asked(
-            navigation,
-            |one, other| std::ptr::eq(&**one, &**other),
-            |item| asked == Some(unsafe { item.URL() }),
-        );
     }
 }
 
@@ -218,12 +222,17 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
 
 pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     delegate.track_stop(StoppedLoad::stop_pressed);
+    let wait = delegate.ivars().lost_step.borrow_mut().stopped();
     unsafe { web.stopLoading() };
     let loading = still_loading(web);
     if !delegate.track_stop(|load| load.stop_sent(loading)) {
-        return;
+        return watch_lost_step(delegate, wait);
     }
     ardia_telemetry::counts::count("webkit_stopped_redirects_ended_by_ardia");
+    show_stopped_load(delegate, web);
+}
+
+pub(super) fn show_stopped_load(delegate: &PageDelegate, web: &WKWebView) {
     if delegate.ivars().site_data_navigation.take().is_some() {
         delegate.emit(WebKitEvent::PendingLoadEnded);
     }
@@ -237,7 +246,7 @@ pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().early_stop.borrow_mut().restoring();
 }
 
-const PROGRESS_BEFORE_START: f64 = 0.1;
+pub(super) const PROGRESS_BEFORE_START: f64 = 0.1;
 
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
     let start_pending =
@@ -246,6 +255,9 @@ pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) ->
 }
 
 pub(super) fn refuse_stopped_load(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    if !delegate.ivars().early_stop.borrow().holding() {
+        return false;
+    }
     main_frame_navigation(action).is_some_and(|asked| {
         delegate
             .ivars()

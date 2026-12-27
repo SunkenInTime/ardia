@@ -297,3 +297,32 @@ test("a run with nothing to collect leaves the last recordings alone", (t) => {
   const wrong = collected(t, "latest");
   assert.deepEqual([wrong.status, wrong.asked], [2, null]);
 });
+
+test("a command that hangs is stopped with the processes it started, and says what ran and what it wrote last", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-android-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const said = python(`try:
+    film.run(["sh", "-c", "sleep 600 & echo $! > ${join(dir, "child")}; echo compiling the app; wait"], ${JSON.stringify(join(dir, "build.log"))}, limit=1)
+except RuntimeError as problem:
+    print(problem)`);
+  assert.match(said, /sh was stopped after 1 seconds with everything it started:\n(.*\n)*.* sleep 600\n(.*\n)*it said last:\ncompiling the app$/);
+  const state = spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, "child"), "utf8").trim()], { encoding: "utf8" }).stdout.trim();
+  assert.ok(!state || state.startsWith("Z"), `the process it started still runs: ${state}`);
+});
+
+test("a command that ends leaves its background process alone, reads its input and reports a failure", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "film-android-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = JSON.stringify(join(dir, "build.log"));
+  const said = python(`import os, pathlib, signal
+film.run(["sh", "-c", "read said; echo got $said; sleep 600 > /dev/null 2>&1 & echo $! > ${join(dir, "daemon")}"], ${log}, input=b"no\\n")
+daemon = int(pathlib.Path(${JSON.stringify(join(dir, "daemon"))}).read_text())
+os.kill(daemon, 0)
+os.kill(daemon, signal.SIGKILL)
+for log in (${log}, None):
+    try:
+        film.run(["sh", "-c", "echo error: no such crate; exit 3"], log)
+    except RuntimeError as problem:
+        print(repr(str(problem)))`).split("\n");
+  assert.deepEqual(said.filter((line) => line.startsWith("'")), ["'sh failed:\\nerror: no such crate'", "'sh failed:\\n'"]);
+});

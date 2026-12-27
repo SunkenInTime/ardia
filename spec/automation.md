@@ -265,8 +265,9 @@ and nothing is sampled.
 first runs: an unknown `op` or field (typos included), a wrong type, more than 500 operations or 100 URLs in one
 list is `bad_request`, a URL the socket won't open is `refused`, and nothing runs. Then each one checks its targets
 just before it runs, against the state the earlier ones left: a tab or group that is gone, moved out of reach, private
-or in an incognito profile is `no_window`, never a stand-in. Ids are looked up as the store's own entries only, so
-`constructor` or `__proto__` is no id. Each operation works on the tabs the store will really move: the ones named
+or in an incognito profile is `no_window`, never a stand-in. The one exception is a pinned copy whose page an earlier
+`tab.activate` of the same batch brought over: its id means the tab with the page (below). Ids are looked up as the
+store's own entries only, so `constructor` or `__proto__` is no id. Each operation works on the tabs the store will really move: the ones named
 plus the other panes of their split rows (`withSplitRows`, as `placeTabs`, `pinTabs` and `groupTabs` expand them).
 Before its first change it checks every target, destination, section and restriction on that set; what fails there
 changes nothing. After its changes it checks that the store did what was asked (each tab in the window, profile,
@@ -279,6 +280,7 @@ cancels stops the operation as `refused` and closes the tabs it had opened befor
 the reply, so it can still cancel (close) a tab the reply listed. The first failure stops the batch; the
 operations before it stay (no rollback: each was the user's own complete action). Batches never interleave: a
 second `apply` waits for the first. Turning control off stops a running batch before its next operation.
+That means the operations: a reply that waits for a page (below) may already show what a later batch changed.
 
 Reply: `{"ok", "applied", "results": [{"op", "tabs"?, "group"?, "label"?, "icon"?, "outcomes"?}], "error"?: {"index", "code",
 "message"}, "tabs": [tab], "groups": [group without items, with "tabs"], "windows": [{"id", "activeTab"}]}`: every tab
@@ -286,6 +288,14 @@ and group an operation named or made, as they ended up, and the shown tab of eve
 operation's result also has the group's `label` and `icon` (for `group.ungroup`, `close` and `delete`, as they were
 before it went), so the CLI prints `created group 💼 Work (g-…) with 4 tabs`. A failed operation is a normal reply
 with `ok: false`; only a request that fails the up-front check is an `error` reply.
+
+`tab.activate` on a pinned tab whose page is in another window brings the page over. Its result's `tabs` then names the
+one tab that has the page, which can be another id than the one sent; the reply's `tabs` and `windows` list both sides
+of the move. For the rest of the batch, its `$N` means the tab with the page. So does the id that was sent, and the `$N`
+of an earlier step that named it. Later steps that name it list the page's tab in `tabs` and `outcomes`. That ends for
+good once a step moves or closes one of the two tabs, and with the batch; then it means the copy again. The page has
+moved before the next operation runs. When the last operation is the `tab.activate`, the reply waits for the move, at
+most 1 s. When control is turned off during that wait, the reply shows everything as it was right after the operations.
 
 Ids may be `$N` (N less than the operation's own index): what operation N made, its group in a group field, its
 tabs in a tab field (one tab where only one fits). A group field (`group`, `parent`) also takes a group's name, as a

@@ -136,6 +136,7 @@ pub fn user_filters_text(text: String) {
     });
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn use_user_filters(parsed: UserFilters) {
     if with(|b| b.turns.edits.take()).run(|| {}) {
         apply_edit(parsed);

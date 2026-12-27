@@ -34,6 +34,7 @@ pub(super) struct Root {
     pub(super) watched: PathBuf,
     pub(super) real: PathBuf,
     pub(super) stream: PathBuf,
+    pub(super) name_only: bool,
 }
 
 impl Root {
@@ -44,7 +45,34 @@ impl Root {
             stream,
             real,
             watched,
+            name_only: false,
         }
+    }
+
+    pub(super) fn name_only(watched: PathBuf) -> Root {
+        let (Some(folder), Some(name)) = (watched.parent(), watched.file_name()) else {
+            return Root::new(watched);
+        };
+        let (stream, folder) = existing_ancestor(folder);
+        Root {
+            stream,
+            real: folder.join(name),
+            watched,
+            name_only: true,
+        }
+    }
+
+    pub(super) fn again(&self) -> Root {
+        if self.name_only {
+            Root::name_only(self.watched.clone())
+        } else {
+            Root::new(self.watched.clone())
+        }
+    }
+
+    pub(super) fn list(paths: Vec<String>, names: Vec<PathBuf>) -> Vec<Root> {
+        let names = names.into_iter().map(Root::name_only);
+        paths.into_iter().map(Root::new).chain(names).collect()
     }
 }
 

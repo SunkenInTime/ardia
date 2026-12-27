@@ -24,6 +24,14 @@ struct MainQueue {
     jobs: Mutex<mpsc::Sender<MainJob>>,
 }
 
+pub(crate) fn current_thread(store: Arc<BrowserStore>) -> Arc<dyn MainThread> {
+    Arc::new(MainQueue {
+        store,
+        thread: thread::current().id(),
+        jobs: Mutex::new(mpsc::channel().0),
+    })
+}
+
 impl MainThread for MainQueue {
     fn is_shutting_down(&self) -> bool {
         false

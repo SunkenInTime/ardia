@@ -14,7 +14,7 @@ use super::{PageSnapKey, paint_log};
 use crate::chrome_slots::SlotId;
 use crate::window::forget::owns;
 
-pub(super) const KEPT_AT_REST: usize = 2;
+const KEPT_AT_REST: usize = 3;
 
 #[derive(Clone, Debug)]
 pub(super) struct RestMark {
@@ -69,12 +69,19 @@ struct Stamped<T> {
     profile: ProfileId,
     stamp: u64,
     places: Rc<Vec<PlaceShot>>,
+    hovered: bool,
     entry: T,
+}
+
+#[derive(Default)]
+struct Staged {
+    places: Vec<PlaceShot>,
+    hovered: bool,
 }
 
 crate::window::forget::window_state! {
     static PAGE_SNAPSHOTS: HashMap<String, Stamped<CachedPageSnapshot>>;
-    static STAGED_PLACES: HashMap<String, Vec<PlaceShot>>;
+    static STAGED: HashMap<String, Staged>;
 }
 
 thread_local! {
@@ -88,14 +95,14 @@ fn next_stamp() -> u64 {
     })
 }
 
-pub(super) fn stage_places(slot: &str, places: Vec<PlaceShot>) {
-    STAGED_PLACES.with_borrow_mut(|staged| staged.insert(slot.to_owned(), places));
+pub(super) fn stage(slot: &str, places: Vec<PlaceShot>, hovered: bool) {
+    STAGED.with_borrow_mut(|staged| staged.insert(slot.to_owned(), Staged { places, hovered }));
 }
 
 pub(super) fn keep(slot: String, profile: ProfileId, entry: CachedPageSnapshot) {
-    let places = STAGED_PLACES.with_borrow_mut(|staged| staged.remove(&slot));
+    let staged = STAGED.with_borrow_mut(|staged| staged.remove(&slot));
     PAGE_SNAPSHOTS
-        .with_borrow_mut(|map| insert(map, slot, profile, places.unwrap_or_default(), entry));
+        .with_borrow_mut(|map| insert(map, slot, profile, staged.unwrap_or_default(), entry));
 }
 
 pub(super) fn replay_places(slot: &str, moved: Point<Pixels>) {
@@ -116,7 +123,7 @@ pub(super) fn cached<R>(
 }
 
 pub(super) fn drop_slot(slot: &str) {
-    STAGED_PLACES.with_borrow_mut(|staged| staged.remove(slot));
+    STAGED.with_borrow_mut(|staged| staged.remove(slot));
     PAGE_SNAPSHOTS.with_borrow_mut(|map| map.remove(slot));
 }
 
@@ -136,7 +143,7 @@ fn insert<T>(
     map: &mut HashMap<String, Stamped<T>>,
     slot: String,
     profile: ProfileId,
-    places: Vec<PlaceShot>,
+    staged: Staged,
     entry: T,
 ) {
     map.insert(
@@ -144,7 +151,8 @@ fn insert<T>(
         Stamped {
             profile,
             stamp: next_stamp(),
-            places: Rc::new(places),
+            places: Rc::new(staged.places),
+            hovered: staged.hovered,
             entry,
         },
     );
@@ -156,32 +164,43 @@ fn keep_at_rest<T>(
     current: &ProfileId,
     order: &[ProfileId],
 ) {
-    map.retain(|slot, kept| !owns(slot, window) || order.contains(&kept.profile));
-    let mut others: Vec<(u64, String)> = map
-        .iter()
-        .filter(|(slot, kept)| owns(slot, window) && &kept.profile != current)
-        .map(|(slot, kept)| (kept.stamp, slot.clone()))
-        .collect();
-    let holds_current = map
-        .iter()
-        .any(|(slot, kept)| owns(slot, window) && &kept.profile == current);
-    let room = KEPT_AT_REST.saturating_sub(usize::from(holds_current));
-    others.sort_unstable_by_key(|other| std::cmp::Reverse(other.0));
-    for (_, slot) in others.into_iter().skip(room) {
-        map.remove(&slot);
+    let mut count = 0;
+    map.retain(|slot, kept| {
+        if !owns(slot, window) {
+            return true;
+        }
+        let keep = !kept.hovered && order.contains(&kept.profile);
+        count += usize::from(keep);
+        keep
+    });
+    if count <= KEPT_AT_REST {
+        return;
     }
+
+    let nearby = super::near_pages::neighbour_pages(order, current);
+    let mut candidates: smallvec::SmallVec<[(bool, u64); 4]> = map
+        .iter()
+        .filter(|(slot, _)| owns(slot, window))
+        .map(|(_, kept)| (nearby.contains(&kept.profile), kept.stamp))
+        .collect();
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    candidates.truncate(KEPT_AT_REST);
+    map.retain(|slot, kept| {
+        !owns(slot, window) || candidates.iter().any(|&(_, stamp)| stamp == kept.stamp)
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidebar::live_folders::rows::{self, Folder, FolderData};
 
     fn page(map: &mut HashMap<String, Stamped<()>>, window: &str, profile: &str) {
         insert(
             map,
             format!("{window}:{profile}"),
             ProfileId::new(profile),
-            Vec::new(),
+            Staged::default(),
             (),
         );
     }
@@ -267,6 +286,242 @@ mod tests {
             cached(&slot, |entry| Some(Rc::ptr_eq(&entry.snapshot, &warm))),
             Some(true)
         );
+    }
+
+    type Recording = Rc<gpui::SceneSnapshot>;
+
+    struct LivePage {
+        browser: crate::tests::support::Browser,
+        folder: Folder,
+        data: FolderData,
+        slot: String,
+        _clock: crate::tests::support::SteppedClock,
+    }
+
+    impl LivePage {
+        fn open(cx: &mut gpui::TestAppContext) -> Self {
+            use crate::tests::support::{Browser, MacGlass, SteppedClock};
+
+            let clock = SteppedClock::start();
+            let browser = Browser::open(cx);
+            browser.visual(cx).composite_mac_glass(true);
+            let mut folder = rows::fixtures::folder(rows::FolderKind::PullRequests);
+            folder.after = Some(None);
+            folder.profile_id = browser.profile();
+            let page = LivePage {
+                slot: format!("{}:{}", browser.window, browser.profile()),
+                browser,
+                folder,
+                data: FolderData {
+                    items: vec![
+                        rows::fixtures::pr("1", rows::Section::Authored, None),
+                        rows::fixtures::pr("2", rows::Section::Authored, None),
+                    ],
+                    status: status(rows::FetchState::Idle),
+                    ..FolderData::default()
+                },
+                _clock: clock,
+            };
+            page.show(cx);
+            page.browser.create_profile(cx, "Work", None);
+            page.browser.settle_rows(cx);
+            page
+        }
+
+        fn show(&self, cx: &mut gpui::TestAppContext) {
+            self.browser
+                .host
+                .set_live_folder(self.folder.clone(), self.data.clone());
+            cx.run_until_parked();
+            self.browser.redraw(cx);
+        }
+
+        fn swipe(
+            &self,
+            cx: &mut gpui::TestAppContext,
+            at: Point<Pixels>,
+            dx: f32,
+            phase: gpui::ScrollPhase,
+        ) {
+            self.browser
+                .visual(cx)
+                .simulate_event(crate::tests::support::swipe_event(at, dx, phase));
+            cx.run_until_parked();
+        }
+
+        fn hold(&self, cx: &mut gpui::TestAppContext, at: Point<Pixels>) {
+            self.browser
+                .visual(cx)
+                .simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.run_until_parked();
+            self.swipe(cx, at, 0.0, gpui::ScrollPhase::Began);
+            let width = f32::from(self.browser.drawn(cx, "sidebar").size.width);
+            self.swipe(cx, at, -width * 0.32, gpui::ScrollPhase::Changed);
+            self.browser.redraw(cx);
+        }
+
+        fn recording(&self) -> Option<Recording> {
+            cached(&self.slot, |entry| Some(Rc::clone(&entry.snapshot)))
+        }
+
+        fn frame(&self, cx: &mut gpui::TestAppContext) {
+            crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(16));
+            self.browser.redraw(cx);
+        }
+
+        fn settled(&self, cx: &mut gpui::TestAppContext) -> Recording {
+            for _ in 0..60 {
+                if let Some(recording) = self.recording() {
+                    return recording;
+                }
+                self.frame(cx);
+            }
+            panic!("the page with a live folder was never recorded");
+        }
+    }
+
+    fn status(state: rows::FetchState) -> Option<rows::Status> {
+        Some(rows::Status {
+            state,
+            last_fetch: Some(0),
+            error: None,
+        })
+    }
+
+    #[gpui::test]
+    fn a_page_with_a_still_live_folder_slides_from_one_recording(cx: &mut gpui::TestAppContext) {
+        let page = LivePage::open(cx);
+        let at = page.browser.drawn(cx, "sidebar").center();
+        page.hold(cx, at);
+        let warm = page.settled(cx);
+        let mut left = page.browser.drawn(cx, "live-item-row").left();
+        for _ in 0..4 {
+            page.swipe(cx, at, -5.0, gpui::ScrollPhase::Changed);
+            page.frame(cx);
+            assert!(Rc::ptr_eq(&page.settled(cx), &warm));
+            let moved = page.browser.drawn(cx, "live-item-row").left();
+            assert!(moved < left, "the row slides with its page");
+            left = moved;
+        }
+    }
+
+    #[gpui::test]
+    fn every_live_folder_change_drops_the_recorded_page(cx: &mut gpui::TestAppContext) {
+        let mut page = LivePage::open(cx);
+        let at = page.browser.drawn(cx, "sidebar").center();
+        page.hold(cx, at);
+        let mut before = page.settled(cx);
+        let changes: [fn(&mut Folder, &mut FolderData); 6] = [
+            |_, data| data.items[0].title = "Renamed".into(),
+            |_, data| {
+                data.items.pop();
+            },
+            |_, data| {
+                data.unread.insert("1".into());
+            },
+            |folder, _| folder.name = "Mine".into(),
+            |folder, _| folder.collapsed = true,
+            |folder, _| folder.collapsed = false,
+        ];
+        for (index, change) in changes.into_iter().enumerate() {
+            let folded = page.folder.collapsed;
+            change(&mut page.folder, &mut page.data);
+            page.show(cx);
+            if folded == page.folder.collapsed {
+                let shown = page.recording();
+                assert!(shown.is_none_or(|shown| !Rc::ptr_eq(&shown, &before)));
+            } else {
+                assert!(
+                    page.recording().is_none(),
+                    "change {index} is still folding"
+                );
+            }
+            let after = page.settled(cx);
+            assert!(
+                !Rc::ptr_eq(&after, &before),
+                "change {index} shows old pixels"
+            );
+            before = after;
+        }
+    }
+
+    #[gpui::test]
+    fn a_live_folder_that_plays_is_drawn_live_until_it_rests(cx: &mut gpui::TestAppContext) {
+        let mut page = LivePage::open(cx);
+        let at = page.browser.drawn(cx, "sidebar").center();
+        page.hold(cx, at);
+        page.settled(cx);
+        let plays: [fn(&mut FolderData); 2] = [
+            |data| data.status = status(rows::FetchState::Updating),
+            |data| {
+                data.completing.insert("1".into(), rows::Completion::Merged);
+            },
+        ];
+        let still = page.data.clone();
+        for play in plays {
+            play(&mut page.data);
+            page.show(cx);
+            for _ in 0..4 {
+                assert!(page.recording().is_none());
+                page.frame(cx);
+            }
+            page.data = still.clone();
+            page.show(cx);
+            page.settled(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn a_recording_with_a_hovered_live_folder_is_not_kept_for_the_next_swipe(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let page = LivePage::open(cx);
+        let at = page.browser.drawn(cx, "live-folder-header").center();
+        page.hold(cx, at);
+        page.settled(cx);
+        page.swipe(cx, at, 0.0, gpui::ScrollPhase::Cancelled);
+        page.browser.settle_rows(cx);
+        assert!(page.recording().is_none());
+    }
+
+    #[gpui::test]
+    fn hovering_a_live_folder_at_rest_drops_its_page_recorded_without_the_hover(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let page = LivePage::open(cx);
+        let sidebar = page.browser.drawn(cx, "sidebar");
+        let at = gpui::point(sidebar.center().x, sidebar.bottom() - gpui::px(120.0));
+        page.hold(cx, at);
+        let clean = page.settled(cx);
+        page.swipe(cx, at, 0.0, gpui::ScrollPhase::Cancelled);
+        page.browser.settle_rows(cx);
+        assert!(
+            page.recording()
+                .is_some_and(|kept| Rc::ptr_eq(&kept, &clean))
+        );
+        let header = page.browser.drawn(cx, "live-folder-header").center();
+        page.browser
+            .visual(cx)
+            .simulate_mouse_move(header, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        page.frame(cx);
+        assert!(page.recording().is_none());
+    }
+
+    #[test]
+    fn a_hovered_page_is_dropped_at_rest_in_its_own_window_only() {
+        let mut map = HashMap::new();
+        for window in ["w", "w1"] {
+            let staged = Staged {
+                hovered: true,
+                ..Staged::default()
+            };
+            let profile = ProfileId::new("a");
+            insert(&mut map, format!("{window}:a"), profile, staged, ());
+        }
+        page(&mut map, "w", "b");
+        keep_at_rest(&mut map, "w", &ProfileId::new("b"), &order(&["a", "b"]));
+        assert_eq!(kept(&map), ["w1:a", "w:b"]);
     }
 
     #[gpui::test]
@@ -418,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_keeps_the_current_page_and_the_newest_neighbour_only() {
+    fn rest_keeps_the_current_page_and_both_neighbours_even_if_older() {
         let mut map = HashMap::new();
         page(&mut map, "w", "c");
         page(&mut map, "w", "a");
@@ -430,12 +685,60 @@ mod tests {
             &ProfileId::new("b"),
             &order(&["a", "b", "c", "d"]),
         );
-        assert_eq!(kept(&map), ["w:b", "w:d"]);
+        assert_eq!(kept(&map), ["w:a", "w:b", "w:c"]);
     }
 
     #[test]
-    fn rest_without_a_current_page_keeps_the_two_newest() {
+    fn reversing_a_swipe_keeps_the_page_just_left() {
         let mut map = HashMap::new();
+        let profiles = order(&["a", "b", "c", "d", "e"]);
+        for name in ["a", "b", "c", "d", "c", "b", "a"] {
+            if !map.contains_key(&format!("w:{name}")) {
+                page(&mut map, "w", name);
+            }
+            keep_at_rest(&mut map, "w", &ProfileId::new(name), &profiles);
+        }
+        assert!(map.contains_key("w:b"));
+    }
+
+    #[test]
+    fn every_five_profile_cache_protects_eligible_neighbours_within_budget() {
+        let profiles = order(&["a", "b", "c", "d", "e"]);
+        for (index, current) in profiles.iter().enumerate() {
+            for present in 0u8..32 {
+                for hovered in 0u8..32 {
+                    let mut map = HashMap::new();
+                    for (i, profile) in profiles.iter().enumerate() {
+                        if present & (1 << i) != 0 {
+                            page(&mut map, "w", profile.as_str());
+                            map.get_mut(&format!("w:{profile}")).unwrap().hovered =
+                                hovered & (1 << i) != 0;
+                        }
+                    }
+                    page(&mut map, "w", "gone");
+                    page(&mut map, "w1", "other");
+                    keep_at_rest(&mut map, "w", current, &profiles);
+                    assert!(map.contains_key("w1:other"));
+                    assert!(!map.contains_key("w:gone"));
+                    let eligible = present & !hovered;
+                    assert_eq!(map.len() - 1, (eligible.count_ones() as usize).min(3));
+                    for (i, profile) in profiles.iter().enumerate() {
+                        let retained = map.contains_key(&format!("w:{profile}"));
+                        if eligible & (1 << i) == 0 {
+                            assert!(!retained);
+                        } else if i.abs_diff(index) <= 1 {
+                            assert!(retained);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rest_without_a_current_page_keeps_the_three_newest() {
+        let mut map = HashMap::new();
+        page(&mut map, "w", "e");
         page(&mut map, "w", "a");
         page(&mut map, "w", "c");
         page(&mut map, "w", "d");
@@ -443,9 +746,9 @@ mod tests {
             &mut map,
             "w",
             &ProfileId::new("b"),
-            &order(&["a", "b", "c", "d"]),
+            &order(&["a", "b", "c", "d", "e"]),
         );
-        assert_eq!(kept(&map), ["w:c", "w:d"]);
+        assert_eq!(kept(&map), ["w:a", "w:c", "w:d"]);
     }
 
     #[test]

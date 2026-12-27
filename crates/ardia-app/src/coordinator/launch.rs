@@ -186,6 +186,7 @@ impl AppCoordinator {
         }
         self.schedule_release_notes_after_update();
         self.finish_profile_deletions();
+        self.sweep_webkit_stores();
         self.mark_dirty();
     }
 }

@@ -1,9 +1,12 @@
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde_json::json;
 
-use super::{call_json, ensure_bridge_host, ffi, status_error, submit_async};
+use super::{
+    HOST_INSTALLED, bridge_host, call_json, ensure_bridge_host, ffi, status_error, submit_async,
+};
 use crate::abi::c_string;
 use crate::error::{EngineError, EngineResult};
 use crate::reply::{Completion, Reply};
@@ -27,6 +30,14 @@ pub fn prepare_little_link_window(window: &NativeWindow) {
 
 pub fn bring_little_window_here(window: crate::types::NativeWindowHandle) {
     unsafe { ffi::ardia_bridge_bring_little_window_here(window.0) };
+}
+
+pub fn show_in_front_with_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_show_in_front_with_keyboard(window.0) };
+}
+
+pub fn give_keyboard(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_give_keyboard(window.0) };
 }
 
 pub fn close_foreign_window(window: crate::types::NativeWindowHandle) -> bool {
@@ -127,6 +138,19 @@ pub fn reveal_in_finder(paths: &[PathBuf]) -> EngineResult<bool> {
 pub fn install_app_events(urls: bool, reopen: bool) -> EngineResult<()> {
     super::ensure_bridge_host()?;
     checked(unsafe { ffi::ardia_bridge_install_app_events(urls, reopen) })
+}
+
+#[doc(hidden)]
+pub fn install_bridge_host_for_test(
+    event: unsafe extern "C" fn(*mut c_void, *const c_char),
+) -> EngineResult<()> {
+    let host = ffi::BridgeHost {
+        event,
+        ..bridge_host()
+    };
+    checked(unsafe { ffi::ardia_bridge_install(&host) })?;
+    HOST_INSTALLED.store(true, Ordering::Release);
+    Ok(())
 }
 
 pub fn ask_before_terminating() -> EngineResult<()> {

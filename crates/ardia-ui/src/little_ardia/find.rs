@@ -27,8 +27,9 @@ pub struct LittleFind {
 impl LittleFind {
     pub fn new(cx: &mut Context<LittleArdiaWindowView>) -> Self {
         LittleFind {
-            input: cx.new(|cx| TextInput::new(crate::content::find_bar::FIND_PLACEHOLDER, cx)),
-            replace: cx.new(|cx| TextInput::new(crate::content::find_bar::REPLACE_PLACEHOLDER, cx)),
+            input: cx.new(|cx| TextInput::exact(crate::content::find_bar::FIND_PLACEHOLDER, cx)),
+            replace: cx
+                .new(|cx| TextInput::exact(crate::content::find_bar::REPLACE_PLACEHOLDER, cx)),
             memory: FindMemory::default(),
         }
     }

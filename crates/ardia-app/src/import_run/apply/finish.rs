@@ -81,19 +81,16 @@ impl AppCoordinator {
     ) {
         let ImportBatch {
             mut tallies,
+            sidebar_problems,
             groups,
             later,
             addresses_landed,
         } = batch;
-        for kind in ["spaces", "pinnedTabs"] {
-            if !wants(plan, kind) {
-                continue;
-            }
-            if let Some(tabs) = tallies.get("tabs").map(|t| (t.done, t.problems.clone())) {
-                let tally = tallies.entry(kind).or_default();
-                tally.done = tabs.0;
-                if tally.problems.is_empty() {
-                    tally.problems = tabs.1;
+        if tallies.contains_key("tabs") || !sidebar_problems.is_empty() {
+            for kind in ["tabs", "spaces", "pinnedTabs"] {
+                if kind == "tabs" || wants(plan, kind) {
+                    let tally = tallies.entry(kind).or_default();
+                    tally.problems.extend(sidebar_problems.iter().cloned());
                 }
             }
         }
@@ -134,6 +131,9 @@ impl AppCoordinator {
                     Err(problem) => (0, vec![problem]),
                 };
                 if let Some(kind) = job.kind {
+                    if let Some(coordinator) = me.upgrade() {
+                        coordinator.show_imported(&job.profile, kind);
+                    }
                     let tally = tallies.entry(kind).or_default();
                     tally.done += landed;
                     tally.problems.extend(problems);

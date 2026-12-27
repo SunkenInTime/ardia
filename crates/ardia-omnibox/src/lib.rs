@@ -19,6 +19,7 @@ mod ids;
 pub mod local_file;
 pub mod new_tab;
 pub mod providers;
+pub mod readable;
 pub mod safety;
 pub mod site_search;
 pub mod suggest;
@@ -41,6 +42,7 @@ pub use engines::{
     engine_by_id,
 };
 pub use site_search::{CustomSiteSearch, custom_site_searches_from, validate_site_search};
+pub use suggest::local_store;
 pub use suggest::{
     CommandAction, OpenTabRow, PageRow, SuggestOptions, Suggestion, SuggestionIndex,
     SuggestionResult, build_suggestions,

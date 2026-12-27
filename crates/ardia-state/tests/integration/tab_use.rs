@@ -210,8 +210,8 @@ const AUTOMATIC_PATHS: [Path; 7] = [
         }
     }),
     ("the clean-up timer", |w, window, _| {
-        let sweep = window_sweep(&w.state, window, 0, None, i64::MAX / 2);
-        w.act(Action::CleanUpTabs { tabs: sweep.tabs });
+        let tabs = window_sweep(&w.state, window, 0, i64::MAX / 2);
+        w.act(Action::CleanUpTabs { tabs });
     }),
     ("the clean-up suggestion", |w, window, _| {
         w.open_child(window, &w.active(window), PAGE, true);

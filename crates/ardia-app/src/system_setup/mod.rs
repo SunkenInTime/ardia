@@ -138,6 +138,26 @@ pub fn is_windows_default(http: Option<&str>, https: Option<&str>) -> bool {
         .all(|choice| choice.is_some_and(|id| id.eq_ignore_ascii_case(WINDOWS_PROG_ID)))
 }
 
+pub fn confirm_default_while(
+    is_default: impl Fn() -> bool,
+    waiting: &dyn Fn() -> bool,
+    wait: impl Fn(std::time::Duration),
+) -> bool {
+    const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+    const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+    let started = std::time::Instant::now();
+    while started.elapsed() < CONFIRM_WAIT {
+        if is_default() {
+            return true;
+        }
+        if !waiting() {
+            return false;
+        }
+        wait(CONFIRM_EVERY);
+    }
+    false
+}
+
 pub fn windows_choice(
     shell: Option<String>,
     registry: impl Fn(&str) -> Option<String>,

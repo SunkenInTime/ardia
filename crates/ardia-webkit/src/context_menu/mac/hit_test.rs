@@ -1,5 +1,6 @@
 use std::ffi::CStr;
 
+use ardia_state::TabId;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
@@ -48,8 +49,9 @@ pub(super) fn target_of(
     web: &WKWebView,
     proposed: &NSMenu,
     element: &AnyObject,
+    tab: Option<&TabId>,
 ) -> (Target, (f64, f64)) {
-    let engine = crate::host::coordinator().map(|host| host.search_engine());
+    let engine = crate::host::coordinator().map(|host| host.search_engine(tab));
     let hit = value(element, c"hitTestResult");
     let hit = hit.as_deref();
     let mut target = Target {
@@ -92,8 +94,8 @@ pub(super) fn target_of(
             .and_then(|u| u.absoluteString())
             .map(|u| u.to_string());
         target.page_title = web.title().map(|t| t.to_string()).unwrap_or_default();
-        target.can_go_back = web.canGoBack();
-        target.can_go_forward = web.canGoForward();
+        target.can_go_back = crate::page::can_go_back(web);
+        target.can_go_forward = crate::page::can_go_forward(web);
         let undo: Option<Retained<AnyObject>> = msg_send![web, undoManager];
         if let Some(undo) = undo {
             target.can_undo = msg_send![&*undo, canUndo];

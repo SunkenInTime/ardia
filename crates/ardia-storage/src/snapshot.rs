@@ -53,14 +53,6 @@ impl Table {
     pub fn from_name(name: &str) -> Option<Table> {
         Table::ALL.into_iter().find(|t| t.name() == name)
     }
-
-    pub fn placed(self) -> bool {
-        matches!(self, Table::Tabs | Table::Groups | Table::Splits)
-    }
-
-    pub fn profiled(self) -> bool {
-        !matches!(self, Table::Profiles)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,18 +298,6 @@ impl Snapshot {
                 merge(s, ds),
             ],
         }
-    }
-
-    pub fn normalized(mut self) -> Snapshot {
-        self.slots.sort_by(|a, b| {
-            a.position
-                .cmp(&b.position)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        for rows in &mut self.rows {
-            rows.sort_by(Row::order);
-        }
-        self
     }
 
     pub fn tab_count(&self) -> usize {

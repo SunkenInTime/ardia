@@ -5,12 +5,12 @@ use crate::sidebar::hover_card;
 use crate::window::chrome::Chrome;
 use crate::window::frozen_page::is_frozen;
 use ardia_state::TabId;
-use ardia_state::shortcuts::Platform;
+use ardia_state::platform::{Platform, PlatformProfile};
 use ardia_state::tabs::Tab;
 use gpui::{App, ClickEvent, Modifiers, MouseDownEvent, Window};
 
 pub(crate) fn pop_out_press(event: &MouseDownEvent) -> bool {
-    pop_out_modifiers(Platform::current(), event.modifiers)
+    pop_out_modifiers(PlatformProfile::current().platform, event.modifiers)
 }
 
 fn pop_out_modifiers(platform: Platform, modifiers: Modifiers) -> bool {
