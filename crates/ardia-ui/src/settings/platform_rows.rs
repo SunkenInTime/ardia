@@ -20,12 +20,6 @@ pub(super) const CHROMIUM_ROOT: When = match PlatformProfile::current().platform
     _ => When::Always,
 };
 
-pub(super) const APP_LINKS: When = if CAPABILITIES.opens_links_in_installed_apps() {
-    When::Always
-} else {
-    When::Unavailable
-};
-
 pub(super) const fn address_bar_action_for(capabilities: PlatformCapabilities) -> Options {
     if capabilities.address_bar_share() {
         &[

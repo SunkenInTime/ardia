@@ -7375,6 +7375,7 @@ mod tests {
             });
             if backend == EngineBackend::Linux {
                 offer["mouseClick"] = json!(plain);
+                crate::peek_links::note_mouse_up(0, Instant::now());
             } else {
                 let keys = if plain {
                     0
