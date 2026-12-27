@@ -19,12 +19,15 @@ class StartSettledTests(unittest.TestCase):
     def test_only_a_quit_waits_for_the_file(self):
         callers = {str(path.relative_to(WIN)): path.read_text().count(WAITS + ';')
                    for path in WIN.rglob('*.cc') if WAITS in path.read_text() and path.name != 'launch_guard.cc'}
-        self.assertEqual(callers, {'main.cc': 2, 'webui/webui_shell.cc': 1})
+        self.assertEqual(callers, {'main.cc': 2, 'webui/webui_shell.cc': 2})
         main = read('main.cc')
         self.assertIn(WAITS, function(main, 'void QuitApp()'))
         self.assertIn(WAITS, function(main, 'void FailStart('))
-        refuse = function(read('webui/webui_shell.cc'), 'void RefuseMissingBundle()')
-        self.assertLess(refuse.index(WAITS), refuse.index('QuitApp()'))
+        shell = read('webui/webui_shell.cc')
+        for signature, leaves in (('void RefuseMissingBundle()', 'QuitApp()'),
+                                  ('void RefuseIncompleteMigration(', 'QuitAppWithExitCode(')):
+            refuse = function(shell, signature)
+            self.assertLess(refuse.index(WAITS), refuse.index(leaves))
 
     def test_every_caller_says_whether_it_waits(self):
         names = {name for path in WIN.rglob('*') if path.suffix in ('.cc', '.h')

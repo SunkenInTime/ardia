@@ -824,18 +824,18 @@ pub fn pop_up_choices(items: &[PopupItem]) -> Vec<PopUpChoice> {
 
 pub fn popup(
     view: &SettingsWindowView,
-    id: &str,
+    named: (&str, impl Into<SharedString>),
     label: impl Into<SharedString>,
     min_width: f32,
     disabled: bool,
     items: Vec<PopupItem>,
 ) -> AnyElement {
-    popup_sized(view, (id, ""), label, min_width, disabled, items, false)
+    popup_sized(view, named, label, min_width, disabled, items, false)
 }
 
 pub(super) fn popup_sized(
     view: &SettingsWindowView,
-    (id, title): (&str, impl Into<SharedString>),
+    (id, name): (&str, impl Into<SharedString>),
     label: impl Into<SharedString>,
     min_width: f32,
     disabled: bool,
@@ -849,9 +849,9 @@ pub(super) fn popup_sized(
         .is_some_and(|item| item.verbatim);
     let popup_id = SharedString::from(format!("popup:{id}"));
     let trigger = if verbatim {
-        crate::primitives::controls::PopUp::raw(popup_id, label, &p)
+        crate::primitives::controls::PopUp::raw(popup_id, name, label, &p)
     } else {
-        crate::primitives::controls::PopUp::new(popup_id, label, &p)
+        crate::primitives::controls::PopUp::new(popup_id, name, label, &p)
     };
     let trigger = if fits_widest_choice {
         trigger.widest_of(
@@ -869,14 +869,9 @@ pub(super) fn popup_sized(
     } else {
         trigger
     };
-    popup_control(
-        view,
-        id,
-        trigger.label(title),
-        min_width,
-        disabled,
-        move || pop_up_choices(&items),
-    )
+    popup_control(view, id, trigger, min_width, disabled, move || {
+        pop_up_choices(&items)
+    })
 }
 
 pub(super) fn profile_popup(
@@ -897,10 +892,10 @@ pub(super) fn profile_popup(
         .unwrap_or_default();
     let trigger = crate::primitives::controls::PopUp::raw(
         SharedString::from(format!("popup:{id}")),
+        title,
         label,
         &view.look.p,
-    )
-    .label(title);
+    );
     popup_control(view, id, trigger, min_width, false, move || items)
 }
 
@@ -1109,10 +1104,10 @@ fn static_choice_popup(
         .unwrap_or_default();
     let trigger = crate::primitives::controls::PopUp::new(
         SharedString::from(format!("popup:{}", row.id)),
+        row.title,
         label,
         &view.look.p,
-    )
-    .label(row.title);
+    );
     popup_control(view, row.id, trigger, min_width, disabled, move || {
         options
             .iter()
@@ -1222,11 +1217,11 @@ fn checklist(view: &SettingsWindowView, row: &'static Row, items: rows::Options)
     let emit = view.emit.clone();
     let trigger = PopUp::raw(
         SharedString::from(format!("checklist:{}", row.id)),
+        row.title,
         summary,
         &p,
     )
-    .native(true)
-    .label(row.title);
+    .native(true);
     div()
         .debug_selector(move || format!("checklist:{}", row.id))
         .child(
@@ -2404,7 +2399,7 @@ fn shortcut_list(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             )
             .child(popup(
                 view,
-                "shortcutFilter",
+                ("shortcutFilter", "Filter shortcuts"),
                 filter_label,
                 122.,
                 false,
@@ -3410,7 +3405,14 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
                         .debug_selector(|| "clean-up-amount".into())
                         .w(px(80.)),
                 )
-                .child(popup(view, "cleanUpUnit", unit_label, 110., false, units)),
+                .child(popup(
+                    view,
+                    ("cleanUpUnit", "Time unit"),
+                    unit_label,
+                    110.,
+                    false,
+                    units,
+                )),
         )
         .when(invalid, |this| {
             this.child(crate::primitives::sheets::sheet_message(
@@ -3480,7 +3482,7 @@ pub fn plan(settings: &Settings, system: &rows::System, pane: Pane) -> Vec<Plann
     page_plan(settings, system, pane, None)
 }
 
-fn page_plan(
+pub(super) fn page_plan(
     settings: &Settings,
     system: &rows::System,
     pane: Pane,
@@ -3946,10 +3948,10 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
             div().debug_selector(|| "interface-size".into()).child(
                 crate::primitives::controls::PopUp::new(
                     "interface-size",
+                    "Interface size",
                     format!("{percent}%"),
                     &p,
                 )
-                .label("Interface size")
                 .min_width(90.)
                 .native(true)
                 .on_popup(pop_up_menu::popup_opener(

@@ -18,7 +18,7 @@ void Expect(bool held, const std::string& what) {
 }
 
 std::wstring LibraryText(uint32_t error, const std::wstring& log) {
-  return DialogText(LibraryReason(error), LibraryAdvice(error), log);
+  return DialogText(LibraryReason(error), Advice(Kind::kLibrary, error), log);
 }
 
 bool Has(const std::wstring& text, const std::wstring& part) {
@@ -82,6 +82,37 @@ void TestThePolicyTextIsWhole() {
          "the policy text reads as written");
 }
 
+void TestOnlyALibraryThatCannotBeUsedSuggestsInstallingAgain() {
+  const auto refused = [](const std::wstring& log) {
+    return DialogText(L"Ardia is already open (code 1).",
+                      Advice(Kind::kRefused, 1), log);
+  };
+  Expect(refused(L"") ==
+             L"Ardia couldn't start.\n\nArdia is already open (code 1).",
+         "a refusal shows only its reason");
+  Expect(refused(L"C:\\Logs\\launch.log") ==
+             L"Ardia couldn't start.\n\nArdia is already open (code 1).\n\n"
+             L"The details are in C:\\Logs\\launch.log.",
+         "a refusal still names the log");
+  Expect(Advice(Kind::kMismatch, 0) == kInstallAgain,
+         "a library of another version suggests installing again");
+}
+
+void TestTheRecordHoldsOnlyTheKindTheCodeAndTheBlock() {
+  Expect(Record(Kind::kLibrary, 4551) ==
+             "{\"kind\":\"library\",\"code\":4551,\"blockedByPolicy\":true}\n",
+         "a blocked library is recorded");
+  Expect(Record(Kind::kLibrary, 126) ==
+             "{\"kind\":\"library\",\"code\":126,\"blockedByPolicy\":false}\n",
+         "a missing library is recorded");
+  Expect(Record(Kind::kMismatch, 0) ==
+             "{\"kind\":\"mismatch\",\"code\":0,\"blockedByPolicy\":false}\n",
+         "a mismatch is recorded");
+  Expect(Record(Kind::kRefused, 1260) ==
+             "{\"kind\":\"refused\",\"code\":1260,\"blockedByPolicy\":false}\n",
+         "a refusal code is never read as a Windows error");
+}
+
 }
 
 int main() {
@@ -89,6 +120,8 @@ int main() {
   TestEveryOtherCodeKeepsItsText();
   TestAFileWindowsCannotVerifyCanBeDamagedOrBlocked();
   TestThePolicyTextIsWhole();
+  TestOnlyALibraryThatCannotBeUsedSuggestsInstallingAgain();
+  TestTheRecordHoldsOnlyTheKindTheCodeAndTheBlock();
   if (failures) {
     return 1;
   }

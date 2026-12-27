@@ -378,6 +378,11 @@ impl Tx<'_> {
         if !target.kind.has_tabs() {
             return Err(ActionError::Invalid("this window doesn't hold tabs"));
         }
+        if target.kind == WindowKind::LittleArdia && target.id != tab.window_id {
+            return Err(ActionError::Invalid(
+                "a Little Ardia window holds only its own tab",
+            ));
+        }
         if target.kind == WindowKind::Incognito && !tab.profile_id.is_incognito()
             || (tab.profile_id.is_incognito() && target.id != tab.window_id)
         {

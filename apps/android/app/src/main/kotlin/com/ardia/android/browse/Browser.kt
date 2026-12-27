@@ -42,6 +42,7 @@ import com.ardia.mobile.TabSpaces
 import com.ardia.mobile.TabsSnapshot
 import com.ardia.mobile.Transition
 import com.ardia.mobile.UrlSource
+import com.ardia.mobile.readableUrl
 import com.ardia.mobile.validateExternalUrl
 import com.ardia.phone.NativePictureInPicture
 import java.lang.ref.WeakReference
@@ -435,7 +436,7 @@ class Browser(
 
     fun editAddress() {
         val tab = selectedTab.value ?: return
-        openSearch(SearchOrigin.Page, tab.url, tab.id)
+        openSearch(SearchOrigin.Page, runCatching { readableUrl(tab.url) }.getOrDefault(tab.url), tab.id)
     }
 
     fun browseForMe(query: String) {

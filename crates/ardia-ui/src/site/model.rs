@@ -218,7 +218,7 @@ impl SitePage {
                         .to_owned(),
                         accept: "Save".to_owned(),
                         decline: "No Thanks".to_owned(),
-                        lines: vec![host_of(&tab.url)],
+                        lines: vec![display_host(&host_of(&tab.url))],
                         ..AutofillAsk::default()
                     });
                 }
@@ -856,7 +856,7 @@ pub fn host_or_origin(origin: &str) -> String {
     if host.is_empty() {
         origin.to_owned()
     } else {
-        host
+        display_host(&host)
     }
 }
 

@@ -70,6 +70,9 @@ struct StopBeforeStartTests {
     tab.makeLive()
     defer { withExtendedLifetime(session) { tab.discard() } }
     let view = try #require(tab.webView)
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let port = try #require(server.listener.port).rawValue
     try await steps(server, tab, view, try #require(URL(string: "http://127.0.0.1:\(port)/")))
   }

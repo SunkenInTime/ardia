@@ -402,7 +402,7 @@ fn downloading(app: &AppCoordinator, id: &str) {
     .expect("listed");
 }
 
-fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
+pub(super) fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
     app.take_effects()
         .into_iter()
         .filter_map(|effect| match effect {
@@ -415,7 +415,7 @@ fn download_questions(app: &AppCoordinator) -> Vec<(u32, bool)> {
         .collect()
 }
 
-fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+pub(super) fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let (app, mock) = plain_app();
     open_window(&app, WindowKind::Main, None, None);
     app.pump();
@@ -452,7 +452,7 @@ fn system_quit() -> EngineEvent {
     }
 }
 
-fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
+pub(super) fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
     EngineEvent::MenuCommand {
         command: command.into(),
         arg: Some(attempt.into()),
@@ -467,7 +467,7 @@ fn emit_confirm_downloads(mock: &MockBrowserEngine, window: EngineWindowId, requ
     });
 }
 
-fn emit_overflow(mock: &MockBrowserEngine, base: u64) {
+pub(super) fn emit_overflow(mock: &MockBrowserEngine, base: u64) {
     for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
         mock.emit(EngineEvent::TabWillClose {
             tab: EngineTabId::from_raw(base + n).expect("tab"),
@@ -479,7 +479,7 @@ fn holds_terminate(app: &Arc<AppCoordinator>) -> bool {
     crate::policy::AppPolicy::new(Arc::downgrade(app), Vec::new()).holds_terminate()
 }
 
-fn terminate_attempts(mock: &MockBrowserEngine) -> Vec<(bool, Option<String>)> {
+pub(super) fn terminate_attempts(mock: &MockBrowserEngine) -> Vec<(bool, Option<String>)> {
     mock.calls()
         .into_iter()
         .filter_map(|call| match call {

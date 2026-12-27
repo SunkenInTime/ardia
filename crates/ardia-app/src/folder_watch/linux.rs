@@ -24,6 +24,13 @@ pub(super) fn live(_: &Folders) -> bool {
     true
 }
 
+pub(super) fn ancestor_is_optional(problem: &notify::Error) -> bool {
+    matches!(
+        &problem.kind,
+        notify::ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    )
+}
+
 struct Stop {
     stopped: AtomicBool,
     waker: mio::Waker,

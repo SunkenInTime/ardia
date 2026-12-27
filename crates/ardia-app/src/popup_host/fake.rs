@@ -88,6 +88,10 @@ impl PopupHostBridge for FakePopupHostBridge {
         };
     }
 
+    fn page_may_focus(&self, _: &AppCoordinator, _: &TabId) -> bool {
+        true
+    }
+
     fn pointer_from_bottom(&self, _: &AppCoordinator, _: &TabId) -> Option<f64> {
         None
     }

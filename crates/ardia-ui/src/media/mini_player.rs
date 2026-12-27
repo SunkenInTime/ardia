@@ -637,7 +637,7 @@ pub fn mini_player(
         session.now.title.clone()
     };
     let artist = if session.now.artist.is_empty() {
-        ardia_state::omnibox::url::host_of(&tab.url)
+        ardia_state::omnibox::readable::readable_host(&tab.url)
     } else {
         session.now.artist.clone()
     };

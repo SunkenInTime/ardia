@@ -1,1 +1,0 @@
-6 native: Windows watches a folder's parents by itself

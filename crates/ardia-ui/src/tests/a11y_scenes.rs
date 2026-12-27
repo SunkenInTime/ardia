@@ -5,7 +5,7 @@ use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, NewTab, TabId};
-use gpui::accesskit::{Action as A11yAction, Role};
+use gpui::accesskit::{Action as A11yAction, Role, TreeUpdate};
 use gpui::{
     AnyWindowHandle, SharedString, TestAppContext, VisualTestContext, WindowHandle, point, px,
 };
@@ -23,6 +23,30 @@ pub struct Node {
     pub role: Role,
     pub label: String,
     pub presses: bool,
+    pub disabled: bool,
+}
+
+pub fn assert_disabled_controls_offer_nothing(tree: &TreeUpdate) {
+    let offering: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.is_disabled())
+        .filter(|(_, node)| {
+            [
+                A11yAction::Click,
+                A11yAction::Increment,
+                A11yAction::Decrement,
+                A11yAction::SetValue,
+            ]
+            .into_iter()
+            .any(|action| node.supports_action(action))
+        })
+        .map(|(_, node)| (node.role(), node.label()))
+        .collect();
+    assert!(
+        offering.is_empty(),
+        "disabled, but still offered to assistive technology: {offering:?}"
+    );
 }
 
 pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
@@ -33,15 +57,17 @@ pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
         cx.refresh_windows();
     });
     cx.run_until_parked();
-    window
+    let tree = window
         .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
-        .expect("an accessibility tree once assistive technology is active")
-        .nodes
+        .expect("an accessibility tree once assistive technology is active");
+    assert_disabled_controls_offer_nothing(&tree);
+    tree.nodes
         .iter()
         .map(|(_, data)| Node {
             role: data.role(),
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
+            disabled: data.is_disabled(),
         })
         .collect()
 }

@@ -13,6 +13,8 @@ pub(crate) mod app_icons;
 #[cfg(test)]
 #[path = "../little_handoff/app_links.rs"]
 mod app_links;
+#[cfg(unix)]
+pub(crate) mod ardia_launcher;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 mod backend;

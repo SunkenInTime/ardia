@@ -244,9 +244,8 @@ impl Gallery {
             _ => format!("{count} selected"),
         };
         let select = Select::new(
-            PopUp::new("gallery-notifications", summary, p)
+            PopUp::new("gallery-notifications", "Notifications", summary, p)
                 .native(true)
-                .label("Notifications")
                 .widest_of(vec!["Everything".into(), "2 selected".into()]),
             messages
                 .map(|(title, note)| (title.into(), Some(note.into())))

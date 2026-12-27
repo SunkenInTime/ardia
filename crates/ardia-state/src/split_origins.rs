@@ -3,6 +3,7 @@ use crate::ids::{GroupId, SplitId, TabId, is_own_id};
 use crate::json;
 use crate::model::{Millis, TabPin};
 use crate::splits::{SplitSlot, SplitView};
+use crate::state::SplitMap;
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -123,6 +124,53 @@ pub struct PaneOrigin {
 }
 
 pub type PaneOrigins = IndexMap<TabId, PaneOrigin>;
+
+impl SplitView {
+    fn after_places_swapped(&self, a: &TabId, b: &TabId) -> Option<SplitView> {
+        let now_in_place = |id: &TabId| {
+            let swapped = if id == a {
+                b
+            } else if id == b {
+                a
+            } else {
+                id
+            };
+            swapped.clone()
+        };
+        let panes: Vec<TabId> = self.tab_ids().iter().map(now_in_place).collect();
+        let moved = |(was, origin): (&TabId, &PaneOrigin)| {
+            let now = now_in_place(was);
+            let key = origin.pin_key.as_deref().unwrap_or(was.as_str());
+            let origin = PaneOrigin {
+                pin_key: (key != now.as_str()).then(|| key.to_owned()),
+                before: origin.before.as_ref().map(now_in_place),
+                after: origin.after.as_ref().map(now_in_place),
+                ..origin.clone()
+            };
+            (now, origin)
+        };
+        let next = SplitView {
+            origins: self.origins.iter().map(moved).collect(),
+            ..self.with_pane_ids(&panes)
+        };
+        (next != *self).then_some(next)
+    }
+}
+
+pub(crate) fn swap_places_in_splits(splits: &mut Arc<SplitMap>, a: &TabId, b: &TabId) -> bool {
+    let changed = splits
+        .values()
+        .filter_map(|split| split.after_places_swapped(a, b));
+    let changed: Vec<SplitView> = changed.collect();
+    if changed.is_empty() {
+        return false;
+    }
+    let splits = Arc::make_mut(splits);
+    for split in changed {
+        splits.insert(split.id.clone(), Arc::new(split));
+    }
+    true
+}
 
 fn deserialize_pin<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<TabPin>, D::Error> {
     let value = Value::deserialize(deserializer)?;

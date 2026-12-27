@@ -12,6 +12,7 @@ struct PageTurnsTests {
     var isAlone: [Bool] = []
     var started: [Int] = []
     var running: [Int] = []
+    var clearedTooSoon = false
 
     init(slots: Int) {
       self.slots = slots
@@ -24,6 +25,7 @@ struct PageTurnsTests {
         let number = isAlone.count
         isAlone.append(step == .clearingComes)
         turns.enter(alone: isAlone[number]) { [self] in
+          if isAlone[number], waiting(alone: false) != nil { clearedTooSoon = true }
           started.append(number)
           running.append(number)
         }
@@ -32,17 +34,25 @@ struct PageTurnsTests {
       }
     }
 
+    func waiting(alone: Bool) -> Int? {
+      isAlone.indices.first { isAlone[$0] == alone && !started.contains($0) }
+    }
+
     var problem: String? {
       let clearing = running.contains { isAlone[$0] }
-      if started != Array(0..<started.count) { return "started out of order: \(started)" }
+      for alone in [false, true] {
+        let turns = started.filter { isAlone[$0] == alone }
+        if turns != isAlone.indices.filter({ isAlone[$0] == alone }).prefix(turns.count).map(\.self) { return "started out of order: \(started)" }
+      }
+      if clearedTooSoon { return "clearing started while pages were waiting: \(started)" }
       if running.count > (clearing ? 1 : slots) { return "too many at once: \(running)" }
-      guard started.count < isAlone.count else { return nil }
-      let fits = isAlone[started.count] ? running.isEmpty : !clearing && running.count < slots
-      return fits ? "\(started.count) waits although it fits" : nil
+      guard let next = waiting(alone: false) ?? waiting(alone: true) else { return nil }
+      let fits = isAlone[next] ? running.isEmpty : !clearing && running.count < slots
+      return fits ? "\(next) waits although it fits" : nil
     }
   }
 
-  @Test("Every order of coming and leaving keeps clearing alone, the slots full and the queue in order", arguments: 1...3)
+  @Test("Every order of coming and leaving keeps clearing alone and after waiting pages, the slots full and both queues in order", arguments: 1...4)
   func everyOrder(slots: Int) {
     var walks: [[Step]] = [[]], tried = 0
     for _ in 0..<6 {

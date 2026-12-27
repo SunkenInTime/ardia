@@ -106,7 +106,7 @@ test("only agent runs stop leftovers; the other workflows fail on them", linux, 
 test("the agent workflow asks for it, and no other workflow does", () => {
   const discards = (file) => steps(file).filter((step) => /gpui-linux-sticky\.sh (start-)?discard/.test(step.run ?? "")).map((step) => step.run);
   assert.deepEqual(discards("agent-check.yml"), [".agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers"]);
-  for (const file of ["gpui.yml", "linux.yml"]) {
+  for (const file of ["gpui.yml", "linux.yml", "mobile-core.yml"]) {
     assert.ok(discards(file).length > 0, file);
     assert.doesNotMatch(discards(file).join("\n"), /stop-leftovers/, file);
   }

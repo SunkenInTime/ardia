@@ -1740,7 +1740,7 @@ fn display_host(url: &str) -> String {
         .ok()
         .and_then(|u| {
             u.host_str()
-                .map(|h| h.trim_start_matches("www.").to_owned())
+                .map(|h| crate::omnibox::url::display_host(h.trim_start_matches("www.")))
         })
         .unwrap_or_default()
 }

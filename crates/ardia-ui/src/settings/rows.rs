@@ -22,7 +22,7 @@ pub enum Pane {
     Advanced,
 }
 
-const SECTION_ALIASES: [(&str, Pane); 19] = [
+pub(super) const SECTION_ALIASES: [(&str, Pane); 19] = [
     ("people", Pane::Profiles),
     ("manageprofile", Pane::Profiles),
     ("syncsetup", Pane::General),

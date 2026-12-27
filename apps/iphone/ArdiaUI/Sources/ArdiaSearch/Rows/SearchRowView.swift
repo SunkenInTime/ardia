@@ -205,10 +205,10 @@ struct SearchRowView: View, Equatable {
   private var supportingText: String? {
     switch row.kind {
     case .page(let url, let title, nil), .currentPage(let url, let title):
-      guard !title.isEmpty, let host = Monogram.host(of: url), host != title else { return nil }
+      guard !title.isEmpty, let host = ReadableHost.of(url), host != title else { return nil }
       return host
     case .macTab(let url, let title, _):
-      guard let host = Monogram.host(of: url), host != title else { return nil }
+      guard let host = ReadableHost.of(url), host != title else { return nil }
       return host
     case .browseForMe:
       return nil

@@ -1537,7 +1537,7 @@ pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) ->
             div()
                 .debug_selector(|| "popup:passwordManager".into())
                 .child(
-                    PopUp::new("popup:passwordManager", label, &p)
+                    PopUp::new("popup:passwordManager", "Password manager", label, &p)
                         .min_width(MANAGER_POPUP_WIDTH)
                         .native(true)
                         .on_popup(crate::primitives::pop_up_menu::popup_opener(

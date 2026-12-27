@@ -623,3 +623,16 @@ fn windows_arc_prefers_the_package_that_holds_a_profile() {
     std::fs::create_dir_all(empty.path().join("Packages/Microsoft.Paint_8wekyb3d8bbwe")).unwrap();
     assert_eq!(windows_package_folder(empty.path(), ARC_PACKAGE), None);
 }
+
+#[test]
+fn an_import_says_which_browser_it_reads() {
+    let app = crate::import_run::cases::coordinator(|_| {});
+    let plan = ImportPlan {
+        source_id: "firefox".into(),
+        source_name: "Firefox".into(),
+        ..ImportPlan::default()
+    };
+    crate::import_run::run(&app, plan);
+    let progress = app.import_progress().expect("a run");
+    assert_eq!(progress.source_id, "firefox");
+}

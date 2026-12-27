@@ -122,6 +122,14 @@ fn unescape_exec_field_codes(token: &str) -> Option<String> {
 }
 
 pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
+    parse_exec(raw, |tail| {
+        tail.split([' ', '\t'])
+            .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
+    })
+    .filter(|exe| exe.starts_with('/'))
+}
+
+pub(crate) fn parse_exec(raw: &str, accepts: impl FnOnce(&str) -> bool) -> Option<String> {
     if raw.is_empty() || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
@@ -166,18 +174,11 @@ pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
         }
         (token.to_owned(), &trimmed[split..])
     };
-    if !tail
-        .split([' ', '\t'])
-        .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
-    {
+    if !accepts(tail) {
         return None;
     }
     let exe = unescape_exec_field_codes(&token)?;
-    if exe.is_empty()
-        || !exe.starts_with('/')
-        || exe.contains('=')
-        || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    {
+    if exe.is_empty() || exe.contains('=') || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
     Some(exe)
@@ -185,7 +186,7 @@ pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
 
 #[cfg(unix)]
 #[path = "linux_login/unix.rs"]
-mod autostart_fs;
+pub(crate) mod autostart_fs;
 
 #[cfg(all(test, unix))]
 pub(crate) use autostart_fs::LINUX_AUTOSTART_FILE;

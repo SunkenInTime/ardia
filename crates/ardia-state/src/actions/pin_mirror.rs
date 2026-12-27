@@ -8,6 +8,7 @@ use crate::{
 use std::collections::BTreeSet;
 
 pub(super) mod dropped_copies;
+mod kept_pages;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
@@ -1058,7 +1059,6 @@ impl Tx<'_> {
             } else {
                 let mut edited = (**g).clone();
                 edited.pinned = false;
-                edited.pin_key = None;
                 edited.tab_ids = left;
                 groups.insert(g.id.clone(), Arc::new(edited));
                 kept.insert(g.id.clone());

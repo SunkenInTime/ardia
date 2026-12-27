@@ -206,8 +206,9 @@ film.output = lambda *command: ("${SHA}" if command[0] == "git" else json.dumps(
 film.find = lambda sha: "7/kept"
 sys.argv = ["film-linux-app", "find", "--before", "main", "--engine", "9"]
 sys.exit(film.main())`);
-    assert.equal(ran.status === 0, ran.stdout !== "", "a refused engine prints nothing");
-    return ran.stdout || ran.stderr;
+    if (ran.status === 0) return ran.stdout;
+    assert.equal(ran.stdout, "--film-find-failed\n", "a refused engine stops scripts/agent/run");
+    return ran.stderr;
   };
   assert.equal(found(), "--download 7/kept --download 9/engine-dev-linux-x64\n");
   const byHand = /isn't an Engine CI run that someone started by hand on a branch/;

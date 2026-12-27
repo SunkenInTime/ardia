@@ -34,6 +34,9 @@ pub struct LostStep<N, I> {
     kept: bool,
     lost: Option<I>,
     showing: Option<(I, I)>,
+    declined: Option<I>,
+    aimed: Option<I>,
+    redirected: bool,
     second_try: Option<N>,
     stage: Stage,
     ticket: u64,
@@ -49,6 +52,9 @@ impl<N, I> Default for LostStep<N, I> {
             kept: false,
             lost: None,
             showing: None,
+            declined: None,
+            aimed: None,
+            redirected: false,
             second_try: None,
             stage: Stage::Idle,
             ticket: 0,
@@ -149,21 +155,24 @@ impl<N, I: PartialEq> LostStep<N, I> {
         let entry = self.entry.take();
         self.forget();
         self.lost = entry;
+        self.redirected = false;
         Some(Overdue::GoAgain)
     }
 
     pub fn shown_instead_of(&self, listed: &I) -> Option<&I> {
         let (shown, lost) = self.showing.as_ref()?;
-        (lost == listed).then_some(shown)
+        (lost == listed || self.declined.as_ref() == Some(listed)).then_some(shown)
     }
 
     pub fn landed(&mut self) {
         self.showing = None;
+        self.declined = None;
     }
 
     fn stay(&mut self) {
         if let (Some(shown), Some(lost)) = (self.from.take(), self.entry.take()) {
             self.showing = Some((shown, lost));
+            self.declined = None;
         }
     }
 
@@ -172,7 +181,27 @@ impl<N, I: PartialEq> LostStep<N, I> {
     }
 
     pub fn went_again(&mut self, navigation: Option<N>) {
-        self.second_try = navigation;
+        if !std::mem::take(&mut self.redirected) {
+            self.second_try = navigation;
+        }
+    }
+
+    pub fn aims_at(&mut self, entry: I) {
+        self.aimed = Some(entry);
+    }
+
+    pub fn stray_heading(&mut self) -> Option<(&I, &I, &I)> {
+        let aimed = self.aimed.take();
+        let (entry, ..) = self.heading.as_ref()?;
+        let (shown, lost) = self.showing.as_ref()?;
+        (aimed.as_ref() != Some(entry)).then_some((entry, shown, lost))
+    }
+
+    pub fn go_instead(&mut self, entry: Option<I>) {
+        self.forget();
+        self.declined = self.heading.take().map(|(entry, ..)| entry);
+        self.redirected = entry.is_some();
+        self.lost = entry;
     }
 
     fn is_ours(&self, ours: impl Fn(&N) -> bool) -> bool {

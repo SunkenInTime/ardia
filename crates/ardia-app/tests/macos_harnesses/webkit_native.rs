@@ -1994,11 +1994,25 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         ready &= arrives(paths[2], &|| page::go_back(&tab));
         let back: fn(&TabId) = page::go_back;
         let forward: fn(&TabId) = page::go_forward;
+        let swipe_back: fn(&TabId) = |tab| {
+            let web = page::web_of(tab).expect("an open page");
+            let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, goBack] };
+        };
+        let swipe_forward: fn(&TabId) = |tab| {
+            let web = page::web_of(tab).expect("an open page");
+            let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, goForward] };
+        };
+        let own_back: fn(&TabId) = |tab| page::evaluate(tab, "history.back()", Box::new(|_| {}));
         for (name, there, next, lands) in [
             ("Back, then Back", 1, back, 1),
             ("Back, then Forward", 1, forward, 3),
             ("Forward, then Back", 3, back, 1),
             ("Forward, then Forward", 3, forward, 3),
+            ("Back, then a swipe back", 1, swipe_back, 1),
+            ("Back, then a swipe forward", 1, swipe_forward, 3),
+            ("Forward, then a swipe back", 3, swipe_back, 1),
+            ("Back, then a page's own step back", 1, own_back, 1),
+            ("Forward, then a page's own step back", 3, own_back, 1),
         ] {
             let (step, home) = if there == 1 {
                 (back, forward)

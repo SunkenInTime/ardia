@@ -2454,6 +2454,7 @@ impl UiHost for MockUiHost {
                     recorded.imports
                 };
                 let mut progress = ImportProgress::new(run, &plan.source_name, stages);
+                progress.source_id.clone_from(&plan.source_id);
                 progress.preparing = plan.profiles.len().max(1);
                 if let Some(first) = progress.stages.first_mut() {
                     first.state = StageState::Running;

@@ -33,7 +33,7 @@ fn is_listed(s: &BrowserState, tab: &Tab, now: Millis) -> bool {
     entries.any(|c| c.closed_at == now || !reopens_in_its_pin(s, c))
 }
 
-fn was_opened(tab: &Tab) -> bool {
+pub(super) fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
 

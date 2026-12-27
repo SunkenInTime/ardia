@@ -755,7 +755,7 @@ pub fn site_pattern_label(site: &str) -> String {
 pub fn host_label(origin: &str) -> String {
     let rest = origin.split_once("://").map_or(origin, |(_, rest)| rest);
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    host.strip_prefix("www.").unwrap_or(host).to_owned()
+    ardia_state::omnibox::url::display_host(host.strip_prefix("www.").unwrap_or(host))
 }
 
 pub fn plural(count: usize, word: &str) -> String {

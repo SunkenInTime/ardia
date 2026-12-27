@@ -195,7 +195,12 @@ pub(super) fn decide_navigation(
         return;
     }
     let url = main_frame_url(action);
-    let step = if unsafe { action.navigationType() } == WKNavigationType::BackForward {
+    let steps = unsafe { action.navigationType() } == WKNavigationType::BackForward;
+    if steps && url.is_some() && strays_from_shown(delegate, web) {
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        return queue_delegate_step(delegate, Step::RepeatLost);
+    }
+    let step = if steps {
         note_history_step(delegate, action)
     } else {
         if url.is_some() {

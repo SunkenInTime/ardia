@@ -86,10 +86,17 @@ export function ownedCandidate(listeners, before, commandOf, binary) {
   const candidates = listeners.length === 1 ? listeners : listeners.filter((_, i) => commandIsBinary(commands[i], binary));
   if (candidates.length !== 1) throw new Error(`port has ${listeners.length} listeners: ${listeners.join(", ")}`);
   const [pid] = candidates;
-  const command = commandOf(pid) ?? "";
+  const command = commandOf(pid);
   if (before.has(pid)) throw new Error(`port listener ${pid} predates the launch`);
+  if (command == null) return null;
   if (!commandIsBinary(command, binary)) throw new Error(`port listener ${pid} is not ${binary}: ${command}`);
   return pid;
+}
+export function findLaunched(listeners, before, identify, binary) {
+  const seen = new Map();
+  const pid = ownedCandidate(listeners, before, (p) => { seen.set(p, identify(p)); return seen.get(p)?.command; }, binary);
+  const info = pid && seen.get(pid);
+  return { owned: info ? { pid, started: info.started } : null, unnamed: [...seen].find(([, known]) => !known)?.[0] ?? null };
 }
 export const realPath = (path) => { try { return realpathSync(path); } catch { return path; } };
 function spawnedPids(binary, before, port, dataDirs) {
@@ -204,6 +211,16 @@ export async function devtools(target, { name = target.url, connectTimeout } = {
   };
 }
 
+export async function browserAt(port, { timeout = 120_000 } = {}) {
+  const end = Date.now() + timeout;
+  try {
+    const { webSocketDebuggerUrl } = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeout) }).then((r) => r.json());
+    return await devtools({ url: "browser", webSocketDebuggerUrl }, { connectTimeout: Math.max(1, end - Date.now()) });
+  } catch (error) {
+    throw error.name === "TimeoutError" ? new Error(`the browser gave no answer on DevTools port ${port} within ${timeout / 1000} s`) : error;
+  }
+}
+
 class Instance {
   constructor(record) {
     Object.assign(this, record);
@@ -265,10 +282,7 @@ class Instance {
       await sleep(100);
     }
   }
-  async browser() {
-    const version = await (await fetch(`http://127.0.0.1:${this.port}/json/version`)).json();
-    return devtools({ url: "browser", webSocketDebuggerUrl: version.webSocketDebuggerUrl });
-  }
+  browser(options) { return browserAt(this.port, options); }
   windows() { return onScreenWindows(this.pid); }
 
   async quit({ timeout = 15000, graceful = true } = {}) {
@@ -383,14 +397,13 @@ export async function launch(app, opts = {}) {
   const launchedAt = Date.now();
   opts.beforeOpen?.(launchedAt);
   await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30000 }, (error) => (error ? fail(error) : done())));
-  let owned = null;
+  let owned = null, unnamed = null;
   try {
     for (const end = Date.now() + (opts.startTimeout ?? 60000); !owned && Date.now() < end; await sleep(100)) {
       opts.track?.();
-      let info;
-      const pid = ownedCandidate(listenerPids(port), before, (p) => (info = processInfo(p))?.command, binary);
-      if (pid && info) owned = { pid, started: info.started };
+      ({ owned, unnamed } = findLaunched(listenerPids(port), before, processInfo, binary));
     }
+    if (!owned && unnamed) throw new Error(`pid ${unnamed} listens on DevTools port ${port}, but ps didn't say within ${(opts.startTimeout ?? 60000) / 1000} s whether it is the app (log: ${log})`);
     if (!owned) throw new Error(`the app didn't listen on DevTools port ${port} within ${(opts.startTimeout ?? 60000) / 1000} s (log: ${log})`);
     opts.track?.();
   } catch (e) {

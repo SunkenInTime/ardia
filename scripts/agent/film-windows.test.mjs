@@ -10,6 +10,7 @@ import "../lib/scratch-git.mjs";
 
 const script = fileURLToPath(new URL("./film-windows", import.meta.url));
 const driver = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
+const secondDisplay = fileURLToPath(new URL("../windows/second-display.ps1", import.meta.url));
 const workflow = readFileSync(new URL("../../.github/workflows/film-windows.yml", import.meta.url), "utf8");
 const engineCi = readFileSync(new URL("../../.github/workflows/engine-ci.yml", import.meta.url), "utf8");
 const python = (body, ...args) => {
@@ -27,8 +28,9 @@ const scratch = (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
-const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/";
+const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/ second-display.ps1";
 const windows = process.platform === "win32";
+const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
 const MANIFEST = JSON.stringify({ manifest_version: 3, name: "Probe", version: "1.0" });
 const parse = (scenario) => {
   const code = `
@@ -51,7 +53,7 @@ else:
 };
 
 test("a scenario reads one step per line and keeps JSON and spaces whole", () => {
-  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\n'), [
+  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\nkey win+shift+rightbracket\nlaunch\nlaunch ardia://settings/tabs https://example.com/\n'), [
     ["setting", 'mouseShortcuts {"a b": ["mouse:middle"]}'],
     ["key", "ctrl+shift+l"],
     ["click", "95,400 middle"],
@@ -59,6 +61,9 @@ test("a scenario reads one step per line and keeps JSON and spaces whole", () =>
     ["press", "page:4,5"],
     ["release", ""],
     ["wheel", "window:130,360 down 3"],
+    ["key", "win+shift+rightbracket"],
+    ["launch", ""],
+    ["launch", "ardia://settings/tabs https://example.com/"],
   ]);
 });
 
@@ -70,6 +75,7 @@ test("a scenario that can't run is refused before a runner starts, with its line
   assert.match(parse("wheel 1,2 3"), /wheel can't take/);
   assert.match(parse("control run {command: x}"), /^line 1: control needs JSON/);
   assert.match(parse("shot ../out"), /shot can't take/);
+  assert.match(parse('launch "a b"'), /launch can't take/);
   assert.match(parse("wait 100\nwait 100"), /keep it under 180 s/);
   assert.match(parse("setting theme 1"), /no steps to film/);
 });
@@ -103,8 +109,8 @@ os.environ.update({f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "C
 loader = importlib.machinery.SourceFileLoader("film", "scripts/agent/film-windows")
 film = importlib.util.module_from_spec(importlib.util.spec_from_loader("film", loader))
 loader.exec_module(film)
-engine, long = "engine" in sys.argv, "long" in sys.argv
-print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if engine else {}}, b"" if engine or long else b"\\x1f\\x8b\\r\\n\\x00\\xff", 120 if long else None))
+engine, long, displays = (word in sys.argv for word in ("engine", "long", "displays"))
+print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if engine else {}}, b"" if engine or long or displays else b"\\x1f\\x8b\\r\\n\\x00\\xff", 120 if long else None, None, 2 if displays else None))
 `, ...asked], clone);
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "init", "-q", "-b", "main", clone);
@@ -124,6 +130,7 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   assert.match(commit().stderr, /can't take another extension yet.*nothing was pushed/);
   assert.match(commit("engine").stderr, /can't take another engine yet.*nothing was pushed/);
   assert.match(commit("long").stderr, /can't take a long film yet.*nothing was pushed/);
+  assert.match(commit("displays").stderr, /can't take two displays yet.*nothing was pushed/);
   write(TRUSTED);
   git(clone, "add", ".");
   git(clone, "commit", "-qm", "main");
@@ -140,9 +147,10 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   assert.equal(git(clone, "rev-parse", `${filmed}^`), git(clone, "rev-parse", "main"));
   const minutesOf = (made) => JSON.parse(git(clone, "show", `${made}:film-windows/plan.json`)).minutes;
   assert.deepEqual([minutesOf(filmed), minutesOf(commit("long").stdout.trim())], [undefined, 120]);
+  const planOf = (made) => JSON.parse(git(clone, "show", `${made}:film-windows/plan.json`));
+  assert.deepEqual([planOf(filmed), planOf(commit("displays").stdout.trim())], [{ before: {}, after: {} }, { before: {}, after: {}, displays: 2 }]);
 });
 
-const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
 const film = (t, scenario, ...flags) => {
   const file = join(scratch(t), "scenario.txt");
   writeFileSync(file, scenario);
@@ -274,6 +282,41 @@ test("a stop reaches the run at any moment: while GitHub is asked, and before it
   assert.deepEqual([watching(["stop", "never pushed"]).stdout, watching(["stop", "never pushed"]).stderr], ["told to stop 60\n", ""], "nothing runs when the push itself failed");
   const source = readFileSync(script, "utf8");
   assert.match(source, /        try:\n            out\("git", "push", "origin", f"\{commit\}:refs\/heads\/\{branch\}"\)\n            run = wait_for\(/);
+});
+
+test("two displays are asked for by name, and nothing else is a number of displays", (t) => {
+  assert.match(film(t, "wait 1", "--displays", "2").stdout, /^1 steps; .*; two displays\n$/);
+  assert.doesNotMatch(film(t, "wait 1").stdout, /displays/);
+  for (const other of ["1", "3", "two"]) assert.match(film(t, "wait 1", "--displays", other).stderr, /invalid/, other);
+});
+
+test("a second display is added before the driver measures the screen, and never outside GitHub's own machines", () => {
+  const order = [".displays -eq 2) { & (Join-Path $PSScriptRoot \"second-display.ps1\") }", "$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds", "Start-Process $exe -RedirectStandardInput"].map((part) => driver.indexOf(part));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), order.join());
+  const source = readFileSync(secondDisplay, "utf8");
+  const steps = ["github-hosted", "Invoke-WebRequest", "$found -ne $sha256", "Expand-Archive", '$signed.Status -ne "Valid"', "[RootDevice]::Install("].map((part) => source.indexOf(part));
+  assert.ok(steps.every((at, i) => at > (steps[i - 1] ?? 0)), steps.join());
+  assert.match(source, /^\$sha256 = "[0-9a-f]{64}"$/m);
+});
+
+test("the script for a second display stops at once anywhere else", { skip: noPwsh }, (t) => {
+  for (const place of ["", "self-hosted"]) {
+    const done = spawnSync("pwsh", ["-NoProfile", "-File", secondDisplay], { encoding: "utf8", env: { ...process.env, RUNNER_ENVIRONMENT: place, RUNNER_TEMP: scratch(t) } });
+    assert.notEqual(done.status, 0);
+    assert.match(done.stderr, /only runs on GitHub's own/, place);
+  }
+});
+
+test("state describes the window in front itself, such as a file dialog, and only names the one it belongs to", () => {
+  const shown = driver.slice(driver.indexOf("public static string InFront("), driver.indexOf("public static void Front("));
+  assert.match(shown, /var front = GetForegroundWindow\(\);/);
+  for (const about of ["GetWindowThreadProcessId(front,", "GetWindowRect(front,", "IsZoomed(front)", '" window " + Title(front)']) assert.ok(shown.includes(about), about);
+  assert.deepEqual(shown.match(/\(owner[,)]/g), ["(owner)"], "the owner is only named");
+});
+
+test("shots and moves reach the whole desktop", () => {
+  assert.match(driver, /CopyFromScreen\(\$desktop\.X, \$desktop\.Y, 0, 0, \$bitmap\.Size\)/);
+  assert.match(driver, /Mouse\(0xC001u, Absolute\(x - GetSystemMetrics\(76\), GetSystemMetrics\(78\)\), Absolute\(y - GetSystemMetrics\(77\), GetSystemMetrics\(79\)\), 0\)/);
 });
 
 test("help names every step", () => {

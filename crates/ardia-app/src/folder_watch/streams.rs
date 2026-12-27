@@ -1,6 +1,16 @@
 use std::path::{Path, PathBuf};
 
-use super::paths::{Root, stream_paths};
+use super::paths::{Root, paths_touch, stream_paths};
+
+impl Root {
+    pub(super) fn can_step_down(&self) -> bool {
+        self.stream != self.real && self.again() != *self
+    }
+
+    pub(super) fn can_step_down_after(&self, changed: &Path) -> bool {
+        paths_touch(changed, &self.real) && self.can_step_down()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WatchMode {

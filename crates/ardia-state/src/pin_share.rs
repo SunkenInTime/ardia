@@ -453,6 +453,7 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
             groups.insert(g.id.clone(), g);
         }
     }
+    crate::split_origins::swap_places_in_splits(&mut next.splits, &a, &b);
     Some(a)
 }
 

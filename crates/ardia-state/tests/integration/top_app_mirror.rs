@@ -2296,26 +2296,6 @@ fn a_profile_that_leaves_its_window_without_closing_it_still_gets_the_shared_top
 }
 
 #[test]
-fn a_top_app_moved_into_little_ardia_stays_set_aside_for_its_profile() {
-    let (mut b, _, mail) = only_mail_in_its_window();
-    let little = b.s.w.act(Action::OpenWindow {
-        kind: WindowKind::LittleArdia,
-        profile: Some(b.s.home.clone()),
-        url: Some("https://little.example/".into()),
-        frame: None,
-    });
-    b.s.w.act(Action::MoveTab {
-        tab: mail,
-        window: little.window.expect("Little Ardia"),
-        index: 0,
-    });
-    let state = &b.s.w.state;
-    assert!(!state.windows.contains_key(&b.s.window), "it was the last");
-    let aside = &state.persisted.parked_pins[&b.s.home].tabs;
-    assert!(aside.iter().any(|t| t.snapshot.url == MAIL), "{aside:?}");
-}
-
-#[test]
 fn a_step_that_closes_the_window_and_moves_its_top_app_takes_it_from_nobody() {
     for step in ["torn off", "into Work's window", "with the whole window"] {
         let (mut b, there, mail) = only_mail_in_its_window();

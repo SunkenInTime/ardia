@@ -114,7 +114,9 @@ pub fn browser_launcher(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     dirs.iter()
         .filter_map(|dir| shadowed(dir, name))
         .find_map(|path| super::ardia_launcher::launch_script(&path))
-        .or_else(|| super::ardia_launcher::installed_launcher(&std::env::current_exe().ok()?))
+        .or_else(|| {
+            super::ardia_launcher::installed_launcher(crate::control_peer::own_executable()?)
+        })
 }
 
 pub fn runnable_name(_path: &Path) -> bool {

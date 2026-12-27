@@ -29,6 +29,16 @@ impl FolderWatcher {
     }
 }
 
+fn let_go(watcher: FolderWatcher) {
+    let open = watcher.open_watches();
+    drop(watcher);
+    let until = Instant::now() + Duration::from_secs(60);
+    while open.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < until, "the watch never let go");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_watch_counts_as_open_until_it_has_let_go_of_its_folder() {
     let (dir, plugins) = tmp_sub("data/plugins");
@@ -38,12 +48,7 @@ fn a_watch_counts_as_open_until_it_has_let_go_of_its_folder() {
     assert_eq!(open.load(Ordering::Acquire), 0);
     watcher.watch(vec![to_s(&plugins)]);
     assert_eq!(open.load(Ordering::Acquire), 1);
-    drop(watcher);
-    let until = Instant::now() + Duration::from_secs(60);
-    while open.load(Ordering::Acquire) != 0 {
-        assert!(Instant::now() < until, "the watch never let go");
-        std::thread::yield_now();
-    }
+    let_go(watcher);
     fs::rename(&data, dir.path().join("moved")).unwrap();
 }
 
@@ -360,6 +365,78 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
         &missing.join("demo"),
         "write below the folder once it appeared",
     );
+}
+
+#[test]
+fn no_change_reports_a_folder_that_is_not_watched_inside_yet() {
+    use notify::event::{CreateKind, MetadataKind, RemoveKind, RenameMode};
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let kinds = [
+        EventKind::Any,
+        EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        EventKind::Create(CreateKind::Any),
+        EventKind::Modify(ModifyKind::Any),
+        EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+        EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+        EventKind::Remove(RemoveKind::Any),
+    ];
+    for (name_only, by_path) in [(false, false), (false, true), (true, false), (true, true)] {
+        for case in 0..kinds.len() * 4 * 3 {
+            let (kind, seen_at) = (kinds[case % kinds.len()], case / kinds.len() % 4);
+            let missing_levels = case / kinds.len() / 4;
+            let dir = tempfile::tempdir().unwrap();
+            let base = fs::canonicalize(dir.path()).unwrap();
+            let levels = [base.join("a"), base.join("a/b"), base.join("a/b/c")];
+            mkdir(&levels[2 - missing_levels]);
+            let root = if name_only {
+                Root::name_only(levels[2].join("hooks.json"))
+            } else {
+                Root::new(levels[2].clone())
+            };
+            mkdir(&levels[2]);
+            fs::write(levels[2].join("hooks.json"), "{}").unwrap();
+            let expected = root.again();
+            let (tx, rx) = mpsc::channel();
+            let told_by = Arc::new(std::sync::OnceLock::<Weak<Shared>>::new());
+            let teller = Arc::clone(&told_by);
+            let watcher = FolderWatcher::not_started(
+                by_path,
+                Box::new(move |hits| {
+                    let Some(shared) = teller.get().and_then(Weak::upgrade) else {
+                        return;
+                    };
+                    let state = shared.state.lock();
+                    let Some(root) = state.roots.first().cloned() else {
+                        return;
+                    };
+                    let inside = state.streams.contains(&root.real) && state.covered();
+                    let _ = tx.send((hits, root, inside));
+                }),
+            );
+            told_by.set(Arc::downgrade(&watcher.shared)).ok().unwrap();
+            *watcher.shared.roots.lock() = vec![root.clone()];
+            watcher.shared.state.lock().roots = vec![root.clone()];
+            start_delivering(&watcher.shared).unwrap();
+            let path = [&base, &levels[0], &levels[1], &levels[2]][seen_at].clone();
+            let what = format!("{kind:?} at {path:?} for {root:?}, by path: {by_path}");
+            reports(&watcher)(Ok(notify::Event::new(kind).add_path(path)));
+            watcher.flush();
+            let watched = watcher.shared.state.lock().roots[0].clone();
+            assert_eq!(watched, expected, "{what}");
+            let appeared = missing_levels > 0;
+            let told: Vec<_> = rx.try_iter().collect();
+            for (hits, watched, inside) in &told {
+                assert_eq!(watched, &expected, "{what}: told {hits:?} too early");
+                assert!(!appeared || name_only || *inside, "{what}: {hits:?}");
+            }
+            let mut hits = told.iter().flat_map(|(hits, ..)| hits);
+            assert!(
+                !appeared || hits.any(|hit| *hit == to_s(&root.watched)),
+                "{what}"
+            );
+            let_go(watcher);
+        }
+    }
 }
 
 #[test]

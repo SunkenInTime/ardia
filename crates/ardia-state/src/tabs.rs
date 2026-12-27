@@ -286,6 +286,7 @@ pub fn single_line(text: &str) -> String {
 }
 
 fn url_label(url: &str) -> String {
+    let url = crate::omnibox::readable::readable_url(url);
     let rest = match url.find("://") {
         Some(at)
             if url[..at]
@@ -295,7 +296,7 @@ fn url_label(url: &str) -> String {
         {
             &url[at + 3..]
         }
-        _ => url,
+        _ => &url,
     };
     let rest = rest.strip_prefix("www.").unwrap_or(rest);
     strip_trailing_path_slash(rest).to_owned()

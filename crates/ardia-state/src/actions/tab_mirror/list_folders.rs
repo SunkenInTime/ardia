@@ -118,13 +118,6 @@ impl Tx<'_> {
             leave_former_ancestors(&mut groups, &self.s.groups, id);
         }
         let mut kept_keys: HashSet<&str> = group_of.keys().map(String::as_str).collect();
-        let open_elsewhere_or_pinned_here = |key: &str| {
-            self.s.groups.values().any(|g| {
-                g.pinned == (g.window_id == *window)
-                    && g.profile_id == *profile
-                    && g.pin_key() == key
-            })
-        };
         let mut leftover: HashSet<GroupId> = HashSet::new();
         for g in &cur.own {
             if used_groups.contains(&g.id) {
@@ -144,7 +137,7 @@ impl Tx<'_> {
                 groups.shift_remove(&g.id);
             } else {
                 let mut edited = (**g).clone();
-                if !open_elsewhere_or_pinned_here(g.pin_key()) || !kept_keys.insert(g.pin_key()) {
+                if !kept_keys.insert(g.pin_key()) {
                     edited.pin_key = None;
                 }
                 edited.tab_ids = left;

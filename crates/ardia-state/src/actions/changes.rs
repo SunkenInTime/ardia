@@ -256,6 +256,9 @@ impl ChangeSet {
         if !std::sync::Arc::ptr_eq(&before.groups, &after.groups) {
             self.note(Topics::GROUPS, false);
         }
+        if !std::sync::Arc::ptr_eq(&before.splits, &after.splits) {
+            self.note(Topics::SPLITS, false);
+        }
         if !std::sync::Arc::ptr_eq(&before.persisted, &after.persisted)
             && before.persisted.parked_pins != after.persisted.parked_pins
         {

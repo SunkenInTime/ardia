@@ -1417,12 +1417,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        log::debug!("focusing the page of {tab_id}");
-        if crate::webkit::page::has(&tab_id) {
-            return crate::webkit::page::focus(&tab_id);
-        }
-        self.with_engine_tab(&tab_id, "focus", |engine, id| engine.focus(id));
-        None
+        self.focus_page_of(&tab_id)
     }
 
     fn note_usable_window(&self) {

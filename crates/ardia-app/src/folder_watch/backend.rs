@@ -22,7 +22,6 @@ pub(super) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_sec
 
 struct State {
     watcher: Option<platform::Folders>,
-    #[cfg(not(windows))]
     ancestors: Option<platform::Ancestors>,
     streams: Vec<PathBuf>,
     gaps: usize,
@@ -32,11 +31,8 @@ struct State {
 
 impl State {
     fn covered(&self) -> bool {
-        #[cfg(not(windows))]
-        {
-            if self.ancestors.as_ref().is_some_and(|relay| !relay.live()) {
-                return false;
-            }
+        if self.ancestors.as_ref().is_some_and(|relay| !relay.live()) {
+            return false;
         }
         self.watcher.as_ref().is_none_or(platform::live) && self.gaps == 0
     }
@@ -240,10 +236,12 @@ fn noticed(shared: &Shared, event: notify::Result<notify::Event>) {
                 .iter()
                 .any(|root| root.stream == *path || path_is_below(&root.stream, path))
         });
-    let refresh = (moved || matches!(event.kind, EventKind::Create(_)))
-        && changed
+    let names_changed = moved || matches!(event.kind, EventKind::Create(_));
+    let refresh = changed.iter().any(|(path, _)| {
+        roots
             .iter()
-            .any(|(path, _)| roots.iter().any(|root| root.needs_refresh(path)));
+            .any(|root| names_changed && root.needs_refresh(path) || root.can_step_down_after(path))
+    });
     drop(roots);
     if hit.is_empty() && !refresh {
         return;
@@ -377,7 +375,6 @@ impl FolderWatcher {
             open: Arc::default(),
             state: Mutex::new(State {
                 watcher: None,
-                #[cfg(not(windows))]
                 ancestors: None,
                 streams: Vec::new(),
                 gaps: 0,
@@ -432,10 +429,7 @@ impl FolderWatcher {
         state.streams.clear();
         state.gaps = 0;
         state.watcher = None;
-        #[cfg(not(windows))]
-        {
-            state.ancestors = None;
-        }
+        state.ancestors = None;
         state.backoff.repair = None;
     }
 
@@ -451,12 +445,8 @@ impl FolderWatcher {
             .iter()
             .any(|watch| watch.mode == WatchMode::Recursive)
             .then(start);
-        #[cfg(not(windows))]
-        let plan = {
-            let (relay, plan) = platform::Ancestors::watch(plan, noticing.clone());
-            state.ancestors = relay;
-            plan
-        };
+        let (relay, plan) = platform::Ancestors::watch(plan, noticing.clone());
+        state.ancestors = relay;
         state.gaps = plan.len();
         for watch in plan {
             let watcher = match primary.get_or_insert_with(start) {
@@ -472,11 +462,7 @@ impl FolderWatcher {
                     state.streams.push(watch.path);
                 }
                 Err(problem) => {
-                    let denied = matches!(
-                        &problem.kind,
-                        notify::ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied
-                    );
-                    if !watch.is_root && (cfg!(windows) || denied) {
+                    if !watch.is_root && platform::ancestor_is_optional(&problem) {
                         state.gaps -= 1;
                     }
                     log::warn!("[watch] a folder can't be watched: {problem}");
@@ -486,11 +472,7 @@ impl FolderWatcher {
         if !state.streams.is_empty() {
             state.watcher = primary.and_then(Result::ok);
         }
-        let moved_on = state
-            .roots
-            .iter()
-            .any(|root| root.stream != root.real && root.again() != *root);
-        if moved_on {
+        if state.roots.iter().any(Root::can_step_down) {
             deliver(shared, recheck());
         }
     }

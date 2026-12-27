@@ -64,7 +64,7 @@ pub struct SidebarMove {
 }
 
 enum Redoable {
-    Close(Reopened),
+    Close(Reopened, Vec<TabId>),
     Move(SidebarMove),
 }
 
@@ -111,13 +111,17 @@ impl KeyHistory {
     fn next_redo(&mut self, state: &BrowserState) -> Option<Action> {
         while let Some(last) = self.redo.back() {
             let next = match last {
-                Redoable::Close(reopened) => close_again(state, reopened),
+                Redoable::Close(reopened, came_back) => close_again(state, reopened, came_back),
                 Redoable::Move(moved) => step_between(state, &moved.before, &moved.after),
             };
             if next.is_some() {
                 return next;
             }
+            let is_left_alone = holds_an_open_pinned_folder(state, last);
             self.redo.pop_back();
+            if is_left_alone {
+                return None;
+            }
         }
         None
     }
@@ -146,10 +150,10 @@ impl KeyHistory {
         }
     }
 
-    fn reopened(&mut self, tabs: &[(TabId, TabId)], reopened: Reopened) {
+    fn reopened(&mut self, tabs: &[(TabId, TabId)], reopened: Reopened, came_back: Vec<TabId>) {
         let redo = self.redo.iter_mut().filter_map(|step| match step {
             Redoable::Move(moved) => Some(moved),
-            Redoable::Close(_) => None,
+            Redoable::Close(..) => None,
         });
         for moved in self.moves.iter_mut().chain(redo) {
             for (old, new) in tabs {
@@ -157,7 +161,7 @@ impl KeyHistory {
                 moved.after.rename_tab(old, new);
             }
         }
-        self.redo.push(Redoable::Close(reopened));
+        self.redo.push(Redoable::Close(reopened, came_back));
     }
 }
 
@@ -181,7 +185,29 @@ fn newest_closed_id(state: &BrowserState, arrangement: &Arrangement) -> Option<E
         .map(|entry| entry.id().clone())
 }
 
-fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
+fn holds_an_open_pinned_folder(state: &BrowserState, step: &Redoable) -> bool {
+    let Redoable::Close(Reopened::Group(group), _) = step else {
+        return false;
+    };
+    state.groups.get(group).is_some_and(|folder| folder.pinned)
+}
+
+fn tabs_that_came_back(
+    before: &BrowserState,
+    after: &BrowserState,
+    reopened: &Reopened,
+) -> Vec<TabId> {
+    let Reopened::Group(group) = reopened else {
+        return Vec::new();
+    };
+    let folder = after.groups.get(group);
+    let tabs = folder.into_iter().flat_map(|g| &g.tab_ids);
+    tabs.filter(|t| !before.tabs.contains_key(*t))
+        .cloned()
+        .collect()
+}
+
+fn close_again(state: &BrowserState, reopened: &Reopened, came_back: &[TabId]) -> Option<Action> {
     match reopened {
         Reopened::Tab(tab) => {
             let open = state.tabs.get(tab)?;
@@ -209,9 +235,17 @@ fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
             })
         }
         Reopened::Group(group) => {
-            state.groups.get(group)?;
-            Some(Action::CloseGroup {
-                group: group.clone(),
+            let folder = state.groups.get(group)?;
+            if folder.tab_ids.iter().all(|t| came_back.contains(t)) {
+                return Some(Action::CloseGroup {
+                    group: group.clone(),
+                });
+            }
+            let mut tabs = folder.tab_ids.clone();
+            tabs.retain(|t| came_back.contains(t));
+            (!folder.pinned && !tabs.is_empty()).then_some(Action::CloseTabs {
+                tabs,
+                last_closes_window: false,
             })
         }
     }
@@ -282,9 +316,11 @@ impl AppCoordinator {
         match self.dispatch_action(Action::ReopenClosed { window }) {
             Ok(outcome) => {
                 if let Some(reopened) = outcome.reopened {
+                    let after = self.store().snapshot();
+                    let came_back = tabs_that_came_back(&state, &after, &reopened);
                     self.key_history
                         .lock()
-                        .reopened(&outcome.reopened_tabs, reopened);
+                        .reopened(&outcome.reopened_tabs, reopened, came_back);
                     ardia_telemetry::counts::count("undo_key_reopens");
                 }
             }

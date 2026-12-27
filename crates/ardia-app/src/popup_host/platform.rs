@@ -24,6 +24,10 @@ impl PopupHostBridge for NativePopupHostBridge {
 
     fn hold_page(&self, _: &AppCoordinator, _: &WindowId, _: PageHold) {}
 
+    fn page_may_focus(&self, _: &AppCoordinator, _: &TabId) -> bool {
+        true
+    }
+
     fn pointer_from_bottom(&self, _: &AppCoordinator, _: &TabId) -> Option<f64> {
         None
     }

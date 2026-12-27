@@ -601,6 +601,13 @@ void InitializeLinuxLaunchConfig() {
   }
 }
 
+void StartLinuxAppInItsOwnProfile() {
+  auto* command = base::CommandLine::ForCurrentProcess();
+  if (LinuxAppLibraryMode() && !command->HasSwitch(switches::kProfileDirectory)) {
+    command->AppendSwitchASCII(switches::kProfileDirectory, "Default");
+  }
+}
+
 bool BackgroundInstance() {
   return CommandLine().HasSwitch(kBackgroundSwitch);
 }

@@ -2668,10 +2668,14 @@ pub(crate) mod tests {
 
     impl World {
         pub(crate) fn new(count: usize) -> World {
-            Self::on(ardia_engine::EngineBackend::Mock, count)
+            Self::on(ardia_engine::EngineBackend::Mock, count, |_| {})
         }
 
-        pub(crate) fn on(backend: ardia_engine::EngineBackend, count: usize) -> World {
+        pub(crate) fn on(
+            backend: ardia_engine::EngineBackend,
+            count: usize,
+            prepare: impl FnOnce(&AppCoordinator),
+        ) -> World {
             use ardia_state::BrowserStore;
             use ardia_state::actions::NewTab;
             use ardia_state::ids::IdGen;
@@ -2687,6 +2691,7 @@ pub(crate) mod tests {
                 std::sync::Arc::new(ardia_engine::MockBrowserEngine::started().reporting(backend));
             let shared: std::sync::Arc<dyn BrowserEngine> = engine.clone();
             let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+            prepare(&app);
             app.start();
             let window = app.store().snapshot().window_order[0].clone();
             app.dispatch_quietly(Action::NewTab {

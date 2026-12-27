@@ -1,9 +1,9 @@
 use ardia_state::ProfileId;
-use ardia_state::platform::PlatformProfile;
+use ardia_state::platform::{PlatformCapabilities, PlatformProfile};
 use gpui::App;
 
 use crate::settings::rows::Pane;
-use crate::settings::subpages::Detail;
+use crate::settings::subpages::{Detail, Preferences};
 
 pub const EXTENSIONS_ROW: &str = "profiles.extensions";
 pub const ADDRESS_BAR_ACTION_ROW: &str = "appearance.addressBarAction";
@@ -181,24 +181,34 @@ impl SettingsDestination {
         }
     }
 
+    fn preferences_on(page: Preferences, capabilities: PlatformCapabilities) -> Option<Self> {
+        page.offered_on(capabilities).then(|| SettingsDestination {
+            detail: Some(Detail::Preferences(page)),
+            ..Self::pane(page.pane())
+        })
+    }
+
     pub fn from_section(section: &str, profile: Option<ProfileId>) -> Option<Self> {
+        Self::from_section_on(section, profile, PlatformProfile::current().capabilities)
+    }
+
+    pub(super) fn from_section_on(
+        section: &str,
+        profile: Option<ProfileId>,
+        capabilities: PlatformCapabilities,
+    ) -> Option<Self> {
         let lower = section.to_lowercase();
-        if let Some(page) = super::navigation::Preferences::ALL
+        if let Some(page) = Preferences::ALL
             .into_iter()
             .find(|page| page.key().eq_ignore_ascii_case(section))
         {
-            return Some(Self {
-                detail: Some(Detail::Preferences(page)),
-                ..Self::pane(page.pane())
-            });
+            return Self::preferences_on(page, capabilities);
         }
         Some(match lower.as_str() {
-            "captions" if PlatformProfile::current().capabilities.pip_captions() => {
-                SettingsDestination {
-                    reveal: Some("tabs.pipCaptions"),
-                    ..Self::pane(Pane::Tabs)
-                }
-            }
+            "captions" if capabilities.pip_captions() => SettingsDestination {
+                reveal: Some("tabs.pipCaptions"),
+                ..Self::pane(Pane::Tabs)
+            },
             "passwords" => SettingsDestination {
                 detail: Some(Detail::Passwords),
                 ..Self::profiles_with(profile)
@@ -238,12 +248,7 @@ impl SettingsDestination {
                 reveal: Some("general.shareDiagnostics"),
                 ..Self::pane(Pane::General)
             },
-            "engines" => SettingsDestination {
-                detail: Some(Detail::Preferences(
-                    super::navigation::Preferences::WebEngine,
-                )),
-                ..Self::pane(Pane::Advanced)
-            },
+            "engines" => return Self::preferences_on(Preferences::WebEngine, capabilities),
             _ => match Pane::from_section(&lower)? {
                 Pane::Profiles => Self::profiles_with(profile),
                 pane => Self::pane(pane),
@@ -258,10 +263,7 @@ impl SettingsDestination {
     ) -> Option<Option<Self>> {
         use ardia_state::commands::Command;
         Some(match command {
-            Command::OpenSettings => match arg {
-                Some(section) => Some(Self::from_section(section, profile)?),
-                None => None,
-            },
+            Command::OpenSettings => arg.and_then(|section| Self::from_section(section, profile)),
             Command::ManagePlugins => Some(Self::pane(Pane::Plugins)),
             Command::KeyboardShortcuts => Some(Self::pane(Pane::Shortcuts)),
             Command::ManageExtensions => Some(SettingsDestination {
@@ -343,6 +345,11 @@ pub(crate) fn take_requested(cx: &mut App) -> Option<SettingsDestination> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::panes::page_plan;
+    use crate::settings::rows::{self, SECTION_ALIASES, System};
+    use ardia_state::model::TabLayout;
+    use ardia_state::platform::Platform;
+    use ardia_state::settings::{EngineMode, Settings};
 
     #[test]
     fn a_site_destination_carries_the_profile_and_origin() {
@@ -402,6 +409,115 @@ mod tests {
             Some(SettingsDestination::pane(Pane::Automations))
         );
         assert_eq!(SettingsDestination::from_section("nowhere", None), None);
+    }
+
+    #[test]
+    fn links_to_settings_a_platform_lacks_are_declined_there() {
+        for platform in Platform::ALL {
+            let capabilities = PlatformCapabilities::for_os(platform);
+            for section in ["engines", "webEngine", "WEBENGINE", "captions"] {
+                assert_eq!(
+                    SettingsDestination::from_section_on(section, None, capabilities).is_some(),
+                    platform.is_mac(),
+                    "{section} on {platform:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_for_a_page_this_platform_lacks_still_opens_settings_in_every_window() {
+        use ardia_state::commands::Command;
+        for section in ["engines", "webEngine", "captions", "nowhere"] {
+            assert_eq!(
+                SettingsDestination::from_command(Command::OpenSettings, Some(section), None),
+                Some(SettingsDestination::from_section(section, None)),
+                "{section}"
+            );
+            assert!(
+                crate::little_ardia::handles_command(&format!("openSettings:{section}")),
+                "{section} does nothing in Little Ardia"
+            );
+        }
+        assert_eq!(
+            SettingsDestination::from_command(Command::OpenSettings, Some("nowhere"), None),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn no_accepted_section_opens_an_empty_page_on_any_desktop() {
+        let sections: Vec<&str> = Preferences::ALL
+            .into_iter()
+            .map(Preferences::key)
+            .chain(Pane::ALL.into_iter().map(Pane::title))
+            .chain(SECTION_ALIASES.into_iter().map(|(alias, _)| alias))
+            .chain([
+                "captions",
+                "otherengines",
+                "sitesearch",
+                "filterlists",
+                "crashdetails",
+            ])
+            .collect();
+        let engine = |engine_mode| Settings {
+            engine_mode,
+            ..Settings::default()
+        };
+        let choices = [
+            engine(EngineMode::Automatic),
+            engine(EngineMode::Chromium),
+            engine(EngineMode::Webkit),
+            Settings {
+                minimalism_mode: true,
+                ..Settings::default()
+            },
+            Settings {
+                tab_layout: TabLayout::Top,
+                ..Settings::default()
+            },
+        ];
+        for platform in Platform::ALL {
+            let capabilities = PlatformCapabilities::for_os(platform);
+            let system = System {
+                webkit: capabilities.webkit_engine_option(),
+                ..System::default()
+            };
+            for (n, settings) in choices.iter().enumerate() {
+                let filled = |pane, page| !page_plan(settings, &system, pane, page).is_empty();
+                for page in Preferences::ALL {
+                    assert_eq!(
+                        page.offered_on(capabilities),
+                        filled(page.pane(), Some(page)),
+                        "{page:?} on {platform:?} with settings {n}"
+                    );
+                }
+                for section in &sections {
+                    let Some(destination) =
+                        SettingsDestination::from_section_on(section, None, capabilities)
+                    else {
+                        continue;
+                    };
+                    let page = match destination.detail {
+                        None => None,
+                        Some(Detail::Preferences(page)) => Some(page),
+                        Some(_) => continue,
+                    };
+                    assert!(
+                        filled(destination.pane, page),
+                        "{section} opens an empty page on {platform:?} with settings {n}"
+                    );
+                    if platform == Platform::current()
+                        && let Some(id) = destination.reveal
+                    {
+                        assert!(
+                            rows::find(id).is_some_and(|row| row.shown_in(settings, &system)),
+                            "{section} points at {id}, which {platform:?} hides"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

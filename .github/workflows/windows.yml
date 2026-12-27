@@ -35,6 +35,7 @@ on:
       - "scripts/windows/engine/inputs/Ardia.ico"
       - "!scripts/windows/film-gpui.ps1"
       - "!scripts/windows/keep-in-front.ps1"
+      - "!scripts/windows/second-display.ps1"
       - "scripts/release/windows-*"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/lib/control-start.mjs"

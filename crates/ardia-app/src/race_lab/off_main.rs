@@ -447,6 +447,7 @@ mod icons {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use super::super::GIVE_UP;
     use super::{Lab, LabOptions};
     use crate::library_actions::{FILE_ICON_RETRY, MAX_FILE_ICONS, MAX_WAITING_FILE_ICONS};
 
@@ -484,7 +485,7 @@ mod icons {
     }
 
     fn hold(open: &AtomicBool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + GIVE_UP;
         while !open.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -513,7 +514,7 @@ mod icons {
                 .file_icon_drawn_by("/queue/0.pdf", 16.0, draw_in_line)
                 .is_none()
         );
-        let started = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now() + GIVE_UP;
         while QUEUE_NOW.load(Ordering::Acquire) == 0 && Instant::now() < started {
             std::thread::sleep(Duration::from_millis(1));
         }

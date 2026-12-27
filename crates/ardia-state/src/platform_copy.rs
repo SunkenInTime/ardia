@@ -216,6 +216,25 @@ pub const fn os_name(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn appearance_follows(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Appearance follows your Mac",
+        Platform::Windows => "Appearance follows Windows",
+        Platform::Linux => "Appearance follows your system",
+    }
+}
+
+pub const fn auto_appearance(platform: Platform, dark: bool) -> &'static str {
+    match (platform, dark) {
+        (Platform::Mac, true) => "Auto · Dark like your Mac",
+        (Platform::Mac, false) => "Auto · Light like your Mac",
+        (Platform::Windows, true) => "Auto · Dark like Windows",
+        (Platform::Windows, false) => "Auto · Light like Windows",
+        (Platform::Linux, true) => "Auto · Dark like your system",
+        (Platform::Linux, false) => "Auto · Light like your system",
+    }
+}
+
 pub const fn kept_on_this_computer(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "Kept on this Mac",
@@ -445,11 +464,14 @@ pub fn tour_split_body(platform: Platform) -> String {
 
 pub fn tour_done_body(platform: Platform) -> String {
     let text = match platform {
-        Platform::Mac | Platform::Windows => {
+        Platform::Mac => {
             "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu."
         }
+        Platform::Windows => {
+            "Everything else is in the ··· menu in the window's top corner and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
+        }
         Platform::Linux => {
-            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+            "Everything else is in the menu at the top of the window and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
         }
     };
     key_text(text, platform).into_owned()
@@ -518,6 +540,11 @@ pub const CAPTURE_BLOCK_HINT: &str = capture_block_hint(PLATFORM);
 pub const EXTENSION_FOLDER_STAYS: &str = extension_folder_stays(PLATFORM);
 pub const NO_BROWSERS_TO_IMPORT: &str = no_browsers_to_import(PLATFORM);
 pub const FOUND_ON_THIS_COMPUTER: &str = found_on_this_computer(PLATFORM);
+pub const APPEARANCE_FOLLOWS: &str = appearance_follows(PLATFORM);
+pub const AUTO_APPEARANCE: [&str; 2] = [
+    auto_appearance(PLATFORM, false),
+    auto_appearance(PLATFORM, true),
+];
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -567,6 +594,9 @@ mod tests {
                 found_on_this_computer(platform),
                 open_at_login_approval(platform),
                 os_name(platform),
+                appearance_follows(platform),
+                auto_appearance(platform, true),
+                auto_appearance(platform, false),
                 kept_on_this_computer(platform),
                 synced_folder_examples(platform),
                 sync_qr_note(platform),
@@ -893,13 +923,13 @@ mod tests {
             (
                 Platform::Windows,
                 "Drag a tab onto the page to split the window, or press Ctrl+\\. Win+Shift+] and Win+Shift+[ move between the panes.",
-                "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Everything else is in the ··· menu in the window's top corner and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\".",
                 "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
             ),
             (
                 Platform::Linux,
                 "Drag a tab onto the page to split the window, or press Ctrl+\\. Super+Shift+] and Super+Shift+[ move between the panes.",
-                "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Everything else is in the menu at the top of the window and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\".",
                 "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
             ),
         ] {

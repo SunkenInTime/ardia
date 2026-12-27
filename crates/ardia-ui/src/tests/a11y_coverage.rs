@@ -932,6 +932,12 @@ fn names_mac_keys(said: &Said) -> bool {
     format!("{said:?}").contains(['⌘', '⌥', '⌃'])
 }
 
+const DISABLED: &[(Scene, &str)] = &[
+    (S::General, "Turn On"),
+    (S::General, "Ask where to save each file"),
+    (S::Ntp, "Go"),
+];
+
 fn check(scene: Scene, cx: &mut TestAppContext) {
     let nodes = render(scene, cx);
     let gone: Vec<String> = OLD
@@ -942,7 +948,10 @@ fn check(scene: Scene, cx: &mut TestAppContext) {
             !nodes.iter().any(|node| {
                 node.role == row.role
                     && row.said.matches(&node.label)
-                    && (node.presses || !crate::primitives::a11y::pressable(row.role))
+                    && (!crate::primitives::a11y::pressable(row.role) || {
+                        let off = DISABLED.contains(&(scene, node.label.as_str()));
+                        (node.disabled, node.presses) == (off, !off)
+                    })
             })
         })
         .map(|row| format!("{} {} -> {:?} {:?}", row.file, row.expr, row.role, row.said))

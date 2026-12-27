@@ -92,6 +92,7 @@ mod split_end_keeps_pages;
 mod split_half_keeps_page;
 mod split_half_returns_home;
 mod split_pane_pinned_again;
+mod split_remembers_a_shared_tab;
 mod split_unsplit_origins;
 mod state_invariants;
 mod store;

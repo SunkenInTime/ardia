@@ -213,6 +213,7 @@ class MacosLintTest(unittest.TestCase):
             "scripts/windows/engine/patches/sample.patch",
             "scripts/windows/film-gpui.ps1",
             "scripts/windows/keep-in-front.ps1",
+            "scripts/windows/second-display.ps1",
         ):
             depth = planner.package_depth("windows", [path], push=False)
             self.assertFalse(depth["build"], f"windows: {path}")

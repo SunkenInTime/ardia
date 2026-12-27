@@ -1,5 +1,6 @@
 use super::rescan;
 use crate::folder_watch::paths::{Root, paths_touch};
+use crate::folder_watch::streams::StreamWatch;
 use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
 use notify::{Config, Event, EventHandler, EventKind, RecursiveMode, Watcher, WatcherKind};
 use parking_lot::Mutex;
@@ -281,6 +282,25 @@ pub(super) struct Folders {
 
 pub(super) fn live(folders: &Folders) -> bool {
     folders.port.live.load(Ordering::Acquire)
+}
+
+pub(super) fn ancestor_is_optional(_: &notify::Error) -> bool {
+    true
+}
+
+pub(super) enum Ancestors {}
+
+impl Ancestors {
+    pub(super) fn live(&self) -> bool {
+        match *self {}
+    }
+
+    pub(super) fn watch(
+        plan: Vec<StreamWatch>,
+        _: impl Fn(notify::Result<Event>) + Send + 'static,
+    ) -> (Option<Ancestors>, Vec<StreamWatch>) {
+        (None, plan)
+    }
 }
 
 impl Watcher for Folders {

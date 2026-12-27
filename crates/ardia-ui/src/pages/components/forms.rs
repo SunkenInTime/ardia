@@ -241,11 +241,14 @@ impl Gallery {
                     .into_iter()
                     .enumerate()
                     .map(|(i, label)| {
-                        let button =
-                            PopUp::new(("gallery-popup", i), choices[self.form.selections[i]], p)
-                                .label(label)
-                                .native(i == 1)
-                                .widest_of(choices.into_iter().map(SharedString::from).collect());
+                        let button = PopUp::new(
+                            ("gallery-popup", i),
+                            label,
+                            choices[self.form.selections[i]],
+                            p,
+                        )
+                        .native(i == 1)
+                        .widest_of(choices.into_iter().map(SharedString::from).collect());
                         let notes = [
                             "Follow the system setting",
                             "Use it on every site",
@@ -270,17 +273,20 @@ impl Gallery {
             )
             .child(sample(
                 "Disabled",
-                PopUp::new("gallery-popup-disabled", "Never", p)
-                    .label("Disabled standard")
+                PopUp::new("gallery-popup-disabled", "Disabled standard", "Never", p)
                     .disabled(true),
                 p,
             ))
             .child(sample(
                 "Disabled inline",
-                PopUp::new("gallery-popup-disabled-native", "Never", p)
-                    .label("Disabled inline")
-                    .native(true)
-                    .disabled(true),
+                PopUp::new(
+                    "gallery-popup-disabled-native",
+                    "Disabled inline",
+                    "Never",
+                    p,
+                )
+                .native(true)
+                .disabled(true),
                 p,
             ));
         group(

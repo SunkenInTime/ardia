@@ -188,16 +188,38 @@ pub(super) fn shown_entry(web: &WKWebView) -> Option<Retained<WKBackForwardListI
     Some(shown.unwrap_or(listed))
 }
 
-pub(super) fn shown_at(web: &WKWebView) -> isize {
+fn place_of(web: &WKWebView, entry: &WKBackForwardListItem) -> Option<isize> {
     let list = unsafe { web.backForwardList() };
-    let shown = shown_entry(web);
-    if shown == unsafe { list.currentItem() } {
-        return 0;
-    }
     let (before, after) = unsafe { (list.backList().len(), list.forwardList().len()) };
     (-(before as isize)..=after as isize)
-        .find(|at| unsafe { list.itemAtIndex(*at) } == shown)
-        .unwrap_or(0)
+        .find(|at| unsafe { list.itemAtIndex(*at) }.is_some_and(|item| &*item == entry))
+}
+
+pub(super) fn shown_at(web: &WKWebView) -> isize {
+    let shown = shown_entry(web);
+    if shown == unsafe { web.backForwardList().currentItem() } {
+        return 0;
+    }
+    shown.and_then(|shown| place_of(web, &shown)).unwrap_or(0)
+}
+
+pub(super) fn strays_from_shown(delegate: &PageDelegate, web: &WKWebView) -> bool {
+    let lost_step = &delegate.ivars().lost_step;
+    let mut stepping = lost_step.borrow_mut();
+    let Some((heading, shown, lost)) = stepping.stray_heading() else {
+        return false;
+    };
+    let place = |entry: &WKBackForwardListItem| place_of(web, entry);
+    let (Some(to), Some(from), Some(shown)) = (place(heading), place(lost), place(shown)) else {
+        return false;
+    };
+    let right = shown + to - from;
+    if to == from || right == to {
+        return false;
+    }
+    ardia_telemetry::counts::count("webkit_history_steps_redirected");
+    stepping.go_instead(unsafe { web.backForwardList().itemAtIndex(right) });
+    true
 }
 
 pub(super) fn entry_beside_shown(

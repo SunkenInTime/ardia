@@ -19,7 +19,8 @@ fn join(groups: &mut groups::Groups, kept: &GroupId, copy: &GroupId) -> Vec<TabI
         let holder = Arc::make_mut(&mut groups[&former]);
         holder.tab_ids.retain(|t| !joining.contains(t));
     }
-    groups.shift_remove(copy);
+    let removed = groups.shift_remove(copy);
+    let token = removed.and_then(|g| g.chromium_group_id().map(str::to_owned));
     for inside in groups.values_mut() {
         if inside.parent_id.as_ref() == Some(copy) {
             Arc::make_mut(inside).parent_id = Some(kept.clone());
@@ -27,6 +28,9 @@ fn join(groups: &mut groups::Groups, kept: &GroupId, copy: &GroupId) -> Vec<TabI
     }
     let folder = Arc::make_mut(&mut groups[kept]);
     folder.tab_ids.extend(joining.iter().cloned());
+    if let Some(token) = token.filter(|_| folder.chromium_group_id().is_none()) {
+        folder.set_chromium_group_id(token);
+    }
     groups::hold_in_ancestors(groups, kept, &joining);
     joining
 }
@@ -83,24 +87,27 @@ impl Tx<'_> {
         }
     }
 
-    fn rename_saved_folders(&mut self, joined: &HashMap<GroupId, GroupId>) {
-        let rename = |id: &mut GroupId| {
-            if let Some(kept) = joined.get(id) {
-                *id = kept.clone();
-            }
-        };
+    pub(in crate::actions::tab_mirror) fn rename_saved_folders(
+        &mut self,
+        joined: &HashMap<GroupId, GroupId>,
+    ) {
         if closed_lists_name_one(&self.s.closed, joined) {
             let closed = self.closed_mut();
             let cleaned = closed.private_cleaned.values_mut().flatten();
             let tabs = closed.tabs.iter_mut().chain(closed.cleaned_tabs.iter_mut());
             for tab in tabs.chain(cleaned) {
                 let homes = tab.group.iter_mut().chain(&mut tab.parents);
-                homes.for_each(|home| rename(&mut home.id));
+                for home in homes {
+                    if let Some(kept) = joined.get(&home.id) {
+                        home.was_joined_with(kept);
+                    }
+                }
             }
             let folders = closed.groups.iter_mut();
             for folder in folders.chain(closed.deleted_groups.iter_mut()) {
-                if let Some(parent) = &mut folder.group.parent_id {
-                    rename(parent);
+                let parent = &mut folder.group.parent_id;
+                if let Some(kept) = parent.as_ref().and_then(|p| joined.get(p)) {
+                    *parent = Some(kept.clone());
                 }
             }
         }
@@ -114,7 +121,9 @@ impl Tx<'_> {
             if let Some(split) = self.splits_mut().get_mut(&id) {
                 let origins = Arc::make_mut(split).origins.values_mut();
                 for home in origins.flat_map(|origin| &mut origin.groups) {
-                    rename(&mut home.id);
+                    if let Some(kept) = joined.get(&home.id) {
+                        home.was_joined_with(kept);
+                    }
                 }
             }
         }

@@ -92,7 +92,9 @@ import WebKit
     let source = folder.appending(path: "report.pdf")
     try Data(count: 5).write(to: source)
     let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
-    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    let window = try PageWindow()
+    defer { window.close() }
+    let download = try await window.show(WKWebView()).startDownload(using: URLRequest(url: source))
     center.track(download, isPrivate: false)
     download.delegate = nil
     let response = URLResponse(url: source, mimeType: "application/pdf", expectedContentLength: announced, textEncodingName: nil)

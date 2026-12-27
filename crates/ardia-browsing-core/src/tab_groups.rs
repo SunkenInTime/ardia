@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ardia_omnibox::safety::clean_label;
-use ardia_omnibox::url::host_of;
+use ardia_omnibox::url::{display_host, host_of};
 
 use crate::adaptive_dark::site_of;
 
@@ -102,8 +102,17 @@ pub fn site_label_key(url: &str) -> String {
 }
 
 #[must_use]
+pub fn shown_label(host: &str) -> String {
+    let label = host_label(host);
+    host.split('.')
+        .zip(display_host(host).split('.'))
+        .find(|(stored, _)| *stored == label)
+        .map_or_else(|| label.clone(), |(_, shown)| shown.to_owned())
+}
+
+#[must_use]
 pub fn site_name(key: &str) -> String {
-    let label = host_label(key);
+    let label = shown_label(key);
     let mut chars = label.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -315,6 +324,25 @@ mod tests {
         assert_eq!(site_label_key("http://127.0.0.1:9471/d"), "127.0.0.1");
         assert_eq!(site_label_key("http://[::1]:8080/"), "[::1]");
         assert_eq!(site_label_key("about:blank"), "");
+    }
+
+    #[test]
+    fn the_site_label_is_chosen_before_it_is_shown_in_letters() {
+        for (host, shown, name) in [
+            ("shop.xn--5ca.dk", "å", "Å"),
+            ("mail.xn--5ca.dk", "å", "Å"),
+            ("shop.xn--blbr-roah.dk", "blåbær", "Blåbær"),
+            ("xn--5ca.example.com", "example", "Example"),
+            ("news.bbc.co.uk", "bbc", "Bbc"),
+            ("login.xn--ggle-graa.com", "xn--ggle-graa", "Xn--ggle-graa"),
+            ("127.0.0.1", "127.0.0.1", "127.0.0.1"),
+            ("[::1]", "[::1]", "[::1]"),
+            ("localhost", "localhost", "Localhost"),
+            ("", "", FALLBACK_GROUP_NAME),
+        ] {
+            assert_eq!(shown_label(host), shown, "{host}");
+            assert_eq!(site_name(host), name, "{host}");
+        }
     }
 
     #[test]

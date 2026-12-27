@@ -9,6 +9,7 @@ pub mod key_loss;
 pub mod labels;
 pub mod motion;
 pub mod organize;
+mod page_address;
 pub mod provider_queries;
 pub mod pulse;
 mod selection;
@@ -32,6 +33,7 @@ use ardia_state::omnibox::providers::{
     ExtensionCandidate, ExtensionOpen, PluginProvider, ProviderConfig, ProviderRow,
     ProviderSection, QUERY_SLOT, ROWS_PER_PROVIDER, match_provider_rows, provider_configs,
 };
+use ardia_state::omnibox::readable::readable_url;
 use ardia_state::omnibox::site_search::{
     KeyModifiers, KeywordProvider, ScopeKey, ScopeSources, SearchScope, SiteSearchKey,
     SiteSearchKeyState, keyword_by_space, keyword_scope_with_hosts, offered_site_search_with_hosts,
@@ -555,17 +557,6 @@ impl CommandPanel {
         self.open && self.variant.hero()
     }
 
-    pub fn copies_page_url(&self, page_url: Option<&str>, cx: &gpui::App) -> bool {
-        let input = self.input.read(cx);
-        self.open
-            && !self.variant.hero()
-            && self.new_tab.is_none()
-            && !self.initial_text.is_empty()
-            && page_url == Some(self.initial_text.as_str())
-            && input.text() == self.initial_text
-            && input.selection() == (0..input.text().len())
-    }
-
     pub fn note_page_url_copied(&mut self) {
         self.page_url_copied = true;
     }
@@ -730,7 +721,8 @@ impl CommandPanel {
         self.new_tab = new_tab;
         self.placement = placement;
         self.initial_text = text.to_owned();
-        self.typed = text.to_owned();
+        let shown = readable_url(text);
+        self.typed.clone_from(&shown);
         self.hero_tab = None;
         self.action_window = state.focus_order.first().cloned();
         self.actions.clear();
@@ -738,7 +730,8 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
-            input.set_text(text, select_all, cx);
+            input.stands_for(&shown, text);
+            input.set_text(shown, select_all, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
     }
@@ -768,6 +761,7 @@ impl CommandPanel {
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
+            input.stands_for(&saved, &saved);
             input.set_text(saved, false, cx);
         });
         crate::primitives::text_input::focus_input(&self.input, window, cx);
@@ -1095,8 +1089,9 @@ impl CommandPanel {
         if let Some(engine) = &scoped_engine {
             options.engine = engine;
         }
+        let asked = self.asked_text().to_owned();
         self.session.suggest(
-            &self.typed,
+            &asked,
             index,
             &state.tabs,
             index::tab_rows(state, &profile, window),
@@ -1192,9 +1187,9 @@ impl CommandPanel {
                 self.rebuild(state, window, true, now, cx);
             }
             (None, Some(Suggestion::Page { url, .. }))
-                if url != &self.typed && !is_bookmarklet(url) =>
+                if readable_url(url) != self.typed && !is_bookmarklet(url) =>
             {
-                self.leave_scope(state, window, Some(url.clone()), now, cx);
+                self.leave_scope(state, window, Some(readable_url(url)), now, cx);
             }
             _ => self.move_by(1, cx),
         }

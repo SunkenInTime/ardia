@@ -267,6 +267,7 @@ public final class LiveServices {
     let sync = sync
     let deckSource = deckSource
     let web = web
+    ReadableHost.name = { displayUrl(url: "https://\($0)/").hostUnicode }
     ThemeTextures.tile = { themeTextureTile(name: $0).map { Array($0) } }
     lookWatch = Task { [weak self] in
       for await (syncOn, syncDevices, look, mac, theme, dark, pageDark, iconPreview, allLooks) in Observations({

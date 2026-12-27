@@ -44,7 +44,7 @@ esac
 `,
   );
   chmodSync(join(bin, "gh"), 0o755);
-  for (const name of ["agent/run", "agent/revert-check", "agent/mutants.mjs", "agent/deadline", "lib/current-copy.sh"]) {
+  for (const name of ["agent/run", "agent/revert-check", "agent/mutants.mjs", "agent/repeat-check.mjs", "agent/deadline", "lib/current-copy.sh"]) {
     mkdirSync(dirname(join(repo, "scripts", name)), { recursive: true });
     copyFileSync(join(here, "..", name), join(repo, "scripts", name));
   }
@@ -455,4 +455,53 @@ test("line endings of the mutants file and of the source don't have to match", (
     assert.equal(applyEdit("0\none\ntwo\n", edit, name), "0\nthree\nfour\n");
     assert.equal(applyEdit("0\r\none\r\ntwo\r\n", edit, name), "0\r\nthree\r\nfour\r\n");
   }
+});
+
+const SOMETIMES = `n=0; until mkdir "$RUNS/$n" 2>/dev/null; do n=$((n + 1)); done; [ "$(cat src/limit.txt)" = 200 ] || [ $((n % 3)) != 1 ] || { echo "limit too low in run $n"; exit 1; }\n`;
+const repeated = (files, ...args) => {
+  fresh(files);
+  const runs = mkdtempSync(join(scratch, "runs-"));
+  let result;
+  watched({ RUNS: runs }, () => (result = agentRun("--repeat", "24", "--at-once", "4", ...args)));
+  return { ...result, tried: readdirSync(runs).length };
+};
+
+test("--repeat --compare counts a flaky test's failures with and without the change, and keeps both results for a card", notWindows, () => {
+  for (const compare of ["src/limit.txt", "origin/main"]) {
+    const { status, stderr, said, dispatch, tried } = repeated({ "src/limit.txt": "200\n", "flaky.sh": SOMETIMES }, "--busy", "1", "--compare", compare, "--", "bash", "flaky.sh");
+    assert.equal(status, 0, stderr + said);
+    assert.match(said, /repeat before: 8 of 24 runs failed\nrepeat before:   8x limit too low in run \d+\n[\s\S]*repeat after: 0 of 24 runs failed\n[\s\S]*repeat after: PROVEN: 8 of 24/);
+    assert.match(dispatch, /inputs\[command\]=node (\.agent-revert\.\w{8})\/check\.mjs \1 24 4 1 bash flaky\.sh /);
+    assert.equal(tried, 48, "24 runs for each side");
+  }
+  assert.equal(readFileSync(join(repo, "src/limit.txt"), "utf8"), "200\n", "the change stays here");
+});
+
+test("--repeat without --compare passes only when no run failed", notWindows, () => {
+  assert.equal(repeated({ "src/limit.txt": "200\n", "flaky.sh": SOMETIMES }, "--", "bash", "flaky.sh").status, 0);
+  const flaky = repeated({ "flaky.sh": SOMETIMES }, "--", "bash", "flaky.sh");
+  assert.equal(flaky.status, 1, flaky.stderr);
+  assert.match(flaky.said, /repeat now: 8 of 24 runs failed/);
+});
+
+test("--repeat refuses what it can't do before anything is sent", notWindows, () => {
+  fresh(FIX);
+  const refused = [
+    [["--at-once", "4"], /belong to --repeat/],
+    [["--compare", "src"], /belong to --repeat/],
+    [["--repeat", "0"], /whole number from 1 to 5000/],
+    [["--repeat", "5001"], /whole number from 1 to 5000/],
+    [["--repeat", "5", "--fail-on-revert", "src"], /takes what to revert as --compare/],
+    [["--repeat", "5", "--local"], /--repeat .*can't take --local/],
+    [["--repeat", "5", "--compare", "../x"], /--compare takes a path inside the repository/],
+    [["--repeat", "5", "--compare", "src/unrelated.txt"], /--compare src\/unrelated\.txt would revert no line/],
+  ];
+  for (const [args, expected] of refused) {
+    const { status, stderr, dispatch } = agentRun(...args, "--", ...TEST_COMMAND);
+    assert.equal(status, 64, `${args}: ${stderr}`);
+    assert.match(stderr, expected);
+    assert.equal(dispatch, undefined);
+  }
+  const wrapped = agentRun("--repeat", "5", "--", "scripts/gpui-checks.sh", "test");
+  assert.match(wrapped.stderr, /give it the cargo test command itself/);
 });
