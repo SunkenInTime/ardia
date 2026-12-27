@@ -115,7 +115,8 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   open a foreground tab or a new window. An Air Traffic rule or hook that opens a link as a new window
   takes precedence, and Shift-clicks keep opening a window or Peek.
   Typed or pasted addresses, keyboard and scripted opens, named targets, ⌘-clicks, middle clicks, private
-  windows, WebKit tabs and links inside the app's own window keep opening as before. Set it to `false` to turn it off.
+  windows, container tabs, WebKit tabs and links inside the app's own window keep opening as before. Set it to
+  `false` to turn it off.
 - `launchActions` is a list of up to 20 Ardia command ids (`"newTab"`, or `"selectTab:2"` for a variant) that the app
   runs itself, once per launch, after the session is restored and the first window is up, in the focused window: no
   CLI control and no LaunchAgent needed. `"launchActions": ["newTab"]` keeps your tabs and lands on a new tab.
