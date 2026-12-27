@@ -1041,11 +1041,11 @@ void BeforeChromeMain() {
          (data_dir.back() == L'\\' || data_dir.back() == L'/')) {
     data_dir.pop_back();
   }
+  NoteLinkSender(command_line);
   GuardBrowserLaunch(
       data_dir.empty() ? ChromiumUserDataDir() : data_dir + L"\\Chromium",
       command_line);
   AddLaunchSwitches(command_line);
-  NoteLinkSender(command_line);
   ardia_win::AskBeforeDiscards();
   g_ardia_win_hosts_normal_windows = true;
   g_ardia_win_frame_view = &CreateHostedFrameView;
