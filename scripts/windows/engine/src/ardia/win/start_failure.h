@@ -19,6 +19,10 @@ inline constexpr uint32_t kReputationUnfriendlyFile = 4580;
 inline constexpr uint32_t kReputationUnattainable = 4581;
 inline constexpr uint32_t kReputationDenied = 4582;
 
+inline constexpr wchar_t kRecordFile[] = L"start-failure.json";
+
+enum class Kind { kLibrary, kMismatch, kRefused };
+
 inline constexpr wchar_t kInstallAgain[] =
     L"Installing Ardia again from ardia.dev usually fixes this.";
 inline constexpr wchar_t kBlockedHelp[] =
@@ -66,13 +70,32 @@ inline std::wstring LibraryAdvice(uint32_t error) {
                                       : kInstallAgain;
 }
 
+inline std::wstring Advice(Kind kind, int64_t code) {
+  return kind == Kind::kLibrary ? LibraryAdvice(static_cast<uint32_t>(code))
+         : kind == Kind::kMismatch ? std::wstring(kInstallAgain)
+                                   : std::wstring();
+}
+
+inline std::string Record(Kind kind, int64_t code) {
+  const bool library = kind == Kind::kLibrary;
+  const std::string name = library                   ? "library"
+                           : kind == Kind::kMismatch ? "mismatch"
+                                                     : "refused";
+  const bool blocked = library && BlockedByPolicy(static_cast<uint32_t>(code));
+  return "{\"kind\":\"" + name + "\",\"code\":" + std::to_string(code) +
+         ",\"blockedByPolicy\":" + (blocked ? "true" : "false") + "}\n";
+}
+
 inline std::wstring DialogText(const std::wstring& reason,
                                const std::wstring& advice,
                                const std::wstring& log) {
-  std::wstring text =
-      L"Ardia couldn't start.\n\n" + reason + L"\n\n" + advice;
+  std::wstring text = L"Ardia couldn't start.\n\n" + reason;
+  if (!advice.empty()) {
+    text += L"\n\n" + advice;
+  }
   if (!log.empty()) {
-    text += L" The details are in " + log + L".";
+    text += (advice.empty() ? L"\n\n" : L" ");
+    text += L"The details are in " + log + L".";
   }
   return text;
 }

@@ -29,6 +29,7 @@ pub use super::text_input_event::{Edit, InputEvent, SubmitKind};
 mod limits;
 mod replacements;
 mod selection_drag;
+mod stands_for;
 
 actions!(
     ardia_input,
@@ -479,6 +480,7 @@ struct TextInputOptions {
     accepts: Option<fn(&str) -> bool>,
     substitutions: Substitutions,
     replaces_words: replacements::ReplacesWords,
+    stands_for: Option<stands_for::StandsFor>,
 }
 
 #[derive(Default)]
@@ -1164,10 +1166,10 @@ impl TextInput {
     }
 
     pub fn share(&mut self, cx: &mut Context<Self>) {
-        if self.options.secure || self.selection.is_empty() {
+        if self.options.secure {
             return;
         }
-        let Some(selected) = self.text.get(self.selection.clone()).map(str::to_owned) else {
+        let Some(selected) = self.outgoing_selection() else {
             return;
         };
         if let Some(services) = TextServices::get(cx) {
@@ -1678,6 +1680,7 @@ impl TextInput {
         }
         let inserted = self.inserted_chars(&(start..end), &insert);
         self.text.replace_range(start..end, &insert);
+        self.options.stands_for = None;
         self.bump_text_revision();
         let cursor = start + insert.len();
         self.selection = cursor..cursor;
@@ -2198,13 +2201,8 @@ impl TextInput {
         if self.options.secure {
             return false;
         }
-        match self
-            .text
-            .get(self.selection.clone())
-            .filter(|s| !s.is_empty())
-        {
+        match self.outgoing_selection() {
             Some(selected) => {
-                let selected = selected.to_owned();
                 let word = (self.granularity == Step::Word).then(|| selected.clone());
                 let copied = cx.write_to_clipboard(ClipboardItem::new_string(selected));
                 if copied {

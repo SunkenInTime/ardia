@@ -193,6 +193,10 @@ pub fn holder_of<'a>(s: &'a BrowserState, id: &TabId) -> Option<&'a Arc<Tab>> {
     best
 }
 
+pub fn page_tab_of(s: &BrowserState, id: &TabId) -> TabId {
+    holder_of(s, id).map_or_else(|| id.clone(), |holder| holder.id.clone())
+}
+
 pub fn live_page_of(s: &BrowserState, id: &TabId) -> TabId {
     s.tabs
         .get(id)
@@ -449,6 +453,7 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
             groups.insert(g.id.clone(), g);
         }
     }
+    crate::split_origins::swap_places_in_splits(&mut next.splits, &a, &b);
     Some(a)
 }
 

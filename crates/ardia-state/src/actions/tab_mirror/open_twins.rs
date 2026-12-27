@@ -16,6 +16,16 @@ fn own_blank_tabs(s: &BrowserState, group: &TabGroup) -> Vec<TabId> {
     own
 }
 
+fn own_page_tabs(s: &BrowserState, group: &TabGroup) -> Vec<TabId> {
+    let mut own = group.tab_ids.clone();
+    own.retain(|t| {
+        s.tabs.get(t).is_some_and(|t| !t.url.is_empty())
+            && s.split_of(t.as_str()).is_none()
+            && s.group_of(t.as_str()).is_some_and(|g| g.id == group.id)
+    });
+    own
+}
+
 impl Tx<'_> {
     pub(super) fn join_folders_to_their_pins(&mut self) {
         let place = |g: &TabGroup| {
@@ -63,11 +73,15 @@ impl Tx<'_> {
         for (split, tab) in &outdated {
             self.set_pane_origin(split, Some(tab), None);
         }
-        for (open, pin) in twins {
-            self.join_folder_to_pin(open, pin);
-        }
+        let joined = twins.into_iter();
+        let to_show: Vec<TabId> = joined
+            .filter_map(|(open, pin)| self.join_folder_to_pin(open, pin))
+            .collect();
         if let Some(before) = before {
             self.mirror_tabs(&before);
+        }
+        for page in to_show {
+            self.activate(&page);
         }
     }
 
@@ -84,9 +98,9 @@ impl Tx<'_> {
         });
     }
 
-    fn join_folder_to_pin(&mut self, open: &GroupId, pin: &GroupId) {
+    fn join_folder_to_pin(&mut self, open: &GroupId, pin: &GroupId) -> Option<TabId> {
         let (Some(folder), Some(pinned)) = (self.s.groups.get(open), self.s.groups.get(pin)) else {
-            return;
+            return None;
         };
         let window = folder.window_id.clone();
         let shown: HashSet<TabId> = self.s.windows[&window]
@@ -97,7 +111,28 @@ impl Tx<'_> {
         let mut places = own_blank_tabs(self.s, pinned).into_iter();
         let mut blanks = own_blank_tabs(self.s, folder);
         blanks.sort_by_key(|t| !shown.contains(t));
+        let mut homes = own_page_tabs(self.s, pinned);
+        homes.retain(|t| !self.s.tabs[t].page.has_page());
+        let pages = own_page_tabs(self.s, folder);
         let mut gone: Vec<TabId> = Vec::new();
+        let mut to_show = None;
+        for page in pages {
+            let is_home = |home: &TabId| self.is_page_of_pin(&page, home);
+            if let Some(at) = homes.iter().position(is_home) {
+                let home = homes.remove(at);
+                self.take_pin_settings(&page, &home);
+                self.swap_places(&home, &page);
+                for (_, reopened) in &mut self.out.reopened_tabs {
+                    if *reopened == home {
+                        *reopened = page.clone();
+                    }
+                }
+                if shown.contains(&home) {
+                    to_show = Some(page);
+                }
+                gone.push(home);
+            }
+        }
         for blank in blanks {
             if let Some(place) = places.next() {
                 self.take_pin_settings(&blank, &place);
@@ -112,7 +147,9 @@ impl Tx<'_> {
         groups.shift_remove(open);
         groups::reparent(&mut groups, &before);
         self.set_groups(groups);
+        self.rename_saved_folders(&HashMap::from([(open.clone(), pin.clone())]));
         self.remove_tabs(&gone, false);
         self.reorder_window(&window);
+        to_show
     }
 }

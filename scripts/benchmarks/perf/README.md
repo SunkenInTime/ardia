@@ -6,7 +6,7 @@ comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.2
 
 ## Core Browser Vitals
 
-Run from the repository root on a quiet machine. Each browser gets a fresh profile per round, copied from its own prepared profile. Ardia launches in background mode. Use a dedicated desktop for rivals as they may activate. Linux needs a graphical session (Xvfb works in a container) and uses xdotool for native X11 window timing.
+Run from the repository root on a quiet machine. Each browser gets a fresh profile per round, copied from its own prepared profile. Ardia launches in background mode. Use a dedicated desktop for rivals as they may activate. Linux needs a graphical session (Xvfb works in a container) and uses xdotool for native X11 window timing. With xdotool, counting the windows left after the close also needs python3 and libX11: a page is an X11 window inside its browser window, and only browser windows count.
 
 ```sh
 node scripts/benchmarks/desktop/vitals.mjs --dry-run
@@ -280,6 +280,9 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
 8. **The GPUI app on either side.** native-bench tells the GPUI app by `ArdiaMacApp = gpui` in its Info.plist
    (`gpui-driver.mjs`) and drives it through its control socket instead of the JS bench channel, so the same rows
    mean the same user-visible thing on both apps:
+   - For hidden launches (`ARDIA_BACKGROUND=1`), acmark puts both processes in background mode after the pre-main
+     mark and before AppKit starts. Older builds could briefly launch as ordinary apps until #16523. That changes
+     the time macOS takes to show the first window. Visible energy runs keep their own activation policy.
    - Its data folder gets `cliControl` on, an approval for the node running the bench
      (`ArdiaControlApprovals.json`, the key the app shows for that binary) and an Air Traffic rule that opens links
      containing `bench-window` in a new window. It launches with `ARDIA_TEST_INPUT=1`, which only lets the socket's

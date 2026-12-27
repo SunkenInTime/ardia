@@ -101,6 +101,17 @@ struct BrowserKeyCommandsTests {
     #expect(app.shell.search?.query == "https://example.com/2")
   }
 
+  @Test func `open location shows a page's address in letters`() {
+    let stored = "https://xn--blbr-roah.dk/"
+    let tab = CoreTab(id: "t1", url: stored, title: "", isPrivate: false, lastActiveMs: 1)
+    let app = AppModel(core: PreviewCoreServices(tabs: [tab], selectedId: "t1", readableUrls: [stored: "https://blåbær.dk/"]), haptics: Haptics(recordsPlayed: true))
+    let deck = DeckModel(source: ShellDeckSource(model: app), app: app)
+    app.selectTab(id: "t1")
+    BrowserKeyCommands(deck: deck).perform(.openLocation)
+    #expect(app.shell.search?.query == "https://blåbær.dk/")
+    #expect(app.selectedTab?.url == stored)
+  }
+
   @Test(arguments: [("t2", Surface.browsing, false), ("p1", .browsing, true), ("t2", .deck, true)])
   func `cancelling a search in the other mode goes back to the mode you were in`(selected: String, surface: Surface, incognito: Bool) {
     app.selectTab(id: selected)

@@ -596,6 +596,9 @@ fn bundled_content_blocker_options_open_ardia_filter_lists_not_its_dashboard(
 fn autofill_and_settings_commands_open_their_target_subpages(cx: &mut TestAppContext) {
     let (browser, work) = second_profile_browser(cx);
     let settings = open_settings_for(&browser.host, cx);
+    let engine_choices = ardia_state::platform::PlatformProfile::current()
+        .capabilities
+        .webkit_engine_option();
 
     for (command, expected_pane, expected_detail) in [
         (
@@ -607,14 +610,15 @@ fn autofill_and_settings_commands_open_their_target_subpages(cx: &mut TestAppCon
         ("autofill:creditCard", Pane::Profiles, Some(Detail::Cards)),
         ("keyboardShortcuts", Pane::Shortcuts, None),
         ("managePlugins", Pane::Plugins, None),
-        (
-            "openSettings:engines",
-            Pane::Advanced,
-            Some(Detail::Preferences(
-                crate::settings::subpages::Preferences::WebEngine,
-            )),
-        ),
-    ] {
+    ]
+    .into_iter()
+    .chain(engine_choices.then_some((
+        "openSettings:engines",
+        Pane::Advanced,
+        Some(Detail::Preferences(
+            crate::settings::subpages::Preferences::WebEngine,
+        )),
+    ))) {
         send(&browser, cx, Msg::command(command));
         cx.run_until_parked();
         assert_eq!(

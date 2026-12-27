@@ -247,9 +247,7 @@ impl Tx<'_> {
             return false;
         }
         entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.index));
-        for (tab_id, origin) in &entries {
-            self.restore_origin_or_keep_open(window, tab_id, origin);
-        }
+        self.restore_or_keep_open(window, &entries);
         let holding: Vec<GroupId> = self
             .s
             .groups
@@ -344,7 +342,7 @@ impl Tx<'_> {
                     group.pinned = pinned;
                     group.auto_ungroup = og.auto_ungroup;
                     group.pinned_opener_id = og.pinned_opener_id.clone();
-                    group.pin_key = pinned.then(|| og.pin_key.clone()).flatten();
+                    og.give_key_back(&mut group, &next, self.ids);
                     group.parent_id = parent_id.clone();
                     next.insert(gid.clone(), Arc::new(group));
                     parent_id = Some(gid);

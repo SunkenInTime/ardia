@@ -103,6 +103,11 @@ bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
          !browser_shutdown::IsTryingToQuit();
 }
 
+bool OutlivesItsTabs(const BrowserWindowInterface* browser) {
+  WindowHost* host = WindowHost::ForBrowser(browser);
+  return host && !host->closing();
+}
+
 std::unique_ptr<BrowserWebContentsDelegate> CreateWebContentsDelegate(
     BrowserWindowInterface* browser,
     ExclusiveAccessManager& exclusive_access_manager,
@@ -207,6 +212,7 @@ void InstallChromeHooks() {
   g_ardia_hidden_from_extensions = &IsHiddenFromExtensions;
   g_ardia_allows_hidden_navigate = &AllowsHiddenNavigate;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
+  g_ardia_outlives_its_tabs = &OutlivesItsTabs;
   g_ardia_devtools_dock_changed = &DevToolsDockChanged;
   g_ardia_create_web_contents_delegate = &CreateWebContentsDelegate;
   g_ardia_initial_main_document_accessed = &InitialMainDocumentAccessed;

@@ -9,7 +9,7 @@ use crate::import::{ImportWindowView, PreferredSource, Stage, starting_source};
 use crate::mock::{HostCall, MockUiHost};
 use crate::{UiHost, bind_global_keybindings, open_import_window};
 
-fn open(
+pub(super) fn open(
     cx: &mut TestAppContext,
     browser: ImportBrowser,
 ) -> (Arc<MockUiHost>, WindowHandle<ImportWindowView>) {
@@ -27,7 +27,11 @@ fn open(
     (host, handle)
 }
 
-fn click(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>, selector: &'static str) {
+pub(super) fn click(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<ImportWindowView>,
+    selector: &'static str,
+) {
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
     let at = visual
@@ -284,7 +288,7 @@ fn a_refused_keychain_keeps_the_unlock_step_with_the_old_message(cx: &mut TestAp
     );
 }
 
-fn two_profiles() -> ImportBrowser {
+pub(super) fn two_profiles() -> ImportBrowser {
     let profile = |id: &str, default: bool| ImportBrowserProfile {
         id: id.into(),
         name: id.into(),
@@ -720,6 +724,98 @@ fn a_requested_source_never_starts_on_a_different_browser() {
             let start = starting_source(&list, Some(&wanted)).map(|b| b.id.as_str());
             let listed = list.iter().any(|b| b.id == id);
             assert_eq!(start, listed.then_some(id), "{id} in {mask:#b}");
+        }
+    }
+}
+
+#[gpui::test]
+fn an_unlock_answered_late_never_acts_on_the_browser_picked_since(cx: &mut TestAppContext) {
+    for refused in [false, true] {
+        let (host, handle) = open(cx, chrome());
+        host.set_import_browsers(Some(vec![chrome(), listed("edge", "Edge")]));
+        host.refuse_unlock(refused);
+        click(cx, handle, "import-start");
+        handle.with_view(cx, |view, window, cx| {
+            view.handle_command("import:start", window, cx);
+            crate::import::request_source("edge", "Edge", cx);
+        });
+        handle.with_view(cx, |view, window, cx| {
+            assert_eq!(view.chosen().map(|b| b.id.as_str()), Some("edge"));
+            view.handle_command("import:start", window, cx);
+            assert!(view.unlocking, "still asked");
+        });
+        cx.run_until_parked();
+        assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+        let ran = |call: &HostCall| matches!(call, HostCall::RunImport(_));
+        assert!(!host.calls().iter().any(ran), "refused: {refused}");
+        host.refuse_unlock(false);
+        click(cx, handle, "import-unlock");
+        assert_eq!(last_plan(&host).source_id, "edge");
+        handle.with_view(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_unlock_answered_late_never_starts_choices_made_since(cx: &mut TestAppContext) {
+    const OTHER_BROWSER: &[&str] = &[
+        "import:again",
+        "import:source:edge",
+        "import:start",
+        "import:back",
+        "import:source:chrome",
+    ];
+    for leave in [&["import:back"][..], &["import:again"], OTHER_BROWSER] {
+        for refused in [false, true] {
+            let (host, handle) = open(cx, chrome());
+            host.set_import_browsers(Some(vec![chrome(), listed("edge", "Edge")]));
+            host.dispatch(ardia_state::Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            });
+            cx.run_until_parked();
+            let state = host.store().snapshot();
+            let asked_for = handle.read_view(cx, |view, _| view.target.clone());
+            let target = state
+                .profiles
+                .keys()
+                .find(|id| Some(*id) != asked_for.as_ref())
+                .cloned()
+                .expect("another profile");
+            host.refuse_unlock(refused);
+            handle.with_view(cx, |view, window, cx| {
+                let pick = format!("import:target:{target}");
+                let again = [pick.as_str(), "import:kind:bookmarks", "import:start"];
+                let first = ["import:start", "import:start"];
+                for command in first.iter().chain(leave).chain(&again) {
+                    view.handle_command(command, window, cx);
+                }
+                assert_eq!(view.chosen().map(|b| b.id.as_str()), Some("chrome"));
+                assert_eq!(view.stage(), &Stage::Unlock { error: None });
+                assert!(view.unlocking, "the first question is still open");
+                view.handle_command("import:start", window, cx);
+            });
+            cx.run_until_parked();
+            let ran = |call: &HostCall| matches!(call, HostCall::RunImport(_));
+            assert!(!host.calls().iter().any(ran), "{leave:?} {refused}");
+            assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+            assert!(!handle.read_view(cx, |view, _| view.unlocking));
+            let forgot = |host: &MockUiHost| {
+                let calls = host.calls();
+                let keys = calls.iter().filter(|c| **c == HostCall::ForgetImportKeys);
+                keys.count()
+            };
+            assert_eq!(forgot(&host), 1, "{leave:?} {refused}");
+
+            host.refuse_unlock(false);
+            click(cx, handle, "import-unlock");
+            let plan = last_plan(&host);
+            assert_eq!(forgot(&host), 1, "an answer in time keeps its key");
+            assert_eq!(plan.target, Some(target));
+            assert_eq!(plan.kinds, ["passwords", "cookies"]);
+            handle.with_view(cx, |_, window, _| window.remove_window());
+            cx.run_until_parked();
         }
     }
 }

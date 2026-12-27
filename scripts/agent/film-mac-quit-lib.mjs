@@ -6,11 +6,14 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  CONTROL_PROTOCOL, SOCKET_NAME, UsageError, assertSomethingMoves, buildConcatArgs, buildSessionSeed, buildSideBySideArgs, checkDataDir, connectControlSocket, inspectFootage, makeBadgePng,
+  CONTROL_PROTOCOL, SOCKET_NAME, UsageError, assertHostedMac, assertSomethingMoves, buildConcatArgs, buildSessionSeed, buildSideBySideArgs, checkDataDir, connectControlSocket, inspectFootage, makeBadgePng,
 } from "./film-flow-lib.mjs";
-import { onHostedRunner } from "./film-flow-windows.mjs";
+import { holdsPointer, launchOf, markerFrames } from "./film-flow-visible.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
-import { forBuild, launchVariables, scratchInstance, testCopyLaunch } from "../lib/launchEnv.mjs";
+import { scratchInstance } from "../lib/launchEnv.mjs";
+
+export { assertHostedMac } from "./film-flow-lib.mjs";
+export { IN_LOCK, holdsPointer, launchOf, markerFrames, underPointerLock } from "./film-flow-visible.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const FRAMEWORK = "Contents/Frameworks/Chromium Framework.framework";
@@ -24,7 +27,6 @@ export const LEAD_MS = 10_000;
 export const SCHEDULE = Object.freeze({ quit: 1000, asked: 4000, back: 4500, behind: 6000, again: 6500, end: 9500, key: 9750, answered: 11_500 });
 export const filmMs = (key) => (key ? 12_000 : 10_000);
 export const recordSeconds = (key) => Math.ceil((LEAD_MS + filmMs(key)) / 1000) + 3;
-export const IN_LOCK = "--in-lock";
 const LATEST_MS = 400;
 const LETTER = "Dear Ardia";
 const OUTCOMES = { place: ["front", "behind"], answer: ["open", "cancelled", "quit"] };
@@ -138,10 +140,6 @@ export function filmStart(corner, length) {
   return start / FPS;
 }
 
-export function markerFrames(rgb) {
-  return Array.from({ length: Math.floor(rgb.length / 3) }, (_, at) => rgb[at * 3] > 150 && rgb[at * 3 + 1] < 110 && rgb[at * 3 + 2] > 150);
-}
-
 export function sideArgs({ movie, start, length, captions, out }) {
   const seconds = length / 1000;
   const graph = [`[0:v]fps=${FPS},trim=start=${start.toFixed(3)},setpts=PTS-STARTPTS,trim=duration=${seconds},scale=960:-2,setsar=1[v0]`];
@@ -153,24 +151,6 @@ export function sideArgs({ movie, start, length, captions, out }) {
 export function surprises(films, expect) {
   return films.flatMap((film) => expect.filter(({ side, about, wanted }) => film.side === side && film[about] && film[about] !== wanted)
     .map(({ about, wanted }) => `${film.name} ${film.side}: expected ${wanted}, but it was ${film[about]}`));
-}
-
-export const underPointerLock = (program, args, wait = 300) => [join(ROOT, "scripts/agent/locked"), ["pointer", "--wait", String(wait), "--", process.execPath, program, ...args, IN_LOCK]];
-
-export const holdsPointer = (env = process.env) => (env.AC_LOCKED_HELD ?? "").split("\n").some((held) => held.endsWith("/ac-pointer.lockf"));
-
-export function assertHostedMac() {
-  if (process.platform !== "darwin" || !onHostedRunner()) {
-    throw new UsageError("this takes over the screen, mouse and keyboard, so it runs only on GitHub's own Macs: scripts/agent/run --ci --runner macos-26");
-  }
-}
-
-export function launchOf(binary, data) {
-  const { env, args } = testCopyLaunch(
-    { ARDIA_DATA_DIR: data, ...launchVariables({ instance: scratchInstance(data) }) },
-    { args: ["--no-onboarding", "--use-mock-keychain", "--data-dir", data] },
-  );
-  return { env: forBuild(binary, env), args };
 }
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));

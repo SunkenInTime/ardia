@@ -300,3 +300,56 @@ fn a_second_try_is_never_repeated_and_the_next_step_is_watched_again() {
     assert_eq!(stuck(&mut step, 2), None);
     assert!(stuck(&mut step, 3).is_some());
 }
+
+#[test]
+fn only_a_step_that_ardia_did_not_aim_strays_and_only_after_a_stopped_lost_step() {
+    for (stopped, aimed, again) in (0..8).map(|n| (n & 1 != 0, n & 2 != 0, n & 4 != 0)) {
+        let mut step = Step::default();
+        step.heading_for(2, Some(3), true);
+        step.asked(1, true, |a, b| a == b, |to| *to == 2);
+        assert!(step.allowed(|asked| *asked == 1).is_some());
+        if stopped {
+            assert!(step.stopped().is_some());
+        }
+        if aimed {
+            step.aims_at(1);
+        }
+        step.heading_for(1, Some(3), false);
+        let strays = stopped && !aimed;
+        assert_eq!(step.stray_heading(), strays.then_some((&1, &3, &2)));
+        assert_eq!(
+            step.stray_heading().is_some(),
+            stopped,
+            "an aim counts once"
+        );
+        if again {
+            step.landed();
+            assert_eq!(step.stray_heading(), None, "a page that landed ends it");
+        } else if strays {
+            step.go_instead(None);
+            assert_eq!(step.shown_instead_of(&1), Some(&3), "still the page shown");
+            assert_eq!(step.shown_instead_of(&2), Some(&3));
+            step.landed();
+            assert_eq!(step.shown_instead_of(&1), None);
+        }
+    }
+}
+
+#[test]
+fn a_redirected_step_is_watched_like_a_first_try() {
+    let mut step = Step::default();
+    step.go_instead(Some(5));
+    assert_eq!(step.take_lost(), Some(5));
+    step.went_again(Some(1));
+    step.heading_for(5, Some(3), true);
+    step.asked(1, true, |a, b| a == b, |to| *to == 5);
+    let wait = step.allowed(|asked| *asked == 1).expect("it is watched");
+    assert_eq!(step.overdue(wait.ticket, false), Some(Overdue::GoAgain));
+    assert_eq!(step.take_lost(), Some(5));
+    step.went_again(Some(2));
+    step.heading_for(5, Some(3), true);
+    step.asked(2, true, |a, b| a == b, |to| *to == 5);
+    assert_eq!(step.allowed(|asked| *asked == 2), None);
+    step.go_instead(None);
+    assert_eq!(step.take_lost(), None);
+}

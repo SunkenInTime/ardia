@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
 use ardia_state::model::TabPin;
+use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, TabId};
 use gpui::accesskit::{Action as A11yAction, NodeId, Role};
 use gpui::{AnyWindowHandle, TestAppContext};
 
+use super::a11y_scenes::assert_disabled_controls_offer_nothing;
 use super::support::settings_window;
 use super::support::{AnyWindow, Browser, OpenWindow};
 use crate::mock::MockUiHost;
@@ -36,6 +38,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
     let tree = window
         .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
         .expect("an accessibility tree once assistive technology is active");
+    assert_disabled_controls_offer_nothing(&tree);
     tree.nodes
         .iter()
         .map(|(node, data)| Spoken {
@@ -386,6 +389,39 @@ fn controls_the_ui_disables_say_they_are_disabled(cx: &mut TestAppContext) {
         !tab.disabled,
         "an enabled control never says it is disabled"
     );
+}
+
+#[gpui::test]
+fn reset_all_shortcuts_can_be_pressed_only_with_a_shortcut_to_reset(cx: &mut TestAppContext) {
+    for customized in [false, true] {
+        let tree = settings_pane_with(cx, Pane::Shortcuts, |host| {
+            if customized {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("shortcuts", serde_json::json!({ "newTab": [""] })),
+                    from_sync: false,
+                });
+            }
+        });
+        let reset = find(&tree, Role::Button, "Reset all…");
+        assert_eq!(
+            (reset.disabled, reset.presses),
+            (!customized, customized),
+            "customized: {customized}"
+        );
+    }
+}
+
+#[gpui::test]
+fn no_settings_pane_offers_a_disabled_control(cx: &mut TestAppContext) {
+    let mut disabled = 0;
+    for pane in Pane::ALL {
+        disabled += settings_pane(cx, pane)
+            .iter()
+            .filter(|node| node.disabled)
+            .count();
+    }
+    assert!(disabled > 0, "some control is disabled in a fresh profile");
 }
 
 fn unspoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<String> {
@@ -1058,7 +1094,7 @@ fn component_gallery_loading_preserves_button_geometry_and_blocks_activation(
         let disabled = spoken(cx, window);
         for label in labels {
             let item = find(&disabled, Role::Button, label);
-            assert!(item.disabled && !item.busy, "{label}");
+            assert!(item.disabled && !item.busy && !item.presses, "{label}");
         }
         press(
             cx,

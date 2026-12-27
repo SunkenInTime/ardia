@@ -360,6 +360,7 @@ mod macos {
         option_keys_reach_a_focused_page_editor();
         option_letters_reach_the_input_method_after_the_keymap_declines_them();
         a_key_down_follows_only_its_own_declined_key_equivalent();
+        the_japanese_language_keys_go_to_appkit_and_nowhere_else();
     }
 
     const FILM_HIDDEN_ARG: &str = "--film-hidden=";
@@ -625,6 +626,11 @@ mod macos {
         gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
         gpui_macos::wait_for_group_drawables(window, scene).expect("a drawable for each group");
         window.draw(scene)
+    }
+
+    fn first_frame_drawn(window: &dyn PlatformWindow, scene: &Scene) -> bool {
+        gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
+        window.draw_first_frame(scene)
     }
 
     fn run_main_queue(seconds: f64) {
@@ -2931,7 +2937,7 @@ mod macos {
         {
             let mut scene = Scene::default();
             scene.finish();
-            assert!(window.draw_first_frame(&scene));
+            assert!(first_frame_drawn(&*window, &scene));
             let first = window.debug_state();
             assert_eq!(first["frame_source"]["attached"], false, "{first}");
             assert_eq!(first["renderer"]["display_link_attached"], false, "{first}");
@@ -3178,7 +3184,7 @@ mod macos {
                 let mut scene = Scene::default();
                 scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
                 scene.finish();
-                let drew = window.draw(&scene);
+                let drew = drawn(&*window, &scene);
                 let (presents_after, transactional) = presents();
                 seen.set(Some((
                     options.target_presented_at.is_none(),
@@ -3259,13 +3265,13 @@ mod macos {
         assert_eq!(subviews(content_view).last().copied(), Some(second_view));
 
         drop(second);
-        run_main_queue(0.2);
-        assert!(is_opaque(&host_window));
+        assert!(run_main_queue_until(
+            || is_opaque(&host_window) && subviews(content_view).is_empty()
+        ));
         let background: *mut AnyObject = unsafe { msg_send![&*host_window, backgroundColor] };
         let restored: Bool = unsafe { msg_send![background, isEqual: &*red] };
         assert!(restored.as_bool());
         assert_eq!(close_button_frame(&host_window), close_button);
-        assert!(subviews(content_view).is_empty());
 
         let (third, _) = open_hosted(&platform, 53, &host_window, None);
         third.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
@@ -3273,9 +3279,8 @@ mod macos {
             let _: () = msg_send![&*host_window, close];
         }
         drop(third);
-        run_main_queue(0.2);
         assert!(
-            subviews(content_view).is_empty(),
+            run_main_queue_until(|| subviews(content_view).is_empty()),
             "a closed host still gets its views back"
         );
     }
@@ -3695,6 +3700,175 @@ mod macos {
 
         unsafe {
             method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
+        }
+        drop(window);
+        drain_window_teardown(platform.as_ref());
+    }
+
+    thread_local! {
+        static APPKIT_KEYS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
+        static SENT_BACK_TO: Cell<*mut AnyObject> = const { Cell::new(ptr::null_mut()) };
+    }
+
+    extern "C" fn record_appkit_key(_: &AnyObject, _: Sel, event: *mut AnyObject) {
+        let key_code: u16 = unsafe { msg_send![event, keyCode] };
+        APPKIT_KEYS.with_borrow_mut(|keys| keys.push(key_code));
+        let _: () = unsafe { msg_send![SENT_BACK_TO.get(), sendEvent: event] };
+    }
+
+    fn the_japanese_language_keys_go_to_appkit_and_nowhere_else() {
+        const KANA: u16 = 0x68;
+        const EISU: u16 = 0x66;
+        const COMMAND: usize = 1 << 20;
+        const HELD: [usize; 6] = [0, 1 << 16, 1 << 17, 1 << 18, 1 << 19, 1 << 23];
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(forwarding_window_class());
+        let (window, gpui_view) = open_hosted(&platform, 86, &host_window, None);
+        let gpui_keys = Rc::new(Cell::new(0));
+        let interruptions = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let gpui_keys = gpui_keys.clone();
+            let interruptions = interruptions.clone();
+            move |input| {
+                if matches!(input, PlatformInput::KeySequenceInterrupted) {
+                    interruptions.set(interruptions.get() + 1);
+                }
+                if matches!(input, PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_)) {
+                    gpui_keys.set(gpui_keys.get() + 1);
+                }
+                DispatchEventResult {
+                    propagate: true,
+                    default_prevented: false,
+                    invalidated: false,
+                }
+            }
+        }));
+        SENT_BACK_TO.set(Retained::as_ptr(&host_window).cast_mut());
+        let send_event = unsafe {
+            let method = class_getInstanceMethod(class!(NSApplication), sel!(sendEvent:));
+            let original = method_setImplementation(
+                method,
+                record_appkit_key as extern "C" fn(&AnyObject, Sel, *mut AnyObject)
+                    as *const c_void,
+            );
+            (method, original)
+        };
+        let appkit_keys = || APPKIT_KEYS.take();
+        let key = |kind: usize, key_code: u16, modifiers: usize| -> Retained<AnyObject> {
+            let characters = ns_string(c" ");
+            unsafe {
+                let window_number: isize = msg_send![&*host_window, windowNumber];
+                msg_send![
+                    class!(NSEvent),
+                    keyEventWithType: kind,
+                    location: Point { x: 0., y: 0. },
+                    modifierFlags: modifiers,
+                    timestamp: 0f64,
+                    windowNumber: window_number,
+                    context: ptr::null_mut::<AnyObject>(),
+                    characters: &*characters,
+                    charactersIgnoringModifiers: &*characters,
+                    isARepeat: Bool::NO,
+                    keyCode: key_code
+                ]
+            }
+        };
+        let send = |event: &AnyObject| {
+            let _: () = unsafe { msg_send![&*host_window, sendEvent: event] };
+        };
+        let focus = |view: &AnyObject| {
+            let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: view] };
+            assert!(accepted.as_bool());
+        };
+
+        focus(unsafe { &*gpui_view });
+        for key_code in [KANA, EISU] {
+            for modifiers in HELD {
+                let down = key(10, key_code, modifiers);
+                let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*down] };
+                assert!(!performed.as_bool(), "the key is no shortcut");
+                assert_eq!(appkit_keys(), [0u16; 0]);
+                send(&down);
+                send(&key(11, key_code, modifiers));
+                assert_eq!(
+                    appkit_keys(),
+                    [key_code],
+                    "AppKit gets the key once, with {modifiers:#x} held"
+                );
+                assert_eq!(gpui_keys.get(), 0, "GPUI never reads it as Space");
+                assert_eq!(interruptions.take(), 1, "a pending shortcut ends");
+            }
+            send(&key(10, key_code, 0));
+            send(&key(11, key_code, COMMAND));
+            assert_eq!(appkit_keys(), [key_code]);
+            assert_eq!(gpui_keys.get(), 0, "Command held later frees no release");
+            interruptions.set(0);
+            send(&key(10, key_code, COMMAND));
+            send(&key(11, key_code, COMMAND));
+            assert_eq!(appkit_keys(), [0u16; 0], "Command keeps its own path");
+            assert_eq!(gpui_keys.take(), 2);
+        }
+        send(&key(10, 49, 0));
+        assert_eq!(appkit_keys(), [0u16; 0]);
+        assert_eq!(gpui_keys.take(), 1, "Space is still a key of GPUI's");
+
+        let frame = Rect {
+            x: 0.,
+            y: 0.,
+            width: 200.,
+            height: 100.,
+        };
+        let text_view: Retained<AnyObject> = unsafe {
+            let bundle: *mut AnyObject = msg_send![
+                class!(NSBundle),
+                bundleWithPath: &*ns_string(c"/System/Library/Frameworks/WebKit.framework")
+            ];
+            let loaded: Bool = msg_send![bundle, load];
+            assert!(loaded.as_bool(), "WebKit loads");
+            let view: *mut AnyObject = msg_send![class!(NSTextView), alloc];
+            Retained::from_raw(msg_send![view, initWithFrame: frame]).expect("a text view")
+        };
+        let web_view: Retained<AnyObject> = unsafe {
+            let class = AnyClass::get(c"WKWebView").expect("WebKit's view");
+            let view: *mut AnyObject = msg_send![class, alloc];
+            Retained::from_raw(msg_send![view, initWithFrame: frame]).expect("a web view")
+        };
+        for view in [&text_view, &web_view] {
+            unsafe {
+                let _: () = msg_send![gpui_view, addSubview: &**view];
+            }
+            focus(view);
+            for key_code in [KANA, EISU] {
+                for modifiers in HELD {
+                    send(&key(10, key_code, modifiers));
+                    assert_eq!(
+                        appkit_keys(),
+                        [key_code],
+                        "{:?} with {modifiers:#x} held",
+                        view.class()
+                    );
+                    assert_eq!(interruptions.take(), 1);
+                    send(&key(11, key_code, modifiers));
+                }
+                send(&key(10, key_code, COMMAND));
+                assert_eq!(
+                    appkit_keys(),
+                    [0u16; 0],
+                    "releases and Command stay with {:?}",
+                    view.class()
+                );
+                assert_eq!(gpui_keys.take(), 0);
+            }
+        }
+        assert_eq!(text_view_string(&text_view), "", "no space is typed");
+
+        focus(unsafe { &*gpui_view });
+        unsafe {
+            method_setImplementation(send_event.0, send_event.1);
+            SENT_BACK_TO.set(ptr::null_mut());
+            for view in [&text_view, &web_view] {
+                let _: () = msg_send![&**view, removeFromSuperview];
+            }
         }
         drop(window);
         drain_window_teardown(platform.as_ref());
@@ -4320,12 +4494,22 @@ mod macos {
         }
     }
 
+    fn wait_for_presents(window: &dyn PlatformWindow) {
+        assert!(
+            run_main_queue_until(
+                || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+            ),
+            "the submitted frames present: {}",
+            window.debug_state()
+        );
+    }
+
     fn finish_single_present(window: &dyn PlatformWindow) {
         let pending = || window.debug_state()["renderer"]["deferred_presents_pending"].clone();
         if pending() != 0 {
             assert_eq!(pending(), 1);
             gpui_macos::wait_for_last_frame(window).expect("rendered deferred frame");
-            assert!(run_main_queue_until(|| pending() == 0));
+            wait_for_presents(window);
         }
     }
 
@@ -5114,18 +5298,9 @@ mod macos {
                 .map(pinned_appearance)
                 .collect::<Vec<_>>()
         };
-        let pending = || {
-            window.debug_state()["renderer"]["deferred_presents_pending"]
-                .as_u64()
-                .expect("the window reports its pending presents")
-        };
         let draw = || {
-            window.draw(&scene);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while pending() > 0 && std::time::Instant::now() < deadline {
-                run_main_queue(0.02);
-            }
-            assert_eq!(pending(), 0, "the frame and its layout are presented");
+            assert!(drawn(&*window, &scene));
+            wait_for_presents(&*window);
             if window.liquid_glass_available() {
                 let _: () = unsafe { msg_send![ns_window, layoutIfNeeded] };
                 let glass = subviews(content_view)
@@ -5690,7 +5865,7 @@ mod macos {
                 scene.pop_group();
             }
             scene.finish();
-            window.draw(&scene)
+            drawn(&*window, &scene)
         };
         let shows_layer = || {
             shown_classes(content_view)
@@ -5698,7 +5873,7 @@ mod macos {
                 .any(|class| class == "GPUICompositedGroupView")
         };
         assert!(draw(Some(0.4)));
-        run_main_queue(0.15);
+        wait_for_presents(&*window);
         assert!(shows_layer(), "the fading frame shows its layer");
         let stall = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
         assert!(draw(None), "the frame without the fade is submitted");
@@ -5708,7 +5883,7 @@ mod macos {
         );
         assert!(draw(Some(0.6)), "the next fade is submitted behind it");
         stall.release();
-        run_main_queue(0.3);
+        wait_for_presents(&*window);
         assert!(
             shows_layer(),
             "the newest fade shows its layer once the frames behind the stall present"
@@ -6203,8 +6378,9 @@ mod macos {
         );
         assert_eq!(pending(&*window), 1, "{}", window.debug_state());
         run_main_queue(0.3);
-        assert!(
-            pending(&*window) >= 1,
+        assert_ne!(
+            pending(&*window),
+            0,
             "the frames wait behind the stalled GPU: {}",
             window.debug_state()
         );
@@ -6501,7 +6677,7 @@ mod macos {
                 scene.insert_primitive(undrawable_surface(scaled(600., 300., 16., 16.)));
             }
             scene.finish();
-            window.draw(&scene)
+            drawn(&*window, &scene)
         };
         let before = presents();
         let steps: [(&str, bool, bool, bool, u64, bool); 4] = [
@@ -6583,6 +6759,7 @@ mod macos {
             let mut scene = Scene::default();
             scene.insert_liquid_glass(region(1, scaled(x, 40., 200., 200.), None));
             scene.finish();
+            gpui_macos::wait_for_drawable(&*window).expect("a drawable to draw into");
             let started = std::time::Instant::now();
             let drew = window.draw(&scene);
             (drew, started.elapsed())
@@ -6608,11 +6785,7 @@ mod macos {
         let presented = renderer("deferred_presents_presented");
         let superseded = renderer("deferred_presents_superseded");
         stall.release();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while renderer("deferred_presents_pending") > 0 && std::time::Instant::now() < deadline {
-            run_main_queue(0.02);
-        }
-        assert_eq!(renderer("deferred_presents_pending"), 0);
+        wait_for_presents(&*window);
         let presented = renderer("deferred_presents_presented") - presented;
         let superseded = renderer("deferred_presents_superseded") - superseded;
         assert!(presented >= 1, "the newest frame presents");
@@ -6744,10 +6917,7 @@ mod macos {
                 .expect("the window reports its pending presents")
         };
         let wait_for_pending = |count: u64| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while pending() > count && std::time::Instant::now() < deadline {
-                run_main_queue(0.02);
-            }
+            assert!(run_main_queue_until(|| pending() <= count));
             assert_eq!(pending(), count);
         };
         assert!(layer_is_opaque());
@@ -6755,7 +6925,7 @@ mod macos {
         let mut page_frame = Scene::default();
         page_frame.insert_primitive(page_view(76, scaled(0., 0., 400., 1200.)));
         page_frame.finish();
-        assert!(window.draw_first_frame(&page_frame));
+        assert!(first_frame_drawn(&*window, &page_frame));
         assert_eq!(pending(), 1);
         assert!(
             layer_is_opaque(),
@@ -6808,11 +6978,7 @@ mod macos {
                 .expect("the window reports its pending presents")
         };
         let settle = || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while pending() > 0 && std::time::Instant::now() < deadline {
-                run_main_queue(0.02);
-            }
-            assert_eq!(pending(), 0);
+            wait_for_presents(&*window);
         };
         let shown_frame = |x: f32| {
             let mut scene = Scene::default();
@@ -6820,7 +6986,7 @@ mod macos {
             scene.finish();
             scene
         };
-        assert!(window.draw_first_frame(&shown_frame(0.)));
+        assert!(first_frame_drawn(&*window, &shown_frame(0.)));
         settle();
         let container_of =
             |page: &AnyObject| -> *mut AnyObject { unsafe { msg_send![page, superview] } };
@@ -6888,11 +7054,7 @@ mod macos {
                 .expect("the window reports its pending presents")
         };
         let settle = || {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while pending() > 0 && std::time::Instant::now() < deadline {
-                run_main_queue(0.02);
-            }
-            assert_eq!(pending(), 0);
+            wait_for_presents(&*window);
         };
         let frame = |x: f32, with_woken: bool| {
             let mut scene = Scene::default();
@@ -6903,7 +7065,7 @@ mod macos {
             scene.finish();
             scene
         };
-        assert!(window.draw_first_frame(&frame(0., false)));
+        assert!(first_frame_drawn(&*window, &frame(0., false)));
         settle();
         let woken_view = page_view_ptr(&woken);
         let woken_container: *mut AnyObject = unsafe { msg_send![&*woken, superview] };
@@ -7068,22 +7230,18 @@ mod macos {
             "the gesture frame looked for the pointer as it was submitted"
         );
         stall.release();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while pending() > 0 && std::time::Instant::now() < deadline {
-            run_main_queue(0.02);
-        }
-        assert_eq!(pending(), 0);
+        wait_for_presents(&*window);
         let after_present = checks.get();
         let on_page: bool = unsafe { msg_send![hit_at_pointer(), isDescendantOf: &*page] };
-        drop(attachment);
-        drop(window);
-        let _: () = unsafe { msg_send![&*host, close] };
-        run_main_queue(0.2);
         assert!(on_page, "the page moved under the stationary pointer");
         assert!(
             after_present > after_submit,
             "the presented layout looks for the stationary pointer again"
         );
+        drop(attachment);
+        drop(window);
+        let _: () = unsafe { msg_send![&*host, close] };
+        run_main_queue(0.2);
     }
 
     fn own_window_renders_its_last_scene_to_an_image() {
@@ -7567,7 +7725,7 @@ mod macos {
                 });
                 Some(gpui::accesskit::TreeUpdate {
                     nodes: vec![(root_id, root), (button_id, button)],
-                    tree: Some(gpui::accesskit::Tree::new(root_id)),
+                    tree: Some(gpui::accesskit::TreeInfo::new(root_id)),
                     tree_id: gpui::accesskit::TreeId::ROOT,
                     focus: button_id,
                 })

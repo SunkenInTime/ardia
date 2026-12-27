@@ -127,6 +127,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "page_keys.rs give_back_if_untouched executor",
         "no-telemetry",
     ),
+    ("page_keys/snap.rs end_snap_after executor", "no-telemetry"),
     ("page_swipe/macos.rs hit_chain block", "per-event"),
     ("page_window_drag/macos.rs install block", "per-event"),
     ("peek_links/macos.rs install block", "per-event"),

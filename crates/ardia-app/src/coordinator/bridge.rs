@@ -415,7 +415,6 @@ pub struct Bridge {
     pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
     pub(crate) leaving_pages: crate::leaving_pages::LeavingPages,
-    pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub open_questions: HashMap<EngineTabId, super::leaving::OpenQuestion>,
     pub strays: HashMap<WindowId, EngineTabId>,
@@ -457,8 +456,8 @@ pub struct Bridge {
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
-    pub import_tabs_lost: usize,
-    pub import_favorites_lost: usize,
+    pub(crate) import_tabs_made: crate::import_run::TabCounts,
+    pub(crate) import_tabs_lost: crate::import_run::TabCounts,
     #[cfg(test)]
     pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,

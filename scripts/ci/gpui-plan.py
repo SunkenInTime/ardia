@@ -97,6 +97,7 @@ WINDOWS_ENGINE_PACKAGE_INPUTS = (
 WINDOWS_NON_PACKAGE_SCRIPTS = (
     "scripts/windows/film-gpui.ps1",
     "scripts/windows/keep-in-front.ps1",
+    "scripts/windows/second-display.ps1",
 )
 ENGINE_SERVICE_MM = (
     "engine/chromium/src/chrome/browser/ardia/*.mm",

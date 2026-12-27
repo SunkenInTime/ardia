@@ -3,7 +3,8 @@
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH [--no-download]]
 #                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|ubuntu-24.04-arm|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
-#                     [--fail-on-revert PATH]… [--mutants FILE] -- <command> [args…]
+#                     [--fail-on-revert PATH]… [--mutants FILE]
+#                     [--repeat N [--at-once N] [--busy N] [--compare PATH]…] -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
 # Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
@@ -93,6 +94,24 @@
 #                    the others still run; one that hangs is stopped as with --fail-on-revert.
 #                    The end lists every mutant with its time and the tests that caught it. It goes where
 #                    --fail-on-revert goes, with the same rules for `cargo test`, and not together with it.
+#   --repeat N       run a test that sometimes fails N times (up to 5000) and print how often it failed, the different
+#                    messages, and how long a run took. A Rust, Node or Python test, or any other command. `cargo test`
+#                    builds once and only its test programs repeat; give it as the command itself, with --lib, --test NAME
+#                    or another target. Like --fail-on-revert it goes to CI, or to --host. Without --compare the run
+#                    fails when any of them failed.
+#   --compare PATH   with --repeat: do the same without the change in PATH, a file or folder as it was where this
+#                    branch left origin/main; give it once per path, or say origin/main for every file this branch
+#                    changed. New files stay, so a new test also runs against the old code. The run passes only when the test
+#                    failed without the change and never with it, often enough that luck would do it less than 5% of the
+#                    time. Both sides have to run the same tests from one test program: code that doesn't build or load
+#                    without the change, or a test that only one side has, proves nothing. So the output has to name the
+#                    tests: run Python's unittest or pytest with -v, and cargo test without -q. The two results also land
+#                    beside the log as text files for a proof card:
+#                    scripts/agent/run --ci --runner windows --repeat 200 --busy 16 --compare crates/ardia-fs/src/lib.rs -- cargo test -p ardia-fs --lib replaced
+#   --at-once N      with --repeat: how many run at the same time (default: one for each CPU of the machine).
+#   --busy N         with --repeat: also keep N threads busy, for a test that fails only on a loaded machine.
+#                    A run that takes over 2 minutes, or 10 times what the first took, is stopped and counts as failed.
+#                    Each side stops starting runs after 20 minutes and says how many it did.
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background. CI itself
 #                    stops a command after 60 minutes; the default leaves it time to queue and to return its --artifact.
 # agent-check/<nonce> is public, so before anything is pushed there a run stops with 65 when a file named PRIVATE is
@@ -115,7 +134,7 @@ help() {
   exit 0
 }
 usage() {
-  sed -n '4,6p' "$0" | sed 's/^# *//' >&2
+  sed -n '4,7p' "$0" | sed 's/^# *//' >&2
   exit 64
 }
 say() { printf 'run: %s\n' "$*" >&2; }
@@ -123,7 +142,7 @@ say() { printf 'run: %s\n' "$*" >&2; }
 here="$(cd "$(dirname "$0")" && pwd -P)"
 . "$here/../lib/current-copy.sh"
 refuse_old_copy "$0"
-check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads="" no_download=0 warm=0 mutants="" reverts=()
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads="" no_download=0 warm=0 mutants="" reverts=() repeat="" at_once="" busy="" compares=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
     -h | --help) help ;;
@@ -132,7 +151,7 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
     --ci) mode=ci; shift ;;
     --warm) warm=1; shift ;;
     --no-download) no_download=1; shift ;;
-    --wait | --as | --artifact | --runner | --timeout | --host | --download | --fail-on-revert | --mutants)
+    --wait | --as | --artifact | --runner | --timeout | --host | --download | --fail-on-revert | --mutants | --repeat | --at-once | --busy | --compare)
       [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; }
       case "$1" in
         --host)
@@ -144,11 +163,15 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
         --artifact) artifact=$2 ;;
         --runner) runner=$2 runner_given=1 ;;
         --timeout) timeout=$2 ;;
-        --fail-on-revert)
+        --fail-on-revert | --compare)
           revert=${2#./}
           while [[ "$revert" == ?*/ ]]; do revert=${revert%/}; done
-          [[ -n "$revert" && "$revert" != . && "$revert" != /* && "/$revert/" != */../* ]] || { say "--fail-on-revert takes a path inside the repository"; usage; }
-          reverts+=("$revert")
+          [[ -n "$revert" && "$revert" != . && "$revert" != /* && "/$revert/" != */../* ]] || { say "$1 takes a path inside the repository"; usage; }
+          if [[ "$1" == --compare ]]; then compares+=("$revert"); else reverts+=("$revert"); fi
+          ;;
+        --repeat | --at-once | --busy)
+          [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]] && (($2 <= 5000)) || { say "$1 takes a whole number from 1 to 5000"; usage; }
+          case "$1" in --repeat) repeat=$2 ;; --at-once) at_once=$2 ;; --busy) busy=$2 ;; esac
           ;;
         --mutants)
           [[ -z "$mutants" && -r "$2" && ! -d "$2" ]] || { say "--mutants takes one readable file"; usage; }
@@ -181,6 +204,11 @@ if [[ -n "$mutants" ]]; then
   [[ -z "$proof" ]] || { say "--mutants and --fail-on-revert each run the command their own way, so give one at a time"; usage; }
   proof=--mutants
 fi
+if [[ -n "$repeat" ]]; then
+  [[ -z "$proof" ]] || { say "--repeat and $proof each run the command their own way, so give one at a time; --repeat takes what to revert as --compare"; usage; }
+  proof=--repeat
+fi
+[[ -n "$repeat" || -z "$at_once$busy${compares[*]-}" ]] || { say "--at-once, --busy and --compare belong to --repeat N"; usage; }
 if [[ -n "$proof" ]]; then
   [[ $mode != local ]] || { say "$proof changes the checkout it runs in, so it can't take --local"; usage; }
   [[ -z "$artifact" ]] || { say "$proof ends with changed code, so what it leaves can't come back as an --artifact; run the command once more for that"; usage; }
@@ -191,7 +219,7 @@ if [[ -n "$host" ]]; then
   mode=host
 fi
 if ((warm == 1)) && [[ -z "$host" || -n "$artifact" || -n "$proof" ]]; then
-  say "--warm keeps a checkout on another Mac, so it needs --host and can't take --artifact, --fail-on-revert or --mutants"
+  say "--warm keeps a checkout on another Mac, so it needs --host and can't take --artifact, --fail-on-revert, --mutants or --repeat"
   usage
 fi
 [[ -z "$wait" ]] && { [[ $mode == local || $mode == host ]] && wait=500 || wait=60; }
@@ -502,12 +530,16 @@ tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snap
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
 add_to_snapshot() {
   local made=$1 folder=.agent-revert.${1##*.} file blob
-  cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline" || return 1
+  made_in=${1##*.}
+  if [[ $proof == --repeat ]]; then cp "$here/repeat-check.mjs" "$made/check.mjs"; else cp "$here/revert-check" "$made/check" && cp "$here/deadline" "$made/deadline"; fi || return 1
   for file in "$made"/*; do
     blob=$(git hash-object -w --no-filters -- "$file") && GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$blob,$folder/${file##*/}" || return 1
   done
   tree=$(GIT_INDEX_FILE="$index" git write-tree) || return 1
-  command_line="bash $folder/check $folder $command_line"
+  case $proof in
+    --repeat) command_line="node $folder/check.mjs $folder $repeat ${at_once:-0} ${busy:-0} $command_line" ;;
+    *) command_line="bash $folder/check $folder $command_line" ;;
+  esac
 }
 add_mutants() {
   local made status
@@ -536,10 +568,29 @@ add_revert_check() {
     { rm -rf "$made"; say "couldn't prepare the revert; nothing was sent"; exit 1; }
   rm -rf "$made"
 }
+add_repeat() {
+  local base="" compare made paths=()
+  made=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-revert.XXXXXXXX") || exit 1
+  if ((${#compares[@]})); then
+    base=$(git merge-base "$head" origin/main 2>/dev/null) || { rm -rf "$made"; say "--compare needs origin/main to know what was there before; nothing was sent"; exit 1; }
+    for compare in "${compares[@]}"; do
+      if [[ "$compare" == origin/main ]]; then paths+=(.); else paths+=("$compare"); fi
+      [[ -n $(git --literal-pathspecs diff-tree -r --numstat --no-renames --diff-filter=d "$tree" "$base" -- "${paths[${#paths[@]} - 1]}" | awk '$1 != "0" || $2 != "0"') ]] && continue
+      rm -rf "$made"
+      say "--compare $compare would revert no line: nothing that origin/main (${base:0:12}) has there was changed. Nothing was sent"
+      exit 64
+    done
+    git --literal-pathspecs diff-tree -r -p --binary --full-index --no-renames --diff-filter=d "$tree" "$base" -- "${paths[@]}" >"$made/patch" ||
+      { rm -rf "$made"; say "couldn't prepare the comparison; nothing was sent"; exit 1; }
+  fi
+  add_to_snapshot "$made" || { rm -rf "$made"; say "couldn't prepare the runs; nothing was sent"; exit 1; }
+  rm -rf "$made"
+}
 [[ -z "$proof" || "$command_line" != *gpui-checks.sh* ]] || { say "$proof can't tell a failing test from code that doesn't build inside gpui-checks.sh; give it the cargo test command itself"; exit 64; }
 case $proof in
   --fail-on-revert) add_revert_check ;;
   --mutants) add_mutants ;;
+  --repeat) add_repeat ;;
 esac
 if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
   commit=$head
@@ -1153,6 +1204,7 @@ else
   say "GitHub gave no output for this run${log_problem:+ ($log_problem)}; try later: gh run view $run_id --log"
 fi
 [[ "$kept" == "$raw" ]] || rm -f "$raw"
+[[ $proof != --repeat || ! -s "$kept" ]] || node "$here/repeat-check.mjs" --cards "$kept" "$logs/$run_id" "$made_in" >&2
 
 download_seconds=${AC_RUN_DOWNLOAD_TIMEOUT:-600}
 [[ "$download_seconds" =~ ^[1-9][0-9]{0,5}$ ]] || download_seconds=600

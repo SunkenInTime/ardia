@@ -45,7 +45,9 @@ struct OddFilterListTests {
     await blocker.refresh(isPrivate: false)
     #expect(blocker.installedRuleIdentifiers(on: configuration.userContentController).count == 2)
 
-    let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 480), configuration: configuration)
+    let window = try PageWindow()
+    defer { window.close() }
+    let view = try window.show(WKWebView(frame: .zero, configuration: configuration))
     view.load(URLRequest(url: try #require(URL(string: "\(PageServer.scheme)://page.example/"))))
     do {
       try await waitForPage("the page's script", seen: { ", the title is \(view.title ?? "")" }) { view.title == "ran" }

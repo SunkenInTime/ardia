@@ -206,7 +206,9 @@ impl Policy {
                 _ => None,
             },
             own_code: Some(me),
-            own_executable: own_executable(),
+            own_executable: own_executable()
+                .and_then(std::path::Path::to_str)
+                .map(str::to_owned),
             same_user_is_enough: test_instance && !doorbell_test.as_deref().is_some_and(truthy),
             shown_in_background: doorbell_test.as_deref() == Some(DOORBELL_SHOWN_IN_BACKGROUND),
             handoff_in_background: test

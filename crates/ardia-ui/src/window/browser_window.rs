@@ -1096,14 +1096,6 @@ impl BrowserWindowView {
             self.abandon_swipe(cx);
         }
         field_load::publish_active(self.gpui_window, &self.state, &self.window_id, cx);
-        if changed
-            && topics.intersects(
-                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
-            )
-        {
-            self.panel
-                .warm_active_index(&self.state, &self.window_id, cx);
-        }
         self.applied_revision = self.applied_revision.max(revision);
         self.forget_viewport_focus_if_active_changed();
         if changed {
@@ -1174,6 +1166,13 @@ impl BrowserWindowView {
         }
         let now = crate::sidebar::motion_clock::now();
         let switched = browser.profile_id != self.shown_profile;
+        if changed
+            && topics.intersects(
+                Topics::HISTORY | Topics::BOOKMARKS | Topics::TYPED_REDIRECTS | Topics::WINDOWS,
+            )
+        {
+            self.warm_active_index(switched, cx);
+        }
         if self
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())

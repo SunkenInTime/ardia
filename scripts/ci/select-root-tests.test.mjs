@@ -418,6 +418,17 @@ test("a pull request that changes any script the hello scan reads runs it", () =
   }
 });
 
+test("a pull request that changes any script the process group scan reads runs it", () => {
+  const testFile = "scripts/lib/end-group.test.mjs";
+  const scan = new RegExp(readFileSync(testFile, "utf8").match(/filter\(\(file\) => \/(.*?)\/\.test\(file\)\)\.filter/)[1]);
+  const scanned = trackedFiles().filter((file) => file.startsWith("scripts/") && scan.test(file));
+  for (const file of ["scripts/agent/repeat-check.test.mjs", "scripts/agent/run", "scripts/linux/package.py"]) assert.ok(scanned.includes(file), file);
+  for (const file of scanned) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.ok(full || globs.includes(testFile), file);
+  }
+});
+
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {
   const testFile = "scripts/gpui-invariants.test.mjs";
   const tracked = ["assets/brand/ardia/source/app-icon.svg", "apps/site/src/assets/app-icon.svg", "scripts/a-baseline.json", "spec/x/one.md", "spec/x/two.md", "spec/y.md", "notes/b.txt", "README.md"];
@@ -538,6 +549,10 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a browser. Download failed (the Linux workflow installs them)", "linux"), false);
   assert.equal(skipExpected("needs codesign", "linux"), true);
   assert.equal(skipExpected("needs codesign", "darwin"), false, "a Mac has it");
+  assert.equal(skipExpected("needs Linux and its X server", "darwin"), true);
+  assert.equal(skipExpected("needs Linux and its X server", "win32"), true);
+  assert.equal(skipExpected("needs Linux and its X server", "linux"), false, "Linux has it");
+  assert.equal(skipExpected("needs Xvfb", "linux"), false, "a Linux job without it stops running the test unnoticed");
   assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
 });
 

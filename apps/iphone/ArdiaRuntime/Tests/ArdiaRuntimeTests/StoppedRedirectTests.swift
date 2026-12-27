@@ -37,6 +37,9 @@ struct StoppedRedirectTests {
       withExtendedLifetime(session) { tab.discard() }
       server.stop()
     }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let home = try server.address("/untitled"), other = try server.address("/late", host: "localhost")
     tab.load(home)
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
@@ -65,6 +68,9 @@ struct StoppedRedirectTests {
       withExtendedLifetime(session) { tab.discard() }
       server.stop()
     }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let view = try #require(tab.webView)
     let home = try server.address("/untitled"), moved = try server.address("/moved"), other = try server.address("/late", host: "localhost")
     tab.load(home)
@@ -95,6 +101,9 @@ struct StoppedRedirectTests {
       server.stop()
       scratch.remove()
     }
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     let home = try server.address("/untitled"), moved = try server.address("/moved")
     tab.load(home)
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
@@ -107,6 +116,7 @@ struct StoppedRedirectTests {
 
     tab.unload()
     tab.makeLive()
+    try window.show(tab)
     try await Self.waitUntil("the tab to come back", seconds: 5) {
       guard let list = tab.webView?.backForwardList, let current = list.currentItem else { return false }
       return (list.backList + [current]).map(\.url) == (movesInPlace ? [home, moved] : [home])
@@ -134,7 +144,9 @@ struct StoppedRedirectTests {
     let home = try server.address("/untitled")
     try runtime.apply(.open(url: home.absoluteString, isPrivate: false, fromAnotherApp: false), nowMs: 1)
     model.refreshTabs()
-    let tab = web.show(try #require(model.selectedTab))
+    let window = try PageWindow()
+    defer { window.close() }
+    let tab = try window.show(web.show(try #require(model.selectedTab)))
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
     try await Self.stopRedirect(from: home, to: try server.address("/late", host: "localhost"), in: tab, on: server)
 

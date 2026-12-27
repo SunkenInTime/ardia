@@ -52,6 +52,10 @@ impl StepTarget for OpeningPage {
         if target.is_some() && !repeats && delegate.ivars().stopped_load.get().unshown() {
             stop_load(&delegate, &self.web);
         }
+        if let Some(target) = &target {
+            let mut lost_step = delegate.ivars().lost_step.borrow_mut();
+            lost_step.aims_at(target.clone());
+        }
         let entry = target.as_deref().map(item_url);
         let shown = Some(current_url(&self.web));
         let (sent, asked) = unsafe {

@@ -19,7 +19,7 @@ impl AppCoordinator {
         profile: &ProfileId,
         tabs: &[ImportedTab],
         groups: &[ImportedTabGroup],
-    ) -> usize {
+    ) {
         use ardia_state::{Action, model::TabPin, windows::WindowKind};
 
         let state = self.store.snapshot();
@@ -30,7 +30,8 @@ impl AppCoordinator {
                     .windows(2)
                     .all(|pair| pair[0].window_index == pair[1].window_index))
         {
-            return self.import_tabs(profile, tabs);
+            self.import_tabs(profile, tabs);
+            return;
         }
         let metadata: std::collections::HashMap<_, _> = groups
             .iter()
@@ -92,7 +93,10 @@ impl AppCoordinator {
             windows.entry((index, target)).or_default().push(tab);
         }
 
-        let mut total = 0;
+        let lose = |source: &[&ImportedTab]| {
+            let pinned = source.iter().filter(|tab| tab.pinned).count();
+            self.count_lost_tabs(source.len() - pinned, pinned);
+        };
         let mut first = main_window_for(&state, profile)
             .filter(|window| !windows.keys().any(|(_, target)| *target == Some(window)));
         for ((index, target), source) in windows {
@@ -105,11 +109,11 @@ impl AppCoordinator {
                     url: None,
                     frame: None,
                 }) else {
-                    self.count_lost_tabs(source.len());
+                    lose(&source);
                     continue;
                 };
                 let Some(window) = outcome.window else {
-                    self.count_lost_tabs(source.len());
+                    lose(&source);
                     continue;
                 };
                 (window, outcome.tab)
@@ -144,7 +148,6 @@ impl AppCoordinator {
                 None,
                 |_, _| Ok(()),
             );
-            total += made.len();
             let mut members = std::collections::BTreeMap::<_, Vec<_>>::new();
             for (index, tab) in &made {
                 let original = source[*index];
@@ -178,7 +181,6 @@ impl AppCoordinator {
                 }
             }
         }
-        total
     }
 
     fn restore_chromium_group(&self, source: &ImportedTabGroup, tabs: Vec<ardia_state::TabId>) {
@@ -202,7 +204,7 @@ impl AppCoordinator {
         }
     }
 
-    pub(super) fn import_tabs(&self, profile: &ProfileId, tabs: &[ImportedTab]) -> usize {
+    pub(super) fn import_tabs(&self, profile: &ProfileId, tabs: &[ImportedTab]) {
         let (pinned, open): (Vec<&ImportedTab>, Vec<&ImportedTab>) =
             tabs.iter().partition(|t| t.pinned);
         let incoming = |list: Vec<&ImportedTab>, pin: Option<ardia_state::model::TabPin>| {
@@ -210,17 +212,12 @@ impl AppCoordinator {
                 .map(|t| IncomingTab::from_tab(t, pin.clone()))
                 .collect::<Vec<_>>()
         };
-        let mut count = self
-            .import_tab_list(
-                profile,
-                &incoming(pinned, Some(ardia_state::model::TabPin::TILE)),
-                None,
-                false,
-            )
-            .len();
-        count += self
-            .import_tab_list(profile, &incoming(open, None), Some("Imported"), false)
-            .len();
-        count
+        self.import_tab_list(
+            profile,
+            &incoming(pinned, Some(ardia_state::model::TabPin::TILE)),
+            None,
+            false,
+        );
+        self.import_tab_list(profile, &incoming(open, None), Some("Imported"), false);
     }
 }

@@ -3,6 +3,7 @@ process-wide-mutable-static crates/ardia-app/src/app_icons/mod.rs app icon paths
 process-wide-mutable-static crates/ardia-app/src/automation_rules.rs rule run slots shared by every coordinator; per-coordinator, candidate for coordinator::Bridge
 process-wide-mutable-static crates/ardia-app/src/automations.rs app-link and recent-app registries and the connecting flag; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/bookmark_engine.rs bookmark files already read this run; per-coordinator, candidate for Bridge
+process-wide-mutable-static crates/ardia-app/src/capture/full_page.rs whether a full-page capture's bitmap is held; the memory it takes is shared by the whole process
 process-wide-mutable-static crates/ardia-app/src/child_cpu/macos.rs CPU samples of this process's helper pids, process-wide by nature
 process-wide-mutable-static crates/ardia-app/src/config_problems.rs the config-problems toast on screen; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/config_theme.rs the theme loaded from the config folder; per-coordinator, candidate for Bridge

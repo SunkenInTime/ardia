@@ -42,6 +42,7 @@ use read::{
 };
 pub use read::{read_plan, read_plan_reading, read_plan_with};
 pub use spaces::{IncomingTab, profile_color_for};
+pub(crate) use tab_batch::TabCounts;
 pub use unlock::{ENCRYPTED_KINDS, UnlockedKey, UnlockedKeys, needs_unlock};
 
 pub const SAFARI: &str = "safari";
@@ -175,8 +176,10 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
         }
     }
     let nothing_to_read = plan.kinds.is_empty();
+    let unlocked = coordinator.take_unlocked_key(&plan);
     let run = coordinator.begin_import(&plan.source_name, stages);
     coordinator.update_import(run, |progress| {
+        progress.source_id.clone_from(&plan.source_id);
         progress.preparing = plan.profiles.len().max(1);
         start_stages(&mut progress.stages);
         if nothing_to_read {
@@ -188,7 +191,6 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
         return;
     }
     let home = crate::import::user_home();
-    let unlocked = coordinator.take_unlocked_key(&plan.source_id);
     let consent = crate::counted::token();
     let me = coordinator.weak();
     let folders_from = coordinator

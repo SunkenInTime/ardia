@@ -19,6 +19,7 @@ mod ids;
 pub mod local_file;
 pub mod new_tab;
 pub mod providers;
+pub mod readable;
 pub mod safety;
 pub mod site_search;
 pub mod suggest;

@@ -166,7 +166,7 @@ fn two_reopened() -> (BrowserState, IdGen, KeyHistory) {
     }
     let mut history = KeyHistory::default();
     for _ in 0..2 {
-        history.reopened(&[], reopen(&mut state, &ids));
+        history.reopened(&[], reopen(&mut state, &ids), Vec::new());
     }
     (state, ids, history)
 }
@@ -224,14 +224,14 @@ fn a_reopened_pin_can_be_closed_again_before_its_page_loads() {
     );
     act(&mut state, &ids, close(&tab));
     let mut history = KeyHistory::default();
-    history.reopened(&[], reopen(&mut state, &ids));
+    history.reopened(&[], reopen(&mut state, &ids), Vec::new());
     assert!(history.next_redo(&state).is_some());
 }
 
 #[test]
 fn what_is_already_closed_does_not_hide_older_redos() {
     let (mut state, ids, mut history) = two_reopened();
-    let Some(Redoable::Close(Reopened::Tab(newest))) = history.redo.back() else {
+    let Some(Redoable::Close(Reopened::Tab(newest), _)) = history.redo.back() else {
         panic!("a reopened tab");
     };
     let newest = newest.clone();
@@ -315,6 +315,7 @@ fn sidebar_moves_go_back_and_forth_around_a_closed_tab() {
     history.reopened(
         &[(second.clone(), returned.clone())],
         Reopened::Tab(returned.clone()),
+        Vec::new(),
     );
     for expected in shapes.iter().rev() {
         let step = history.next_move_back(&state).expect("a move to undo");
@@ -336,4 +337,165 @@ fn sidebar_moves_go_back_and_forth_around_a_closed_tab() {
         history.next_redo(&state),
         Some(Action::CloseTabs { tabs, .. }) if tabs == [returned]
     ));
+}
+
+fn window(state: &mut BrowserState, ids: &IdGen) -> WindowId {
+    let open = Action::OpenWindow {
+        kind: WindowKind::Main,
+        profile: None,
+        url: Some("https://home.example".into()),
+        frame: None,
+    };
+    let opened = state.apply(open, 2, ids).expect("opens");
+    opened.window.expect("a window")
+}
+
+fn open_in(state: &mut BrowserState, ids: &IdGen, window: &WindowId, url: Option<&str>) -> TabId {
+    let tab = NewTab {
+        url: url.map(Into::into),
+        ..NewTab::default()
+    };
+    let window = window.clone();
+    let opened = state.apply(Action::NewTab { window, tab }, 2, ids);
+    opened.expect("opens").tab.expect("a tab")
+}
+
+fn folder_in(state: &BrowserState, window: &WindowId) -> ardia_state::GroupId {
+    let mut folders = state.groups.values();
+    let found = folders.find(|g| g.window_id == *window);
+    found.expect("the folder").id.clone()
+}
+
+fn urls_in(state: &BrowserState, window: &WindowId) -> Vec<String> {
+    let folders = state.groups.values().filter(|g| g.window_id == *window);
+    let tabs = folders.flat_map(|g| &g.tab_ids);
+    tabs.map(|t| state.tabs[t].url.clone()).collect()
+}
+
+fn shared_folder(pinned: bool) -> (BrowserState, IdGen, [WindowId; 2]) {
+    let (mut state, ids) = browser();
+    let settings = SettingsPatch::new()
+        .set("shareTabsAcrossWindows", true)
+        .set("undoReopensClosedTab", true);
+    let settings = Action::UpdateSettings {
+        patch: settings,
+        from_sync: false,
+    };
+    act(&mut state, &ids, settings);
+    let first = state.window_order[0].clone();
+    let second = window(&mut state, &ids);
+    let tabs = ["https://b.example", "https://c.example"]
+        .map(|url| open_in(&mut state, &ids, &first, Some(url)));
+    let group = Action::GroupTabs {
+        tabs: tabs.to_vec(),
+        name: "Folder".into(),
+        pinned,
+    };
+    act(&mut state, &ids, group);
+    (state, ids, [first, second])
+}
+
+fn undo(state: &mut BrowserState, ids: &IdGen, history: &mut KeyHistory, window: &WindowId) {
+    let before = state.clone();
+    let window = Some(window.clone());
+    let made = state.apply(Action::ReopenClosed { window }, 3, ids);
+    let made = made.expect("reopens");
+    let reopened = made.reopened.expect("what came back");
+    let came_back = tabs_that_came_back(&before, state, &reopened);
+    history.reopened(&made.reopened_tabs, reopened, came_back);
+}
+
+#[test]
+fn redo_leaves_a_page_that_was_added_to_the_folder_before_undo() {
+    let (mut state, ids, [first, second]) = shared_folder(false);
+    let blank = open_in(&mut state, &ids, &second, None);
+    let group = folder_in(&state, &second);
+    let tabs = vec![blank];
+    act(&mut state, &ids, Action::AddToGroup { group, tabs });
+    let group = folder_in(&state, &first);
+    act(&mut state, &ids, Action::CloseGroup { group });
+    let added = open_in(&mut state, &ids, &second, Some("https://added.example"));
+    let group = folder_in(&state, &second);
+    let tabs = vec![added];
+    act(&mut state, &ids, Action::AddToGroup { group, tabs });
+    assert_eq!(urls_in(&state, &first), ["https://added.example"]);
+    let mut history = KeyHistory::default();
+    undo(&mut state, &ids, &mut history, &first);
+    assert_eq!(urls_in(&state, &first).len(), 3);
+    let redo = history.next_redo(&state).expect("redo");
+    history.forget_redo_after(&state, &redo);
+    act(&mut state, &ids, redo);
+    assert_eq!(urls_in(&state, &first), ["https://added.example"]);
+    let left = urls_in(&state, &second);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&"https://added.example".to_owned()));
+    assert!(left.contains(&String::new()), "the New Tab page stays");
+}
+
+#[test]
+fn redo_leaves_a_page_that_stayed_open_when_its_pinned_folder_was_closed() {
+    let (mut state, ids, [first, second]) = shared_folder(true);
+    let group = folder_in(&state, &second);
+    act(&mut state, &ids, Action::CloseGroup { group });
+    act(&mut state, &ids, Action::CloseWindow { window: second });
+    let open = |state: &BrowserState| {
+        let tabs = state.tabs.values().filter(|t| t.page.has_page());
+        let mut open: Vec<_> = tabs.map(|t| (t.id.clone(), t.url.clone())).collect();
+        open.sort();
+        open
+    };
+    let before = open(&state);
+    assert!(before.iter().any(|(_, url)| url == "https://c.example"));
+    let mut history = KeyHistory::default();
+    loop {
+        undo(&mut state, &ids, &mut history, &first);
+        if state.groups.values().any(|g| g.pinned) {
+            break;
+        }
+    }
+    while let Some(redo) = history.next_redo(&state) {
+        history.forget_redo_after(&state, &redo);
+        act(&mut state, &ids, redo);
+        history.redo.pop_back();
+    }
+    let after = open(&state);
+    assert!(before.iter().all(|tab| after.contains(tab)), "{after:?}");
+}
+
+#[test]
+fn redo_closes_a_folder_that_came_back_whole() {
+    for pinned in [false, true] {
+        let (mut state, ids, [first, _]) = shared_folder(pinned);
+        let group = folder_in(&state, &first);
+        act(&mut state, &ids, Action::CloseGroup { group });
+        assert!(state.groups.is_empty(), "pinned {pinned}");
+        let mut history = KeyHistory::default();
+        undo(&mut state, &ids, &mut history, &first);
+        let group = folder_in(&state, &first);
+        let redo = history.next_redo(&state);
+        assert_eq!(redo, Some(Action::CloseGroup { group }), "pinned {pinned}");
+    }
+}
+
+#[test]
+fn redo_that_leaves_a_pinned_folder_alone_closes_nothing_else() {
+    let (mut state, ids, [first, second]) = shared_folder(true);
+    let group = folder_in(&state, &second);
+    act(&mut state, &ids, Action::CloseGroup { group });
+    let older = open_in(&mut state, &ids, &first, Some("https://older.example"));
+    let closed_later = state.apply(close(&older), 3, &ids);
+    closed_later.expect("closes");
+    let mut history = KeyHistory::default();
+    undo(&mut state, &ids, &mut history, &first);
+    undo(&mut state, &ids, &mut history, &second);
+    let newest = history.redo.back();
+    let is_folder = matches!(newest, Some(Redoable::Close(Reopened::Group(_), _)));
+    assert!(is_folder, "the folder came back last");
+    assert!(state.groups.values().all(|g| g.pinned));
+    assert_eq!(urls_in(&state, &second).len(), 2);
+    assert_eq!(history.next_redo(&state), None, "this press does nothing");
+    let Some(Action::CloseTabs { tabs, .. }) = history.next_redo(&state) else {
+        panic!("the next press closes the older tab");
+    };
+    assert_eq!(state.tabs[&tabs[0]].url, "https://older.example");
 }

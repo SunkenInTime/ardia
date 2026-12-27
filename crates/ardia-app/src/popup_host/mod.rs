@@ -48,6 +48,7 @@ pub trait PopupHostBridge: PopupPolicy + PopoverPresenter {
     fn hold_page(&self, app: &AppCoordinator, window: &WindowId, hold: PageHold);
     fn pointer_from_bottom(&self, app: &AppCoordinator, tab: &TabId) -> Option<f64>;
     fn switcher_keys_held(&self, binding: Modifiers, live: gpui::Modifiers) -> bool;
+    fn page_may_focus(&self, app: &AppCoordinator, tab: &TabId) -> bool;
 }
 
 pub struct NativePopupHostBridge;

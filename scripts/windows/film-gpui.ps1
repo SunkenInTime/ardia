@@ -7,6 +7,7 @@ param(
   [string]$Data,
   [string]$EngineHash,
   [string]$Extension,
+  [string]$Session,
   [switch]$CutLongWaits,
   [switch]$Live
 )
@@ -29,6 +30,7 @@ if ($Data) {
     throw "telemetry sharing is on, so ARDIA_TEST_TELEMETRY_ENDPOINT must be a local http address"
   }
 }
+if ($Data -and $Session) { throw "-Data brings its own session.json, so -Session has no place" }
 if ($Extension) { $Extension = (Resolve-Path -LiteralPath $Extension).Path.TrimEnd("\") }
 $ownTempWithoutShortNames = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Temp"
 $dataDir = Join-Path $(if ($Extension) { $ownTempWithoutShortNames } else { [System.IO.Path]::GetTempPath() }) "ardia-film-$([guid]::NewGuid().ToString('N'))"
@@ -65,6 +67,9 @@ public static class FilmInput {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder name, int size);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint kind);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr hwnd, System.Text.StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
   static readonly List<ushort> heldKeys = new List<ushort>();
   static readonly List<string> heldButtons = new List<string>();
   public static IntPtr Window(int pid, out RECT rect) {
@@ -85,6 +90,16 @@ public static class FilmInput {
     }
     origin = new POINT(); return target != IntPtr.Zero && ClientToScreen(target, ref origin);
   }
+  static string Title(IntPtr hwnd) { var text = new System.Text.StringBuilder(200); GetWindowTextW(hwnd, text, 200); return "\"" + text + "\""; }
+  public static string InFront(int pid) {
+    var front = GetForegroundWindow();
+    if (front == IntPtr.Zero) return "no window";
+    uint process; GetWindowThreadProcessId(front, out process);
+    RECT r; GetWindowRect(front, out r);
+    var owner = GetAncestor(front, 3);
+    return (process == pid ? "Ardia's" : "another program's") + " window " + Title(front) + " at " + r.Left + "," + r.Top + " to " + r.Right + "," + r.Bottom
+      + (IsZoomed(front) ? ", maximized" : "") + (owner == front || owner == IntPtr.Zero ? "" : ", opened by " + Title(owner));
+  }
   public static void Front(IntPtr hwnd) { SetForegroundWindow(hwnd); }
   static void Send(INPUT input) { if (SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT))) != 1) throw new Exception("SendInput was refused: " + Marshal.GetLastWin32Error()); Thread.Sleep(30); }
   static void Vk(ushort vk, bool up) { var i = new INPUT { type = 1 }; i.u.ki = new KEYBDINPUT { wVk = vk, dwFlags = up ? 2u : 0u }; Send(i); }
@@ -97,7 +112,7 @@ public static class FilmInput {
   }
   static void Mouse(uint flags, int x, int y, int data) { var i = new INPUT { type = 0 }; i.u.mi = new MOUSEINPUT { dx = x, dy = y, mouseData = unchecked((uint)data), dwFlags = flags }; Send(i); }
   static int Absolute(int at, int length) { return (int)(((long)at * 65536 + length - 1) / length); }
-  public static void Move(int x, int y) { Mouse(0x8001u, Absolute(x, GetSystemMetrics(0)), Absolute(y, GetSystemMetrics(1)), 0); }
+  public static void Move(int x, int y) { Mouse(0xC001u, Absolute(x - GetSystemMetrics(76), GetSystemMetrics(78)), Absolute(y - GetSystemMetrics(77), GetSystemMetrics(79)), 0); }
   public static void Button(string button, bool up) { if (button == "") button = "left"; uint down = button == "middle" ? 0x20u : button == "right" ? 8u : 2u; Mouse(up ? down * 2 : down, 0, 0, 0); if (up) heldButtons.Remove(button); else heldButtons.Add(button); }
   public static void Hold(ushort[] keys, bool up) { foreach (var k in keys) { Vk(k, up); if (up) heldKeys.Remove(k); else heldKeys.Add(k); } }
   public static void Wheel(int notches) { for (int n = Math.Abs(notches); n > 0; n--) Mouse(0x800u, 0, 0, 120 * Math.Sign(notches)); }
@@ -105,6 +120,7 @@ public static class FilmInput {
 }
 "@
 [void][FilmInput]::SetProcessDPIAware()
+if ((Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json).displays -eq 2) { & (Join-Path $PSScriptRoot "second-display.ps1") }
 
 function Rest([int]$milliseconds) {
   $until = (Get-Date).AddMilliseconds($milliseconds)
@@ -129,9 +145,11 @@ function Say([string]$text) {
   $label.Text = "  $($Side.ToUpper()) $($build.sha.Substring(0, 10))   $text"
   $log.Add($text); Write-Host "[$Side] $text"; Rest 50
 }
-function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running" } }
+function State { if ($script:proc.HasExited) { "Ardia closed by itself (exit code 0x{0:X8})" -f $script:proc.ExitCode } else { "Ardia is still running, in front: $([FilmInput]::InFront($script:proc.Id))" } }
 
 $settings = @{ defaultProfileId = "default"; onboardingCompleted = $true; cliControl = $true; restoreSession = $true; warnBeforeQuitting = $false; warnBeforeClosingWindow = $false; warnBeforeClosingLastTab = $false }
+$scene = if ($Session) { Get-Content -LiteralPath $Session -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+if ($scene.settings) { foreach ($name in $scene.settings.Keys) { $settings[$name] = $scene.settings[$name] } }
 foreach ($step in $steps | Where-Object { $_[0] -eq "setting" }) { $name, $json = $step[1] -split "\s+", 2; $settings[$name] = $json | ConvertFrom-Json -AsHashtable -NoEnumerate }
 $seed = @{
   version = 2; profileOrder = @("default"); windowOrder = @("film-w1"); focusedWindowId = "film-w1"
@@ -139,7 +157,10 @@ $seed = @{
   windows = @(@{ id = "film-w1"; profileId = "default"; incognito = $false; sidebarOpen = $true; frame = @(8, 8, ($screen.Width - 16), ($screen.Height - $strip - 16)); createdAt = 1; tabIds = @(); activeTabIds = @{} })
   tabs = @(); groups = @(); splits = @(); closedTabs = @(); closedWindows = @(); closedGroups = @(); cleanedTabs = @(); settings = $settings
 }
-if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 12), $utf8) }
+$first = $seed.windows[0]
+foreach ($name in $scene.Keys | Where-Object { $_ -ne "settings" }) { $seed[$name] = $scene[$name] }
+foreach ($window in $seed.windows) { foreach ($name in $first.Keys) { if (-not $window.ContainsKey($name)) { $window[$name] = $first[$name] } } }
+if (-not (Test-Path -LiteralPath $sessionFile)) { [System.IO.File]::WriteAllText($sessionFile, ($seed | ConvertTo-Json -Depth 20), $utf8) }
 
 function Connect-Control {
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -198,7 +219,7 @@ function Confirm-Extension {
   throw "Ardia didn't turn on the extension in $Extension ($id): $(if ($reply.error) { $reply.error.message } elseif ($listed) { "it lists $listed" } else { "it lists none" })"
 }
 
-$names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF }
+$names = @{ ctrl = 0x11; shift = 0x10; alt = 0x12; win = 0x5B; enter = 0x0D; escape = 0x1B; tab = 0x09; space = 0x20; up = 0x26; down = 0x28; left = 0x25; right = 0x27; delete = 0x2E; backspace = 0x08; comma = 0xBC; period = 0xBE; slash = 0xBF; leftbracket = 0xDB; rightbracket = 0xDD }
 1..12 | ForEach-Object { $names["f$_"] = 0x6F + $_ }
 function Keys([string]$chord) { [uint16[]]@($chord.ToLower() -split "\+" | ForEach-Object { if ($names.ContainsKey($_)) { $names[$_] } elseif ($_ -match "^[a-z0-9]$") { [int][char]$_.ToUpper() } else { throw "no key called $_" } }) }
 function Point([string]$at) {
@@ -221,10 +242,25 @@ function Next-Step {
   }
 }
 function Shot([string]$name) {
-  $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+  $desktop = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bitmap = New-Object System.Drawing.Bitmap $desktop.Width, $desktop.Height
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-  $graphics.CopyFromScreen(0, 0, 0, 0, $bitmap.Size); $graphics.Dispose()
+  $graphics.CopyFromScreen($desktop.X, $desktop.Y, 0, 0, $bitmap.Size); $graphics.Dispose()
   $bitmap.Save((Join-Path $outRoot "$name.png")); $bitmap.Dispose()
+}
+
+function Start-Second([string]$arguments) {
+  if ($script:proc.HasExited) { throw "$(State), so no Ardia is there to take a second launch" }
+  $options = @{ FilePath = $exe; WorkingDirectory = (Split-Path $exe); PassThru = $true }
+  if ($arguments) { $options.ArgumentList = $arguments }
+  $second = Start-Process @options
+  $null = $second.Handle
+  $deadline = (Get-Date).AddSeconds(20)
+  while (-not $second.HasExited) {
+    if ((Get-Date) -gt $deadline) { $second.Kill($true); throw "a second launch with '$arguments' was still running after 20 s" }
+    Rest 50
+  }
+  Say "second launch: Ardia.exe $arguments  ->  exit code $($second.ExitCode)"
 }
 
 function Start-Recorder {
@@ -314,6 +350,7 @@ try {
       "control" { $method, $json = $rest -split "\s+", 2; $reply = Ask $method ($json | ConvertFrom-Json -AsHashtable); Say "$method $json  ->  $(if ($reply.error) { "$($reply.error.code): $($reply.error.message)" } else { $reply.result | ConvertTo-Json -Depth 4 -Compress })" }
       "state" { Say "$rest  ->  $(State)" }
       "shot" { Shot $rest }
+      "launch" { Start-Second "$rest" }
       default { throw "no step called $verb" }
     }
   }

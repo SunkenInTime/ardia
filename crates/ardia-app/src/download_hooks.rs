@@ -77,7 +77,7 @@ fn file_name_of(path: &str) -> Option<&str> {
 }
 
 impl AppCoordinator {
-    fn download_mover(&self) -> Option<Arc<DownloadMover>> {
+    pub(crate) fn download_mover(&self) -> Option<Arc<DownloadMover>> {
         if let Some(mover) = with_hooks(|hooks| hooks.mover.clone()) {
             return Some(mover);
         }

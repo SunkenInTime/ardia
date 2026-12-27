@@ -120,6 +120,7 @@ pub struct Outcome {
     pub counts: Vec<(&'static str, u64)>,
     pub reopened: Option<Reopened>,
     pub reopened_tabs: Vec<(TabId, TabId)>,
+    pub kept_pages: HashMap<String, String>,
     pub layout: Option<crate::saved_layout::RestoredLayout>,
 }
 
@@ -561,6 +562,11 @@ impl<'a> Tx<'a> {
                     w.auto_hide_tabs = Some(!hidden)
                 })
                 .map(|_| ())
+            }
+            Action::SetAutoHideTabs { hides } => {
+                self.update_settings(&SettingsPatch::new().set("autoHideTabs", hides), false);
+                self.drop_window_overrides(true, false);
+                Ok(())
             }
             Action::SetLastTabKeepsWindow { keeps } => {
                 self.s.last_tab_keeps_window = keeps;

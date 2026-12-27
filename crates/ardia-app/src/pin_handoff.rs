@@ -61,6 +61,20 @@ impl AppCoordinator {
         self.start_pin_handoff(tab, None, Some(side))
     }
 
+    pub(crate) fn moving_pin_at_once<T>(&self, tab: &TabId, activate: impl FnOnce() -> T) -> T {
+        {
+            let mut bridge = self.bridge.lock();
+            let (revision, state) = self.store.current();
+            if let Some(request) = bridge.pin_handoffs.begin(&state, tab, revision) {
+                bridge.pin_handoffs.settle(&request);
+            }
+            bridge.pin_handoffs.committing(Some(tab.clone()));
+        }
+        let done = activate();
+        self.bridge.lock().pin_handoffs.committing(None);
+        done
+    }
+
     fn start_pin_handoff(
         &self,
         tab: &TabId,

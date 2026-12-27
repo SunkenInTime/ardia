@@ -52,7 +52,7 @@ impl ThemeTarget {
             preset,
             follows_app: state.settings.spaces_follow_appearance,
             app_dark: state.app_dark(system_dark),
-            layout: super::panes::shown_tab_layout(state),
+            layout: super::front_window::shown_tab_layout(state),
             right: state.settings.sidebar_side == ardia_state::model::SidebarSide::Right,
         })
     }

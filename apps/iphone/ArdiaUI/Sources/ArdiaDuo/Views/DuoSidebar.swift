@@ -454,7 +454,7 @@ struct DuoSidebar: View {
       return
     }
     let url = session.existingTab(selected.id)?.state.url?.absoluteString ?? selected.url
-    model.send(.openSearch(SearchSession(anchor: .address, query: url, incognito: selected.isPrivate)))
+    model.editAddress(url, incognito: selected.isPrivate)
   }
 
   private func openPinned(_ link: PinnedLink) {

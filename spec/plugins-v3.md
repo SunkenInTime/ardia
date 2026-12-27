@@ -435,7 +435,7 @@ every 500 ms and shows, for each manifest 3 plugin:
 
 Ardia watches the folder of every enabled plugin, including one whose last reload failed or whose
 `plugin.json` is briefly invalid or missing, so saving the fix brings it back (FSEvents with 5 ms latency on macOS, `notify` on
-Linux and Windows) and reloads once the folder has been quiet for 20 ms, or after 250 ms of
+Linux, Ardia's own watcher on Windows) and reloads once the folder has been quiet for 20 ms, or after 250 ms of
 continuous saves. A rescan compares sizes, times and content hashes, reading at most 4096 directory entries (files and folders together), skipping
 symbolic links, `.git`, `node_modules` and `target`. Files up to 256 KiB are content-hashed; a larger
 file is compared by size and time only. Scans run on the hot reload worker, never on the caller that

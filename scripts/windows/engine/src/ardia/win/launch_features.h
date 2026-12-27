@@ -17,6 +17,8 @@ inline constexpr std::string_view kV8HighPriorityThreads =
     "V8ConcurrentMarkingHighPriorityThreads";
 inline constexpr std::string_view kFrozenTabMemoryPoll =
     "MemoryMeasurementInFreezingPolicy";
+inline constexpr std::string_view kApprovalDebugging =
+    "DevToolsAcceptDebuggingConnections";
 inline constexpr std::string_view kCanvas2dDeferredFlush =
     "Canvas2dDeferredFlush";
 inline constexpr std::string_view kRustParsers =

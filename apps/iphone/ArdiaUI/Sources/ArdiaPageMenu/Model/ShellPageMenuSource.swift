@@ -30,7 +30,7 @@ final class ShellPageMenuSource: PageMenuSource {
     switch action {
     case .popOutVideo: model.pageCommands?.popOutVideo()
     case .editAddress:
-      model.send(.openSearch(SearchSession(anchor: .address, query: model.selectedTab?.url ?? "", incognito: model.selectedTab?.isPrivate ?? false)))
+      model.editAddress(model.selectedTab?.url ?? "", incognito: model.selectedTab?.isPrivate ?? false)
     case .setDesktopSite(let on): model.pageCommands?.setDesktopSite(on)
     case .setZoom(let percent):
       let current = model.pageCommands?.pageInfo?.zoomPercent ?? 100

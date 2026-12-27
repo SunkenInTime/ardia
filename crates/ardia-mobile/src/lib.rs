@@ -143,6 +143,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn readable_url(url: String) -> String {
+    ardia_omnibox::readable::readable_url(&url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn shared_app_icon(url: String) -> Option<String> {
     ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
 }

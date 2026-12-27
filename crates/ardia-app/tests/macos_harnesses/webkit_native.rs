@@ -49,7 +49,7 @@ mod macos {
 </head><body>
 <p>needle one needle two needle three</p>
 <form action="/login" method="post"><input name="user" value="me"><input type="password" name="pass"></form>
-<img src="/blocked-by-rules.png"><img src="/allowed.png">
+<img src="/blocked-by-rules.png?for=PAGE"><img src="/allowed.png?for=PAGE">
 <script>setTimeout(() => window.open("/popup"), 50);</script>
 </body></html>"#;
 
@@ -193,7 +193,7 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
-                ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
+                ("200 OK", "text/html", "", INDEX.replace("PAGE", &path).into_bytes())
             }
             "/hsts" => (
                 "200 OK",
@@ -1994,11 +1994,25 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         ready &= arrives(paths[2], &|| page::go_back(&tab));
         let back: fn(&TabId) = page::go_back;
         let forward: fn(&TabId) = page::go_forward;
+        let swipe_back: fn(&TabId) = |tab| {
+            let web = page::web_of(tab).expect("an open page");
+            let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, goBack] };
+        };
+        let swipe_forward: fn(&TabId) = |tab| {
+            let web = page::web_of(tab).expect("an open page");
+            let _: Option<Retained<AnyObject>> = unsafe { msg_send![&*web, goForward] };
+        };
+        let own_back: fn(&TabId) = |tab| page::evaluate(tab, "history.back()", Box::new(|_| {}));
         for (name, there, next, lands) in [
             ("Back, then Back", 1, back, 1),
             ("Back, then Forward", 1, forward, 3),
             ("Forward, then Back", 3, back, 1),
             ("Forward, then Forward", 3, forward, 3),
+            ("Back, then a swipe back", 1, swipe_back, 1),
+            ("Back, then a swipe forward", 1, swipe_forward, 3),
+            ("Forward, then a swipe back", 3, swipe_back, 1),
+            ("Back, then a page's own step back", 1, own_back, 1),
+            ("Forward, then a page's own step back", 3, own_back, 1),
         ] {
             let (step, home) = if there == 1 {
                 (back, forward)
@@ -3989,15 +4003,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         run.check(
             "content rules block the listed image",
-            wait(5, || {
-                server
-                    .requests
-                    .lock()
-                    .is_ok_and(|r| r.contains("/allowed.png"))
-            }) && !server
-                .requests
-                .lock()
-                .is_ok_and(|r| r.contains("/blocked-by-rules.png")),
+            wait(5, || requested(&server, "/allowed.png?for=/"))
+                && !requested(&server, "/blocked-by-rules.png?for=/"),
         );
         run.check(
             "a popup without a gesture is blocked",

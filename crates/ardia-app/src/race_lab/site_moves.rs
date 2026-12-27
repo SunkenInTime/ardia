@@ -652,7 +652,7 @@ fn opened_tab_as(
             .map(|t| t.id.clone())
     };
     assert!(
-        wait_for(lab, Duration::from_secs(2), |lab| listed(lab).is_some()),
+        wait_for(lab, super::GIVE_UP, |lab| listed(lab).is_some()),
         "the tab the page made is listed"
     );
     listed(lab).expect("the listed tab")
@@ -711,7 +711,7 @@ fn site_moves_a_tab_a_page_opened_moves_to_webkit_once_no_opener_holds_it_and_on
     );
     time.advance(&lab, OPENER_RETRY);
     assert!(
-        wait_for(&lab, Duration::from_secs(3), |lab| engine_of(lab, &film)
+        wait_for(&lab, super::GIVE_UP, |lab| engine_of(lab, &film)
             == PageEngine::Webkit),
         "the opened tab moves to WebKit"
     );
@@ -835,7 +835,7 @@ fn site_moves_a_refused_video_in_a_page_made_tab_its_opener_can_reach_offers_web
     wait_for(&lab, Duration::from_millis(200), |_| false);
     refuse_video(&lab, &popup);
     assert!(
-        wait_for(&lab, Duration::from_secs(2), |lab| lab
+        wait_for(&lab, super::GIVE_UP, |lab| lab
             .app
             .engine_offer_of(&popup)
             .is_some()),
@@ -861,7 +861,7 @@ fn site_moves_a_refused_video_in_a_page_made_tab_its_opener_can_reach_offers_web
     );
     refuse_video(&lab, &freed);
     assert!(
-        wait_for(&lab, Duration::from_secs(3), |lab| engine_of(lab, &freed)
+        wait_for(&lab, super::GIVE_UP, |lab| engine_of(lab, &freed)
             == PageEngine::Webkit),
         "a page-made tab with no opener still moves for protected video"
     );
@@ -1178,7 +1178,7 @@ fn site_moves_a_video_move_after_an_opener_check_respects_a_decline_made_meanwhi
     );
     settle_a_while(&lab);
     refuse_video(&lab, &popup);
-    assert!(wait_for(&lab, Duration::from_secs(2), |lab| lab
+    assert!(wait_for(&lab, super::GIVE_UP, |lab| lab
         .app
         .engine_offer_of(&popup)
         .is_some()));
@@ -1375,7 +1375,7 @@ fn site_moves_a_link_tab_listed_before_its_first_address_keeps_its_page_made_mar
             .cloned()
     };
     assert!(
-        wait_for(&lab, Duration::from_secs(3), |lab| listed(lab).is_some()),
+        wait_for(&lab, super::GIVE_UP, |lab| listed(lab).is_some()),
         "the blank tab is listed once the wait for its address runs out"
     );
     let tab = listed(&lab).expect("the listed tab");
@@ -1414,7 +1414,7 @@ fn site_moves_a_declined_offer_stays_closed_when_an_opener_check_ends() {
     );
     settle_a_while(&lab);
     refuse_video(&lab, &popup);
-    assert!(wait_for(&lab, Duration::from_secs(2), |lab| lab
+    assert!(wait_for(&lab, super::GIVE_UP, |lab| lab
         .app
         .engine_offer_of(&popup)
         .is_some()));

@@ -27,6 +27,10 @@ nonisolated func mobileDisplay(_ url: String) -> MobileDisplayUrl {
   displayUrl(url: url)
 }
 
+nonisolated func mobileReadableUrl(_ url: String) -> String {
+  readableUrl(url: url)
+}
+
 nonisolated func mobileCleanUrl(_ url: String) -> String {
   cleanUrl(url: url)
 }

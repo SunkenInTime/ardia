@@ -23,6 +23,10 @@ impl PopupHostBridge for NativePopupHostBridge {
 
     fn hold_page(&self, _: &AppCoordinator, _: &WindowId, _: PageHold) {}
 
+    fn page_may_focus(&self, _: &AppCoordinator, _: &TabId) -> bool {
+        true
+    }
+
     fn pointer_from_bottom(&self, app: &AppCoordinator, tab: &TabId) -> Option<f64> {
         let view = app.tab_views(tab)?.page_view?;
         pointer_from_bottom(view.as_ptr().cast())

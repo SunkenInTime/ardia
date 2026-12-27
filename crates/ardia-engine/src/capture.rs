@@ -35,6 +35,7 @@ pub struct CapturedImage {
     pub width: u32,
     pub height: u32,
     pub png: Vec<u8>,
+    pub copied: bool,
 }
 
 #[cfg(test)]

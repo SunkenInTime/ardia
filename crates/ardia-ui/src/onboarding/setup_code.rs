@@ -286,7 +286,7 @@ pub fn describe(choices: &SetupChoices) -> Vec<String> {
             match appearance {
                 "light" => "Always light",
                 "dark" => "Always dark",
-                _ => "Appearance follows your Mac",
+                _ => crate::platform_copy::APPEARANCE_FOLLOWS,
             }
             .to_owned(),
         );

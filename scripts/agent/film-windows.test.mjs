@@ -10,6 +10,7 @@ import "../lib/scratch-git.mjs";
 
 const script = fileURLToPath(new URL("./film-windows", import.meta.url));
 const driver = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
+const secondDisplay = fileURLToPath(new URL("../windows/second-display.ps1", import.meta.url));
 const workflow = readFileSync(new URL("../../.github/workflows/film-windows.yml", import.meta.url), "utf8");
 const engineCi = readFileSync(new URL("../../.github/workflows/engine-ci.yml", import.meta.url), "utf8");
 const python = (body, ...args) => {
@@ -27,8 +28,9 @@ const scratch = (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
-const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/";
+const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/ second-display.ps1";
 const windows = process.platform === "win32";
+const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
 const MANIFEST = JSON.stringify({ manifest_version: 3, name: "Probe", version: "1.0" });
 const parse = (scenario) => {
   const code = `
@@ -51,7 +53,7 @@ else:
 };
 
 test("a scenario reads one step per line and keeps JSON and spaces whole", () => {
-  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\n'), [
+  assert.deepEqual(parse('setting mouseShortcuts {"a b": ["mouse:middle"]}\n\nkey ctrl+shift+l\nclick 95,400 middle\ntype two words\npress page:4,5\nrelease\nwheel window:130,360 down 3\nkey win+shift+rightbracket\nlaunch\nlaunch ardia://settings/tabs https://example.com/\n'), [
     ["setting", 'mouseShortcuts {"a b": ["mouse:middle"]}'],
     ["key", "ctrl+shift+l"],
     ["click", "95,400 middle"],
@@ -59,6 +61,9 @@ test("a scenario reads one step per line and keeps JSON and spaces whole", () =>
     ["press", "page:4,5"],
     ["release", ""],
     ["wheel", "window:130,360 down 3"],
+    ["key", "win+shift+rightbracket"],
+    ["launch", ""],
+    ["launch", "ardia://settings/tabs https://example.com/"],
   ]);
 });
 
@@ -70,6 +75,7 @@ test("a scenario that can't run is refused before a runner starts, with its line
   assert.match(parse("wheel 1,2 3"), /wheel can't take/);
   assert.match(parse("control run {command: x}"), /^line 1: control needs JSON/);
   assert.match(parse("shot ../out"), /shot can't take/);
+  assert.match(parse('launch "a b"'), /launch can't take/);
   assert.match(parse("wait 100\nwait 100"), /keep it under 180 s/);
   assert.match(parse("setting theme 1"), /no steps to film/);
 });
@@ -103,8 +109,8 @@ os.environ.update({f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "C
 loader = importlib.machinery.SourceFileLoader("film", "scripts/agent/film-windows")
 film = importlib.util.module_from_spec(importlib.util.spec_from_loader("film", loader))
 loader.exec_module(film)
-engine, long = "engine" in sys.argv, "long" in sys.argv
-print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if engine else {}}, b"" if engine or long else b"\\x1f\\x8b\\r\\n\\x00\\xff", 120 if long else None))
+engine, long, displays = (word in sys.argv for word in ("engine", "long", "displays"))
+print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if engine else {}}, b"" if engine or long or displays else b"\\x1f\\x8b\\r\\n\\x00\\xff", 120 if long else None, None, 2 if displays else None))
 `, ...asked], clone);
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "init", "-q", "-b", "main", clone);
@@ -124,6 +130,7 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   assert.match(commit().stderr, /can't take another extension yet.*nothing was pushed/);
   assert.match(commit("engine").stderr, /can't take another engine yet.*nothing was pushed/);
   assert.match(commit("long").stderr, /can't take a long film yet.*nothing was pushed/);
+  assert.match(commit("displays").stderr, /can't take two displays yet.*nothing was pushed/);
   write(TRUSTED);
   git(clone, "add", ".");
   git(clone, "commit", "-qm", "main");
@@ -140,9 +147,10 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   assert.equal(git(clone, "rev-parse", `${filmed}^`), git(clone, "rev-parse", "main"));
   const minutesOf = (made) => JSON.parse(git(clone, "show", `${made}:film-windows/plan.json`)).minutes;
   assert.deepEqual([minutesOf(filmed), minutesOf(commit("long").stdout.trim())], [undefined, 120]);
+  const planOf = (made) => JSON.parse(git(clone, "show", `${made}:film-windows/plan.json`));
+  assert.deepEqual([planOf(filmed), planOf(commit("displays").stdout.trim())], [{ before: {}, after: {} }, { before: {}, after: {}, displays: 2 }]);
 });
 
-const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
 const film = (t, scenario, ...flags) => {
   const file = join(scratch(t), "scenario.txt");
   writeFileSync(file, scenario);
@@ -274,6 +282,41 @@ test("a stop reaches the run at any moment: while GitHub is asked, and before it
   assert.deepEqual([watching(["stop", "never pushed"]).stdout, watching(["stop", "never pushed"]).stderr], ["told to stop 60\n", ""], "nothing runs when the push itself failed");
   const source = readFileSync(script, "utf8");
   assert.match(source, /        try:\n            out\("git", "push", "origin", f"\{commit\}:refs\/heads\/\{branch\}"\)\n            run = wait_for\(/);
+});
+
+test("two displays are asked for by name, and nothing else is a number of displays", (t) => {
+  assert.match(film(t, "wait 1", "--displays", "2").stdout, /^1 steps; .*; two displays\n$/);
+  assert.doesNotMatch(film(t, "wait 1").stdout, /displays/);
+  for (const other of ["1", "3", "two"]) assert.match(film(t, "wait 1", "--displays", other).stderr, /invalid/, other);
+});
+
+test("a second display is added before the driver measures the screen, and never outside GitHub's own machines", () => {
+  const order = [".displays -eq 2) { & (Join-Path $PSScriptRoot \"second-display.ps1\") }", "$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds", "Start-Process $exe -RedirectStandardInput"].map((part) => driver.indexOf(part));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), order.join());
+  const source = readFileSync(secondDisplay, "utf8");
+  const steps = ["github-hosted", "Invoke-WebRequest", "$found -ne $sha256", "Expand-Archive", '$signed.Status -ne "Valid"', "[RootDevice]::Install("].map((part) => source.indexOf(part));
+  assert.ok(steps.every((at, i) => at > (steps[i - 1] ?? 0)), steps.join());
+  assert.match(source, /^\$sha256 = "[0-9a-f]{64}"$/m);
+});
+
+test("the script for a second display stops at once anywhere else", { skip: noPwsh }, (t) => {
+  for (const place of ["", "self-hosted"]) {
+    const done = spawnSync("pwsh", ["-NoProfile", "-File", secondDisplay], { encoding: "utf8", env: { ...process.env, RUNNER_ENVIRONMENT: place, RUNNER_TEMP: scratch(t) } });
+    assert.notEqual(done.status, 0);
+    assert.match(done.stderr, /only runs on GitHub's own/, place);
+  }
+});
+
+test("state describes the window in front itself, such as a file dialog, and only names the one it belongs to", () => {
+  const shown = driver.slice(driver.indexOf("public static string InFront("), driver.indexOf("public static void Front("));
+  assert.match(shown, /var front = GetForegroundWindow\(\);/);
+  for (const about of ["GetWindowThreadProcessId(front,", "GetWindowRect(front,", "IsZoomed(front)", '" window " + Title(front)']) assert.ok(shown.includes(about), about);
+  assert.deepEqual(shown.match(/\(owner[,)]/g), ["(owner)"], "the owner is only named");
+});
+
+test("shots and moves reach the whole desktop", () => {
+  assert.match(driver, /CopyFromScreen\(\$desktop\.X, \$desktop\.Y, 0, 0, \$bitmap\.Size\)/);
+  assert.match(driver, /Mouse\(0xC001u, Absolute\(x - GetSystemMetrics\(76\), GetSystemMetrics\(78\)\), Absolute\(y - GetSystemMetrics\(77\), GetSystemMetrics\(79\)\), 0\)/);
 });
 
 test("help names every step", () => {
@@ -464,4 +507,163 @@ test("a Windows film gets the pinned ffmpeg, checked, or the same version from C
   assert.match(offline.said, /::warning::/);
   for (const from of [{}, { offline: true }]) assert.equal(run({ ...from, version: "7.31" }).ok, false, "another version stops the film");
   assert.equal(run({ has: "" }).log[0], "choco install -y zstandard --no-progress --limit-output");
+});
+
+const fixture = (name) => JSON.parse(readFileSync(new URL(`../../crates/ardia-state/tests/fixtures/${name}.json`, import.meta.url), "utf8"));
+const SCENE = { version: 12, windows: [{ id: "w-left" }], tabs: [{ id: "t-page", windowId: "w-left", url: "https://example.com/" }] };
+const session = (t, content) => {
+  const file = join(scratch(t), "scene.json");
+  writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
+  const done = python(`
+try:
+    content, shown = film.read_session(pathlib.Path(sys.argv[1]))
+    print(json.dumps({"session": json.loads(content), "shown": shown}))
+except ValueError as problem:
+    print(json.dumps(str(problem)))
+`, file);
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout);
+};
+
+test("a written scene becomes the session that ardia-state's film_scene test loads without losing a row", (t) => {
+  assert.deepEqual(session(t, fixture("film-scene-written")).session, fixture("film-scene"));
+});
+
+test("what a scene leaves out is filled in, and an empty window order is rebuilt", (t) => {
+  const { session: filled } = session(t, { ...SCENE, windowOrder: [], focusedWindowId: "w-left" });
+  assert.deepEqual(filled.windows, [{ profileId: "default", tabIds: ["t-page"], id: "w-left", createdAt: 1, activeTabIds: { default: "t-page" } }]);
+  assert.deepEqual([filled.windowOrder, filled.focusedWindowId], [["w-left"], "w-left"]);
+  assert.deepEqual(session(t, { ...SCENE, windowOrder: [] }).session.focusedWindowId, "w-left");
+  assert.equal(filled.tabs[0].profileId, "default");
+});
+
+test("every address, title and name that becomes public is shown", (t) => {
+  const tabs = [{ ...SCENE.tabs[0], title: "My title", customTitle: "My name for it", pinnedUrl: "https://pinned.example/" }];
+  const { shown } = session(t, { ...SCENE, tabs, groups: [{ id: "g", name: "My folder", tabIds: ["t-page"] }], profiles: { work: { name: "My work" } }, settings: { homePage: "https://home.example/" } });
+  assert.deepEqual(shown, ["https://example.com/", "https://home.example/", "https://pinned.example/", '"My folder"', '"My name for it"', '"My title"', '"My work"', '"Personal"', '"default"', '"g"', '"homePage"', '"t-page"', '"w-left"', '"work"']);
+});
+
+test("a text anywhere else in the scene is shown too", (t) => {
+  const tabs = [{ ...SCENE.tabs[0], pin: { as: "tile", folder: { id: "f-written", name: "My Top App folder" } }, pinKey: "my-key" }];
+  const settings = { searchName: "My \"own\" search", zoomBySite: { "mine.example": 2 } };
+  assert.deepEqual(session(t, { ...SCENE, tabs, settings }).shown, ["https://example.com/", '"My Top App folder"', String.raw`"My \"own\" search"`, '"Personal"', '"default"', '"f-written"', '"mine.example"', '"my-key"', '"searchName"', '"t-page"', '"w-left"', '"zoomBySite"']);
+});
+
+test("an address without slashes, or without a scheme, is shown too", (t) => {
+  const tabs = [{ ...SCENE.tabs[0], url: "mailto:person@internal.example", pinnedUrl: "internal.example/page" }];
+  assert.deepEqual(session(t, { ...SCENE, tabs, settings: { homePage: "tel:123" } }).shown, ["internal.example/page", "mailto:person@internal.example", "tel:123", '"Personal"', '"default"', '"homePage"', '"t-page"', '"w-left"']);
+});
+
+test("the versions a scene may have are the ones Ardia's loader reads", () => {
+  const rules = readFileSync(new URL("../../crates/ardia-state/src/persistence/migrations.rs", import.meta.url), "utf8");
+  const bound = (name) => Number(rules.match(new RegExp(`pub const ${name}: u64 = (\\d+);`))[1]);
+  const [oldest, newest] = JSON.parse(python("print(json.dumps([film.SCENE_VERSIONS[0], film.SCENE_VERSIONS[-1]]))").stdout);
+  assert.deepEqual([oldest, newest], [bound("OLDEST_SESSION_VERSION"), bound("SESSION_VERSION")]);
+});
+
+test("a real session is refused, also when only its rows give it away", (t) => {
+  const real = fixture("session-v12");
+  assert.match(session(t, real), /^it has cleanedTabs, closedGroups, .*like a real session/);
+  const stripped = Object.fromEntries(Object.keys(fixture("film-scene")).map((key) => [key, real[key]]));
+  assert.match(session(t, stripped), /^one of its (windows|tabs) has .*like a real session/);
+  for (const [field, value] of [["favicon", "https://example.com/i.ico"], ["lastActiveAt", 1], ["customIcon", "x"], ["containerId", "c"]]) {
+    assert.match(session(t, { ...SCENE, tabs: [{ ...SCENE.tabs[0], [field]: value }] }), new RegExp(`^one of its tabs has ${field}, like a real session`));
+  }
+  assert.match(session(t, { ...SCENE, profiles: { default: { name: "Me", dataId: "x" } } }), /^one of its profiles has dataId/);
+  const [tab] = real.tabs.filter((one) => !one.pin);
+  const window = real.windows[0].id;
+  assert.match(session(t, { version: 12, windows: [{ id: window }], tabs: [{ id: tab.id, windowId: window, url: tab.url }] }), /is an id Ardia made, so this comes from a real session/);
+});
+
+test("a secret is refused, also when the file writes it with JSON escapes", (t) => {
+  const token = `ghp_${"a".repeat(36)}`;
+  const escaped = [...token].map((letter) => `\\u${letter.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+  for (const written of [token, escaped]) {
+    assert.match(session(t, JSON.stringify(SCENE).replace("https://example.com/", `https://example.com/?k=${written}`)), /looks like it holds a secret/);
+  }
+});
+
+const split = (...slots) => ({ splits: [{ id: "s", windowId: "w-left", orientation: "horizontal", slots }] });
+const FULL = {
+  version: 12,
+  windows: [{ id: "w-left" }, { id: "w-right" }],
+  profiles: { work: { name: "Work" } },
+  tabs: [
+    ...["t-page", "t-next", "t-third", "t-fourth"].map((id) => ({ id, windowId: "w-left" })),
+    { id: "t-pinned", windowId: "w-left", pin: { as: "tile" } },
+    { id: "t-work", windowId: "w-left", profileId: "work" },
+    { id: "t-other", windowId: "w-right" },
+  ],
+};
+
+test("a split without sizes gets even ones, and an empty field counts as left out", (t) => {
+  const slots = (...given) => session(t, { ...FULL, ...split(...given) }).session.splits[0].slots;
+  assert.deepEqual(slots({ tabId: "t-page" }, { tabId: "t-next", size: null }), [{ size: 0.5, tabId: "t-page" }, { size: 0.5, tabId: "t-next" }]);
+  assert.deepEqual(slots({ tabId: "t-page", size: 2 }, { stack: ["t-next", "t-third"], size: 1 }), [{ size: 2, tabId: "t-page" }, { size: 1, stack: ["t-next", "t-third"] }]);
+  const groups = [{ id: "g", tabIds: ["t-page", "t-next"], parentId: null, color: null }, { id: "h", tabIds: ["t-next"], parentId: "g" }];
+  assert.deepEqual(session(t, { ...FULL, groups, splits: null }).session.groups.map((group) => [group.id, group.parentId, group.tabIds]), [["g", undefined, ["t-page", "t-next"]], ["h", "g", ["t-next"]]]);
+  assert.deepEqual(session(t, { ...FULL, settings: { homePage: null } }).session.settings, { homePage: null });
+});
+
+test("a scene that Ardia would drop a part of is refused, with the reason", (t) => {
+  const refused = [
+    [/^no readable session/, "{"],
+    [/^it needs windows$/, { version: 12, tabs: [] }],
+    [/^it needs a window$/, { ...SCENE, windows: [], tabs: [] }],
+    [/^each of its tabs needs an id of its own/, { ...SCENE, tabs: [{ windowId: "w-left" }] }],
+    [/^each of its tabs needs an id of its own/, { ...SCENE, tabs: [...SCENE.tabs, ...SCENE.tabs] }],
+    [/^t-page needs the id of one of its windows and profiles/, { ...SCENE, tabs: [{ ...SCENE.tabs[0], windowId: "w-gone" }] }],
+    [/^t-page needs the id of one of its windows and profiles/, { ...SCENE, tabs: [{ ...SCENE.tabs[0], profileId: "gone" }] }],
+    [/^w-left names a tab that isn't in it, or leaves one out/, { ...SCENE, windows: [{ id: "w-left", tabIds: [] }] }],
+    [/^w-left names a tab that isn't in it, or leaves one out/, { ...SCENE, windows: [{ id: "w-left", activeTabIds: { default: "t-gone" } }] }],
+    [/^it isn't a scene Ardia can start from/, { ...SCENE, groups: [{ id: "g", tabIds: ["t-gone"] }] }],
+    [/^it isn't a scene Ardia can start from/, { ...SCENE, groups: [{ id: "g", tabIds: [] }] }],
+    [/^s needs an orientation, horizontal or vertical, and two or three tabs of its window/, { ...SCENE, splits: [{ id: "s", windowId: "w-left", orientation: "horizontal", slots: [{ size: 1, tabId: "t-page" }] }] }],
+    ...[1, 13, "12", 12.5, true].map((version) => [/^its version has to be a number from 2 to 12/, { ...SCENE, version }]),
+    [/^the profile work has another id inside it/, { ...SCENE, profiles: { work: { id: "other", name: "Work" } } }],
+    [/^w-empty needs a tab/, { ...SCENE, windows: [...SCENE.windows, { id: "w-empty" }] }],
+    ...[
+      [/^g holds a pinned tab, or a tab of another window or profile/, [{ tabIds: ["t-other"] }, { tabIds: ["t-pinned"] }, { tabIds: ["t-page", "t-work"] }].map((row) => ({ groups: [{ id: "g", windowId: "w-left", ...row }] }))],
+      [/^g names a folder that isn't there, is in another window or profile, or is inside it/, [
+        { groups: [{ id: "g", tabIds: ["t-page"], parentId: "g-gone" }] },
+        { groups: [{ id: "g", tabIds: ["t-page"], parentId: "g" }] },
+        { groups: [{ id: "g", tabIds: ["t-page"], parentId: "h" }, { id: "h", tabIds: ["t-other"] }] },
+        { groups: [{ id: "g", tabIds: ["t-page"], parentId: "h" }, { id: "h", tabIds: ["t-next"], parentId: "g" }] },
+      ]],
+      [/^t-page is in two folders that aren't inside each other/, [{ groups: [{ id: "g", tabIds: ["t-page"] }, { id: "h", tabIds: ["t-page"] }] }]],
+      [/^s needs an orientation, horizontal or vertical, and two or three tabs of its window/, [["t-page", "t-other"], ["t-page", "t-next", "t-third", "t-fourth"]].map((panes) => split(...panes.map((tabId) => ({ tabId }))))],
+      [/^s needs tabs of one profile, each in one place only, and two in a stack/, [
+        split({ tabId: "t-page" }, { tabId: "t-work" }),
+        split({ tabId: "t-page" }, { tabId: "t-page" }),
+        split({ tabId: "t-page" }, { stack: ["t-next"] }),
+        split({ tabId: "t-page", stack: ["t-next", "t-third"] }, { tabId: "t-fourth" }),
+      ]],
+      [/^r needs tabs of one profile, each in one place only/, [{ splits: [...split({ tabId: "t-page" }, { tabId: "t-next" }).splits, { ...split({ tabId: "t-next" }, { tabId: "t-third" }).splits[0], id: "r" }] }]],
+      [/^s has a size that isn't a number above 0/, [0, -1, "1", true].map((size) => split({ tabId: "t-page", size }, { tabId: "t-next" }))],
+    ].flatMap(([reason, scenes]) => scenes.map((scene) => [reason, { ...FULL, ...scene }])),
+    [/^s has a size that isn't a number above 0/, JSON.stringify({ ...FULL, ...split({ tabId: "t-page", size: 7777 }, { tabId: "t-next" }) }).replace("7777", "1e999")],
+    [/larger than 200 KB/, { ...SCENE, groups: [{ id: "g", tabIds: ["t-page"], name: "x".repeat(200_000) }] }],
+  ];
+  for (const [reason, scene] of refused) assert.match(session(t, scene), reason);
+});
+
+test("the workflow hands the scene to the driver, which lays it over its own first window and settings", () => {
+  assert.equal(JSON.parse(python("print(json.dumps(film.SESSION))").stdout), "session.json");
+  assert.match(workflow, /-Session \$\(if \(Test-Path film-windows\/session\.json\) \{ "film-windows\/session\.json" \} else \{ "" \}\)/);
+  const order = ["$settings = @{", "$settings[$name] = $scene.settings[$name]", '$_[0] -eq "setting" }) { $name, $json', "$seed = @{", "$seed[$name] = $scene[$name]", "WriteAllText($sessionFile"].map((part) => driver.indexOf(part));
+  assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), order.join());
+});
+
+test("the driver writes the whole scene, and a setting step wins over the scene's settings", { skip: noPwsh }, (t) => {
+  const file = join(scratch(t), "scene.json");
+  const scene = fixture("film-scene");
+  delete scene.windows[0].frame;
+  const windows = scene.windows.map((window, i) => ({ incognito: false, sidebarOpen: true, ...(i ? {} : { frame: [8, 8, 1008, 688] }), ...window }));
+  writeFileSync(file, JSON.stringify({ ...scene, settings: { ...scene.settings, peekModifier: "alt" } }));
+  const body = driver.slice(driver.indexOf("$settings = @{"), driver.indexOf("if (-not (Test-Path -LiteralPath $sessionFile))"));
+  const made = `$Session = '${file}'; $screen = @{ Width = 1024; Height = 768 }; $strip = 64; $steps = @(, @("setting", 'peekModifier "shift"')); ${body}; $seed | ConvertTo-Json -Depth 20 -Compress`;
+  const done = spawnSync("pwsh", ["-NoProfile", "-Command", made], { encoding: "utf8" });
+  const { settings, ...seed } = JSON.parse(done.stdout);
+  for (const [key, value] of Object.entries({ ...scene, windows })) if (key !== "settings") assert.deepEqual(seed[key], value, key);
+  assert.deepEqual([settings.peekModifier, settings.shareTabsAcrossWindows, settings.cliControl], ["shift", true, true]);
 });

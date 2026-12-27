@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 pub const ENCRYPTED_KINDS: [&str; 2] = ["passwords", "cookies"];
 
 pub type UnlockedKey = Option<crate::import_readers::chromium_secrets::Key>;
@@ -35,8 +38,9 @@ impl std::fmt::Debug for UnlockedKeys {
 }
 
 impl AppCoordinator {
-    pub(crate) fn take_unlocked_key(&self, browser: &str) -> UnlockedKey {
-        self.bridge.lock().unlocked.keys.remove(browser)
+    pub(crate) fn take_unlocked_key(&self, plan: &ImportPlan) -> UnlockedKey {
+        let key = self.bridge.lock().unlocked.keys.remove(&plan.source_id);
+        key.filter(|_| !plan.without_key)
     }
 
     pub(crate) fn forget_unlocked_keys(&self) {

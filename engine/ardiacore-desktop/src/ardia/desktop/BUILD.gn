@@ -34,6 +34,10 @@ source_set("policies") {
   public_deps = [ "//chrome/browser/ardia:quiet_time" ]
 }
 
+source_set("launch_links") {
+  sources = [ "ac_desktop_launch_links.h" ]
+}
+
 source_set("cores") {
   sources = [
     "ac_desktop_notifications_core.cc",

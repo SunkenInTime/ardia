@@ -1,10 +1,14 @@
 #include "ardia/linux/ac_linux_launch_urls.h"
 
+#include <algorithm>
+#include <iterator>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_launch_links.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_open_urls.h"
 #include "base/command_line.h"
@@ -60,13 +64,17 @@ bool TakeLinuxLaunchUrls(const base::CommandLine& command_line, const std::vecto
   launch.has_window = !process_startup && Sink().has_window && Sink().has_window.Run();
   const bool app_library = ardiacore::LinuxAppLibraryMode();
   if (app_library && process_startup) return false;
+  launch.app = app_library;
   for (const auto& [name, value] : command_line.GetSwitches()) {
     if (app_library && name == "no-startup-window") continue;
     launch.switches.push_back(name);
   }
-  for (const GURL& url : urls) {
-    if (!url.is_valid()) return false;
-    launch.urls.push_back(url.spec());
+  std::vector<std::string> read_as;
+  for (const GURL& url : urls) read_as.push_back(url.is_valid() ? url.spec() : std::string());
+  if (app_library) {
+    launch.urls = desktop_launch_links::InLaunchOrder(command_line.GetArgs(), read_as);
+  } else {
+    std::ranges::copy_if(read_as, std::back_inserter(launch.urls), [](const std::string& url) { return !url.empty(); });
   }
   auto activation = linux_open_urls::LinkActivation(
       command_line.GetSwitchValueNative(base::nix::kXdgActivationTokenSwitch),

@@ -18,3 +18,10 @@ test("Back and Forward in a WebKit tab count from the page shown, also after a S
   assert.deepEqual([...new Set(readers)].sort(), ["gate.rs::step", "lost_steps.rs::can_go_back", "lost_steps.rs::can_go_forward"],
     "WebKit's list can point at a page that never appeared: ask page::can_go_back, page::can_go_forward or entry_beside_shown");
 });
+
+test("a swipe or a page's own step in a WebKit tab is checked against the page shown before it may go (#18430)", () => {
+  const body = (file, name) => functionBody(maskLiterals(production(read(`crates/ardia-webkit/src/page/macos/${file}`))), name) ?? "";
+  assert.match(body("navigation.rs", "decide_navigation"), /\bstrays_from_shown\([^]*WKNavigationActionPolicy::Cancel[^]*\bqueue_delegate_step\([^]*\bnote_history_step\(/,
+    "decline a step counted from a page that never came, and go to the one beside the page shown");
+  assert.match(body("gate.rs", "step"), /\.aims_at\([^]*\bgoToBackForwardListItem\(/, "Ardia's own steps are already aimed, so they pass");
+});

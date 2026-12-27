@@ -158,7 +158,7 @@ chromium chromium-linux-background-clipboard.patch linux
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
 chromium chromium-desktop-hosted-closed-tabs.patch linux,win
-chromium chromium-desktop-app-move-no-new-tab.patch linux,win
+chromium chromium-desktop-app-move-no-new-tab.patch
 chromium chromium-linux-page-agent.patch linux,win
 chromium chromium-linux-page-prompts.patch linux,win
 chromium chromium-linux-navigation-hold-hook.patch linux,win

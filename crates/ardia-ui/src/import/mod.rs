@@ -1,11 +1,16 @@
 pub mod engine_offer;
 mod quiet;
+mod request;
 mod shortcuts;
+mod shortfall;
 pub mod steps;
 mod window_events;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
 pub use quiet::{QuietPart, quiet_note};
+use request::take_preferred_source;
+pub use request::{PreferredSource, drop_untaken_request, request_source};
+pub use shortfall::{CANCELLED, Shortfall, shortfall};
 
 use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
@@ -46,10 +51,11 @@ pub const BROWSER_ROW: f32 = 52.0;
 pub const AVATAR: f32 = 28.0;
 pub const LOADING_TOP: f32 = 80.0;
 pub const CHOOSE_TITLE: &str = "Import from Another Browser";
-pub const CHOOSE_SUBTITLE: &str = "Import once and stay in your flow. Your tabs, passwords, bookmarks and history come with you, and you stay signed in.";
-pub const PROFILES_TITLE: &str = "Unlock your data for import";
-pub const PROFILES_SUBTITLE: &str = "Select the profiles you want to import.";
-pub const PROFILES_NOTE: &str = "Customize which profiles to bring over to Ardia. The first goes into your selected profile; the others become new profiles.";
+pub const PROFILES_TITLE: &str = "Choose profiles to import";
+pub const INCOMPLETE_TITLE: &str = "Import incomplete";
+pub const INCOMPLETE_SUBTITLE: &str = "Some of your data didn't come over.";
+pub const PROFILES_NOTE: &str =
+    "The first goes into your selected Ardia profile; each other one becomes a new profile.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -87,6 +93,7 @@ pub struct ImportWindowView {
     pub(crate) done_ready: bool,
     pub(crate) safari_cookies: bool,
     pub(crate) unlocking: bool,
+    pub(crate) unlock_asked: Option<String>,
     pub(crate) plan_source: Option<String>,
     pub(crate) preferred: Option<PreferredSource>,
     pub(crate) first_setup: bool,
@@ -142,6 +149,7 @@ impl ImportWindowView {
             done_ready: false,
             safari_cookies: true,
             unlocking: false,
+            unlock_asked: None,
             plan_source: None,
             preferred: None,
             first_setup: first_setup_open(cx),
@@ -155,9 +163,7 @@ impl ImportWindowView {
         view.take_browsers();
         cx.set_global(ImportWindowOpen(true));
         cx.on_release(|view: &mut ImportWindowView, cx| {
-            let running = matches!(view.stage, Stage::Started { .. })
-                && !view.progress.as_ref().is_some_and(|p| p.finished);
-            if running {
+            if view.running() {
                 view.host.import_command(crate::host::ImportCommand::Cancel);
             }
             view.host
@@ -170,13 +176,11 @@ impl ImportWindowView {
             view.first_setup = cx.global::<FirstSetupOpen>().0;
         })
         .detach();
-        cx.observe_global_in::<PreferredSource>(window, |view, _, cx| {
-            if view.stage != Stage::Choosing {
-                return;
-            }
+        cx.observe_global_in::<PreferredSource>(window, |view, window, cx| {
             let Some(wanted) = take_preferred_source(cx) else {
                 return;
             };
+            view.handle_command("import:again", window, cx);
             view.preferred = Some(wanted);
             view.follow_request();
             cx.notify();
@@ -194,6 +198,11 @@ impl ImportWindowView {
 
     pub fn stage(&self) -> &Stage {
         &self.stage
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.stage, Stage::Started { .. })
+            && !self.progress.as_ref().is_some_and(|p| p.finished)
     }
 
     fn waits_for_access(&self) -> bool {
@@ -319,13 +328,14 @@ impl ImportWindowView {
             cx.notify();
             return;
         }
-        let finished = self.progress.as_ref().is_some_and(|p| p.finished);
-        if finished && !self.done_pending {
+        let finished = |view: &Self| Some(view.progress.as_ref().filter(|p| p.finished)?.run);
+        let run = finished(self);
+        if run.is_some() && !self.done_pending {
             self.done_pending = true;
             cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(DONE_DELAY).await;
                 let _ = view.update(cx, |view, cx| {
-                    view.done_ready = true;
+                    view.done_ready |= finished(view) == run;
                     cx.notify();
                 });
             })
@@ -408,13 +418,21 @@ impl ImportWindowView {
             return;
         }
         self.unlocking = true;
+        self.unlock_asked = Some(browser.id.clone());
         self.stage = Stage::Unlock { error: None };
         let answer = self.host.unlock_import(browser.id.clone(), browser.name);
         cx.spawn_in(window, async move |view, cx| {
             let outcome = answer.await.unwrap_or_else(|_| Err("cancelled".into()));
             let _ = view.update(cx, |view, cx| {
                 view.unlocking = false;
-                if !matches!(view.stage, Stage::Unlock { .. }) {
+                let asked = view.unlock_asked.take();
+                cx.notify();
+                if !matches!(view.stage, Stage::Unlock { .. })
+                    || asked.is_none()
+                    || asked.as_ref() != view.chosen().map(|b| &b.id)
+                {
+                    view.host
+                        .import_command(crate::host::ImportCommand::ForgetKeys);
                     return;
                 }
                 match outcome {
@@ -425,7 +443,6 @@ impl ImportWindowView {
                     }
                     Err(error) => view.stage = Stage::Unlock { error: Some(error) },
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -442,6 +459,7 @@ impl ImportWindowView {
             after_run,
         };
         self.target_menu = false;
+        (self.done_pending, self.done_ready) = (false, false);
         self.host
             .import_command(crate::host::ImportCommand::Run(Box::new(plan)));
         self.refresh_progress();
@@ -498,6 +516,7 @@ impl ImportWindowView {
             return;
         }
         if !matches!(self.stage, Stage::Unlock { .. }) && self.needs_unlock(&browser) {
+            self.unlock_asked = None;
             self.stage = Stage::Unlock { error: None };
             return;
         }
@@ -685,8 +704,7 @@ impl ImportWindowView {
                 "import:again" => {
                     self.stage = Stage::Choosing;
                     self.progress = None;
-                    self.done_pending = false;
-                    self.done_ready = false;
+                    (self.done_pending, self.done_ready) = (false, false);
                 }
                 "import:cancel" => {
                     if matches!(self.stage, Stage::Started { .. }) && !self.done_ready {
@@ -800,27 +818,6 @@ impl gpui::Global for FirstSetupOpen {}
 
 pub fn first_setup_open(cx: &gpui::App) -> bool {
     cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreferredSource {
-    pub id: String,
-    pub name: String,
-}
-
-impl gpui::Global for PreferredSource {}
-
-pub fn request_source(browser_id: &str, name: &str, cx: &mut App) {
-    cx.set_global(PreferredSource {
-        id: browser_id.to_owned(),
-        name: name.to_owned(),
-    });
-}
-
-fn take_preferred_source(cx: &mut App) -> Option<PreferredSource> {
-    let wanted = cx.try_global::<PreferredSource>().cloned()?;
-    cx.remove_global::<PreferredSource>();
-    Some(wanted)
 }
 
 pub fn starting_source<'a>(
@@ -950,7 +947,7 @@ fn choose_body(view: &ImportWindowView) -> gpui::AnyElement {
     div()
         .child(title_block(
             CHOOSE_TITLE.to_owned(),
-            Some(CHOOSE_SUBTITLE),
+            Some(crate::platform_copy::IMPORT_CHOOSE_SUBTITLE),
             false,
             &p,
         ))
@@ -1242,17 +1239,10 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
     div()
         .child(title_block(
             PROFILES_TITLE.to_owned(),
-            Some(PROFILES_SUBTITLE),
+            Some(PROFILES_NOTE),
             false,
             &p,
         ))
-        .child(
-            div()
-                .mb(px(space::ML))
-                .text_size(px(TypeSize::Small.points()))
-                .text_color(p.text_secondary)
-                .child(PROFILES_NOTE),
-        )
         .child(crate::primitives::list::group(
             &p,
             browser.profiles.iter().map(|profile| {
@@ -1305,7 +1295,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         )
         .child(
             div().debug_selector(|| "import-target".into()).child(
-                PopUp::raw("import-target", current, &p)
+                PopUp::raw("import-target", "Import into", current, &p)
                     .min_width(popover_width::COMPACT_TRIGGER)
                     .on_click(pop_up_menu::opener(
                         &view.host,
@@ -1370,19 +1360,17 @@ pub fn plural(n: usize, word: &str) -> String {
 }
 
 pub fn summary(progress: &ImportProgress) -> Vec<String> {
-    let counted = |key: &str, word: &str| {
+    let done = |key: &str| {
         progress
             .stage(key)
-            .filter(|stage| stage.state != StageState::Waiting && stage.done > 0)
-            .map(|stage| plural(stage.done, word))
+            .filter(|stage| !matches!(stage.state, StageState::Waiting | StageState::Failed(_)))
+            .map_or(0, |stage| stage.done)
     };
-    let autofill = progress.stage("autofill").map_or(0, |stage| stage.done);
+    let counted =
+        |key: &str, word: &str| Some(done(key)).filter(|n| *n > 0).map(|n| plural(n, word));
+    let autofill = done("autofill");
     let addresses = progress.addresses.min(autofill);
-    let cards = autofill - addresses
-        + progress
-            .stage("cards")
-            .filter(|stage| stage.state != StageState::Waiting)
-            .map_or(0, |stage| stage.done);
+    let cards = autofill - addresses + done("cards");
     [
         counted("bookmarks", "bookmark"),
         counted("history", "history item"),
@@ -1400,21 +1388,14 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
         }),
         (cards > 0).then(|| plural(cards, "card")),
         counted("tabs", "tab"),
+        counted("pinnedTabs", "pinned tab"),
+        counted("favorites", "favorite"),
         counted("linkRules", "Air Traffic Control rule"),
         counted("archive", "archived tab"),
     ]
     .into_iter()
     .flatten()
     .collect()
-}
-
-pub fn failures(progress: &ImportProgress) -> Vec<String> {
-    progress
-        .stages
-        .iter()
-        .filter(|stage| matches!(stage.state, StageState::Failed(_)))
-        .map(|stage| format!("{} import failed", kind_look(&stage.key).0))
-        .collect()
 }
 
 fn window_fill(dark: bool) -> gpui::Hsla {
@@ -1437,7 +1418,7 @@ pub(crate) fn title_block(
             TextRole::Display
                 .apply(div())
                 .debug_selector(|| "import-title".into())
-                .child(SharedString::from(title)),
+                .child(crate::i18n::text(&title)),
         )
         .when_some(subtitle, |this, subtitle| {
             this.child(
@@ -1453,7 +1434,7 @@ pub(crate) fn title_block(
                             .min_w_0()
                             .text_size(px(TypeSize::Body.points()))
                             .text_color(p.text_secondary)
-                            .child(SharedString::from(subtitle.to_owned())),
+                            .child(crate::i18n::text(subtitle)),
                     ),
             )
         })
@@ -1625,16 +1606,12 @@ fn done_body(
     p: &crate::look::Palette,
 ) -> gpui::AnyElement {
     let summary = summary(progress);
-    let failed = failures(progress);
+    let Shortfall { failed, note } = shortfall(progress).unwrap_or_default();
     if !failed.is_empty() {
         return div()
             .child(title_block(
-                if summary.is_empty() {
-                    "Import failed".to_owned()
-                } else {
-                    "Partially imported".to_owned()
-                },
-                Some("Only some of your data imported. Please try again!"),
+                INCOMPLETE_TITLE.to_owned(),
+                Some(INCOMPLETE_SUBTITLE),
                 false,
                 p,
             ))
@@ -1661,14 +1638,14 @@ fn done_body(
                 )
             })
             .children(engine_block(view, progress, true, p))
-            .when(!progress.notes.is_empty(), |this| {
+            .when_some(note, |this, note| {
                 this.child(
                     div()
                         .debug_selector(|| "import-notes".into())
                         .mt(px(space::ML))
                         .text_size(px(TypeSize::Caption.points()))
                         .text_color(p.text_secondary)
-                        .child(progress.notes.join(" ")),
+                        .child(note),
                 )
             })
             .child(
@@ -1676,9 +1653,7 @@ fn done_body(
                     .mt(px(space::L))
                     .text_size(px(TypeSize::Small.points()))
                     .text_color(p.text_tertiary)
-                    .child(crate::i18n::t(
-                        "You can retry the import later from the app menu.",
-                    )),
+                    .child(crate::i18n::t(crate::platform_copy::IMPORT_AGAIN_LATER)),
             )
             .into_any_element();
     }
@@ -1714,7 +1689,7 @@ fn done_body(
                 }),
         )
         .children(engine_block(view, progress, false, p))
-        .when(!progress.notes.is_empty(), |this| {
+        .when_some(note, |this, note| {
             this.child(
                 div()
                     .debug_selector(|| "import-notes".into())
@@ -1722,7 +1697,7 @@ fn done_body(
                     .text_size(px(TypeSize::Caption.points()))
                     .text_color(p.text_secondary)
                     .text_center()
-                    .child(progress.notes.join(" ")),
+                    .child(note),
             )
         })
         .when_some(progress.extensions.as_ref(), |this, listing| {
@@ -1771,7 +1746,8 @@ impl Render for ImportWindowView {
             .filter(|progress| progress.finished && self.showing_done());
         let failed = done
             .as_ref()
-            .is_some_and(|progress| !failures(progress).is_empty());
+            .and_then(shortfall)
+            .is_some_and(|short| !short.failed.is_empty());
         let footer: Vec<gpui::AnyElement> = match (&self.stage, &done) {
             (Stage::Choosing, _) => {
                 let ready = self
@@ -1975,12 +1951,44 @@ mod tests {
         progress.stages[1].state = StageState::Failed("Not available yet".into());
         assert_eq!(summary(&progress), vec!["1 bookmark".to_owned()]);
         assert_eq!(
-            failures(&progress),
-            vec!["History import failed".to_owned()]
+            shortfall(&progress).expect("a failure").failed,
+            ["History import failed"]
         );
         progress.stages[0].done = 12;
         assert_eq!(summary(&progress), vec!["12 bookmarks".to_owned()]);
         assert_eq!(kind_look("tabs").0, "Tabs");
+    }
+
+    #[test]
+    fn a_kind_of_data_is_never_listed_as_both_failed_and_imported() {
+        for key in KIND_ORDER.into_iter().chain(["cards", "spaces"]) {
+            for done in [0, 3] {
+                for addresses in 0..=done {
+                    for failed in [false, true] {
+                        let mut stage = ImportStage::new(key, key);
+                        stage.done = done;
+                        stage.state = if failed {
+                            StageState::Failed("disk full".into())
+                        } else {
+                            StageState::Done
+                        };
+                        let mut progress = ImportProgress::new(1, "Chrome", vec![stage]);
+                        progress.addresses = addresses;
+                        let lines = shortfall(&progress).unwrap_or_default().failed;
+                        assert_eq!(lines.len(), usize::from(failed), "{key}");
+                        let part = done > 0 && key != "extensions";
+                        let listed = part && !failed && key != "spaces";
+                        assert_eq!(!summary(&progress).is_empty(), listed, "{key}");
+                        assert!(
+                            lines
+                                .iter()
+                                .all(|l| l.ends_with("only part was imported") == part),
+                            "{lines:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -2000,11 +2008,11 @@ mod tests {
         progress.stages[1].done = 5;
         assert_eq!(
             summary(&progress),
-            vec![
-                "5 history items".to_owned(),
-                "2 addresses".to_owned(),
-                "1 card".to_owned()
-            ]
+            vec!["2 addresses".to_owned(), "1 card".to_owned()]
+        );
+        assert_eq!(
+            shortfall(&progress).expect("a failure").failed,
+            ["History: only part was imported"]
         );
         progress.search_engine = Some(crate::host_data::EngineNotice {
             name: "DuckDuckGo".into(),

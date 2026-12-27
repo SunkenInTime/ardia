@@ -90,6 +90,9 @@ struct PageTitleCommitTests {
     tab.makeLive()
     defer { withExtendedLifetime((model, session)) { tab.discard() } }
     let view = try #require(tab.webView)
+    let window = try PageWindow()
+    defer { window.close() }
+    try window.show(tab)
     try await steps(runtime, tab, view) { runtime.tabsSnapshot().tabs.filter { $0.id == id }.flatMap { [$0.url, $0.title] } }
     await runtime.close()
   }

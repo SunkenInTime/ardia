@@ -670,6 +670,30 @@ fn auto_hide_and_tab_layout_settings_manage_window_overrides() {
 }
 
 #[test]
+fn choosing_auto_hide_for_every_window_brings_back_the_ones_that_differ() {
+    for (default, chosen) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut e = Env::new();
+        e.set("autoHideTabs", default);
+        let first = e.win.clone();
+        let second = e.w.open();
+        let gone = e.w.open();
+        e.w.open_tab(&gone, "a.com");
+        e.toggle_sidebar(&first);
+        e.toggle_sidebar(&gone);
+        e.close_win(&gone);
+        e.act(Action::SetAutoHideTabs { hides: chosen });
+        assert_eq!(e.s().settings.auto_hide_tabs, chosen);
+        for window in [&first, &second] {
+            assert_eq!(e.s().windows[window].auto_hide_tabs, None);
+            assert_eq!(e.s().auto_hides_tabs(window.as_str()), chosen);
+        }
+        let closed = e.s().closed.windows.last().expect("the closed window");
+        assert_eq!(closed.window.auto_hide_tabs, None);
+        e.check();
+    }
+}
+
+#[test]
 fn global_setting_writes_clear_overrides_of_closed_windows() {
     let reopen_after = |ov: fn(&mut Env, &WindowId), global: fn(&mut Env)| {
         let mut e = Env::new();

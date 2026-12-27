@@ -660,24 +660,24 @@ fn a_web_app_link_checks_what_is_in_front_when_the_window_comes_forward(
     );
     app.open_home_window_now(None);
     let window = app.store().snapshot().window_order[0].clone();
-    let effect = crate::ShellEffect::FocusWindowBehindWebApp {
+    let effect = || crate::ShellEffect::FocusWindowBehindWebApp {
         window: window.clone(),
     };
     let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
     bridge.set_behind_an_engine_window(true);
-    cx.update(|cx| shell.apply(effect.clone(), cx));
+    cx.update(|cx| shell.apply(effect(), cx));
     assert_eq!(shell.pending_focus, None, "no window to bring forward yet");
 
     let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
     let other: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
-    app.register_gpui_window(window, browser);
+    app.register_gpui_window(window.clone(), browser);
     other
         .update(cx, |_, window, _| window.activate_window())
         .unwrap();
     for (behind, expected) in [(false, other), (true, browser)] {
         bridge.set_behind_an_engine_window(behind);
         cx.update(|cx| {
-            shell.apply(effect.clone(), cx);
+            shell.apply(effect(), cx);
             assert_eq!(cx.active_window(), Some(expected), "behind: {behind}");
         });
     }
@@ -735,6 +735,56 @@ fn external_settings_links_only_activate_the_window_when_requested(cx: &mut gpui
         });
         assert_eq!(cx.app_activations().len(), usize::from(activates));
     }
+}
+
+#[gpui::test]
+fn an_import_window_that_cant_open_ends_the_request_it_was_opened_for(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use ardia_ui::host::UtilityWindowKind::Import;
+    use ardia_ui::import::{ImportWindowOpen, ImportWindowView, PreferredSource, request_source};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let app = crate::AppCoordinator::new(
+        Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("import-refused"),
+        )),
+        Arc::new(ardia_engine::MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
+    let told = Rc::new(Cell::new(0));
+    let count = Rc::clone(&told);
+    let _told = cx.update(|cx| {
+        cx.observe_global::<ImportWindowOpen>(move |cx| {
+            if !cx.global::<ImportWindowOpen>().0 {
+                count.set(count.get() + 1);
+            }
+        })
+    });
+    let mut ask = |refused, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| request_source("chrome", "Google Chrome", cx));
+        cx.simulate_refused_windows(refused);
+        cx.update(|cx| shell.apply(crate::ShellEffect::OpenUtility(Import), cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.try_global::<PreferredSource>().is_none()));
+        (told.replace(0), cx.windows().len())
+    };
+    assert_eq!(ask(2, cx), (1, 0), "no window at all");
+    assert_eq!(ask(1, cx), (1, 1), "a placeholder");
+    assert_eq!(ask(0, cx), (1, 1), "the placeholder again");
+    let placeholder = cx.windows()[0];
+    placeholder
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(ask(0, cx), (0, 1), "the import window takes the request");
+    assert!(cx.windows()[0].downcast::<ImportWindowView>().is_some());
+    assert_eq!(ask(0, cx), (0, 1), "and the next one");
 }
 
 #[gpui::test]

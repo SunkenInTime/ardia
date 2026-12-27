@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{AppCoordinator, QuitAttempt, ShellEffect};
+use crate::system_quit::OnSaved;
 use extras::quit_limits;
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
@@ -290,18 +291,38 @@ impl AppCoordinator {
     }
 
     fn answer_saved_quit(&self, id: u64) {
-        let Some(engine_attempt) = self.system_quit.lock().saved(id) else {
-            ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
-            log::info!("the session was saved for a quit that had already ended");
-            return;
+        let newest = self.newest_repeat_of_the_saved_quit();
+        let step = self.system_quit.lock().saved(id, newest.as_ref());
+        let ended = match step {
+            OnSaved::Answer(attempt) if self.answer_engine_quit(true, &attempt) => return,
+            OnSaved::Answer(_) => self.system_quit.lock().answer_refused(),
+            OnSaved::Cancelled(ended) => ended,
+            OnSaved::AlreadyOver => {
+                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+                log::info!("the session was saved for a quit that had already ended");
+                return;
+            }
         };
-        if !self.engine_quit_is_open(&engine_attempt)
-            || !self.answer_engine_quit(true, &engine_attempt)
-        {
-            let ended = self.system_quit.lock().answer_refused();
-            self.take_quit_attempt(|_| true);
-            self.apply_quit_end(ended);
-        }
+        self.take_quit_attempt(|_| true);
+        self.apply_quit_end(ended);
+    }
+
+    fn saves_for_a_system_quit(&self) -> bool {
+        matches!(
+            &*self.system_quit.lock(),
+            crate::system_quit::SystemQuit::Saving { .. }
+        )
+    }
+
+    fn newest_repeat_of_the_saved_quit(&self) -> Option<crate::system_quit::EngineAttempt> {
+        let saving = self.system_quit.lock().attempt().cloned()?;
+        let Some(engine) = self.engine() else {
+            return Some(saving);
+        };
+        let newest = engine
+            .events()
+            .open_quit_repeating(saving.arg().as_deref())?;
+        crate::system_quit::EngineAttempt::from_arg(newest.as_deref())
     }
 
     fn mark_quit_handed(&self, id: u64) {
@@ -453,7 +474,17 @@ impl AppCoordinator {
         let Some(attempt) = crate::system_quit::EngineAttempt::from_arg(attempt) else {
             return;
         };
-        let ended = self.system_quit.lock().unanswered(&attempt);
+        let none_is_open = self
+            .engine()
+            .is_some_and(|engine| engine.events().open_quit().is_none());
+        let ended = {
+            let mut quit = self.system_quit.lock();
+            if none_is_open && quit.is_held() {
+                quit.cancelled()
+            } else {
+                quit.unanswered(&attempt)
+            }
+        };
         self.apply_quit_end(ended);
     }
 
@@ -481,7 +512,11 @@ impl AppCoordinator {
         if events.engine_shutting_down() {
             self.engine_will_shut_down();
         }
-        let open = self.engine_quit_open();
+        let open = if self.saves_for_a_system_quit() {
+            self.newest_repeat_of_the_saved_quit()
+        } else {
+            self.engine_quit_open()
+        };
         let ended = self.system_quit.lock().engine_holds(open.as_ref());
         if ended != crate::system_quit::Ended::default() {
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
@@ -507,6 +542,10 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("a system quit request arrived after that quit had already ended");
             return;
+        }
+        if self.saves_for_a_system_quit() && self.newest_repeat_of_the_saved_quit().is_none() {
+            let ended = self.system_quit.lock().cancelled();
+            self.apply_quit_end(ended);
         }
         let step = self.system_quit.lock().requested(attempt.clone());
         match step {
