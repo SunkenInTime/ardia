@@ -381,6 +381,14 @@ pub fn focus_fullscreen_window(_: &TabId, _: Option<NativeWindowHandle>, _: Opti
     false
 }
 
+pub const HAS_STORES: bool = false;
+
+pub fn remove_stores(profiles: Vec<String>) -> futures::channel::oneshot::Receiver<Vec<String>> {
+    let (done, left) = futures::channel::oneshot::channel();
+    let _ = (profiles, done.send(Vec::new()));
+    left
+}
+
 pub fn clear_browsing_data(
     profile: &str,
     history: bool,

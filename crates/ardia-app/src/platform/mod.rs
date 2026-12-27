@@ -23,7 +23,6 @@ mod backend;
 pub(crate) mod boot;
 #[path = "../import_run/platform/browser.rs"]
 pub(crate) mod browser_import;
-#[cfg(not(windows))]
 #[path = "../system_probe/browser.rs"]
 pub(crate) mod browser_settings;
 #[cfg(test)]

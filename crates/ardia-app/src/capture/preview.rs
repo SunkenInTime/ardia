@@ -92,6 +92,7 @@ pub(crate) fn cut_out(picture: &RenderImage, area: CaptureArea) -> Option<Captur
         width,
         height,
         png: png_of(&pixels, width, height)?,
+        copied: false,
     })
 }
 
@@ -108,6 +109,45 @@ pub(crate) fn cut_png(picture: &Arc<RenderImage>, area: CaptureArea) -> Reply<Ca
     if let Err(problem) = started {
         log::debug!("the capture wasn't cut out: {problem}");
     }
+    reply
+}
+
+pub(crate) fn copy_capture(app: &AppCoordinator, png: Vec<u8>) -> Reply<CapturedImage> {
+    let reaches = PAGES.reaches_system_clipboard(app);
+    let wants_bitmap = PAGES.wants_bitmap(app);
+    let (made, picture) = Reply::channel();
+    let started =
+        crate::counted::thread_under("ardia-capture-copy", crate::counted::token(), move || {
+            let turn = wants_bitmap.then(super::full_page::BitmapTurn::wait);
+            made.send(Ok(super::full_page::with_bitmap(png, turn)));
+        });
+    if let Err(problem) = started {
+        log::debug!("the capture wasn't made ready to copy: {problem}");
+    }
+    let (answer, reply) = Reply::channel();
+    let me = app.weak();
+    app.spawn(async move {
+        let picture = picture.await;
+        let Some(me) = me.upgrade() else {
+            return;
+        };
+        let wanted = Arc::new(());
+        let copied = match picture {
+            Ok(picture) => {
+                super::copy_png_here(&me, picture, reaches, Arc::downgrade(&wanted)).await
+            }
+            Err(problem) => Err(problem),
+        };
+        drop(wanted);
+        answer.send(copied.and_then(|image| {
+            if reaches && !image.copied {
+                return Err(EngineError::bad_argument(
+                    "the clipboard refused the picture",
+                ));
+            }
+            Ok(image)
+        }));
+    });
     reply
 }
 
@@ -139,7 +179,12 @@ fn read_page(png: Vec<u8>) -> Option<Ready> {
         pixel.0.swap(0, 2);
     }
     Some(Ready {
-        image: Arc::new(CapturedImage { width, height, png }),
+        image: Arc::new(CapturedImage {
+            width,
+            height,
+            png,
+            copied: false,
+        }),
         picture: Arc::new(RenderImage::new([image::Frame::new(drawn)])),
     })
 }
@@ -266,9 +311,7 @@ impl AppCoordinator {
         let source = self.capture_source(&ended.tab);
         let image = Arc::unwrap_or_clone(ready.image);
         let delivered = match to {
-            CaptureTo::Clipboard => {
-                super::copy_png_here(self, image.png, PAGES.reaches_system_clipboard(self))
-            }
+            CaptureTo::Clipboard => copy_capture(self, image.png),
             CaptureTo::File => Reply::ok(image),
         };
         self.finish_capture(window, source, ended.consent, delivered, field, to);

@@ -393,7 +393,7 @@ pub fn resolve_self() -> ControlPeer {
         .clone()
 }
 
-pub(crate) fn own_executable() -> Option<String> {
+pub(crate) fn own_executable() -> Option<&'static std::path::Path> {
     None
 }
 

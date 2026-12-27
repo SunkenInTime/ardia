@@ -458,6 +458,10 @@ pub(crate) fn decoded(data: String, turn: Option<BitmapTurn>) -> Option<PagePict
         .decode_vec(&data, &mut png)
         .ok()?;
     drop(data);
+    Some(with_bitmap(png, turn))
+}
+
+pub(crate) fn with_bitmap(png: Vec<u8>, turn: Option<BitmapTurn>) -> PagePicture {
     let bitmap = turn.and_then(|turn| {
         let bytes = bitmap_file(&png)
             .inspect_err(|error| log::warn!("the capture is copied without a bitmap: {error}"))
@@ -465,7 +469,7 @@ pub(crate) fn decoded(data: String, turn: Option<BitmapTurn>) -> Option<PagePict
         let image = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bytes);
         Some(PageBitmap { image, turn })
     });
-    Some(PagePicture { png, bitmap })
+    PagePicture { png, bitmap }
 }
 
 pub(super) fn room_for(size: usize) -> anyhow::Result<Vec<u8>> {

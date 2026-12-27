@@ -275,7 +275,7 @@ impl AppCoordinator {
 
     pub(crate) fn webkit_menu_asked(&self, listed: &Tab, mut ask: MenuAsk) {
         let state = self.store().snapshot();
-        let engine = state.default_search_engine();
+        let engine = state.default_search_engine(&listed.profile_id);
         ask.target.search_engine = engine.name;
         ask.target.search_engine_id = engine.id;
         ask.target.can_go_back |= listed.live.can_go_back;

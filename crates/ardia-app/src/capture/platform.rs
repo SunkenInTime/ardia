@@ -10,7 +10,7 @@ use base64::Engine as _;
 use gpui::RenderImage;
 use serde_json::{Value, json};
 
-use crate::capture::preview::cut_png;
+use crate::capture::preview::{copy_capture, cut_png};
 use crate::capture::{PageCapture, PagePicture, copy_png_here, desktop_copy_reaches_clipboard};
 use crate::coordinator::AppCoordinator;
 
@@ -118,7 +118,7 @@ impl PageCapture for AppCopies {
         app.spawn(async move {
             let image = match (cut.await, me.upgrade()) {
                 (Ok(image), Some(me)) if to == CaptureTo::Clipboard => {
-                    copy_png_here(&me, image.png, PAGES.reaches_system_clipboard(&me)).await
+                    copy_capture(&me, image.png).await
                 }
                 (image, _) => image,
             };
