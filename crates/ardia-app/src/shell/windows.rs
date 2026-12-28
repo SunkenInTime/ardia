@@ -22,7 +22,20 @@ impl ShellBackend for Shell {
     }
 
     fn install_controls(_: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {}
-    fn observe_browser(&self, _: &WindowId, _: WindowKind, _: AnyWindowHandle, _: &mut App) {}
+    fn observe_browser(&self, _: &WindowId, _: WindowKind, handle: AnyWindowHandle, cx: &mut App) {
+        let Some(browser) = handle.downcast::<ardia_ui::BrowserWindowView>() else {
+            return;
+        };
+        let app = Arc::downgrade(&self.coordinator);
+        let _ = browser.update(cx, |_, window, cx| {
+            cx.observe_window_visibility(window, move |_, _, _, _| {
+                if let Some(app) = app.upgrade() {
+                    app.ask_to_reconsider_pop_outs();
+                }
+            })
+            .detach();
+        });
+    }
     fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn restore_minimized(_: &mut Window) {}
     fn activate_app(_: &mut App) {}
