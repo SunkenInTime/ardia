@@ -126,6 +126,7 @@ impl WindowsWindowInner {
             // So, let's eagerly activate the window.
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_NCACTIVATE => crate::fast::active_frame::frame_activated(handle, wparam),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(handle, wparam, lparam),
@@ -430,6 +431,7 @@ impl WindowsWindowInner {
         release_a11y(&self.state.a11y, handle);
         self.state.window_icon.forget_taskbar(handle);
         self.native_views.detach_all(handle);
+        crate::fast::active_frame::follow_owned_windows(handle, false);
         crate::fast::teardown::on_destroy(&self.state.fast_teardown, handle);
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog

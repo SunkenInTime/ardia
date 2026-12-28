@@ -7,6 +7,7 @@
 //! forwarding a call to it. The logic itself is written here, one file per
 //! topic.
 
+pub(crate) mod active_frame;
 pub(crate) mod app_borrow;
 pub(crate) mod atlas_pool;
 pub(crate) mod backdrop;
