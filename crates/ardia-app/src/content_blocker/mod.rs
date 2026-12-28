@@ -2132,6 +2132,31 @@ mod tests {
     }
 
     #[test]
+    fn the_first_windows_blocker_is_asked_for_before_that_window_opens() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let store = Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("early-blocker"),
+        ));
+        let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+        app.set_content_blocker_extension(Some("blocker-fixture".into()));
+        app.show_windows_before_tabs();
+        app.start();
+        let default = engine.default_profile().unwrap();
+        assert!(
+            engine.calls().iter().any(|call| matches!(
+                call,
+                MockCall::Profile(id, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. })
+                    if *id == default
+            )),
+            "the blocker waits for the window: {:?}",
+            engine.calls()
+        );
+    }
+
+    #[test]
     fn a_profile_whose_load_ends_after_the_default_settled_still_inherits_its_settings() {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
         use ardia_state::{BrowserState, BrowserStore, ids::IdGen};

@@ -1940,6 +1940,19 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn start_blocker_before_windows(&self) {
+        if !self.engine().is_some_and(|engine| engine.is_started()) {
+            return;
+        }
+        let state = self.shown_state();
+        let profile = primary_browser_window(&state)
+            .and_then(|window| state.window(window.as_str()).map(|w| w.profile_id.clone()))
+            .filter(|profile| !profile.is_incognito());
+        if let Some(profile) = profile {
+            self.resolve_profile(&profile);
+        }
+    }
+
     pub(crate) fn resolve_profile(&self, profile: &ProfileId) -> Option<EngineProfileId> {
         let state = self.store().snapshot();
         if !profile.is_incognito() {
