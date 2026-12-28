@@ -2142,6 +2142,13 @@ mod tests {
         ));
         let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
         app.set_content_blocker_extension(Some("blocker-fixture".into()));
+        app.dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://first.example/".into()),
+            frame: None,
+        })
+        .unwrap();
         app.start_blocker_before_windows();
         assert!(!app.is_started());
         assert!(app.bridge.lock().gpui_requested.is_empty());
