@@ -1,0 +1,147 @@
+use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use state::WindowId;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::System::Threading::{
+    INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, RegisterWaitForSingleObject, UnregisterWait,
+    WT_EXECUTEONLYONCE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+
+use crate::coordinator::AppCoordinator;
+use crate::gpu_access::GpuReading;
+
+pub(crate) type Hardware = i32;
+
+struct Watched {
+    stopped: AtomicBool,
+    exited: Box<dyn Fn() + Send + Sync>,
+}
+
+unsafe extern "system" fn process_exited(context: *mut c_void, _: bool) {
+    let watched = unsafe { Arc::from_raw(context.cast::<Watched>().cast_const()) };
+    if !watched.stopped.load(Ordering::Acquire) {
+        (watched.exited)();
+    }
+}
+
+pub(crate) fn hardware(pid: i32, reading: GpuReading) -> Option<Hardware> {
+    (!reading.fell_back()).then_some(pid)
+}
+
+pub(crate) struct ExitWatch {
+    watched: Arc<Watched>,
+    process: isize,
+    wait: isize,
+}
+
+impl ExitWatch {
+    pub(crate) fn new(pid: Hardware, exited: impl Fn() + Send + Sync + 'static) -> Self {
+        let watched = Arc::new(Watched {
+            stopped: AtomicBool::new(false),
+            exited: Box::new(exited),
+        });
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid as u32) };
+        let mut wait: HANDLE = std::ptr::null_mut();
+        if process.is_null() {
+            let gone = watched.clone();
+            let told = crate::counted::thread_under(
+                "ardia-graphics-exit",
+                crate::counted::token(),
+                move || (gone.exited)(),
+            );
+            if let Err(problem) = told {
+                log::warn!("the end of the graphics process wasn't followed up: {problem}");
+            }
+        } else {
+            let context = Arc::into_raw(watched.clone());
+            let watching = unsafe {
+                RegisterWaitForSingleObject(
+                    &raw mut wait,
+                    process,
+                    Some(process_exited),
+                    context.cast(),
+                    INFINITE,
+                    WT_EXECUTEONLYONCE,
+                )
+            } != 0;
+            if !watching {
+                drop(unsafe { Arc::from_raw(context) });
+                log::warn!(
+                    "the graphics process can't be watched: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+        }
+        Self {
+            watched,
+            process: process as isize,
+            wait: wait as isize,
+        }
+    }
+}
+
+impl Drop for ExitWatch {
+    fn drop(&mut self) {
+        self.watched.stopped.store(true, Ordering::Release);
+        unsafe {
+            if self.wait != 0 {
+                UnregisterWait(self.wait as HANDLE);
+            }
+            if self.process != 0 {
+                CloseHandle(self.process as HANDLE);
+            }
+        }
+    }
+}
+
+pub(crate) fn in_sight(app: &AppCoordinator, window: &WindowId) -> bool {
+    crate::platform::host_window::native_handle(app, window).is_some_and(|handle| unsafe {
+        IsWindowVisible(handle.as_ptr()) != 0 && IsIconic(handle.as_ptr()) == 0
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn waiting_child() -> std::process::Child {
+        Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p wait="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_graphics_process_that_ends_wakes_the_check_once() {
+        let mut child = waiting_child();
+        let (ended, seen) = mpsc::channel();
+        let watch = ExitWatch::new(child.id() as i32, move || ended.send(()).unwrap());
+        assert!(seen.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        seen.recv_timeout(Duration::from_secs(10)).unwrap();
+        drop(watch);
+        assert!(seen.recv_timeout(Duration::from_millis(50)).is_err());
+    }
+
+    #[test]
+    fn a_dropped_watch_stays_silent() {
+        let mut child = waiting_child();
+        let (ended, seen) = mpsc::channel();
+        drop(ExitWatch::new(child.id() as i32, move || {
+            let _ = ended.send(());
+        }));
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+}

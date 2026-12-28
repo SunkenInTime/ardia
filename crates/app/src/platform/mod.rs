@@ -33,6 +33,7 @@ pub(crate) mod bundle_icon;
 pub(crate) mod calendar;
 #[path = "../capture/platform.rs"]
 pub(crate) mod capture;
+#[cfg(not(windows))]
 #[path = "../child_cpu/stub.rs"]
 pub(crate) mod child_cpu_stub;
 #[path = "../close_warnings/platform.rs"]
@@ -61,7 +62,8 @@ pub(crate) mod full_screen_menu_bar;
 mod gesture_dispatch;
 #[path = "../global_hotkey/shortcut.rs"]
 mod global_shortcut;
-#[path = "../gpu_access/platform.rs"]
+#[cfg_attr(windows, path = "../gpu_access/windows.rs")]
+#[cfg_attr(not(windows), path = "../gpu_access/platform.rs")]
 pub(crate) mod gpu_access;
 #[path = "../host_window/gpui.rs"]
 pub(crate) mod gpui_window;
