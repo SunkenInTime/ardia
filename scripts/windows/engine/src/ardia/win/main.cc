@@ -351,8 +351,18 @@ void DecideTestGate(base::CommandLine* command_line) {
   }
 }
 
+bool ChromiumOpensWebApp(const base::CommandLine& command_line) {
+  return !IsBackgroundLaunch() &&
+         (command_line.HasSwitch(switches::kAppId) ||
+          command_line.HasSwitch(switches::kUninstallAppId));
+}
+
 void AddLaunchSwitches(base::CommandLine* command_line) {
-  command_line->AppendSwitch(switches::kNoStartupWindow);
+  if (ChromiumOpensWebApp(*command_line)) {
+    command_line->RemoveSwitch(switches::kNoStartupWindow);
+  } else {
+    command_line->AppendSwitch(switches::kNoStartupWindow);
+  }
   command_line->AppendSwitch(switches::kNoFirstRun);
   command_line->AppendSwitch(switches::kNoDefaultBrowserCheck);
   command_line->AppendSwitch(switches::kHideCrashRestoreBubble);
@@ -1017,6 +1027,9 @@ bool KeepsWindowWithoutTabs(const BrowserWindowInterface* browser) {
 bool Relaunched(const base::CommandLine& command_line,
                 const base::FilePath& cur_dir) {
   ClearExiting();
+  if (ChromiumOpensWebApp(command_line)) {
+    return false;
+  }
   std::vector<std::string> arguments;
   std::vector<std::string> read_as;
   for (const base::CommandLine::StringType& argument :

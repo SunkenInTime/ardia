@@ -1,0 +1,24 @@
+--- a/chrome/chrome_proxy/chrome_proxy_main_win.cc
++++ b/chrome/chrome_proxy/chrome_proxy_main_win.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
++#include "base/files/file_util.h"
+ #include "base/logging.h"
+ #include "base/logging/logging_settings.h"
+ #include "base/path_service.h"
+@@ -50,7 +51,12 @@
+ 
+   base::FilePath chrome_dir;
+   CHECK(base::PathService::Get(base::DIR_EXE, &chrome_dir));
+-  base::CommandLine chrome_command_line(chrome_dir.Append(kChromeExecutable));
++  // Ardia: its launcher has another name than Chromium's.
++  base::FilePath browser = chrome_dir.Append(FILE_PATH_LITERAL("Ardia.exe"));
++  if (!base::PathExists(browser)) {
++    browser = chrome_dir.Append(kChromeExecutable);
++  }
++  base::CommandLine chrome_command_line(browser);
+ 
+   // Forward all command line arguments.
+   const std::vector<std::wstring>& argv =
