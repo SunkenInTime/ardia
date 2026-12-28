@@ -390,10 +390,12 @@ impl WindowsWindowInner {
             WM_POINTERDOWN => vec![self.fingers.lands(pointer, at, now)],
             _ if canceled => self.fingers.lost(pointer).into_iter().collect(),
             WM_POINTERUPDATE => self.fingers.moves(pointer, at).into_iter().collect(),
-            _ => self.fingers.lifts(pointer, now),
+            _ => self.fingers.lifts(pointer, at, now),
         };
         for input in inputs {
-            self.dispatch_input(input);
+            if self.dispatch_input(input) && message == WM_POINTERDOWN {
+                self.fingers.taken(pointer);
+            }
         }
         Some(0)
     }

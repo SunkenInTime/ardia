@@ -11124,6 +11124,7 @@ impl Window {
         }
         if event.phase == crate::TouchPhase::Started {
             self.schedule_long_press_timer(cx);
+            self.default_prevented |= self.touch_gestures.pending_long_press(now).is_none();
         } else if self.touch_gestures.pending_long_press(now).is_none() {
             self.long_press_timer.take();
         }
@@ -17080,6 +17081,39 @@ mod tests {
         dispatch_touch(window, cx, TouchId(1), TouchPhase::Moved, 2.);
 
         assert_eq!(phases.borrow().as_slice(), [TouchPhase::Started]);
+    }
+
+    #[gpui::test]
+    fn a_touch_that_stops_a_fling_reports_that_it_is_taken(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| LongPressListener {
+            phases: Default::default(),
+            response: LongPressResponse::PreventDefault,
+        });
+        let taken = |cx: &mut TestAppContext, id, phase, y: f32| {
+            window
+                .update(cx, |_, window, cx| {
+                    let touch = TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position: point(px(10.), px(y)),
+                        ..Default::default()
+                    };
+                    window
+                        .dispatch_event(PlatformInput::Touch(touch), cx)
+                        .default_prevented
+                })
+                .unwrap()
+        };
+        assert!(!taken(cx, 1, TouchPhase::Started, 0.), "a first touch");
+        for step in 1..6 {
+            cx.executor().advance_clock(Duration::from_millis(8));
+            taken(cx, 1, TouchPhase::Moved, step as f32 * 30.);
+        }
+        taken(cx, 1, TouchPhase::Ended, 150.);
+        cx.executor().advance_clock(Duration::from_millis(30));
+        assert!(taken(cx, 2, TouchPhase::Started, 90.), "it stops the fling");
+        taken(cx, 2, TouchPhase::Ended, 90.);
+        assert!(!taken(cx, 3, TouchPhase::Started, 90.), "a touch at rest");
     }
 
     #[gpui::test]

@@ -766,10 +766,12 @@ impl WindowsWindowInner {
         }
     }
 
-    pub(crate) fn dispatch_input(&self, input: PlatformInput) {
-        if let Some(mut callback) = self.state.callbacks.input.take() {
-            callback(input);
-            self.state.callbacks.input.set(Some(callback));
-        }
+    pub(crate) fn dispatch_input(&self, input: PlatformInput) -> bool {
+        let Some(mut callback) = self.state.callbacks.input.take() else {
+            return false;
+        };
+        let taken = callback(input).default_prevented;
+        self.state.callbacks.input.set(Some(callback));
+        taken
     }
 }
