@@ -1146,6 +1146,39 @@ impl PlatformWindow for WindowsWindow {
         }
     }
 
+    fn can_start_external_drag(&self) -> bool {
+        true
+    }
+
+    fn primary_mouse_button_held(&self) -> bool {
+        let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        unsafe { GetAsyncKeyState(i32::from(button.0)) < 0 }
+    }
+
+    fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
+        let Some(handed) = crate::external_drag::Handed::from_payload(payload) else {
+            return false;
+        };
+        let window = self.0.clone();
+        self.0
+            .executor
+            .spawn(async move {
+                unsafe { ReleaseCapture().log_err() };
+                handed.drag_from(window.hwnd).log_err();
+                let input = PlatformInput::FileDrop(FileDropEvent::Ended);
+                if let Some(mut func) = window.state.callbacks.input.take() {
+                    func(input);
+                    window.state.callbacks.input.set(Some(func));
+                }
+            })
+            .detach();
+        true
+    }
+
     fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
         if let Some(command) = titlebar_double_click_command(
             is_resizable,
