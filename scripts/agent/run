@@ -379,10 +379,8 @@ command_line=$(printf '%q ' "$@")
 command_line=${command_line% }
 
 gpui_checks_bundles() {
-  local rest="$1" part word skip steps
-  while [[ "$rest" == *gpui-checks.sh* ]]; do
-    rest=${rest#*gpui-checks.sh}
-    part=${rest%%[;&|$'\n']*}
+  local part word skip steps
+  while IFS= read -r part; do
     skip=0 steps=0
     for word in $part; do
       if ((skip == 1)); then skip=0; continue; fi
@@ -394,9 +392,11 @@ gpui_checks_bundles() {
       esac
     done
     if ((steps == 0)); then return 0; fi
-  done
+  done < <(LC_ALL=C awk '{ while (at = index($0, "gpui-checks.sh")) { $0 = substr($0, at + 14); part = $0; sub(/[;&|].*/, "", part); print part } }' <<<"$1")
   return 1
 }
+
+words_of() { LC_ALL=C tr "\"';()&|" '[ *]' <<<"$1"; }
 
 why_a_mac() {
   set -f
@@ -412,9 +412,10 @@ why_a_mac() {
   if [[ "$text" =~ H4sI[a-z0-9+/]{40} || "$text" =~ (^|[^a-z0-9_])base64([^a-z0-9_]|$) ]]; then echo "the command carries an encoded script this can't read"; return; fi
   if [[ -n "$artifact" && $no_download == 0 && "$text" =~ $builds && ! "$text" =~ $explicit_target ]]; then echo "--artifact brings back a program built for this Mac"; return; fi
   if gpui_checks_bundles "$text"; then echo "gpui-checks.sh builds the app bundle"; return; fi
-  local queue=(${text//[\"\'\;\(\)\&\|]/ }) seen=" " i=0
+  local queue=($(words_of "$text")) seen=" " i=0
   while ((i < ${#queue[@]} && i < 400)); do
-    word=${queue[$i]#./}
+    word=${queue[$i]}
+    [[ "$word" != ./* ]] || word=${word:2}
     i=$((i + 1))
     case "$word" in *gpui-checks.sh | scripts/ci/*.py | scripts/ci/*.mjs | scripts/ci/*.cjs | scripts/ci/core-smoke.sh | scripts/ci/free-disk.sh | scripts/lint-* | scripts/parity-* | *.test.*) continue ;; esac
     [[ "$seen" != *" $word "* && -f "$word" && $(wc -c <"$word") -lt 262144 ]] && LC_ALL=C grep -Iq . "$word" || continue
@@ -443,7 +444,7 @@ names_a_rust_build() {
   local builds='(^|[^A-Za-z0-9_.-])(cargo|rustc|gpui-checks\.sh|build-gpui[a-z-]*\.sh|build-xcframework\.sh|film-flow|film-macos-app)([^A-Za-z0-9_.-]|$)'
   set -f
   if [[ "$text" =~ $builds ]]; then echo "${BASH_REMATCH[2]}"; return; fi
-  for word in ${text//[\"\'\;\(\)\&\|]/ }; do
+  for word in $(words_of "$text"); do
     if [[ ! -f "$word" || $(wc -c <"$word") -ge 262144 ]] || ! LC_ALL=C grep -Iq . "$word"; then continue; fi
     read -r first <"$word"
     [[ "$word" == *.sh || "$first" =~ $shell ]] || continue
@@ -456,9 +457,7 @@ if [[ $runner == macos-26 || $runner == macos-15 ]]; then
 fi
 
 tests_gpui_windows_alone() {
-  local text="$*" continued=$'\\\n' part
-  text=${text//"$continued"/ }
-  text=${text//[\"\']/ }
+  local part
   local tests='(^|[[:space:]/])cargo([[:space:]]+\+[^[:space:]]+)?[[:space:]]+(test|t|nextest)([[:space:]]|$)'
   local package_flag='(^|[[:space:]])(-p[[:space:]=]*|--package[[:space:]=]+)'
   local picks_windows="${package_flag}gpui_windows([[:space:]]|$)"
@@ -466,7 +465,7 @@ tests_gpui_windows_alone() {
   while IFS= read -r part; do
     [[ "$part" =~ $tests && "$part" =~ $picks_windows ]] || continue
     [[ "$part" =~ $brings_the_manifest || "$part" =~ (^|[[:space:]])--no-run([[:space:]]|$) ]] || return 0
-  done <<<"${text//[;&|()]/$'\n'}"
+  done < <(LC_ALL=C awk 'NR > 1 { if (sub(/\\$/, " ", held)) printf "%s", held; else print held } { held = $0 } END { print held }' <<<"$*" | LC_ALL=C tr "\"';&|()" '  \n\n\n\n\n')
   return 1
 }
 if [[ $runner == windows* ]] && tests_gpui_windows_alone "$@"; then

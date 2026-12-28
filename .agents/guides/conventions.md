@@ -127,6 +127,9 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
   (`readFileSync(… import.meta.url)`) splits and strips of `//` before printing, a Python module docstring the script uses
   as `__doc__`, and PowerShell comment-based help (`.SYNOPSIS`). Rust attributes (`#[…]`) aren't comments; Python
   docstrings and Rust `///` doc comments are.
+- **Shell scripts that run on a Mac** get bash 3.2. There, replacing or cutting text of any length with `${text//a/b}`,
+  `${text#./}` or `${text%%;*}` takes far longer as the text grows: 109 seconds for a 13,656 character command (#18750). Use
+  `tr` or `awk` for text without a known small size. Matching it with `=~` or `==` is fast.
 
 ## Names
 

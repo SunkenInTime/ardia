@@ -44,6 +44,7 @@ mod slots;
 mod snapshot_key;
 pub mod sort_tabs;
 pub mod split_rules;
+mod spoken_tab;
 pub mod strip_counts;
 pub mod strip_drag;
 pub mod strip_hover;

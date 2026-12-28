@@ -251,11 +251,14 @@ pub(super) fn decide_navigation(
         delegate.ivars().site_data_navigation.take();
     }
     let allow_now = !waits_for_rules(&url) || sent_by_browser(delegate, &url);
+    let reloads = unsafe { action.navigationType() } == WKNavigationType::Reload;
+    let stays = moves_within_page(&url, current.as_deref(), reloads, sends(action));
     let settle = settle_page_decision(
         PageDecision {
             web: Weak::from_retained(&web.retain()),
             preferences: preferences.retain(),
             profile,
+            loads: !steps && !stays,
             url,
             current,
             owner,
@@ -277,6 +280,7 @@ struct PageDecision {
     url: String,
     current: Option<String>,
     owner: Option<crate::site_gate::Owner>,
+    loads: bool,
     step: Option<Retained<WKNavigation>>,
 }
 
@@ -296,6 +300,7 @@ fn settle_page_decision(
             url,
             current,
             owner,
+            loads,
             step,
             ..
         } = decision;
@@ -305,6 +310,9 @@ fn settle_page_decision(
         let shown = web.clone();
         let decided: Box<dyn FnOnce()> = Box::new(move || {
             let proceed: crate::site_gate::Proceed = Box::new(move || {
+                if loads && let Some(delegate) = page_delegate(&shown) {
+                    delegate.track_stop(StoppedLoad::allowed);
+                }
                 answer.give(WKNavigationActionPolicy::Allow);
                 note_allowed(&shown, step.as_deref());
             });

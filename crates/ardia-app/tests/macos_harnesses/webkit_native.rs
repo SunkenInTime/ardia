@@ -2110,6 +2110,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                         == target.as_ref().map(Retained::as_ptr)
             };
             let before = event_count(&seen);
+            page::take_load_events_for_test();
             let came = arrives(path, &|| step(&tab, &web));
             let kept = came && wait(5, || on_target() && settled_on(path));
             pump(Duration::from_millis(200));
@@ -2138,9 +2139,15 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 reported,
             );
             if name == "Back" {
+                let (asked, events) = (requested(server, path), page::take_load_events_for_test());
+                if asked {
+                    eprintln!(
+                        "{name}: expected one step to the kept {path} and no request, saw a request after {events:?}"
+                    );
+                }
                 run.check(
                     "Back over a running load shows an uncached page without asking for it again",
-                    kept && !requested(server, path),
+                    kept && !asked,
                 );
                 run.check(
                     "Forward after that goes to the page that was left",
@@ -2161,6 +2168,115 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             std::thread::sleep(Duration::from_millis(50));
         };
         crate::common::wait_until(Duration::from_secs(20), slow_turn, asked)
+    }
+
+    fn a_history_step_ends_a_load_whose_start_ardia_has_not_heard_of(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        type Act = fn(&TabId, &str);
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-step-before-start");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let ready = opened && window.is_some() && wait(20, || settled_on("/strict"));
+        let arrives = |path: &str, go: &dyn Fn()| {
+            let before = page::document_count(&tab);
+            go();
+            wait(10, || {
+                page::document_count(&tab) > before && settled_on(path)
+            })
+        };
+        let other_site = format!("http://localhost:{}/pending", server.port);
+        let asked = || server.pending.lock().is_ok_and(|request| request.is_some());
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        let typed: Act = |tab, url| page::load(tab, url);
+        let followed: Act =
+            |tab, url| page::evaluate(tab, &format!("location.href = {url:?}"), Box::new(|_| {}));
+        let reloaded: Act = |tab, _| {
+            HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+            page::reload(tab, false);
+        };
+        let pages = ("/restored-held", "/theme");
+        for (name, open, forward, (first, second)) in [
+            ("Back over a typed address", typed, false, pages),
+            ("Forward over a typed address", typed, true, pages),
+            ("Back over a page's own link", followed, false, pages),
+            ("Forward over a page's own link", followed, true, pages),
+            (
+                "Back over a reload of an address with a fragment",
+                reloaded,
+                false,
+                ("/theme", "/restored-held#part"),
+            ),
+        ] {
+            let path = if forward { second } else { first };
+            let step = if forward {
+                page::go_forward
+            } else {
+                page::go_back
+            };
+            let (mut before_start, mut right) = (0, ready);
+            for _ in 0..12 {
+                right &= arrives(first, &|| page::load(&tab, &format!("{base}{first}")));
+                right &= arrives(second, &|| page::load(&tab, &format!("{base}{second}")));
+                if forward {
+                    right &= arrives(first, &|| page::go_back(&tab));
+                }
+                let web = page::web_of(&tab).expect("an open page");
+                let target = history_entry(&web, if forward { 1 } else { -1 });
+                forget_request();
+                page::take_load_events_for_test();
+                open(&tab, &other_site);
+                let sent = the_site_is_asked_before_ardia_hears_of_the_start(asked);
+                let started = page::load_started_for_test();
+                page::take_load_events_for_test();
+                if let Ok(mut requests) = server.requests.lock() {
+                    requests.remove(path);
+                }
+                let came = arrives(path, &|| step(&tab));
+                pump(Duration::from_millis(200));
+                HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+                let placed = target.is_some()
+                    && history_entry(&web, 0).as_ref().map(Retained::as_ptr)
+                        == target.as_ref().map(Retained::as_ptr);
+                let events = page::take_load_events_for_test();
+                let steps = events
+                    .iter()
+                    .filter(|event| event.starts_with("steps"))
+                    .count();
+                let again = requested(server, path);
+                right &= sent && came && placed && settled_on(path) && steps == 1 && !again;
+                if !right {
+                    eprintln!(
+                        "{name}: expected one step to the kept {path} and no request; saw sent={sent}, heard of the start={started}, came={came}, placed={placed}, requested={again}, {events:?}, {}",
+                        load_state(&tab)
+                    );
+                    break;
+                }
+                before_start += usize::from(!started);
+                if before_start == 3 {
+                    break;
+                }
+            }
+            if right && before_start < 3 {
+                eprintln!("{name}: the start came first in all but {before_start} of 12 rounds");
+            }
+            run.check(
+                &format!("{name} that the site knows of before Ardia steps once, to the kept page"),
+                right && before_start == 3,
+            );
+        }
+        forget_request();
+        page::close(&tab);
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
     }
 
     fn stops_between_question_and_start_end_the_load(
@@ -3699,6 +3815,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_history_step_over_a_running_load_keeps_its_place(base, server),
+        a_history_step_ends_a_load_whose_start_ardia_has_not_heard_of(base, server),
         a_history_step_shows_its_page_after_webkit_lost_the_copy_it_kept(base),
         a_lost_history_step_is_not_repeated_after_stop(base),
         after_stop_on_a_lost_step_back_and_forward_count_from_the_page_shown(base),

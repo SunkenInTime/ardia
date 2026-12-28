@@ -1902,6 +1902,8 @@ test("Back and Forward over a running load keep a WebKit tab's place in history 
   const page = (file) => maskLiterals(production(read(`crates/ardia-webkit/src/page/macos/${file}`)));
   const [gate, delegate, navigation] = ["gate.rs", "delegate.rs", "navigation.rs"].map(page);
   assert.match(functionBody(gate, "step"), /\bunshown\(\) \{\s*stop_load\([^]*\bgoBack\(\)/, "stop a load that hasn't shown before stepping");
+  assert.match(functionBody(navigation, "settle_page_decision"), /\bif loads\b[^{]*\{[^}]*\btrack_stop\(StoppedLoad::allowed\);\s*\}\s*answer\.give\(WKNavigationActionPolicy::Allow\)/,
+    "a load counts as running once it is allowed: the site can hear of it before Ardia hears of its start (#18718)");
   assert.match(delegate, /fn heading_for\([^{]*\{[^}]*\bhistory_step\b[^;]*\.heading_for\(/, "swipes and pages step without Ardia: WebKit names the entry");
   assert.match(functionBody(navigation, "decide_navigation"), /\bnote_history_step\(delegate, action\)/);
   assert.match(functionBody(delegate, "committed"), /\bcompare_with_history\([^]*\bself\.on_commit\([^]*\bfinish_history_step\(self\)/, "compare the page with the list before reporting its address, and repair the list after");
