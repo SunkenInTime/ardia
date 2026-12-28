@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
+            Input::{Ime::*, KeyboardAndMouse::*, Pointer::GetPointerType},
             WindowsAndMessaging::*,
         },
     },
@@ -191,6 +191,10 @@ impl WindowsWindowInner {
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                self.handle_finger_msg(handle, msg, wparam, lparam)
+            }
+            WM_POINTERCAPTURECHANGED => self.handle_finger_lost_msg(wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
             WM_GPUI_PAGE_POINTER => self.handle_page_pointer(wparam),
@@ -356,6 +360,48 @@ impl WindowsWindowInner {
         } else {
             None
         }
+    }
+
+    fn handle_finger_msg(
+        &self,
+        handle: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        let pointer = wparam.loword() as u32;
+        if message == WM_POINTERDOWN {
+            let mut kind = POINTER_INPUT_TYPE::default();
+            if unsafe { GetPointerType(pointer, &mut kind) }.is_err() || kind != PT_TOUCH {
+                return None;
+            }
+        } else if !self.fingers.follows(pointer) {
+            return None;
+        }
+        let mut at = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        unsafe { ScreenToClient(handle, &mut at).ok().log_err() };
+        let at = logical_point(at.x as f32, at.y as f32, self.state.scale_factor.get());
+        let now = std::time::Instant::now();
+        let canceled = wparam.hiword() as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
+        let inputs = match message {
+            WM_POINTERDOWN => vec![self.fingers.lands(pointer, at, now)],
+            WM_POINTERUPDATE => self.fingers.moves(pointer, at).into_iter().collect(),
+            _ if canceled => self.fingers.lost(pointer).into_iter().collect(),
+            _ => self.fingers.lifts(pointer, now),
+        };
+        for input in inputs {
+            self.dispatch_input(input);
+        }
+        Some(0)
+    }
+
+    fn handle_finger_lost_msg(&self, wparam: WPARAM) -> Option<isize> {
+        let input = self.fingers.lost(wparam.loword() as u32)?;
+        self.dispatch_input(input);
+        Some(0)
     }
 
     fn handle_paint_msg(&self, handle: HWND) -> Option<isize> {
