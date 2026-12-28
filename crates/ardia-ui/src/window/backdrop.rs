@@ -516,6 +516,7 @@ impl BackdropDriver {
             spec: self.shown.or(self.target)?,
             gradients: self.gradients_shown.unwrap_or(self.gradients),
             active: crate::window::looks_active(window),
+            over_material: crate::window::over_system_material(window),
         })
     }
 
@@ -776,6 +777,7 @@ mod gradient_tests {
                 spec: look.0,
                 gradients: look.1,
                 active: true,
+                over_material: false,
             }
             .color_at(at, WINDOW),
         )

@@ -515,6 +515,7 @@ pub(crate) fn theme_panel_fill(treatment: &ardia_theme::WindowTreatment) -> gpui
         spec: crate::primitives::theme_bridge::backdrop_spec(treatment, true),
         gradients: crate::primitives::theme_bridge::backdrop_gradients(treatment, size),
         active: true,
+        over_material: false,
     }
     .color_at([size[0] / 2.0, size[1] / 2.0], size)
     .into()

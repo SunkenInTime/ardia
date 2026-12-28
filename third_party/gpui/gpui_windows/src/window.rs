@@ -1076,11 +1076,15 @@ impl PlatformWindow for WindowsWindow {
             }
             WindowBackgroundAppearance::MicaBackdrop => {
                 // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, 2);
+                if !dwm_set_window_composition_attribute(hwnd, 2) {
+                    self.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                }
             }
             WindowBackgroundAppearance::MicaAltBackdrop => {
                 // DWMSBT_TABBEDWINDOW => MicaAlt
-                dwm_set_window_composition_attribute(hwnd, 4);
+                if !dwm_set_window_composition_attribute(hwnd, 4) {
+                    self.set_background_appearance(WindowBackgroundAppearance::Opaque);
+                }
             }
             WindowBackgroundAppearance::LiquidGlass => {
                 if !dwm_set_window_composition_attribute(hwnd, 2) {
