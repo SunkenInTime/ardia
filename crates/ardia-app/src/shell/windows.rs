@@ -168,6 +168,21 @@ impl Shell {
     }
 }
 
+fn reconsider_pop_outs_with<V: 'static>(
+    window: WindowHandle<V>,
+    app: Weak<AppCoordinator>,
+    cx: &mut App,
+) {
+    let _ = window.update(cx, |_, window, cx| {
+        cx.observe_window_visibility(window, move |_, _, _, _| {
+            if let Some(app) = app.upgrade() {
+                app.ask_to_reconsider_pop_outs();
+            }
+        })
+        .detach();
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,18 +213,4 @@ mod tests {
             [Some(LaunchWindow::New), Some(LaunchWindow::Private)]
         );
     }
-
-fn reconsider_pop_outs_with<V: 'static>(
-    window: WindowHandle<V>,
-    app: Weak<AppCoordinator>,
-    cx: &mut App,
-) {
-    let _ = window.update(cx, |_, window, cx| {
-        cx.observe_window_visibility(window, move |_, _, _, _| {
-            if let Some(app) = app.upgrade() {
-                app.ask_to_reconsider_pop_outs();
-            }
-        })
-        .detach();
-    });
 }
