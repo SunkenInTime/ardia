@@ -215,6 +215,9 @@ pub(crate) fn gpui_window_handle(window: &gpui::Window) -> ardia_platform::HostW
     ardia_platform::HostWindowHandle::from_raw(window.window_handle().window_id().as_u64() as usize)
 }
 
+#[cfg(windows)]
+pub(crate) use control_signals::when_locked as observe_screen_lock;
+#[cfg(not(windows))]
 pub(crate) fn observe_screen_lock(_locked: impl Fn() + 'static) {}
 
 #[cfg(unix)]
