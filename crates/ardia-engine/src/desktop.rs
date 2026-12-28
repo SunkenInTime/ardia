@@ -71,6 +71,8 @@ pub const MAX_DEVTOOLS_EVENT_BYTES: usize = 16 * 1024 * 1024 + 64 * 1024;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
+const PAGE_DRAG_LISTENERS: &str = include_str!("page_drag_listeners.js");
+const PAGE_DRAG_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
 const PROMPT_EVENTS: &[&str] = &[
     "permissionRequest",
     "extensionInstallPrompt",
@@ -3410,6 +3412,29 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn app_window_closed(&self, native: u64) {
         self.app_window_closed_now(native)
+    }
+
+    fn page_window_drag_hit(&self, tab: EngineTabId, _press: f64, code: &str) -> Reply<bool> {
+        use crate::wire_engine::{WireTarget::Tab, WireTransport, decode_devtools_result};
+        let expression = PAGE_DRAG_LISTENERS.replace("__HIT__", code.trim());
+        self.wire_async(
+            Tab(tab),
+            json!({
+                "op": "devToolsCall",
+                "method": "Runtime.evaluate",
+                "params": {
+                    "expression": expression,
+                    "includeCommandLineAPI": true,
+                    "returnByValue": true,
+                    "silent": true,
+                },
+                "timeoutSeconds": PAGE_DRAG_DEADLINE.as_secs_f64(),
+            }),
+            |answer| {
+                let answer = decode_devtools_result(answer, true)?;
+                Ok(answer.pointer("/result/value").and_then(Value::as_bool) == Some(true))
+            },
+        )
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {

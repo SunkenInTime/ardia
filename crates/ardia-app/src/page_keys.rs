@@ -18,6 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYUP,
 };
 
+mod header;
 mod snap;
 
 pub(crate) use snap::page_may_focus;
@@ -578,6 +579,10 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
+        if let Some(owner) = header::window_to_move(&seen) {
+            unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL) };
+            header::move_window(seen.hwnd, owner);
+        }
         match route(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
             Route::Leave => {}
             Route::Redirect(owner) => unsafe {

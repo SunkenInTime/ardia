@@ -95,7 +95,7 @@ impl PlatformCapabilities {
     }
 
     pub const fn drag_website_header(self) -> bool {
-        self.0.is_mac()
+        matches!(self.0, Platform::Mac | Platform::Windows)
     }
 
     pub const fn app_saves_frames(self) -> bool {
