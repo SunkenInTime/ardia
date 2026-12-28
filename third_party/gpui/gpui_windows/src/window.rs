@@ -1060,6 +1060,15 @@ impl PlatformWindow for WindowsWindow {
         let background_appearance = crate::fast::backdrop::drawn_appearance(background_appearance);
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;
+        crate::fast::active_frame::follow_owned_windows(
+            hwnd,
+            matches!(
+                background_appearance,
+                WindowBackgroundAppearance::MicaBackdrop
+                    | WindowBackgroundAppearance::MicaAltBackdrop
+                    | WindowBackgroundAppearance::LiquidGlass
+            ),
+        );
 
         // using Dwm APIs for Mica and MicaAlt backdrops.
         // others follow the set_window_composition_attribute approach
