@@ -186,7 +186,9 @@ fn main() {
 fn build_program_runner() {
     let named = |key: &str| env::var(key).unwrap_or_else(|_| panic!("cargo didn't set {key}"));
     let out = Path::new(&named("OUT_DIR")).join("program-runner.exe");
+    let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let built = Command::new(named("RUSTC"))
+        .args(flags.split('\u{1f}').filter(|flag| !flag.is_empty()))
         .args(["--edition", "2024", "--crate-type", "bin"])
         .args(["--target", &named("TARGET")])
         .args(["-C", "opt-level=s", "-C", "panic=abort", "-C", "lto=fat"])
