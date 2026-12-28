@@ -57,6 +57,16 @@ fn quoted_argument(arg: &str) -> String {
     quoted
 }
 
+impl super::RelaunchFlags {
+    pub(crate) fn command_line(&self) -> String {
+        self.0
+            .iter()
+            .map(|arg| quoted_argument(arg))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 pub fn reopen_waiter(
     system_root: &Path,
     exited: u64,
@@ -81,16 +91,7 @@ pub fn reopen_waiter(
         ])
         .env(REOPEN_AFTER_ENV, exited.to_string())
         .env(REOPEN_PROGRAM_ENV, &target.program)
-        .env(
-            REOPEN_ARGS_ENV,
-            target
-                .flags
-                .0
-                .iter()
-                .map(|arg| quoted_argument(arg))
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
+        .env(REOPEN_ARGS_ENV, target.flags.command_line())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

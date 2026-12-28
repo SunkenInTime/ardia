@@ -8,9 +8,10 @@ use crate::shell::{
     WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
 };
 
-fn reopen_after_windows_restarts() {
+fn reopen_after_windows_restarts(arguments: &str) {
     const FLAGS: REGISTER_APPLICATION_RESTART_FLAGS = RESTART_NO_CRASH | RESTART_NO_HANG;
-    let answer = unsafe { RegisterApplicationRestart(std::ptr::null(), FLAGS) };
+    let arguments: Vec<u16> = arguments.encode_utf16().chain([0]).collect();
+    let answer = unsafe { RegisterApplicationRestart(arguments.as_ptr(), FLAGS) };
     if answer < 0 {
         log::warn!("Windows won't reopen Ardia after it restarts: {answer:#x}");
     }
@@ -18,6 +19,10 @@ fn reopen_after_windows_restarts() {
 
 fn installed_instance(config: &crate::CoordinatorConfig) -> bool {
     !config.background && !config.scratch && !crate::system_probe::is_login_item_isolated()
+}
+
+fn started_private(config: &crate::CoordinatorConfig) -> bool {
+    config.launch_window == Some(crate::launch_open::LaunchWindow::Private)
 }
 
 impl ShellBackend for Shell {
@@ -39,8 +44,9 @@ impl ShellBackend for Shell {
     }
 
     fn install_controls(_: &mut App, _: ShellMode, coordinator: &Arc<AppCoordinator>) {
-        if installed_instance(coordinator.config()) {
-            reopen_after_windows_restarts();
+        let config = coordinator.config();
+        if installed_instance(config) && !started_private(config) {
+            reopen_after_windows_restarts(&config.relaunch_flags.command_line());
         }
     }
     fn observe_browser(&self, _: &WindowId, _: WindowKind, _: AnyWindowHandle, _: &mut App) {}
