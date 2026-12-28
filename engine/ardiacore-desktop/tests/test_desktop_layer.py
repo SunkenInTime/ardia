@@ -13,7 +13,7 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
-CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
+CHROMIUM_HEADERS = ('ac_desktop_app_links.h', 'ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
                     'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
                     'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',

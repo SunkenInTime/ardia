@@ -10,6 +10,7 @@
 
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_hooks.h"
+#include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
@@ -438,6 +439,15 @@ std::optional<base::Value> DispatchDesktopEngineOp(
     hooks.set_pip_close_pauses_video.Run(
         args.FindBool("pauses").value_or(false));
     return base::Value(OkDict());
+  }
+  if (op == "resolveExternalApp") {
+    ResolveDesktopExternalApp(StringArg(args, "requestId"),
+                              args.FindBool("open").value_or(false),
+                              args.FindBool("remember").value_or(false));
+    return base::Value(OkDict());
+  }
+  if (op == "testExternalLaunches") {
+    return base::Value(DesktopExternalLaunchesForTest());
   }
   if (op == "resolveExtensionInstall") {
     ResolveDesktopExtensionInstall(StringArg(args, "requestId"),
