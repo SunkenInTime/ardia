@@ -102,7 +102,9 @@ base::DictValue Describe(const std::string& id,
   return request;
 }
 
-void SendAsk(std::string id, DesktopProgram program) {
+void SendAsk(std::string id,
+             std::string chromium_name,
+             DesktopProgram program) {
   auto found = PendingAsks().find(id);
   if (found == PendingAsks().end()) {
     return;
@@ -111,10 +113,12 @@ void SendAsk(std::string id, DesktopProgram program) {
       StillAsked(found->second)
           ? DesktopTabObserver::FromWebContents(found->second.contents.get())
           : nullptr;
-  if (!Host().emit || !observer || observer->key().empty() ||
-      program.name.empty()) {
+  if (!Host().emit || !observer || observer->key().empty()) {
     PendingAsks().erase(found);
     return;
+  }
+  if (program.name.empty()) {
+    program.name = std::move(chromium_name);
   }
   base::DictValue event;
   event.Set("event", "externalApp");
@@ -176,7 +180,7 @@ bool AskApp(const GURL& url,
        base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
       base::BindOnce(Host().lookup, std::string(url.scheme()),
                      base::UTF16ToUTF8(program_name)),
-      base::BindOnce(&SendAsk, id));
+      base::BindOnce(&SendAsk, id, base::UTF16ToUTF8(program_name)));
   return true;
 }
 
