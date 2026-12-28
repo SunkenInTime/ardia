@@ -15,6 +15,7 @@ pub mod file_id;
 pub mod fs_modes;
 pub mod listing;
 pub mod opened_file;
+pub mod placing;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 #[cfg(unix)]
