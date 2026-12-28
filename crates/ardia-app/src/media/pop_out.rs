@@ -26,9 +26,14 @@ enum Step {
 pub(crate) struct PopOuts {
     in_sight: HashSet<TabId>,
     opened: HashMap<TabId, Opened>,
+    app_in_front: Option<bool>,
 }
 
 impl PopOuts {
+    fn front_changed(&mut self, in_front: bool) -> bool {
+        self.app_in_front.replace(in_front) != Some(in_front)
+    }
+
     fn step(&mut self, tab: &TabId, seen: bool, wanted: bool, open: bool) -> Step {
         if seen {
             self.in_sight.insert(tab.clone());
@@ -73,6 +78,12 @@ fn blocked_on_site(settings: &serde_json::Value) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn note_front_for_pop_outs(&self, in_front: bool) {
+        if APP_DECIDES_POP_OUTS && self.bridge.lock().media.pop_outs.front_changed(in_front) {
+            self.post(Self::reconsider_pop_outs);
+        }
+    }
+
     fn window_in_sight(&self, window: &WindowId) -> bool {
         crate::host_window::backend::geometry(self, window)
             .is_none_or(|geometry| geometry.is_visible() && !geometry.is_miniaturized())
@@ -208,6 +219,13 @@ mod tests {
         pops.step(&tab, true, true, true);
         assert_eq!(pops.step(&tab, false, true, true), Step::Nothing);
         assert_eq!(pops.step(&tab, true, true, true), Step::Nothing);
+    }
+
+    #[test]
+    fn only_a_change_of_the_program_in_front_asks_again() {
+        let mut pops = PopOuts::default();
+        let asked = [true, true, false, false, true].map(|front| pops.front_changed(front));
+        assert_eq!(asked, [true, false, true, false, true]);
     }
 
     #[test]

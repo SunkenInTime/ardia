@@ -121,7 +121,7 @@ impl Shell {
     pub(super) fn note_app_active(coordinator: &AppCoordinator, active: bool, in_front: bool) {
         crate::calendar::note_app_active(coordinator, active);
         crate::control_signals::note_app_active(active);
-        coordinator.post(AppCoordinator::reconsider_pop_outs);
+        coordinator.note_front_for_pop_outs(active);
         crate::global_hotkey::note_app_active(coordinator, in_front);
     }
 }
