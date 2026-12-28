@@ -5,7 +5,10 @@ use smallvec::SmallVec;
 use windows::{
     Win32::{
         Foundation::{E_ACCESSDENIED, PROPERTYKEY},
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
+        System::Com::{
+            CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+            CoUninitialize, StructuredStorage::PROPVARIANT,
+        },
         UI::{
             Controls::INFOTIPSIZE,
             Shell::{
@@ -220,6 +223,57 @@ fn create_shell_link(
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpListTask {
+    pub title: String,
+    pub description: String,
+    pub arguments: String,
+    pub icon: Option<PathBuf>,
+}
+
+pub fn set_jump_list_tasks(app_id: &str, tasks: &[JumpListTask]) -> anyhow::Result<()> {
+    let _apartment = Apartment::enter()?;
+    unsafe {
+        let list: ICustomDestinationList =
+            CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        list.SetAppID(&HSTRING::from(app_id))?;
+        let mut slots = 0;
+        let _removed: IObjectArray = list.BeginList(&mut slots)?;
+        let links: IObjectCollection =
+            CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+        for task in tasks {
+            links.AddObject(&create_shell_link(
+                HSTRING::from(task.arguments.as_str()),
+                HSTRING::from(task.description.as_str()),
+                task.icon
+                    .as_ref()
+                    .map(|icon| HSTRING::from(icon.as_os_str())),
+                &task.title,
+            )?)?;
+        }
+        if !tasks.is_empty() {
+            list.AddUserTasks(&links)?;
+        }
+        list.CommitList()?;
+    }
+    Ok(())
+}
+
+struct Apartment;
+
+impl Apartment {
+    fn enter() -> anyhow::Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::RefCell, ffi::c_void, rc::Rc};
@@ -361,5 +415,37 @@ mod tests {
         let (result, accepted) = fill_fake_list(E_FAIL, smallvec![r"C:\code".into()]);
         assert!(result.is_err());
         assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    fn delete_list(app_id: &str) {
+        let _apartment = Apartment::enter().unwrap();
+        unsafe {
+            let list: ICustomDestinationList =
+                CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER).unwrap();
+            list.DeleteList(&HSTRING::from(app_id)).unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_takes_a_list_of_tasks_and_an_empty_one() {
+        let app_id = format!("Ardia.JumpListTest.{}", std::process::id());
+        let outcome = std::thread::spawn({
+            let app_id = app_id.clone();
+            move || {
+                let task = JumpListTask {
+                    title: "New Window".into(),
+                    description: "Open a new window".into(),
+                    arguments: "--new-window".into(),
+                    icon: None,
+                };
+                let full = set_jump_list_tasks(&app_id, &[task]).map_err(|e| e.to_string());
+                let empty = set_jump_list_tasks(&app_id, &[]).map_err(|e| e.to_string());
+                delete_list(&app_id);
+                (full, empty)
+            }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(outcome, (Ok(()), Ok(())));
     }
 }
