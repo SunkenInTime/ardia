@@ -35,6 +35,7 @@ pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
 pub mod ntp_reveal;
+mod open_window;
 pub mod opening_display;
 pub mod overlay_layers;
 pub mod overlay_stage;

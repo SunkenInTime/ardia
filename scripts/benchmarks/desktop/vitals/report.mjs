@@ -13,6 +13,14 @@ const pillars = {
 };
 const units = { droppedFrames: "frames", idleCpuPct: "%", idleWakeupsPerSec: "/s", powerMw: "mW", speedometer31: "score" };
 
+export function useRssFor(samples, id) {
+  return samples.some((s) => s.memory?.[id]?.memorySource === "VmRSS" && s.memory[id].valid !== false);
+}
+
+export function comparableMemory(raw, useRSS) {
+  return useRSS && raw?.memorySource === "Pss" ? raw.rss : raw;
+}
+
 export function report(browsers, samples, options) {
   const names = Object.keys(browsers);
   const rows = [];
@@ -22,7 +30,7 @@ export function report(browsers, samples, options) {
     if ((id === "powerMw" && !options.power) || (id === "speedometer31" && !options.web)) continue;
     const memory = pillar === "Memory";
     const row = { pillar, id, unit: memory ? "MiB" : units[id] ?? "ms", lowerIsBetter: id !== "speedometer31", browsers: {} };
-    const useRSS = memory && samples.some((s) => s.memory?.[id]?.memorySource === "VmRSS" && s.memory[id].valid !== false);
+    const useRSS = memory && useRssFor(samples, id);
     if (useRSS) {
       row.memorySource = "VmRSS";
       warnings.push(`${id} uses VmRSS for all browsers because PSS was unavailable. Shared pages may be counted more than once.`);
@@ -39,7 +47,7 @@ export function report(browsers, samples, options) {
           continue;
         }
         const raw = s?.memory?.[id];
-        const m = useRSS && raw?.memorySource === "Pss" ? raw.rss : raw;
+        const m = comparableMemory(raw, useRSS);
         if (raw && !Number.isFinite(m?.totalMB)) {
           const missing = Object.keys(m?.kinds ?? {}).filter((k) => m.kinds[k] == null);
           warnings.push(`${name} round ${i + 1} · ${id} memory unavailable (${missing.join(", ") || "missing counters"})`);

@@ -1,8 +1,9 @@
 use ardia_engine::{
     Adoption, BrowserEngine, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId,
-    NewBrowserKind, OpenTab,
+    NewBrowserKind, OpenTab, Rect,
 };
 use ardia_state::WindowId;
+use ardia_state::model::Frame;
 use ardia_state::windows::WindowKind;
 use ardia_ui::{HostCommand, UiHost};
 
@@ -22,6 +23,31 @@ fn engine_made_window(h: &Harness, profile: EngineProfileId) -> (EngineWindowId,
         .cloned()
         .expect("Ardia adopts the engine's window");
     (made, window)
+}
+
+#[test]
+fn a_window_opens_at_the_frame_the_engine_was_asked_for() {
+    let h = Harness::new("engine-made-frame");
+    let opener = h.live(&h.open(&h.window(), "https://opener.example/"));
+    let profile = h.engine.tab_info(opener).unwrap().profile;
+    let partly_off_screen = Rect::new(-100.0, 210.0, 900.0, 700.0);
+    for asked in [Some(partly_off_screen), None] {
+        let made = h
+            .engine
+            .simulate_new_browser_at(profile, NewBrowserKind::Normal, asked)
+            .expect("the extension's window");
+        h.pump();
+        let state = h.state();
+        let window = state
+            .windows
+            .values()
+            .find(|w| h.app.engine_window(&w.id) == Some(made))
+            .expect("Ardia adopts the engine's window");
+        assert_eq!(
+            window.frame,
+            asked.map(|_| Frame::new(-100.0, 210.0, 900.0, 700.0))
+        );
+    }
 }
 
 #[test]

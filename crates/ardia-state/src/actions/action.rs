@@ -76,6 +76,9 @@ pub enum Action {
     ToggleSidebar {
         window: WindowId,
     },
+    SetAutoHideTabs {
+        hides: bool,
+    },
     SetSidebarPeeking {
         window: WindowId,
         peeking: bool,

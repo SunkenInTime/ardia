@@ -82,6 +82,7 @@ function lab(t) {
   mkdirSync(join(repo, "scripts/linux"));
   cpSync(script, join(repo, "scripts/agent/film-linux-app"));
   cpSync(join(root, "scripts/agent/deadline"), join(repo, "scripts/agent/deadline"));
+  cpSync(join(root, "scripts/lib/git-fetch"), join(repo, "scripts/lib/git-fetch"));
   const builder = `#!/bin/bash\nset -e\necho "$(cat source) $*" >> "${dir}/builds"\nenv | grep -E 'RUSTFLAGS|CARGO_PROFILE|CARGO_INCREMENTAL' | sort > "${dir}/env" || true\nmkdir -p "${dir}/target"\ncat source > "${dir}/target/built.so"\nif [ -e "${dir}/read" ]; then mkdir -p "${dir}/target/x86_64-unknown-linux-gnu/ci-package"; echo "${dir}/target/built.so: $(cat "${dir}/read")" > "${dir}/target/x86_64-unknown-linux-gnu/ci-package/libardia_app_host.d"; fi\necho "${dir}/target/built.so"\n`;
   writeFileSync(join(repo, "scripts/linux/build-gpui.sh"), builder, { mode: 0o755 });
   const commit = (source) => {
@@ -205,8 +206,9 @@ film.output = lambda *command: ("${SHA}" if command[0] == "git" else json.dumps(
 film.find = lambda sha: "7/kept"
 sys.argv = ["film-linux-app", "find", "--before", "main", "--engine", "9"]
 sys.exit(film.main())`);
-    assert.equal(ran.status === 0, ran.stdout !== "", "a refused engine prints nothing");
-    return ran.stdout || ran.stderr;
+    if (ran.status === 0) return ran.stdout;
+    assert.equal(ran.stdout, "--film-find-failed\n", "a refused engine stops scripts/agent/run");
+    return ran.stderr;
   };
   assert.equal(found(), "--download 7/kept --download 9/engine-dev-linux-x64\n");
   const byHand = /isn't an Engine CI run that someone started by hand on a branch/;
@@ -267,17 +269,17 @@ test("the after side gets the engine only when it is whole and built from this c
   assert.equal(films.built().length, builds, "a refused engine stops the film before anything compiles");
 });
 
-test("only the Linux tool takes an engine, and only where it is used", () => {
+test("an engine is taken only where it is used", () => {
   const refuses = (tool, ...args) => spawnSync("python3", ["-I", "-B", join(root, "scripts/agent", tool), ...args, "--engine", "9"], { encoding: "utf8", timeout: 60_000 }).stderr;
   assert.match(refuses("film-linux-app", "before", "--before", SHA, "--out", "x"), /unrecognized arguments: --engine/);
-  assert.match(refuses("film-macos-app", "after", "--out", "x"), /unrecognized arguments: --engine/);
+  assert.match(refuses("film-macos-app", "before", "--before", SHA, "--out", "x"), /unrecognized arguments: --engine/);
 });
 
 test("the engine's name and workflow are the ones Engine CI uses", () => {
   const path = answer("print(json.dumps(film.ENGINE_WORKFLOW))");
   const uploads = Object.values(YAML.parse(readFileSync(join(root, path), "utf8")).jobs).flatMap(({ steps = [] }) => steps).filter((one) => one.uses?.startsWith("actions/upload-artifact@"));
   const byHand = uploads.find((one) => one.with.name === "engine-dev-${{ matrix.platform }}");
-  assert.equal(answer("print(json.dumps(film.ENGINE))"), "engine-dev-linux-x64");
+  assert.equal(answer("print(json.dumps(film.APP.engine_artifact))"), "engine-dev-linux-x64");
   assert.match(byHand.if, /github\.event_name == 'workflow_dispatch'/);
   assert.equal(byHand.with["retention-days"], 3);
 });

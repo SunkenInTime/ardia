@@ -66,24 +66,24 @@ export async function noBrowserProcess(look) {
   await mainProcessesOnceThereAre(0, look);
 }
 
-export async function verifyLogoutSaves({ dataDir, url, openTab, main, exited, noneLeft, results, kill = process.kill.bind(process), limitMs = 60_000 }) {
+export async function verifyLogoutSaves({ dataDir, url, openTab, main, exited, noneLeft, results, kill = process.kill.bind(process), limitMs = 60_000, now = Date.now, wait = tick }) {
   const session = join(dataDir, "session.json");
   const browser = await main();
   let last;
   for (let turn = 1; turn <= TABS_AT_MOST; turn += 1) {
     last = `${url}/${turn}/`;
     await openTab(last);
-    await tick(CHANGE_TO_LOGOUT_MS);
+    await wait(CHANGE_TO_LOGOUT_MS);
     if (!read(session).includes(last)) break;
   }
   const unsaved = !read(session).includes(last);
-  const asked = Date.now();
+  const asked = now();
   kill(browser, "SIGTERM");
   while (!exited()) {
-    if (Date.now() - asked > limitMs) throw new Error(`logout: Ardia still runs ${limitMs} ms after SIGTERM`);
-    await tick(20);
+    if (now() - asked > limitMs) throw new Error(`logout: Ardia still runs ${limitMs} ms after SIGTERM`);
+    await wait(20);
   }
-  const took = Date.now() - asked;
+  const took = now() - asked;
   await noneLeft();
   if (!read(session).includes(last)) throw new Error(`logout: ${last}, opened ${CHANGE_TO_LOGOUT_MS} ms before SIGTERM, isn't in session.json; Ardia ended ${took} ms after it. Chromium may answer the signal before Ardia's own handler does (crates/ardia-app/src/hosted_desktop/session_end.rs)`);
   const telemetry = join(dataDir, "telemetry.json");

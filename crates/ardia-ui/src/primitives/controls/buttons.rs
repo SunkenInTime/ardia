@@ -1633,7 +1633,7 @@ fn key_parts(mut chord: &str) -> Vec<&str> {
             keys.push(modifier);
             chord = rest;
         } else if let Some((modifier, rest)) = chord.split_once('+')
-            && matches!(modifier, "Ctrl" | "Super" | "Alt" | "Win" | "Shift")
+            && matches!(modifier, "Fn" | "Ctrl" | "Super" | "Alt" | "Win" | "Shift")
             && !rest.is_empty()
         {
             keys.push(modifier);
@@ -1657,6 +1657,8 @@ impl RenderOnce for KeyCap {
         };
         div()
             .flex()
+            .flex_none()
+            .flex_wrap()
             .items_center()
             .justify_end()
             .gap(px(space::XS * scale))
@@ -1984,6 +1986,7 @@ mod tests {
         assert_eq!(key_parts("⌘Space"), ["⌘", "Space"]);
         assert_eq!(key_parts("⌘+"), ["⌘", "+"]);
         assert_eq!(key_parts("Ctrl+Shift++"), ["Ctrl", "Shift", "+"]);
+        assert_eq!(key_parts("Fn+Win+F5"), ["Fn", "Win", "F5"]);
         assert_eq!(key_parts("Mouse 4"), ["Mouse 4"]);
     }
 

@@ -138,6 +138,9 @@ or calls a script other than its reviewed entry point.
 - the row's SHA-256 equals the one in the archive's `<asset>.published.json` and GitHub's own digest of the archive, and
   that file names the row's key and asset.
 
+The branch is one `github-actions[bot]` commit on `main`, which passes the CLA check. Don't rebase, re-author or push to
+it: the PR may be someone else's, and the branch cleanup only recognizes the bot's own commit.
+
 Anything else fails the `Land tables / verify` check, which turns the Land gate red, and adds no label. That includes
 rows carried over from another key (the fourth field) and a pin that rolls back, which a person moves to a branch
 with another name and lands as usual. If GitHub couldn't be read, re-run the job.

@@ -12,7 +12,7 @@ SERIES = REPO / 'engine/patches/series'
 FIXTURE = Path(__file__).resolve().parent / 'fixtures/restored-form-state'
 FORMS = Path('third_party/blink/renderer/core/html/forms')
 COMPILER = shutil.which('clang++') or shutil.which('g++')
-LAYOUTS = ['one', 'same-names', 'form-and-field', 'locked-and-off', 'late-elements']
+LAYOUTS = ['one', 'same-names', 'form-and-field', 'locked-and-off', 'late-elements', 'boxes']
 
 
 class RestoredFormStateTests(unittest.TestCase):
@@ -21,8 +21,7 @@ class RestoredFormStateTests(unittest.TestCase):
             root = Path(directory)
             shutil.copytree(FIXTURE, root, dirs_exist_ok=True)
             if patched:
-                applied = subprocess.run(['git', 'apply', '--whitespace=nowarn', f'--include={FORMS}/form_controller.*',
-                                          str(PATCH)], cwd=root,
+                applied = subprocess.run(['git', 'apply', '-C2', '--whitespace=nowarn', str(PATCH)], cwd=root,
                                          capture_output=True, text=True, timeout=30)
                 self.assertEqual(applied.returncode, 0, applied.stderr)
             for source in ('form_controller.cc', 'form_controller.h'):
@@ -31,8 +30,9 @@ class RestoredFormStateTests(unittest.TestCase):
                     if not header.exists():
                         header.parent.mkdir(parents=True, exist_ok=True)
                         header.write_text('#include "stand_ins.h"\n')
-            built = subprocess.run([COMPILER, '-std=c++20', '-O1', *(['-DPATCHED'] if patched else []), '-I', str(root), '-o', str(root / 'walk'),
-                                    str(root / 'driver.cc'), str(root / FORMS / 'form_controller.cc')],
+            sources = [root / 'driver.cc', *(root / FORMS / name for name in
+                                             ('form_controller.cc', 'html_input_element.cc', 'listed_element.cc'))]
+            built = subprocess.run([COMPILER, '-std=c++20', '-O1', '-I', str(root), '-o', str(root / 'walk'), *map(str, sources)],
                                    capture_output=True, text=True, timeout=300)
             self.assertEqual(built.returncode, 0, built.stderr[:4000])
             ran = subprocess.run([str(root / 'walk')], capture_output=True, text=True, timeout=300)
@@ -43,13 +43,14 @@ class RestoredFormStateTests(unittest.TestCase):
     def test_a_tab_closed_at_any_moment_reopens_with_what_its_fields_last_held(self):
         output = self.walk(patched=True)
         results = {name: tuple(map(int, counts)) for name, *counts
-                   in re.findall(r'^(\S+) states=(\d+) wrong=(\d+) late=(\d+)$', output, re.M)}
+                   in re.findall(r'^(\S+) states=(\d+) wrong=(\d+) late=(\d+) extra=(\d+)$', output, re.M)}
         self.assertEqual(list(results), LAYOUTS, output)
-        for name, (states, wrong, late) in results.items():
+        for name, (states, wrong, late, extra) in results.items():
             with self.subTest(layout=name):
                 self.assertGreater(states, 10)
                 self.assertEqual(wrong, 0, output)
                 self.assertEqual(late, 0, output)
+                self.assertEqual(extra, 0, output)
         self.assertIn('reports 1 2 3 fresh 0\n', output)
         self.assertIn('error-page 1 1\n', output)
         self.assertIn('detached 0\n', output)
@@ -65,16 +66,12 @@ class RestoredFormStateTests(unittest.TestCase):
         output = self.walk(patched=False)
         self.assertNotIn(' wrong=0 ', output)
 
-    def test_every_change_of_a_field_or_a_checkbox_reaches_the_controller(self):
-        patch = PATCH.read_text()
-        for source, before, after in (
-            ('listed_element.cc', '    return;', '  doc.GetFrame()->Client()->DidUpdateCurrentHistoryItem();'),
-            ('html_input_element.cc', '  is_checked_ = now_checked;', ''),
-        ):
-            with self.subTest(source=source):
-                hunk = patch.split(f'+++ b/{FORMS}/{source}\n')[1].split('--- a/')[0]
-                self.assertRegex(hunk, re.escape(f' {before}\n') + r'\+  \S*EnsureFormController\(\)\.ControlChanged\(\);\n'
-                                 + re.escape(f' {after}\n'))
+    @unittest.skipUnless(COMPILER and shutil.which('git'), 'requires a C++ compiler and git')
+    def test_a_ticked_box_in_a_page_that_was_not_restored_is_reported(self):
+        output = self.walk(patched=True)
+        self.assertIn('fresh-choices 1 [on off on]\n', output)
+        self.assertIn('many-ticks 1 1\n', output)
+        self.assertIn('inactive 0\n', output)
 
     def test_every_platform_applies_the_patch(self):
         steps = [line.split() for line in SERIES.read_text().splitlines() if NAME in line]

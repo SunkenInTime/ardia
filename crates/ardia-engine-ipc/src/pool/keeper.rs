@@ -37,11 +37,7 @@ pub(super) fn start(
 }
 
 fn keep(lease: EngineLease, hosts: Receiver<EngineHost>, pool: PoolLink) {
-    let mut teardown = Teardown::default();
-    if let Ok(host) = hosts.recv() {
-        while hosts.recv().is_ok() {}
-        teardown = host.shutdown();
-    }
+    let teardown = EngineHost::shutdown_when_released(hosts);
     let kill = Box::new(EngineProcess::kill_tree_within);
     report(lease, teardown, &pool, kill);
 }

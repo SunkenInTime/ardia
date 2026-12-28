@@ -67,6 +67,19 @@ fn shut_down_at_once(refusals: usize) -> Teardown {
 }
 
 #[test]
+fn a_released_host_preserves_an_unfinished_teardown() {
+    let (sender, hosts) = std::sync::mpsc::sync_channel(1);
+    let Ok((host, _client)) = silent_engine_that_outlives_its_host() else {
+        unreachable!("the supervisor starts")
+    };
+    assert!(sender.try_send(host).is_ok());
+    drop(sender);
+    let teardown = EngineHost::shutdown_when_released(hosts);
+    assert_eq!(teardown.outcome(), Err(REFUSED));
+    assert_eq!(teardown.wait_until_gone(really_kill(), || true), Ok(()));
+}
+
+#[test]
 fn shutdown_returns_a_failed_teardown_and_counts_it_once() {
     let _telemetry = test_client::start_isolated(true);
     let teardown = shut_down_at_once(usize::MAX);

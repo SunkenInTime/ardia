@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as check from "./reauth-check.mjs";
-import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
+import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, columnsTyped, droppedError, findField, gapLine, launchPlan, middleOf, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, typingProblem, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
+import { FORM_FILLED } from "../password-edit-check.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
   assert.match(parseArgs(["--package", "a.AppImage", "--out", "o", "--no-sandbox"]).pkg, /a\.AppImage$/);
@@ -80,19 +81,86 @@ test("codeDrawn tells a drawn code from the Show Code placeholder in dark and li
   assert.equal(codeDrawn(frame(230, 230, () => true), origin), false);
 });
 
-test("fieldChanges counts what typing drew in the dialog's field, not elsewhere", () => {
-  const window = { x: 10, y: 20, width: 400, height: 214 };
-  const blank = () => ({ width: 500, pixels: Buffer.alloc(500 * 300 * 3, 30) });
-  const before = blank();
-  const bullets = blank();
-  for (let n = 0; n < 17; n += 1) {
-    for (let y = 120; y < 128; y += 1) for (let x = 60 + n * 12; x < 68 + n * 12; x += 1) bullets.pixels.fill(230, (y * 500 + x) * 3, (y * 500 + x) * 3 + 3);
+const LAYOUTS = [
+  { font: "Liberation Sans", top: 418, height: 187, field: { y: 490, height: 38 }, bullets: { y: 507, height: 4, width: 4, pitch: 5 } },
+  { font: "DejaVu Sans", top: 405, height: 214, field: { y: 500, height: 40 }, bullets: { y: 517, height: 4, width: 4, pitch: 8 } },
+  { font: "URW Bookman", top: 412, height: 200, field: { y: 499, height: 37 }, bullets: { y: 513, height: 5, width: 6, pitch: 6 } },
+  { font: "Noto Sans", top: 397, height: 229, field: { y: 504, height: 41 }, bullets: { y: 523, height: 3, width: 3, pitch: 5 } },
+  { font: "Noto Sans with a taller dialog (#18519)", top: 375, height: 274, field: { y: 521, height: 41 }, bullets: { y: 540, height: 3, width: 3, pitch: 5 } },
+];
+const LOOKS = { light: { page: 230, back: 246, ring: 90, field: 255, ink: 0, button: 200 }, dark: { page: 50, back: 40, ring: 170, field: 40, ink: 230, button: 90 } };
+
+function dialogFrame({ top, height, field, bullets }, look, typed, { caret = true, ring = true } = {}) {
+  const [width, rows] = [1280, 1024];
+  const pixels = Buffer.alloc(width * rows * 3, look.page);
+  const fill = (x, y, w, h, value) => {
+    for (let row = y; row < y + h; row += 1) pixels.fill(value, (row * width + x) * 3, (row * width + x + w) * 3);
+  };
+  fill(440, top, 400, height, look.back);
+  fill(460, field.y - 30, 300, 12, look.ink);
+  if (ring) {
+    fill(460, field.y, 360, field.height, look.ring);
+    fill(462, field.y + 2, 356, field.height - 4, look.field);
   }
-  const elsewhere = blank();
-  for (let y = 200; y < 230; y += 1) for (let x = 60; x < 300; x += 1) elsewhere.pixels.fill(230, (y * 500 + x) * 3, (y * 500 + x) * 3 + 3);
-  assert.equal(fieldChanges(before, bullets, window), 17 * 64);
-  assert.equal(fieldChanges(before, elsewhere, window), 0);
-  assert.equal(fieldChanges(before, blank(), window), 0);
+  for (let n = 0; n < typed; n += 1) fill(471 + n * bullets.pitch, bullets.y, bullets.width, bullets.height, look.ink);
+  if (caret) fill(470 + typed * bullets.pitch, field.y + 11, 1, field.height - 22, look.ink);
+  fill(676, top + height - 55, 78, 34, look.button);
+  fill(762, top + height - 55, 78, 34, look.button);
+  return { image: { width, height: rows, pixels }, window: { id: "0x1", x: 440, y: top, width: 400, height } };
+}
+
+test("findField finds the password field by its frame under every font, dialog height and theme (#18519)", () => {
+  for (const [theme, look] of Object.entries(LOOKS)) {
+    for (const layout of LAYOUTS) {
+      const { image, window } = dialogFrame(layout, look, 0);
+      const field = findField(image, window);
+      assert.deepEqual(field, { x: 460, y: layout.field.y, width: 360, height: layout.field.height }, `${layout.font}, ${theme}`);
+      const { x, y } = middleOf(field);
+      assert.ok(x > 460 && x < 820 && y > layout.field.y && y < layout.field.y + layout.field.height, layout.font);
+      assert.equal(findField(dialogFrame(layout, look, 0, { ring: false }).image, window), null, `${layout.font}, ${theme}: nothing drawn yet`);
+    }
+  }
+});
+
+test("a typed password counts under every font, and an empty or half-typed field still fails (#18519)", () => {
+  const text = "wrong0123456789ab";
+  for (const look of Object.values(LOOKS)) {
+    for (const layout of LAYOUTS) {
+      const { image: empty, window } = dialogFrame(layout, look, 0);
+      const field = findField(empty, window);
+      const problem = (typed, options) => typingProblem(text, columnsTyped(empty, dialogFrame(layout, look, typed, options).image, field));
+      assert.equal(problem(text.length), null, layout.font);
+      assert.match(problem(0) ?? "", /never reached the field \(0 columns/, layout.font);
+      assert.match(problem(0, { caret: false }) ?? "", /never reached the field \(1 columns/, `${layout.font}: a blinking cursor is no typing`);
+      assert.match(problem(4) ?? "", /never reached the field/, `${layout.font}: four characters aren't all of them`);
+    }
+  }
+});
+
+test("only what changes inside the field counts as typing", () => {
+  const { image: empty, window } = dialogFrame(LAYOUTS[0], LOOKS.light, 0);
+  const elsewhere = dialogFrame(LAYOUTS[0], LOOKS.light, 0).image;
+  elsewhere.pixels.fill(0, (560 * 1280 + 440) * 3, (600 * 1280 + 840) * 3);
+  assert.equal(columnsTyped(empty, elsewhere, findField(empty, window)), 0);
+});
+
+test("the checks aim at the password field they found, never at a share of the dialog's height (#18519)", () => {
+  for (const path of ["./reauth-check.mjs", "../password-edit-check.mjs"]) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /clickX11\(display, middleOf\(field\), 1\)/, path);
+    assert.doesNotMatch(source, /\.height \* 0?\.\d/, path);
+  }
+});
+
+test("a wrong password passes only when its typing was measured, even if the question closed first", () => {
+  const source = readFileSync(new URL("./reauth-check.mjs", import.meta.url), "utf8");
+  const between = source.slice(source.indexOf("const problem = typingProblem(wrong, columns);"), source.indexOf("PASS  wrong-password:"));
+  assert.match(between, /if \(field && problem\) throw[^]*failIfDropped\([^]*\n {10}if \(problem\) throw/);
+});
+
+test("the saved password check waits for the login page instead of failing before its form is there", () => {
+  const filled = (field) => new Function("document", `return ${FORM_FILLED}`)({ querySelector: () => field });
+  assert.deepEqual([null, { matches: () => false }, { matches: () => true }].map(filled), [false, false, true]);
 });
 
 test("the owner check lines the check reads are the ones linux_reauth.rs writes", () => {

@@ -151,20 +151,24 @@ fn main() {
     let mut confirmed = 0;
     for in_front in [false, true, false, true] {
         IN_FRONT.store(in_front, Ordering::Relaxed);
-        assert_eq!(
-            asked_when_activated(),
-            ["window", "question"],
-            "the window comes to the front, and the question always asks last"
-        );
+        let asked = asked_when_activated();
         if macos_put_it_in_front() {
             let holder = app.keyWindow().expect("an app in front has a key window");
             assert!(
                 std::ptr::eq(&*holder, &**question),
-                "the question has the keyboard"
+                "macOS says another window has the keyboard"
             );
-            assert!(!native.isKeyWindow(), "the window has no keyboard");
+            assert!(
+                !native.isKeyWindow(),
+                "macOS says the window behind the question has the keyboard"
+            );
             confirmed += 1;
         }
+        assert_eq!(
+            asked,
+            ["window", "question"],
+            "the window comes to the front, and the question always asks last"
+        );
     }
     unsafe { app.endModalSession(session) };
     question.orderOut(None);
@@ -172,5 +176,16 @@ fn main() {
         !asked_when_activated().contains(&"question"),
         "the question is answered"
     );
-    println!("the question kept the keyboard; macOS confirmed it {confirmed} times");
+    if std::env::var_os("ARDIA_REQUIRE_KEYBOARD").is_some() {
+        assert_eq!(
+            confirmed, 4,
+            "macOS has to say who has the keyboard every time"
+        );
+    }
+    match confirmed {
+        0 => println!(
+            "the question asks for the keyboard last; who has it wasn't checked, because macOS didn't put this app in front"
+        ),
+        _ => println!("macOS says the question has the keyboard, {confirmed} of 4 times"),
+    }
 }

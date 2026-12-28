@@ -30,6 +30,8 @@ state = pathlib.Path(os.environ["GH_FIXTURE"])
 args = sys.argv[1:]
 with open(state / "calls.jsonl", "a") as log:
     log.write(json.dumps(args) + "\n")
+with open(state / "tokens.jsonl", "a") as log:
+    log.write(json.dumps([" ".join(args[:2]), os.environ.get("GH_TOKEN")]) + "\n")
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
 def closed(kind):
@@ -180,10 +182,10 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         return dict(os.environ, GIT_CONFIG_GLOBAL=SCRATCH_GIT_CONFIG, GIT_CONFIG_NOSYSTEM="1", PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
                     GITHUB_REPOSITORY="o/r", GH_TOKEN="fixture", GH_FIXTURE=str(self.state), GH_RETRY_NO_SLEEP="1")
 
-    def run_tables(self, rows=None, run="50-1"):
+    def run_tables(self, rows=None, run="50-1", app=None):
         rows = rows or [{"row-mac-arm64": f"{MAC}\tengine-{MAC[:12]}\t{SHA}", "row-linux-x64": f"{LINUX}\tengine-{LINUX[:12]}\t{SHA}"}]
         return subprocess.run([self.clone / "scripts/engine/ci/commit-tables.sh", "--run", run, "--rows-json", json.dumps(rows),
-                               "--retries", "1"], env=self.env(), capture_output=True, text=True)
+                               "--retries", "1"], env=dict(self.env(), **({"TABLES_PR_TOKEN": app} if app else {})), capture_output=True, text=True)
 
     def prune(self, *flags, clone=None):
         return subprocess.Popen([(clone or self.clone) / "scripts/engine/ci/commit-tables.sh", "--prune", *flags], env=self.env(),
@@ -288,6 +290,42 @@ class CommitTablesSupersedeTest(unittest.TestCase):
         result = self.run_tables()
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(self.closed(), ["40", "41"])
+
+    def test_the_app_opens_the_pull_request_and_nothing_else(self):
+        self.issues(self.standing())
+        result = self.run_tables(app="app-token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        used = [json.loads(line) for line in (self.state / "tokens.jsonl").read_text().splitlines()]
+        self.assertEqual([verb for verb, token in used if token == "app-token"], ["pr create"])
+        self.assertEqual({token for verb, token in used if verb != "pr create"}, {"fixture"})
+        self.assertEqual(self.calls("issue", "comment"), [])
+
+    def test_the_pull_request_closes_its_issue_and_lists_each_row_with_its_sha256(self):
+        result = self.run_tables(app="app-token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [created] = self.calls("pr", "create")
+        body = created[created.index("--body") + 1]
+        self.assertTrue(body.startswith("Closes #50\n"), body)
+        self.assertIn(f"| linux-x64 | `{LINUX}` | `{SHA}` |\n| mac-arm64 | `{MAC}` | `{SHA}` |", body)
+
+    def test_the_branch_is_one_bot_commit_on_main_s_tip(self):
+        result = self.run_tables(app="app-token")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git(self.origin, "log", "--format=%ae %ce", "main..engine-tables/50-1").split(), [superseded_tables.BOT_EMAIL] * 2)
+        self.assertEqual(self.git(self.origin, "rev-parse", "engine-tables/50-1^"), self.git(self.origin, "rev-parse", "main"))
+
+    def test_a_refused_pull_request_says_to_open_the_branch_as_it_is(self):
+        for app, refusal in ((None, "GitHub Actions is not permitted to create or approve pull requests"), ("app-token", "Resource not accessible by integration")):
+            with self.subTest(app=app):
+                write(self.state / "calls.jsonl", "")
+                write(self.state / "pr-create-fails", refusal + "\n")
+                result = self.run_tables(app=app, run="50-1" if app is None else "51-1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                [comment] = self.calls("issue", "comment")
+                text = comment[comment.index("--body") + 1]
+                branch = "engine-tables/50-1" if app is None else "engine-tables/51-1"
+                self.assertIn(f'gh pr create --head {branch} --base main --title "Prebuilt engines: linux-x64 {LINUX[:12]} mac-arm64 {MAC[:12]}" --body "Closes #50"', text)
+                self.assertIn("don't rebase, re-author or push to it", text)
 
     def test_actions_without_pull_request_rights_still_sweeps(self):
         self.issues(self.standing())

@@ -25,8 +25,6 @@ impl MacDisplay {
         Self::all().find(|screen| screen.id() == id)
     }
 
-    /// Get the screen with the given [`DisplayId`] from the list kept since the
-    /// last display change notification, listing again if it isn't there.
     pub fn known(id: DisplayId) -> Option<Self> {
         let generation = crate::window::display_generation();
         let search = |listed: &[CGDirectDisplayID]| {

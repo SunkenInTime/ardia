@@ -74,11 +74,9 @@ fn safe_tool_file_under(path: &Path, stop: &Path) -> Option<PathBuf> {
     let parent = resolved.parent()?;
     (safe_step_chain(parent, stop)
         && std::fs::metadata(&resolved).is_ok_and(|meta| {
-            meta.is_file()
-                && trusted_tool_owner(meta.uid())
-                && meta.mode() & 0o022 == 0
-                && meta.mode() & 0o111 != 0
-        }))
+            meta.is_file() && trusted_tool_owner(meta.uid()) && meta.mode() & 0o022 == 0
+        })
+        && ardia_fs::fs_modes::is_runnable_file(&resolved))
     .then_some(resolved)
 }
 

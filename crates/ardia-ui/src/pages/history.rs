@@ -1363,7 +1363,7 @@ fn clear_dialog(
                         .relative()
                         .child(
                             div().debug_selector(|| "clear-range".into()).child(
-                                PopUp::new("clear-range", dialog.range.title(), &p)
+                                PopUp::new("clear-range", "Time range", dialog.range.title(), &p)
                                     .min_width(RANGE_MIN_WIDTH)
                                     .disabled(busy)
                                     .on_click(move |_, _, cx| open_range_menu(&range_toggle, cx)),

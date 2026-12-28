@@ -369,6 +369,15 @@ mod unix {
             os::tool_in(helper, Some(&path_env), &root),
             Some(private_bin.join(helper))
         );
+        std::fs::set_permissions(
+            private_bin.join(helper),
+            std::fs::Permissions::from_mode(0o611),
+        )
+        .expect("for others only");
+        assert_eq!(
+            os::tool_in(helper, Some(&path_env), &root).is_some(),
+            ardia_fs::fs_modes::is_runnable_file(&private_bin.join(helper))
+        );
         let safe_env = os::safe_path_env_under(Some(&path_env), &root);
         let kept: Vec<_> = std::env::split_paths(&safe_env).collect();
         assert!(!kept.contains(&nested_under_shared));

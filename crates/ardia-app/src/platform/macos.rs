@@ -16,6 +16,8 @@ pub(crate) mod app_commands;
 pub(crate) mod app_icons;
 #[path = "../little_handoff/app_links.rs"]
 mod app_links;
+#[path = "ardia_launcher/mod.rs"]
+pub(crate) mod ardia_launcher;
 #[cfg(test)]
 #[path = "avif_tests.rs"]
 mod avif_tests;
@@ -258,6 +260,8 @@ pub(crate) mod scroll_zoom_device_kinds;
 pub(crate) mod sidebar_edge;
 #[path = "../ipc/unix/macos.rs"]
 pub(crate) mod socket_access;
+#[path = "../spawn/answer.rs"]
+pub(crate) mod spawn_answer;
 #[path = "../updater/staged_copies/macos.rs"]
 pub(crate) mod staged_copies;
 #[path = "../symbols/macos.rs"]

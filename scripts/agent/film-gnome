@@ -363,7 +363,7 @@ def encode(frames, listing, video):
 
 def package(side, sha, run, temp):
     source, bins, app = temp / "source", temp / f"bins-{side}", temp / f"app-{side}"
-    output("git", "fetch", "--depth", "1", "origin", sha)
+    output(str(ROOT / "scripts/lib/git-fetch"), "-C", str(ROOT), "--depth", "1", "origin", sha)
     if not source.exists():
         output("git", "worktree", "add", "--detach", str(source), sha)
     output("git", "checkout", "--force", "--detach", sha, cwd=source)

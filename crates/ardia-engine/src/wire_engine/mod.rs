@@ -126,14 +126,13 @@ pub(crate) fn decode_chrome_command(answer: Value, desktop: bool) -> EngineResul
     }
 }
 
-pub(crate) fn decode_devtools_result(answer: Value, desktop: bool) -> EngineResult<Value> {
-    if desktop {
-        answer
-            .get("result")
-            .cloned()
-            .ok_or_else(|| EngineError::BadReply(format!("devToolsCall answered {answer}")))
-    } else {
-        Ok(answer.get("result").cloned().unwrap_or(Value::Null))
+pub(crate) fn decode_devtools_result(mut answer: Value, desktop: bool) -> EngineResult<Value> {
+    match answer.get_mut("result").map(Value::take) {
+        Some(result) => Ok(result),
+        None if desktop => Err(EngineError::BadReply(format!(
+            "devToolsCall answered {answer}"
+        ))),
+        None => Ok(Value::Null),
     }
 }
 
@@ -342,3 +341,26 @@ macro_rules! delegate_wire_engine_methods {
 }
 
 pub(crate) use delegate_wire_engine_methods;
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::decode_devtools_result;
+
+    #[test]
+    fn a_devtools_result_is_moved_out_of_its_answer_and_not_copied() {
+        for desktop in [true, false] {
+            let answer = json!({ "result": { "data": "a picture" } });
+            let sent = answer["result"]["data"].as_str().unwrap().as_ptr();
+            let result = decode_devtools_result(answer, desktop).unwrap();
+            assert_eq!(result, json!({ "data": "a picture" }));
+            assert_eq!(result["data"].as_str().unwrap().as_ptr(), sent);
+        }
+        assert!(decode_devtools_result(json!({}), true).is_err());
+        assert_eq!(
+            decode_devtools_result(json!({}), false).unwrap(),
+            Value::Null
+        );
+    }
+}

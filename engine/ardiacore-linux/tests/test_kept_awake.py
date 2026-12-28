@@ -119,6 +119,11 @@ template <typename T> class WebContentsUserData {
 #define WEB_CONTENTS_USER_DATA_KEY_DECL() static const int kUserDataKey = 0
 #define WEB_CONTENTS_USER_DATA_KEY_IMPL(Type) const int Type::kUserDataKey
 ''',
+    'chrome/browser/ardia/ac_cli_visible_tabs.h': r'''
+#pragma once
+#include "content/public/browser/web_contents.h"
+namespace ardia { inline bool HasOwnVisibleCapture(content::WebContents* contents) { return contents && contents->held; } }
+''',
     'content/public/browser/ardia_live_connection.h': r'''
 #pragma once
 #include "content/public/browser/render_frame_host.h"
@@ -178,6 +183,7 @@ namespace content {
 class WebContentsObserver;
 class WebContents {
  public:
+  bool held = false;
   std::map<const void*, std::shared_ptr<void>> user_data;
   std::vector<WebContentsObserver*> observers;
   void Finish(NavigationHandle handle);
@@ -261,6 +267,73 @@ class AutoReset {
 }
 '''
 
+WINDOWS_PAGE = {
+    'ardia/win/host.h': r'''
+#pragma once
+namespace content { class WebContents; }
+namespace ardia_win {
+class Host {
+ public:
+  bool opens_live_page = false;
+  static Host* Get() { static Host host; return &host; }
+  bool OpensLivePage(content::WebContents*) const { return opens_live_page; }
+};
+}
+''',
+    'ardia/win/tab_calls.h': r'''
+#pragma once
+#include "content/public/browser/devtools_agent_host.h"
+namespace ardia_win { inline const content::DevToolsAgentHostClient* EngineDevToolsClient(content::WebContents*) { return nullptr; } }
+''',
+    'base/memory/scoped_refptr.h': r'''
+#pragma once
+template <typename T>
+class scoped_refptr {
+ public:
+  scoped_refptr(T* value = nullptr) : value_(value) {}
+  T* get() const { return value_; }
+  explicit operator bool() const { return value_ != nullptr; }
+ private:
+  T* value_;
+};
+''',
+    'chrome/browser/devtools/devtools_window.h': r'''
+#pragma once
+namespace content { class WebContents; }
+class DevToolsWindow { public: static DevToolsWindow* GetInstanceForInspectedWebContents(content::WebContents*) { return nullptr; } };
+''',
+    'content/public/browser/devtools_agent_host.h': r'''
+#pragma once
+#include "base/memory/scoped_refptr.h"
+namespace content {
+class WebContents;
+class DevToolsAgentHostClient {};
+class DevToolsAgentHost {
+ public:
+  static bool HasFor(WebContents*) { return false; }
+  static scoped_refptr<DevToolsAgentHost> GetOrCreateFor(WebContents*) { return nullptr; }
+  static scoped_refptr<DevToolsAgentHost> GetOrCreateForTab(WebContents*) { return nullptr; }
+};
+}
+''',
+    'content/public/browser/ardia_live_connection.h': PAGE['content/public/browser/ardia_live_connection.h'] + r'''
+#include <vector>
+#include "content/public/browser/devtools_agent_host.h"
+namespace content {
+inline bool ArdiaHasOtherDevToolsClient(DevToolsAgentHost*, const std::vector<const DevToolsAgentHostClient*>&) { return false; }
+}
+''',
+    'content/public/browser/render_frame_host.h': PAGE['content/public/browser/render_frame_host.h'].replace(
+        '  bool live_connection = false;\n', '''  bool live_connection = false;
+  bool before_unload = false;
+  bool GetSuddenTerminationDisablerState(blink::mojom::SuddenTerminationDisablerType) const { return before_unload; }
+''').replace('#pragma once\n', '#pragma once\n#include "third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h"\n'),
+    'third_party/blink/public/mojom/frame/sudden_termination_disabler_type.mojom.h': r'''
+#pragma once
+namespace blink::mojom { enum class SuddenTerminationDisablerType { kBeforeUnloadHandler }; }
+''',
+}
+
 
 def eligibility_that_asks_the_host(test):
     stub = STUBS[ELIGIBILITY]
@@ -332,6 +405,19 @@ class KeptAwakeTests(unittest.TestCase):
             self.assertRegex(calls, re.escape(f'OwnReasonsPausedForSleepQuestion chromium_reasons_only{pause}')
                              + r'\s+[^;{]*' + re.escape(dispatch))
 
+    def test_memory_saver_comes_back_to_a_tab_windows_once_had_to_keep(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-windows-memory-saver-') as directory:
+            include = pathlib.Path(directory) / 'include'
+            for path, text in {'base/values.h': VALUES, **STUBS, **PAGE, 'base/auto_reset.h': AUTO_RESET, **WINDOWS_PAGE}.items():
+                (include / path).parent.mkdir(parents=True, exist_ok=True)
+                (include / path).write_text(text)
+            output = compile_and_run(self, 'windows-memory-saver', [
+                WINDOWS / 'ardia/win/kept_pages.cc',
+                DESKTOP / 'ac_desktop_page_in_use.cc',
+                ROOT / 'tests/fixtures/windows_memory_saver_scenarios.cc',
+            ], extra_includes=[include, WINDOWS])
+        self.assertIn('windows memory saver scenarios passed', output)
+
     def test_the_app_host_asks_for_the_reasons_whenever_the_app_puts_a_tab_to_sleep(self):
         app = (LINUX / 'ac_linux_app_host.cc').read_text()
         hooks = app[app.index('DesktopTabCallHooks TabCallHooks() {'):]
@@ -368,6 +454,24 @@ class KeptAwakeTests(unittest.TestCase):
         for hook in ('g_ardia_keeps_page', 'g_ardia_memory_saver_keeps_page'):
             self.assertIn(f'+bool (*{hook})(const PageNode* page_node) = nullptr;', patch)
             self.assertIn(f'extern bool (*{hook})(const PageNode* page_node);', header)
+
+    def test_every_platform_sets_every_hook_that_keeps_a_page(self):
+        patch = (ROOT.parent / 'patches/chromium-embedder-discard-veto.patch').read_text()
+        hooks = set(re.findall(r'^\+bool \(\*(g_ardia_\w+)\)\(const PageNode\* page_node\) = nullptr;', patch, re.M))
+        self.assertLessEqual({'g_ardia_keeps_page', 'g_ardia_memory_saver_keeps_page'}, hooks)
+        mac = ROOT.parent / 'ardiacore/src/ardia/core'
+        for name, source, install, caller, start in (
+            ('Mac', mac / 'ac_discard_veto.mm', 'InstallDiscardVeto', mac / 'ac_seams.mm', 'void InstallChromeHooks() {'),
+            ('Linux', LINUX / 'ac_linux_kept_awake.cc', 'AskBeforeLinuxDiscards', LINUX / 'ac_linux_host.cc', 'void StartLinuxHost() {'),
+            ('Windows', WINDOWS / 'ardia/win/kept_pages.cc', 'AskBeforeDiscards', WINDOWS / 'ardia/win/main.cc', None),
+        ):
+            with self.subTest(name):
+                text = source.read_text()
+                body = text[text.index(f'\nvoid {install}() {{'):]
+                body = body[:body.index('\n}\n')]
+                self.assertEqual(set(re.findall(r'\bpolicies::(g_ardia_\w+)\s*=\s*&\w+;', body)), hooks)
+                started = caller.read_text()
+                self.assertRegex(started[started.index(start) if start else 0:], rf'\n  (\w+::)?{install}\(\);\n')
 
     def test_linux_and_windows_share_the_form_answer_and_the_download(self):
         windows = ROOT.parent.parent / 'scripts/windows/engine/src/ardia/win/kept_pages.cc'

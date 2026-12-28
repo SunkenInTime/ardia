@@ -604,7 +604,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .window()
         .page_in_little(),
     spec(Command::AddFolderToSidebar, "Add Folder to Sidebar"),
-    spec(Command::RestoreArcFolders, "Restore Arc Folders"),
+    spec(Command::RestoreArcFolders, "Restore Arc Folders as Groups"),
     spec(Command::ToggleMute, "Mute Tab")
         .symbol("speaker.slash")
         .page(),

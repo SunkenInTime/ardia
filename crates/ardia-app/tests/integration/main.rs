@@ -28,6 +28,7 @@ mod menu_targets;
 mod navigate_shared_copy;
 mod new_tab_extensions;
 mod pages_and_prompts;
+mod pin_answers;
 mod pin_handoff;
 mod profile_move_decline;
 mod profile_moves;
@@ -44,6 +45,7 @@ mod strip_follow;
 mod translate;
 mod typed_redirects;
 mod usage_counts;
+mod wake_shared_copy;
 mod window_stack_props;
 mod windows_after_quit;
 

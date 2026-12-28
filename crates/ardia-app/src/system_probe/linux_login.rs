@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use ardia_fs::fs_modes::{KEEPS_EXECUTE_BITS, mode_of};
+use ardia_fs::fs_modes::is_runnable_file;
 
 const LINUX_LAUNCHER_NAME: &str = "ardia-launch";
 const LINUX_EXEC_RESERVED: &str = " \t\n\"'\\><~|&;$*?#()`=";
@@ -15,11 +15,6 @@ pub(crate) fn linux_is_flatpak(flatpak_id: Option<&OsStr>, flatpak_info_exists: 
     flatpak_info_exists || flatpak_id.is_some_and(|id| !id.is_empty())
 }
 
-pub(crate) fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && (!KEEPS_EXECUTE_BITS || mode_of(&meta) & 0o111 != 0))
-}
-
 pub(crate) fn linux_login_executable(
     appimage: Option<&OsStr>,
     current_exe: Option<&Path>,
@@ -29,7 +24,7 @@ pub(crate) fn linux_login_executable(
     }
     let exe = current_exe?;
     if let Some(launcher) = exe.parent().map(|dir| dir.join(LINUX_LAUNCHER_NAME))
-        && is_executable_file(&launcher)
+        && is_runnable_file(&launcher)
     {
         return Some(launcher);
     }
@@ -122,6 +117,14 @@ fn unescape_exec_field_codes(token: &str) -> Option<String> {
 }
 
 pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
+    parse_exec(raw, |tail| {
+        tail.split([' ', '\t'])
+            .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
+    })
+    .filter(|exe| exe.starts_with('/'))
+}
+
+pub(crate) fn parse_exec(raw: &str, accepts: impl FnOnce(&str) -> bool) -> Option<String> {
     if raw.is_empty() || raw.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
@@ -166,18 +169,11 @@ pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
         }
         (token.to_owned(), &trimmed[split..])
     };
-    if !tail
-        .split([' ', '\t'])
-        .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
-    {
+    if !accepts(tail) {
         return None;
     }
     let exe = unescape_exec_field_codes(&token)?;
-    if exe.is_empty()
-        || !exe.starts_with('/')
-        || exe.contains('=')
-        || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
-    {
+    if exe.is_empty() || exe.contains('=') || exe.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return None;
     }
     Some(exe)
@@ -185,7 +181,7 @@ pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
 
 #[cfg(unix)]
 #[path = "linux_login/unix.rs"]
-mod autostart_fs;
+pub(crate) mod autostart_fs;
 
 #[cfg(all(test, unix))]
 pub(crate) use autostart_fs::LINUX_AUTOSTART_FILE;

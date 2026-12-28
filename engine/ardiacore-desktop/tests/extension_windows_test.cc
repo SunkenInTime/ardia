@@ -489,6 +489,24 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
   EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
 }
 
+void AWindowMadeFromAnothersBoundsHasTheSameBounds() {
+  for (int border_width : {0, 14, 15, 21}) {
+    for (int border_height : {0, 7, 8, 11}) {
+      for (int x : {-300, 0, 41}) {
+        const windows::WindowFrame asked{x, 200, 900, 700};
+        const windows::WindowFrame frame =
+            windows::InsideBorder(asked, border_width, border_height);
+        const windows::WindowFrame reported{
+            frame.x - border_width / 2, frame.y - border_height / 2,
+            frame.width + border_width, frame.height + border_height};
+        EXPECT(reported == asked);
+      }
+    }
+  }
+  const windows::WindowFrame tiny = windows::InsideBorder({0, 0, 3, 3}, 14, 8);
+  EXPECT(tiny.width == 1 && tiny.height == 1);
+}
+
 void ThePageInFrontDecidesWhichWindowHasTheFocus() {
   for (uint64_t holder : {0, 7, 8}) {
     for (uint64_t said : {0, 7, 8}) {
@@ -582,6 +600,7 @@ void EveryActivationIsAnsweredOnceAndTheAppHeadsForTheLatest() {
 }
 
 int main() {
+  AWindowMadeFromAnothersBoundsHasTheSameBounds();
   UnlistedTabsFollowTheirParentInCreationOrder();
   AListOrdersItsTabsAndNewTabsGoAfterIt();
   ANewTabWaitingForTheAppLandsBeforeTheTabItWasPlacedBefore();

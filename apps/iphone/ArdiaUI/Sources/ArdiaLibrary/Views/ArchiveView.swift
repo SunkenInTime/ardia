@@ -54,10 +54,12 @@ struct ArchiveView: View {
           }
 
         }
-        .confirmationDialog("Delete All Archived Tabs?", isPresented: $confirmingDeleteAll, titleVisibility: .visible) {
-          Button("Delete All", role: .destructive, action: deleteAll)
-        } message: {
-          Text("This can’t be undone.")
+        .asks {
+          $0.confirmationDialog("Delete All Archived Tabs?", isPresented: $confirmingDeleteAll, titleVisibility: .visible) {
+            Button("Delete All", role: .destructive, action: deleteAll)
+          } message: {
+            Text("This can’t be undone.")
+          }
         }
     }
     .presentationDetents(items?.isEmpty == true && query.isEmpty ? [.medium] : [.large])

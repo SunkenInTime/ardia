@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use ardia_engine::{
     BrowserEngine, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, EventSubscription,
-    NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey, SecurityLevel, TabInfo,
+    NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey, Rect, SecurityLevel, TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
+use ardia_state::model::Frame;
 use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::tabs::{FindState, SecurityState};
 use ardia_state::windows::{Popover, Toast, ToastKind, WindowKind};
@@ -477,6 +478,7 @@ impl AppCoordinator {
         self.begin_engine_events();
         let mut batch = PageBatch::default();
         let mut commits = Vec::new();
+        let mut moved = crate::moved_pages::MovedPages::default();
         for counted in events {
             let _counting = counted.enter();
             let event = counted.into_inner();
@@ -526,10 +528,12 @@ impl AppCoordinator {
             }
             self.flush_pages(&mut batch);
             self.report_commits(&mut commits);
+            moved.note(self, &event);
             self.apply_event(event);
         }
         self.flush_pages(&mut batch);
         self.report_commits(&mut commits);
+        moved.let_go(self);
         if let Some(recovery) = media_recovery {
             recovery.run(|frames| self.refresh_resynced_media(&frames));
         }
@@ -1003,7 +1007,8 @@ impl AppCoordinator {
                 window,
                 profile,
                 kind,
-            } => self.adopt_engine_window(window, profile, kind),
+                frame,
+            } => self.adopt_engine_window(window, profile, kind, frame),
             EngineEvent::TabInserted {
                 window,
                 tab,
@@ -1017,19 +1022,6 @@ impl AppCoordinator {
             EngineEvent::TabRemoved { window, tab } => {
                 self.finish_adopting_offer(tab, false);
                 self.hidden_tab_removed(window, tab);
-                let reparented_from_home = {
-                    let mut bridge = self.bridge.lock();
-                    let from_home = bridge
-                        .tabs
-                        .by_right(&tab)
-                        .and_then(|state_tab| bridge.tab_home(state_tab))
-                        .and_then(|home| bridge.windows.by_left(home))
-                        .is_some_and(|home_window| *home_window == window);
-                    from_home && bridge.reparenting_tabs.remove(&tab)
-                };
-                if reparented_from_home {
-                    self.on_tab_will_close(tab);
-                }
             }
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
@@ -1769,6 +1761,7 @@ impl AppCoordinator {
         kind: WindowKind,
         known: Option<&Owner>,
         engine_profile: Option<EngineProfileId>,
+        frame: Option<Frame>,
     ) -> Option<(WindowId, Option<TabId>)> {
         let profile = known.map(|known| match &known.owner {
             ProfileOwner::Regular(owner) => {
@@ -1812,7 +1805,7 @@ impl AppCoordinator {
             kind,
             profile,
             url: None,
-            frame: None,
+            frame,
         }) {
             Ok(outcome) => outcome,
             Err(problem) => {
@@ -1847,6 +1840,7 @@ impl AppCoordinator {
         window: EngineWindowId,
         profile: Option<EngineProfileId>,
         kind: NewBrowserKind,
+        frame: Option<Rect>,
     ) {
         if self.state_window(window).is_some() {
             return;
@@ -1857,7 +1851,9 @@ impl AppCoordinator {
             (_, NewBrowserKind::Popup) => WindowKind::LittleArdia,
             _ => WindowKind::Main,
         };
-        let Some((state_window, _)) = self.open_window_for(kind, known.as_ref(), profile) else {
+        let frame = frame.map(|asked| Frame::new(asked.x, asked.y, asked.width, asked.height));
+        let Some((state_window, _)) = self.open_window_for(kind, known.as_ref(), profile, frame)
+        else {
             return;
         };
         {
@@ -1870,6 +1866,7 @@ impl AppCoordinator {
             }
         }
         self.wait_for_first_page(&state_window, kind, window);
+        self.place_engine_made_window(&state_window, kind, window, frame);
         self.open_gpui_window(&state_window, kind, window);
         if let Some(native) = self.hosted_native_window(window) {
             crate::window_frames::watch(
@@ -1882,9 +1879,35 @@ impl AppCoordinator {
         }
     }
 
+    fn place_engine_made_window(
+        &self,
+        window: &WindowId,
+        kind: WindowKind,
+        engine_window: EngineWindowId,
+        asked: Option<Frame>,
+    ) {
+        let first_opening = self.opens_for_the_first_time(window);
+        if asked.is_some() || kind == WindowKind::LittleArdia {
+            return;
+        }
+        if let Some(native) = self.hosted_native_window(engine_window) {
+            crate::window_frames::place(
+                native.handle(),
+                &crate::window_frames::Placement {
+                    kind,
+                    frame: None,
+                    display: None,
+                    little_size: self.store.snapshot().settings.little_ardia_size,
+                    pointer: None,
+                    first_opening,
+                },
+            );
+        }
+    }
+
     fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo, by_page: bool) {
         let Some((window, Some(placeholder))) =
-            self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
+            self.open_window_for(WindowKind::Incognito, Some(known), info.profile, None)
         else {
             log::warn!("{tab} is private but has no private window, so it closes");
             self.bridge.lock().closing_tabs.insert(tab);
@@ -2632,7 +2655,7 @@ impl AppCoordinator {
         self.replay_unbound_commits(tab);
     }
 
-    fn on_tab_will_close(&self, tab: EngineTabId) {
+    pub(crate) fn on_tab_will_close(&self, tab: EngineTabId) {
         self.note_shown_tab_closing(tab);
         self.forget_app_link_tab(tab);
         self.forget_page_notes_of(tab);
@@ -2669,7 +2692,6 @@ impl AppCoordinator {
         }
         let (state_tab, bound_engine_profile, ours, window_closing) = {
             let mut bridge = self.bridge.lock();
-            bridge.reparenting_tabs.remove(&tab);
             let ours = bridge.closing_tabs.remove(&tab);
             let state_tab = bridge.tabs.by_right(&tab).cloned();
             let bound_engine_profile = state_tab

@@ -6,20 +6,25 @@ nonisolated public enum SearchInput {
   public static let blockedSchemes: Set<String> = ["javascript", "data", "blob", "file", "vbscript", "view-source"]
 
   public static func clamp(_ text: String, toUTF8 limit: Int) -> String {
+    clamp(text, to: limit) { $0.utf8.count }
+  }
+
+  public static func clampQuery(_ text: String) -> String {
+    clamp(text, to: longestQuery) { $0.utf16.count }
+  }
+
+  private static func clamp(_ text: String, to limit: Int, size: (Character) -> Int) -> String {
     guard text.utf8.count > limit else { return text }
-    var result = ""
     var used = 0
-    for character in text {
-      let size = character.utf8.count
-      if used + size > limit { break }
-      result.append(character)
-      used += size
+    let end = text.indices.first { index in
+      used += size(text[index])
+      return used > limit
     }
-    return result
+    return end.map { String(text[..<$0]) } ?? text
   }
 
   public static func typed(_ text: String) -> String {
-    clamp(text.trimmingCharacters(in: .whitespacesAndNewlines), toUTF8: longestQuery)
+    clampQuery(text.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
   public static func isBlocked(_ text: String) -> Bool {

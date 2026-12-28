@@ -591,9 +591,21 @@ pub fn count_label(hidden: usize) -> String {
     }
 }
 
+fn count_words(hidden: usize) -> Option<String> {
+    let tabs = crate::popovers::menu_items::plural(hidden, "tab");
+    (hidden > 0).then(|| format!("{tabs} out of view"))
+}
+
 pub fn strip_count(c: &Chrome, left: usize, right: usize) -> AnyElement {
     let p = *c.p;
     let hidden = left + right;
+    let Some(label) = count_words(hidden) else {
+        return div()
+            .flex_none()
+            .ml(px(GAP))
+            .w(px(STRIP_COUNT_BOX))
+            .into_any_element();
+    };
     let hint = crate::keybindings::hint(c.state, "searchTabs");
     let tip = crate::content::find_bar::with_shortcut(
         &format!("{}. Show every tab", count_tip(left, right)),
@@ -601,20 +613,17 @@ pub fn strip_count(c: &Chrome, left: usize, right: usize) -> AnyElement {
     );
     let emit = c.emit.clone();
     let radius = strip_control_radius(COUNT_HEIGHT);
-    let label = format!("{hidden} tabs out of view");
     TabControl::action("strip-tab-count", label, ITEM_HEIGHT, 0.)
         .debug_selector(|| "strip-tab-count".into())
         .flex_none()
         .ml(px(GAP))
         .w(px(STRIP_COUNT_BOX))
         .justify_center()
-        .opacity(if hidden > 0 { 1.0 } else { 0.0 })
         .group("strip-tab-count")
-        .when(hidden > 0, |this| {
-            this.tooltip(tooltip(tip, c.p)).on_click(move |_, w, cx| {
-                cx.stop_propagation();
-                emit.send(Msg::command(STRIP_LIST_COMMAND), w, cx);
-            })
+        .tooltip(tooltip(tip, c.p))
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            emit.send(Msg::command(STRIP_LIST_COMMAND), w, cx);
         })
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
@@ -732,6 +741,13 @@ mod tests {
 
     fn id(s: &str) -> TabId {
         TabId::new(s)
+    }
+
+    #[test]
+    fn one_hidden_tab_is_counted_as_one_tab() {
+        assert_eq!(count_words(0), None);
+        assert_eq!(count_words(1).as_deref(), Some("1 tab out of view"));
+        assert_eq!(count_words(7).as_deref(), Some("7 tabs out of view"));
     }
 
     fn measures(needs: &dyn Fn(&TabId) -> bool) -> Measures<'_> {

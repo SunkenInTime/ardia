@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ardia_browsing_core::tab_groups::{self, FALLBACK_GROUP_NAME, host_label, site_label_key};
+use ardia_browsing_core::tab_groups::{self, FALLBACK_GROUP_NAME, shown_label, site_label_key};
 
 use crate::omnibox::url::host_of;
 
@@ -14,8 +14,16 @@ pub struct Member<'a> {
 fn squash(text: &str) -> String {
     text.to_lowercase()
         .chars()
-        .filter(char::is_ascii_alphanumeric)
+        .filter(|c| c.is_alphanumeric())
         .collect()
+}
+
+fn squash_for(label: &str, text: &str) -> String {
+    let mut squashed = squash(text);
+    if label.is_ascii() {
+        squashed.retain(|c| c.is_ascii());
+    }
+    squashed
 }
 
 pub fn site_key(url: &str) -> String {
@@ -23,7 +31,7 @@ pub fn site_key(url: &str) -> String {
 }
 
 fn tidy_host(host: &str) -> String {
-    if host_label(host).is_empty() {
+    if shown_label(host).is_empty() {
         return String::new();
     }
     tab_groups::site_name(host)
@@ -56,12 +64,13 @@ fn in_every_title(titles: &[&str], site: &str) -> bool {
 }
 
 fn site_from_titles(host: &str, titles: &[&str]) -> Option<String> {
-    let label = squash(&host_label(host));
+    let label = squash(&shown_label(host));
     let looks_like_host = |site: &str| {
-        let s = squash(site);
+        let s = squash_for(&label, site);
         !s.is_empty()
             && !label.is_empty()
-            && (s == label || (s.len() >= 3 && (label.contains(&s) || s.contains(&label))))
+            && (s == label
+                || (s.chars().count() >= 3 && (label.contains(&s) || s.contains(&label))))
     };
     let first = ends(titles.first()?);
     for (site, _) in &first {
@@ -103,9 +112,9 @@ pub fn site_name(members: &[Member]) -> String {
         .filter(|m| !m.title.is_empty() && m.title != m.url)
         .map(|m| m.title)
         .collect();
-    let label = squash(&host_label(&host));
+    let label = squash(&shown_label(&host));
     let titled_like_host = (!label.is_empty())
-        .then(|| titles.iter().find(|t| squash(t) == label))
+        .then(|| titles.iter().find(|t| squash_for(&label, t) == label))
         .flatten()
         .map(|t| t.trim().to_owned());
     (!titles.is_empty())
@@ -218,6 +227,26 @@ mod tests {
         assert_eq!(name(&[("http://127.0.0.1:9471/d", "")]), "127.0.0.1");
         assert_eq!(name(&[("http://[::1]:8080/", "")]), "[::1]");
         assert_eq!(name(&[("https://news.bbc.co.uk/x", "")]), "Bbc");
+    }
+
+    #[test]
+    fn letters_of_a_host_are_matched_whole_in_titles() {
+        let bo = "https://xn--b-5ga.dk/a";
+        assert_eq!(name(&[(bo, "About - Blog")]), "Bø");
+        assert_eq!(name(&[(bo, "About - Bø")]), "Bø About");
+        assert_eq!(name(&[(bo, "About - BØ Kro")]), "BØ Kro About");
+        let fabel = "https://xn--fbel-qoa.dk/a";
+        assert_eq!(name(&[(fabel, "About - Få")]), "Fåbel");
+        assert_eq!(name(&[("https://fabel.dk/a", "About - Fa")]), "Fabel");
+        assert_eq!(name(&[(fabel, "About - Fåb")]), "Fåb About");
+        let member = |url, title| [Member { url, title }];
+        assert_eq!(site_name(&member(bo, "B")), "Bø");
+        assert_eq!(site_name(&member(bo, "BØ")), "BØ");
+        assert_eq!(
+            name(&[("https://cafe.com/a", "Menu - Café")]),
+            "Café Menu",
+            "a title may add an accent the host leaves out"
+        );
     }
 
     #[test]

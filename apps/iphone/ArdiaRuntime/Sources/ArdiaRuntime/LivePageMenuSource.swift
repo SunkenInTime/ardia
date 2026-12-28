@@ -153,7 +153,7 @@ public final class LivePageMenuSource: PageMenuSource {
         SiteZoomMemory(sites: sites).store(PageZoom(scale: Double(percent) / 100), for: page.display.host, isPrivate: page.tab.isPrivate)
       }
     case .editAddress:
-      model.send(.openSearch(SearchSession(anchor: .address, query: model.selectedTab?.url ?? "", incognito: model.selectedTab?.isPrivate ?? false)))
+      model.editAddress(model.selectedTab?.url ?? "", incognito: model.selectedTab?.isPrivate ?? false)
     case .copyLink:
       guard let tab = model.selectedTab, let url = URL(string: tab.url) else { return }
       copyLink(runtime.cleanLink(url), tab.isPrivate)

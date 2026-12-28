@@ -233,5 +233,5 @@ fn stopping_an_engine_that_never_answers_does_not_hold_the_caller() {
     let teardown = engine.stop();
     let held = asked.elapsed();
     assert!(held < grace / 2, "stop held its caller for {held:?}");
-    assert!(teardown.join().is_ok());
+    assert_eq!(teardown.join().unwrap(), Ok(()));
 }

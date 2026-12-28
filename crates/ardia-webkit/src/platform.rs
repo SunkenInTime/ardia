@@ -55,6 +55,8 @@ pub mod page {
     #[cfg(test)]
     mod history_step;
     #[cfg(test)]
+    mod lost_step;
+    #[cfg(test)]
     mod picture_queue;
     mod platform;
     #[cfg(test)]

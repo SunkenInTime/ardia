@@ -42,6 +42,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
 | `rescan-per-item` | error | `xs.iter().find_map(\|x\| helper(x, xs))` and other adapters that hand the collection being iterated to a per-item call, which can rescan it for every item (the O(N²) drag aim, #11895); resolve the lookup once before the loop |
+| `chromium-group-on-open-folder` | error | `chromium_group_id` set outside the tab strip sync and the browser import, which set it only on a folder they have just made: copies of one folder could belong to two Chromium groups, and joining them drops one (#18500) |
 | `removal-dispatched-per-item` | error | `Action::RemoveDownload`, `RemoveHistory` or `RemoveBookmark` sent inside a loop: each one copies the whole list, so a long list freezes the window (#16807); send one batch action |
 | `flex-text-without-min-width` | error | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
 | `unwrap-on-io` | warning | `unwrap`/`expect` on file, IPC or parse results in app code |
@@ -92,6 +93,9 @@ source file's count (#18067). Both only shrink:
 - `scripts/gpui-invariants/structure-baselines/`: `<source path>.json` holds `productionLines` for a file over 600
   production lines and `structBools` for its structs with more than three `bool` fields. More fails; when the source file
   or struct goes, delete its entry.
+  Two pull requests can each pass and still go over a limit together. `main` then fails until someone trims the file. A
+  pull request fails only when it adds to that file or struct or lowers its limit, and otherwise prints
+  "main is already over" (#18423).
 
 `process-wide-view-state` flags a mutable `static` in `ardia-ui` (atomics, `Mutex`, `RwLock`, cells, `static mut`, and a `OnceLock` whose `set()` the file calls).
 Every window and every parallel test shares it, so one's write changes another's (#5490). Keep the state on the view,

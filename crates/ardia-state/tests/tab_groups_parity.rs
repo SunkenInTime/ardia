@@ -183,6 +183,14 @@ fn site_label_keys_and_default_names_match_across_desktop_and_mobile() {
         ("https://shop.example.com.au/item", "example", "Example"),
         ("http://127.0.0.1:9471/debug", "127.0.0.1", "127.0.0.1"),
         ("http://10.0.0.1:8080/status", "10.0.0.1", "10.0.0.1"),
+        ("https://shop.xn--5ca.dk/", "xn--5ca", "Å"),
+        ("https://mail.xn--5ca.dk/", "xn--5ca", "Å"),
+        ("https://xn--blbr-roah.dk/", "xn--blbr-roah", "Blåbær"),
+        (
+            "https://xn--ggle-graa.com/",
+            "xn--ggle-graa",
+            "Xn--ggle-graa",
+        ),
     ];
 
     for (url, expected_key, expected_name) in cases {

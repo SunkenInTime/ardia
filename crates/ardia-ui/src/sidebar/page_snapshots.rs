@@ -14,7 +14,7 @@ use super::{PageSnapKey, paint_log};
 use crate::chrome_slots::SlotId;
 use crate::window::forget::owns;
 
-pub(super) const KEPT_AT_REST: usize = 3;
+const KEPT_AT_REST: usize = 3;
 
 #[derive(Clone, Debug)]
 pub(super) struct RestMark {
@@ -164,22 +164,30 @@ fn keep_at_rest<T>(
     current: &ProfileId,
     order: &[ProfileId],
 ) {
+    let mut count = 0;
     map.retain(|slot, kept| {
-        !owns(slot, window) || (order.contains(&kept.profile) && !kept.hovered)
+        if !owns(slot, window) {
+            return true;
+        }
+        let keep = !kept.hovered && order.contains(&kept.profile);
+        count += usize::from(keep);
+        keep
     });
-    let mut others: Vec<(u64, String)> = map
-        .iter()
-        .filter(|(slot, kept)| owns(slot, window) && &kept.profile != current)
-        .map(|(slot, kept)| (kept.stamp, slot.clone()))
-        .collect();
-    let holds_current = map
-        .iter()
-        .any(|(slot, kept)| owns(slot, window) && &kept.profile == current);
-    let room = KEPT_AT_REST.saturating_sub(usize::from(holds_current));
-    others.sort_unstable_by_key(|other| std::cmp::Reverse(other.0));
-    for (_, slot) in others.into_iter().skip(room) {
-        map.remove(&slot);
+    if count <= KEPT_AT_REST {
+        return;
     }
+
+    let nearby = super::near_pages::neighbour_pages(order, current);
+    let mut candidates: smallvec::SmallVec<[(bool, u64); 4]> = map
+        .iter()
+        .filter(|(slot, _)| owns(slot, window))
+        .map(|(_, kept)| (nearby.contains(&kept.profile), kept.stamp))
+        .collect();
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    candidates.truncate(KEPT_AT_REST);
+    map.retain(|slot, kept| {
+        !owns(slot, window) || candidates.iter().any(|&(_, stamp)| stamp == kept.stamp)
+    });
 }
 
 #[cfg(test)]
@@ -665,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_keeps_the_current_page_and_its_two_newest_neighbours() {
+    fn rest_keeps_the_current_page_and_both_neighbours_even_if_older() {
         let mut map = HashMap::new();
         page(&mut map, "w", "c");
         page(&mut map, "w", "a");
@@ -677,7 +685,54 @@ mod tests {
             &ProfileId::new("b"),
             &order(&["a", "b", "c", "d"]),
         );
-        assert_eq!(kept(&map), ["w:a", "w:b", "w:d"]);
+        assert_eq!(kept(&map), ["w:a", "w:b", "w:c"]);
+    }
+
+    #[test]
+    fn reversing_a_swipe_keeps_the_page_just_left() {
+        let mut map = HashMap::new();
+        let profiles = order(&["a", "b", "c", "d", "e"]);
+        for name in ["a", "b", "c", "d", "c", "b", "a"] {
+            if !map.contains_key(&format!("w:{name}")) {
+                page(&mut map, "w", name);
+            }
+            keep_at_rest(&mut map, "w", &ProfileId::new(name), &profiles);
+        }
+        assert!(map.contains_key("w:b"));
+    }
+
+    #[test]
+    fn every_five_profile_cache_protects_eligible_neighbours_within_budget() {
+        let profiles = order(&["a", "b", "c", "d", "e"]);
+        for (index, current) in profiles.iter().enumerate() {
+            for present in 0u8..32 {
+                for hovered in 0u8..32 {
+                    let mut map = HashMap::new();
+                    for (i, profile) in profiles.iter().enumerate() {
+                        if present & (1 << i) != 0 {
+                            page(&mut map, "w", profile.as_str());
+                            map.get_mut(&format!("w:{profile}")).unwrap().hovered =
+                                hovered & (1 << i) != 0;
+                        }
+                    }
+                    page(&mut map, "w", "gone");
+                    page(&mut map, "w1", "other");
+                    keep_at_rest(&mut map, "w", current, &profiles);
+                    assert!(map.contains_key("w1:other"));
+                    assert!(!map.contains_key("w:gone"));
+                    let eligible = present & !hovered;
+                    assert_eq!(map.len() - 1, (eligible.count_ones() as usize).min(3));
+                    for (i, profile) in profiles.iter().enumerate() {
+                        let retained = map.contains_key(&format!("w:{profile}"));
+                        if eligible & (1 << i) == 0 {
+                            assert!(!retained);
+                        } else if i.abs_diff(index) <= 1 {
+                            assert!(retained);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

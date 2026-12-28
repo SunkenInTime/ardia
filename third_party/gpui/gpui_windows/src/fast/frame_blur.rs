@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use anyhow::{Context as _, Result};
 use gpui::{AtlasTextureId, PrimitiveBatch, Quad, Scene};
+use smallvec::SmallVec;
 use windows::Win32::Graphics::{
     Direct3D11::{
         D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
@@ -162,11 +163,12 @@ pub(crate) fn first_order(scene: &Scene) -> Option<u32> {
         .min()
 }
 
-pub(crate) fn opaque_runs(scene: &Scene, blurs: bool) -> Vec<Range<u32>> {
+pub(crate) fn opaque_runs(scene: &Scene, blurs: bool) -> SmallVec<[Range<u32>; 3]> {
+    let mut runs = SmallVec::new();
     if !blurs {
-        return Vec::from([0..scene.quads.len() as u32]);
+        runs.push(0..scene.quads.len() as u32);
+        return runs;
     }
-    let mut runs = Vec::new();
     let (mut start, mut cursor) = (0, 0);
     let mut cut = |at: u32| runs.push(std::mem::replace(&mut start, at)..at);
     for batch in scene.batches() {

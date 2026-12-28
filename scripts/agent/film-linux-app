@@ -21,7 +21,8 @@ download it.
 Supported runner: --runner ubuntu (Ubuntu 24.04, x86_64). before and after refuse every other system. --runner ubuntu-24.04 is
 the same system on GitHub's machines, so it passes that check too, but only --runner ubuntu keeps its builds for later films.
 
-  scripts/agent/film-linux-app find --before REF --after     here: prints --download RUN/NAME for each side that is kept
+  scripts/agent/film-linux-app find --before REF --after     here: prints --download RUN/NAME for each side that is kept,
+                                                             or, when it refuses, an option that stops scripts/agent/run
   scripts/agent/film-linux-app before --before SHA --out DIR on the runner: the kept library, else a build that is kept
   scripts/agent/film-linux-app after --out DIR               on the runner: the same for the checkout
 
@@ -50,16 +51,19 @@ incomplete or altered is built again instead."""
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 REPO = "ardia-browser/ardia"
 WORKFLOW = ".github/workflows/agent-check.yml"
-ENGINE = "engine-dev-linux-x64"
 ENGINE_WORKFLOW = ".github/workflows/engine-ci.yml"
 BUILD = ("scripts/linux/build-gpui.sh", "app-lib", "--cpu", "x64", "--native", "--profile", "ci-package")
 BUILD_ENV = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_CI_PACKAGE_OPT_LEVEL": "2"}
 AMBIENT = re.compile(r"RUSTFLAGS|RUSTC.*|FAST_CI|ARDIA(CORE)?_.*|GPUI_.*|MACOSX_DEPLOYMENT_TARGET|CARGO_(INCREMENTAL|ENCODED_RUSTFLAGS|BUILD_.*|PROFILE_.*|TARGET_.*_(RUSTFLAGS|LINKER))")
 TIME_TO_START = datetime.timedelta(hours=2)
 DEADLINE = pathlib.Path(__file__).resolve().parent / "deadline"
-SECONDS = {"gh": 30, "git": 300}
+GIT_FETCH = pathlib.Path(__file__).resolve().parents[1] / "lib/git-fetch"
+SECONDS = {"gh": 30, "git": 300, GIT_FETCH: 420}
 LONGEST_STEP = 1800
 FILM_ONLY = ("film/", "scripts/agent/", ".agents/")
+
+
+STOPS_RUN = "--film-find-failed"
 
 
 class Problem(Exception):
@@ -79,8 +83,11 @@ class App(typing.NamedTuple):
     build: typing.Callable
     keep: typing.Callable
     place: typing.Callable
-    engine: typing.Optional[typing.Callable] = None
+    engine: typing.Callable
+    engine_artifact: str
+    bundles_engine: bool = False
     missing: typing.Callable = lambda built: []
+    check: typing.Callable = lambda side, tree: None
 
 
 def output(*command, cwd=None, env=None):
@@ -156,33 +163,54 @@ def find(name):
     return f"{run}/{name}" if run else None
 
 
+def find_sides(options):
+    sides = []
+    if options.before:
+        sha = output("git", "rev-parse", "--verify", f"{options.before}^{{commit}}")
+        sides.append(("before", sha, name_of(sha)))
+    if options.after and not (APP.bundles_engine and options.engine):
+        tree = working_tree()
+        sides.append(("after", tree, after_name(tree)))
+    found = []
+    for side, tree, name in sides:
+        found.append(find(name))
+        if not found[-1]:
+            APP.check(side, tree)
+    return found
+
+
 def find_engine(run):
     try:
         said = json.loads(output("gh", "api", f"repos/{REPO}/actions/runs/{run}"))
         made_here = said["head_repository"]["full_name"] == REPO and said["head_branch"] != "main"
         if said["path"].split("@")[0] != ENGINE_WORKFLOW or said["event"] != "workflow_dispatch" or not made_here:
             raise Problem(f"run {run} isn't an Engine CI run that someone started by hand on a branch of {REPO}")
-        listed = json.loads(output("gh", "api", f"repos/{REPO}/actions/runs/{run}/artifacts?name={ENGINE}"))["artifacts"]
-        if not any(one["name"] == ENGINE and not one["expired"] for one in listed):
-            raise Problem(f"run {run} has no {ENGINE}: it isn't finished, it didn't build Linux x64, or its 3 days are over")
+        listed = json.loads(output("gh", "api", f"repos/{REPO}/actions/runs/{run}/artifacts?name={APP.engine_artifact}"))["artifacts"]
+        if not any(one["name"] == APP.engine_artifact and not one["expired"] for one in listed):
+            raise Problem(f"run {run} has no {APP.engine_artifact}: it isn't finished, it didn't build that system, or its 3 days are over")
     except (ValueError, KeyError, TypeError, AttributeError) as problem:
         raise Problem(f"couldn't read run {run} ({problem!r})")
-    return f"{run}/{ENGINE}"
+    return f"{run}/{APP.engine_artifact}"
 
 
-def unpack_engine(run, out):
-    folder = pathlib.Path(os.environ["AGENT_DOWNLOADS"]) / str(run) / ENGINE
+def checked_engine(run, ending, system):
+    folder = pathlib.Path(os.environ["AGENT_DOWNLOADS"]) / str(run) / APP.engine_artifact
     if not folder.is_dir():
-        raise Problem(f"the engine of run {run} wasn't downloaded: pass --download {run}/{ENGINE} to scripts/agent/run, as find prints it")
-    archives = list(folder.glob("ArdiaCore-*-linux-x64.tar.xz"))
+        raise Problem(f"the engine of run {run} wasn't downloaded: pass --download {run}/{APP.engine_artifact} to scripts/agent/run, as find prints it")
+    archives = [path for path in folder.glob(f"ArdiaCore-*{ending}") if not path.name.endswith(("-symbols.tar.xz", "-source.tar.xz"))]
     if len(archives) != 1:
         raise Problem(f"run {run} brought {len(archives)} engine archives, not one")
     archive = archives[0]
     if archive.with_name(archive.name + ".sha256").read_text().split()[:1] != [digest(archive)]:
         raise Problem(f"{archive.name} doesn't match its checksum")
-    built, wanted = (folder / "engine-key").read_text().strip(), output("engine/engine-key.sh", "--platform", "linux", "HEAD")
+    built, wanted = (folder / "engine-key").read_text().strip(), output("engine/engine-key.sh", "--platform", system, "HEAD")
     if built != wanted:
         raise Problem(f"run {run} built engine {built[:12]}, but this checkout's engine sources make {wanted[:12]}: start a new run on this branch")
+    return archive, built
+
+
+def unpack_engine(run, out):
+    archive, built = checked_engine(run, "-linux-x64.tar.xz", "linux")
     engine, opened = out / "engine", out / "engine-unpacked"
     for old in (engine, opened):
         shutil.rmtree(old, ignore_errors=True)
@@ -256,13 +284,16 @@ def keep_whole(built, name):
 
 
 def build_commit(sha, name):
-    output("git", "fetch", "-q", "--depth", "1", "origin", sha)
+    output(GIT_FETCH, "-C", ROOT, "-q", "--depth", "1", "origin", sha)
     with APP.checkout(sha, name) as tree:
         built = build(tree)
     return keep_whole(built, name)
 
 
-def after():
+def after(bundled):
+    if bundled:
+        print(f"{APP.name}: this build isn't kept, because it holds the engine of run {bundled}", file=sys.stderr)
+        return build(ROOT), "built"
     if changed := uncommitted():
         print(f"{APP.name}: this build isn't kept, because the checkout has uncommitted changes, such as {changed[0]}", file=sys.stderr)
         return build(ROOT), "built"
@@ -288,7 +319,7 @@ def on_runner(options):
     engine = getattr(options, "engine", None)
     unpacked = APP.engine(engine, options.out) if engine else None
     if options.side == "after":
-        result, how = after()
+        result, how = after(engine if APP.bundles_engine else None)
     else:
         name = name_of(options.before)
         result, how = kept(name), "reused"
@@ -326,10 +357,24 @@ APP = App(
     keep=shutil.copy,
     place=lambda library, out: shutil.copy(library, out / "libardia_app_host.so"),
     engine=unpack_engine,
+    engine_artifact="engine-dev-linux-x64",
 )
 
 
 def main():
+    failed = True
+    try:
+        failed = bool(code := run_side())
+        return code
+    except SystemExit as stopped:
+        failed = bool(stopped.code)
+        raise
+    finally:
+        if failed and sys.argv[1:2] not in (["before"], ["after"]):
+            print(STOPS_RUN)
+
+
+def run_side():
     parser = argparse.ArgumentParser(description=APP.help, formatter_class=argparse.RawDescriptionHelpFormatter)
     sides = parser.add_subparsers(dest="side", required=True)
     for side in ("find", "before", "after"):
@@ -340,16 +385,14 @@ def main():
             command.add_argument("--after", action="store_true")
         if side != "find":
             command.add_argument("--out", type=pathlib.Path, required=True)
-        if side != "before" and APP.engine:
+        if side != "before":
             command.add_argument("--engine", type=int, metavar="RUN")
     options = parser.parse_args()
     try:
         if options.side != "find":
             on_runner(options)
         else:
-            names = [name_of(output("git", "rev-parse", "--verify", f"{options.before}^{{commit}}"))] if options.before else []
-            names += [after_name(working_tree())] if options.after else []
-            found = list(map(find, names)) + [find_engine(options.engine) if getattr(options, "engine", None) else None]
+            found = find_sides(options) + [find_engine(options.engine) if options.engine else None]
             print(*(f"--download {one}" for one in found if one), end="\n" if any(found) else "")
     except (Problem, OSError) as problem:
         print(f"{APP.name}: {problem}", file=sys.stderr)

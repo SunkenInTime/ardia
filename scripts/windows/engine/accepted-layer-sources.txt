@@ -26,6 +26,8 @@ ac_cli_hit_probe_helpers.cc
 ac_cli_hit_probe_internal.h
 ac_cli_hit_tester.cc
 ac_cli_hit_tester.h
+ac_cli_kept_frames.cc
+ac_cli_kept_frames.h
 ac_cli_lean_mode.cc
 ac_cli_lean_mode.h
 ac_cli_mojo_hit_probe.cc
@@ -144,6 +146,7 @@ ac_scripts_policy.cc
 ac_scripts_policy.h
 ac_search_engines.cc
 ac_search_suggest.cc
+ac_secure_dns.cc
 ac_sensitive_args.cc
 ac_sensitive_args.h
 ac_site_data_clear.cc

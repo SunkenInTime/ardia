@@ -1,6 +1,7 @@
 use super::*;
 use crate::net::Reply;
 use crate::net::stub::StubTransport;
+use crate::platform::setup_driver::tests::Holder;
 use crate::updater::lifecycle::SessionBackend;
 use ed25519_dalek::{Signer, SigningKey};
 
@@ -577,6 +578,17 @@ fn a_helper_that_outlives_its_deadline_is_stopped() {
 }
 
 #[test]
+fn a_program_that_keeps_the_helpers_output_open_holds_no_update_up() {
+    let lib = tempfile::tempdir().unwrap();
+    let helper = helper_script(lib.path(), "sleep 20 &\necho $!\nexit 3");
+    let run = run_helper(&mut Command::new(helper), Duration::from_secs(10));
+    let program = Holder::named(&run.last_line);
+    assert!(program.runs(), "the update waited until it was gone");
+    assert!(!run.timed_out);
+    assert_eq!(run.exit, Some(3));
+}
+
+#[test]
 fn the_install_is_read_from_the_helper_and_the_marker() {
     let lib = tempfile::tempdir().unwrap();
     let env = helper_env(|_| None);
@@ -588,6 +600,20 @@ fn the_install_is_read_from_the_helper_and_the_marker() {
         read_install(None, &env).kind,
         InstallKind::Unsupported("noHelper".into())
     );
+    let helper = helper_script(lib.path(), "echo managed");
+    ardia_fs::fs_modes::set_mode(&helper, 0o641).unwrap();
+    let expected = if ardia_fs::fs_modes::is_runnable_file(&helper) {
+        InstallKind::Managed
+    } else {
+        InstallKind::Unsupported("noHelper".into())
+    };
+    assert_eq!(read_install(Some(lib.path()), &env).kind, expected);
+    assert!(
+        sudo_can_run(&[helper.to_str().unwrap()]),
+        "root may run what this user can't"
+    );
+    ardia_fs::fs_modes::set_mode(&helper, 0o644).unwrap();
+    assert!(!sudo_can_run(&[helper.to_str().unwrap()]));
     helper_script(lib.path(), "echo managed");
     std::fs::write(lib.path().join(MARKER_NAME), "pacman\n").unwrap();
     let pacman = read_install(Some(lib.path()), &env);
@@ -607,6 +633,27 @@ fn the_install_is_read_from_the_helper_and_the_marker() {
         read_install(Some(lib.path()), &env).kind,
         InstallKind::HelperFailed
     );
+}
+
+#[test]
+fn a_helper_that_can_run_again_is_asked_at_the_next_check() {
+    let lib = tempfile::tempdir().unwrap();
+    let installer = LinuxInstaller {
+        feed: Feed::release(),
+        installed: String::new(),
+        lib_dir: Some(lib.path().to_owned()),
+        env: helper_env(|_| None),
+        read: Arc::default(),
+    };
+    let kind = || installer.install().kind;
+    assert_eq!(kind(), InstallKind::no_helper());
+    let helper = helper_script(lib.path(), "echo deb");
+    ardia_fs::fs_modes::set_mode(&helper, 0o644).unwrap();
+    assert_eq!(kind(), InstallKind::no_helper());
+    ardia_fs::fs_modes::set_mode(&helper, 0o755).unwrap();
+    assert_eq!(kind(), InstallKind::Deb);
+    helper_script(lib.path(), "echo managed");
+    assert_eq!(kind(), InstallKind::Deb, "a real answer is kept");
 }
 
 #[test]

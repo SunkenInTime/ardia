@@ -163,8 +163,7 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
         delegate.emit(WebKitEvent::Zoom(zoom));
     }
     let plan = FirstLoad {
-        history: history_to_restore(&web, &spec)
-            .filter(|_| spec.history == crate::page::OpeningHistory::Saved),
+        history: history_to_restore(&spec),
         url: spec.url.clone(),
     };
     let ticket = (!plan.url.is_empty()).then(|| {
@@ -406,8 +405,9 @@ pub fn is_capturing(tab: &TabId) -> bool {
 
 pub(super) fn end_page(web: &WKWebView) {
     forget_plain_escape(web);
-    unsafe {
-        if responds(web, sel!(_close)) {
+    if responds(web, sel!(_close)) {
+        outlive_fullscreen_controllers(web);
+        unsafe {
             let _: () = msg_send![web, _close];
         }
     }

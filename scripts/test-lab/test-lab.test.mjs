@@ -7,6 +7,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { prepareApp } from "../lib/app-copy.mjs";
+import { endGroup } from "../lib/end-group.mjs";
 import { launch } from "../lib/instance.mjs";
 import { CLAIM_FILE, checkAppPath, checkDataDir, claimScratch, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
 
@@ -214,12 +215,7 @@ test("the release download lock serializes runs, bounds waits, and frees itself 
     const errors = [];
     for (const { child } of runs) {
       child.stdin?.destroy();
-      if (!child.pid) continue;
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch (error) {
-        if (error.code !== "ESRCH") errors.push(error);
-      }
+      await endGroup(child).catch((error) => errors.push(error));
     }
     if (errors.length) throw new AggregateError(errors, "could not clean up lab lock process groups");
   }

@@ -223,6 +223,15 @@
       "iphone": "shared",
       "android": "shared"
     },
+    "secure-dns": {
+      "title": "Secure DNS for Chromium tabs",
+      "core": "platform-native",
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-devtools-and-engine",
+      "android": "desktop-only:desktop-devtools-and-engine"
+    },
     "sidebar-library": {
       "title": "Library page past the first Space",
       "core": "platform-native",

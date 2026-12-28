@@ -281,6 +281,7 @@ pub fn open_editor(
         .or_else(|| tree.as_deref().map(BookmarkTree::bar));
     let name = input("", &title, ctx, cx);
     let url = input("https://", &address, ctx, cx);
+    url.update(cx, |url, _| url.keep_words());
     let subscriptions = vec![
         listen(ctx, &name, save, close, cx),
         listen(ctx, &url, save, close, cx),

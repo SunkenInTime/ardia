@@ -344,6 +344,7 @@ impl ConfigTheme {
                     shown.problems = problems.clone();
                 }
                 drop(shown);
+                self.follow_links(&ThemeName::Own, used);
                 self.tell_problems(&problems);
                 return false;
             };

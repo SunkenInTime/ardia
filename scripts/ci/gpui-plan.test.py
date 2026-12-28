@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 from pathlib import Path
 import json
@@ -14,6 +15,13 @@ import scratch_git  # noqa: E402, F401
 spec = importlib.util.spec_from_file_location("gpui_plan", Path(__file__).with_name("gpui-plan.py"))
 planner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(planner)
+workspace_packages = functools.cache(planner.cargo_packages)
+head_tree = functools.cache(functools.partial(planner.git_tree, "HEAD"))
+
+
+@functools.cache
+def head_modules(crate_dir):
+    return planner.module_allowed_os("HEAD", crate_dir, head_tree())
 
 
 class MacosLintTest(unittest.TestCase):
@@ -25,7 +33,7 @@ class MacosLintTest(unittest.TestCase):
         self.packages["crates/ardia-app"]["dependencies"].append({"path": str(planner.ROOT / "crates/ardia-ui")})
 
     def test_only_warm_app_scopes_use_the_clippy_feature_unifier(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         full = planner.plan(packages, [], full=True)
         for platform, path, scoped, uses_unifier in (
             ("macos", "crates/ardia-webkit/src/lib.rs", "macos_lint_crates_csv", False),
@@ -151,7 +159,7 @@ class MacosLintTest(unittest.TestCase):
                             self.assertEqual(json.loads(depth)["build"], line.startswith("AC_"), (platform, path, line))
 
     def test_every_tracked_windows_suffix_rust_file_matches_its_crate_cfg_graph(self):
-        tree = planner.git_tree("HEAD")
+        tree = head_tree()
         tracked_windows_rs = sorted(
             path for path in tree
             if path.startswith(("crates/", "packages/", "third_party/")) and path.endswith("_windows.rs")
@@ -165,7 +173,7 @@ class MacosLintTest(unittest.TestCase):
         for path in tracked_windows_rs:
             crate_dir = planner.crate_dir_for(path, tree)
             if crate_dir not in allowed_by_crate:
-                allowed_by_crate[crate_dir] = planner.module_allowed_os("HEAD", crate_dir, tree)
+                allowed_by_crate[crate_dir] = head_modules(crate_dir)
             allowed = allowed_by_crate[crate_dir].get(path, planner.ALL_OS)
             classified = planner.platform_path(path)
             if classified == "windows":
@@ -178,7 +186,7 @@ class MacosLintTest(unittest.TestCase):
         changes = {desktop_hidden: {"linux", "macos"}}
         self.assertTrue(planner.package_depth("linux", [desktop_hidden], changes)["build"])
         self.assertFalse(planner.package_depth("windows", [desktop_hidden], changes)["build"])
-        scope = planner.plan(planner.cargo_packages(), [desktop_hidden], changes=changes)
+        scope = planner.plan(workspace_packages(), [desktop_hidden], changes=changes)
         self.assertTrue(scope["run_linux_portable"] and scope["run_linux_os"])
         self.assertFalse(scope["run_windows_tests"] or scope["run_windows_lint"])
 
@@ -205,6 +213,7 @@ class MacosLintTest(unittest.TestCase):
             "scripts/windows/engine/patches/sample.patch",
             "scripts/windows/film-gpui.ps1",
             "scripts/windows/keep-in-front.ps1",
+            "scripts/windows/second-display.ps1",
         ):
             depth = planner.package_depth("windows", [path], push=False)
             self.assertFalse(depth["build"], f"windows: {path}")
@@ -229,12 +238,12 @@ class MacosLintTest(unittest.TestCase):
             self.assertTrue(depth["full"] and depth["build"], path)
 
     def test_full_scope_lints_only_native_clippy_crates(self):
-        scope = planner.plan(planner.cargo_packages(), [], full=True)
+        scope = planner.plan(workspace_packages(), [], full=True)
         self.assertTrue(scope["run_macos_lint"])
         self.assertEqual(scope["macos_lint_crates_csv"], "ardia-app,ardia-engine,ardia-hotpatch,ardia-webkit")
 
     def test_mixed_local_file_change_keeps_native_inventory_and_warm_features(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         portable = "crates/ardia-omnibox/src/local_file.rs"
         native = "crates/ardia-app/src/shared_folders/macos.rs"
         for land in (False, True):
@@ -272,7 +281,7 @@ class MacosLintTest(unittest.TestCase):
                 self.assertEqual(scope["macos_crates_csv"].split(","), sorted(p["name"] for p in self.packages.values()))
 
     def test_macos_only_native_edits_stay_focused_without_running_portable_tests(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         for path in (
             "crates/ardia-engine/src/macos/ArdiaPiPController+Placement.mm",
             "crates/ardia-app/src/view_mac.rs",
@@ -285,7 +294,7 @@ class MacosLintTest(unittest.TestCase):
                 self.assertFalse(scope["macos_all_tests"])
 
     def test_macos_only_builds_the_host_for_direct_stub_edits(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         stub = "crates/ardia-app-host/src/unsupported.rs"
         for paths in ([], ["crates/ardia-app/src/view_mac.rs"], ["crates/ardia-ui/src/lib.rs"],
                       ["third_party/gpui/gpui/src/lib.rs"], [stub], [stub, "crates/ardia-ui/src/lib.rs"]):
@@ -299,7 +308,7 @@ class MacosLintTest(unittest.TestCase):
                         self.assertIn("ardia-app", names)
 
     def test_non_macos_scopes_keep_the_host_and_skip_the_dev_dylib(self):
-        scope = planner.plan(planner.cargo_packages(), [], full=True)
+        scope = planner.plan(workspace_packages(), [], full=True)
         self.assertIn("ardia-dev-dylib", scope["macos_crates_csv"].split(","))
         for key in ("linux_crates_csv", "linux_unify_crates_csv", "windows_test_crates_csv",
                     "windows_unify_crates_csv", "windows_lint_crates_csv", "crates_csv", "main_lint_crates_csv"):
@@ -314,7 +323,7 @@ class MacosLintTest(unittest.TestCase):
         self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"])
 
     def test_warm_macos_lint_matches_main_cache_and_never_adds_test_features(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         for path in (
             "crates/ardia-app/src/view_mac.rs",
             "crates/ardia-webkit/src/lib.rs",
@@ -359,7 +368,7 @@ class MacosLintTest(unittest.TestCase):
             self.assertFalse(scope["run_windows_lint"] or scope["run_windows_tests"])
 
     def test_the_published_engine_is_driven_only_when_an_end_of_its_channel_changes(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         for path in (
             "crates/ardia-engine-ipc/src/process/windows/pipes.rs", "crates/ardia-engine-ipc/tests/real_engine.rs",
             "crates/ardia-engine/src/out_of_process.rs", "crates/ardia-platform/src/process/unix.rs",
@@ -378,7 +387,7 @@ class MacosLintTest(unittest.TestCase):
         self.assertEqual(scope["macos_lint_crates_csv"], "none")
 
     def test_non_gpui_paths_never_leak_into_shared_or_fallback_builds(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         non_gpui = [
             "packages/ardiacore/prebuilt-engines-mac.tsv",
             "packages/ardiacore/prebuilt-engines-linux.tsv",
@@ -411,7 +420,7 @@ class MacosLintTest(unittest.TestCase):
         self.assertFalse(win_plus_docs["run_linux_portable"] or win_plus_docs["run_linux_clippy"] or win_plus_docs["run_macos"])
 
     def test_lint_and_windows_action_files_do_not_trigger_full_three_os_builds(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         for path in ("rustfmt.toml", "tools/lint-rules/sample.yml", "sgconfig.yml",
                      "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs"):
             scope = planner.plan(packages, [path])
@@ -586,7 +595,7 @@ class MacosLintTest(unittest.TestCase):
 
 
     def test_single_os_module_files_stay_isolated_from_other_platforms(self):
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         mac_file = "crates/ardia-app/src/folder_watch/macos.rs"
         win_file = "crates/ardia-app/src/folder_watch/windows.rs"
         win_ui = "crates/ardia-ui/src/platform/windows.rs"
@@ -693,9 +702,27 @@ class MacosLintTest(unittest.TestCase):
         subprocess.run([*git, "add", "-A"], cwd=repo, check=True)
         subprocess.run([*git, "commit", "-qm", "files"], cwd=repo, check=True)
 
+    def test_one_diff_of_many_files_finds_the_same_hunks_as_one_diff_each(self):
+        names = ["src/a.rs", "src/b b/a.rs", "src/caf\u00e9.rs", "src/quote\"d.rs", "src/gone.rs", "src/same.rs", "src/new.rs"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(planner, "ROOT", Path(directory)):
+            repo = Path(directory)
+            self.commit_files(repo, {name: "one\ntwo\nthree\n" for name in names[:-1]})
+            (repo / "src/gone.rs").unlink()
+            self.commit_files(repo, {
+                **{name: "one\ndiff --git a/src/same.rs b/src/same.rs\nthree\n@@ -9 +9 @@\n" for name in names[:4]}, "src/new.rs": "new\n",
+            })
+            each = {name: planner.diff_hunks("HEAD^", [name])[name] for name in names}
+            for size in (2, 200):
+                with patch.object(planner, "DIFF_BATCH", size):
+                    self.assertEqual(planner.diff_hunks("HEAD^", names), each)
+            edited = [("2", "", "2", ""), ("3", "0", "4", "")]
+            self.assertEqual(each, {
+                **dict.fromkeys(names[:4], edited), "src/gone.rs": [("1", "3", "0", "0")], "src/same.rs": [], "src/new.rs": [("0", "0", "1", "")],
+            })
+
     def test_editing_a_file_lints_it_on_every_os_that_compiles_it_only_for_tests(self):
-        packages = planner.cargo_packages()
-        tree = {path: oid for path, oid in planner.git_tree("HEAD").items()
+        packages = workspace_packages()
+        tree = {path: oid for path, oid in head_tree().items()
                 if path.startswith("crates/") and path.endswith((".rs", "/Cargo.toml"))}
         blobs = planner.read_blobs(tree.values())
         files = {path: blobs[oid] for path, oid in tree.items()}
@@ -771,7 +798,7 @@ class MacosLintTest(unittest.TestCase):
 
     def test_the_shared_private_window_commands_keep_their_windows_checks_and_gain_the_mac_tests(self):
         private = "crates/ardia-app/src/control_ops/windows/private.rs"
-        packages = planner.cargo_packages()
+        packages = workspace_packages()
         self.assertIsNone(planner.platform_path(private))
         self.assertEqual(planner.package_cfg_candidates("windows", [private]), [private])
         self.assertEqual(planner.package_depth("windows", [private]), {"full": False, "build": True})
@@ -784,17 +811,17 @@ class MacosLintTest(unittest.TestCase):
         self.assertIn("ardia-app", scope["macos_crates_csv"].split(","))
 
     def test_paths_named_after_one_os_are_compiled_by_no_other(self):
-        tree = planner.git_tree("HEAD")
+        tree = head_tree()
         named = [path for path in tree if path.startswith("crates/") and "/src/" in path and path.endswith(".rs") and planner.platform_path(path)]
         reached = {}
         for crate_dir in {planner.crate_dir_for(path, tree) for path in named}:
-            reached.update(planner.module_allowed_os("HEAD", crate_dir, tree))
+            reached.update(head_modules(crate_dir))
         for path in named:
             self.assertLessEqual(reached.get(path, frozenset()), {planner.platform_path(path)}, path)
 
     def test_sources_another_crate_includes_start_the_jobs_that_compile_them(self):
-        tree = planner.git_tree("HEAD")
-        packages = planner.cargo_packages()
+        tree = head_tree()
+        packages = workspace_packages()
         sources = [
             path for path in tree
             if path.startswith(("crates/", "third_party/")) and path.endswith(".rs") and "/proofs/" not in path

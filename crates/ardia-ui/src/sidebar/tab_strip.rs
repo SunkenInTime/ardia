@@ -99,7 +99,7 @@ fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
             let mut font = window.text_style().font();
             font.weight = FontWeight::SEMIBOLD;
             let font_id = window.text_system().resolve_font(&font);
-            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, &texts));
+            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, texts));
             if missing.is_empty() {
                 return;
             }
@@ -3044,8 +3044,9 @@ fn new_tab_buttons(c: &Chrome, count: Option<AnyElement>) -> AnyElement {
     let p = *c.p;
     let hint = crate::keybindings::hint(c.state, "newTab");
     let tip = format!(
-        "{} — ⌥-click to open in Split View",
-        crate::content::find_bar::with_shortcut("New Tab", hint)
+        "{} — {}-click to open in Split View",
+        crate::content::find_bar::with_shortcut("New Tab", hint),
+        crate::platform_copy::ALT_KEY_LABEL
     );
     let open_emit = c.emit.clone();
     let window = c.window.id.clone();

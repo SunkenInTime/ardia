@@ -10,7 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use ardia_engine_ipc::{
     BackpressureError, Command, CommandSeq, EngineClient, EngineEvent as ProcessEvent, EngineHost,
-    EngineLaunch, HostConfig, LossReason, SurfaceFrame, TabPage,
+    EngineLaunch, HostConfig, LossReason, SurfaceFrame, TabPage, TeardownError,
 };
 
 use crate::{EngineError, EngineEvent, EngineResult, EngineTabId, TabCommand};
@@ -31,7 +31,7 @@ pub enum EngineLink {
 pub struct OutOfProcessEngine {
     client: EngineClient,
     keeper: SyncSender<EngineHost>,
-    teardown: JoinHandle<()>,
+    teardown: JoinHandle<Result<(), TeardownError>>,
     link: EngineLink,
     pages: Pages,
     last_tab: u64,
@@ -63,7 +63,7 @@ impl OutOfProcessEngine {
         let (keeper, kept) = sync_channel::<EngineHost>(1);
         let teardown = thread::Builder::new()
             .name("ardia-engine-teardown".into())
-            .spawn(move || drop(kept.iter().last()))
+            .spawn(move || EngineHost::shutdown_when_released(kept).outcome())
             .map_err(not_loaded)?;
         let (host, client) = EngineHost::start(launch, config).map_err(not_loaded)?;
         keeper
@@ -147,7 +147,7 @@ impl OutOfProcessEngine {
             .filter(|_| self.link != EngineLink::Stopped && self.pages.contains(tab))
     }
 
-    pub fn stop(self) -> JoinHandle<()> {
+    pub fn stop(self) -> JoinHandle<Result<(), TeardownError>> {
         let Self {
             keeper, teardown, ..
         } = self;
@@ -272,7 +272,7 @@ mod tests {
             let mut engine = OutOfProcessEngine {
                 client,
                 keeper: sync_channel(1).0,
-                teardown: thread::spawn(|| {}),
+                teardown: thread::spawn(|| Ok(())),
                 link: EngineLink::Connected,
                 pages: Pages::default(),
                 last_tab: 0,

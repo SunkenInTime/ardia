@@ -6,7 +6,7 @@ comparisons: [0.2.19 → 0.2.20](0.2.19-to-0.2.20.md), [0.2.22 → 0.2.23](0.2.2
 
 ## Core Browser Vitals
 
-Run from the repository root on a quiet machine. Each browser gets a fresh profile per round, copied from its own prepared profile. Ardia launches in background mode. Use a dedicated desktop for rivals as they may activate. Linux needs a graphical session (Xvfb works in a container) and uses xdotool for native X11 window timing.
+Run from the repository root on a quiet machine. Each browser gets a fresh profile per round, copied from its own prepared profile. Ardia launches in background mode. Use a dedicated desktop for rivals as they may activate. Linux needs a graphical session (Xvfb works in a container) and uses xdotool for native X11 window timing. With xdotool, counting the windows left after the close also needs python3 and libX11: a page is an X11 window inside its browser window, and only browser windows count.
 
 ```sh
 node scripts/benchmarks/desktop/vitals.mjs --dry-run
@@ -23,16 +23,37 @@ Scroll gaps use animation callbacks at the page's measured cadence. Command bar 
 
 ### Paired performance ratchet
 
-Run two builds on the same quiet 120 Hz host. The first browser is the control. The gate writes its verdict to `vitals.json` under `ratchet`. The second command replays the raw samples against the current policy.
+Run two builds on the same quiet 120 Hz host. The first browser is the control. The gate writes its verdict to `vitals.json` under `ratchet`. If the policy cannot score a valid capture, the gate records `ratchetError`, preserves `valid` and exits 2. The second command replays the raw samples against the current policy.
 
 ```sh
 node scripts/benchmarks/desktop/vitals.mjs --ratchet --rounds 6 --suite /path/to/Speedometer --browser ardia-control=/path/to/Control.app --browser ardia-next=/path/to/Candidate.app
 node scripts/benchmarks/perf-ratchet.mjs target/vitals/vitals.json
 ```
 
-[The ceilings](../perf-ratchet.json) allow zero regression by default. They use Speedometer 3.1 score points lost, milliseconds added from a fresh process launch to its first visible window with a seeded profile, milliseconds added per tab switch, browser PID RSS growth at 20 tabs in decimal MB, extra idle wakeups/s across processes and percentage points of scroll frames dropped. Linux uses the Vitals scheduler-switch proxy. Dropped intervals are divided by delivered plus dropped intervals. The page cadence must measure within 2 Hz of 120 Hz to allow for timestamp rounding.
+[The ceilings](../perf-ratchet.json) allow zero regression by default. The paired verdict checks the following changes in each round.
+
+| Workload | Measured loss |
+| --- | --- |
+| Speedometer 3.1 | Score points lost |
+| Fresh process with a seeded profile | Extra milliseconds to the first visible window and, in a separate launch with a link, to first contentful paint |
+| Open and switch tabs | Extra milliseconds to median first contentful paint across 19 new pages, median switch time and slowest of eight switches |
+| Twenty tabs and after closing back to one | Browser PID RSS at 20 tabs in decimal MB and whole-process-tree growth at both checkpoints in MiB, using the same memory source as the Vitals report |
+| Twenty tabs idle | Extra CPU percentage points and wakeups/s across processes, plus billed mW on macOS with `--power`. Linux uses scheduler switches as a proxy for wakeups |
+| Scroll | Longest callback gap in ms and percentage points of dropped intervals among delivered plus dropped intervals. Measured cadence must be within 2 Hz of 120 Hz |
 
 Exit 1 means a paired 95% interval lies entirely beyond the permitted loss. Exit 0 includes noise and exact ties. Incomplete rounds, changed process sets during idle and missing counters invalidate the run with exit 2. PR tests compare the policy to the merge commit’s first parent. Raising a ceiling requires a fresh explanation under the same metric in `justifications`.
+
+### Paired CPU pressure
+
+Run this separately on an idle, dedicated test Mac. It saturates the CPUs and requires the test Mac’s exact hostname. Supply two unpacked builds outside Applications. The first is the control. Run the arms sequentially in alternating order, with at least two rounds.
+
+```sh
+scripts/agent/locked perflab --wait 600 -- node scripts/benchmarks/desktop/cpu-pressure.mjs --ratchet --host TEST_MAC_HOSTNAME --arm /path/to/Control.app --arm /path/to/Candidate.app --rounds 6 --tabs 400
+```
+
+Each arm uses two hidden scratch sessions. The first measures sidebar hover and scroll, tab selection, ⌘L, typing and window resize. The second distributes the tabs across five profiles with cached Live Folder items and no connected accounts. It swipes to four unvisited profiles, returns to the first, opens New Tab with ⌘T and toggles the sidebar twice. The runner verifies each landing and reads the eight local `profile_switched.switch_ms` values with sharing off. These time the switch from application to the second frame. The pages are blank, so use `native-bench.mjs --only coldprofiles` to measure page paint.
+
+The final JSON line compares median and maximum switch time, per-phase p95 draw and submission times, missed 8.33 ms submission slots and p95 keyboard input to submission. The trace omits inputs over 250 ms, so the gate requires 20 samples for typing and one for each shortcut. Missing or extra samples make the run incomplete. Submission slots estimate work against a 120 Hz budget. Actual display timing and memory compression are outside this test. The same paired 95% rule applies with zero allowed loss. An incomplete run exits 2. Each scratch directory holds its own `pressure.json`.
 
 ## Files
 
@@ -259,6 +280,9 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
 8. **The GPUI app on either side.** native-bench tells the GPUI app by `ArdiaMacApp = gpui` in its Info.plist
    (`gpui-driver.mjs`) and drives it through its control socket instead of the JS bench channel, so the same rows
    mean the same user-visible thing on both apps:
+   - For hidden launches (`ARDIA_BACKGROUND=1`), acmark puts both processes in background mode after the pre-main
+     mark and before AppKit starts. Older builds could briefly launch as ordinary apps until #16523. That changes
+     the time macOS takes to show the first window. Visible energy runs keep their own activation policy.
    - Its data folder gets `cliControl` on, an approval for the node running the bench
      (`ArdiaControlApprovals.json`, the key the app shows for that binary) and an Air Traffic rule that opens links
      containing `bench-window` in a new window. It launches with `ARDIA_TEST_INPUT=1`, which only lets the socket's

@@ -80,9 +80,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           limit() { if command -v timeout >/dev/null; then timeout "$@"; else perl -e 'alarm shift; exec @ARGV' "$@"; fi; }
+          fetch() { limit 600 gh run download "${1%%/*}" -R "$GITHUB_REPOSITORY" -n "${1#*/}" -D "$RUNNER_TEMP/agent-downloads/$1" || [[ "$1" == */film-linux-app-* || "$1" == */film-macos-app-* ]]; }
+          fetching=()
           for wanted in $AGENT_DOWNLOAD_LIST; do
-            limit 600 gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted" || [[ "$wanted" == */film-linux-app-* || "$wanted" == */film-macos-app-* ]]
+            fetch "$wanted" &
+            fetching+=("$!")
           done
+          failed=0
+          for one in ${fetching[@]+"${fetching[@]}"}; do wait "$one" || failed=1; done
+          exit "$failed"
       - name: Line endings as committed
         if: runner.os == 'Windows'
         timeout-minutes: 5

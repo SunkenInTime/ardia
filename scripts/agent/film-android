@@ -225,7 +225,7 @@ def run(command, log=None, limit=600, input=None, **options):
             process.communicate(input, timeout=limit)
         except BaseException as problem:
             running = running_in(process.pid)
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
             if not isinstance(problem, subprocess.TimeoutExpired):
@@ -383,7 +383,7 @@ def on_runner(options):
         image = install_sdk(sdk, options.api)
         boot(sdk, image, device).kill()
         apks = {"after": build("after", prepare)}
-        run(["git", "fetch", "--depth", "1", "origin", options.before], cwd=ROOT)
+        run([ROOT / "scripts/lib/git-fetch", "-C", ROOT, "--depth", "1", "origin", options.before])
         run(["git", "checkout", "--force", "--quiet", "FETCH_HEAD"], cwd=ROOT)
         apks["before"] = build("before", prepare)
         run(["./gradlew", "--stop"], OUT / "stop.log", cwd=ROOT / "apps/android")

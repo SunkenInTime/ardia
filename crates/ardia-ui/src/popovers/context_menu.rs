@@ -15,7 +15,7 @@ use crate::look::Palette;
 use crate::msg::{Emit, MenuTarget, Msg};
 use crate::popovers::menu_items;
 use crate::primitives::controls::{MenuRow, popover, section_label, separator};
-use crate::primitives::icons::{Icon, icon};
+use crate::primitives::icons::Icon;
 use crate::primitives::list::wrapped_step;
 use crate::window::chrome::Chrome;
 
@@ -772,8 +772,10 @@ pub fn entries_menu_with(
 }
 
 mod slots;
+mod width;
 pub(crate) use slots::customized;
 use slots::placed_menu;
+use width::{level_width, stacked_levels, submenu_lefts};
 
 pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
     matches!(target, MenuTarget::App | MenuTarget::PaneToolbar(_))
@@ -1098,13 +1100,16 @@ struct PendingHover {
     submenu_key: Option<SharedString>,
 }
 
+type LevelState = (Option<SharedString>, gpui::ScrollHandle, Option<f32>);
+
 struct MenuKeys {
     focus: gpui::FocusHandle,
     stock: gpui::FocusHandle,
     path: Vec<usize>,
     focused: bool,
     blur: Option<gpui::Subscription>,
-    scrolls: Vec<(Option<SharedString>, gpui::ScrollHandle)>,
+    scrolls: Vec<LevelState>,
+    measured_in: (gpui::Size<Pixels>, f32),
     still: Option<Point<Pixels>>,
     aim: Option<AimHold>,
     aim_generation: u64,
@@ -1122,7 +1127,7 @@ fn clear_aim(keys: &mut MenuKeys) {
 
 fn reopened(
     path: &mut Vec<SharedString>,
-    scrolls: &mut Vec<(Option<SharedString>, gpui::ScrollHandle)>,
+    scrolls: &mut Vec<LevelState>,
     depth: usize,
     key: Option<SharedString>,
 ) -> bool {
@@ -1205,7 +1210,7 @@ fn move_keyboard(
     });
     if let Some(&row) = next.last()
         && row != NO_ROW
-        && let Some((_, scroll)) = keys.read(cx).scrolls.get(next.len() - 1)
+        && let Some((_, scroll, _)) = keys.read(cx).scrolls.get(next.len() - 1)
     {
         scroll.scroll_to_item(row);
     }
@@ -1286,49 +1291,31 @@ fn below_back_rows(offsets: &[f32], stacked: &[bool]) -> Vec<f32> {
         .collect()
 }
 
-fn scrolls_match(
-    scrolls: &[(Option<SharedString>, gpui::ScrollHandle)],
-    open: &[SharedString],
-) -> bool {
+fn scrolls_match(scrolls: &[LevelState], open: &[SharedString]) -> bool {
     scrolls.len() == open.len() + 1
         && scrolls[0].0.is_none()
         && scrolls[1..]
             .iter()
             .zip(open)
-            .all(|((key, _), open)| key.as_ref() == Some(open))
+            .all(|((key, ..), open)| key.as_ref() == Some(open))
 }
 
-fn sync_scrolls(
-    scrolls: &mut Vec<(Option<SharedString>, gpui::ScrollHandle)>,
-    open: &[SharedString],
-) {
+fn sync_scrolls(scrolls: &mut Vec<LevelState>, open: &[SharedString]) {
     let wanted: Vec<Option<SharedString>> = std::iter::once(None)
         .chain(open.iter().cloned().map(Some))
         .collect();
     let kept = scrolls
         .iter()
         .zip(&wanted)
-        .take_while(|((key, _), wanted)| key == *wanted)
+        .take_while(|((key, ..), wanted)| key == *wanted)
         .count();
     scrolls.truncate(kept);
     scrolls.extend(
         wanted[kept..]
             .iter()
             .cloned()
-            .map(|key| (key, gpui::ScrollHandle::new())),
+            .map(|key| (key, gpui::ScrollHandle::new(), None)),
     );
-}
-
-fn stacked_levels(lefts: &[f32]) -> Vec<bool> {
-    let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
-    lefts
-        .iter()
-        .enumerate()
-        .map(|(depth, left)| {
-            let parent = if depth == 0 { 0.0 } else { lefts[depth - 1] };
-            (left - parent).abs() < step - 0.5
-        })
-        .collect()
 }
 
 const NO_ROW: usize = usize::MAX;
@@ -1417,38 +1404,6 @@ fn note_hover(
 
 const MENU_MARGIN: f32 = ardia_theme::tokens::space::M;
 
-fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec<f32> {
-    let width = MENU_WIDTH * scale;
-    let margin = MENU_MARGIN * scale;
-    let lo = margin;
-    let hi = (viewport - margin - width).max(lo);
-    let root_left = anchor_x.clamp(lo, hi);
-    let step = (MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP) * scale;
-    let fits = |left: f32| left >= lo && left <= hi;
-    let mut parent = root_left;
-    let mut leftward: Option<bool> = None;
-    let mut lefts = Vec::with_capacity(depths);
-    for _ in 0..depths {
-        let going_left = *leftward.get_or_insert_with(|| {
-            if fits(parent + step) {
-                false
-            } else if fits(parent - step) {
-                true
-            } else {
-                parent - lo > hi - parent
-            }
-        });
-        let left = if going_left {
-            (parent - step).clamp(lo, parent.max(lo))
-        } else {
-            (parent + step).clamp(parent.min(hi), hi)
-        };
-        parent = left;
-        lefts.push((left - root_left) / scale);
-    }
-    lefts
-}
-
 fn panel_height(entries: &[MenuEntry]) -> f32 {
     entries.iter().map(entry_height).sum::<f32>() + 2.0 * panel::LIST_PADDING
 }
@@ -1514,6 +1469,7 @@ impl RenderOnce for MenuList {
                 focused: false,
                 blur: None,
                 scrolls: Vec::new(),
+                measured_in: Default::default(),
                 still: None,
                 aim: None,
                 aim_generation: 0,
@@ -1601,13 +1557,26 @@ impl RenderOnce for MenuList {
             subs.push((offset, sub));
             entries = &sub.children;
         }
+        let across = menu_room(f32::from(viewport.width), scale);
+        let widths: Vec<f32> = keys.update(cx, |keys, _| {
+            if std::mem::replace(&mut keys.measured_in, (viewport, scale)) != (viewport, scale) {
+                keys.scrolls.iter_mut().for_each(|level| level.2 = None);
+            }
+            std::iter::once(self.entries.as_slice())
+                .chain(subs.iter().map(|(_, sub)| sub.children.as_slice()))
+                .zip(&mut keys.scrolls)
+                .map(|(entries, (.., width))| {
+                    *width.get_or_insert_with(|| level_width(entries, across, window))
+                })
+                .collect()
+        });
         let lefts = submenu_lefts(
             f32::from(self.at.x),
             f32::from(viewport.width),
             scale,
-            subs.len(),
+            &widths,
         );
-        let stacked = stacked_levels(&lefts);
+        let stacked = stacked_levels(&lefts, &widths);
         let heights: Vec<f32> = std::iter::once(panel_height(&self.entries))
             .chain(subs.iter().zip(&stacked).map(|((_, sub), stacked)| {
                 panel_height(&sub.children) + if *stacked { panel::ROW_HEIGHT } else { 0.0 }
@@ -1617,7 +1586,7 @@ impl RenderOnce for MenuList {
             .read(cx)
             .scrolls
             .iter()
-            .map(|(_, scroll)| {
+            .map(|(_, scroll, _)| {
                 settled_scroll(
                     f32::from(scroll.offset().y),
                     f32::from(scroll.max_offset().y),
@@ -1650,7 +1619,7 @@ impl RenderOnce for MenuList {
                 .read(cx)
                 .scrolls
                 .iter()
-                .map(|(_, scroll)| scroll.clone())
+                .map(|(_, scroll, _)| scroll.clone())
                 .collect(),
             keys: keys.clone(),
             parents,
@@ -1666,7 +1635,14 @@ impl RenderOnce for MenuList {
                     });
                 }
             })
-            .child(level(&ctx, &self.entries, 0, "context-menu", false));
+            .child(level(
+                &ctx,
+                &self.entries,
+                0,
+                widths[0],
+                "context-menu",
+                false,
+            ));
         for (depth, (_, sub)) in subs.iter().enumerate() {
             let (Some(&left), Some(&top)) = (lefts.get(depth), tops.get(depth)) else {
                 break;
@@ -1676,6 +1652,7 @@ impl RenderOnce for MenuList {
                 &ctx,
                 &sub.children,
                 depth + 1,
+                widths[depth + 1],
                 "context-submenu",
                 back,
             )));
@@ -1799,6 +1776,7 @@ fn level(
     ctx: &MenuCtx,
     entries: &[MenuEntry],
     depth: usize,
+    width: f32,
     selector: &'static str,
     back: bool,
 ) -> crate::primitives::controls::PagePanel {
@@ -1812,7 +1790,7 @@ fn level(
     popover(
         SharedString::from(format!("{selector}:{depth}")),
         p.glass,
-        MENU_WIDTH,
+        width,
         p,
     )
     .debug_selector(move || selector.into())
@@ -2103,6 +2081,7 @@ fn submenu_row(
     .selected(selected)
     .icon_column(columns.icon)
     .check_column(columns.check)
+    .opens_submenu()
     .disabled(!enabled);
     if let Some(glyph) = sub.icon {
         row = row.icon(glyph);
@@ -2242,22 +2221,6 @@ fn submenu_row(
         },
     )
     .child(row)
-    .child(
-        div()
-            .absolute()
-            .right(px(panel::ROW_INSET + panel::ROW_PADDING))
-            .top(px((panel::ROW_HEIGHT - panel::ICON_SIZE) / 2.0))
-            .child(icon(
-                Icon::ChevronRight,
-                panel::ICON_SIZE,
-                if enabled {
-                    p.text_tertiary
-                } else {
-                    p.text_tertiary
-                        .opacity(crate::primitives::tokens::opacity::DIMMED)
-                },
-            )),
-    )
 }
 
 fn shared_folder_menu(
@@ -2351,13 +2314,16 @@ mod key_tests {
         }
     }
 
-    fn drawn_submenus(anchor: f32, viewport: f32, scale: f32, depth: usize) -> Vec<f32> {
-        let width = MENU_WIDTH * scale;
+    fn drawn_submenus(anchor: f32, viewport: f32, scale: f32, widths: &[f32]) -> Vec<f32> {
         let margin = MENU_MARGIN * scale;
-        let hi = (viewport - margin - width).max(margin);
+        let hi = (viewport - margin - widths[0] * scale).max(margin);
         let root_left = anchor.clamp(margin, hi);
         let mut drawn = vec![root_left];
-        for left in submenu_lefts(anchor, viewport, scale, depth) {
+        for (left, width) in submenu_lefts(anchor, viewport, scale, widths)
+            .into_iter()
+            .zip(&widths[1..])
+        {
+            let width = width * scale;
             let x = root_left + left * scale;
             assert!(
                 x >= margin - 0.01 && x + width <= viewport - margin + 0.01,
@@ -2465,22 +2431,38 @@ mod key_tests {
     #[test]
     fn submenu_placement_stays_inside_window_and_marks_stacked_levels() {
         for scale in [1.0, 1.25] {
-            let drawn = drawn_submenus(470.0, 500.0, scale, 3);
+            let drawn = drawn_submenus(470.0, 500.0, scale, &[MENU_WIDTH; 4]);
             assert!(drawn[1] < drawn[0], "scale {scale}: {drawn:?}");
             assert!(
                 drawn.windows(2).all(|p| p[1] <= p[0]),
                 "scale {scale}: {drawn:?}"
             );
-            drawn_submenus(1160.0, 1200.0, scale, 2);
+            drawn_submenus(1160.0, 1200.0, scale, &[MENU_WIDTH; 3]);
+            for widths in [[320.0, 240.0, 300.0], [240.0, 320.0, 260.0]] {
+                for anchor in [0.0, 200.0, 470.0] {
+                    drawn_submenus(anchor, 500.0, scale, &widths);
+                }
+            }
         }
-        let from_left = drawn_submenus(0.0, 500.0, 1.0, 3);
+        let from_left = drawn_submenus(0.0, 500.0, 1.0, &[MENU_WIDTH; 4]);
         assert!(from_left.windows(2).all(|p| p[1] >= p[0]));
         let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
-        assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
-        assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
-        assert!(submenu_lefts(8.0, 300.0, 1.0, 1)[0] > 0.0);
+        let even = [MENU_WIDTH; 4];
         assert_eq!(
-            submenu_lefts(1160.0, 1200.0, 1.0, 2),
+            submenu_lefts(40.0, 1200.0, 1.0, &even[..3]),
+            vec![step, step * 2.0]
+        );
+        assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, &even[..2]), vec![-step]);
+        assert!(submenu_lefts(8.0, 300.0, 1.0, &even[..2])[0] > 0.0);
+        let uneven = [320.0, 240.0];
+        let right = submenu_lefts(40.0, 1200.0, 1.0, &uneven);
+        assert_eq!(right, vec![step + 80.0]);
+        assert_eq!(stacked_levels(&right, &uneven), vec![false]);
+        let left = submenu_lefts(870.0, 1200.0, 1.0, &uneven);
+        assert_eq!(left, vec![-step]);
+        assert_eq!(stacked_levels(&left, &uneven), vec![false]);
+        assert_eq!(
+            submenu_lefts(1160.0, 1200.0, 1.0, &even[..3]),
             vec![-step, -step * 2.0]
         );
         for (lefts, want) in [
@@ -2489,10 +2471,10 @@ mod key_tests {
             (&[-32.0], vec![true]),
             (&[step, step + 14.0, step + 14.0], vec![false, true, true]),
         ] {
-            assert_eq!(stacked_levels(lefts), want);
+            assert_eq!(stacked_levels(lefts, &even[..=lefts.len()]), want);
         }
         assert_eq!(
-            stacked_levels(&submenu_lefts(470.0, 500.0, 1.25, 2)),
+            stacked_levels(&submenu_lefts(470.0, 500.0, 1.25, &even[..3]), &even[..3]),
             vec![true, true]
         );
     }
@@ -2621,6 +2603,7 @@ mod key_tests {
 
 #[cfg(test)]
 mod menu_window_tests {
+    use super::width::{needed_width, title_width};
     use super::*;
     use crate::mock::HostCall;
     use crate::tests::support::Browser;
@@ -2644,6 +2627,253 @@ mod menu_window_tests {
                 gpui::point(gpui::px(40.0), gpui::px(40.0)),
             ))),
         );
+    }
+
+    fn cut_labels(
+        browser: &Browser,
+        cx: &mut TestAppContext,
+        entries: &[MenuEntry],
+    ) -> Vec<SharedString> {
+        let columns = MenuColumns::of(entries);
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MenuEntry::Item(item) => Some((entry, &item.key, &item.title, item.verbatim)),
+                MenuEntry::Submenu(sub) => Some((entry, &sub.key, &sub.title, sub.verbatim)),
+                MenuEntry::Header(_) | MenuEntry::Separator => None,
+            })
+            .filter(|(entry, key, title, verbatim)| {
+                let row =
+                    browser.drawn(cx, crate::tests::support::leak(format!("menu-{key}:title")));
+                let (needs, fits) = browser.update(cx, |_, window, _| {
+                    let fits = needed_width(entry, columns, window) <= 320.0;
+                    (title_width(title, *verbatim, window), fits)
+                });
+                f32::from(row.size.width) < needs && fits
+            })
+            .map(|(_, _, title, _)| title.clone())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn no_row_of_the_main_menu_or_its_submenus_is_cut(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        resize(&browser, cx, Some(1400.0), 1000.0);
+        open_app_menu(&browser, cx);
+        let state = browser.state();
+        let window = state.window(browser.window.as_str()).expect("a window");
+        let entries = crate::sidebar::app_menu::app_menu(&state, window);
+        assert_eq!(
+            cut_labels(&browser, cx, &entries),
+            Vec::<SharedString>::new()
+        );
+        for entry in &entries {
+            if let MenuEntry::Submenu(sub) = entry
+                && sub.enabled
+            {
+                browser.click(cx, crate::tests::support::leak(format!("menu-{}", sub.key)));
+                assert_eq!(
+                    cut_labels(&browser, cx, &sub.children),
+                    Vec::<SharedString>::new()
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn the_widest_row_is_whole_at_every_display_and_interface_scale(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        resize(&browser, cx, Some(1400.0), 1000.0);
+        let tab = browser.new_tab(cx, "https://title.example/");
+        let row = crate::tests::support::leak(format!("menu-open:{}:title", tab.as_str()));
+        let at = gpui::point(gpui::px(8.0), gpui::px(40.0));
+        let mut cut = Vec::new();
+        for display in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            cx.simulate_window_scale_factor_change(browser.handle.into(), display);
+            for interface in [0.8, 0.9, 1.0, 1.15, 1.25, 1.5] {
+                let patch = ardia_state::settings::SettingsPatch::new();
+                browser.patch(cx, patch.set("interfaceScale", interface));
+                for length in 24..33 {
+                    let title = SharedString::from("m".repeat(length));
+                    let update = ardia_state::PageUpdate {
+                        title: Some(title.to_string()),
+                        ..Default::default()
+                    };
+                    browser.update_page(cx, &tab, update);
+                    let menu = Msg::Menu(Some((MenuTarget::SidebarOverflow, at)));
+                    send(&browser, cx, menu);
+                    browser.click(cx, "menu-open");
+                    let given = crate::scale::points(browser.drawn(cx, row).size.width);
+                    let needs =
+                        browser.update(cx, |_, window, _| title_width(&title, true, window));
+                    if given < needs {
+                        cut.push((display, interface, length, given, needs));
+                    }
+                    send(&browser, cx, Msg::Menu(None));
+                }
+            }
+        }
+        assert_eq!(cut, Vec::new());
+        crate::scale::set(1.0);
+    }
+
+    #[gpui::test]
+    fn every_browser_layout_row_has_an_icon(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        browser.set_tab_layout(cx, ardia_state::model::TabLayout::Top);
+        let state = browser.state();
+        let window = state.window(browser.window.as_str()).expect("a window");
+        let entries = menu_items::browser_layout_items(&state, window);
+        let items = entries.iter().filter_map(|entry| match entry {
+            MenuEntry::Item(item) => Some(item),
+            _ => None,
+        });
+        assert!(
+            items
+                .clone()
+                .any(|item| item.key == "layout:compactToolbar")
+        );
+        let bare: Vec<_> = items.filter(|item| item.icon.is_none()).collect();
+        assert_eq!(bare, Vec::<&MenuItem>::new());
+    }
+
+    #[gpui::test]
+    fn a_menu_is_as_wide_as_its_widest_row_between_its_two_limits(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        let width = |title: &str, room: f32, cx: &mut TestAppContext| {
+            let row = MenuItem::new("row", title.to_owned()).verbatim();
+            let row = row.shortcut(Some("Ctrl+Shift+K".to_owned())).entry();
+            browser.update(cx, |_, window, _| level_width(&[row], room, window))
+        };
+        assert_eq!(width("Cut", 1000.0, cx), MENU_WIDTH);
+        let fitted = width("Customize Toolbar", 1000.0, cx);
+        assert!(fitted > MENU_WIDTH && fitted < 320.0, "{fitted}");
+        assert_eq!(width(&"Long name ".repeat(9), 1000.0, cx), 320.0);
+        assert_eq!(width(&"Long name ".repeat(9), 280.0, cx), 280.0);
+        assert_eq!(width(&"Long name ".repeat(9), 100.0, cx), MENU_WIDTH);
+    }
+
+    #[gpui::test]
+    fn a_folder_name_too_long_for_the_menu_ends_before_the_submenu_arrow(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        resize(&browser, cx, Some(1400.0), 1000.0);
+        let tab = browser.new_tab(cx, "https://folder.example/");
+        browser.group_tabs(cx, vec![tab.clone()], "Outer", true);
+        let outer = browser
+            .state()
+            .group_of(tab.as_str())
+            .expect("a folder")
+            .id
+            .clone();
+        browser.act(
+            cx,
+            ardia_state::Action::NewNestedGroup {
+                parent: outer.clone(),
+            },
+        );
+        let nested = browser
+            .state()
+            .groups
+            .values()
+            .find(|group| group.parent_id.as_ref() == Some(&outer))
+            .expect("a nested folder")
+            .id
+            .clone();
+        let named = |name: &str, cx: &mut TestAppContext| {
+            let patch = ardia_state::GroupPatch {
+                name: Some(name.to_owned()),
+                ..Default::default()
+            };
+            browser.update_group(cx, &nested, patch);
+            let at = gpui::point(gpui::px(40.0), gpui::px(40.0));
+            let target = MenuTarget::StripFolder(outer.clone());
+            send(&browser, cx, Msg::Menu(Some((target, at))));
+            let row = format!("menu-strip-folder-group:{nested}");
+            let title = browser.drawn(cx, crate::tests::support::leak(format!("{row}:title")));
+            let row = browser.drawn(cx, crate::tests::support::leak(row));
+            send(&browser, cx, Msg::Menu(None));
+            (f32::from(row.right() - title.right()), row.size.width)
+        };
+        let arrow = panel::ROW_PADDING + panel::ICON_SIZE + panel::ICON_GAP;
+        let (short, narrow) = named("Work", cx);
+        let (long, wide) = named(&"Long name ".repeat(9), cx);
+        assert_eq!((short, long), (arrow, arrow));
+        assert!(wide > narrow);
+    }
+
+    #[gpui::test]
+    fn a_menu_of_plain_lines_is_as_wide_as_its_longest_line(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        let width = |lines: &[&str], cx: &mut TestAppContext| {
+            let rows: Vec<_> = lines
+                .iter()
+                .map(|line| MenuEntry::Header(SharedString::from((*line).to_owned())))
+                .collect();
+            browser.update(cx, |_, window, _| level_width(&rows, 1000.0, window))
+        };
+        assert_eq!(width(&["Issuer"], cx), MENU_WIDTH);
+        let fitted = width(&["Issuer", "Issuer: Example Trust Services Root CA"], cx);
+        assert!(fitted > MENU_WIDTH && fitted < 320.0, "{fitted}");
+        assert_eq!(
+            width(&["Issuer: Example Trust ".repeat(4).as_str()], cx),
+            320.0
+        );
+    }
+
+    #[gpui::test]
+    fn an_open_submenu_keeps_its_size_and_form_when_a_tab_title_grows(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        let tab = browser.new_tab(cx, "https://title.example/");
+        let row = crate::tests::support::leak(format!("menu-open:{}", tab.as_str()));
+        let rename = |title: &str, cx: &mut TestAppContext| {
+            let update = ardia_state::PageUpdate {
+                title: Some(title.to_owned()),
+                ..Default::default()
+            };
+            browser.update_page(cx, &tab, update);
+            browser.redraw(cx);
+        };
+        let open = |cx: &mut TestAppContext| {
+            let at = gpui::point(gpui::px(8.0), gpui::px(40.0));
+            send(
+                &browser,
+                cx,
+                Msg::Menu(Some((MenuTarget::SidebarOverflow, at))),
+            );
+            browser.click(cx, "menu-open");
+            browser.redraw(cx);
+        };
+        let shown = |cx: &mut TestAppContext| {
+            (
+                browser.drawn(cx, "context-submenu"),
+                browser.bounds(cx, "menu-back:1"),
+                browser.drawn(cx, row),
+            )
+        };
+        rename("Short", cx);
+        resize(&browser, cx, Some(540.0), 700.0);
+        open(cx);
+        let before = shown(cx);
+        assert_eq!(before.1, None);
+        move_mouse(&browser, cx, before.2.center());
+        rename(&"A very long title ".repeat(9), cx);
+        assert_eq!(shown(cx), before);
+        let other = browser.drawn(cx, "menu-clean").center();
+        move_mouse(&browser, cx, other);
+        cx.background_executor
+            .advance_clock(SUBMENU_AIM_TIMEOUT + Duration::from_millis(40));
+        cx.run_until_parked();
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, "context-submenu").is_none());
+        browser.click(cx, "menu-open");
+        browser.redraw(cx);
+        let reopened = shown(cx);
+        assert!(reopened.0.size.width > before.0.size.width);
+        assert!(reopened.1.is_some());
+        rename("Short", cx);
+        assert_eq!(shown(cx), reopened);
+        resize(&browser, cx, Some(541.0), 700.0);
+        assert_eq!(shown(cx).0.size.width, before.0.size.width);
     }
 
     fn open_help(browser: &Browser, cx: &mut TestAppContext) {

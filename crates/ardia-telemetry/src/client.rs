@@ -1154,7 +1154,7 @@ impl Client {
         self.gate.sealed()
     }
 
-    pub(crate) fn write_under_profile<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
+    pub fn write_under_profile<R>(&self, work: impl FnOnce() -> R) -> Option<R> {
         self.gate.write(work)
     }
 

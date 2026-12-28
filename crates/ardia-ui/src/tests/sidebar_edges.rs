@@ -69,7 +69,7 @@ impl Side {
         let mut delivered = 0;
         for _ in 0..for_ms.div_ceil(FRAME.as_millis() as u64) {
             tick(cx, FRAME);
-            delivered += self.update(cx, |_, w, cx| w.simulate_next_frame(cx));
+            delivered += self.next_frame(cx);
             self.visual(cx).run_until_parked();
         }
         delivered

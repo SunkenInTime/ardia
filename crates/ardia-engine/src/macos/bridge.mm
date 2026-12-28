@@ -1334,6 +1334,11 @@ void StyleBrowserWindow(NSWindow *window) {
   window.tabbingMode = NSWindowTabbingModeDisallowed;
 }
 
+NSRect AtLeastSmallest(NSRect asked) {
+  const CGFloat height = MAX(NSHeight(asked), 400);
+  return NSMakeRect(NSMinX(asked), NSMaxY(asked) - height, MAX(NSWidth(asked), 500), height);
+}
+
 ArdiaCoreWindow *MakeWindow(NSRect rect) {
   Class windowClass = WindowClass();
   if (!windowClass) return nil;
@@ -1458,9 +1463,9 @@ bool Listening() {
   Emit(@{@"event" : @"quitCancelled"});
 }
 
-- (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type {
+- (ArdiaCoreWindow *)engineWindowForNewBrowserOfProfile:(ArdiaCoreProfile *)profile type:(NSString *)type frame:(NSRect)frame {
   const uint64_t profileId = ProfileIdent(profile);
-  const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "") : 0;
+  const uint64_t answer = Hosted() && gHost.new_window ? gHost.new_window(gHost.context, profileId, type.UTF8String ?: "", !NSIsEmptyRect(frame)) : 0;
   if (!answer && [type isEqualToString:@"app"] && Hosted()) {
     NSWindow *opener = nil;
     for (ArdiaCoreWindow *core in [Windows() liveObjects]) {
@@ -1478,7 +1483,14 @@ bool Listening() {
   }
   ArdiaCoreWindow *window = MakeWindow(NSMakeRect(0, 0, 1360, 860));
   if (!window) return nil;
-  Emit(@{@"event" : @"windowCreatedByEngine", @"window" : @(WindowIdent(window)), @"profile" : @(profileId), @"kind" : type ?: @""});
+  NSMutableDictionary *made =
+      [@{@"event" : @"windowCreatedByEngine", @"window" : @(WindowIdent(window)), @"profile" : @(profileId), @"kind" : type ?: @""} mutableCopy];
+  if (!NSIsEmptyRect(frame)) {
+    const NSRect asked = AtLeastSmallest(frame);
+    [window.window setFrame:asked display:NO];
+    made[@"frame"] = @{@"x" : @(asked.origin.x), @"y" : @(asked.origin.y), @"width" : @(asked.size.width), @"height" : @(asked.size.height)};
+  }
+  Emit(made);
   return window;
 }
 

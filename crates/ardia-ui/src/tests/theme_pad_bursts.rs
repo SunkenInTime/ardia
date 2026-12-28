@@ -13,7 +13,7 @@ use super::support::{Browser, settings_window};
 use crate::UiHost;
 use crate::theme_editor::preset_starting_theme;
 
-fn open_settings_pad(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
+pub(super) fn open_settings_pad(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
     let shared: Arc<dyn UiHost> = browser.host.clone();
     let handle = settings_window(cx, shared);
     cx.run_until_parked();
@@ -62,7 +62,7 @@ fn within_one_frame(visual: &mut VisualTestContext, actions: &[(NodeId, A11yActi
     visual.run_until_parked();
 }
 
-fn live_look(browser: &Browser, profile: &ProfileId) -> ThemeLook {
+pub(super) fn live_look(browser: &Browser, profile: &ProfileId) -> ThemeLook {
     let state = browser.state();
     let profile = state.profile(profile.as_str()).expect("the profile");
     profile.theme.as_deref().map_or_else(
@@ -71,7 +71,7 @@ fn live_look(browser: &Browser, profile: &ProfileId) -> ThemeLook {
     )
 }
 
-fn hue(look: &ThemeLook, index: usize) -> f64 {
+pub(super) fn hue(look: &ThemeLook, index: usize) -> f64 {
     let stop = look.stops[index];
     (stop.y - 0.5)
         .atan2(stop.x - 0.5)

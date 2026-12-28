@@ -424,7 +424,7 @@ fn check_folder_menu_cover(cx: &mut TestAppContext, into_folder: bool) {
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
     visual.run_until_parked();
-    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.next_frame(cx);
     browser.redraw(cx);
     assert!(cx.update(|cx| cx.has_active_drag()));
     let expected = if into_folder {
@@ -457,7 +457,7 @@ fn check_folder_menu_cover(cx: &mut TestAppContext, into_folder: bool) {
         })
     });
     browser.redraw(cx);
-    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.next_frame(cx);
     browser.redraw(cx);
     assert!(
         browser
@@ -504,7 +504,7 @@ fn check_bar_cover(cx: &mut TestAppContext, into_folder: bool, moves: bool) {
     );
     drag_to(cx, at);
     browser.redraw(cx);
-    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.next_frame(cx);
     browser.redraw(cx);
     assert!(cx.update(|cx| cx.has_active_drag()));
     let aimed = cx.update(|cx| ui.read(cx).spot.clone());
@@ -534,7 +534,7 @@ fn check_bar_cover(cx: &mut TestAppContext, into_folder: bool, moves: bool) {
     if moves {
         drag_to(cx, at + gpui::point(gpui::px(1.), gpui::px(0.)));
     } else {
-        browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+        browser.next_frame(cx);
     }
     browser.redraw(cx);
     assert_eq!(
@@ -617,7 +617,7 @@ fn a_drop_aimed_in_the_overflow_menu_outlives_the_bars_own_check(cx: &mut TestAp
         "the drag aims inside the overflow menu"
     );
     browser.redraw(cx);
-    browser.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+    browser.next_frame(cx);
     browser.redraw(cx);
     assert_eq!(cx.update(|cx| ui.read(cx).spot.clone()), aimed);
     let mut visual = browser.visual(cx);

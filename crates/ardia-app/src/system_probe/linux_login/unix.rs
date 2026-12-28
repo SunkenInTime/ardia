@@ -4,7 +4,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{is_executable_file, linux_escape_exec, linux_parse_exec_executable};
+use ardia_fs::fs_modes::is_runnable_file;
+
+use super::{linux_escape_exec, linux_parse_exec_executable};
 use crate::system_probe::LoginItem;
 
 static LINUX_AUTOSTART_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -26,7 +28,7 @@ fn linux_paths_match(actual: &Path, expected: &Path) -> bool {
     ) else {
         return false;
     };
-    left == right && is_executable_file(&left)
+    left == right && is_runnable_file(&left)
 }
 
 fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
@@ -91,7 +93,7 @@ fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
             .is_some_and(|path| linux_paths_match(Path::new(path), expected_exe))
 }
 
-fn read_desktop_entry(path: &Path) -> Option<String> {
+pub(crate) fn read_desktop_entry(path: &Path) -> Option<String> {
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_NONBLOCK);
     let file = options.open(path).ok()?;
@@ -160,7 +162,7 @@ pub(crate) fn linux_set_open_at_login_in(autostart_dir: &Path, exe: &Path, on: b
         log::warn!("open-at-login: refusing nonexistent executable path for desktop entry");
         return false;
     };
-    if !is_executable_file(&resolved_exe) {
+    if !is_runnable_file(&resolved_exe) {
         log::warn!("open-at-login: refusing non-executable path for desktop entry");
         return false;
     }

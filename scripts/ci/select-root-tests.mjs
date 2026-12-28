@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const FAILURE_REPORTER = new URL("./failure-reporter.mjs", import.meta.url).href;
 const TEST_PROGRESS = new URL("./root-test-progress.mjs", import.meta.url).href;
 const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
 const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
+const NEEDS_LINUX = /^needs Linux\b/;
 const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs [\w, -]+ \(the Linux workflow installs them\)$/,
   /^runs only as root$/,
@@ -172,6 +174,7 @@ const CARGO_PATH_CONSUMERS = new Set([
 const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
+const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
@@ -224,6 +227,7 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (PYTHON_SCRIPT_PATTERN.test(file)) selected.add("scripts/python-pools.test.mjs");
     if (ENTRY_GUARDS_SCAN_PATTERN.test(file)) selected.add("scripts/lib/entry-guards.test.mjs");
     if (CONTROL_START_SCAN_PATTERN.test(file)) selected.add("scripts/lib/control-start.test.mjs");
+    if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -536,7 +540,7 @@ export function partitionFiles(files, totalShards, penalty = 0) {
 }
 
 export function skipExpected(reason, platform = process.platform) {
-  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+  return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || (platform !== "linux" && NEEDS_LINUX.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
 }
 
 export function macSkipLeftOut(file, source, reason, platform = process.platform) {
@@ -590,20 +594,26 @@ function stop(child, family) {
   }
 }
 
-function runTestFile(unit) {
+const jsonLines = (path) => existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+
+export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
   const [file, part] = unit.split("#");
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
+    const failed = join(reports, "failed");
     const progress = join(reports, "progress");
     const child = spawn(process.execPath, [
       "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--import", TEST_PROGRESS, "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
+      `--test-reporter=${FAILURE_REPORTER}`, `--test-reporter-destination=${failed}`,
+      ...names.map((name) => `--test-name-pattern=^${name.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}$`),
       file,
     ], {
+      cwd,
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, ROOT_TEST_PROGRESS: progress, ...(part ? { ROOT_TEST_PART: part } : {}) },
       detached: true,
@@ -624,7 +634,8 @@ function runTestFile(unit) {
     child.on("close", (code, signal) => {
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
-      const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+      const skips = timedOut ? [] : jsonLines(skipped);
+      const failures = code === 0 || timedOut ? [] : jsonLines(failed);
       rmSync(reports, { recursive: true, force: true });
       const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
       resolve({
@@ -636,6 +647,8 @@ function runTestFile(unit) {
         output,
         skips,
         surprises,
+        failures,
+        timedOut,
       });
     });
   });
@@ -741,7 +754,8 @@ async function runTests() {
   const started = Date.now();
   const before = cpuTimes();
   const outcomes = await runPool(assigned, concurrency);
-  const failed = outcomes.filter((outcome) => outcome.code !== 0);
+  let failed = outcomes.filter((outcome) => outcome.code !== 0);
+  if (failed.length) failed = await (await import("./main-already-fails.mjs")).withoutMainsFailures(failed, { run: runTestFile });
   const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);

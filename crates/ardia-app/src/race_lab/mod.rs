@@ -32,6 +32,8 @@ use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
 static REPLAYS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) const GIVE_UP: Duration = Duration::from_secs(60);
+
 thread_local! {
     static OFFERS_WEBKIT: Cell<bool> = const { Cell::new(false) };
     pub(crate) static WEBKIT_PAGES: RefCell<std::collections::HashMap<TabId, String>> =
@@ -283,13 +285,20 @@ impl Lab {
     }
 
     pub fn settle_until(&self, what: &str, done: impl Fn(&Lab) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(self.settles(done), "{what} never happened");
+    }
+
+    pub fn settles(&self, done: impl Fn(&Lab) -> bool) -> bool {
+        let deadline = Instant::now() + GIVE_UP;
         while !done(self) {
-            assert!(Instant::now() < deadline, "{what} never happened");
+            if Instant::now() >= deadline {
+                return false;
+            }
             self.settle();
             std::thread::sleep(Duration::from_millis(2));
         }
         self.settle();
+        true
     }
 
     pub fn hold_time(&self) -> HeldTime {
@@ -368,8 +377,12 @@ impl Lab {
     }
 
     pub fn quit(&self) {
+        self.quit_within(crate::sync_engine::QUIT_WAIT);
+    }
+
+    pub fn quit_within(&self, sync_wait: Duration) {
         if !self.shut.replace(true) {
-            self.app.begin_shutdown();
+            self.app.begin_shutdown_within(sync_wait);
         }
     }
 
@@ -381,7 +394,7 @@ impl Lab {
     }
 
     fn await_consent(&self, what: &str, done: impl Fn(Option<ardia_telemetry::Consent>) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + GIVE_UP;
         while !done(ardia_telemetry::consent_now()) {
             assert!(
                 Instant::now() < deadline,

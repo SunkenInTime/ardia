@@ -383,6 +383,10 @@ With a fixed engine, the second dialog after a wrong password and the one for th
 for 20 s and still take an answer. The engine's last page, uBlock Origin's, closes 10 s after its last use, and engines without
 the fix dropped the question 12.6 to 16.2 s after launch.
 
+The check finds the password field by its frame in each capture, since the dialog's height and the bullets' size depend on
+the system font (#18519). A wrong password must change at least two columns of the field per typed character; an empty field
+changes only the cursor's.
+
 A Show Code that opens no window fails, saying whether the owner check answered without asking (the app asking
 polkit alone, or an engine that can't show the dialog: #10233) or never ran (the click missed because the Settings
 layout moved). It writes a capture per step, and with `--record` a video per launch, beside `reauth-check.md`, `results.json` and `ardia.log`. Not covered: a

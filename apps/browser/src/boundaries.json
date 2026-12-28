@@ -853,6 +853,18 @@
       "detected": false
     },
     {
+      "id": "window-bounds:extensionAsked",
+      "source": "extension",
+      "guard": "On the Mac, chrome.windows.create passes the bounds an extension asks for to the app. Chromium refuses bounds that are less than half on a screen and passes whole numbers. AtLeastSmallest raises a size below Ardia's smallest window and keeps the top edge. Only a normal window's bounds are passed, and only when the extension gave some",
+      "checks": [
+        "engine/patches/chromium-extension-window-asked-bounds.patch#create_params.initial_bounds = gfx::Rect();",
+        "engine/ardiacore/src/ardia/core/ac_seams.mm#NSRect AskedFrame(const Browser* browser)",
+        "crates/ardia-engine/src/macos/bridge.mm#NSRect AtLeastSmallest(NSRect asked)",
+        "crates/ardia-app/tests/integration/engine_made_windows.rs#fn a_window_opens_at_the_frame_the_engine_was_asked_for"
+      ],
+      "detected": false
+    },
+    {
       "id": "content-blocker-write:hideElements",
       "source": "page",
       "guard": "hidingFilter (one line, picker grammar, 1,024 characters) in the app; savedHidingRule and querySelector in the Mac extension page; HidingRule in the Linux layer and the Mac's savedHidingRule and querySelector in the Linux bridge",
@@ -1229,6 +1241,17 @@
         "packages/core-rs/crates/ardia-shell-migration/tests/chromium.rs",
         "packages/core-rs/crates/ardia-shell-migration/tests/units.rs",
         "packages/core-rs/crates/ardia-shell-migration/tests/hostile.rs"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-service:ac_secure_dns",
+      "source": "native",
+      "guard": "The Settings editor sends a provider from Chromium or one custom DNS over HTTPS address. The engine checks the effective management mode and both local preferences before each write, and requires a listed preset or a bounded HTTPS address without credentials or a fragment accepted by Chromium's DNS parser. Invalid edits leave the active resolver unchanged.",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc#ValidAddress",
+        "engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc#Managed",
+        "crates/ardia-ui/src/settings/secure_dns.rs#secure_dns_requests_obey_mode_management_and_pending_writes"
       ],
       "detected": false
     },
@@ -3176,6 +3199,18 @@
       "detected": false
     },
     {
+      "id": "native:windows-start-failure",
+      "source": "native",
+      "guard": "When Ardia for Windows can't start, its engine leaves start-failure.json in the data folder, and the next start that works reads it for telemetry. Any same-user process could write that file. At most one byte more than Limits::DOCUMENT is read, a longer file is refused, and only a kind from a fixed list of three, a whole-number code and a yes or no are taken from it, never its text. The file is removed before anything is sent, so one that can't be removed isn't sent again and again, and one older than the last decision about sharing is dropped unsent.",
+      "checks": [
+        "crates/ardia-app/src/launch_guard.rs#fn start_failure_props(",
+        "crates/ardia-app/src/launch_guard.rs#a_failed_start_is_sent_once_with_only_its_kind_code_and_block",
+        "crates/ardia-app/src/launch_guard.rs#a_record_that_may_not_be_sent_is_removed_unsent",
+        "crates/ardia-app/src/launch_guard.rs#a_record_that_cannot_be_removed_is_kept_and_not_sent"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:windows-set-aside-session",
       "source": "native",
       "guard": "After Windows' launch guard moved session.json to Recovery, the app copies it back. Any same-user process could write that folder or launch-guard.json. Recovery and the folder in it must be real folders, the folder's name an exact YYYYMMDD-HHMMSS time, and session.json a plain file, so a link is refused. At most one byte over the session limit is read, and the copy goes through the normal session checks and backups. It never replaces a session.json already in place. The folder tried is written to launch-rescue.json first. When that fails or can't be read, nothing is reopened after the guard acts, so a session that crashes Ardia can't be tried forever.",
@@ -4199,9 +4234,13 @@
     {
       "id": "native:default-browser-settings",
       "source": "native",
-      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Linux requires a desktop entry and an executable xdg-settings outside Flatpak. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
+      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches its Exec to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare Exec or TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
       "checks": [
-        "crates/ardia-app/src/system_probe/linux.rs#browser_installed",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#installed",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#xdg_settings",
+        "crates/ardia-fs/src/fs_modes/unix.rs#is_runnable_file",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#matches_installation",
+        "crates/ardia-app/src/system_setup/linux.rs#registered_browser",
         "crates/ardia-app/src/system_probe/windows.rs#query_string",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_browser_registered",
         "crates/ardia-app/src/system_setup/windows.rs#open_default_apps"
@@ -4284,6 +4323,25 @@
         "crates/ardia-engine-ipc/src/process/unix/handles.rs#every_handle_count_and_buffer_size_ends_with_one_owner_each_or_none",
         "crates/ardia-engine-ipc/src/process/windows/handles.rs#a_pseudo_handle_from_the_engine_is_never_duplicated",
         "crates/ardia-engine-ipc/tests/windows_handles.rs#every_five_step_sequence_takes_each_given_handle_exactly_once"
+      ],
+      "detected": false
+    },
+    {
+      "id": "page:readableAddress",
+      "source": "page",
+      "guard": "A page's address reaches the address field, labels and prompts as letters only through host_idn::display_host, which keeps a host encoded when it mixes scripts, uses characters a TLD doesn't expect or looks like a well-known site, with or without a port. readable_url changes nothing but the host of an http or https address, and only when the result parses to the same address, so what is shown always leads to the stored page. Enter and Copy on an untouched address use the stored one.",
+      "checks": [
+        "crates/ardia-omnibox/src/readable.rs#pub fn readable_url",
+        "crates/ardia-omnibox/src/readable.rs#fn lookalikes_stay_encoded",
+        "crates/ardia-omnibox/src/readable.rs#fn every_readable_address_leads_to_the_stored_page",
+        "crates/ardia-omnibox/src/host_idn.rs#pub fn display_host",
+        "crates/ardia-omnibox/src/host_idn.rs#fn a_port_or_a_path_never_hides_a_lookalike",
+        "crates/ardia-ui/src/primitives/text_input/stands_for.rs#fn outgoing_selection",
+        "crates/ardia-ui/src/tests/readable_address.rs#fn the_menu_copies_the_stored_address_too",
+        "crates/ardia-ui/src/tests/readable_address.rs#fn a_lookalike_stays_encoded_while_it_is_edited",
+        "apps/iphone/ArdiaUI/Sources/ArdiaShell/Model/AppModel.swift#public func editAddress",
+        "apps/iphone/ArdiaUI/Tests/ArdiaShellTests/AddressEditingTests.swift#every page address reaches search through editAddress",
+        "scripts/gpui-invariants/addresses-are-readable.mjs#no label shows a raw address"
       ],
       "detected": false
     }

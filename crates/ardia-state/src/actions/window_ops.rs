@@ -1104,6 +1104,7 @@ impl Tx<'_> {
         let carried = self.groups_held_by(tabs);
         let mut shown: Vec<TabId> = Vec::new();
         for tab in tabs {
+            self.part_split_half(tab);
             let t = self.require_listed_tab(tab)?;
             let mirrored = (crate::tab_share::shares_tabs(self.s)
                 || self.s.in_pinned_container(tab.as_str()))

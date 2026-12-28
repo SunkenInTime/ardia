@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ardia_state::automation_rules::HOOKS_FILE;
 
-use super::{ConfigTheme, ThemeName};
+use super::{CONFIG_FILE, ConfigTheme, ThemeName};
 use crate::folder_watch::FolderWatcher;
 use crate::quit_stops::Stops;
 
@@ -59,6 +59,10 @@ fn links_and_end(path: &Path) -> Vec<PathBuf> {
     found
 }
 
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 fn is_open_file(path: &Path) -> bool {
     use crate::fs_modes::OpenFlags;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
@@ -70,24 +74,56 @@ fn is_open_file(path: &Path) -> bool {
 }
 
 impl ConfigTheme {
+    fn own_links(&self, name: &ThemeName) -> Vec<PathBuf> {
+        let mut linked = vec![CONFIG_FILE.to_owned(), "themes".to_owned()];
+        if let ThemeName::File(theme) = name {
+            linked.push(format!("themes/{theme}.json"));
+        }
+        let mut found = Vec::new();
+        for dir in std::iter::once(&self.config_dir).chain(&self.cli_dir) {
+            let dir = real(dir);
+            for file in &linked {
+                let mut links = links_and_end(&dir.join(file));
+                links.pop();
+                found.extend(links);
+            }
+            found.extend(links_and_end(&dir.join(HOOKS_FILE)));
+        }
+        found
+    }
+
     pub(super) fn to_watch(&self, name: &ThemeName) -> Watched {
         let mut paths = self.watch_paths(name);
         let covered: Vec<PathBuf> = paths
             .iter()
-            .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| path.into()))
+            .flat_map(|path| [PathBuf::from(path), real(Path::new(path))])
             .collect();
+        let outside = |name: &PathBuf| {
+            name.parent().is_some() && !covered.iter().any(|path| name.starts_with(path))
+        };
+        let mut own = self.own_links(name);
+        own.retain(outside);
         let mut names: Vec<PathBuf> = self
             .hooks_dirs
             .iter()
             .filter(|dir| **dir != self.config_dir && Some(*dir) != self.cli_dir.as_ref())
             .flat_map(|dir| links_and_end(&dir.join(HOOKS_FILE)))
-            .filter(|name| name.parent().is_some())
-            .filter(|name| !covered.iter().any(|path| name.starts_with(path)))
+            .filter(outside)
             .collect();
+        let mut files: Vec<_> = own.iter().chain(&names).cloned().collect();
+        files.retain(|name| is_open_file(name));
+        files.sort();
+        files.dedup();
+        paths.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
+        if !FolderWatcher::WATCHES_ONE_FOLDER_ALONE {
+            let config = real(&self.config_dir);
+            own.retain(|name| {
+                !files.contains(name) && !name.parent().is_some_and(|at| config.starts_with(at))
+            });
+        }
+        names.extend(own);
         names.sort();
         names.dedup();
-        let files = names.iter().filter(|name| is_open_file(name));
-        paths.extend(files.map(|file| file.to_string_lossy().into_owned()));
         Watched { paths, names }
     }
 

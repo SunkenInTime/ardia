@@ -31,6 +31,7 @@ password fields hidden; it needs ffmpeg.
 Exits 0 when everything passed, 1 when something failed, 2 when something wasn't tested.`;
 
 const WAIT_MS = 30_000;
+export const FORM_FILLED = 'document.querySelector("[name=password]")?.matches(":autofill") ?? false';
 const MAC = process.platform === "darwin";
 const SELECT_ALL = MAC ? "cmd-a" : "ctrl-a";
 const FORM = `<!doctype html><title>Sign in</title><form action="/login" method="post">
@@ -131,7 +132,7 @@ async function openOnMac(app, url) {
 
 async function openOnLinux(app, url) {
   const { RUN_MARKER, SOCKET_NAME, XVFB_SCREEN, captureX11Frame, clickX11, encodePng, finishRecording, keysX11, markedEnvirons, recorderCommand, resolveAppLayout, startRecorder, watchProcessFamily, xDisplayOf } = await import("./linux/smoke-gpui.mjs");
-  const { CHKPWD_PATHS, CONFIRM_TITLE, LOGIN_PASSWORD_ENV, launchPlan, viewableWindow } = await import("./linux/reauth-check.mjs");
+  const { CHKPWD_PATHS, CONFIRM_TITLE, LOGIN_PASSWORD_ENV, findField, launchPlan, middleOf, viewableWindow } = await import("./linux/reauth-check.mjs");
   const login = process.env[LOGIN_PASSWORD_ENV] ?? "";
   if (!/^[a-z0-9]{8,64}$/.test(login)) throw new Error(`set ${LOGIN_PASSWORD_ENV} to the login password of a throwaway user, 8 to 64 lowercase letters and digits`);
   if (!CHKPWD_PATHS.some((path) => existsSync(path))) throw new Error("no unix_chkpwd here, so Ardia can't check a login password");
@@ -181,8 +182,10 @@ async function openOnLinux(app, url) {
       const found = viewableWindow(spawnSync("xwininfo", ["-name", CONFIRM_TITLE], { env, encoding: "utf8", timeout: 20_000 }).stdout ?? "");
       if (!found?.id || asked.has(found.id)) return;
       if (asked.size > 5) throw new Error(`"${CONFIRM_TITLE}" keeps asking`);
+      const field = findField(captureX11Frame(display, join(scratch, "frame.ppm")), found);
+      if (!field) return;
       asked.add(found.id);
-      clickX11(display, { x: found.x + Math.round(found.width / 2), y: found.y + Math.round(found.height * 0.55) }, 1);
+      clickX11(display, middleOf(field), 1);
       for (const key of login) keysX11(display, key);
       keysX11(display, "Return");
     };
@@ -299,7 +302,7 @@ async function freshForm(app, origin) {
     const at = await page.eval(`(() => { const box = document.querySelector("${selector}").getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
     for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, ...at, button: "left", clickCount: 1 });
   };
-  await until("the login form wasn't filled in", () => page.eval('document.querySelector("[name=password]").matches(":autofill")'), { between: app.unlock });
+  await until("the login form wasn't filled in", () => page.eval(FORM_FILLED), { between: app.unlock });
   return { page, click };
 }
 

@@ -160,18 +160,26 @@ fn short_code(text: Option<&str>, longest: usize) -> Option<String> {
 }
 
 pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<DownloadRecord> {
+    put_with_status(tx, record).map(|(clean, _)| clean)
+}
+
+pub(crate) fn put_with_status(
+    tx: &Transaction<'_>,
+    record: &DownloadRecord,
+) -> StoreResult<(DownloadRecord, bool)> {
     if !is_clean_id(&record.id) {
         return Err(StoreError::Invalid("download id"));
     }
     if record.source_url.len() > LONGEST_URL || record.source_url.chars().any(char::is_control) {
         return Err(StoreError::Invalid("download url"));
     }
-    let address_was_cleared: bool = tx
+    let (address_was_cleared, removed): (bool, bool) = tx
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM downloads WHERE id = ?1 AND source_url = '')",
+            "SELECT EXISTS (SELECT 1 FROM downloads WHERE id = ?1 AND source_url = ''), \
+                    EXISTS (SELECT 1 FROM temp.removed_downloads WHERE id = ?1)",
         )?
-        .query_row(params![record.id], |row| row.get(0))?;
-    let source_url = if address_was_cleared {
+        .query_row(params![record.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let source_url = if address_was_cleared || removed {
         String::new()
     } else if record.state == DownloadState::Finished {
         site_origin(&record.source_url).unwrap_or_default()
@@ -187,6 +195,13 @@ pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<Downloa
         failure: short_code(record.failure.as_deref(), LONGEST_FAILURE),
         ..record.clone()
     };
+    if removed {
+        if record.state != DownloadState::Running {
+            tx.prepare_cached("DELETE FROM temp.removed_downloads WHERE id = ?1")?
+                .execute(params![record.id])?;
+        }
+        return Ok((clean, false));
+    }
     tx.prepare_cached(&format!(
         "INSERT OR REPLACE INTO downloads ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
     ))?
@@ -207,7 +222,7 @@ pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<Downloa
          (SELECT id FROM downloads WHERE state = 'failed' ORDER BY started_ms DESC LIMIT ?1)",
         params![KEPT_FAILED_DOWNLOADS],
     )?;
-    Ok(clean)
+    Ok((clean, true))
 }
 
 pub fn list(conn: &Connection, limit: u32) -> StoreResult<Vec<DownloadRecord>> {
@@ -238,6 +253,11 @@ pub fn page(
 pub fn remove(tx: &Transaction<'_>, ids: &[String]) -> StoreResult<u64> {
     let mut removed = 0u64;
     for id in ids {
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO temp.removed_downloads (id) \
+             SELECT id FROM downloads WHERE id = ?1 AND state = 'running'",
+        )?
+        .execute(params![id])?;
         let changed = tx
             .prepare_cached("DELETE FROM downloads WHERE id = ?1")?
             .execute(params![id])?;

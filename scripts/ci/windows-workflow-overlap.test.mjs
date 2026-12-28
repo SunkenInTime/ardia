@@ -288,7 +288,8 @@ test("main shares its Windows test cache after the tests, the save and its marke
   const at = (match) => steps.findIndex(match);
   const copy = at((step) => step.id === "cache-copy");
   const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
-  assert.ok(at((step) => step.name === "Tests and harnesses") < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
+  const tests = at((step) => step.name === "Tests and harnesses");
+  assert.ok(tests >= 0 && tests < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
   assert.ok(at((step) => step.with?.name === "gpui-windows-cache-saved") < copy, "a slow upload never delays the marker");
   const upload = steps[copy + 1];
   assert.equal(upload.if, "steps.cache-copy.outputs.ready == 'true'");

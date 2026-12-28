@@ -506,6 +506,44 @@ void ADeletedProfileIsNotBroughtBack() {
   }
 }
 
+void AFailedWriteLeavesNothingBehind() {
+  for (const std::string& stuck : {std::string(), kFirst}) {
+    World world;
+    world.Save();
+    Finish();
+    const auto before = base::g_disk.files;
+    if (stuck.empty()) {
+      base::g_disk.writes_left = 0;
+    } else {
+      base::g_disk.stuck.insert(stuck);
+    }
+    assert(!WriteTabHistory({kFirst}, *world.Generation() + "|9"));
+    assert(base::g_disk.files == before);
+  }
+}
+
+void ForgettingATabTakesItsUnfinishedFileToo() {
+  for (int stuck = 0; stuck < 4; ++stuck) {
+    World world;
+    world.Save();
+    Finish();
+    const std::vector<std::string> both = {kFirst, kFirst + ".new"};
+    base::g_disk.files[both[1]] = base::g_disk.files[both[0]];
+    for (int at : {0, 1}) {
+      if (stuck & (1 << at)) {
+        base::g_disk.stuck.insert(both[at]);
+      }
+    }
+    assert(DeleteTabHistoryFile({kFirst}) == (stuck == 0));
+    for (int at : {0, 1}) {
+      assert(base::g_disk.files.contains(both[at]) == ((stuck & (1 << at)) != 0));
+    }
+    assert(base::g_disk.files.contains(kSecond));
+    base::g_disk.stuck.clear();
+    assert(DeleteTabHistoryFile({kFirst}) && DeleteTabHistoryFile({kFirst}));
+  }
+}
+
 }
 
 int main() {
@@ -525,5 +563,7 @@ int main() {
   AProfileThatCanNotBeLookedAtIsNotTakenForDeleted();
   ItWaitsLongerEachTimeAndANewerClearTakesOver();
   ADeletedProfileIsNotBroughtBack();
+  AFailedWriteLeavesNothingBehind();
+  ForgettingATabTakesItsUnfinishedFileToo();
   std::puts("cleared tab histories scenarios passed");
 }

@@ -24,7 +24,7 @@ impl gpui::RenderOnce for TexturePicker {
             .debug_selector(move || id.to_string())
             .child(menu.clone())
             .child(
-                PopUp::new(self.id, texture_name(self.texture), &self.p)
+                PopUp::new(self.id, "Texture", texture_name(self.texture), &self.p)
                     .min_width(78.)
                     .native(self.native)
                     .on_popup(move |bounds, window, cx| {

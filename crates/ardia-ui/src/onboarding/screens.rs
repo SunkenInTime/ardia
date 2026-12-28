@@ -194,7 +194,6 @@ impl OnboardingWindowView {
                 flow::patch(&[("openLinksInLittleArdia", json!(value == "true"))]),
                 false,
             ),
-            QuestionId::Engine => (flow::patch(&[("searchEngine", json!(value))]), false),
             _ => return,
         };
         self.change(patch, live, cx);
@@ -845,7 +844,7 @@ impl OnboardingWindowView {
         let ink = self.ink();
         let current = self.chosen_engine(fcx).id;
         let profile = self.profile();
-        let controlled = self.state.controlling_search_extension(&profile).is_some();
+        let controlled = self.extension_controls_search();
         #[expect(
             clippy::needless_collect,
             reason = "the collect ends the borrow of self before the &mut self and cx calls below"
@@ -854,24 +853,22 @@ impl OnboardingWindowView {
             .state
             .search_engines(&profile)
             .into_iter()
-            .filter(|e| e.id == current || (!controlled && copy::ENGINES.contains(&e.id.as_str())))
+            .filter(|e| {
+                let offered = copy::ENGINES.contains(&e.id.as_str());
+                e.id == current || (!controlled && (offered || self.seen_engines.contains(&e.id)))
+            })
             .collect();
         let dark = self.look.dark;
         let grid = parts::tile_grid()
             .id("onboarding-engines")
             .a11y(crate::primitives::a11y::Role::RadioGroup, "Search engine")
             .children(engines.into_iter().map(|engine| {
-                let id: &'static str = copy::ENGINES
-                    .iter()
-                    .find(|e| **e == engine.id)
-                    .copied()
-                    .unwrap_or("google");
+                let id = engine.id.clone();
                 let url = format!("https://{}", engine.host());
                 let logo = site_logo(&url, 18., dark, &ink);
-                let known = copy::ENGINES.contains(&engine.id.as_str());
                 let click = self.listen(cx, move |this, _, cx| {
-                    if known {
-                        this.pick(QuestionId::Engine, id, cx)
+                    if !controlled {
+                        this.change(flow::patch(&[("searchEngine", json!(id))]), false, cx)
                     }
                 });
                 parts::select_tile(
@@ -1061,16 +1058,17 @@ impl OnboardingWindowView {
     }
 
     pub(crate) fn outro_shortcuts(&self) -> Vec<(String, &'static str)> {
+        let top = self.context().setting("tabLayout") == "top";
         let mut shown: Vec<String> = Vec::new();
-        copy::OUTRO_COMMANDS
-            .iter()
+        copy::outro_commands(top)
+            .into_iter()
             .filter_map(|(command, label)| {
                 let keys = crate::keybindings::hint(&self.state, command)?;
                 if shown.contains(&keys) {
                     return None;
                 }
                 shown.push(keys.clone());
-                Some((keys, *label))
+                Some((keys, crate::i18n::t(label)))
             })
             .collect()
     }
@@ -1128,6 +1126,7 @@ impl OnboardingWindowView {
     }
 
     pub(crate) fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_state();
         let fcx = self.context();
         let Some(id) = self.flow.current(&fcx) else {
             return;
@@ -1342,8 +1341,13 @@ impl OnboardingWindowView {
             ),
             QuestionId::Engine => {
                 let name = self.chosen_engine(&fcx).name;
+                let shown: &[&str] = if self.extension_controls_search() {
+                    &[]
+                } else {
+                    &["searchEngine"]
+                };
                 (
-                    flow::pick(flow, &["searchEngine"], &fcx),
+                    flow::pick(flow, shown, &fcx),
                     vec![format!("Search with {name}")],
                 )
             }

@@ -4,7 +4,7 @@ use gpui::{
     Stateful,
 };
 
-use super::palette::{Position, angle, linked, stepped};
+use super::palette::{Position, angle, linked, placed, stepped};
 use super::*;
 use crate::window::swipe_overlay::{DetentWeight, SwipeHaptic};
 
@@ -50,6 +50,13 @@ impl Part {
                 .stops
                 .get(i)
                 .map_or(0., |s| angle(s).to_degrees().rem_euclid(360.)),
+        }
+    }
+
+    fn notched(self, value: f64) -> f64 {
+        match self {
+            Self::Grain => (value * 20.).round() / 20.,
+            _ => value,
         }
     }
 
@@ -197,7 +204,7 @@ impl Drag {
                 }
             };
             let value = match (self.part, &self.start) {
-                (Part::Grain, _) => (value * 20.).round() / 20.,
+                (Part::Grain, _) => self.part.notched(value),
                 (Part::Direction, _) | (_, None) => value,
                 (_, Some(start)) => snap_to_start(value, self.part.value(&start.look), width),
             };
@@ -483,32 +490,61 @@ pub(super) fn adjustable(
     let select = editor.on_select.clone();
     let degrees = matches!(part, Part::Color(_) | Part::Direction);
     let scale = if degrees { 1. } else { 100. };
+    let edit = move |next: &dyn Fn(&ProfileTheme) -> Option<ProfileTheme>,
+                     window: &mut Window,
+                     cx: &mut App| {
+        let before = read(window, cx);
+        let Some(next) = next(&before) else {
+            return;
+        };
+        if let Part::Color(i) = part {
+            select(i, window, cx);
+        }
+        if part == Part::Intensity {
+            part.feedback(
+                host.as_ref(),
+                part.value(&before.look),
+                part.value(&next.look),
+            );
+        }
+        change(next, true, window, cx);
+    };
+    let set = edit.clone();
     let step =
         move |key: &str, fine: bool, independent: bool, window: &mut Window, cx: &mut App| {
-            let before = read(window, cx);
-            let Some(next) = stepped(&before, part, key, fine, unlinked || independent) else {
-                return;
-            };
-            if let Part::Color(i) = part {
-                select(i, window, cx);
-            }
-            if part == Part::Intensity {
-                part.feedback(
-                    host.as_ref(),
-                    part.value(&before.look),
-                    part.value(&next.look),
-                );
-            }
-            change(next, true, window, cx);
+            edit(
+                &|before| stepped(before, part, key, fine, unlinked || independent),
+                window,
+                cx,
+            );
         };
     let (inc, dec) = (step.clone(), step.clone());
     let ring = editor.p.form_accent;
     control
         .focusable()
         .tab_index(0)
-        .aria_numeric_value(value * scale)
-        .aria_min_numeric_value(0.)
-        .aria_max_numeric_value(if degrees { 360. } else { 100. })
+        .a11y_amount(
+            value * scale,
+            0.0..=if degrees { 360. } else { 100. },
+            Some(move |asked: f64, window: &mut Window, cx: &mut App| {
+                let asked = if degrees {
+                    asked.rem_euclid(360.)
+                } else {
+                    asked
+                };
+                set(
+                    &|before| {
+                        if part.value(&before.look) * scale == asked {
+                            return None;
+                        }
+                        placed(before, part, part.notched(asked / scale), unlinked)
+                            .filter(|next| next != before)
+                    },
+                    window,
+                    cx,
+                );
+            }),
+        )
         .aria_numeric_value_step(5.)
         .aria_value(match part {
             Part::Color(i) => format!(

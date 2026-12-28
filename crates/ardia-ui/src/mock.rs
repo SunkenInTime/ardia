@@ -2454,6 +2454,7 @@ impl UiHost for MockUiHost {
                     recorded.imports
                 };
                 let mut progress = ImportProgress::new(run, &plan.source_name, stages);
+                progress.source_id.clone_from(&plan.source_id);
                 progress.preparing = plan.profiles.len().max(1);
                 if let Some(first) = progress.stages.first_mut() {
                     first.state = StageState::Running;
@@ -2580,11 +2581,8 @@ impl UiHost for MockUiHost {
         call: crate::settings::data::SettingsCall,
     ) -> crate::settings::data::CallReply {
         let variant = format!("{call:?}");
-        let variant = variant
-            .split(['(', ' ', '{'])
-            .next()
-            .unwrap_or_default()
-            .to_owned();
+        let variant = variant.split(['(', ' ', '{']).next().unwrap_or_default();
+        let can_wait = variant != "Recheck";
         self.record(HostCall::Settings(call));
         let reply = {
             let mut recorded = self.recorded.lock();
@@ -2595,7 +2593,7 @@ impl UiHost for MockUiHost {
             at.map(|at| recorded.settings_replies.remove(at).1)
         };
         let (answer, receiver) = futures::channel::oneshot::channel();
-        if let Some(held) = &mut self.recorded.lock().settings_held {
+        if can_wait && let Some(held) = &mut self.recorded.lock().settings_held {
             held.push(answer);
             return receiver;
         }

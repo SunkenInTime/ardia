@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
-import { judgeLogin, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
+import { judgeLogin, LOGINS_END_MS, NEW_TAB_END_MS, PHASE_MS, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 const [app, home, port, origin, createdFile, out, usedFile] = process.argv.slice(2);
 if (!usedFile) {
@@ -13,7 +13,10 @@ if (!usedFile) {
 const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", `${app}/Contents/Info.plist`]).toString().trim();
 const docs = path.join(home, "Library/Application Support", bundleId);
 const created = JSON.parse(fs.readFileSync(createdFile, "utf8")).read ?? {};
-setTimeout(() => { console.log("FAIL  the GPUI app read the data  (no result in 300 s)"); process.exit(3); }, 300_000).unref();
+let doing = "starting it", instance = null;
+setTimeout(() => { console.log(`FAIL  the GPUI app read the data  (no result in ${PHASE_MS / 1000} s; the last step was ${doing})`); instance?.kill("SIGKILL"); process.exit(3); }, PHASE_MS).unref();
+const loginsEnd = sleep(LOGINS_END_MS);
+const newTabEnd = sleep(NEW_TAB_END_MS);
 if (listenerPids(port).length) { console.error(`gpui-carryover: port ${port} is taken`); process.exit(4); }
 
 const loginPages = { Work: `${origin}/work.html`, Personal: `${origin}/page1.html` };
@@ -39,7 +42,6 @@ const before = Object.fromEntries(topDocuments().filter((name) => !harnessFiles.
 line(!!before["session.json"], "the previous build left a session in the installed copy's folder", docs);
 
 const report = { before, pages: {} };
-let instance = null;
 try {
   instance = await launch(app, {
     data: docs, port, log: path.join(path.dirname(path.resolve(out)), "gpui.app.log"),
@@ -51,12 +53,14 @@ try {
   process.exit(1);
 }
 line(true, "the GPUI app starts on the installed copy's folder, without ARDIA_DATA_DIR", `pid ${instance.pid}`);
+doing = "asking for its mock keychain";
 const unconfirmed = await keychainProblem(instance);
 line(!unconfirmed, "the GPUI app uses the mock keychain", unconfirmed);
 if (unconfirmed) {
   instance.kill("SIGKILL");
   process.exit(1);
 }
+doing = "waiting for its tabs and reading their cookies";
 await sleep(8000);
 
 async function pageValue(urlPart, expression) {
@@ -83,23 +87,21 @@ if (report.targets.some((url) => url.includes("work.html"))) {
 
 const triedProfiles = Object.keys(loginPages).filter((profile) => profile === "Personal" || report.targets.includes(loginPages[profile]));
 const tried = {};
-for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile]);
+for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile], { stop: loginsEnd, onStep: (step) => { doing = `${step} (${profile})`; } });
+doing = "opening a new tab, quitting it and reading its files";
 
-const browser = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => ({}));
-let gpuiEra = null;
-if (browser.webSocketDebuggerUrl) {
-  const socket = new WebSocket(browser.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
-  const answer = await new Promise((resolve) => {
-    socket.onmessage = (event) => resolve(JSON.parse(event.data));
-    socket.send(JSON.stringify({ id: 1, method: "Target.createTarget", params: { url: `${origin}/page3.html` } }));
-  });
-  socket.close();
-  report.createdTarget = answer.result?.targetId ?? answer.error?.message ?? null;
-  gpuiEra = await pageValue("page3.html", `document.cookie = "n_persist=yes; max-age=31536000; path=/"; document.cookie = "n_session=yes; path=/"; localStorage.setItem("n_ls", "yes"); document.cookie + "; localStorage " + localStorage.getItem("n_ls")`);
+async function saveInNewTab() {
+  const browser = await instance.browser();
+  try {
+    report.createdTarget = (await browser.send("Target.createTarget", { url: `${origin}/page3.html` }, { timeout: PHASE_MS })).targetId;
+  } finally {
+    browser.close();
+  }
+  return pageValue("page3.html", `document.cookie = "n_persist=yes; max-age=31536000; path=/"; document.cookie = "n_session=yes; path=/"; localStorage.setItem("n_ls", "yes"); document.cookie + "; localStorage " + localStorage.getItem("n_ls")`);
 }
+const gpuiEra = (await Promise.race([saveInNewTab().catch((error) => { report.createdTarget = error.message; }), newTabEnd])) ?? null;
 const gpuiEraOk = typeof gpuiEra === "string" && /(^|; )n_persist=yes(;|$)/.test(gpuiEra) && /(^|; )n_session=yes(;|$)/.test(gpuiEra) && gpuiEra.endsWith("; localStorage yes");
-line(gpuiEraOk, "the GPUI app opened a new tab and saved a cookie and localStorage in it", gpuiEra ?? report.createdTarget);
+line(gpuiEraOk, "the GPUI app opened a new tab and saved a cookie and localStorage in it", gpuiEra ?? report.createdTarget ?? "the browser gave no answer in time");
 await sleep(4000);
 
 execFileSync(process.env.CARRYOVER_QUIT, [String(instance.pid)]);
@@ -161,9 +163,11 @@ for (const [key, value] of Object.entries(report.pages)) {
 if (!Object.keys(report.pages).length) console.log(`INFO  no carried-over page was loaded at launch, so its cookies were checked on disk only (${report.targets.length} page targets)`);
 
 const used = { read: { ...created } };
-used.read.tabs = [...(created.tabs ?? []), `Personal ${origin}/page3.html`].sort();
-used.read["New build page"] = gpuiEra;
-if (typeof created["Personal page"] === "string") used.read["Personal page"] = created["Personal page"].replace("; localStorage", "; n_persist=yes; n_session=yes; localStorage");
+if (page3Saved) used.read.tabs = [...(created.tabs ?? []), `Personal ${origin}/page3.html`].sort();
+if (gpuiEraOk) {
+  used.read["New build page"] = gpuiEra;
+  if (typeof created["Personal page"] === "string") used.read["Personal page"] = created["Personal page"].replace("; localStorage", "; n_persist=yes; n_session=yes; localStorage");
+}
 fs.writeFileSync(usedFile, JSON.stringify(used, null, 2));
 report.marker = marker;
 report.logins = logins;

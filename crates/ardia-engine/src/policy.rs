@@ -12,6 +12,18 @@ pub enum NewBrowserWindow {
     Use(EngineWindowId),
 }
 
+pub(crate) fn window_for_new_browser(
+    policy: &dyn HostPolicy,
+    profile: Option<EngineProfileId>,
+    kind: NewBrowserKind,
+    placed: bool,
+) -> NewBrowserWindow {
+    match policy.new_browser_window(profile, kind) {
+        NewBrowserWindow::Use(_) if placed => NewBrowserWindow::Create,
+        answer => answer,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilePanelAsk {
     pub save: bool,
@@ -441,5 +453,33 @@ mod tests {
             "t",
             Modifiers::COMMAND | Modifiers::CAPS_LOCK
         )));
+    }
+
+    #[test]
+    fn a_window_asked_for_at_a_place_never_joins_an_open_one() {
+        struct Joins(EngineWindowId);
+        impl HostPolicy for Joins {
+            fn new_browser_window(
+                &self,
+                _: Option<EngineProfileId>,
+                kind: NewBrowserKind,
+            ) -> NewBrowserWindow {
+                match kind {
+                    NewBrowserKind::Normal => NewBrowserWindow::Use(self.0),
+                    _ => NewBrowserWindow::Refuse,
+                }
+            }
+        }
+        let open = EngineWindowId::from_raw(7).expect("a window");
+        let answer = |kind, placed| window_for_new_browser(&Joins(open), None, kind, placed);
+        assert_eq!(
+            answer(NewBrowserKind::Normal, false),
+            NewBrowserWindow::Use(open)
+        );
+        assert_eq!(
+            answer(NewBrowserKind::Normal, true),
+            NewBrowserWindow::Create
+        );
+        assert_eq!(answer(NewBrowserKind::App, true), NewBrowserWindow::Refuse);
     }
 }

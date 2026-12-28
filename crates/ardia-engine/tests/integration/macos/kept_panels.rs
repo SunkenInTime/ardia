@@ -60,6 +60,7 @@ fn partition_cases_covers_every_case_once_and_balances_heavy_cases() {
         "behind-other-sheets",
         "minimised",
         "alone",
+        "other-space",
         "private-same-session",
         "private-last-window",
         "private-alone",

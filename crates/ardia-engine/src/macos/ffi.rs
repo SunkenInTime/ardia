@@ -61,8 +61,12 @@ pub struct BridgeHost {
     pub context: *mut c_void,
     pub event: unsafe extern "C" fn(context: *mut c_void, json: *const c_char),
     pub decide: unsafe extern "C" fn(context: *mut c_void, json: *const c_char) -> i32,
-    pub new_window:
-        unsafe extern "C" fn(context: *mut c_void, profile: u64, kind: *const c_char) -> u64,
+    pub new_window: unsafe extern "C" fn(
+        context: *mut c_void,
+        profile: u64,
+        kind: *const c_char,
+        placed: bool,
+    ) -> u64,
     pub answer: unsafe extern "C" fn(context: *mut c_void, json: *const c_char) -> *mut c_char,
     pub release_answer: unsafe extern "C" fn(context: *mut c_void, answer: *mut c_char),
     pub complete: unsafe extern "C" fn(

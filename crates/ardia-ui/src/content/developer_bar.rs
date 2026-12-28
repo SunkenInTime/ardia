@@ -153,7 +153,11 @@ pub fn developer_mode_on(state: &BrowserState, url: &str) -> bool {
     })
 }
 
-pub fn without_user_info(url: &str) -> String {
+pub fn shown_url(url: &str) -> String {
+    ardia_state::omnibox::readable::readable_url(&without_user_info(url))
+}
+
+fn without_user_info(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_owned();
     };
@@ -391,7 +395,7 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                     read_only_field(
                         "developer-bar-url",
                         "Edit Address",
-                        without_user_info(&tab.url),
+                        shown_url(&tab.url),
                         ReadOnlyFace::Bare { ink: ink.text },
                         ReadOnlyText::Mono,
                         &p,

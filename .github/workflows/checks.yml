@@ -32,12 +32,14 @@ on:
       - "spec/engine/build.md"
       - "spec/engine/build-windows.md"
       - "spec/engine/desktop-tab-ops.json"
+      - "spec/engine/site-setting-values.json"
       - "spec/feature-matrix.json"
       - "spec/plugins-v3.md"
       - "scripts/benchmarks/perf/vs-browsers.md"
       - "apps/site/src/content/release-notes/**"
       - "infra/site/**"
       - "telemetry/schema.toml"
+      - "infra/telemetry/clickhouse/start.sh"
       - "infra/telemetry/collector/config.yaml"
       - "infra/docs/**"
       - "infra/dashboard/**"
@@ -198,6 +200,7 @@ jobs:
                 "spec/engine/build.md",
                 "spec/engine/build-windows.md",
                 "spec/engine/desktop-tab-ops.json",
+                "spec/engine/site-setting-values.json",
                 "spec/feature-matrix.json",
                 "spec/plugins-v3.md",
                 "scripts/benchmarks/perf/vs-browsers.md",
@@ -231,6 +234,7 @@ jobs:
                 "apps/site/src/content/release-notes/**",
                 "infra/site/**",
                 "telemetry/schema.toml",
+                "infra/telemetry/clickhouse/start.sh",
                 "infra/telemetry/collector/config.yaml",
                 "infra/docs/**",
                 "infra/dashboard/**",

@@ -16,6 +16,7 @@ use crate::look::Palette;
 use crate::media::session::{
     MediaAction, VOLUME_STEP, keyed_volume, shown_volume, volume_level, volume_step,
 };
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, Slider, focus_ring, keyboard_focus, tooltip};
 use crate::scale::px;
 
@@ -391,6 +392,7 @@ impl RenderOnce for VolumePill {
         };
         let increment = keys.clone();
         let decrement = keys.clone();
+        let asked = keys.clone();
         let record = key.clone();
         let drag_key = key.clone();
         let hover_key = key.clone();
@@ -495,9 +497,14 @@ impl RenderOnce for VolumePill {
             );
         let slider = Slider::revealed_track(id, "Volume", format!("{percent}%"), slider_alpha)
             .debug_selector(move || format!("{selector}-volume"))
-            .aria_numeric_value(percent)
-            .aria_min_numeric_value(0.0)
-            .aria_max_numeric_value(100.0)
+            .a11y_amount(
+                percent,
+                0.0..=100.0,
+                Some(move |percent: f64, window: &mut Window, _: &mut App| {
+                    asked.set(percent.round() / 100.0);
+                    window.refresh();
+                }),
+            )
             .aria_numeric_value_step(VOLUME_STEP * 100.0)
             .flex_1()
             .min_w_0()
@@ -681,9 +688,13 @@ impl KeyHandler {
         let Some(level) = keyed_volume(shown_volume(page_volume, silenced), key) else {
             return false;
         };
+        self.set(level);
+        true
+    }
+
+    fn set(&self, level: f64) {
         set_volume(&self.host, &self.tab, level, true, None);
         ardia_telemetry::counts::count("sidebar_player_volume_changes");
-        true
     }
 }
 

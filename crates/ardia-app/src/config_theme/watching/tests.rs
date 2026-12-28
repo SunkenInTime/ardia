@@ -129,8 +129,50 @@ fn each_link_on_the_way_to_the_hooks_file_is_watched_by_name() {
     link("endless", "endless");
     watched("endless", &[], &["endless"]);
 
+    let ours = |files: &[&str], links: &[&str], end: &str| {
+        let hidden = !FolderWatcher::WATCHES_ONE_FOLDER_ALONE && !files.is_empty();
+        let mut names = links.to_vec();
+        names.extend((!hidden).then_some(end));
+        names.sort_unstable();
+        watched("own/ardia", files, &names);
+    };
+    let two = "store/two.json";
     link("../../store/two.json", "own/ardia/hooks.json");
-    watched("own/ardia", &[], &[]);
+    ours(&[two], &[], two);
+    std::fs::remove_file(root.join(two)).unwrap();
+    ours(&[], &[], two);
+    link("ardia", "store/now");
+    let relink = |target: &str| {
+        std::fs::remove_file(root.join("own/ardia/hooks.json")).unwrap();
+        link(target, "own/ardia/hooks.json");
+    };
+    relink("../../store/now/hooks.json");
+    ours(&[file], &["store/now"], file);
+    link("../../store/now", "own/ardia/themes");
+    for target in ["themes/hooks.json", "hooks.json"] {
+        relink(target);
+        watched("own/ardia", &[], &["store/now"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_hooks_file_adds_no_folder_and_no_neighbour_of_its_target() {
+    let (_dir, root) = scratch();
+    let store = root.join("store");
+    std::fs::create_dir_all(store.join("package/share")).unwrap();
+    let real = store.join("rules.json");
+    std::fs::write(&real, "{}").unwrap();
+    std::os::unix::fs::symlink(&real, root.join("own/ardia/hooks.json")).unwrap();
+    let theme = theme(&root, &root.join("own/ardia"));
+    let Watched { paths, names } = theme.to_watch(&ThemeName::Own);
+    let watched: Vec<_> = paths.iter().map(PathBuf::from).chain(names).collect();
+    assert!(watched.contains(&real));
+    assert!(
+        watched
+            .iter()
+            .all(|path| path == &real || !path.starts_with(&store))
+    );
 }
 
 #[cfg(unix)]
@@ -165,10 +207,63 @@ fn an_unreadable_hooks_file_or_folder_leaves_the_watch_whole() {
     }
 }
 
+#[test]
+fn a_change_behind_the_apps_own_linked_hooks_file_is_told_on_every_system() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as link_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file as link_file;
+
+    let (_dir, root) = scratch();
+    let store = root.join("store");
+    std::fs::create_dir_all(store.join("package/share")).unwrap();
+    let real = store.join("rules.json");
+    std::fs::write(&real, "{}").unwrap();
+    link_file(&real, root.join("own/ardia/hooks.json")).unwrap();
+    let theme = Arc::new(theme(&root, &root.join("own/ardia")));
+    let told = Arc::new(AtomicUsize::new(0));
+    let tell = Arc::clone(&told);
+    theme.on_folder_changed(move || {
+        tell.fetch_add(1, Ordering::SeqCst);
+    });
+    theme.watch();
+    for replaced in [false, true, false, true, false] {
+        let before = told.load(Ordering::SeqCst);
+        crate::folder_watch::write_until_seen(
+            |touch| {
+                let next = store.join("next.json");
+                let at = if replaced { &next } else { &real };
+                std::fs::write(at, format!("{{\"touch\":{touch}}}")).unwrap();
+                if replaced {
+                    std::fs::rename(&next, &real).unwrap();
+                }
+            },
+            || told.load(Ordering::SeqCst) > before,
+            if replaced {
+                "a replaced file"
+            } else {
+                "an edit"
+            },
+        );
+    }
+    assert!(theme.live_watcher().unwrap().watching());
+    theme.stop();
+}
+
 #[cfg(unix)]
 #[test]
 fn every_way_to_save_in_the_other_hooks_folder_is_told() {
-    let setups = ["plain", "missing", "linked folder", "linked file"];
+    let setups = [
+        "plain",
+        "missing",
+        "linked folder",
+        "linked file",
+        "own linked file",
+        "own linked twice",
+        "own broken config",
+    ];
     std::thread::scope(|scope| {
         for setup in setups {
             scope.spawn(move || save_every_way(setup));
@@ -184,7 +279,11 @@ fn save_every_way(setup: &str) {
 
     let (_dir, root) = scratch();
     let home = root.join("home");
-    let hooks = home.join("ardia");
+    let hooks = if setup.starts_with("own") {
+        root.join("own/ardia")
+    } else {
+        home.join("ardia")
+    };
     let file = hooks.join(HOOKS_FILE);
     std::fs::create_dir_all(root.join("a/ardia")).unwrap();
     std::fs::create_dir_all(root.join("b/ardia")).unwrap();
@@ -199,10 +298,15 @@ fn save_every_way(setup: &str) {
             std::fs::create_dir(&home).unwrap();
             relink(&root.join("a/ardia"), &hooks);
         }
-        "linked file" => {
+        "linked file" | "own linked file" => {
             std::fs::create_dir_all(&hooks).unwrap();
             relink(&root.join("a/ardia/hooks.json"), &file);
         }
+        "own linked twice" => {
+            relink(Path::new("ardia/hooks.json"), &root.join("a/now"));
+            relink(&root.join("a/now"), &file);
+        }
+        "own broken config" => std::fs::write(hooks.join("config.json"), "{").unwrap(),
         _ => {}
     }
     let theme = Arc::new(theme(&root, &hooks));
@@ -248,7 +352,13 @@ fn save_every_way(setup: &str) {
             });
             seen("an edit in the other folder", &in_place);
         }
-        "linked file" => {
+        "own linked twice" => {
+            seen("the second link to another file", &|_| {
+                relink(&root.join("b/ardia/hooks.json"), &root.join("a/now"));
+            });
+            seen("an edit of the other file", &in_place);
+        }
+        "linked file" | "own linked file" | "own broken config" => {
             seen("a file link to another file", &|_| {
                 relink(&root.join("b/ardia/hooks.json"), &file);
             });

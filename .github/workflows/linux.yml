@@ -39,6 +39,7 @@ on:
       - "scripts/lib/control-start.mjs"
       - "scripts/lib/instance.mjs"
       - "scripts/lib/cargo-path.sh"
+      - "scripts/lib/git-fetch"
       - "scripts/ci/gpui-linux-*"
       - "scripts/ci/linux-node24.sh"
       - "scripts/release/official-plugins.py"
@@ -1384,6 +1385,7 @@ jobs:
             /scripts/verify-packaged-features-client.c
             /version.env
             /scripts/lib/cargo-path.sh
+            /scripts/lib/git-fetch
       - *prepare_binary_runner
       - id: apt-meta
         run: |

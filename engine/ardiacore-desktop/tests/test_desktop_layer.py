@@ -33,7 +33,7 @@ def without_comments(text):
 
 
 def gn_sources(text):
-    return re.findall(r'^\s*"([^"/:]+\.(?:h|cc))",$', text, re.M)
+    return re.findall(r'^\s*(?:sources = \[ )?"([^"/:]+\.(?:h|cc))"(?:,| \])$', text, re.M)
 
 
 class DesktopLayerTests(unittest.TestCase):
@@ -140,6 +140,15 @@ class StandaloneHeaderTests(unittest.TestCase):
             binary = pathlib.Path(scratch, 'extension_view_policy_test')
             subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_running_ardia_gets_every_link_of_a_launch_in_order(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-launch-links-') as scratch:
+            binary = pathlib.Path(scratch, 'launch_links_test')
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/launch_links_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
 
@@ -3721,6 +3730,30 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
             body = self.patch[self.patch.index(caller):]
             body = body[:body.index('\n+  }\n+\n')]
             self.assertRegex(body, r'RemovalOf\([^)]*, %s\) == policy::Removal::kDone' % expired)
+
+    def test_a_new_window_carries_the_bounds_an_extension_asked_for(self):
+        create = patch_function(self.patch, 'WindowsCreateFunction::CreateArdiaWindow(')
+        for side in ('left', 'top', 'width', 'height'):
+            self.assertIn(f'create_data_->{side}', create)
+        self.assertLess(create.index('SetWindowBounds(*create_data_, *bounds)'), create.index('CreateAppWindow('))
+        self.assertIn('return RespondNow(Error(std::move(bounds_error)));', create)
+        self.assertRegex(create, r'tabs, urls, focused, state, bounds, window_profile,')
+        registry = patch_function(self.patch, '+bool CreateAppWindow(')
+        self.assertRegex(registry, r'SendCreateWindow\(request, tabs, urls, focused, state,\n\+\s+bounds, profile\)')
+        send = self.host[self.host.index('DesktopExtensionWindows::SendCreateWindow('):]
+        send = send[:send.index('\n}\n')]
+        self.assertIn('delegate_->PlaceInApp(*bounds)', send)
+        for side in ('x', 'y', 'width', 'height'):
+            self.assertIn(f'sides.Set("{side}", frame.{side}());', send)
+        self.assertIn('payload.Set("bounds", std::move(sides));', send)
+        self.assertRegex(send, r'if \(place\.display\) \{\s+payload\.Set\("display", HandleText\(place\.display\)\);')
+
+    def test_the_default_size_is_the_apps(self):
+        policy = (DESKTOP / 'ac_desktop_extension_windows_policy.h').read_text()
+        engine = [int(re.search(rf'kDefault{side} = (\d+);', policy)[1]) for side in ('Width', 'Height')]
+        window = (REPO / 'crates/ardia-ui/src/window/mod.rs').read_text()
+        app = re.search(r'pub const DEFAULT_SIZE: \[f32; 2\] = \[([\d.]+), ([\d.]+)\];', window)
+        self.assertEqual(engine, [int(float(side)) for side in app.groups()])
 
     def test_window_bounds_are_dips_on_the_screen(self):
         self.assertIn('delegate_->WindowBounds(', self.host)

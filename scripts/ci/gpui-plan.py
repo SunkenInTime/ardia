@@ -97,6 +97,7 @@ WINDOWS_ENGINE_PACKAGE_INPUTS = (
 WINDOWS_NON_PACKAGE_SCRIPTS = (
     "scripts/windows/film-gpui.ps1",
     "scripts/windows/keep-in-front.ps1",
+    "scripts/windows/second-display.ps1",
 )
 ENGINE_SERVICE_MM = (
     "engine/chromium/src/chrome/browser/ardia/*.mm",
@@ -144,13 +145,14 @@ MACOS_FILESYSTEM_CRATES = frozenset({
     "ardia-app", "ardia-fs", "ardia-import-readers", "ardia-profile", "ardia-sync", "ardia-ui",
 })
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
+DIFF_BATCH = 200
 LINUX_SHARDS = 8
 APP_ONLY_SHARDS = 6
-BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
+BRACE_TOKEN = re.compile(r'''\{|\}|"|'|/[*/]|br#*"|r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
 CFG_TOKEN = re.compile(r'\w+|"(?:[^"\\]|\\.)*"|[(),=]')
-MODULE = re.compile(r"\bmod\s+(\w+)\s*([;{])")
-INCLUDED_SOURCE = re.compile(r'\binclude!\s*\(\s*"([^"]+\.rs)"\s*\)')
+MODULE = re.compile(r"mod(?<!\wmod)\s+(\w+)\s*([;{])")
+INCLUDED_SOURCE = re.compile(r'include!(?<!\winclude!)\s*\(\s*"([^"]+\.rs)"\s*\)')
 INNER_CFG = re.compile(r"#!\[cfg\(([^\]]+)\)\]")
 LEADING_INNER_ATTRS = re.compile(r"\A(?:\s*#!\[[^\]]+\])*")
 OUTER_CFG = re.compile(r"#\[cfg\(([^\]]+)\)\]")
@@ -839,6 +841,22 @@ def brace_end(text, open_pos):
     return length
 
 
+def diff_hunks(base, paths):
+    def diff(batch):
+        return subprocess.check_output(
+            ["git", "diff", "--no-renames", "--no-color", "-U0", base, "HEAD", "--", *batch], cwd=ROOT,
+        ).decode("utf-8", "replace")
+
+    hunks = {}
+    for start in range(0, len(paths), DIFF_BATCH):
+        for section in re.split(r"^diff --git ", diff(paths[start:start + DIFF_BATCH]), flags=re.MULTILINE)[1:]:
+            header = section.partition("\n")[0]
+            path = header[(len(header) + 5) // 2:]
+            if header == f"a/{path} b/{path}":
+                hunks[path] = HUNK.findall(section)
+    return {path: hunks[path] if path in hunks else HUNK.findall(diff([path])) for path in paths}
+
+
 def code_analysis(base, paths):
     paths = [path for path in paths if not platform_path(path) and matches(path, ("*.rs", "*Cargo.toml"))]
     if not paths:
@@ -880,11 +898,7 @@ def code_analysis(base, paths):
         allowed = build_platforms(builds, prefer_production=prefer_production)
         return set(allowed) if allowed and allowed != ALL_OS else set()
 
-    for path in paths:
-        diff = subprocess.check_output(
-            ["git", "diff", "--no-renames", "--no-color", "-U0", base, "HEAD", "--", path], cwd=ROOT,
-        )
-        hunks = HUNK.findall(diff.decode("utf-8", "replace"))
+    for path, hunks in diff_hunks(base, paths).items():
         platforms = set()
         tested = set()
         for side, revision in ((0, base), (2, "HEAD")):
@@ -1200,7 +1214,7 @@ def package_rules(platform, *, push=True):
     if platform == "linux":
         build += (
             "packages/ardiacore/prebuilt-engines-linux*.tsv", "packages/ardiacore/scripts/fetch-engine.sh",
-            "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh",
+            "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh", "scripts/lib/git-fetch",
             "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh",
         )
         if push:

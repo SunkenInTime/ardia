@@ -506,10 +506,11 @@ impl DownloadList {
     }
 
     pub fn adopts_from_engine(&self, download: &Download) -> bool {
+        self.get(download.id.as_str()).is_some() || self.adopts_new_from_engine(download)
+    }
+
+    pub fn adopts_new_from_engine(&self, download: &Download) -> bool {
         let id = download.id.as_str();
-        if self.get(id).is_some() {
-            return true;
-        }
         if self.was_removed(id) || self.has_ended(id) || self.engine_removals.contains_key(id) {
             return false;
         }

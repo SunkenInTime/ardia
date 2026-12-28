@@ -154,6 +154,7 @@ impl<T> std::fmt::Debug for Reply<T> {
     }
 }
 
+#[derive(Debug)]
 pub struct Responder<T> {
     sender: oneshot::Sender<EngineResult<T>>,
 }

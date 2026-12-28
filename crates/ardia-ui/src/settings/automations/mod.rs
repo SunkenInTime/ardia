@@ -128,7 +128,7 @@ impl Automations {
         cx: &mut Context<SettingsWindowView>,
     ) -> Automations {
         let make = |placeholder: &'static str, cx: &mut Context<SettingsWindowView>| {
-            let input = cx.new(|cx| TextInput::new(placeholder, cx).tab_to_next());
+            let input = cx.new(|cx| TextInput::exact(placeholder, cx).tab_to_next());
             input.update(cx, |input, cx| input.set_style(style, cx));
             input
         };

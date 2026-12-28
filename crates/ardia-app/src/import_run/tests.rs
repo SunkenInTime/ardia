@@ -790,6 +790,35 @@ fn a_first_profile_deleted_while_asked_hands_over_without_merging() {
 }
 
 #[test]
+fn a_space_that_reuses_a_profile_and_brings_nothing_is_not_counted() {
+    let _serial = crate::telemetry::test_client::serial();
+    let app = coordinator(|_| {});
+    let starter = app.store().snapshot().profile_order[0].clone();
+    made_profile(&app, "Travel");
+    let space = |id: &str| SpaceSuggestion {
+        id: id.into(),
+        name: id.into(),
+        ..SpaceSuggestion::default()
+    };
+    let read = ReadProfile {
+        name: "Default".into(),
+        spaces: Some(Ok(vec![space("First"), space("Reading"), space("Travel")])),
+        ..ReadProfile::default()
+    };
+    let plan = ImportPlan {
+        source_id: "arc".into(),
+        source_name: "Arc".into(),
+        kinds: vec!["spaces".into()],
+        target: Some(starter),
+        ..ImportPlan::default()
+    };
+    let asked = import_replacing_on_ask(&app, plan, vec![read], |_| {});
+    assert_eq!(asked, 1, "the open Travel is offered for replacing");
+    assert_eq!(app.store().snapshot().profile_order.len(), 3);
+    assert_eq!(super::cases::stage(&app, "spaces").done, 1);
+}
+
+#[test]
 fn importing_again_into_the_starter_offers_the_imported_profile_of_the_same_name() {
     let _serial = crate::telemetry::test_client::serial();
     let app = coordinator(|_| {});
@@ -1653,9 +1682,8 @@ fn an_unreadable_zen_session_fails_its_kinds_while_a_missing_one_has_nothing_to_
         &["spaces", "pinnedTabs"],
         &["favorites", "tabs", "spaces", "pinnedTabs"],
     ] {
-        let from_firefox = |stage: &ardia_ui::host_data::ImportStage| {
-            usize::from(kinds.contains(&"tabs") && stage.key != "favorites")
-        };
+        let from_firefox =
+            |stage: &ardia_ui::host_data::ImportStage| usize::from(stage.key == "tabs");
         for stage in zen_stages(None, None, kinds) {
             assert_eq!((&stage.state, stage.done), (&StageState::Done, 0));
         }

@@ -160,7 +160,18 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
         return check_browser_settings("normal", None);
     };
     note_instance(case == "scratch");
-    let offered = case == "normal";
+    if case == "held-output" {
+        let threads = || std::fs::read_dir("/proc/self/task").unwrap().count();
+        let before = threads();
+        for _ in 0..2 {
+            ask_until_taken();
+        }
+        while threads() > before {
+            std::thread::yield_now();
+        }
+        return;
+    }
+    let offered = matches!(case.as_str(), "normal" | "absolute-entry");
     assert_eq!(settings_can_change_system(), offered, "{case}");
     assert!(!default_browser_probed());
     let (heard, answers) = std::sync::mpsc::channel();
@@ -192,25 +203,55 @@ fn settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows()
 }
 
 #[cfg(test)]
+fn ask_until_taken() {
+    loop {
+        let (done, finished) = std::sync::mpsc::channel();
+        make_default_browser_with(
+            move |accepted| done.send(accepted).unwrap(),
+            crate::system_setup::set_default_from_settings,
+        );
+        if let Ok(accepted) = finished.recv() {
+            return assert!(!accepted);
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str)>) {
     let root = tempfile::tempdir().unwrap();
     let applications = root.path().join("applications");
     std::fs::create_dir(&applications).unwrap();
-    if case != "missing-entry" {
-        std::fs::write(applications.join("ardia.desktop"), "").unwrap();
-    }
     let exe = std::env::current_exe().unwrap();
+    if case != "missing-entry" {
+        let command = if case == "other-copy" {
+            "/bin/sh".to_owned()
+        } else {
+            crate::platform::linux_login::linux_escape_exec(exe.to_str().unwrap())
+                .unwrap_or_default()
+        };
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Ardia\nExec={command} %U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n"
+        );
+        std::fs::write(applications.join("ardia.desktop"), entry).unwrap();
+    }
     if case != "missing-tool" {
         let tool = root.path().join("xdg-settings");
-        std::fs::write(&tool, "").unwrap();
+        let holds = "#!/bin/sh\nsleep 60 &\necho $! >> \"$ARDIA_TEST_HOLDERS\"\n";
+        let body = if case == "held-output" { holds } else { "" };
+        std::fs::write(&tool, body).unwrap();
         std::fs::set_permissions(&tool, exe.metadata().unwrap().permissions()).unwrap();
     }
     let original = std::env::var_os("PATH").unwrap_or_default();
     let mut path = vec![root.path().to_path_buf()];
+    if matches!(case, "absolute-entry" | "relative-tool") {
+        path.insert(0, ".".into());
+    }
     if case != "missing-tool" {
         path.extend(std::env::split_paths(&original));
     }
     let inside = std::process::Command::new(exe)
+        .current_dir(if case == "relative-tool" { root.path() } else { &applications })
         .env("XDG_DATA_HOME", root.path())
         .env("XDG_DATA_DIRS", root.path())
         .env("XDG_CONFIG_HOME", root.path())
@@ -220,6 +261,8 @@ pub(crate) fn check_browser_settings(case: &str, environment: Option<(&str, &str
             "platform::browser_settings::settings_is_offered_the_default_browser_and_login_item_on_linux_and_windows",
         ])
         .env_remove(ardia_state::persistence::DATA_DIR_ENV)
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
         .env_remove("FLATPAK_ID")
         .env(BROWSER_SETTINGS_CASE, case)
         .envs(environment)

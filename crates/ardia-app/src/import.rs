@@ -458,7 +458,7 @@ impl AppCoordinator {
             if let Some(run) = run {
                 self.update_import(run, |progress| {
                     if !progress.finished {
-                        progress.fail("Cancelled".to_owned());
+                        progress.fail(ardia_ui::import::CANCELLED.to_owned());
                     }
                 });
             }

@@ -63,7 +63,12 @@ fn is_install_prefix(prefix: &str) -> bool {
 }
 
 fn small_text(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > STUB_LIMIT {
         return None;

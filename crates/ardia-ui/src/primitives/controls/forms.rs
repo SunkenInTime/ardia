@@ -462,11 +462,14 @@ impl RenderOnce for Slider {
                         }
                     }
                 };
+                let set = keyed.clone().map(|handler| {
+                    move |asked: f64, window: &mut Window, cx: &mut App| {
+                        handler(snapped(asked as f32, steps), window, cx);
+                    }
+                });
                 this.a11y(Role::Slider, label)
                     .aria_value(shown)
-                    .aria_numeric_value(f64::from(value))
-                    .aria_min_numeric_value(0.0)
-                    .aria_max_numeric_value(1.0)
+                    .a11y_amount(f64::from(value), 0.0..=1.0, set)
                     .on_a11y_action(gpui::accesskit::Action::Increment, nudge(1))
                     .on_a11y_action(gpui::accesskit::Action::Decrement, nudge(-1))
             })
@@ -926,18 +929,28 @@ pub struct PopUp {
     min_width: f32,
     disabled: bool,
     native: bool,
-    label: Option<SharedString>,
+    name: SharedString,
     widest_of: Vec<SharedString>,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
 
 impl PopUp {
-    pub fn new(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
-        Self::raw(id, crate::i18n::shared(title.into()), p)
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        p: &Palette,
+    ) -> Self {
+        Self::raw(id, name, crate::i18n::shared(title.into()), p)
     }
 
-    pub fn raw(id: impl Into<ElementId>, title: impl Into<SharedString>, p: &Palette) -> Self {
+    pub fn raw(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        title: impl Into<SharedString>,
+        p: &Palette,
+    ) -> Self {
         PopUp {
             popup_bounds: None,
             id: id.into(),
@@ -945,7 +958,7 @@ impl PopUp {
             min_width: pop_up_metrics::MIN_WIDTH,
             disabled: false,
             native: false,
-            label: None,
+            name: name.into(),
             widest_of: Vec::new(),
             p: *p,
             on_click: None,
@@ -969,11 +982,6 @@ impl PopUp {
 
     pub fn native(mut self, native: bool) -> Self {
         self.native = native;
-        self
-    }
-
-    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = Some(label.into());
         self
     }
 
@@ -1007,7 +1015,7 @@ impl RenderOnce for PopUp {
         let ring = enabled && self.on_click.is_some() && focus.is_focused(window);
         let base = keyboard_only(div().id(self.id), &focus)
             .relative()
-            .a11y_maybe(Role::Button, self.label)
+            .a11y_button(self.name)
             .aria_disabled(self.disabled)
             .aria_value(self.title.clone())
             .h(px(m::HEIGHT))
@@ -1077,7 +1085,7 @@ impl PopUp {
         let (element, shown) = pressing(
             div()
                 .id(self.id)
-                .a11y_maybe(Role::Button, self.label)
+                .a11y_button(self.name)
                 .aria_disabled(!enabled)
                 .aria_value(self.title.clone()),
             key,

@@ -39,7 +39,7 @@ use std::{
 const FALLBACK_MATERIAL: NSVisualEffectMaterial = NSVisualEffectMaterial::HUDWindow;
 const GEOMETRY_NOISE: f64 = 1. / 512.;
 
-fn within_noise(values: &[f64], applied: &[f64]) -> bool {
+pub(super) fn within_noise(values: &[f64], applied: &[f64]) -> bool {
     values.len() == applied.len()
         && values
             .iter()

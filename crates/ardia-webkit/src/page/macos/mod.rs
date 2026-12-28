@@ -37,6 +37,7 @@ use super::first_load::{
 };
 use super::fullscreen_retire::{FullscreenRetire, FullscreenState, RetireAction};
 use super::history_step::HistoryStep;
+use super::lost_step::LostStep;
 use super::stopped_load::StoppedLoad;
 use super::{
     Disposition, Evaluated, FIND_MAX_COUNT, FRAUD_WARNINGS, HIDE_PASSKEYS, PAGE_SCRIPT, PageNote,
@@ -53,6 +54,9 @@ mod paint;
 use paint::PaintMark;
 
 pub(super) mod presentation {
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub use super::lost_steps::test_waits::*;
+    pub use super::lost_steps::{can_go_back, can_go_forward};
     pub use super::paint::PaintMark;
     pub use super::{
         DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit,
@@ -73,6 +77,7 @@ mod fullscreen;
 mod gate;
 mod leaving;
 mod lifecycle;
+mod lost_steps;
 mod navigation;
 #[cfg(test)]
 mod tests;
@@ -86,6 +91,7 @@ pub use fullscreen::*;
 use gate::*;
 pub use leaving::*;
 pub use lifecycle::*;
+use lost_steps::*;
 pub use navigation::*;
 pub use webview::*;
 pub use worker::*;
@@ -138,6 +144,7 @@ pub struct Ivars {
     own_requests: RefCell<OwnNavigations<String>>,
     early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
     history_step: RefCell<HistoryStep<Retained<WKNavigation>, Retained<WKBackForwardListItem>>>,
+    lost_step: RefCell<LostStep<Retained<WKNavigation>, Retained<WKBackForwardListItem>>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -201,6 +208,7 @@ impl Ivars {
             own_requests: RefCell::new(OwnNavigations::default()),
             early_stop: RefCell::new(EarlyStop::default()),
             history_step: RefCell::new(HistoryStep::default()),
+            lost_step: RefCell::new(LostStep::default()),
         }
     }
 }
@@ -265,6 +273,7 @@ impl PageDelegate {
                     if progress >= 1.0 && self.track_stop(StoppedLoad::progress_filled) {
                         self.queue_navigation();
                     }
+                    note_progress(self, progress);
                     self.emit(WebKitEvent::Progress(progress));
                 }
             }
@@ -277,6 +286,7 @@ impl PageDelegate {
             FULLSCREEN_STATE => {
                 if let Some(web) = self.web() {
                     let state: isize = unsafe { msg_send![&*web, fullscreenState] };
+                    note_fullscreen_controller(&web);
                     if self.ivars().retiring_fullscreen.get().is_deferred() {
                         fullscreen_retire_state_changed(self, &web, state);
                         return;

@@ -159,6 +159,52 @@ fn metadata_only_events_never_report_a_changed_path() {
 }
 
 #[test]
+fn a_missing_folder_is_looked_for_again_only_after_a_change_on_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (parent, missing) = (base.join("a"), base.join("a/b"));
+    let root = Root::new(missing.clone());
+    let on_its_path = [&base, &parent, &missing, &missing.join("file")];
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    mkdir(&parent);
+    assert!(
+        on_its_path
+            .iter()
+            .all(|path| root.can_step_down_after(path))
+    );
+    assert!(!root.can_step_down_after(&base.join("other")));
+    let root = root.again();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    mkdir(&missing);
+    assert!(
+        on_its_path
+            .iter()
+            .all(|path| root.can_step_down_after(path))
+    );
+    let root = root.again();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| root.can_step_down_after(path))
+    );
+    let file = Root::name_only(missing.join("file"));
+    fs::write(missing.join("file"), "{}").unwrap();
+    assert!(
+        !on_its_path
+            .iter()
+            .any(|path| file.can_step_down_after(path))
+    );
+}
+
+#[test]
 fn path_matching_and_non_utf8_and_missing_roots() {
     for (changed, root, expected) in [
         ("/a/b", "/a/b", true),

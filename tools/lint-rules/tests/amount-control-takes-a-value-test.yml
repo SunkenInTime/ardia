@@ -1,0 +1,7 @@
+id: amount-control-takes-a-value
+valid:
+  - "fn dial() -> Stateful<Div> { div().id(\"x\").a11y(Role::Slider, \"Size\").a11y_amount(0.5, 0.0..=1.0, Some(set)) }"
+  - "fn dial() -> Stateful<Div> { div().id(\"x\").a11y_amount(0.5, 0.0..=1.0, Some(set)).aria_numeric_value_step(0.1) }"
+invalid:
+  - "fn dial() -> Stateful<Div> { div().id(\"x\").a11y(Role::Slider, \"Size\").aria_numeric_value(0.5) }"
+  - "fn dial() -> Stateful<Div> { div().id(\"x\").aria_min_numeric_value(0.0).aria_max_numeric_value(1.0) }"

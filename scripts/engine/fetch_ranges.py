@@ -111,6 +111,8 @@ def main():
     except KeyboardInterrupt:
         return 130
     except (Exception, SystemExit) as error:
+        if SIGNALS_SEEN:
+            return 130
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 1
 

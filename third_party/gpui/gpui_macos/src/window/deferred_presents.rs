@@ -56,6 +56,12 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
         self.pending.is_empty()
     }
 
+    pub(super) fn has_ready(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|(present, _)| present.is_ready() && !present.is_stale())
+    }
+
     pub(super) fn holds_layouts(&self) -> bool {
         !self.pending.is_empty() || self.carried.is_some()
     }
@@ -492,13 +498,16 @@ mod tests {
         }
         stale.set(true);
         readies[0].set(true);
+        assert!(!queue.has_ready(), "a stale frame is never waited for");
         assert!(
             queue.take_ready().is_none(),
             "the old-format frame is ready but must not present"
         );
         assert_eq!(queue.len(), 1, "the old-format frame is released at once");
         readies[1].set(true);
+        assert!(queue.has_ready());
         let (frame, layout) = queue.take_ready().expect("the new-format frame");
+        assert!(!queue.has_ready());
         assert_eq!(frame.number, 2);
         assert_eq!(layout, Placements(vec![1, 2]));
         frame.present();

@@ -24,9 +24,9 @@ pub enum SiteMenu {
 }
 
 pub fn permission_menu(c: &Chrome, tab: &Tab, kind: &'static str) -> Vec<MenuEntry> {
-    let Some(permission) = model::SITE_PERMISSIONS.iter().find(|p| p.kind == kind) else {
+    if !model::SITE_PERMISSIONS.iter().any(|p| p.kind == kind) {
         return Vec::new();
-    };
+    }
     let data = c.host.site_panel(&tab.id);
     let sound = SiteSound {
         site_muted: ardia_state::mute::site_muted(c.state, tab),
@@ -42,8 +42,7 @@ pub fn permission_menu(c: &Chrome, tab: &Tab, kind: &'static str) -> Vec<MenuEnt
         sound,
         c.state.settings.block_autoplay_everywhere,
     );
-    permission
-        .choices
+    super::choices::choices_for(kind)
         .iter()
         .map(|value| {
             MenuItem::new(

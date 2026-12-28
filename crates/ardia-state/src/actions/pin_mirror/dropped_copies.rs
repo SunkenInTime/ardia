@@ -33,7 +33,7 @@ fn is_listed(s: &BrowserState, tab: &Tab, now: Millis) -> bool {
     entries.any(|c| c.closed_at == now || !reopens_in_its_pin(s, c))
 }
 
-fn was_opened(tab: &Tab) -> bool {
+pub(super) fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
 
@@ -189,8 +189,17 @@ impl Tx<'_> {
                 continue;
             }
             let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
+            let shows_it = |t: &Arc<Tab>| is_copy(t, &tab) && same_address(&t.url, &tab.url);
+            let is_pin = |t: &Arc<Tab>| self.s.in_pinned_container(t.id.as_str());
+            let mut tabs = self.s.tabs.values();
+            if lost.iter().any(shows_it) || tabs.any(|t| shows_it(t) && is_pin(t)) {
+                continue;
+            }
             let keeps_page = |url: &str| same_address(url, &tab.url) || (untouched && is_page(url));
-            let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
+            let own = &prev.tabs[&tab.id];
+            let mut copies = kept
+                .iter()
+                .filter(|(was, _)| is_copy(was, &tab) && is_copy(was, own));
             if !copies.any(|(_, url)| keeps_page(url)) {
                 kept.push((Arc::clone(&tab), tab.url.clone()));
                 lost.push(tab);

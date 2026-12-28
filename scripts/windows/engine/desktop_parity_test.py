@@ -158,6 +158,20 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertRegex(bounds, r'place = placement\.rcNormalPosition;[^}]*' + shift)
         self.assertEqual(self.win_host.count('rcNormalPosition'), 1)
 
+    def test_a_place_an_extension_asks_for_leaves_out_the_invisible_border(self):
+        frame = body(self.win_host, r'AppPlace Host::PlaceInApp\(')
+        self.assertLess(frame.index('DIPToScreenRect(nullptr, bounds)'), frame.index('InsideBorder('))
+        self.assertIn('MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST)', frame)
+        self.assertEqual(re.findall(r'GetSystemMetricsForMonitor\(monitor, (\w+)\)', frame),
+                         ['SM_CXPADDEDBORDER', 'SM_CXSIZEFRAME', 'SM_CYSIZEFRAME'])
+        self.assertRegex(frame, r'place\.height\(\)\}, 2 \* side, bottom\)')
+        for open_window in ('attached_windows_', 'GetWindowRect', 'GetClientRect'):
+            self.assertNotIn(open_window, frame)
+        self.assertRegex(frame, r'MonitorFromRect\(&opens, MONITOR_DEFAULTTONEAREST\);\s+'
+                                r'const float scale = screen->GetScaleFactorForMonitor\(monitor\);')
+        self.assertRegex(frame, r'ScaleToRoundedRect\(frame, 1\.0f / scale\),\s+\.display =\s[^;]*\(monitor\)')
+        self.assertNotIn('device_scale_factor', frame)
+
     def test_the_extension_windows_patch_is_live_on_every_system_that_applies_it(self):
         accepted = (HERE / 'accepted-patches.txt').read_text().split()
         for name, least in EXTENSION_WINDOWS_PATCHES.items():

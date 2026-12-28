@@ -74,7 +74,7 @@ hot-reload = [
 path = "src/gpui.rs"
 
 [dependencies]
-accesskit = { version = "0.24.0", features = ["enumn"] }
+accesskit = { version = "0.25.2", features = ["enumn"] }
 anyhow = "1.0.86"
 async-task = "4.7"
 backtrace = "0.3"

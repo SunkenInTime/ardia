@@ -70,7 +70,7 @@ struct DuoToolbar: View {
       return
     }
     let url = session.existingTab(core.id)?.state.url?.absoluteString ?? core.url
-    model.send(.openSearch(SearchSession(anchor: .address, query: url, incognito: core.isPrivate)))
+    model.editAddress(url, incognito: core.isPrivate)
   }
 
   private func tint(incognito: Bool) -> RGBA? {

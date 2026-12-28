@@ -216,11 +216,20 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
     })
 }
 
+fn visible(ns: *mut AnyObject) -> bool {
+    let visible: bool = unsafe { msg_send![ns, isVisible] };
+    let miniaturized: bool = unsafe { msg_send![ns, isMiniaturized] };
+    visible && !miniaturized
+}
+
 pub fn is_visible(coordinator: &AppCoordinator, window: &WindowId) -> bool {
-    with_native(coordinator, window, |ns| unsafe {
-        let visible: bool = msg_send![ns, isVisible];
-        let miniaturized: bool = msg_send![ns, isMiniaturized];
-        visible && !miniaturized
+    with_native(coordinator, window, visible).unwrap_or(false)
+}
+
+pub fn is_shown_on_screen(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    with_native(coordinator, window, |ns| {
+        let state: usize = unsafe { msg_send![ns, occlusionState] };
+        visible(ns) && state & OCCLUSION_VISIBLE != 0
     })
     .unwrap_or(false)
 }

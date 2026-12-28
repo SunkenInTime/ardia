@@ -21,6 +21,8 @@ Two deletions, each from a copy of the same prepared folder, with a neighbour pr
   own     a profile with its own data. The neighbour must stay the same byte for byte.
   shared  a profile that shares the neighbour's data and has a container. The container's cookies must go, and the
           neighbour's cookies, history and own container must stay.
+First it only restarts Ardia twice and deletes nothing: no file in either profile may change, since neither is open. A
+failure there means Ardia opens a profile it doesn't use, and that every own case will fail on the neighbour too.
 Kill points: 0 to 400 ms after the question is confirmed, during the save, right after the save, and while the data goes.
 
 After the next start a deletion whose save was finished must have left no name and no data. One whose save wasn't finished
@@ -28,7 +30,7 @@ must have left the profile whole. Older copies of the session, such as the daily
 hold the name (#14035) and are only listed.
 
   --jobs N       cases at a time (default 3)
-  --only TEXT    only cases whose name contains TEXT, such as shared or saving
+  --only TEXT    only cases whose name contains TEXT, such as shared, saving or restarts
   --report FILE  also write every case as JSON
   --keep         keep the throwaway folder; it is always kept when a case fails
 
@@ -44,6 +46,7 @@ const SCENARIOS = {
   own: { id: "gone", names: ["Gone-q7x", "Gonebox-q7x", "gone-page-q7x"], cookies: ["gone_plain", "gone_box"] },
   shared: { id: "guest", names: ["Guest-q7x", "Guestbox-q7x"], cookies: ["guest_box"] },
 };
+const RESTARTS = "ordinary restarts";
 const NEIGHBOUR_COOKIES = ["neighbour_box", "neighbour_plain"];
 const OLDER_COPY = /^session-(backup|premigration|unreadable)-/;
 const FOLDERS = 100;
@@ -132,6 +135,32 @@ export function landed({ named, noted, staged, whole }) {
   if (named) return staged ? "during the save" : "before the save";
   if (!noted) return "after everything";
   return whole ? "after the save" : "while the data went";
+}
+
+async function restarted({ app, prepared, folders, root, keep }) {
+  const home = copyCase(prepared.root, join(root, "restarts"));
+  const unused = Object.values(folders);
+  const now = () => unused.map((folder) => sums(join(home.engine, folder)));
+  const before = now();
+  const problems = [];
+  for (let start = 1; start <= 2; start += 1) {
+    const ardia = await Ardia.start(app, home, join(home.root, "ardia.log"));
+    try {
+      await settle(1500);
+      await ardia.quit();
+      if (ardia.exit !== 0) problems.push(`start ${start} didn't quit cleanly: ${ardia.exit}`);
+    } finally {
+      if (!ardia.ended) await ardia.kill();
+    }
+  }
+  const after = now();
+  for (const [at, folder] of unused.entries()) {
+    const changed = changedFiles(before[at], after[at]);
+    if (changed.length) problems.push(`two restarts changed ${changed.length} files in ${folder}, which no window uses: ${changed.slice(0, 8).join(", ")}`);
+  }
+  if (problems.length) problems.push(`its folder: ${home.root}`);
+  else if (!keep) rmSync(home.root, { recursive: true, force: true });
+  return { case: RESTARTS, outcome: "restarted", problems };
 }
 
 async function attempt({ app, prepared, folders, root, scenario, name, number, folder, keep }) {
@@ -242,7 +271,8 @@ async function run({ app, jobs, only, report, keep }) {
   const root = realpathSync(mkdtempSync(join(homedir(), ".ardia-kill-")));
   const started = Date.now();
   const cases = Object.keys(SCENARIOS).flatMap((scenario) => POINTS.map((point) => ({ scenario, point }))).filter(({ scenario, point }) => `${scenario} ${point.name}`.includes(only));
-  if (!cases.length) throw new Error(`no case is called ${only}`);
+  const restarts = RESTARTS.includes(only);
+  if (!cases.length && !restarts) throw new Error(`no case is called ${only}`);
   const longest = socketOf(join(root, "c999"));
   if (Buffer.byteLength(longest) > LONGEST_SOCKET_PATH) {
     rmSync(root, { recursive: true, force: true });
@@ -254,6 +284,12 @@ async function run({ app, jobs, only, report, keep }) {
   try {
     const prepared = await prepare(app, root);
     console.log(`prepared in ${((Date.now() - started) / 1000).toFixed(1)} s: ${JSON.stringify(prepared.folders)}`);
+    if (restarts) {
+      const result = await restarted({ app, prepared: prepared.home, folders: prepared.folders, root, keep });
+      results.push(result);
+      console.log(`${result.problems.length ? "FAIL" : "PASS"}  ${result.case}`);
+      for (const problem of result.problems) console.log(`      ${problem}`);
+    }
     const waiting = [...cases];
     await Promise.all(Array.from({ length: jobs }, async () => {
       for (let next = waiting.shift(); next; next = waiting.shift()) {
@@ -274,7 +310,7 @@ async function run({ app, jobs, only, report, keep }) {
     for (const { scenario, killed } of end.missing) console.log(`NOT REACHED  ${scenario}: no kill landed ${killed}`);
     const copies = new Set(results.flatMap((one) => one.olderCopies ?? []));
     if (copies.size) console.log(`the name is still in older copies of the session: ${[...copies].join(", ")} (#14035)`);
-    console.log(`${results.length} kills, ${end.failed.length} failed, ${results.filter((one) => one.outcome === "deleted").length} deletions finished, ${results.filter((one) => one.outcome === "whole").length} profiles still whole, ${((Date.now() - started) / 1000).toFixed(0)} s`);
+    console.log(`${results.filter((one) => one.outcome !== "restarted").length} kills, ${end.failed.length} failed, ${results.filter((one) => one.outcome === "deleted").length} deletions finished, ${results.filter((one) => one.outcome === "whole").length} profiles still whole, ${((Date.now() - started) / 1000).toFixed(0)} s`);
     if (report) {
       mkdirSync(resolve(report, ".."), { recursive: true });
       writeFileSync(report, `${JSON.stringify({ app, platform: process.platform, status, results }, null, 2)}\n`);

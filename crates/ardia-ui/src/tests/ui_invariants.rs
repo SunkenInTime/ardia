@@ -162,7 +162,7 @@ impl Render for DisabledButtonsHost {
             )
             .child(
                 div().debug_selector(|| "disabled-popup-btn".into()).child(
-                    PopUp::new("disabled-popup-btn", "Menu", &p)
+                    PopUp::new("disabled-popup-btn", "Menu", "Menu", &p)
                         .disabled(true)
                         .on_click(move |_, _, _| {
                             cc.fetch_add(1, Ordering::SeqCst);
@@ -358,7 +358,7 @@ fn incognito_profile_indicator_does_not_leak_right_click_to_sidebar_header(
                     window_id: incognito,
                     host_window: None,
                     background: false,
-                    first_opening: false,
+                    opening: Default::default(),
                     from_link: false,
                 },
                 cx,

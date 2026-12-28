@@ -8,7 +8,9 @@ use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
 
 mod dedupe;
+mod ended_splits;
 mod list_folders;
+mod open_twins;
 mod own_pages;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -304,22 +306,7 @@ impl Tx<'_> {
             e.pinned_favicon = ta.pinned_favicon.clone();
             e.pin_key = key_field(b.as_str(), &key);
         });
-        let touched: Vec<SplitId> = self
-            .s
-            .splits
-            .values()
-            .filter(|v| v.tab_ids().iter().any(|t| t == a || t == b))
-            .map(|v| v.id.clone())
-            .collect();
-        if !touched.is_empty() {
-            let splits = Arc::make_mut(&mut self.s.splits);
-            for id in &touched {
-                if let Some(v) = splits.get_mut(id)
-                    && let Some(ids) = swap(&v.tab_ids())
-                {
-                    *v = Arc::new(v.with_pane_ids(&ids));
-                }
-            }
+        if crate::split_origins::swap_places_in_splits(&mut self.s.splits, a, b) {
             self.out.changes.note(Topics::SPLITS, false);
         }
     }
@@ -829,6 +816,7 @@ impl Tx<'_> {
         }
         let latest = by_profile(self.s);
         self.link_list_copies(&latest);
+        self.join_folders_to_their_pins();
     }
 
     pub(crate) fn unshare_tabs(&mut self, prev: &BrowserState) {

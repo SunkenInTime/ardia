@@ -21,8 +21,9 @@ lines its earlier hunks add or remove never show as an offset; a hunk that lands
 A hunk that lands at an offset from the line its header gives fails when it does so on every platform checked that
 applies the patch (a patch for both platforms can sit exactly on only one when platform-only steps shift its file).
 With --offsets warn that holds only for the patches --strict names or that changed since --strict-since REF (git diff
-REF HEAD), so a patch a pull request edits must land exactly while the others are listed. --refresh-offsets rewrites
-those hunks' headers in place, nothing else; it needs --platform all.
+REF HEAD), so a patch a pull request edits must land exactly while the others are listed. An unedited patch fails too
+when its hunk landed exactly at REF and no longer does: REF's own checker says so in a temporary copy of it.
+--refresh-offsets rewrites those hunks' headers in place, nothing else; it needs --platform all.
 
 Exit 0: every step applies strictly. 1: a step doesn't. 2: the base is missing, stale or invalid.
 """
@@ -239,6 +240,63 @@ def changed_patches(ref, repo=series_base.REPO):
         raise series_base.Problem(f"git diff {ref} HEAD: {result.stderr.strip()}")
     prefix = "engine/patches/"
     return {line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)}
+
+
+def offset_hunks(output):
+    patch, found = None, set()
+    for line in output.splitlines():
+        named = re.match(r"^FAIL offset (.+)$", line)
+        hunk = re.match(r"^ {7}(.+) hunk #(\d+) lands at an offset on ", line)
+        if named:
+            patch = named.group(1)
+        elif hunk and patch:
+            found.add((patch, hunk.group(1), int(hunk.group(2))))
+        else:
+            patch = None
+    return found
+
+
+def export_series(ref, scratch, repo=series_base.REPO):
+    def run(*command):
+        made = subprocess.run(command, capture_output=True, text=True)
+        if made.returncode:
+            raise series_base.Problem(f"couldn't export {ref}: {made.stderr.strip()}")
+        return made.stdout
+
+    tracked = dict.fromkeys(run("git", "-C", str(repo), "ls-tree", "-r", "--name-only", ref).splitlines())
+    paths = ["engine", "scripts/engine"]
+    for listed in tracked:
+        if re.fullmatch(r"engine/[^/]+/copies\.tsv", listed):
+            sources = [line.split("\t")[0] for line in run("git", "-C", str(repo), "show", f"{ref}:{listed}").splitlines()]
+            paths += [source for source in sources if source in tracked and not source.startswith("engine/")]
+    packed = os.path.join(scratch, "ref.tar")
+    run("git", "-C", str(repo), "archive", "--format=tar", "-o", packed, ref, *dict.fromkeys(paths))
+    run("tar", "-xf", packed, "-C", scratch)
+
+
+def offsets_at(ref, options, repo=series_base.REPO):
+    with tempfile.TemporaryDirectory(prefix="ac-series-since-") as scratch:
+        export_series(ref, scratch, repo)
+        result = subprocess.run([sys.executable, "-B", os.path.join(scratch, "scripts/engine/series-zero-fuzz.py"), *options],
+                                capture_output=True, text=True)
+    if result.returncode not in (0, 1, 2) or not result.stdout.startswith("== "):
+        raise series_base.Problem(f"the check of {ref} stopped: {(result.stderr or result.stdout).strip()}")
+    started = re.findall(r"^== (\w+)/", result.stdout, re.M)
+    if started != re.findall(r"^(\w+): all \d+ steps apply with zero fuzz$", result.stdout, re.M):
+        for line in re.findall(r"^(?:error: |STALE BASE|FAIL (?:chromium|layer) ).*(?:\n {7}.*)*", result.stdout, re.M):
+            print(f"{ref}: {line}")
+        if result.stderr:
+            print(f"{ref}: {result.stderr.strip()}")
+        return None
+    return offset_hunks(result.stdout)
+
+
+def split_shifted(warned, before):
+    shifted, known = {}, {}
+    for name, verdict in warned.items():
+        for hunk in verdict:
+            (known if (name, *hunk[:2]) in before else shifted).setdefault(name, []).append(hunk)
+    return shifted, known
 
 
 def copy_capped(source, sink, limit):
@@ -534,7 +592,7 @@ def main():
     parser.add_argument("--offsets", choices=("fail", "warn"), default="fail")
     parser.add_argument("--strict", action="append", default=[], metavar="PATCH",
                         help="with --offsets warn, a patch whose offsets still fail")
-    parser.add_argument("--strict-since", metavar="REF", help="with --offsets warn, patches changed since REF still fail")
+    parser.add_argument("--strict-since", metavar="REF", help="with --offsets warn, patches changed or shifted since REF still fail")
     parser.add_argument("--refresh-offsets", action="store_true")
     args = parser.parse_args()
     args.strict = set(args.strict)
@@ -565,6 +623,23 @@ def main():
         failing, warned, moves = {}, {}, {}
     else:
         failing, warned, moves = judge([(platform, results) for platform, (_, results) in runs], args.strict, args.offsets)
+    if warned and args.strict_since:
+        options = ["--platform", args.platform, "--cache", args.cache, "--repo", args.repo]
+        options += ["--cpu", args.cpu] if args.cpu else []
+        options += ["--base", args.base] if args.base else []
+        options += [part for tarball in args.tarball for part in ("--tarball", tarball)]
+        try:
+            before = offsets_at(args.strict_since, options)
+        except series_base.Problem as error:
+            series_base.die(str(error), 2)
+        if before is None:
+            print(f"the series at {args.strict_since} doesn't apply cleanly, so a patch this change shifts is only listed")
+        else:
+            shifted, warned = split_shifted(warned, before)
+            failing.update(shifted)
+            if shifted:
+                print(f"this change shifts {len(shifted)} patches it doesn't edit: run scripts/engine/series-zero-fuzz.py "
+                      "--platform all --refresh-offsets and commit them too")
     if warned:
         print(f"== warning: {len(warned)} patches you didn't change land "
               f"{sum(len(v) for v in warned.values())} hunks at an offset on every platform that applies them; "

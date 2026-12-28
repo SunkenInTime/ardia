@@ -1,3 +1,4 @@
+use crate::commands::WindowPlace;
 use crate::wire_engine::typed_desktop;
 
 use super::{
@@ -125,6 +126,16 @@ fn requested_state(value: Option<&Value>) -> Result<Option<ExtensionWindowState>
     }
 }
 
+fn requested_place(payload: &Value) -> Option<WindowPlace> {
+    let display = payload.get("display").and_then(Value::as_str);
+    Some(WindowPlace {
+        bounds: super::rect_of(payload.get("bounds"))?,
+        display: display
+            .and_then(|handle| handle.parse().ok())
+            .filter(|handle| *handle != 0),
+    })
+}
+
 fn resolve_extension_request(
     state: &DesktopState,
     topic: &str,
@@ -177,6 +188,7 @@ fn resolve_extension_request(
                 focused: flag("focused").unwrap_or(true),
                 state: requested_state(payload.get("state"))?.unwrap_or_default(),
                 popup: payload.get("type").and_then(Value::as_str) == Some("popup"),
+                place: requested_place(payload),
                 profile,
                 incognito,
             }

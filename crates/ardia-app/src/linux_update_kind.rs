@@ -143,6 +143,16 @@ pub enum InstallKind {
     HelperFailed,
 }
 
+impl InstallKind {
+    pub fn no_helper() -> InstallKind {
+        InstallKind::Unsupported("noHelper".to_owned())
+    }
+
+    pub fn stays_true(&self) -> bool {
+        *self != InstallKind::HelperFailed && *self != InstallKind::no_helper()
+    }
+}
+
 pub fn read_kind(output: &str) -> InstallKind {
     let line = output
         .lines()

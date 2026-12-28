@@ -69,6 +69,7 @@ What it does to <worktree>:
            package is missing (scripts/lib/packages.cjs); callers in one worktree take turns.
            --install (which those checks pass) also builds the cached tree when none matches, once per set of install
            inputs and only for a linked git worktree, never the main checkout. Run plain setup later to move such a worktree onto a read-only cached tree.
+           On a machine of the Agent check workflow, which starts without packages, it installs the root package.json's packages instead (1 to 3 seconds).
 --status   says which tree the worktree uses and whether it still matches its install inputs.
 --undo     removes the links, the guard, the marker and the worktree's record; the dependency tree is left alone.
 --prune    deletes a cached tree unused for --older-than days (default 7) only when every claim on it is provably
@@ -705,6 +706,16 @@ function isLinkedWorktree(worktree) {
   return Boolean(main && fs.existsSync(main) && fs.realpathSync(main) !== worktree);
 }
 
+const ROOT_INSTALL = "corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only --filter .";
+const onAgentCheckMachine = (env) => env.GITHUB_ACTIONS === "true" && Boolean(env.AGENT_NONCE);
+
+function installRootPackages(worktree) {
+  const result = spawnSync(ROOT_INSTALL, { cwd: worktree, shell: true, encoding: "utf8", env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0" } });
+  if (result.status === 0) return;
+  const said = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-20).join("\n");
+  throw new Error(`${ROOT_INSTALL} failed in ${worktree} (exit ${result.status ?? result.error?.code}):\n${said}`);
+}
+
 export function linkIfMissing(worktreeArg, options = {}) {
   const worktree = fs.realpathSync(worktreeArg);
   return withKernelLock(linkLock(worktree), () => linkMissing(worktree, options));
@@ -744,6 +755,11 @@ function linkMissing(worktree, options) {
   const main = (options.mainInstall ?? mainInstallFor)(worktree, key, runtime);
   if (!main && options.install && isLinkedWorktree(worktree)) {
     return { linked: true, source: "install", ...setupWorktree(worktree, { ...options, cacheRoot, runtime, seed: false, log }) };
+  }
+  if (!main && options.install && onAgentCheckMachine(options.env ?? process.env)) {
+    (options.installRoot ?? installRootPackages)(worktree);
+    log(`worktree-setup: installed the root packages in ${worktree}`);
+    return { linked: true, source: "root install", worktree, key };
   }
   if (!main) return { linked: false, worktree, reason: `no cached install for key ${key} and no main checkout install with the same inputs; run scripts/agent/worktree-setup ${worktree}` };
   checkGuardSlot(worktree);

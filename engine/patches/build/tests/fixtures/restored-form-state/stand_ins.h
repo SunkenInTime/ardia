@@ -208,6 +208,7 @@ namespace blink {
 
 class Document;
 class HTMLFormElement;
+struct HTMLInputElement;
 class FormControlState;
 class FormController;
 
@@ -263,6 +264,7 @@ class ListedElement {
   virtual bool ShouldSaveAndRestoreFormControlState() const { return kept; }
   virtual FormControlState SaveFormControlState() const = 0;
   virtual void RestoreFormControlState(const FormControlState&) = 0;
+  void NotifyFormStateChanged();
   HTMLFormElement* Form() const { return form; }
   const AtomicString& GetName() const { return name; }
   HTMLFormElement* form = nullptr;
@@ -284,9 +286,46 @@ struct HTMLFormControlElementWithState : HTMLFormControlElement {
   bool edited = false;
   bool UserHasEditedTheField() const { return edited; }
 };
-struct HTMLInputElement {
-  static Vector<String> FilesFromFileInputFormControlState(const FormControlState&) { return {}; }
+enum class TextFieldEventBehavior { kDispatchNoEvent, kDispatchInputAndChangeEvent };
+enum class WebAutofillState { kNotFilled };
+struct CSSSelector {
+  enum PseudoType { kPseudoChecked };
 };
+struct AXObjectCache {
+  void CheckedStateChanged(Element*) {}
+};
+struct LayoutObject : ContainerNode {};
+struct InputType {
+  void WillUpdateCheckedness(bool) {}
+  bool ShouldSendChangeEventAfterCheckedChanged() const { return true; }
+};
+struct RadioButtonGroupScope {
+  std::vector<HTMLInputElement*> buttons;
+  void UpdateCheckedState(HTMLInputElement*);
+};
+struct HTMLInputElement : HTMLFormControlElementWithState {
+  static Vector<String> FilesFromFileInputFormControlState(const FormControlState&) { return {}; }
+  bool Checked() const { return is_checked_; }
+  void SetChecked(bool, TextFieldEventBehavior = TextFieldEventBehavior::kDispatchNoEvent,
+                  WebAutofillState = WebAutofillState::kNotFilled);
+  RadioButtonGroupScope* GetRadioButtonGroupScope() const { return group; }
+  LayoutObject* GetLayoutObject() const { return nullptr; }
+  void SetAutofillState(WebAutofillState) {}
+  void InvalidateIfHasEffectiveAppearance() {}
+  void SetNeedsValidityCheck() {}
+  void DispatchInputEvent() {}
+  void PseudoStateChanged(CSSSelector::PseudoType) {}
+  RadioButtonGroupScope* group = nullptr;
+  std::unique_ptr<InputType> input_type_ = std::make_unique<InputType>();
+  bool is_checked_ = false;
+  bool dirty_checkedness_ = false;
+};
+inline void RadioButtonGroupScope::UpdateCheckedState(HTMLInputElement* changed) {
+  if (!changed->Checked()) return;
+  for (HTMLInputElement* button : buttons) {
+    if (button != changed) button->SetChecked(false);
+  }
+}
 struct ElementInternals : ListedElement {
   virtual const HTMLElement& Target() const = 0;
 };
@@ -343,7 +382,19 @@ struct DocumentLoader {
 };
 struct LocalFrameClient {
   std::function<void()> report;
-  void NotifyCurrentHistoryItemChanged() { report(); }
+  bool waiting = false;
+  int waits = 0;
+  void NotifyCurrentHistoryItemChanged() {
+    waiting = false;
+    report();
+  }
+  void DidUpdateCurrentHistoryItem() {
+    waits += !waiting;
+    waiting = true;
+  }
+  void WaitASecond() {
+    if (waiting) NotifyCurrentHistoryItemChanged();
+  }
 };
 struct LocalFrame {
   LocalFrameClient client;
@@ -364,6 +415,7 @@ class Document {
   FormController& EnsureFormController();
   bool HasFinishedParsing() const { return finished; }
   bool IsActive() const { return active; }
+  AXObjectCache* ExistingAXObjectCache() const { return nullptr; }
   uint64_t DomTreeVersion() const { return elements.size(); }
   TaskRunner* GetTaskRunner(TaskType type) { return type == TaskType::kInternalLoading ? &runner : &reports; }
 };

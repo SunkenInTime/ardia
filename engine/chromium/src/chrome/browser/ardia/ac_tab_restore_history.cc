@@ -159,13 +159,13 @@ std::optional<std::string> TabHistoryOf(content::WebContents* contents,
 }
 
 void DeleteTabHistory(base::FilePath path) {
-  base::DeleteFile(path);
+  DeleteTabHistoryFile(path);
 }
 
 bool DeleteTabHistories(std::vector<base::FilePath> paths) {
   bool deleted = true;
   for (const base::FilePath& path : paths) {
-    deleted = base::DeleteFile(path) && deleted;
+    deleted = DeleteTabHistoryFile(path) && deleted;
   }
   return deleted;
 }

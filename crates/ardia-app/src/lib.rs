@@ -141,6 +141,7 @@ pub mod menu_tracking;
 pub mod middle_click_autoscroll;
 pub mod mouse_gestures;
 pub mod mouse_shortcuts;
+pub(crate) mod moved_pages;
 #[cfg(unix)]
 pub use platform::messaging as native_messaging;
 pub mod native_messaging_probe;

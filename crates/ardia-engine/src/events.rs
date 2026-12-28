@@ -76,6 +76,7 @@ pub enum EngineEvent {
         window: EngineWindowId,
         profile: Option<EngineProfileId>,
         kind: NewBrowserKind,
+        frame: Option<Rect>,
     },
     TabInserted {
         window: EngineWindowId,
@@ -333,6 +334,7 @@ pub enum EngineEvent {
 mod bus_loss;
 mod coalesce;
 mod loss;
+mod quit_requests;
 
 impl EngineEvent {
     pub fn tab(&self) -> Option<EngineTabId> {
@@ -595,6 +597,7 @@ struct OpenPrompts {
     quit_cancellations: u64,
     engine_shutting_down: bool,
     quit_requests: u64,
+    quits_replaced: VecDeque<Option<String>>,
 }
 
 pub const OPEN_PROMPT_BYTES: usize = 16 * 1024 * 1024;
@@ -637,24 +640,6 @@ impl OpenPrompts {
         }
     }
 
-    fn quit_attempt(&self) -> Option<Option<String>> {
-        self.open
-            .iter()
-            .find_map(|(key, event, _, _)| match (key, event) {
-                (PromptKey::Terminate, EngineEvent::MenuCommand { arg, .. }) => Some(arg.clone()),
-                _ => None,
-            })
-    }
-
-    fn end_quit(&mut self, attempt: Option<&str>) {
-        let Some(open) = self.quit_attempt() else {
-            return;
-        };
-        if attempt.is_none() || open.as_deref() == attempt {
-            self.settle(&PromptKey::Terminate);
-        }
-    }
-
     fn observe(&mut self, event: &EngineEvent, stamp: &EventStamp) {
         use EngineEvent::*;
         match event {
@@ -688,6 +673,7 @@ impl OpenPrompts {
                 if let Some(key) = event.prompt() {
                     if key == PromptKey::Terminate {
                         self.quit_requests += 1;
+                        self.note_replaced_quit();
                     }
                     self.settle(&key);
                     if self.open.len() >= OPEN_PROMPT_LIMIT {
@@ -1591,6 +1577,7 @@ mod tests {
                 focused: true,
                 state: crate::commands::ExtensionWindowState::Normal,
                 popup: false,
+                place: None,
                 profile: None,
                 incognito: false,
             },

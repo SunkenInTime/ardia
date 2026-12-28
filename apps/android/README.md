@@ -61,6 +61,13 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- A sync folder that belongs to another app, such as Nextcloud, is written under the final name, never renamed or
+  replaced, and read back only after that app reports a size (#18486). Nextcloud uploads after the file is closed: a
+  rename before that leaves an empty file on the server, and a read downloads the empty copy over the new one. Only the
+  phone's own storage gets a hidden temporary file and a rename.
+- Once the bytes are handed to such an app, the file stays, also when sync stops or can't confirm it in time: the app
+  finishes the upload. Removing it during the upload makes Nextcloud drop the uploads queued behind it, which leaves
+  those files empty. Only a file that comes back with other contents is removed.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
 - Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.

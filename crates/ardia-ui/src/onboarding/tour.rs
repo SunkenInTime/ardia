@@ -118,7 +118,7 @@ fn written_stops(sidebar_keys: Option<&str>, platform: Platform) -> Vec<TourStop
         TourStop {
             id: "done",
             title: "You're all set",
-            body: tour_done_body(platform),
+            body: crate::i18n::tr(&tour_done_body(platform)).to_owned(),
             anchor: None,
             placement: Placement::Below,
             radius: radius::control(),
@@ -795,7 +795,7 @@ mod tests {
         );
         assert_eq!(
             linux[4],
-            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+            "Everything else is in the menu at the top of the window and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
         );
         let windows = bodies(Platform::Windows);
         assert_eq!(
@@ -808,7 +808,7 @@ mod tests {
         );
         assert_eq!(
             windows[4],
-            "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+            "Everything else is in the ··· menu in the window's top corner and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
         );
         for platform in [Platform::Linux, Platform::Windows] {
             assert!(bodies(platform)[2].starts_with("Ctrl+S hides the sidebar."));

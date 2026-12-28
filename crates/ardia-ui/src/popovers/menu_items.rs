@@ -1735,6 +1735,7 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
     if address_in_toolbar {
         address.push(
             MenuItem::new("layout:compactToolbar", "Compact Toolbar")
+                .icon(Icon::TopStrip)
                 .checked(s.compact_toolbar)
                 .msg(settings(
                     SettingsPatch::new().set("compactToolbar", !s.compact_toolbar),
@@ -1745,7 +1746,7 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
     let mut shown = vec![
         MenuItem::new("layout:autoHide", "Auto-Hide Tabs")
             .icon(Icon::Eye)
-            .checked(!state.sidebar_shown(window.id.as_str()) && in_sidebar)
+            .checked(state.auto_hides_tabs(window.id.as_str()))
             .shortcut(hint(state, "toggleSidebar"))
             .msg(store(Action::ToggleSidebar {
                 window: window.id.clone(),

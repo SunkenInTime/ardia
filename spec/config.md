@@ -25,6 +25,9 @@ and plugins come only from the app's own folder. The app watches all three place
 isn't its own only `hooks.json` and the links on the way to it, so a link into a large folder tree doesn't use up the
 system's file watches.
 
+`hooks.json` can be a link on every system, as in a dotfiles setup. A change to the file behind it, or to a link on the
+way there, counts at once. The app watches that file and those links, not the folder they are in.
+
 ```
 ~/.config/ardia/
   config.json          settings and the theme choice

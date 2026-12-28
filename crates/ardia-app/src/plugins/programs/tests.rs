@@ -185,6 +185,23 @@ fn installing_copies_seals_and_links_into_the_bin_folder() {
     drop(s.dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_system_file_this_user_cannot_run_hides_nothing() {
+    let s = scratch();
+    let system = s.root.join("system");
+    crate::test_folders::create_dir_all(&system).unwrap();
+    let hidden = shadow_in(&system, "kit");
+    write_script(&hidden, "system kit");
+    ardia_fs::fs_modes::set_mode(&hidden, 0o641).unwrap();
+    let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert_eq!(
+        linked.refused.contains_key("kit"),
+        ardia_fs::fs_modes::is_runnable_file(&hidden)
+    );
+    drop(s.dir);
+}
+
 #[test]
 fn conflicts_are_refused_with_the_old_copy() {
     let s = scratch();

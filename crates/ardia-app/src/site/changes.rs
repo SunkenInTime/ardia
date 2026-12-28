@@ -1,6 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use ardia_engine::{EngineProfileId, Services};
+use ardia_ui::settings::data::SettingsQuery;
 use serde_json::Value;
 
 use crate::coordinator::{AppCoordinator, Bridge};
@@ -98,9 +99,19 @@ impl AppCoordinator {
             {
                 let saved = saved.as_ref().map(|(kind, value)| (&**kind, &**value));
                 me.refresh_webkit_answers(&dir, &origin, saved);
+                me.site_settings_changed_in(&dir);
             }
             result
         }
+    }
+
+    fn site_settings_changed_in(&self, dir: &str) {
+        self.recheck_settings_values(|query| match query {
+            SettingsQuery::Site(profile, _) | SettingsQuery::SiteOrigins(profile) => {
+                self.service_profile_dir(profile).as_deref() == Some(dir)
+            }
+            _ => false,
+        });
     }
 
     pub(crate) async fn clear_site_of(

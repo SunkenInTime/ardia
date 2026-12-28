@@ -37,6 +37,8 @@ errors, iOS 26 minimum, iPhone only.
     kinds and a shared `.loading(_:)` busy state. `DesignTokenGuardTests` rejects raw colors and token radii outside
     `ArdiaDesign`, and ratchets raw `.system(size:)` fonts and hand-built controls (`onTapGesture`, plain button
     styles) against a per-file baseline that may only shrink.
+    An alert or a confirmation dialog goes in `.asks { $0.alert(…) }`. It hangs the dialog on a clear view without the
+    Space's tint, which iOS would use for the buttons' text (1.0 to 1 in dark mode over a light page, #17731).
   - `ArdiaShell`: `AppModel`, routes, the root view, toasts, link intake and the `CoreServices` protocol.
   - `ArdiaSystem`: App Group paths, outbox, share sheet views, widgets data, Spotlight, quick actions and debug screens.
   - `ArdiaIntegration`: the intent router, app link signer, Spotlight tab indexer and quick actions wiring.
@@ -462,6 +464,15 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
 - Expo's `com.ardia.browser.ios.share-outbox` processing task and `processing` background mode are not carried
   over. What iOS does with a request Expo had already scheduled is untested.
 - `mobile-core.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
+  One simulator runs all of `ArdiaRuntime`: each new simulator keeps 12 cores busy for over a minute while it sets
+  itself up, so splitting the suites over three was slower and made tests time out. Six suites that load pages run at
+  once (`PageTurns`), so give a page suite over about 30 s a second suite. Suites that clear website data run alone,
+  after the waiting page suites. The job fails unless as many tests passed as there are `@Test` declarations (#18388).
+- A page test shows its tab in a `PageWindow`. WebKit treats a web view outside a window as background work and may
+  suspend its processes when the Mac is busy; the load then never ends, however long the test waits (#18388).
+  `scripts/gpui-invariants/iphone-pages-in-a-window.mjs` rejects a page suite or download test without one (#18473).
+- A test that needs WebKit to lose the page it kept answers WebKit only after the website data is gone, as
+  `LosesKeptPage` does. A clear that merely starts at that moment can come too late, and then nothing is lost (#18388).
 - Intel and `x86_64` simulators are unsupported (arm64 slices only).
 - The Search widget's `SearchWidgetConfiguration` moved from the widget extension's module into `ArdiaSystem`.
   Whether iOS keeps a placed Search widget's settings across the upgrade is untested.

@@ -500,9 +500,6 @@ pub trait Platform: 'static {
     fn unhide_other_apps(&self);
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
-    /// Returns the display with the given ID as of the last display change
-    /// notification, so one unplugged since then may still be returned. Use
-    /// [`Self::displays`] to place a window.
     fn known_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
         self.displays()
             .into_iter()

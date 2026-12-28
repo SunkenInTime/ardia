@@ -12,7 +12,7 @@ fn the_install_folder_is_the_one_the_app_started_from_not_where_an_update_moved_
     let started = own_executable().expect("own executable");
     assert_eq!(
         Policy::for_launch(false, None).own_executable.as_deref(),
-        Some(started.as_str())
+        started.to_str()
     );
     assert!(!launched_from_own_install(
         "/usr/lib/ardia.old-4242/ardia (deleted)",

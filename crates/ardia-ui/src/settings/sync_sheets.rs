@@ -270,7 +270,7 @@ fn phrase_input(
         return input;
     }
     let style = crate::primitives::text_input::text_field_style(&view.look);
-    let input = cx.new(|cx| TextInput::new("Enter your 24-word recovery phrase", cx).multiline());
+    let input = cx.new(|cx| TextInput::exact("Enter your 24-word recovery phrase", cx).multiline());
     input.update(cx, |input, cx| input.set_style(style, cx));
     view.sync.phrase_watch = Some(cx.subscribe_in(
         &input,
