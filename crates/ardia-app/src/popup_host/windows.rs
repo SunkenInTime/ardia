@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::popup_host::{MenuAnswer, MenuBounds, NativePopupHostBridge, PageHold, PopupHostBridge};
-use crate::{AppCoordinator, page_inert, page_keys};
+use crate::{AppCoordinator, page_inert, page_keys, page_mirror};
 
 impl PopupHostBridge for NativePopupHostBridge {
     fn observe_menus(&self) {}
@@ -27,6 +27,7 @@ impl PopupHostBridge for NativePopupHostBridge {
     ) -> Option<HostWindowHandle> {
         let owner = crate::host_window::backend::page_surface(window)?;
         page_keys::watch(owner.raw() as isize, handle, cx.to_async());
+        page_mirror::watch(owner.raw() as isize);
         Some(owner)
     }
 
