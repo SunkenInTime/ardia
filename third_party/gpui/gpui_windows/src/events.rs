@@ -393,7 +393,9 @@ impl WindowsWindowInner {
             _ => self.fingers.lifts(pointer, now),
         };
         for input in inputs {
-            self.dispatch_input(input);
+            if self.dispatch_input(input) && message == WM_POINTERDOWN {
+                self.fingers.taken(pointer);
+            }
         }
         Some(0)
     }

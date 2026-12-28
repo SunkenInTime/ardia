@@ -13,6 +13,7 @@ struct Finger {
     since_ms: u32,
     at: Point<Pixels>,
     alone: bool,
+    taken: bool,
     strayed: bool,
 }
 
@@ -67,11 +68,18 @@ impl Fingers {
             since_ms: now_ms,
             at,
             alone: down.is_empty(),
+            taken: false,
             strayed: false,
         };
         let input = finger.input(TouchPhase::Started);
         down.insert(pointer, finger);
         input
+    }
+
+    pub(crate) fn taken(&self, pointer: u32) {
+        if let Some(finger) = self.down.borrow_mut().get_mut(&pointer) {
+            finger.taken = true;
+        }
     }
 
     pub(crate) fn moves(&self, pointer: u32, at: Point<Pixels>) -> Option<PlatformInput> {
@@ -87,6 +95,7 @@ impl Fingers {
             return Vec::new();
         };
         let held = finger.alone
+            && !finger.taken
             && !finger.strayed
             && Duration::from_millis(now_ms.wrapping_sub(finger.since_ms).into())
                 >= self.tuning.long_press_duration;
@@ -192,5 +201,12 @@ mod tests {
                 "two fingers"
             );
         }
+        fingers.lands(3, landed, now);
+        fingers.taken(3);
+        assert_eq!(
+            fingers.lifts(3, now.wrapping_add(HELD_MS)).len(),
+            1,
+            "a finger that stopped a list"
+        );
     }
 }
