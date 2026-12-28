@@ -40,7 +40,7 @@ pub use gpui_windows::{
     key_down_keystroke as windows_key_down_keystroke,
     pre_translate_message as windows_pre_translate_message,
     set_jump_list_tasks as windows_set_jump_list_tasks,
-    MSG as WindowsMessage, TaskbarProgress as WindowsTaskbarProgress,
+    TaskbarProgress as WindowsTaskbarProgress,
     set_taskbar_progress as windows_set_taskbar_progress,
     use_taskbar_icon_file as windows_use_taskbar_icon_file,
 };
