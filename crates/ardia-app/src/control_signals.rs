@@ -95,10 +95,13 @@ fn check_health_in_every_scope() {
 pub fn note_app_active(active: bool) {
     let next = if active { ACTIVE } else { INACTIVE };
     let before = APP_ACTIVE.swap(next, Ordering::AcqRel);
+    if before == next {
+        return;
+    }
     if active {
         check_health_in_every_scope();
     }
-    if before == UNKNOWN || before == next {
+    if before == UNKNOWN {
         return;
     }
     let name = if active {
