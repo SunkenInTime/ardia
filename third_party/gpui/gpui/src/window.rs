@@ -5665,6 +5665,11 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn background_appearance(&self) -> WindowBackgroundAppearance {
+        self.platform_window.background_appearance()
+    }
+
+    #[allow(missing_docs)]
     pub fn set_backdrop_layer(&self, spec: Option<BackdropLayerSpec>) {
         self.platform_window
             .set_backdrop_layer(spec.map(BackdropLayerSpec::sanitized));

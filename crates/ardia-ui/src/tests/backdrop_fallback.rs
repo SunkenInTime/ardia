@@ -203,6 +203,17 @@ fn assert_fallback_under_everything(painted: &Painted, what: &str) -> FallbackBa
         "{what} paints the raster of the backdrop it is showing"
     );
     let bytes = image.as_bytes(0).expect("one frame");
+    if backdrop.over_material {
+        assert!(
+            bytes.chunks(4).all(|pixel| pixel[3] < 255),
+            "{what}'s backdrop lets the system material show through everywhere"
+        );
+        assert!(
+            painted.grain.is_none(),
+            "{what} paints no grain over the system material"
+        );
+        return backdrop;
+    }
     assert!(
         bytes.chunks(4).all(|pixel| pixel[3] == 255),
         "{what}'s backdrop is opaque everywhere"
@@ -314,7 +325,7 @@ fn chrome_windows_ask_for_glass_only_where_the_platform_draws_it() {
     );
     assert_eq!(
         crate::platform::chrome_background_for(ardia_state::platform::Platform::Windows),
-        WindowBackgroundAppearance::Opaque
+        WindowBackgroundAppearance::MicaBackdrop
     );
     assert_eq!(
         crate::platform::chrome_background_for(ardia_state::platform::Platform::Linux),
@@ -448,6 +459,9 @@ fn a_grainy_theme_tiles_its_grain_over_the_fallback_backdrop(cx: &mut TestAppCon
         let painted = painted(browser.handle, cx, browser_driver);
         let backdrop = assert_fallback_under_everything(&painted, "a grainy browser window");
         assert!(backdrop.spec.grain_intensity > 0.0, "{appearance}");
+        if backdrop.over_material {
+            continue;
+        }
         let key = painted
             .grain
             .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));
@@ -725,6 +739,10 @@ fn the_floating_sidebar_paints_the_theme_gradient_and_grain_without_native_mater
                 "the {appearance} gradient follows the panel's {corner} corners, not {radius:?}"
             );
         }
+        if backdrop.over_material {
+            assert!(scene.grain.is_none(), "{appearance}");
+            continue;
+        }
         let key = scene
             .grain
             .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));
@@ -840,6 +858,13 @@ fn the_docked_sidebar_shows_the_window_grain_without_native_materials(cx: &mut T
         let browser = Browser::open_with(cx, |host| grainy_green_space(host, appearance, 0.8));
         let scene = panel_scene(&browser, cx, "sidebar");
         assert!(scene.backdrop.is_some(), "{appearance}");
+        if scene
+            .backdrop
+            .is_some_and(|backdrop| backdrop.over_material)
+        {
+            assert!(scene.grain.is_none(), "{appearance}");
+            continue;
+        }
         let key = scene
             .grain
             .unwrap_or_else(|| panic!("a {appearance} grainy window rasterizes its grain"));

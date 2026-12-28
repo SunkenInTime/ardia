@@ -224,6 +224,13 @@ pub fn looks_active_in(window: &gpui::Window, cx: &App) -> bool {
     looks_active(window) || holding_theme_key_look(cx)
 }
 
+pub fn over_system_material(window: &gpui::Window) -> bool {
+    matches!(
+        window.background_appearance(),
+        WindowBackgroundAppearance::MicaBackdrop | WindowBackgroundAppearance::MicaAltBackdrop
+    )
+}
+
 pub const fn chrome_background() -> WindowBackgroundAppearance {
     crate::platform::current_chrome_background()
 }
