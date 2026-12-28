@@ -1035,8 +1035,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let split_half = drag::split_half(c, &tab.id);
     let row = div()
         .id(row_id("tab", tab.id.as_str()))
-        .a11y_button(title.clone())
-        .aria_selected(active)
+        .a11y_tab(title.clone(), active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("tab-row:{}", id.as_str())
@@ -1665,36 +1664,14 @@ fn split_pane(
             .flex()
             .items_center()
             .self_stretch()
-            .child(
-                fade_label(name.clone(), ink, c.points(pane_title_size()))
-                    .weight(FontWeight::NORMAL),
-            )
+            .child(fade_label(name, ink, c.points(pane_title_size())).weight(FontWeight::NORMAL))
             .into_any_element()
     };
     let pressed = fill.pressed;
     let defer_pick =
         c.layout.peek.is_some() || crate::window::active_switch::picks_on_release(c, &tab.id);
-    let emit = c.emit.clone();
-    let id = tab.id.clone();
-    let button = TabControl::action(
-        row_id("pane", tab.id.as_str()),
-        name,
-        shape.height,
-        shape.corner,
-    );
-    let chip = button
-        .aria_selected(current)
-        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-            emit.send(
-                Msg::PickTab {
-                    tab: id.clone(),
-                    toggle: false,
-                    range: false,
-                },
-                window,
-                cx,
-            );
-        })
+    let button = TabControl::frame(row_id("pane", tab.id.as_str()), shape.height, shape.corner);
+    let chip = crate::sidebar::spoken_tab::spoken_tab(button, c, tab)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("split-pane:{}", id.as_str())

@@ -314,8 +314,10 @@ only the fields its `size` covers. The table itself starts with `version` and th
      `EventBus::engine_shutting_down`): a cancel applied while a newer `willShutDown` is already published keeps the
      app in shutdown and leaves program control's deferred stop alone.
    - A yes belongs to the quit it was given for and to the requests that replaced that quit while it was open. The ledger
-     knows them (`EventBus::open_quit_repeating`), also when their events are still queued or were lost. A finished save,
-     a new request and a resync ask it, so a quit that begins after the old one was cancelled or given up is always asked about.
+     gives such a series one number (`EventBus::open_quit_series`), however many requests it has, and the app notes it with
+     the yes. A quit that begins while none is open gets the next number. A finished save, a new request and a resync look
+     for the open quit with the noted number, also when its events are still queued or were lost, so a quit that begins
+     after the old one was cancelled or given up is always asked about.
      When a notice says that a quit was given up and the ledger holds none, whatever the app was asking or saving for is over.
    - A request the app reaches after its quit already ended in the ledger is ignored. A `willShutDown` the app
      reaches after the engine has since cancelled that shutdown changes nothing. After applying a cancel, the app

@@ -136,6 +136,7 @@ chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
 chromium-swipe-back-asks-app.patch
 chromium-new-tab-user-gesture.patch
+chromium-muted-tab-keeps-media-session.patch
 chromium-hosted-omnibox-keyword-provider-only.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch

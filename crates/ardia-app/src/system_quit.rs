@@ -52,6 +52,7 @@ pub enum SystemQuit {
     Saving {
         attempt: EngineAttempt,
         app: u64,
+        series: Option<u64>,
     },
     Answered {
         attempt: EngineAttempt,
@@ -101,6 +102,19 @@ impl SystemQuit {
         matches!(self, Self::Saving { app, .. } if *app == id)
     }
 
+    pub fn save_for_series(&mut self, number: u64) {
+        if let Self::Saving { series, .. } = self {
+            *series = Some(number);
+        }
+    }
+
+    pub fn saved_series(&self) -> Option<u64> {
+        match self {
+            Self::Saving { series, .. } => *series,
+            _ => None,
+        }
+    }
+
     pub fn requested(&mut self, attempt: EngineAttempt) -> OnRequest {
         if self.attempt() == Some(&attempt) {
             return OnRequest::Replay;
@@ -147,6 +161,7 @@ impl SystemQuit {
                     Self::Saving {
                         attempt: attempt.clone(),
                         app: id,
+                        series: None,
                     }
                 } else {
                     Self::Answered {

@@ -143,6 +143,31 @@ class StandaloneHeaderTests(unittest.TestCase):
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
 
+    def test_a_tab_muted_while_it_plays_keeps_its_media_session_in_every_order(self):
+        name = 'chromium-muted-tab-keeps-media-session.patch'
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        patch = (REPO / 'engine/patches' / name).read_text()
+        patched = '\n'.join(line[1:] for line in patch.splitlines() if line[:1] in ('+', ' ') and not line.startswith('+++'))
+
+        def part(start, end):
+            self.assertEqual(patched.count(start), 1, start)
+            at = patched.index(start)
+            return patched[at:patched.index(end, at) + len(end)]
+
+        source = (ROOT / 'tests/muted_media_session_test.cc').read_text()
+        for place, text in (('PATCHED_NEEDS_SESSION', part('  return has_audio_ && ', ';')),
+                            ('PATCHED_HAS_SESSION', part('bool HasMediaSession(', '\n}')),
+                            ('PATCHED_NEW_PLAYER', part('    it->second->set_keeps_session_while_muted(', ';')),
+                            ('PATCHED_MUTED', part('  const bool kept = ', '    return;\n  }'))):
+            self.assertEqual(source.count(place), 1)
+            source = source.replace(place, text)
+        with tempfile.TemporaryDirectory(prefix='ardia-muted-media-') as scratch:
+            code, binary = pathlib.Path(scratch, 'muted.cc'), pathlib.Path(scratch, 'muted')
+            code.write_text(source)
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', str(code), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
     def test_a_running_ardia_gets_every_link_of_a_launch_in_order(self):
         compiler = os.environ.get('CXX', 'c++')
         with tempfile.TemporaryDirectory(prefix='ardia-launch-links-') as scratch:

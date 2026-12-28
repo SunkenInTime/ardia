@@ -162,6 +162,7 @@
     "chromium-media-access-hook.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Screen picker in Ardia's UI"},
     "chromium-media-session-main-frame-handler.patch": {"class": "permanent-core", "area": "picture-in-picture", "why": "Routes the manual control to the page's handler"},
     "chromium-memory-saver-pinned-tabs.patch": {"class": "permanent-core", "area": "tabs-and-session", "why": "Memory Saver covers pinned tabs"},
+    "chromium-muted-tab-keeps-media-session.patch": {"class": "permanent-core", "area": "media", "why": "The player card stays when its tab is muted"},
     "chromium-native-hosts-end-after-quit.patch": {"class": "upstream-candidate", "upstream": "chromium", "why": "Native messaging hosts outlive the browser"},
     "chromium-neterror-game.patch": {"class": "permanent-core", "area": "branding", "why": "Offline game"},
     "chromium-new-tab-user-gesture.patch": {"class": "permanent-core", "area": "ui-seam", "why": "Tells a clicked link from a tab a page or an extension opened by itself"},

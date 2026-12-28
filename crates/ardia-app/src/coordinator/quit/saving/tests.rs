@@ -152,6 +152,7 @@ struct Agreed {
     app: Arc<AppCoordinator>,
     mock: Arc<MockBrowserEngine>,
     id: u64,
+    requests_at_once: usize,
     newest: u64,
     open: Option<u64>,
     stands: bool,
@@ -168,13 +169,12 @@ impl Agreed {
         app.pump();
         assert_eq!(download_questions(&app), [(1, true)]);
         let id = app.quit_attempt.lock().unwrap().id;
-        assert!(app.system_quit.lock().app_decided(id, true).is_some());
-        app.mark_quit_handed(id);
-        app.hold_for_quit();
+        assert!(app.start_saving_for(id));
         Self {
             app,
             mock,
             id,
+            requests_at_once: 1,
             newest: 1,
             open: Some(1),
             stands: true,
@@ -188,11 +188,13 @@ impl Agreed {
     fn take(&mut self, step: Step, order: &[Step]) {
         match step {
             Step::AsksAgain => {
-                self.newest += 1;
+                for _ in 0..self.requests_at_once {
+                    self.newest += 1;
+                    let newest = self.newest.to_string();
+                    self.mock
+                        .emit(system_quit_attempt("terminateRequested", &newest));
+                }
                 self.open = Some(self.newest);
-                let newest = self.newest.to_string();
-                self.mock
-                    .emit(system_quit_attempt("terminateRequested", &newest));
             }
             Step::Cancels => {
                 self.open = None;
@@ -253,8 +255,7 @@ impl Agreed {
     }
 }
 
-#[test]
-fn every_order_of_repeats_endings_reads_losses_and_the_save_keeps_the_yes_with_its_quit() {
+fn every_order_of(length: u32) -> impl Iterator<Item = Vec<Step>> {
     const STEPS: [Step; 6] = [
         Step::AsksAgain,
         Step::Cancels,
@@ -263,16 +264,29 @@ fn every_order_of_repeats_endings_reads_losses_and_the_save_keeps_the_yes_with_i
         Step::LosesEvents,
         Step::Saves,
     ];
-    const LENGTH: u32 = 4;
-    let every = (0..STEPS.len().pow(LENGTH)).map(|mut left| {
-        (0..LENGTH)
+    (0..STEPS.len().pow(length)).map(move |mut left| {
+        (0..length)
             .map(|_| {
                 let step = STEPS[left % STEPS.len()];
                 left /= STEPS.len();
                 step
             })
-            .collect::<Vec<Step>>()
-    });
+            .collect()
+    })
+}
+
+fn keeps_the_yes_with_its_quit(mut order: Vec<Step>, requests_at_once: usize) {
+    order.extend([Step::Saves, Step::Reads, Step::Reads]);
+    let mut quit = Agreed::to_quit_with_a_download();
+    quit.requests_at_once = requests_at_once;
+    for step in &order {
+        quit.take(*step, &order);
+    }
+    quit.ends(&order);
+}
+
+#[test]
+fn every_order_of_repeats_endings_reads_losses_and_the_save_keeps_the_yes_with_its_quit() {
     let a_repeat_of_an_open_question_is_given_up = vec![
         Step::Cancels,
         Step::AsksAgain,
@@ -280,13 +294,39 @@ fn every_order_of_repeats_endings_reads_losses_and_the_save_keeps_the_yes_with_i
         Step::AsksAgain,
         Step::GivesUp,
     ];
-    for mut order in every.chain([a_repeat_of_an_open_question_is_given_up]) {
-        order.extend([Step::Saves, Step::Reads, Step::Reads]);
+    for order in every_order_of(4).chain([a_repeat_of_an_open_question_is_given_up]) {
+        keeps_the_yes_with_its_quit(order, 1);
+    }
+}
+
+#[test]
+fn a_hundred_unread_repeats_at_a_time_change_nothing_in_any_order() {
+    for order in every_order_of(3) {
+        keeps_the_yes_with_its_quit(order, 100);
+    }
+}
+
+#[test]
+fn a_hundred_repeats_before_the_save_ends_get_its_yes_and_a_new_quit_does_not() {
+    let mut quit = Agreed::to_quit_with_a_download();
+    quit.requests_at_once = 100;
+    let order = [Step::AsksAgain, Step::Saves];
+    for step in order {
+        quit.take(step, &order);
+    }
+    quit.ends(&order);
+    assert_eq!(terminate_attempts(&quit.mock), [(true, Some("101".into()))]);
+
+    for ending in [Step::Cancels, Step::GivesUp] {
         let mut quit = Agreed::to_quit_with_a_download();
-        for step in &order {
-            quit.take(*step, &order);
+        quit.requests_at_once = 100;
+        let order = [Step::AsksAgain, ending, Step::AsksAgain, Step::Saves];
+        for step in order {
+            quit.take(step, &order);
         }
-        quit.ends(&order);
+        assert!(terminate_attempts(&quit.mock).is_empty(), "{ending:?}");
+        quit.take(Step::Reads, &order);
+        assert!(quit.asked > 0, "{ending:?}: the new quit asks");
     }
 }
 

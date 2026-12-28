@@ -160,7 +160,7 @@ UI update still happens.
   (default 100, at most 1000) and `offset`, and answer `{ items, total, nextOffset }`; only the page is built. A page
   also stops once it reaches 512 KiB, with `nextOffset` where it stopped, and a string field over 32,768 characters is
   cut there and named in the row's `clipped` list, so any page fits on one line. A clipped value is never a key:
-  `history.search` rows carry an `id`: an opaque handle (20 random bytes from `/dev/urandom`) in a table kept for this
+  `history.search` rows carry an `id`: an opaque handle (20 random bytes from the system) in a table kept for this
   connection (`control_ops/history.rs`, at most 20,000 handles), mapping to the full URL and the profile and engine it was read from. The same page keeps its
   handle on that connection, cold or warm; the table goes when the connection closes or control goes off, and another
   connection's or an expired handle answers `bad_request` "unknown history id; search again". `history.remove`

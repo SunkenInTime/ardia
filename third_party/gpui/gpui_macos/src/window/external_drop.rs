@@ -59,16 +59,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
             paths.into_iter().collect(),
         )));
     }
-    let items = ExternalItems {
-        paths: Vec::new(),
-        urls: web_urls
-            .into_iter()
-            .map(|url| url.trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .collect(),
-        text: text.filter(|text| !text.is_empty()),
-    };
-    (!items.is_empty()).then_some(DroppedPayload::Items(items))
+    ExternalItems::from_drag(web_urls, text).map(DroppedPayload::Items)
 }
 
 pub(super) fn dragged_types() -> Retained<NSArray<NSString>> {

@@ -28,6 +28,10 @@ pub trait Accessible: StatefulInteractiveElement {
         self.a11y(Role::Button, label).aria_pressable()
     }
 
+    fn a11y_tab(self, title: impl Into<SharedString>, selected: bool) -> Self {
+        self.a11y_raw(Role::Tab, title).aria_selected(selected)
+    }
+
     fn a11y_maybe(self, role: Role, label: Option<SharedString>) -> Self {
         match label {
             Some(label) => self.a11y(role, label),

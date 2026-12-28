@@ -227,7 +227,7 @@ fn merge_delta(
 
 #[cfg(test)]
 thread_local! {
-    static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
+    pub(crate) static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) async fn history_worker<T: Send + 'static>(
@@ -488,6 +488,26 @@ impl AppCoordinator {
             bridge.history_loaded.remove(profile);
         }
         drop(bridge);
+        self.wake();
+    }
+
+    pub(crate) fn forget_visits_between(
+        &self,
+        profile: &ProfileId,
+        since: Option<ardia_state::Millis>,
+        until: ardia_state::Millis,
+    ) {
+        let state = self.store.snapshot();
+        let engine = state.engine_profile(profile);
+        self.bridge
+            .lock()
+            .history_loaded
+            .retain(|owner, _| state.engine_profile(owner) != engine);
+        self.dispatch_quietly(Action::ClearHistory {
+            profile: profile.clone(),
+            since,
+            until,
+        });
         self.wake();
     }
 

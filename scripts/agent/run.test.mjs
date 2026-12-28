@@ -1396,6 +1396,26 @@ test("testing gpui_windows without gpui_platform on Windows is sent with a warni
   assert.doesNotMatch(pick(["--ci", "--runner", "ubuntu", "--", ...alone[0].slice(1)]).stderr, /warning/);
 });
 
+test("a command of 100,000 characters is read to its end and sent, on every route that reads it", (t) => {
+  const pick = runnerPicker(t);
+  const long = `echo ${"q1w2e3r4".repeat(12_500)}`;
+  const sent = (route, end) => {
+    const result = pick([...route, "--", "bash", "-c", `${long}; ${end}`]);
+    assert.ok(result.runner, `${route.join(" ")} sends it: ${result.stderr.slice(-300)}`);
+    return result;
+  };
+  assert.match(sent(["--ci"], "bash lab/probe.sh").stderr, /runner macos, because lab\/probe\.sh uses sw_vers/);
+  assert.equal(sent(["--ci"], "true").runner, "ubuntu");
+  assert.match(sent(["--ci"], "scripts/gpui-checks.sh --crates ardia-state").stderr, /runner macos, because gpui-checks\.sh builds the app bundle/);
+  assert.match(sent(["--ci", "--runner", "macos-26"], "lab/matrix").stderr, /warning: macos-26 has no Rust build cache, so what cargo compiles/);
+  assert.match(sent(["--ci", "--runner", "windows"], "cargo test -p gpui_windows").stderr, /warning: tests of gpui_windows alone/);
+});
+
+test("scripts/agent/run never replaces text inside a command with bash itself, which takes minutes for a long one on a Mac", () => {
+  const replaced = [...readFileSync(join(here, "run"), "utf8").matchAll(/\$\{([A-Za-z_@*][A-Za-z0-9_]*)(?:\[[^\]]*\])?\/\//g)].map(([, name]) => name);
+  assert.deepEqual(replaced, ["added"], "use tr or awk, as words_of does; only a short list of file names is replaced in bash");
+});
+
 test("the crates that keep the gpui_windows warning quiet all bring gpui_platform in, which turns the manifest on", () => {
   const listed = readFileSync(join(here, "run"), "utf8").match(/brings_the_manifest="\$package_flag\(([a-z_|-]+)\)/)[1].split("|");
   assert.ok(listed.includes("gpui_platform"));

@@ -1081,7 +1081,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
   assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_showing\(\)/, "the frame that ends the surfaces must swap the layer's picture in the same transaction");
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
-  assert.match(submit, /let chrome = matches!\(frame, TransactionFrame::Chrome\(_\)\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
+  assert.match(submit, /let chrome =\s*matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
   assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
   assert.match(body(metal, "wait_for_ready"), /while !timeout\.is_zero\(\) && \*state == HandoffState::Waiting/, "a zero budget must hand off without entering a condition wait");
   assert.match(body(metal, "transaction_schedule_wait"), /transaction_wait::budget\(deferred, chrome, refresh_interval, wait_override\)/);
@@ -1107,6 +1107,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
   assert.match(body(metal, "set_drawable_size"), /if clear_layers && self\.is_apple_gpu \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\} else if clear_layers \{\s*self\.release_chrome_surfaces\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
   assert.equal(production(read(metal)).match(/\.restore_queues\(\)/g).length, 1, "only a frame that is ready goes back to the queue");
+  assert.equal(production(read(metal)).match(/\.leave_with_the_next_frame\(\)/g)?.length, 1, "only explicit release may leave chrome surfaces, since a settled window can flash the saved queue (#18760)");
   assert.match(body(metal, "release_chrome_surfaces"), /leave_with_the_next_frame\(\);\s*self\.sync_transaction_mode\(\);/, "letting go keeps the current picture until the next frame (#16851)");
   assert.match(body(metal, "leave_with_the_next_frame"), /self\.drop_spares\(\);\s*self\.leaving\.set\(self\.is_showing\(\)\);/);
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
@@ -1901,6 +1902,8 @@ test("Back and Forward over a running load keep a WebKit tab's place in history 
   const page = (file) => maskLiterals(production(read(`crates/ardia-webkit/src/page/macos/${file}`)));
   const [gate, delegate, navigation] = ["gate.rs", "delegate.rs", "navigation.rs"].map(page);
   assert.match(functionBody(gate, "step"), /\bunshown\(\) \{\s*stop_load\([^]*\bgoBack\(\)/, "stop a load that hasn't shown before stepping");
+  assert.match(functionBody(navigation, "settle_page_decision"), /\bif loads\b[^{]*\{[^}]*\btrack_stop\(StoppedLoad::allowed\);\s*\}\s*answer\.give\(WKNavigationActionPolicy::Allow\)/,
+    "a load counts as running once it is allowed: the site can hear of it before Ardia hears of its start (#18718)");
   assert.match(delegate, /fn heading_for\([^{]*\{[^}]*\bhistory_step\b[^;]*\.heading_for\(/, "swipes and pages step without Ardia: WebKit names the entry");
   assert.match(functionBody(navigation, "decide_navigation"), /\bnote_history_step\(delegate, action\)/);
   assert.match(functionBody(delegate, "committed"), /\bcompare_with_history\([^]*\bself\.on_commit\([^]*\bfinish_history_step\(self\)/, "compare the page with the list before reporting its address, and repair the list after");

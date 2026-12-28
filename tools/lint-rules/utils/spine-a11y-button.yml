@@ -1,0 +1,30 @@
+id: spine-a11y-button
+language: rust
+rule:
+  kind: call_expression
+  any:
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          regex: ^a11y_button$
+    - has:
+        field: function
+        kind: scoped_identifier
+        regex: ^(\w+::)*TabControl::action$
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: value
+          matches: spine-a11y-button
+    - has:
+        field: function
+        kind: generic_function
+        has:
+          field: function
+          kind: field_expression
+          has:
+            field: value
+            matches: spine-a11y-button

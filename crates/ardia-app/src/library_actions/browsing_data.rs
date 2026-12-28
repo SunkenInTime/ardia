@@ -268,11 +268,7 @@ impl AppCoordinator {
                 && let Some(me) = me.upgrade()
             {
                 me.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
-                me.dispatch_quietly(Action::ClearHistory {
-                    profile,
-                    since: request.since,
-                    until: request.started_at,
-                });
+                me.forget_visits_between(&profile, request.since, request.started_at);
                 me.store().flush_soon();
             }
             let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {

@@ -819,6 +819,19 @@ pub struct ExternalItems {
 }
 
 impl ExternalItems {
+    pub fn from_drag(urls: impl IntoIterator<Item = String>, text: Option<String>) -> Option<Self> {
+        let items = Self {
+            paths: Vec::new(),
+            urls: urls
+                .into_iter()
+                .map(|url| url.trim().to_owned())
+                .filter(|url| !url.is_empty())
+                .collect(),
+            text: text.filter(|text| !text.is_empty()),
+        };
+        (!items.is_empty()).then_some(items)
+    }
+
     /// The dragged files and directories.
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths

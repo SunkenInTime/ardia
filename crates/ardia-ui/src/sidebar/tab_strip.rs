@@ -653,6 +653,7 @@ fn press_handlers_in(
             );
         }
     };
+    let this = crate::sidebar::spoken_tab::spoken_tab(this, c, tab);
     this.child(crate::sidebar::strip_hover::anchor_probe(
         c.window.id.as_str(),
         &tab.id,

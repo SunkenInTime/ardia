@@ -676,13 +676,8 @@ mod tests {
 
     #[cfg(unix)]
     fn make_fifo(path: &Path) {
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(path)
-                .status()
-                .expect("mkfifo runs")
-                .success()
-        );
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path");
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     }
 
     #[cfg(unix)]

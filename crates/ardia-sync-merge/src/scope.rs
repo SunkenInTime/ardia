@@ -714,6 +714,7 @@ pub struct Extraction {
     pub published: Option<Settle>,
     pub json: Option<JsonOf>,
     pub only_remove: Option<Vec<String>>,
+    pub replaced: Option<KeyTest>,
 }
 
 pub struct ExtractContext<'a> {
@@ -1137,6 +1138,7 @@ struct Change {
     key: String,
     value: Value,
     json: String,
+    replaced: bool,
 }
 
 struct Found {
@@ -1224,6 +1226,7 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
         published,
         json,
         only_remove,
+        replaced,
     } = extraction;
     let kept = |key: &str| keep_local.as_ref().is_some_and(|k| k(key));
     let mut changes = Vec::new();
@@ -1255,6 +1258,7 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             key,
             value,
             json: text,
+            replaced: false,
         });
     }
     for key in deletable {
@@ -1266,6 +1270,7 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
             continue;
         }
         changes.push(Change {
+            replaced: replaced.as_ref().is_some_and(|r| r(&key)),
             key,
             value: Value::Null,
             json: "null".into(),
@@ -1278,7 +1283,22 @@ fn changes_of(state: &mut ScopeState, adapter: &mut dyn Adapter, at: Moment) -> 
     })
 }
 
-fn stamp_of(state: &ScopeState, adapter: &dyn Adapter, clock: &mut Clock, change: &Change) -> Hlc {
+const REPLACED_STAMP_AGE: Millis = 15 * 86_400_000;
+
+fn stamp_of(
+    state: &ScopeState,
+    adapter: &dyn Adapter,
+    clock: &mut Clock,
+    change: &Change,
+    now: Millis,
+) -> Hlc {
+    let oldest = now - REPLACED_STAMP_AGE;
+    let known = state.records.get(&change.key);
+    if change.replaced
+        && let Some(after) = known.and_then(|record| clock.right_after(&record.h, oldest))
+    {
+        return after;
+    }
     let edited = if !state.records.contains_key(&change.key) && !change.value.is_null() {
         adapter.edited_at(&change.value)
     } else {
@@ -1307,7 +1327,10 @@ fn candidate_stamps(
         .map(|change| {
             (
                 change.key.clone(),
-                (change.json.clone(), stamp_of(state, adapter, clock, change)),
+                (
+                    change.json.clone(),
+                    stamp_of(state, adapter, clock, change, at.now),
+                ),
             )
         })
         .collect()
@@ -1334,7 +1357,7 @@ fn publish_adapter(
         }
         let h = match stamps.and_then(|s| s.get(&change.key)) {
             Some((json, h)) if *json == change.json => h.clone(),
-            _ => stamp_of(state, adapter, clock, change),
+            _ => stamp_of(state, adapter, clock, change, at.now),
         };
         let record = SyncRecord {
             h: h.clone(),

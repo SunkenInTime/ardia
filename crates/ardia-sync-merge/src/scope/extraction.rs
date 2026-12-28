@@ -13,11 +13,17 @@ impl Extraction {
             published: None,
             json: None,
             only_remove: None,
+            replaced: None,
         }
     }
 
     pub fn keeping_local(mut self, keep_local: impl Fn(&str) -> bool + 'static) -> Extraction {
         self.keep_local = Some(Box::new(keep_local));
+        self
+    }
+
+    pub fn replacing(mut self, replaced: impl Fn(&str) -> bool + 'static) -> Extraction {
+        self.replaced = Some(Box::new(replaced));
         self
     }
 

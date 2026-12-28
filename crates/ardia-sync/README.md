@@ -34,3 +34,45 @@ has no noted time, so it doesn't bring an ungrouped folder back.
 
 What stays: Ardia notes a time only for moving a pin. A removal, a new name, a new address or a moved folder that wasn't sent
 before is undone when the computer joins again (#18459).
+
+## A removed pin that comes back
+
+After a pin is removed elsewhere, its tab can stay open as an ordinary tab, and a person may go on in it. If the pin comes back,
+it only takes a tab that still shows its page by `same_address` (#18537). Any other tab gets a key of its own, and the pin gets
+a new tab.
+
+With "All Open Tabs" synced, all computers share the left-over tab (#18575). So its new key is made of the old key and the
+address, the same on each of them (`adapters/pinned/shared_key.rs`). The rule only covers tabs left over from a removed pin, known
+by the pin's empty record (`removed_pins.rs`). A sleeping one nobody used is taken by the pin, so the page it showed isn't kept.
+Which page the removed pin had is only known until Ardia restarts. After that such a tab stays beside the pin.
+
+What stays:
+
+- A tab at the pin's page after a redirect, with a `#part`, or with `www.` or `http` is there beside the pin.
+- If a person goes on in a left-over shared tab and pins it, the old page can stay as an extra tab: if another computer has the
+  tab awake, after a restart, or if sync was turned off and on just before.
+- If an earlier left-over tab was cleaned up on only one computer, a shared tab can become two (#18731).
+
+## A page visited at two addresses
+
+The history lists `docs`, `docs/` and `docs#part` as one entry, but each address has a record of its own in sync (#18490).
+`adapters/history.rs` and `adapters/history/extract.rs` keep them from deleting each other:
+
+- When an entry moves to another address, sync sends the new address and the deletion of the old one together. That deletion's
+  stamp is right after the version it replaces (`Extraction::replacing`), so any newer visit to the old address wins. A page that
+  a person deleted keeps the time of the sync, and so does an address whose version is older than 15 days. Otherwise its deletion
+  would be cleaned up too soon.
+- While two addresses of an entry are live, neither is deleted. A leftover record goes away with the page or when it gets too old.
+- An address that was deleted doesn't remove the entry while another one is live. The browser engine keeps its visits, too: when
+  the engine reports a deleted address, the app drops the whole entry. Once the last address goes, the engine deletes all of them.
+  That includes the one with or without the last slash, for which there may be no record any more.
+- A moved address leaves Recently Closed alone. A deleted one is forgotten there. It was a move if the live address came from the
+  same device and still has a visit of the old one.
+- Of two live addresses, the one with the older last visit is listed. Versions before this rule do the same, so an old and a new
+  version agree.
+
+`same_page_tests.rs` tries every order of up to five visits, deletions and syncs on two devices, also with one on the old version
+(`before_18490.rs`), and compares them with two old ones. It checks the history list, not the engine's own rows. `SAME_PAGE_STEPS=6` takes half a minute.
+
+What stays, only with six steps and a deletion: next to a device with the old version, 5 of about 600,000 orders lose a visit that
+two old ones keep. In a few orders deleted visits come back, for the same reason as at one address (#18476).

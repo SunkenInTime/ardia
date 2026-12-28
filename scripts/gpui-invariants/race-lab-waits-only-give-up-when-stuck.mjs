@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { app, files, read, root, withoutComments } from "../lib/gpui-source.mjs";
+import { app, read, root, withoutComments } from "../lib/gpui-source.mjs";
 
 const lab = `${app}/race_lab`;
-const tests = "crates/ardia-app/tests";
+const crate = "crates/ardia-app";
 const giveUp = String.raw`(?:super::)*GIVE_UP\b`;
 const sameOpen = String.raw`(?:(?!\.open\()[^;])*`;
+const writeOnly = String.raw`(?<!\.read\(true\)\s*)\.write\(true\)(?!\s*\.read\(true\))`;
 const polledFifos = [
-  new RegExp(String.raw`\.write\(true\)${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}\.write\(true\)`, "g"),
+  new RegExp(String.raw`${writeOnly}${sameOpen}\bO_NONBLOCK\b|\bO_NONBLOCK\b${sameOpen}${writeOnly}`, "g"),
   /\bCommand::new\(\s*"mkfifo"/g,
 ];
 const shortWaits = [
@@ -29,12 +30,14 @@ test("a race lab wait only gives up when the test is stuck, never because the ma
   assert.deepEqual(found, [], "wait with lab.settle_until, lab.settles or GIVE_UP, and hold a read with a FIFO whose write end is opened by a blocking open");
 });
 
-test("a held read in the integration tests lasts until its test lets go of it (#18550)", () => {
-  const sources = files(tests, (path) => path.endsWith(".rs"));
-  const syncStarts = sources.filter((path) => /\/integration\/(?:sync_init\w*|held_file)\.rs$/.test(path));
-  assert.ok(syncStarts.length >= 3, "the sync cold start tests moved: point this check at them");
-  const found = sources.flatMap((path) => offenders(read(path), syncStarts.includes(path) ? shortWaits : polledFifos).map((line) => `${path}:${line}`));
-  assert.deepEqual(found, [], "hold a read with HeldFile and let_go(), and wait with pump_until or up to GIVE_UP");
+test("a held read in any app test lasts until its test lets go of it (#18550, #18676)", () => {
+  const sources = readdirSync(join(root, crate), { recursive: true }).filter((name) => name.endsWith(".rs")).map((name) => `${crate}/${name.replaceAll("\\", "/")}`).sort();
+  for (const folder of ["src/race_lab", "src/import/tests", "tests/integration"]) assert.ok(sources.some((path) => path.startsWith(`${crate}/${folder}/`)), `${folder} moved: this check must still read every folder of ${crate}`);
+  const held = sources.filter((path) => /\/(?:integration\/(?:sync_init\w*|held_file)|shared_folders\/guard_tests)\.rs$/.test(path));
+  assert.ok(held.length >= 4, "the tests that hold a file moved: point this check at them");
+  const suspects = sources.filter((path) => held.includes(path) || /O_NONBLOCK|mkfifo/.test(read(path)));
+  const found = suspects.flatMap((path) => offenders(read(path), held.includes(path) ? shortWaits : polledFifos).map((line) => `${path}:${line}`));
+  assert.deepEqual(found, [], "hold a read with HeldFile and let_go(), wait with pump_until or up to GIVE_UP, and make a FIFO with libc::mkfifo");
 });
 
 test("a sync cold start lab quits out of time at once instead of waiting out the real quit limit (#10507)", () => {
@@ -60,6 +63,8 @@ test("the race lab wait rule rejects short and polled waits and allows the share
     "File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo)",
     "let read_end = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo);\nlet write_end = File::options().write(true).open(fifo);",
     "let write_end = File::options().write(true).open(fifo);\nlet read_end = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo);",
+    "File::options().read(true).write(true).custom_flags(libc::O_NONBLOCK).open(pressure)",
+    "File::options().custom_flags(libc::O_NONBLOCK).write(true).read(true).open(pressure)",
     "both(File::options().read(true).custom_flags(libc::O_NONBLOCK).open(fifo), File::options().write(true).open(fifo))",
     "wait_for(&lab, super::GIVE_UP, |lab| listed(lab).is_some())",
     "wait_for(&lab, Duration::from_millis(300), |_| false);",

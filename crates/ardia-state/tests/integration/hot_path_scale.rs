@@ -326,9 +326,13 @@ fn history_transitions_match_ordered_map_and_preserve_prior_snapshots() {
                 }
                 _ => {
                     let before = expected.entries.len();
-                    expected
-                        .entries
-                        .retain(|_, e| !(2..5).contains(&e.last_visit));
+                    expected.entries.retain(|_, e| {
+                        let listed = e.visit_times.len();
+                        e.visit_times.retain(|at| !(2..5).contains(at));
+                        e.visits -= (listed - e.visit_times.len()) as u32;
+                        e.last_visit = e.visit_times.iter().copied().max().unwrap_or(0);
+                        !e.visit_times.is_empty()
+                    });
                     assert_eq!(next.remove_between(2, 5), before - expected.entries.len());
                 }
             }
@@ -345,6 +349,7 @@ fn history_compaction_keeps_order_lookups_and_untouched_blocks() {
     let mut rows: Vec<_> = original.entries().cloned().collect();
     for (at, row) in rows.iter_mut().enumerate() {
         row.last_visit = at as Millis;
+        row.visit_times = vec![row.last_visit];
     }
     let before = History::from_entries(rows.clone());
     let mut after = before.clone();

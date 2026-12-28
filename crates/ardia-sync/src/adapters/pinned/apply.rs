@@ -14,6 +14,8 @@ use serde_json::{Map, Value, json};
 
 use super::homes::{member_home, row_home};
 use super::ids::{Ids, gid, tid};
+use super::removed_pins::LeftOver;
+use super::shared_key::SharedKeys;
 use super::small::arrange_window;
 use super::tree::Tree;
 use super::{
@@ -258,9 +260,10 @@ pub fn apply_pinned(
     if changed.iter().all(|k| k.starts_with(PIN_ROW)) {
         return true;
     }
+    let left = super::removed_pins::left_over(cx, profile);
     cx.host
         .update_state(
-            |orig| match pinned_state(orig, profile, visible, changed, records) {
+            |orig| match pinned_state(orig, profile, visible, changed, records, &left) {
                 Some(next) => {
                     let folds =
                         super::folds_of(&next.state, profile, true, PIN_NEST_GROUP, visible);
@@ -288,6 +291,7 @@ pub fn pinned_state(
     visible: &IndexMap<String, Value>,
     changed: &IndexSet<String>,
     records: &ApplyRecords,
+    left: &LeftOver,
 ) -> Option<Applied> {
     let now = records.now;
     let base = |k: &str| records.base(k);
@@ -330,6 +334,7 @@ pub fn pinned_state(
     let mut kept: IndexMap<String, Arc<Tab>> = IndexMap::new();
     let mut moved_on: IndexMap<String, Vec<TabId>> = IndexMap::new();
     let shares_tabs = s.profiles.get(profile).is_some_and(|p| p.sync_tabs);
+    let can_be_own = |t: &Tab| !shares_tabs || (left.may_be(t) && !left.is_untouched(t));
     for wid in &search {
         let Some(w) = s.windows.get(wid) else {
             continue;
@@ -343,7 +348,7 @@ pub fn pinned_state(
                 ids.tab_of_key
                     .entry(t.pin_key().to_owned())
                     .or_insert_with(|| id.to_string());
-            } else if !shares_tabs && ids.shows_another_page(t.pin_key(), &t.url) {
+            } else if can_be_own(t) && ids.shows_another_page(t.pin_key(), &t.url) {
                 let copies = moved_on.entry(t.pin_key().to_owned()).or_default();
                 copies.push(id.clone());
             } else if let Some(key) = &t.pin_key {
@@ -356,11 +361,13 @@ pub fn pinned_state(
             }
         }
     }
+    let shared = shares_tabs.then(|| SharedKeys::beside(&s, profile));
     for copies in moved_on.values() {
-        let key = new_tab_id().to_string();
+        let own = new_tab_id().to_string();
         for id in copies {
             if let Some(tab) = tab_mut(&mut s, id.as_str()) {
-                tab.pin_key = Some(key.clone());
+                let key = shared.as_ref().map(|shared| shared.for_page(tab));
+                tab.pin_key = Some(key.unwrap_or_else(|| own.clone()));
             }
         }
     }

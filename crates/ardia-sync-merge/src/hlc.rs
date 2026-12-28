@@ -267,6 +267,12 @@ impl Clock {
         )
     }
 
+    pub fn right_after(&self, h: &str, oldest: Millis) -> Option<Hlc> {
+        let (wall, counter) = parse_hlc(h).filter(|(wall, _)| *wall as Millis >= oldest)?;
+        let (wall, counter) = next_stamp(wall, counter, 0);
+        Some(format_hlc(wall as Millis, counter, &self.device))
+    }
+
     pub fn observe(&mut self, h: &str) {
         let Some((wall, counter)) = parse_hlc(h).filter(|(wall, _)| self.within_lead(*wall)) else {
             return;
@@ -295,6 +301,22 @@ mod tests {
 
     fn fixed() -> Millis {
         1_790_000_000_000
+    }
+
+    #[test]
+    fn a_stamp_right_after_another_loses_to_every_later_one() {
+        let clock = Clock::with_clock("BBBB", None, Arc::new(|| 9_000));
+        for (wall, counter) in [(5, 0), (5, 7), (5, COUNTER_MAX), (0, 0)] {
+            let known = format_hlc(wall, counter, "AAAA");
+            let after = clock.right_after(&known, 0).unwrap();
+            assert!(after > known);
+            assert!(after < format_hlc(wall + 1, 1, "AAAA"));
+            assert!(after < format_hlc(9_000, 0, "AAAA"));
+        }
+        assert_eq!(clock.right_after("no stamp", 0), None);
+        let known = format_hlc(5, 0, "AAAA");
+        assert!(clock.right_after(&known, 5).is_some());
+        assert_eq!(clock.right_after(&known, 6), None);
     }
 
     #[test]

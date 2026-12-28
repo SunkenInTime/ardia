@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use serde_json::Value;
 
 use super::{
-    HISTORY, extract_entries, floor_of, history_value, is_web_url, local_value, merged_visit,
+    HISTORY, extract_entries, floor_of, history_value, is_web_url, local_value, merged_visit, near,
     record_id,
 };
 use crate::adapters::AdapterMemory;
@@ -30,6 +30,7 @@ struct AnchorState {
     day: i64,
     now: i64,
     source: u64,
+    twice_live: Arc<HashSet<String>>,
 }
 
 pub(super) fn source_of(history: &Arc<History>, day: i64) -> u64 {
@@ -62,25 +63,61 @@ fn entry_value(
     merged_visit(local, known).to_value()
 }
 
-pub(super) fn extract_full(history: &History, now: i64, cx: &ExtractContext) -> Extraction {
+fn listed_elsewhere<'a>(
+    history: &'a History,
+    url: &str,
+    known: &Value,
+) -> Option<&'a HistoryEntry> {
+    let entry = history.get(url).filter(|entry| entry.url != url)?;
+    let local = local_value(entry);
+    let visits = history_value(Some(known))?.vt;
+    visits
+        .iter()
+        .any(|at| near(&local.vt, *at))
+        .then_some(entry)
+}
+
+pub(super) fn extract_full(
+    history: &History,
+    now: i64,
+    cx: &ExtractContext,
+) -> (Extraction, HashSet<String>) {
     let since = history_since_ms(now);
     let floor = floor_of(history);
     let outside = |last| last < since || floor.is_some_and(|f| last <= f);
     let mut ignored = HashSet::new();
-    let (values, older) = extract_entries(history, now, |key, entry| {
+    let (mut values, older) = extract_entries(history, now, |key, entry| {
         entry_value(key, entry, cx, &outside, &mut ignored)
     });
+    let mut replaced = HashSet::new();
+    let mut twice_live = HashSet::new();
     for key in cx.base_keys(HISTORY) {
-        if !values.contains_key(&key)
-            && !older.contains(&key)
-            && history_value(cx.base(&key).as_ref()).is_some_and(|v| outside(v.last_visit()))
-        {
-            ignored.insert(key);
+        if values.contains_key(&key) || older.contains(&key) {
+            continue;
         }
+        let Some(known) = cx.base(&key) else {
+            continue;
+        };
+        if history_value(Some(&known)).is_some_and(|v| outside(v.last_visit())) {
+            ignored.insert(key);
+            continue;
+        }
+        let Some(entry) = listed_elsewhere(history, record_id(HISTORY, &key), &known) else {
+            continue;
+        };
+        if cx.base_json(&format!("{HISTORY}{}", entry.url)).is_none() {
+            replaced.insert(key);
+            continue;
+        }
+        twice_live.insert(entry.url.clone());
+        values.insert(key, known);
     }
-    Extraction::of(values).ignoring(move |key| {
-        older.contains(key) || ignored.contains(key) || !is_web_url(record_id(HISTORY, key))
-    })
+    let extraction = Extraction::of(values)
+        .replacing(move |key| replaced.contains(key))
+        .ignoring(move |key| {
+            older.contains(key) || ignored.contains(key) || !is_web_url(record_id(HISTORY, key))
+        });
+    (extraction, twice_live)
 }
 
 fn try_incremental(
@@ -108,6 +145,13 @@ fn try_incremental(
             .get(&entry.url)
             .is_some_and(|old| old.url != entry.url)
     }) {
+        return None;
+    }
+    let touched = delta.changed.iter().map(|entry| entry.url.as_str());
+    if touched
+        .chain(delta.removed.iter().copied())
+        .any(|url| prev.twice_live.contains(url))
+    {
         return None;
     }
     let since = history_since_ms(now);
@@ -174,14 +218,17 @@ pub(super) fn extract_for_adapter(
         None
     };
     let mut used_incremental = false;
-    let extraction = prev
+    let (extraction, twice_live) = prev
         .as_ref()
         .and_then(|anchor| {
             let res = try_incremental(anchor, &history, now, day, cx)?;
             used_incremental = true;
-            Some(res)
+            Some((res, anchor.twice_live.clone()))
         })
-        .unwrap_or_else(|| extract_full(&history, now, cx));
+        .unwrap_or_else(|| {
+            let (extraction, twice_live) = extract_full(&history, now, cx);
+            (extraction, Arc::new(twice_live))
+        });
     let mut guard = memory.lock();
     let slot = guard.slot::<HistoryExtractAnchor>(&slot_key);
     #[cfg(test)]
@@ -197,6 +244,7 @@ pub(super) fn extract_for_adapter(
         day,
         now,
         source,
+        twice_live,
     });
     extraction
 }

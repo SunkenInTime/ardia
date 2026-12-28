@@ -257,12 +257,17 @@ test("Linux engine fixtures scope a pull request's run to the modules it reaches
   const paths = checkout.with["sparse-checkout"].trim().split("\n");
   for (const path of [".github/workflows", "scripts/ci", ...SUITES]) assert.ok(paths.includes(path), path);
   const matrix = jobs.scope.steps.find((step) => step.id === "shards");
+  assert.equal(matrix.env.ENGINE, "${{ steps.scope.outputs.engine }}");
   const dir = mkdtempSync(join(tmpdir(), "linux-matrix-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [label, env, expected] of [
     ["scoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: "[]" }, [1]],
-    ["unscoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: "[]" }, []],
-    ["land-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }, [1, 2, 3, 4, 5]],
+    ["unscoped-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: "[]" }, []],
+    ["unanswered-scope-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "", LABELS: "[]" }, [1, 2, 3, 4, 5]],
+    ["engine-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "true", LABELS: "[]" }, [1, 2, 3, 4, 5]],
+    ["scoped-engine-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", ENGINE: "true", LABELS: "[]" }, [1]],
+    ["other-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["true ","landing"]' }, []],
+    ["land-pr", { GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["land"]' }, [1, 2, 3, 4, 5]],
     ["push", { GITHUB_EVENT_NAME: "push", ONLY: "", LABELS: "[]" }, [1, 2, 3, 4, 5]],
   ]) {
     const output = join(dir, `shards-${label}`);
@@ -325,7 +330,7 @@ test("Tier 3 low-catch workflows gate routine PRs to land/full-ci while keeping 
   };
   const shardsRun = fixturesDoc.jobs.scope.steps.find((step) => step.id === "shards").run;
   const runShards = (env) => runStep(shardsRun, env);
-  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["bug"]' }), "shards=[]");
+  assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", ENGINE: "false", LABELS: '["bug"]' }), "shards=[]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["land"]' }), "shards=[1,2,3,4,5]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "", LABELS: '["full-ci"]' }), "shards=[1,2,3,4,5]");
   assert.equal(runShards({ GITHUB_EVENT_NAME: "pull_request", ONLY: "test_cast.py", LABELS: '["bug"]' }), "shards=[1]");

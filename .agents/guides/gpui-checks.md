@@ -43,6 +43,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
 | `rescan-per-item` | error | `xs.iter().find_map(\|x\| helper(x, xs))` and other adapters that hand the collection being iterated to a per-item call, which can rescan it for every item (the O(N²) drag aim, #11895); resolve the lookup once before the loop |
 | `chromium-group-on-open-folder` | error | `chromium_group_id` set outside the tab strip sync and the browser import, which set it only on a folder they have just made: copies of one folder could belong to two Chromium groups, and joining them drops one (#18500) |
+| `selected-button` | error | `.a11y_button(..)` or `TabControl::action(..)` followed by `.aria_selected(..)`: a screen reader calls a tab a button, and Windows offers no way to press it (#18681); use `.a11y_tab(title, selected)` |
 | `removal-dispatched-per-item` | error | `Action::RemoveDownload`, `RemoveHistory` or `RemoveBookmark` sent inside a loop: each one copies the whole list, so a long list freezes the window (#16807); send one batch action |
 | `flex-text-without-min-width` | error | `.flex_1()` text columns without `.min_w_0()` (the consent card and settings overlaps) |
 | `unwrap-on-io` | warning | `unwrap`/`expect` on file, IPC or parse results in app code |

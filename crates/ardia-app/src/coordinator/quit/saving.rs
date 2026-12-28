@@ -7,6 +7,7 @@ use ardia_state::settled::Settled;
 use ardia_state::{BrowserStore, DataDir};
 
 use super::AppCoordinator;
+use crate::system_quit::{EngineAttempt, OnSaved, SystemQuit};
 
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,56 @@ fn start(store: &BrowserStore, folder: Option<&Path>) -> bool {
 fn finish_or_warn(store: &BrowserStore, folder: Option<&Path>) {
     if !finish(store, folder) {
         log::warn!("the session didn't finish saving before quitting");
+    }
+}
+
+impl AppCoordinator {
+    pub(super) fn start_saving_for(&self, id: u64) -> bool {
+        let Some(decided) = self.system_quit.lock().app_decided(id, true) else {
+            return false;
+        };
+        if let Some(engine) = self.engine() {
+            let open = engine.events().open_quit_series();
+            let Some((_, series)) =
+                open.filter(|(arg, _)| EngineAttempt::from_arg(arg.as_deref()) == Some(decided))
+            else {
+                return false;
+            };
+            self.system_quit.lock().save_for_series(series);
+        }
+        self.mark_quit_handed(id);
+        self.hold_for_quit();
+        true
+    }
+
+    pub(super) fn answer_saved_quit(&self, id: u64) {
+        let newest = self.newest_repeat_of_the_saved_quit();
+        let step = self.system_quit.lock().saved(id, newest.as_ref());
+        let ended = match step {
+            OnSaved::Answer(attempt) if self.answer_engine_quit(true, &attempt) => return,
+            OnSaved::Answer(_) => self.system_quit.lock().answer_refused(),
+            OnSaved::Cancelled(ended) => ended,
+            OnSaved::AlreadyOver => {
+                ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+                log::info!("the session was saved for a quit that had already ended");
+                return;
+            }
+        };
+        self.take_quit_attempt(|_| true);
+        self.apply_quit_end(ended);
+    }
+
+    pub(super) fn saves_for_a_system_quit(&self) -> bool {
+        matches!(&*self.system_quit.lock(), SystemQuit::Saving { .. })
+    }
+
+    pub(super) fn newest_repeat_of_the_saved_quit(&self) -> Option<EngineAttempt> {
+        let Some(engine) = self.engine() else {
+            return self.system_quit.lock().attempt().cloned();
+        };
+        let series = self.system_quit.lock().saved_series()?;
+        let newest = engine.events().open_quit_of_series(series)?;
+        EngineAttempt::from_arg(newest.as_deref())
     }
 }
 
