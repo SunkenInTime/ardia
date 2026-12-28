@@ -168,7 +168,7 @@ impl Shell {
     }
 }
 
-fn reconsider_pop_outs_with<V: 'static>(
+fn reconsider_pop_outs_with<V: gpui::Render + 'static>(
     window: WindowHandle<V>,
     app: Weak<AppCoordinator>,
     cx: &mut App,
