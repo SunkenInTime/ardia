@@ -17,11 +17,13 @@ pub(crate) type Hardware = i32;
 
 struct Watched {
     stopped: AtomicBool,
+    told: AtomicBool,
     exited: Box<dyn Fn() + Send + Sync>,
 }
 
 unsafe extern "system" fn process_exited(context: *mut c_void, _: bool) {
     let watched = unsafe { Arc::from_raw(context.cast::<Watched>().cast_const()) };
+    watched.told.store(true, Ordering::Release);
     if !watched.stopped.load(Ordering::Acquire) {
         (watched.exited)();
     }
@@ -41,20 +43,13 @@ impl ExitWatch {
     pub(crate) fn new(pid: Hardware, exited: impl Fn() + Send + Sync + 'static) -> Self {
         let watched = Arc::new(Watched {
             stopped: AtomicBool::new(false),
+            told: AtomicBool::new(false),
             exited: Box::new(exited),
         });
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid as u32) };
         let mut wait: HANDLE = std::ptr::null_mut();
         if process.is_null() {
-            let gone = watched.clone();
-            let told = crate::counted::thread_under(
-                "ardia-graphics-exit",
-                crate::counted::token(),
-                move || (gone.exited)(),
-            );
-            if let Err(problem) = told {
-                log::warn!("the end of the graphics process wasn't followed up: {problem}");
-            }
+            check_again(&watched);
         } else {
             let context = Arc::into_raw(watched.clone());
             let watching = unsafe {
@@ -73,6 +68,7 @@ impl ExitWatch {
                     "the graphics process can't be watched: {}",
                     std::io::Error::last_os_error()
                 );
+                check_again(&watched);
             }
         }
         Self {
@@ -83,12 +79,26 @@ impl ExitWatch {
     }
 }
 
+fn check_again(watched: &Arc<Watched>) {
+    let watched = watched.clone();
+    let told =
+        crate::counted::thread_under("ardia-graphics-exit", crate::counted::token(), move || {
+            (watched.exited)()
+        });
+    if let Err(problem) = told {
+        log::warn!("the end of the graphics process wasn't followed up: {problem}");
+    }
+}
+
 impl Drop for ExitWatch {
     fn drop(&mut self) {
         self.watched.stopped.store(true, Ordering::Release);
         unsafe {
-            if self.wait != 0 {
-                UnregisterWait(self.wait as HANDLE);
+            let never_comes = self.wait != 0
+                && UnregisterWait(self.wait as HANDLE) != 0
+                && !self.watched.told.load(Ordering::Acquire);
+            if never_comes {
+                Arc::decrement_strong_count(Arc::as_ptr(&self.watched));
             }
             if self.process != 0 {
                 CloseHandle(self.process as HANDLE);
@@ -143,5 +153,34 @@ mod tests {
         drop(child.stdin.take());
         child.wait().unwrap();
         assert!(seen.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_dropped_watch_lets_go_of_what_it_would_have_told() {
+        for ends_first in [false, true] {
+            let mut child = waiting_child();
+            let kept = Arc::new(());
+            let held = kept.clone();
+            let (ended, seen) = mpsc::channel();
+            let watch = ExitWatch::new(child.id() as i32, move || {
+                let _held = &held;
+                let _ = ended.send(());
+            });
+            if ends_first {
+                drop(child.stdin.take());
+                child.wait().unwrap();
+                seen.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            drop(watch);
+            for _ in 0..200 {
+                if Arc::strong_count(&kept) == 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(Arc::strong_count(&kept), 1, "ends first: {ends_first}");
+            drop(child.stdin.take());
+            child.wait().unwrap();
+        }
     }
 }
