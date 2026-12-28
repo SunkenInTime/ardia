@@ -85,6 +85,21 @@ fn commands(entries: &[MenuEntry]) -> Vec<String> {
 }
 
 #[gpui::test]
+fn the_app_menu_opens_about_from_help(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let state = browser.state();
+    let window = state
+        .window(browser.window.as_str())
+        .map(|window| window.as_ref().clone())
+        .expect("window");
+    let menu = app_menu(&state, &window);
+    let Some(MenuEntry::Item(about)) = find(&menu, &["Help", "About Ardia"]) else {
+        panic!("Help has About Ardia");
+    };
+    assert_eq!(about.msgs, [Msg::command("about")]);
+}
+
+#[gpui::test]
 fn the_windows_and_linux_app_menu_offers_browser_layout_with_the_toggle_hint(
     cx: &mut TestAppContext,
 ) {
