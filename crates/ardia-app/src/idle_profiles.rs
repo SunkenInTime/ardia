@@ -1672,6 +1672,36 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_the_engine_let_go_takes_its_casts_with_it() {
+        let h = Harness::new(0);
+        let app = h.app();
+        let work = h.create_profile("Work");
+        h.switch(&work);
+        let _ = h.new_tab(&work, "https://work.example/", None);
+        h.pump();
+        let work_ep = h.ep(&work).unwrap();
+        for (profile, sink) in [(None, "Kitchen"), (Some(work_ep), "Office")] {
+            h.world.engine.emit(ardia_engine::EngineEvent::CastRoutes {
+                profile,
+                routes: vec![ardia_engine::CastRoute {
+                    id: sink.into(),
+                    sink: sink.into(),
+                    source: String::new(),
+                    description: "YouTube".into(),
+                }],
+            });
+        }
+        h.pump();
+        let sinks = || -> Vec<String> {
+            let routes = app.cast_routes().into_iter();
+            routes.map(|route| route.sink).collect()
+        };
+        assert_eq!(sinks(), ["Kitchen", "Office"]);
+        app.forget_engine_profile(work_ep);
+        assert_eq!(sinks(), ["Kitchen"]);
+    }
+
+    #[test]
     fn reloading_and_rebinding_profiles_unwedge_settings_downloads_extensions_and_private_windows()
     {
         let h = Harness::new(0);
