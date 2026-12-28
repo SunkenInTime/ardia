@@ -50,6 +50,7 @@ unsafe extern "system" fn settings_changed(code: i32, wparam: WPARAM, lparam: LP
         let message = unsafe { (*(lparam as *const CWPSTRUCT)).message };
         if matches!(message, WM_SETTINGCHANGE | WM_THEMECHANGED)
             && let Ok(Some(app)) = OBSERVER.try_with(|slot| slot.get()?.app.upgrade())
+            && !app.is_shutting_down()
         {
             app.effect(ShellEffect::DisplayOptions(display_options()));
             app.effect(ShellEffect::SystemReduceMotion(reduce_motion()));
