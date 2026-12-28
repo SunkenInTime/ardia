@@ -236,6 +236,12 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
                 .filter_map(|path| path.as_str().map(str::to_owned))
                 .collect(),
         },
+        "pageMenuPicked" => EngineEvent::PageMenuPicked {
+            tab: tab?,
+            title: text(event, "title"),
+            point: (event.get("x").is_some() && event.get("y").is_some())
+                .then(|| [number(event, "x"), number(event, "y")]),
+        },
         "deviceChooser" => EngineEvent::DeviceChooser {
             tab,
             chooser: typed(event, "chooser")?,
@@ -914,6 +920,24 @@ mod tests {
             Some(EngineEvent::CastRoutes { routes, .. }) => assert_eq!(routes.len(), 1),
             other => panic!("unexpected {other:?}"),
         }
+        let picked = |event| match decoded(event) {
+            Some(EngineEvent::PageMenuPicked { tab, title, point }) => (tab, title, point),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(
+            picked(
+                json!({"event": "pageMenuPicked", "tab": 2, "title": "Hide Element\u{2026}", "x": 10, "y": 20})
+            ),
+            (
+                tab(2),
+                "Hide Element\u{2026}".to_owned(),
+                Some([10.0, 20.0])
+            )
+        );
+        assert_eq!(
+            picked(json!({"event": "pageMenuPicked", "tab": 2, "title": "Copy"})).2,
+            None
+        );
         assert_eq!(
             decoded(
                 json!({"event": "confirmCloseWithDownloads", "window": 1, "count": 2, "request": 11})
