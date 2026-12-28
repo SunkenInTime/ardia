@@ -20,6 +20,7 @@ mod platform;
 mod system_notifications;
 mod system_settings;
 mod taskbar_icon;
+mod touch;
 mod util;
 mod vsync;
 mod window;

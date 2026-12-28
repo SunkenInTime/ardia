@@ -121,6 +121,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) platform_window_handle: HWND,
     pub(crate) parent_hwnd: Option<HWND>,
     pub(crate) native_views: NativeViews,
+    pub(crate) fingers: crate::touch::Fingers,
     pub(crate) foreign_shades: crate::foreign_window_shade::ForeignShades,
 }
 
@@ -331,6 +332,7 @@ impl WindowsWindowInner {
             system_settings: WindowsSystemSettings::new(),
             parent_hwnd: context.parent_hwnd,
             native_views: NativeViews::default(),
+            fingers: Default::default(),
             foreign_shades: Default::default(),
         }))
     }
