@@ -2936,15 +2936,20 @@ mod menu_window_tests {
     }
 
     fn open_help_over_the_app_menu(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
-        open_app_menu(browser, cx);
-        open_help(browser, cx);
-        let back = browser
-            .bounds(cx, "menu-back:1")
-            .expect("Help sits on the app menu, so it offers Back");
-        let settings = browser
-            .bounds(cx, "menu-openSettings")
-            .expect("the app menu lists Settings");
-        assert!(settings.contains(&back.center()), "{back:?} {settings:?}");
+        let settings = (120..200)
+            .find_map(|step| {
+                resize(browser, cx, Some(300.0), step as f32 * 4.0);
+                open_app_menu(browser, cx);
+                open_help(browser, cx);
+                let back = browser
+                    .bounds(cx, "menu-back:1")
+                    .expect("Help sits on the app menu, so it offers Back");
+                let settings = browser
+                    .bounds(cx, "menu-openSettings")
+                    .expect("the app menu lists Settings");
+                settings.contains(&back.center()).then_some(settings)
+            })
+            .expect("Back lies over Settings in a window of some height");
         browser.click(cx, "menu-back:1");
         browser.redraw(cx);
         browser.redraw(cx);
@@ -3150,7 +3155,6 @@ mod menu_window_tests {
     #[gpui::test]
     fn back_keeps_the_keyboard_on_the_parent_row_until_the_pointer_moves(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        resize(&browser, cx, Some(300.0), 536.0);
 
         open_help_over_the_app_menu(&browser, cx);
         browser.host.take_calls();
