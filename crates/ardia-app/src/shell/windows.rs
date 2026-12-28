@@ -1,7 +1,24 @@
+use windows_sys::Win32::System::Recovery::{
+    REGISTER_APPLICATION_RESTART_FLAGS, RESTART_NO_CRASH, RESTART_NO_HANG,
+    RegisterApplicationRestart,
+};
+
 use crate::shell::{
     AnyWindowHandle, App, AppCoordinator, Arc, Shell, ShellBackend, ShellMode, UtilityWindowKind,
     WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
 };
+
+fn reopen_after_windows_restarts() {
+    const FLAGS: REGISTER_APPLICATION_RESTART_FLAGS = RESTART_NO_CRASH | RESTART_NO_HANG;
+    let answer = unsafe { RegisterApplicationRestart(std::ptr::null(), FLAGS) };
+    if answer < 0 {
+        log::warn!("Windows won't reopen Ardia after it restarts: {answer:#x}");
+    }
+}
+
+fn installed_instance(background: bool) -> bool {
+    !background && !crate::system_probe::is_login_item_isolated()
+}
 
 impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Exit", "exit");
@@ -21,7 +38,11 @@ impl ShellBackend for Shell {
         crate::window_frames::saved_utility_placement(kind, data_dir, true, cx)
     }
 
-    fn install_controls(_: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {}
+    fn install_controls(_: &mut App, _: ShellMode, coordinator: &Arc<AppCoordinator>) {
+        if installed_instance(coordinator.config().background) {
+            reopen_after_windows_restarts();
+        }
+    }
     fn observe_browser(&self, _: &WindowId, _: WindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
     fn restore_minimized(_: &mut Window) {}
