@@ -41,6 +41,7 @@ impl AppCoordinator {
             bridge.media.pop_outs.reported(&tab, state.active);
             bridge.media.pip_reported(&tab, state.active)
         };
+        self.ask_to_reconsider_pop_outs();
         if !changed {
             return;
         }
