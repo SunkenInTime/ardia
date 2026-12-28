@@ -493,6 +493,7 @@ function frozenScript() {
   const scratch = mkdtempSync(join(tmpdir(), 'engine-key-frozen-'))
   const frozenFile = (path) => execFileSync('git', ['show', `${frozenBase}:${path}`], { cwd: repo, encoding: 'utf8' })
   const anchors = [
+    ["GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux'}\n", "GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux', '!is_mac': 'linux'}\n"],
     ['CHECKOUT = pathlib.Path(__file__).resolve().parents[1]\n', `CHECKOUT = pathlib.Path(${JSON.stringify(repo)}).resolve()\n`],
     ["    path = CHECKOUT / 'engine/patches/series.py'\n", `    path = pathlib.Path(${JSON.stringify(join(scratch, 'engine/patches/series.py'))})\n`],
   ]
@@ -1019,7 +1020,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       assert.ok(specs.includes(':(exclude,glob)engine/engine-key.*'))
     }
     assert.ok(macos.includes(':(exclude)engine/ardiacore-linux'))
-    assert.ok(macos.includes(`:(exclude)${ardia}/ac_external_apps_linux.cc`))
+    assert.ok(macos.includes(`:(exclude)${ardia}/ac_external_apps_desktop.cc`))
     assert.ok(macos.includes(':(exclude)engine/patches/chromium-linux-window-state.patch'))
     assert.ok(!macos.includes('packages/ardiacore/ios/page_script.js'))
     assert.ok(linux.includes('packages/ardiacore/ios/page_script.js'))
