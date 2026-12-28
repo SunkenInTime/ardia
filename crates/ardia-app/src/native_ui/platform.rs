@@ -23,7 +23,7 @@ pub fn start_dictation() {}
 pub fn start_dictation() {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
         VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -37,7 +37,7 @@ pub fn start_dictation() {
         }
         || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
             .into_iter()
-            .any(|vk| unsafe { GetKeyState(i32::from(vk)) < 0 })
+            .any(|vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 })
     {
         return;
     }
