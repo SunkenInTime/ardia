@@ -2,8 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use ardia_state::TabId;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL,
@@ -12,14 +11,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnumChildWindows, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow,
-    HC_ACTION, HHOOK, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW,
-    RegisterWindowMessageW, SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
-    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
-    WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
+    IsWindow, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
+    WM_KEYUP, WM_KILLFOCUS, WM_NCDESTROY, WM_NULL, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
-use windows_sys::core::BOOL;
 
+mod header;
 mod snap;
 
 pub(crate) use snap::page_may_focus;
@@ -27,7 +26,6 @@ use snap::{Shown, Snap, WINDOWS_KEYS, give_back, watch_for_snap_key, windows_key
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
-const OFF_THE_PAGE: LPARAM = 0xFFFF_FFFF;
 const KEYBOARD_LOSS_SUBCLASS: usize = 0x41D1;
 const MODIFIERS: [u16; 5] = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
 static DEVTOOLS_FOCUS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| unsafe {
@@ -327,84 +325,6 @@ fn hosted_page_owner(target: HWND) -> Option<isize> {
     Some(owner as isize)
 }
 
-unsafe extern "system" fn count_page_view(window: HWND, views: LPARAM) -> BOOL {
-    if class_of(window) == PAGE_CLASS && unsafe { IsWindowVisible(window) } != 0 {
-        unsafe { *(views as *mut usize) += 1 };
-    }
-    1
-}
-
-pub(crate) fn shares_its_window(page: HWND) -> bool {
-    let mut views = 0usize;
-    unsafe {
-        let root = GetAncestor(page, GA_ROOT);
-        EnumChildWindows(root, Some(count_page_view), &raw mut views as LPARAM);
-    }
-    views > 1
-}
-
-fn header_spot(
-    app: &crate::coordinator::AppCoordinator,
-    event: &MSG,
-) -> Option<crate::page_window_drag::Spot> {
-    let owner = hosted_page_owner(event.hwnd)?;
-    let modified = MODIFIERS
-        .iter()
-        .any(|&key| unsafe { GetKeyState(i32::from(key)) < 0 });
-    if modified || crate::page_inert::is_inert(owner) {
-        return None;
-    }
-    let (window, mut cx) = watched_by(owner)?;
-    let mut point = POINT {
-        x: i32::from(event.lParam as i16),
-        y: i32::from((event.lParam >> 16) as i16),
-    };
-    unsafe { MapWindowPoints(event.hwnd, owner as HWND, &mut point, 1) };
-    let (tab, any_site, scale) = window
-        .downcast::<ardia_ui::BrowserWindowView>()?
-        .update(&mut cx, |view, window, _| {
-            let scale = window.scale_factor();
-            let position = gpui::point(
-                gpui::px(point.x as f32 / scale),
-                gpui::px(point.y as f32 / scale),
-            );
-            let tab = view.hosted_page_at(position, window)?;
-            let state = view.state();
-            let listed = state.tab(tab.as_str())?;
-            let id = view.window_id().as_str();
-            let web = listed.url.starts_with("https://") || listed.url.starts_with("http://");
-            let any_site = state.settings.drag_window_from_any_site;
-            let admitted = web
-                && !window.is_fullscreen()
-                && state.window(id)?.active_tab() == Some(&tab)
-                && (any_site || state.page_frame_inset_in(id, false) == 0.0);
-            admitted.then(|| (tab, any_site, f64::from(scale)))
-        })
-        .ok()??;
-    if app.devtools_open(&tab) && shares_its_window(event.hwnd) {
-        return None;
-    }
-    Some(crate::page_window_drag::Spot {
-        owner,
-        scale,
-        tab: app.engine_tab(&tab)?,
-        any_site,
-    })
-}
-
-fn move_window(page: HWND, owner: isize) {
-    let Some((window, mut cx)) = watched_by(owner) else {
-        return;
-    };
-    unsafe { SendMessageW(page, WM_LBUTTONUP, 0, OFF_THE_PAGE) };
-    let started = cx.update_window(window, |_, window, _| {
-        ardia_ui::sidebar::header::move_window_natively(window);
-    });
-    if started.is_ok() {
-        log::debug!("a drag from the top of a page moves its window");
-    }
-}
-
 fn docked_devtools_focused(target: HWND) -> bool {
     let root = unsafe { GetAncestor(target, GA_ROOT) };
     *DEVTOOLS_FOCUS != 0 && unsafe { SendMessageW(root, *DEVTOOLS_FOCUS, 0, 0) != 0 }
@@ -659,9 +579,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
-        if let Some(owner) = crate::page_window_drag::window_to_move(&seen, header_spot) {
+        if let Some(owner) = header::window_to_move(&seen) {
             unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL) };
-            move_window(seen.hwnd, owner);
+            header::move_window(seen.hwnd, owner);
         }
         match route(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
             Route::Leave => {}
@@ -685,6 +605,7 @@ mod tests {
     use super::*;
     use gpui::{Context, InteractiveElement, IntoElement, Render, Window};
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         ActivateKeyboardLayout, EnableWindow, KLF_NOTELLSHELL, LoadKeyboardLayoutW,
