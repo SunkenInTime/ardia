@@ -26,6 +26,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_extension_windows.h"
@@ -739,6 +740,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
           }
         },
         weak_factory_.GetWeakPtr()));
+    ardia::desktop::InstallDesktopCast(
+        base::BindRepeating(
+            [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
+              if (host) {
+                host->Emit("bridge", std::move(event));
+              }
+            },
+            weak_factory_.GetWeakPtr()),
+        {});
     if (IsRunningOnWayland()) {
       WaylandHooks hooks;
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;

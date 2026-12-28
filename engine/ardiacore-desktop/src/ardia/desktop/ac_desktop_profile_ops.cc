@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
@@ -1222,6 +1223,21 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
       return;
     }
     content::SpareRenderProcessHostManager::Get().WarmupSpare(target);
+    std::move(done).Run(OkDict());
+    return;
+  }
+  if (op == "watchCastRoutes") {
+    const std::optional<ParsedDesktopProfile> parsed =
+        ParseDesktopProfile(profile, options.profile_directory);
+    ProfileManager* manager =
+        g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    Profile* target =
+        parsed ? LoadedDesktopProfile(profile, *parsed, manager) : nullptr;
+    if (!target || target->ShutdownStarted()) {
+      std::move(done).Run(ErrorDict("profile not loaded"));
+      return;
+    }
+    WatchDesktopCastRoutes(target);
     std::move(done).Run(OkDict());
     return;
   }

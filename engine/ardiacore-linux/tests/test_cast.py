@@ -34,18 +34,18 @@ class CastTests(unittest.TestCase):
             self.assertIn(f'"{name}" =>', events, event)
 
     def test_the_port_keeps_the_macs_dialog_and_route_logic(self):
-        linux = (LINUX / 'ac_linux_cast.cc').read_text()
+        shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_cast.cc').read_text()
+        linux = re.sub(r'\s+', ' ', shared).replace('( ', '(')
         mac = (REPO / 'engine/ardiacore/src/ardia/core/ac_cast_dialog.mm').read_text()
         for line in ('ui_->StartCasting(sink_id, static_cast<media_router::MediaCastMode>(cast_mode));',
                      '->HideMediaRouterDialog();', 'media_router::MediaRouterDialogActivationLocation::TOOLBAR',
-                     'watcher->media_router()->TerminateRoute(route_id);', 'fullscreen_blocker_.RunAndReset();',
-                     'MaybeRegisterTestMediaRouteProvider('):
+                     'watcher->media_router()->TerminateRoute(route_id);', 'fullscreen_blocker_.RunAndReset();'):
             self.assertIn(line, linux)
-            self.assertIn(line.replace('ui_->StartCasting(sink_id, static_cast', 'ui_->StartCasting(sink_id, static_cast'), mac)
+            self.assertIn(line, mac)
         for key in ('"id"', '"open"', '"header"', '"permissionRejected"', '"castingStarted"', '"sinks"', '"name"', '"status"',
                     '"state"', '"icon"', '"modes"', '"routeId"', '"issue"', '"sink"', '"description"', '"source"'):
             self.assertIn(key, linux)
-        install = body(linux, 'void InstallLinuxCast(', 'bool ShowLinuxCastDialog(')
+        install = body(shared, 'void InstallDesktopCastHost(DesktopCastHolder holds', 'void InstallDesktopCast(')
         self.assertIn('g_ardia_wants_cast_dialog = &WantsCastDialog;', install)
         self.assertIn('g_ardia_cast_dialog = &HandleCastDialog;', install)
         self.assertNotIn('#import', linux)
@@ -55,19 +55,20 @@ class CastTests(unittest.TestCase):
         route = body(host, 'if (ardiacore::linux_cast::IsCastCall(name)) {', 'if (name == ardiacore::linux_capture::kChangeCaptureSourceCall ||')
         self.assertIn('ardiacore::linux_cast::ParseCastRequest(', route)
         self.assertIn('host_->BindingForKey(request->tab)', route)
-        self.assertIn('ardiacore::ShowLinuxCastDialog(binding->contents())', route)
+        self.assertIn('ardia::desktop::ShowDesktopCastDialog(binding->contents())', route)
         self.assertIn('!watched->IsOffTheRecord() && !private_request', route)
         self.assertIn('for (const char* capability : ardiacore::linux_cast::kCastCapabilities) capabilities.Append(capability);', host)
-        start = body(host, 'ardiacore::InstallLinuxCast(', 'g_ardia_auto_picture_in_picture_off = true;')
+        start = body(host, 'ardia::desktop::InstallDesktopCastHost(', 'g_ardia_auto_picture_in_picture_off = true;')
         self.assertIn('host->BindingForContents(contents)', start)
         self.assertIn('state.Set("tabId", binding->key());', start)
         self.assertEqual(start.count('host->Event("ArdiaMedia", "media",'), 2)
         self.assertIn('ardiacore::LinuxProfileNameForPath(profile->GetPath().value())', start)
         self.assertIn('if (host->private_window()) continue;', start)
+        self.assertIn('&ardiacore::MaybeRegisterTestMediaRouteProvider', start)
 
     def test_the_test_provider_is_built_into_the_linux_layer_behind_its_switch(self):
         build = (LINUX / 'BUILD.gn').read_text()
-        for name in ('ac_linux_cast.cc', 'ac_linux_cast_core.h', '//ardia/core/ac_test_media_route_provider.cc', '//components/media_router/browser'):
+        for name in ('ac_linux_cast_core.h', '//ardia/core/ac_test_media_route_provider.cc', '//components/media_router/browser'):
             self.assertIn(f'"{name}"', build)
         copies = (ROOT / 'copies.tsv').read_text().splitlines()
         for name in ('ac_test_media_route_provider.h', 'ac_test_media_route_provider.cc'):

@@ -164,8 +164,6 @@ source_set("linux") {
     "ac_linux_bang_list.h",
     "ac_linux_capture.cc",
     "ac_linux_capture.h",
-    "ac_linux_cast.cc",
-    "ac_linux_cast.h",
     "ac_linux_cast_core.h",
     "ac_linux_cli.cc",
     "ac_linux_cli.h",

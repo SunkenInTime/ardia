@@ -1,3 +1,5 @@
+#include "ardia/core/ac_test_media_route_provider.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/linux/ac_linux_host.h"
 
 #include <sys/stat.h>
@@ -31,7 +33,6 @@
 #include "ardia/linux/ac_linux_auto_pip_service.h"
 #include "ardia/linux/ac_linux_automation_window.h"
 #include "ardia/linux/ac_linux_capture.h"
-#include "ardia/linux/ac_linux_cast.h"
 #include "ardia/linux/ac_linux_cast_core.h"
 #include "ardia/linux/ac_linux_crash_dumps.h"
 #include "ardia/linux/ac_linux_crash_dumps_core.h"
@@ -2593,24 +2594,24 @@ class HostMessageHandler : public content::WebUIMessageHandler,
           case ardiacore::linux_cast::Verb::kShow: {
             TabBinding* binding = host_->BindingForKey(request->tab);
             return Resolve(id, base::Value(binding && binding->contents() &&
-                                           ardiacore::ShowLinuxCastDialog(binding->contents())));
+                                           ardia::desktop::ShowDesktopCastDialog(binding->contents())));
           }
           case ardiacore::linux_cast::Verb::kStart:
-            ardiacore::StartLinuxCasting(request->dialog, request->sink, request->mode);
+            ardia::desktop::StartDesktopCasting(request->dialog, request->sink, request->mode);
             break;
           case ardiacore::linux_cast::Verb::kStop:
-            ardiacore::StopLinuxCasting(request->dialog, request->route);
+            ardia::desktop::StopDesktopCasting(request->dialog, request->route);
             break;
           case ardiacore::linux_cast::Verb::kClose:
-            ardiacore::CloseLinuxCastDialog(request->dialog);
+            ardia::desktop::CloseDesktopCastDialog(request->dialog);
             break;
           case ardiacore::linux_cast::Verb::kWatch: {
             Profile* watched = ardiacore::LinuxProfile(profile);
-            if (watched && !watched->IsOffTheRecord() && !private_request) ardiacore::WatchLinuxCastRoutes(watched);
+            if (watched && !watched->IsOffTheRecord() && !private_request) ardia::desktop::WatchDesktopCastRoutes(watched);
             break;
           }
           case ardiacore::linux_cast::Verb::kTerminate:
-            ardiacore::TerminateLinuxCastRoute(request->route);
+            ardia::desktop::TerminateDesktopCastRoute(request->route);
             break;
         }
         return Resolve(id, base::Value());
@@ -9067,7 +9068,7 @@ void StartLinuxHost() {
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::DecideTestGateAtStartup();
   ardiacore::AnnotateLinuxCrashVersion();
-  ardiacore::InstallLinuxCast(
+  ardia::desktop::InstallDesktopCastHost(
       base::BindRepeating([](content::WebContents* contents) {
         for (const auto& [id, host] : Hosts()) {
           if (host->BindingForContents(contents)) return true;
@@ -9094,7 +9095,8 @@ void StartLinuxHost() {
               .Set("name", ardiacore::linux_cast::kRoutesEvent)
               .Set("data", base::DictValue().Set("profile", *name).Set("routes", routes.Clone()))));
         }
-      }));
+      }),
+      base::BindRepeating(&ardiacore::MaybeRegisterTestMediaRouteProvider));
   ardiacore::InstallLinuxBackgroundFileDialogs();
   g_ardia_auto_picture_in_picture_off = true;
   g_ardia_linux_unhandled_key = [](content::WebContents* contents, const input::NativeWebKeyboardEvent& event) {
