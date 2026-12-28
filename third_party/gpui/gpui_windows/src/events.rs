@@ -970,7 +970,15 @@ impl WindowsWindowInner {
                 crate::window_frame::fit_maximized_client(handle, wparam, lparam, top_inset).0,
             );
         }
-        Some(crate::window_frame::keep_client_top(handle, wparam, lparam, 0).0)
+        Some(
+            crate::window_frame::keep_client_top(
+                handle,
+                wparam,
+                lparam,
+                crate::window_frame::visible_border(handle),
+            )
+            .0,
+        )
     }
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
