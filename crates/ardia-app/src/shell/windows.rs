@@ -1,7 +1,46 @@
+use gpui_platform::WindowsJumpListTask;
+
 use crate::shell::{
     AnyWindowHandle, App, AppCoordinator, Arc, Shell, ShellBackend, ShellMode, UtilityWindowKind,
     WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
 };
+
+const TASKS: [(&str, &str, &str); 2] = [
+    ("New Window", "Open a new window", "--new-window"),
+    (
+        "New Incognito Window",
+        "Open a window that keeps no history",
+        "--incognito",
+    ),
+];
+
+#[derive(Default)]
+pub(super) struct Taskbar {
+    introduced: bool,
+}
+
+fn offer_tasks() {
+    let started =
+        crate::counted::thread_under("ardia-jump-list", crate::counted::token(), move || {
+            let tasks = TASKS.map(|(title, description, arguments)| WindowsJumpListTask {
+                title: ardia_ui::i18n::tr(title).to_owned(),
+                description: ardia_ui::i18n::tr(description).to_owned(),
+                arguments: arguments.to_owned(),
+                icon: std::env::current_exe().ok(),
+            });
+            if let Err(problem) = gpui_platform::windows_set_jump_list_tasks(WINDOWS_APP_ID, &tasks)
+            {
+                log::warn!("the taskbar menu has no Ardia tasks: {problem:#}");
+            }
+        });
+    if let Err(problem) = started {
+        log::warn!("the taskbar menu thread didn't start: {problem}");
+    }
+}
+
+fn installed_instance(background: bool) -> bool {
+    !background && !crate::system_probe::is_login_item_isolated()
+}
 
 impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Exit", "exit");
@@ -27,4 +66,28 @@ impl ShellBackend for Shell {
     fn restore_minimized(_: &mut Window) {}
     fn activate_app(_: &mut App) {}
     fn dismiss_quit_question(_: u64) {}
+}
+
+impl Shell {
+    pub(super) fn sync_taskbar(&mut self) {
+        if !std::mem::replace(&mut self.menus.taskbar.introduced, true)
+            && installed_instance(self.coordinator.config().background)
+        {
+            offer_tasks();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_task_is_a_switch_a_launch_understands() {
+        use crate::launch_open::{LaunchWindow, launch_window_switch};
+        assert_eq!(
+            TASKS.map(|(_, _, switch)| launch_window_switch(&[switch])),
+            [Some(LaunchWindow::New), Some(LaunchWindow::Private)]
+        );
+    }
 }
