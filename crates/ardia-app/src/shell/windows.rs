@@ -42,7 +42,7 @@ impl ShellBackend for Shell {
     fn dismiss_quit_question(_: u64) {}
 }
 
-fn reconsider_pop_outs_with<V: 'static>(
+fn reconsider_pop_outs_with<V: gpui::Render + 'static>(
     window: WindowHandle<V>,
     app: Weak<AppCoordinator>,
     cx: &mut App,
