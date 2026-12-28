@@ -76,6 +76,11 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
                 item(state, Command::KeyboardShortcuts, "keyboard"),
                 item(state, Command::ReleaseNotes, "sparkles"),
                 item(state, Command::ReportProblem, "exclamationmark.triangle"),
+                MenuEntry::Separator,
+                MenuItem::new("about", "About Ardia")
+                    .symbol("info.circle")
+                    .msg(Msg::command("about"))
+                    .entry(),
             ],
         )
         .symbol("questionmark.circle"),
