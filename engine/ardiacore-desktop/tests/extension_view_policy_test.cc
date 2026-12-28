@@ -3,8 +3,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -118,9 +121,212 @@ void TestAnUnusableScaleNeverCountsAsAChange() {
   }
 }
 
+void TestACallIsOverOnceItsPopupLoadedAndTheAppTookIt() {
+  using ardia::desktop::PopupRequestIsOver;
+  for (bool drawn : {false, true}) {
+    for (bool taken : {false, true}) {
+      assert(!PopupRequestIsOver(false, drawn, taken));
+    }
+  }
+  assert(!PopupRequestIsOver(true, true, false));
+  assert(PopupRequestIsOver(true, true, true));
+  assert(PopupRequestIsOver(true, false, false));
+  assert(PopupRequestIsOver(true, false, true));
+}
+
+struct PopupCalls {
+  using Answer = std::function<void(bool)>;
+
+  int Call(const std::string& page, const void* browser, uint64_t window = 1) {
+    const size_t call = answers.size();
+    answers.emplace_back();
+    Answer answer = [this, call](bool shown) { answers[call].push_back(shown); };
+    Answer replaced;
+    const std::optional<int> request =
+        requests.Begin(page, browser, window, "alpha", answer, replaced);
+    assert(request || answer);
+    if (replaced) replaced(false);
+    return request.value_or(0);
+  }
+  void Finish(int request, bool shown) {
+    if (auto answer = requests.Finish(request)) (*answer)(shown);
+  }
+  void Move(const std::string& page, const void* browser, uint64_t window) {
+    Finish(requests.Move(page, browser, window), false);
+  }
+
+  void Close(const std::string& page) {
+    Finish(requests.RequestOf(page), false);
+  }
+
+  ardia::desktop::ExtensionPopupRequests<Answer> requests;
+  std::vector<std::vector<bool>> answers;
+};
+
+using Answers = std::vector<std::vector<bool>>;
+
+void TestTheSecondOfTwoCallsGetsThePopup() {
+  PopupCalls calls;
+  int browser = 0;
+  const int first = calls.Call("tab", &browser);
+  const int second = calls.Call("tab", &browser);
+  assert((calls.answers == Answers{{false}, {}}));
+  assert(!calls.requests.IsWaiting(first, &browser, 1, "alpha"));
+  assert(calls.requests.IsWaiting(second, &browser, 1, "alpha"));
+  calls.Finish(first, false);
+  calls.Finish(second, true);
+  assert((calls.answers == Answers{{false}, {true}}));
+}
+
+void TestOnlyTheRequestedViewAnswers() {
+  PopupCalls calls;
+  int browser = 0;
+  int other = 0;
+  const int request = calls.Call("tab", &browser);
+  assert(!calls.requests.IsWaiting(0, &browser, 1, "alpha"));
+  assert(!calls.requests.IsWaiting(request, &other, 1, "alpha"));
+  assert(!calls.requests.IsWaiting(request, &browser, 1, "bravo"));
+  calls.Finish(0, true);
+  assert((calls.answers == Answers{{}}));
+  assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+}
+
+void TestACallThatCannotBeAnsweredLeavesTheWaitingCallAlone() {
+  PopupCalls calls;
+  int browser = 0;
+  const int request = calls.Call("tab", &browser);
+  PopupCalls::Answer silent;
+  PopupCalls::Answer replaced;
+  assert(!calls.requests.Begin("tab", &browser, 1, "alpha", silent, replaced));
+  assert(!replaced);
+  assert((calls.answers == Answers{{}}));
+  assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+}
+
+void TestAPageOutsideArdiaLeavesTheWaitingCallAlone() {
+  PopupCalls calls;
+  int browser = 0;
+  int other = 0;
+  const int request = calls.Call("tab", &browser);
+  assert(calls.Call("", &other) == 0);
+  assert(calls.Call("moved out", &other, 0) == 0);
+  assert((calls.answers == Answers{{}, {}, {}}));
+  assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+}
+
+void TestATabPutIntoAWindowTheHostDoesNotKnowEndsTheCall() {
+  PopupCalls calls;
+  int browser = 0;
+  int popup_browser = 0;
+  const int request = calls.Call("tab", &browser);
+  calls.Move("tab", &browser, 1);
+  assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+  calls.Move("tab", &popup_browser, 0);
+  assert(calls.requests.current() == 0);
+  calls.Finish(request, true);
+  assert((calls.answers == Answers{{false}}));
+}
+
+void TestATabClosedWhileItsPopupLoadsEndsTheCall() {
+  PopupCalls calls;
+  int browser = 0;
+  const int request = calls.Call("tab", &browser);
+  calls.Close("another tab");
+  calls.Close("");
+  assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+  calls.Close("tab");
+  assert(!calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+  calls.Finish(request, true);
+  calls.Finish(request, false);
+  calls.Close("tab");
+  assert((calls.answers == Answers{{false}}));
+}
+
+void TestAnOpenViewIsAnsweredOnce() {
+  for (bool loads_first : {true, false}) {
+    PopupCalls calls;
+    int browser = 0;
+    const int request = calls.Call("tab", &browser);
+    assert(calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+    assert(calls.requests.current() == request);
+    calls.Finish(request, loads_first);
+    calls.Finish(request, !loads_first);
+    calls.Finish(request, false);
+    assert((calls.answers == Answers{{loads_first}}));
+    assert(calls.requests.current() == 0);
+    assert(!calls.requests.IsWaiting(request, &browser, 1, "alpha"));
+    calls.Finish(calls.requests.current(), false);
+    assert((calls.answers == Answers{{loads_first}}));
+  }
+}
+
+void TestAPageThatMovedToAnotherWindowCannotAnswer() {
+  struct Slot {
+    uint64_t parent;
+    std::string shown;
+  };
+  constexpr uint64_t kAsked = 1;
+  constexpr uint64_t kOther = 2;
+  Profile profile;
+  Browser browser{&profile};
+  std::map<Browser*, Slot> hosted{{&browser, {kAsked, "tab"}}};
+  const std::map<uint64_t, Browser*> actions;
+  PopupCalls calls;
+  const int request = calls.Call("tab", &browser, hosted.at(&browser).parent);
+  auto opens_in = [&](uint64_t window) {
+    Browser* found = ardia::desktop::ExtensionViewBrowser(
+        hosted, actions, window, &profile, "tab", &browser, true);
+    assert(found == &browser);
+    return calls.requests.IsWaiting(request, found, hosted.at(found).parent,
+                                    "alpha");
+  };
+  assert(opens_in(kAsked));
+  hosted.at(&browser).parent = kOther;
+  assert(!opens_in(kOther));
+  assert((calls.answers == Answers{{}}));
+  calls.Finish(request, false);
+  calls.Finish(request, true);
+  assert((calls.answers == Answers{{false}}));
+}
+
+void TestAnOpenPopupEndsWhenItsTabMovesToAnotherWindow() {
+  PopupCalls calls;
+  int browser = 0;
+  int target = 0;
+  const int first = calls.Call("tab", &browser);
+  assert(calls.requests.IsWaiting(first, &browser, 1, "alpha"));
+  calls.Move("tab", &target, 2);
+  calls.Finish(first, true);
+  assert((calls.answers == Answers{{false}}));
+
+  const int second = calls.Call("tab", &browser);
+  calls.Move("tab", &target, 1);
+  assert(calls.requests.browser() == &target);
+  assert(calls.requests.IsWaiting(second, &target, 1, "alpha"));
+  calls.Finish(second, true);
+  assert((calls.answers == Answers{{false}, {true}}));
+
+  calls.Call("tab", &browser);
+  const int other = calls.Call("other", &browser);
+  calls.Move("tab", &target, 2);
+  assert(calls.requests.IsWaiting(other, &browser, 1, "alpha"));
+  calls.Finish(other, true);
+  assert((calls.answers == Answers{{false}, {true}, {false}, {true}}));
+}
+
 }
 
 int main() {
+  TestTheSecondOfTwoCallsGetsThePopup();
+  TestOnlyTheRequestedViewAnswers();
+  TestACallThatCannotBeAnsweredLeavesTheWaitingCallAlone();
+  TestAPageOutsideArdiaLeavesTheWaitingCallAlone();
+  TestAPageThatMovedToAnotherWindowCannotAnswer();
+  TestAnOpenPopupEndsWhenItsTabMovesToAnotherWindow();
+  TestATabPutIntoAWindowTheHostDoesNotKnowEndsTheCall();
+  TestATabClosedWhileItsPopupLoadsEndsTheCall();
+  TestAnOpenViewIsAnsweredOnce();
+  TestACallIsOverOnceItsPopupLoadedAndTheAppTookIt();
   TestTheFirstSizeIsAlwaysReported();
   TestAnUnchangedSizeAndScaleStaysQuiet();
   TestTheSameSizeAtANewScaleIsReportedAgain();

@@ -614,3 +614,80 @@ fn a_cancelled_stuck_import_ends_at_once_and_never_touches_the_next_one() {
     assert_eq!(app.import_progress().unwrap(), second);
     assert!(Arc::ptr_eq(&app.store().snapshot().bookmarks, &before));
 }
+
+#[test]
+fn a_part_nobody_asked_for_never_counts_as_unanswered() {
+    let home = fixture("home");
+    let kinds = [
+        "bookmarks",
+        "history",
+        "favorites",
+        "tabs",
+        "pinnedTabs",
+        "archive",
+    ];
+    for (family, stuck, asked_by) in [
+        (
+            "arc",
+            "Profiles",
+            &["favorites", "tabs", "pinnedTabs", "archive"][..],
+        ),
+        (
+            "arc",
+            "Sidebar",
+            &["favorites", "tabs", "pinnedTabs", "archive"],
+        ),
+        ("dia", "Profiles", &["tabs", "pinnedTabs"]),
+        ("dia", "Tabs", &["tabs", "pinnedTabs"]),
+    ] {
+        for kind in kinds {
+            let mut cases = every_family(&home).into_iter();
+            let mut plan = cases.find(|case| case.name == family).unwrap().plan;
+            plan.kinds = vec![kind.into()];
+            let cancel = AtomicBool::new(false);
+            let looked = Arc::new(AtomicBool::new(false));
+            let seen = looked.clone();
+            let waits = Hand::waits(move |hand, title, read| {
+                if title == stuck {
+                    seen.store(true, Ordering::Release);
+                    return hand.never_answer();
+                }
+                read();
+            });
+            let patience = Patience::new(&cancel, waits, &|_| {});
+            let read = read_plan_patiently(&plan, Some(&home), None, &patience).unwrap();
+            let asked = asked_by.contains(&kind) && looked.load(Ordering::Acquire);
+            let case = format!("{family} {stuck} {kind} {:?}", read[0].notes);
+            let unanswered = |note: &String| note.contains("didn't answer in time");
+            assert_eq!(read[0].notes.iter().any(unanswered), asked, "{case}");
+            if family == "dia" && !asked_by.contains(&kind) {
+                assert!(!looked.load(Ordering::Acquire), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn dias_tabs_are_asked_for_only_when_picked_and_the_app_is_there() {
+    let home = fixture("home");
+    let mut plan = every_family(&home)
+        .into_iter()
+        .find(|case| case.name == "dia")
+        .unwrap()
+        .plan;
+    for kind in ["bookmarks", "history", "favorites", "tabs", "pinnedTabs"] {
+        plan.kinds = vec![kind.into()];
+        for present in [true, false] {
+            let asked = std::cell::Cell::new(false);
+            let reader = || {
+                asked.set(true);
+                None
+            };
+            let cancel = AtomicBool::new(false);
+            let read = read_plan_reading(&plan, Some(&home), &cancel, None, present, &reader);
+            let case = format!("{kind} {present} {:?}", read.unwrap()[0].notes);
+            let tabs = ["tabs", "pinnedTabs"].contains(&kind);
+            assert_eq!(asked.get(), tabs && present, "{case}");
+        }
+    }
+}

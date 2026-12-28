@@ -7,5 +7,5 @@ pub mod names;
 #[cfg(windows)]
 pub mod windows;
 
-pub use chromium::{migrate_chromium, ChromiumCounts, ChromiumReport, ChromiumStage};
+pub use chromium::{migrate_chromium, return_chromium, ChromiumCounts, ChromiumReport, ChromiumStage};
 pub use migrate::{migrate, Counts, Faults, Layout, Outcome, Report, Sealer, Stage, Vault};

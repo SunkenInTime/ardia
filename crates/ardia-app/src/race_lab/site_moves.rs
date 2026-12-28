@@ -43,7 +43,6 @@ struct WebKitOffered(#[allow(dead_code)] parking_lot::MutexGuard<'static, ()>);
 impl Drop for WebKitOffered {
     fn drop(&mut self) {
         set_offers_webkit(false);
-        crate::webkit::telemetry::set_allowed(false);
     }
 }
 
@@ -64,7 +63,6 @@ fn webkit_lab(settings: Value) -> (WebKitOffered, Lab) {
         patch,
         from_sync: false,
     });
-    crate::webkit::telemetry::set_allowed(true);
     lab.settle();
     (offered, lab)
 }

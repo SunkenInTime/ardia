@@ -226,8 +226,7 @@ impl AppCoordinator {
         if !attempt.from_system {
             return true;
         }
-        let engine_attempt = self.system_quit.lock().attempt().cloned();
-        engine_attempt.is_some_and(|engine_attempt| self.engine_quit_is_open(&engine_attempt))
+        self.newest_request_of_the_held_quit().is_some()
     }
 
     pub(crate) fn retire_quit_attempt(&self, id: u64) {
@@ -325,11 +324,12 @@ impl AppCoordinator {
         if !ended.from_system {
             return;
         }
+        let still_open = self.catch_up_with_repeats();
         let decided = self.system_quit.lock().app_decided(id, false);
         let Some(engine_attempt) = decided else {
             return;
         };
-        if !self.engine_quit_is_open(&engine_attempt) {
+        if !still_open {
             self.system_quit.lock().answer_refused();
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("a decline arrived after the engine had already ended that quit");
@@ -473,8 +473,9 @@ impl AppCoordinator {
         if events.engine_shutting_down() {
             self.engine_will_shut_down();
         }
-        let open = if self.saves_for_a_system_quit() {
-            self.newest_repeat_of_the_saved_quit()
+        let open = if self.system_quit_is_agreed() {
+            self.catch_up_with_repeats();
+            self.newest_request_of_the_held_quit()
         } else {
             self.engine_quit_open()
         };
@@ -491,24 +492,23 @@ impl AppCoordinator {
         crate::system_quit::EngineAttempt::from_arg(arg.as_deref())
     }
 
-    fn engine_quit_is_open(&self, attempt: &crate::system_quit::EngineAttempt) -> bool {
-        self.engine().is_none() || self.engine_quit_open().as_ref() == Some(attempt)
-    }
-
     pub(crate) fn terminate_requested(&self, attempt: Option<&str>) {
         let Some(attempt) = crate::system_quit::EngineAttempt::from_arg(attempt) else {
             return;
         };
-        if !self.engine_quit_is_open(&attempt) {
+        let Some(series) = self.open_series_of(&attempt) else {
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("a system quit request arrived after that quit had already ended");
             return;
-        }
-        if self.saves_for_a_system_quit() && self.newest_repeat_of_the_saved_quit().is_none() {
+        };
+        if self.system_quit_is_agreed() {
+            if self.catch_up_with_repeats() {
+                return;
+            }
             let ended = self.system_quit.lock().cancelled();
             self.apply_quit_end(ended);
         }
-        let step = self.system_quit.lock().requested(attempt.clone());
+        let step = self.system_quit.lock().requested(attempt.clone(), series);
         match step {
             crate::system_quit::OnRequest::Replay => {}
             crate::system_quit::OnRequest::AnswerYes => {

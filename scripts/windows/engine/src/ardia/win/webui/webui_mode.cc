@@ -104,8 +104,7 @@ bool WebUIShellRequested(const base::CommandLine& command_line) {
   const bool headless = command_line.HasSwitch(kHeadlessSwitch);
   return WebUIShellSelected(
       command_line.GetSwitchValueNative(kProcessTypeSwitch), shell, headless,
-      shell != kWebUIShell && shell != kReactNativeShell && !headless &&
-          install_static::ReactNativeAppLibraryBesideExe());
+      install_static::ReactNativeAppLibraryBesideExe());
 }
 
 std::wstring WebUIAppDataDirectory(const std::wstring& ardia_data_dir,

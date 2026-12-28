@@ -635,6 +635,50 @@ mod tests {
     }
 
     #[test]
+    fn blank_group_members_stay_in_the_sidebar_and_strip_across_new_tab_modes() {
+        use crate::sidebar::strip_layout::{Entry as StripEntry, strip_entries};
+
+        for pinned in [false, true] {
+            let mut world = World::new();
+            let window = world.window("https://a.example");
+            let blank = tab(&mut world, &window, "");
+            let group = world
+                .act(Action::GroupTabs {
+                    tabs: vec![blank.clone()],
+                    name: String::new(),
+                    pinned,
+                })
+                .group
+                .expect("a group");
+            let child = world
+                .act(Action::NewNestedGroup {
+                    parent: group.clone(),
+                })
+                .tab
+                .expect("a nested tab");
+            for (mode, minimal) in [("page", false), ("commandBar", false), ("page", true)] {
+                world.act(Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabOpens", mode)
+                        .set("minimalismMode", minimal),
+                    from_sync: false,
+                });
+                let rows = shared_sections(&world.state, window.as_str());
+                let entries = if pinned { &rows.pinned } else { &rows.unpinned };
+                let strip = strip_entries(&world.state, window.as_str());
+                for tab in [&blank, &child] {
+                    assert!(entries.iter().any(|entry| matches!(entry,
+                        Entry::Group { group: g, .. } if g.id == group && entry.tab_ids().contains(tab)
+                    )));
+                    assert!(strip.iter().any(|entry| matches!(entry,
+                        StripEntry::Group { id, members, .. } if id == &group && members.iter().any(|m| m.holds(tab))
+                    )));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_blank_tab_a_page_opened_stays_listed_when_new_tab_opens_the_bar() {
         let mut world = World::new();
         let window = world.window("https://docs.example");

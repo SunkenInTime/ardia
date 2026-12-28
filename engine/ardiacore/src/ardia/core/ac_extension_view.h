@@ -18,7 +18,8 @@ enum class ExtensionViewKind { kPopup, kSidePanel };
 
 content::WebContents* OpenExtensionView(Browser* browser,
                                         const GURL& url,
-                                        ExtensionViewKind kind);
+                                        ExtensionViewKind kind,
+                                        int request);
 
 bool CloseExtensionView(content::WebContents* contents);
 

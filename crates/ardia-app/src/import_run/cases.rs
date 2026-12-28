@@ -536,6 +536,7 @@ fn history_counts_each_new_page_once_and_skips_pages_already_in_history() {
             visits: 1,
             last_visit: 1,
             visit_times: Vec::new(),
+            earlier_visit: None,
         }],
     });
     let mut read = history_rows(3);
@@ -855,6 +856,7 @@ fn reimporting_arcs_archive_with_fractional_times_adds_nothing_new() {
         spaces: &spaces,
         named: &named,
         fallback: target,
+        picked: None,
     };
     assert_eq!(app.import_arc_archive(&archive, &homes).tabs, 1);
     let again = app.import_arc_archive(&archive, &homes);

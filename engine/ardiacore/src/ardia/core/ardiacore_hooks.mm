@@ -189,9 +189,10 @@ bool HostExtensionSidePanel(content::WebContents* contents,
 }
 
 bool HostExtensionActionPopup(content::WebContents* contents,
-                              const std::string& extension_id) {
+                              const std::string& extension_id,
+                              int request) {
   return [g_delegate engine:g_engine
-       extensionActionPopup:@{@"extensionId" : NS(extension_id)}
+       extensionActionPopup:@{@"extensionId" : NS(extension_id), @"request" : @(request)}
                         tab:TabBridge::GetOrCreate(contents)->tab()];
 }
 

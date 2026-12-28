@@ -15,10 +15,10 @@ use objc2::{
 )]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSDragOperation, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
+    NSDragOperation, NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
     NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSView,
 };
-use objc2_foundation::{NSArray, NSPoint, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSPoint, NSString, NSURL};
 use std::{
     cell::{OnceCell, RefCell},
     path::PathBuf,
@@ -59,16 +59,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
             paths.into_iter().collect(),
         )));
     }
-    let items = ExternalItems {
-        paths: Vec::new(),
-        urls: web_urls
-            .into_iter()
-            .map(|url| url.trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .collect(),
-        text: text.filter(|text| !text.is_empty()),
-    };
-    (!items.is_empty()).then_some(DroppedPayload::Items(items))
+    ExternalItems::from_drag(web_urls, text).map(DroppedPayload::Items)
 }
 
 pub(super) fn dragged_types() -> Retained<NSArray<NSString>> {
@@ -143,18 +134,21 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             }
         }
     }
+    let mut address_bytes = 0;
     let items: *mut NSArray<AnyObject> = unsafe { msg_send![pasteboard, pasteboardItems] };
     if let Some(items) = unsafe { items.as_ref() } {
         for item in items.iter() {
             let item: &AnyObject = &item;
             for kind in unsafe { [NSPasteboardTypeFileURL, NSPasteboardTypeURL] } {
-                let string: *mut NSString = unsafe { msg_send![item, stringForType: kind] };
-                let Some(string) = (unsafe { string.as_ref() }) else {
+                let is_url = kind == unsafe { NSPasteboardTypeURL };
+                let already = if is_url { address_bytes } else { 0 };
+                let Some(string) = string_that_fits(item, kind, already) else {
                     continue;
                 };
-                match file_path_of_url(string) {
+                match file_path_of_url(&string) {
                     Some(path) => contents.file_urls.push(path),
-                    None if kind == unsafe { NSPasteboardTypeURL } => {
+                    None if is_url => {
+                        address_bytes += string.len();
                         contents.web_urls.push(string.to_string())
                     }
                     None => {}
@@ -163,9 +157,21 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             }
         }
     }
-    contents.text =
-        unsafe { pasteboard.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    let text = string_that_fits(pasteboard, unsafe { NSPasteboardTypeString }, 0);
+    contents.text = text.map(|text| text.to_string());
     contents
+}
+
+fn string_that_fits(
+    source: &AnyObject,
+    kind: &NSPasteboardType,
+    already: usize,
+) -> Option<Retained<NSString>> {
+    let data: Option<Retained<NSData>> = unsafe { msg_send![source, dataForType: kind] };
+    if data.is_some_and(|data| !ExternalItems::fits(already + data.length())) {
+        return None;
+    }
+    unsafe { msg_send![source, stringForType: kind] }
 }
 
 fn file_path_of_url(string: &NSString) -> Option<PathBuf> {
@@ -736,6 +742,49 @@ mod tests {
         let delegate = promise_delegate();
         assert_eq!(read(&[promised_file("public.png", &delegate)]), None);
         assert_eq!(read(&[image("public.png")]), None);
+    }
+
+    #[test]
+    fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
+        let page = "https://example.com/";
+        let most = "a".repeat(ExternalItems::MAX_BYTES);
+        let too_long = format!("{most}a");
+        let half = format!("{page}{}", "b".repeat(ExternalItems::MAX_BYTES / 2));
+        for (case, as_expected) in [
+            (
+                "the most that fits",
+                read(&[url(page), string(&most)]) == items(&[page], Some(&most)),
+            ),
+            (
+                "a link beside it",
+                read(&[url(page), string(&too_long)]) == items(&[page], None),
+            ),
+            ("alone", read(&[string(&too_long)]).is_none()),
+            (
+                "a file beside it",
+                read(&[file_url("/tmp/a.txt"), string(&too_long)]) == paths(&["/tmp/a.txt"]),
+            ),
+            (
+                "long addresses together",
+                read(&[url(&half), url(&half), url(page)]) == items(&[&half, page], None),
+            ),
+            (
+                "text beside long addresses",
+                read(&[url(&half), url(&half), string("Example")])
+                    == items(&[&half], Some("Example")),
+            ),
+            (
+                "a file beside long addresses",
+                read(&[url(&half), url(&half), file_url("/tmp/a.txt")]) == paths(&["/tmp/a.txt"]),
+            ),
+            (
+                "text beside links that all fit",
+                read(&[url(&half), url(page), string("Example")])
+                    == items(&[&half, page], Some("Example")),
+            ),
+        ] {
+            assert!(as_expected, "{case}");
+        }
     }
 
     #[test]

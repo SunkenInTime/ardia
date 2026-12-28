@@ -442,6 +442,17 @@ fn a_key_that_is_not_one_ed25519_public_key_verifies_nothing() {
 }
 
 #[cfg(unix)]
+fn make_fifo(path: impl AsRef<Path>) {
+    let name = std::ffi::CString::new(path.as_ref().as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn links_folders_and_fifos_are_never_read() {
     let release = Release::new();
@@ -473,7 +484,7 @@ fn links_folders_and_fifos_are_never_read() {
     );
     fs::remove_file(release.path("Ardia-0.2.48-linux-x64.deb")).unwrap();
     let fifo = release.path("Ardia-0.2.48-linux-x64.deb");
-    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    make_fifo(&fifo);
     expect(
         release.check("package", "0.2.48", "0.2.47", "deb"),
         "failed missing",
@@ -482,7 +493,7 @@ fn links_folders_and_fifos_are_never_read() {
     );
     let signature = release.path("signature");
     fs::remove_file(&signature).unwrap();
-    assert!(Command::new("mkfifo").arg(&signature).status().unwrap().success());
+    make_fifo(&signature);
     expect(
         release.check("manifest", "0.2.48", "0.2.47", "deb"),
         "failed missing",

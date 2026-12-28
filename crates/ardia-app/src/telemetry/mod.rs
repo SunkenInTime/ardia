@@ -113,7 +113,6 @@ pub fn start(data_dir: &Path, scratch: bool, has_saved_session: bool) {
         counts::count("engine_unsupported_ops");
     });
     ardia_telemetry::consent::on_period_change(|| {
-        crate::webkit::telemetry::set_allowed(crate::counted::current_period().is_some());
         share_native_consent();
         ardia_profile::notify_consent_change();
     });
@@ -135,7 +134,6 @@ pub fn start(data_dir: &Path, scratch: bool, has_saved_session: bool) {
         crate::cli::current_app_version(),
         crate::telemetry_events::freeze_context,
     );
-    crate::webkit::telemetry::set_allowed(crate::counted::current_period().is_some());
     share_native_consent();
     ardia_telemetry::crash::install_panic_hook();
     if let Some(client) = ardia_telemetry::client() {

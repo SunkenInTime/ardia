@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -165,6 +166,66 @@ inline std::optional<std::string_view> MediaSessionActionName(
   return std::nullopt;
 }
 
+template <typename Id>
+class DesktopPlayerVolumes {
+ public:
+  void Note(const Id& id, double volume) {
+    if (std::isfinite(volume)) {
+      players_[id].volume =
+          std::round(std::clamp(volume, 0.0, 1.0) * 100.0) / 100.0;
+    }
+  }
+
+  void Start(const Id& id, bool has_audio) {
+    Player& player = players_[id];
+    player.playing = true;
+    player.has_audio = has_audio;
+    player.started = ++starts_;
+  }
+
+  void SetHasAudio(const Id& id, bool has_audio) {
+    if (const auto it = players_.find(id); it != players_.end()) {
+      it->second.has_audio = has_audio;
+    }
+  }
+
+  void Stop(const Id& id) {
+    if (const auto it = players_.find(id); it != players_.end()) {
+      it->second.playing = false;
+    }
+  }
+
+  void Forget(const Id& id) { players_.erase(id); }
+
+  std::optional<double> Heard() const {
+    const Player* heard = nullptr;
+    for (const auto& [id, player] : players_) {
+      if (player.started && player.has_audio &&
+          (!heard || Rank(player) > Rank(*heard))) {
+        heard = &player;
+      }
+    }
+    return heard ? heard->volume : std::nullopt;
+  }
+
+ private:
+  struct Player {
+    std::optional<double> volume;
+    bool playing = false;
+    bool has_audio = false;
+    uint64_t started = 0;
+  };
+
+  static auto Rank(const Player& player) {
+    return std::tuple(player.playing,
+                      player.playing && player.volume.value_or(0) > 0,
+                      player.started);
+  }
+
+  std::map<Id, Player> players_;
+  uint64_t starts_ = 0;
+};
+
 struct DesktopMediaSessionSample {
   bool active = false;
   bool playing = false;
@@ -176,6 +237,7 @@ struct DesktopMediaSessionSample {
   std::optional<std::string> artwork;
   std::optional<double> position;
   std::optional<double> duration;
+  std::optional<double> volume;
   double playback_rate = 1.0;
   double now_ms = 0.0;
   std::vector<DesktopMediaSessionAction> actions;
@@ -189,6 +251,7 @@ struct DesktopNowPlaying {
   std::string playback_state;
   double position = 0.0;
   std::optional<double> duration;
+  std::optional<double> volume;
   double playback_rate = 1.0;
   double timestamp = 0.0;
   bool has_video = false;
@@ -223,6 +286,7 @@ inline std::optional<DesktopNowPlaying> BuildDesktopNowPlaying(
       std::isfinite(sample.playback_rate) ? sample.playback_rate : 1.0;
   state.timestamp = std::isfinite(sample.now_ms) ? sample.now_ms : 0.0;
   state.has_video = sample.has_video;
+  state.volume = sample.volume;
   for (const DesktopMediaSessionAction action : sample.actions) {
     if (state.actions.size() >= kMaxActions) {
       break;

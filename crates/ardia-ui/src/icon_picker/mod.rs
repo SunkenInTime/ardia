@@ -1,7 +1,7 @@
 pub mod emoji;
 pub mod symbols;
 
-use crate::primitives::tokens::typography::TextRole;
+use crate::primitives::{a11y::Accessible, tokens::typography::TextRole};
 use std::sync::Arc;
 
 use ardia_theme::tokens::{icon_button, radius, space};
@@ -480,7 +480,7 @@ impl IconPickerView {
             selected,
             (hover, hover),
         )
-        .aria_selected(selected)
+        .a11y_toggled(selected)
         .tooltip(tooltip(SharedString::from(item.label.clone()), &p))
         .on_click(
             cx.listener(move |_, _, _, cx| cx.emit(IconPickerEvent::Choose(Some(chosen.clone())))),
@@ -684,7 +684,7 @@ impl Render for IconPickerView {
                             active,
                             &p,
                         )
-                        .aria_selected(active)
+                        .a11y_tab(crate::i18n::t(title), active)
                         .tooltip(tooltip(SharedString::new_static(title), &p))
                         .on_click(cx.listener(move |view, _, _, cx| view.set_tab(tab, cx)))
                         .child(symbol(

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "content/browser/renderer_host/ardia_live_connection.cc"
 #include "ardia/core/ac_discard_veto.mm"
 
 namespace performance_manager::policies {
@@ -51,15 +52,12 @@ struct Tab {
     page.main_frames.push_back(&main);
     main.children.push_back(&nested);
     download.web_contents = &contents;
-    performance_manager::PerformanceManager::available = true;
-    performance_manager::PerformanceManager::contents = &contents;
-    performance_manager::PerformanceManager::page = &page;
     ardiacore::InstallDiscardVeto();
   }
 
   ~Tab() { ardiacore::SetCliHeldTabs({}); }
 
-  Vetoes Keeps() { return ardiacore::DiscardVetoesFor(&contents); }
+  Vetoes Keeps() { return ardiacore::DiscardVetoesFor(&contents, &page); }
   bool AskedByChrome() { return performance_manager::policies::g_ardia_keeps_page(&page); }
   bool AskedByMemorySaver() { return performance_manager::policies::g_ardia_memory_saver_keeps_page(&page); }
 
@@ -99,6 +97,54 @@ void AHandlerOnAPageNobodyTouchedKeepsNothing() {
   CHECK(ardiacore::g_rearms == rearms);
 }
 
+void LiveWorkKeepsTheTabUntilItEnds() {
+  current_case = "only the handler requires prior use";
+  using Feature = content::RenderFrameHost::Feature;
+  Tab tab;
+  for (auto* frame : {&tab.contents.main_frame, &tab.subframe}) {
+    for (Feature feature : {Feature::kWebSocket, Feature::kWebSocketSticky,
+                            Feature::kWebTransport, Feature::kWebTransportSticky,
+                            Feature::kOutstandingNetworkRequestDirectSocket}) {
+      for (unsigned mask = 0; mask < 128; ++mask) {
+        tab.LeavePage();
+        tab.nested.had_user_activation = mask & 32;
+        if (mask & 64) {
+          tab.HoldForCli();
+          ardiacore::SetCliHeldTabs({});
+        }
+        frame->before_unload = mask & 1;
+        tab.page.uses_web_rtc = mask & 2;
+        frame->features.values = {Feature::kWebRTCSticky};
+        if (mask & 4) {
+          frame->features.values.push_back(feature);
+        }
+        tab.page.web_lock = mask & 8;
+        tab.page.indexed_db_lock = mask & 16;
+        Vetoes expected;
+        if (frame->before_unload && (mask & (32 | 64))) {
+          expected.push_back(DiscardVeto::kBeforeUnload);
+        }
+        for (auto [bit, code] : {std::pair{2, 104}, {4, 106}, {8, 107}, {16, 108}}) {
+          if (mask & bit) {
+            expected.push_back(static_cast<DiscardVeto>(code));
+          }
+        }
+        CHECK(tab.Keeps() == expected);
+        CHECK(tab.AskedByChrome() == !expected.empty());
+        CHECK(tab.AskedByMemorySaver() == !expected.empty());
+      }
+      frame->live = false;
+      tab.page.uses_web_rtc = tab.page.web_lock = tab.page.indexed_db_lock = false;
+      CHECK(tab.Keeps().empty());
+      frame->live = true;
+      frame->before_unload = false;
+      frame->features.values.clear();
+      CHECK(!tab.AskedByChrome());
+      CHECK(!tab.AskedByMemorySaver());
+    }
+  }
+}
+
 void AHandlerOnAPageThePersonUsedKeepsIt() {
   current_case = "a handler on a page that had a user activation keeps it as 101, for Chrome and for Memory Saver";
   Tab tab;
@@ -135,21 +181,30 @@ void AHandlerInAFrameThatIsNotLiveKeepsNothing() {
   CHECK(tab.Keeps().empty());
 }
 
-void APageWhoseActivationCannotBeReadStaysKept() {
-  current_case = "a handler on a page whose activation cannot be read stays kept";
-  Tab no_graph;
-  no_graph.contents.main_frame.before_unload = true;
-  performance_manager::PerformanceManager::available = false;
-  CHECK((no_graph.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
+void FrameVetoesSurviveMissingGraphData() {
+  current_case = "live frames still report their own vetoes without graph data";
+  Tab tab;
+  tab.contents.main_frame.before_unload = true;
+  tab.subframe.features.values = {content::RenderFrameHost::Feature::kWebSocket};
+  CHECK((ardiacore::DiscardVetoesFor(&tab.contents, nullptr) ==
+         Vetoes{DiscardVeto::kBeforeUnload, DiscardVeto::kLiveConnection}));
+  {
+    ardiacore::ScopedDiscardVetoBypass bypass;
+    CHECK(!tab.AskedByChrome());
+    CHECK(!tab.AskedByMemorySaver());
+  }
+  CHECK(tab.AskedByChrome());
+}
 
-  Tab no_page;
-  no_page.contents.main_frame.before_unload = true;
-  performance_manager::PerformanceManager::page = nullptr;
-  CHECK((no_page.Keeps() == Vetoes{DiscardVeto::kBeforeUnload}));
-
-  Tab no_handler;
-  performance_manager::PerformanceManager::page = nullptr;
-  CHECK(no_handler.Keeps().empty());
+void TheSharedConnectionCheckStillIncludesWebRTCByDefault() {
+  current_case = "freeze and the other desktop hosts keep their original WebRTC coverage";
+  using Feature = content::RenderFrameHost::Feature;
+  Tab tab;
+  for (auto feature : {Feature::kWebRTC, Feature::kWebRTCSticky}) {
+    tab.subframe.features.values = {feature};
+    CHECK(content::ArdiaFrameHasLiveConnection(&tab.subframe));
+    CHECK(tab.Keeps().empty());
+  }
 }
 
 void TheOtherKeepsDoNotDependOnUserActivation() {
@@ -265,10 +320,12 @@ void ADownloadThatEndedOrBelongsToAnotherTabKeepsNothing() {
 int main() {
   APageWithNoHandlerIsNeverKeptByTheHandlerVeto();
   AHandlerOnAPageNobodyTouchedKeepsNothing();
+  LiveWorkKeepsTheTabUntilItEnds();
   AHandlerOnAPageThePersonUsedKeepsIt();
   AnyFrameOfThePageCanHoldTheHandlerOrTheActivation();
   AHandlerInAFrameThatIsNotLiveKeepsNothing();
-  APageWhoseActivationCannotBeReadStaysKept();
+  FrameVetoesSurviveMissingGraphData();
+  TheSharedConnectionCheckStillIncludesWebRTCByDefault();
   TheOtherKeepsDoNotDependOnUserActivation();
   APageTheCliHeldCountsAsUsedAfterTheHoldRanOut();
   APageTheCliReleasedCountsAsUsed();

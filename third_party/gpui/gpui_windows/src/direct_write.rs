@@ -22,6 +22,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+use crate::fast::font_faces::{FontFaceIds, identity};
 use crate::fast::text_format_cache::{self, TextFormatCache};
 use crate::*;
 use gpui::*;
@@ -65,7 +66,7 @@ pub(crate) struct DirectWriteState {
     pub(crate) custom_font_collection: IDWriteFontCollection1,
     pub(crate) fonts: Vec<Arc<FontInfo>>,
     font_to_font_id: HashMap<Font, FontId>,
-    font_info_cache: HashMap<usize, FontId>,
+    font_face_ids: FontFaceIds,
     pub(crate) text_formats: TextFormatCache,
 }
 
@@ -116,10 +117,14 @@ impl DirectWriteTextSystem {
                 custom_font_collection,
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
-                font_info_cache: HashMap::default(),
+                font_face_ids: FontFaceIds::default(),
                 text_formats: TextFormatCache::default(),
             }),
         })
+    }
+
+    fn font(&self, font_id: FontId) -> Arc<FontInfo> {
+        self.state.read().fonts[font_id.0].clone()
     }
 }
 
@@ -129,7 +134,17 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn all_font_names(&self) -> Vec<String> {
-        self.state.read().all_font_names(&self.components)
+        let (system, custom) = {
+            let state = self.state.read();
+            (
+                state.system_font_collection.clone(),
+                state.custom_font_collection.clone(),
+            )
+        };
+        let locale = &self.components.locale;
+        let mut result = get_font_names_from_collection(&system, locale);
+        result.extend(get_font_names_from_collection(&custom, locale));
+        result
     }
 
     fn font_id(&self, font: &Font) -> Result<FontId> {
@@ -144,27 +159,27 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn font_metrics(&self, font_id: FontId) -> FontMetrics {
-        self.state.read().font_metrics(font_id)
+        self.font(font_id).font_metrics()
     }
 
     fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
-        self.state.read().get_typographic_bounds(font_id, glyph_id)
+        self.font(font_id).get_typographic_bounds(glyph_id)
     }
 
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> anyhow::Result<Size<f32>> {
-        self.state.read().get_advance(font_id, glyph_id)
+        self.font(font_id).get_advance(glyph_id)
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
-        self.state.read().glyph_for_char(font_id, ch)
+        self.font(font_id).glyph_for_char(ch)
     }
 
     fn glyph_raster_bounds(
         &self,
         params: &RenderGlyphParams,
     ) -> anyhow::Result<Bounds<DevicePixels>> {
-        let font = self.state.read().fonts[params.font_id.0].clone();
-        font.raster_bounds(&self.components, params)
+        self.font(params.font_id)
+            .raster_bounds(&self.components, params)
     }
 
     fn rasterize_glyph(
@@ -172,8 +187,8 @@ impl PlatformTextSystem for DirectWriteTextSystem {
         params: &RenderGlyphParams,
         raster_bounds: Bounds<DevicePixels>,
     ) -> anyhow::Result<(Size<DevicePixels>, Vec<u8>)> {
-        let font = self.state.read().fonts[params.font_id.0].clone();
-        font.rasterize_glyph(&self.components, params, raster_bounds)
+        self.font(params.font_id)
+            .rasterize_glyph(&self.components, params, raster_bounds)
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
@@ -214,9 +229,10 @@ impl DirectWriteState {
                 .or_else(|| crate::fast::font_fallback::font_info(this, components, font))?;
 
             let font_id = FontId(this.fonts.len());
-            let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();
-            this.fonts.push(Arc::new(info));
-            this.font_info_cache.insert(font_face_key, font_id);
+            let info = Arc::new(info);
+            this.fonts.push(info.clone());
+            this.font_face_ids
+                .insert(&info.font_face, font_id, &this.fonts);
             Some(font_id)
         };
 
@@ -590,12 +606,11 @@ impl DirectWriteTextSystem {
     }
 }
 
-impl DirectWriteState {
-    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+impl FontInfo {
+    fn font_metrics(&self) -> FontMetrics {
         unsafe {
-            let font_info = &self.fonts[font_id.0];
             let mut metrics = std::mem::zeroed();
-            font_info.font_face.GetMetrics(&mut metrics);
+            self.font_face.GetMetrics(&mut metrics);
 
             FontMetrics {
                 units_per_em: metrics.Base.designUnitsPerEm as _,
@@ -620,21 +635,17 @@ impl DirectWriteState {
         }
     }
 
-    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
-        let font_info = &self.fonts[font_id.0];
+    fn glyph_for_char(&self, ch: char) -> Option<GlyphId> {
         let codepoints = ch as u32;
         let mut glyph_indices = 0u16;
         unsafe {
-            font_info
-                .font_face
+            self.font_face
                 .GetGlyphIndices(&raw const codepoints, 1, &raw mut glyph_indices)
                 .log_err()
         }
         .map(|_| GlyphId(glyph_indices as u32))
     }
-}
 
-impl FontInfo {
     fn with_glyph_run<R>(
         &self,
         params: &RenderGlyphParams,
@@ -952,12 +963,10 @@ impl FontInfo {
         }
         Ok(bitmap.into_straight_bgra())
     }
-}
 
-impl DirectWriteState {
-    fn get_typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+    fn get_typographic_bounds(&self, glyph_id: GlyphId) -> Result<Bounds<f32>> {
         unsafe {
-            let font = &self.fonts[font_id.0].font_face;
+            let font = &self.font_face;
             let glyph_indices = [glyph_id.0 as u16];
             let mut metrics = [DWRITE_GLYPH_METRICS::default()];
             font.GetDesignGlyphMetrics(glyph_indices.as_ptr(), 1, metrics.as_mut_ptr(), false)?;
@@ -988,9 +997,9 @@ impl DirectWriteState {
         }
     }
 
-    fn get_advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+    fn get_advance(&self, glyph_id: GlyphId) -> Result<Size<f32>> {
         unsafe {
-            let font = &self.fonts[font_id.0].font_face;
+            let font = &self.font_face;
             let glyph_indices = [glyph_id.0 as u16];
             let mut metrics = [DWRITE_GLYPH_METRICS::default()];
             font.GetDesignGlyphMetrics(glyph_indices.as_ptr(), 1, metrics.as_mut_ptr(), false)?;
@@ -1002,16 +1011,6 @@ impl DirectWriteState {
                 height: 0.0,
             })
         }
-    }
-
-    fn all_font_names(&self, components: &DirectWriteComponents) -> Vec<String> {
-        let mut result =
-            get_font_names_from_collection(&self.system_font_collection, &components.locale);
-        result.extend(get_font_names_from_collection(
-            &self.custom_font_collection,
-            &components.locale,
-        ));
-        result
     }
 }
 
@@ -1344,27 +1343,26 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             ));
         };
 
-        let font_face_key = font_face.cast::<IUnknown>().unwrap().as_raw().addr();
         let text_system = context.text_system;
+        let font_face_identity = identity(font_face);
         let cached = text_system
             .state
             .read()
-            .font_info_cache
-            .get(&font_face_key)
-            .copied();
+            .font_face_ids
+            .get(font_face_identity);
         let font_id = cached.map_or_else(
             || {
                 *context.used_write = true;
                 let font = font_face_to_font(font_face, &self.locale)
                     .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
-                let mut state = text_system.state.write();
+                let state = &mut *text_system.state.write();
                 let font_id = match state.font_to_font_id.get(&font) {
                     Some(&font_id) => font_id,
                     None => state
                         .select_and_cache_font(&text_system.components, &font)
                         .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
                 };
-                state.font_info_cache.insert(font_face_key, font_id);
+                state.font_face_ids.insert(font_face, font_id, &state.fonts);
                 windows::core::Result::Ok(font_id)
             },
             Ok,
@@ -1826,6 +1824,9 @@ pub(crate) fn glyphless_layout(text: &str, font_size: Pixels) -> LineLayout {
 fn is_line_separator(character: char) -> bool {
     matches!(character, '\u{2028}' | '\u{2029}')
 }
+
+#[cfg(test)]
+mod face_tests;
 
 #[cfg(test)]
 mod tests {

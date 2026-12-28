@@ -1203,7 +1203,7 @@ fn action_tile(
     key: &'static str,
     glyph: Icon,
     label: &'static str,
-    active: bool,
+    on: Option<bool>,
     msgs: Vec<Msg>,
 ) -> AnyElement {
     let emit: Emit = c.emit.clone();
@@ -1214,7 +1214,7 @@ fn action_tile(
         .child(
             chrome_action_face(c, key, label)
                 .icon(glyph)
-                .selected(active)
+                .when_some(on, |tile, on| tile.selected(on))
                 .selector(format!("hover-card-{key}"))
                 .on_click(move |_, window, cx| {
                     crate::press_telemetry::note_hover_card_press(key == "reset");
@@ -1261,7 +1261,7 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
         "pin",
         if pinned { Icon::PinSlash } else { Icon::Pin },
         if pinned { "Unpin" } else { "Pin" },
-        false,
+        None,
         vec![Msg::Store(ardia_state::Action::SetPin {
             tab: tab.id.clone(),
             pin: if pinned {
@@ -1294,7 +1294,7 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
                 Icon::Bookmark
             },
             "Bookmark",
-            existing.is_some(),
+            Some(existing.is_some()),
             vec![msg],
         ));
     }
@@ -1304,7 +1304,7 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
             "split",
             Icon::Split,
             "Split",
-            false,
+            None,
             vec![Msg::Store(ardia_state::Action::SplitBeside {
                 tab: tab.id.clone(),
                 side: ardia_state::splits::SplitSide::Right,
@@ -1325,7 +1325,7 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
             "reset",
             Icon::Undo,
             "Reset",
-            false,
+            None,
             vec![Msg::Store(ardia_state::Action::ReturnToPinnedUrl {
                 tab: tab.id.clone(),
             })],

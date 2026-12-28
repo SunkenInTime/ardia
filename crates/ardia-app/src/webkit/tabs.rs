@@ -468,7 +468,6 @@ impl AppCoordinator {
             super::content_rules::start(self.config().data_dir.as_deref(), None);
             self.install_webkit_services();
             self.load_webkit_policies();
-            super::telemetry::set_allowed(ardia_ui::UiHost::sharing(self));
         }
         let live: Vec<TabId> = state
             .tabs

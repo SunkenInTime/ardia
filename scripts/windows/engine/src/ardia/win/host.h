@@ -180,6 +180,7 @@ class Host : public TabStripModelObserver,
       std::string source,
       GURL url,
       ardia::desktop::DesktopExtensionViewKind kind,
+      int popup_request,
       HWND parent,
       ValueReply reply,
       Profile* profile);
@@ -253,6 +254,7 @@ class Host : public TabStripModelObserver,
   std::map<HWND, uint64_t> attach_generation_;
   uint64_t next_attach_generation_ = 0;
   std::set<HWND> automation_parents_;
+  std::set<HWND> internal_parents_;
   std::map<HWND, std::string> keyboard_wanted_;
   std::map<HWND, std::string> front_pages_;
   HWND users_parent_ = nullptr;

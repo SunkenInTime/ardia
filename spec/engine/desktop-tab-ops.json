@@ -291,6 +291,29 @@
         "windows": "supported"
       }
     },
+    "endSilentPage": {
+      "rustSource": "TabCommand::EndSilentPage",
+      "wireOp": "endSilentPage",
+      "desktop": {
+        "verb": "tab.op",
+        "wireOp": "endSilentPage",
+        "payloadKeys": [
+          "document"
+        ]
+      },
+      "macos": {
+        "dispatch": "TabOps",
+        "wireOp": "endSilentPage",
+        "payloadKeys": [
+          "document"
+        ]
+      },
+      "platforms": {
+        "macos": "supported",
+        "linux": "tracked",
+        "windows": "tracked"
+      }
+    },
     "enterPip": {
       "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:enter_pip",
       "wireOp": "enterPip",

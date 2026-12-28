@@ -22,7 +22,10 @@ usage="usage: gpui-smoke.sh <dist> <version>
   GPUI_SMOKE_PLAN=1 runs the identity and channel checks and prints each update, delta and carry-over check as a
   PLAN line naming the builds it would run on, without running them.
   GPUI_SMOKE_SCOPE=carryover checks migration from the signed notarize.zip before stapling.
-  GPUI_SMOKE_SCOPE=updates checks the final appcast, zip and deltas. The default runs both.
+  GPUI_SMOKE_SCOPE=carryover-gpui runs the half of carryover that starts from the GPUI build it replaces, and never
+  downloads the React Native stable; GPUI_SMOKE_SCOPE=carryover-rn runs the half that starts from a React Native
+  build. Together they run every check of carryover, on two machines at once; both check the identity.
+  GPUI_SMOKE_SCOPE=updates checks the final appcast, zip and deltas. The default runs carryover and updates.
   Test copies only, in a fake home; never the real data or /Applications/Ardia.app."
 signed_update_must_pass=0
 dist="${1:?$usage}"
@@ -60,7 +63,7 @@ zip="$dist/Ardia-$version.zip"
 feed="$dist/appcast.xml"
 scope="${GPUI_SMOKE_SCOPE:-all}"
 case "$scope" in
-  carryover) [ -f "$dist/notarize.zip" ] && zip="$dist/notarize.zip" ;;
+  carryover | carryover-gpui | carryover-rn) [ -f "$dist/notarize.zip" ] && zip="$dist/notarize.zip" ;;
   updates | all) [ -f "$feed" ] || die "no $feed" ;;
   *) die "unknown GPUI_SMOKE_SCOPE $scope" ;;
 esac
@@ -202,7 +205,7 @@ PY
 if [ "$new_kind" = gpui ]; then
   update_from="$previous"
   same_identity "$update_from" "$new" "the GPUI app"
-  if [ "$scope" != carryover ]; then
+  if [[ "$scope" != carryover* ]]; then
     item_channel="$(python3 -I "$here/appcast.py" channel "$feed" "$version")" || item_channel=""
     [ "$item_channel" = "$track" ] && ok=1 || ok=0
     check "the GPUI app's appcast item is on the $track channel" "$ok" "${item_channel:-no item}"
@@ -236,7 +239,7 @@ if [ "$new_kind" = gpui ]; then
   react_native=""
   newest_stable_kind=""
   if [ "$previous_kind" = react-native ]; then
-    react_native="$update_from"
+    [ "$scope" = carryover-gpui ] || react_native="$update_from"
   else
     stable_rows="$(pick_published stable all)" || die "couldn't read the published appcast"
     [ -n "$stable_rows" ] || [ "$track" = stable ] || die "the published appcast has no stable to carry data from"
@@ -251,6 +254,7 @@ if [ "$new_kind" = gpui ]; then
           || die "couldn't read which Mac app build $stable_build's zip holds (above)"
       fi
       [ -n "$newest_stable_kind" ] || newest_stable_kind="$stable_kind"
+      [ "$scope" != carryover-gpui ] || break
       if [ "$stable_kind" = react-native ]; then
         fetch_published "stable-$stable_build" "$stable_build" "$stable_url" "$stable_length" "$stable_signature" </dev/null
         [ "$(kind "$published_path")" = react-native ] || die "build $stable_build's Info.plist read as the React Native app, but its zip holds the GPUI app"
@@ -264,30 +268,34 @@ if [ "$new_kind" = gpui ]; then
       fi
     done <<<"$stable_rows"
   fi
-  if [ "$scope" != carryover ] && [ -n "$react_native" ] && [ "$react_native" != "$update_from" ] && [ "$track" = stable ]; then
+  if [[ "$scope" != carryover* ]] && [ -n "$react_native" ] && [ "$react_native" != "$update_from" ] && [ "$track" = stable ]; then
     same_identity "$react_native" "$new" "the GPUI app over the React Native stable"
     UPDATE_TEST_INSTALLED_NAME=Ardia.app step update-test.sh "$react_native" "$new" "$feed" "$version" || status=1
   fi
   if [ "$scope" = updates ]; then exit "$status"; fi
-  signed_update=0
-  if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then signed_update=1; fi
+  gpui_update=0
+  if [ "$scope" != carryover-rn ] && [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then gpui_update=1; fi
+  if [ "$scope" = carryover-gpui ] && [ "$gpui_update" = 0 ]; then
+    echo "INFO  the newest $track$([ "$track" = stable ] || echo " or the newest stable") is a React Native build, so no GPUI data to carry over"
+    exit "$status"
+  fi
   if [ "${GPUI_SMOKE_PLAN:-0}" = 1 ]; then
-    if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then
+    if [ "$gpui_update" = 1 ]; then
       echo "      the newest $track$([ "$track" = stable ] || echo " and the newest stable") are GPUI builds: data also comes from the newest $track, $(info "$update_from" CFBundleShortVersionString)"
       step carryover.sh "$update_from" "$new" --gpui-update || status=1
     fi
     if [ -n "$react_native" ]; then
       step carryover.sh "$react_native" "$new" --gpui || status=1
       step signed-carryover.sh "$react_native" "$new" || status=1
-    else
+    elif [ "$scope" != carryover-gpui ]; then
       echo "INFO  no React Native build among the published stables, so no React Native data to carry over"
     fi
-    if [ "$signed_update" = 1 ]; then step signed-carryover.sh "$update_from" "$new" || status=1; fi
+    if [ "$gpui_update" = 1 ]; then step signed-carryover.sh "$update_from" "$new" || status=1; fi
   else
     mkdir -p "$work/parallel-carry"
     carry_pids=()
     carry_logs=()
-    if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then
+    if [ "$gpui_update" = 1 ]; then
       echo "      the newest $track$([ "$track" = stable ] || echo " and the newest stable") are GPUI builds: data also comes from the newest $track, $(info "$update_from" CFBundleShortVersionString)"
       mkdir -p "$work/carry-gpui-update"
       TMPDIR="$work/carry-gpui-update" "$here/carryover.sh" "$update_from" "$new" --gpui-update >"$work/parallel-carry/gpui-update.log" 2>&1 &
@@ -299,17 +307,17 @@ if [ "$new_kind" = gpui ]; then
       TMPDIR="$work/carry-gpui" "$here/carryover.sh" "$react_native" "$new" --gpui >"$work/parallel-carry/gpui.log" 2>&1 &
       carry_pids+=("$!")
       carry_logs+=("$work/parallel-carry/gpui.log")
-    else
+    elif [ "$scope" != carryover-gpui ]; then
       echo "INFO  no React Native build among the published stables, so no React Native data to carry over"
     fi
     signed_one_after_the_other() {
       local stops=0
       mkdir -p "$work/carry-signed"
       if [ -n "$react_native" ]; then
-        if [ "$signed_update" = 1 ]; then local -x SIGNED_CARRY_RESTORE=""; fi
+        if [ "$gpui_update" = 1 ]; then local -x SIGNED_CARRY_RESTORE=""; fi
         TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$react_native" "$new" || stops=1
       fi
-      if [ "$signed_update" = 1 ] && ! TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$update_from" "$new"; then
+      if [ "$gpui_update" = 1 ] && ! TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$update_from" "$new"; then
         if [ "$signed_update_must_pass" = 1 ]; then
           stops=1
         else
@@ -318,7 +326,7 @@ if [ "$new_kind" = gpui ]; then
       fi
       return "$stops"
     }
-    if [ -n "$react_native" ] || [ "$signed_update" = 1 ]; then
+    if [ -n "$react_native" ] || [ "$gpui_update" = 1 ]; then
       signed_one_after_the_other >"$work/parallel-carry/signed.log" 2>&1 &
       carry_pids+=("$!")
       carry_logs+=("$work/parallel-carry/signed.log")

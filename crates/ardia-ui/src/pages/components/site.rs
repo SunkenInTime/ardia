@@ -295,7 +295,7 @@ impl Gallery {
                     id,
                     glyph,
                     title,
-                    self.site.actions[i],
+                    Some(self.site.actions[i]),
                     parts::click(cx.listener(move |this, _, _, cx| {
                         this.site.actions[i] ^= true;
                         cx.notify();

@@ -963,8 +963,9 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
             if w <= 0.5 || h <= 0.5 {
                 continue;
             }
+            let scrolls_sideways = node.role() == Role::Tab;
             let bounds = Bounds {
-                origin: point(px(x0), px(y0)),
+                origin: point(px(if scrolls_sideways { 0.0 } else { x0 }), px(y0)),
                 size: size(px(w), px(h)),
             };
             if let Err(err) = check_viewport_containment(

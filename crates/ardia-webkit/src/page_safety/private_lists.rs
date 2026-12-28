@@ -7,45 +7,68 @@ use crate::page::private_base;
 const MOST_PRIVATE_BYTES: usize = 64 * 1024 * 1024;
 
 struct PrivateList {
-    order: u64,
     saved: SystemTime,
     profile: String,
     list: SavedList,
+    fallback: Option<u64>,
 }
 
 #[derive(Default)]
 struct PrivateLists {
     lists: HashMap<TabId, PrivateList>,
-    next: u64,
 }
 
 impl PrivateLists {
-    fn keep(&mut self, tab: TabId, profile: String, saved: SystemTime, list: SavedList) {
-        self.next += 1;
-        let order = self.next;
-        let kept = PrivateList {
-            order,
-            saved,
-            profile,
-            list,
-        };
-        self.lists.insert(tab, kept);
-        while self.bytes() > MOST_PRIVATE_BYTES {
-            let oldest = self.lists.iter().min_by_key(|(_, kept)| kept.order);
-            let Some(oldest) = oldest.map(|(tab, _)| tab.clone()) else {
-                return;
-            };
-            self.lists.remove(&oldest);
+    fn discard_other_profile(&mut self, tab: &TabId, profile: Option<&str>) {
+        if self
+            .lists
+            .get(tab)
+            .is_some_and(|kept| Some(kept.profile.as_str()) != profile)
+        {
+            self.lists.remove(tab);
         }
     }
 
-    fn bytes(&self) -> usize {
-        self.lists.values().map(|kept| kept.list.1.len()).sum()
+    fn keep(&mut self, tab: TabId, profile: String, saved: SystemTime, list: SavedList) -> bool {
+        self.discard_other_profile(&tab, Some(&profile));
+        let used: usize = self.lists.values().map(|kept| kept.list.1.len()).sum();
+        if self.lists.contains_key(&tab) || list.1.len() > MOST_PRIVATE_BYTES - used {
+            return false;
+        }
+        self.lists.insert(
+            tab,
+            PrivateList {
+                saved,
+                profile,
+                list,
+                fallback: None,
+            },
+        );
+        true
     }
 
-    fn take(&mut self, tab: &TabId, profile: &str) -> Option<SavedList> {
-        let kept = self.lists.remove(tab)?;
-        (kept.profile == profile).then_some(kept.list)
+    fn get(&self, tab: &TabId, profile: &str) -> Option<SavedList> {
+        let kept = self.lists.get(tab)?;
+        (kept.profile == profile).then(|| kept.list.clone())
+    }
+
+    fn restored(&mut self, tab: &TabId, state: &[u8]) {
+        if self
+            .lists
+            .get(tab)
+            .is_some_and(|kept| std::ptr::eq(&*kept.list.1, state))
+        {
+            self.lists.remove(tab);
+        }
+    }
+
+    fn replacement(&mut self, tab: &TabId, view: u64, url: &str) {
+        if let Some(kept) = self.lists.get_mut(tab) {
+            if kept.fallback.take() == Some(view) && text::same_page(&kept.list.0, url) {
+                return;
+            }
+            self.lists.remove(tab);
+        }
     }
 
     fn retain_open(&mut self, open: impl Fn(&TabId) -> bool) {
@@ -71,23 +94,66 @@ pub(super) fn session(profile: &str) -> String {
     format!("private@{}", private_base(profile))
 }
 
-pub(super) fn keep_as_it_closes(delegate: &PageDelegate) {
+pub(super) fn keep_as_it_closes(delegate: &PageDelegate, destination: Option<&str>) -> bool {
     let profile = delegate.ivars().profile.borrow().clone();
     let current = known_safety(delegate, |s| {
-        s.private && s.history_generation == open_history(&profile)
+        s.private
+            && s.history_generation.is_some()
+            && s.history_generation == open_history(&profile)
     });
     if !current.unwrap_or(false) {
-        return;
+        return false;
     }
-    let tab = delegate.ivars().tab.borrow().clone();
-    let list = delegate.web().and_then(|web| live_history(&web));
-    if let (Some(tab), Some(list)) = (tab, list) {
-        with_lists(|lists| lists.keep(tab, profile, SystemTime::now(), list));
+    let Some(tab) = delegate.ivars().tab.borrow().clone() else {
+        return false;
+    };
+    let Some(list) = delegate.web().and_then(|web| live_history(&web)) else {
+        return false;
+    };
+    if destination.is_some_and(|url| !text::same_page(&list.0, url)) {
+        return false;
+    }
+    with_lists(|lists| lists.keep(tab, profile, SystemTime::now(), list))
+}
+
+pub(super) fn bind(spec: &PageSpec) {
+    with_lists(|lists| {
+        lists.discard_other_profile(&spec.tab, spec.private.then_some(&spec.profile))
+    });
+}
+
+pub(super) fn fallback(tab: &TabId, state: &[u8], view: u64) {
+    with_lists(|lists| {
+        if let Some(kept) = lists.lists.get_mut(tab)
+            && std::ptr::eq(&*kept.list.1, state)
+        {
+            kept.fallback = Some(view);
+        }
+    });
+}
+
+pub(super) fn committed(delegate: &PageDelegate, web: &WKWebView) {
+    let ivars = delegate.ivars();
+    if known_safety(delegate, |s| {
+        s.private && !s.showing_error && s.history_generation.is_some()
+    }) == Some(true)
+        && !ivars.first_load.waiting()
+        && let Some(tab) = ivars.tab.borrow().as_ref()
+        && owns_view(tab, web)
+    {
+        let url = committed_url(web);
+        if !url.is_empty() {
+            with_lists(|lists| lists.replacement(tab, ivars.generation.get(), &url));
+        }
     }
 }
 
-pub(super) fn take(spec: &PageSpec) -> Option<SavedList> {
-    with_lists(|lists| lists.take(&spec.tab, &spec.profile)).filter(|_| spec.private)
+pub(super) fn get(spec: &PageSpec) -> Option<SavedList> {
+    with_lists(|lists| lists.get(&spec.tab, &spec.profile))
+}
+
+pub(super) fn restored(tab: &TabId, state: &[u8]) {
+    with_lists(|lists| lists.restored(tab, state));
 }
 
 pub(super) fn retain_open(open: impl Fn(&TabId) -> bool) {
@@ -108,9 +174,11 @@ mod tests {
 
     #[test]
     fn a_private_list_is_there_for_its_own_waking_tab_and_for_nobody_else_in_every_order() {
-        const STEPS: [&str; 7] = [
+        const STEPS: [&str; 9] = [
             "a sleeps",
             "a wakes",
+            "gate interrupted",
+            "replacement commits",
             "a closes",
             "b sleeps",
             "window ends",
@@ -136,11 +204,25 @@ mod tests {
                             moment(at),
                             (String::new(), [at].into()),
                         );
-                        of_a = Some(at);
+                        of_a.get_or_insert(at);
                     }
-                    "a wakes" => {
-                        let woken = lists.take(&a, first).map(|(_, state)| state[0]);
-                        assert_eq!(woken, of_a.take(), "order {order}");
+                    "a wakes" | "gate interrupted" => {
+                        let woken = lists.get(&a, first);
+                        assert_eq!(
+                            woken.as_ref().map(|(_, state)| state[0]),
+                            of_a,
+                            "order {order}"
+                        );
+                        if step == "a wakes"
+                            && let Some((_, state)) = woken
+                        {
+                            lists.restored(&a, &state);
+                            of_a = None;
+                        }
+                    }
+                    "replacement commits" => {
+                        lists.replacement(&a, 1, "https://replacement.test/");
+                        of_a = None;
                     }
                     "a closes" => {
                         lists.retain_open(|tab| *tab != a);
@@ -153,7 +235,7 @@ mod tests {
                             moment(at),
                             (String::new(), [at].into()),
                         );
-                        of_b = Some(at);
+                        of_b.get_or_insert(at);
                     }
                     "window ends" => {
                         lists.clear("Default", None);
@@ -176,6 +258,43 @@ mod tests {
     }
 
     #[test]
+    fn a_fallback_load_keeps_the_list_until_a_replacement_commits() {
+        let tab = TabId::new("fallback");
+        let url = "https://same.test/";
+        let list: SavedList = (url.into(), [1].into());
+        with_lists(|lists| {
+            assert!(lists.keep(
+                tab.clone(),
+                "one@Home".into(),
+                SystemTime::UNIX_EPOCH,
+                list.clone()
+            ));
+        });
+        fallback(&tab, &list.1, 1);
+        with_lists(|lists| {
+            lists.replacement(&tab, 1, url);
+            assert_eq!(lists.get(&tab, "one@Home"), Some(list));
+            lists.replacement(&tab, 1, "https://another.test/");
+            assert!(lists.get(&tab, "one@Home").is_none());
+        });
+    }
+
+    #[test]
+    fn a_changed_profile_can_sleep_without_reusing_the_previous_profiles_list() {
+        let mut lists = PrivateLists::default();
+        let tab = TabId::new("moved");
+        let now = SystemTime::UNIX_EPOCH;
+        let first = ("https://same.test/".to_owned(), Arc::from([1]));
+        let second = ("https://same.test/".to_owned(), Arc::from([2]));
+        assert!(lists.keep(tab.clone(), "one@Home".into(), now, first.clone()));
+        assert!(!lists.keep(tab.clone(), "one@Home".into(), now, second.clone()));
+        assert!(lists.keep(tab.clone(), "two@Work".into(), now, second.clone()));
+        lists.restored(&tab, &first.1);
+        assert_eq!(lists.get(&tab, "one@Home"), None);
+        assert_eq!(lists.get(&tab, "two@Work"), Some(second));
+    }
+
+    #[test]
     fn private_lists_never_reach_another_profile_and_stay_bounded() {
         let mut lists = PrivateLists::default();
         let tab = |name: usize| TabId::new(format!("tab-{name}"));
@@ -185,18 +304,25 @@ mod tests {
             SystemTime::UNIX_EPOCH,
             Default::default(),
         );
-        assert_eq!(lists.take(&tab(0), "Default"), None);
-        assert!(lists.lists.is_empty(), "and it is gone after that");
+        assert_eq!(lists.get(&tab(0), "Default"), None);
+        assert!(lists.get(&tab(0), "one@Default").is_some());
         for name in 1..=3 {
             let state = vec![0; MOST_PRIVATE_BYTES / 2].into();
-            lists.keep(
+            let accepted = lists.keep(
                 tab(name),
                 "one@Default".into(),
                 SystemTime::UNIX_EPOCH,
                 (String::new(), state),
             );
+            assert_eq!(accepted, name < 3);
         }
+        assert!(!lists.keep(
+            tab(4),
+            "one@Default".into(),
+            SystemTime::UNIX_EPOCH,
+            (String::new(), vec![0; MOST_PRIVATE_BYTES + 1].into())
+        ));
         let kept = [1, 2, 3].map(|name| lists.lists.contains_key(&tab(name)));
-        assert_eq!(kept, [false, true, true], "the oldest goes first");
+        assert_eq!(kept, [true, true, false], "refuse the third sleep");
     }
 }

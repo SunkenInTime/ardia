@@ -44,6 +44,7 @@ mod slots;
 mod snapshot_key;
 pub mod sort_tabs;
 pub mod split_rules;
+mod spoken_tab;
 pub mod strip_counts;
 pub mod strip_drag;
 pub mod strip_hover;
@@ -65,7 +66,7 @@ use std::time::Instant;
 
 use crate::content::toolbar::{sidebar_field_accessories, sidebar_field_extensions_shown};
 use crate::scale::px;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::ProfileId;
 use ardia_theme::layout::sidebar;
 use gpui::{
@@ -2123,8 +2124,8 @@ pub fn docked_sidebar(c: &Chrome, window: &Window, rect: Rect) -> AnyElement {
     div()
         .debug_selector(|| "sidebar".into())
         .place_at(rect)
-        .on_drop(drag::sidebar_link_drop(c))
-        .on_drop(drag::sidebar_file_drop(c))
+        .on_dropped_links(drag::sidebar_link_drop(c))
+        .on_dropped_files(drag::sidebar_file_drop(c))
         .child(sidebar_body(c, window))
         .into_any_element()
 }
@@ -2166,8 +2167,8 @@ pub fn floating_sidebar(
     .when(fades, |this| this.opacity(shown).opacity_group())
     .on_hover(move |hovered, window, cx| emit.send(Msg::PeekHover(*hovered), window, cx))
     .on_drop::<crate::bookmarks_bar::BarDrag>(crate::bookmarks_bar::drop_on_floating_sidebar(c))
-    .on_drop(drag::sidebar_link_drop(c))
-    .on_drop(drag::sidebar_file_drop(c))
+    .on_dropped_links(drag::sidebar_link_drop(c))
+    .on_dropped_files(drag::sidebar_file_drop(c))
     .children(window_controls)
     .into_any_element()
 }

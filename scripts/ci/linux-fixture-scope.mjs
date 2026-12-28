@@ -92,6 +92,9 @@ const globPattern = (glob) =>
 
 export const triggered = (globs, path) => globs.findLast((glob) => globPattern(glob.replace(/^!/, "")).test(path))?.startsWith("!") === false;
 
+export const editsEngine = (paths, globs) =>
+  paths.some((path) => /^engine\/ardiacore-(linux|desktop)\/.*(?<!\.md)$/.test(path) && triggered(globs, path));
+
 const isSuiteEntry = (path, files) =>
   SUITES.includes(posix.dirname(path)) && isEntry(path) && files.has(path);
 
@@ -123,9 +126,9 @@ export function scope(paths, files, globs) {
   return selected.size ? [...selected].sort() : null;
 }
 
-function changedPaths(base) {
-  const out = execFileSync("git", ["diff", "--name-only", "--no-renames", base, "HEAD"], { cwd: REPO, encoding: "utf8" });
-  return out.split("\n").filter(Boolean);
+export function changedPaths(base, cwd = REPO) {
+  const out = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", base, "HEAD"], { cwd, encoding: "utf8" });
+  return out.split("\0").filter(Boolean);
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -140,10 +143,12 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     process.exit(64);
   }
   const paths = changedPaths(process.argv[at + 1]);
-  const picked = scope(paths, suiteFiles(), triggerGlobs());
+  const globs = triggerGlobs();
+  const picked = scope(paths, suiteFiles(), globs);
+  const engine = editsEngine(paths, globs);
   const only = picked ? picked.join(",") : "";
   console.log(picked
     ? `the only fixture inputs this change touches are scoped crate sources, suite test entries, or text-read files, which ${picked.length} fixture modules cover: ${picked.join(" ")}`
-    : `this change touches fixture inputs beyond scoped crate sources, suite test entries, and text-read files, so every Linux engine fixture runs`);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `only=${only}\n`);
+    : `this change touches fixture inputs beyond scoped crate sources, suite test entries, and text-read files, so every Linux engine fixture runs${engine ? "" : ", on a pull request once it has land or full-ci"}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `only=${only}\nengine=${engine}\n`);
 }

@@ -298,15 +298,27 @@ mod macos {
         page::close(&other);
     }
 
+    fn media_source(run: &mut Run, h: &Harness, engine: PageEngine) -> (TabId, String) {
+        h.app
+            .set_website_engine(CHROMIUM, Some(PageEngine::Chromium));
+        if engine == PageEngine::Chromium {
+            return (h.new_tab(CHROMIUM), CHROMIUM.into());
+        }
+        let base = serve();
+        h.app.set_website_engine(&base, Some(PageEngine::Webkit));
+        let before = format!("{base}/before");
+        let source = format!("{base}/media");
+        let (tab, _) = opened_after_visiting(run, h, &[&before, &source]);
+        (tab, source)
+    }
+
     fn scripted_navigation_recovers_background_webkit_media(
         run: &mut Run,
-        source: &str,
+        engine: PageEngine,
         reload: bool,
     ) {
         let h = Harness::new();
-        h.app
-            .set_website_engine(CHROMIUM, Some(PageEngine::Chromium));
-        let tab = h.new_tab(source);
+        let (tab, source) = media_source(run, &h, engine);
         let old_sink = sink_of(&tab);
         let before = page::generation(&tab);
         let front = h.new_tab(&format!("{SITE}front"));
@@ -320,7 +332,7 @@ mod macos {
         );
 
         let target = if reload {
-            source.to_owned()
+            source.clone()
         } else {
             format!("{SITE}resumed")
         };
@@ -351,7 +363,7 @@ mod macos {
             old_sink(
                 tab.clone(),
                 WebKitEvent::Committed {
-                    url: source.to_owned(),
+                    url: source,
                     finished_pending: false,
                 },
             );
@@ -406,13 +418,11 @@ mod macos {
 
     fn scripted_navigation_recovers_background_chromium_media(
         run: &mut Run,
-        source: &str,
+        engine: PageEngine,
         reload: bool,
     ) {
         let h = Harness::new();
-        h.app
-            .set_website_engine(CHROMIUM, Some(PageEngine::Chromium));
-        let tab = h.new_tab(source);
+        let (tab, source) = media_source(run, &h, engine);
         let front = h.new_tab(&format!("{SITE}front"));
         let original_engine_tab = h.app.engine_tab(&tab);
         h.sleep_background_tab(&tab);
@@ -425,7 +435,7 @@ mod macos {
         );
 
         let chromium = if reload {
-            source.to_owned()
+            source
         } else {
             format!("{CHROMIUM}resumed")
         };
@@ -1360,12 +1370,20 @@ mod macos {
         a_moved_tab_reopens_in_the_new_profiles_store(&mut run);
         an_unloaded_pinned_tab_closes_its_page_and_reopens_at_its_pinned_url(&mut run);
         an_audible_pinned_webkit_tab_retires_when_closed(&mut run);
-        scripted_navigation_recovers_background_webkit_media(&mut run, SITE, false);
-        scripted_navigation_recovers_background_webkit_media(&mut run, CHROMIUM, false);
-        scripted_navigation_recovers_background_webkit_media(&mut run, SITE, true);
-        scripted_navigation_recovers_background_chromium_media(&mut run, SITE, false);
-        scripted_navigation_recovers_background_chromium_media(&mut run, CHROMIUM, false);
-        scripted_navigation_recovers_background_chromium_media(&mut run, CHROMIUM, true);
+        scripted_navigation_recovers_background_webkit_media(&mut run, PageEngine::Webkit, false);
+        scripted_navigation_recovers_background_webkit_media(&mut run, PageEngine::Chromium, false);
+        scripted_navigation_recovers_background_webkit_media(&mut run, PageEngine::Webkit, true);
+        scripted_navigation_recovers_background_chromium_media(&mut run, PageEngine::Webkit, false);
+        scripted_navigation_recovers_background_chromium_media(
+            &mut run,
+            PageEngine::Chromium,
+            false,
+        );
+        scripted_navigation_recovers_background_chromium_media(
+            &mut run,
+            PageEngine::Chromium,
+            true,
+        );
         an_event_from_the_page_before_a_move_is_not_applied_after_it(&mut run);
         a_popup_held_in_another_profiles_store_opens_fresh_in_the_tabs_store(&mut run);
         a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(&mut run);

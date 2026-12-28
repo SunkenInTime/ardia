@@ -13,6 +13,7 @@ use crate::primitives::text_editing::{
 use crate::primitives::tokens::{line_height, type_size};
 use crate::scale::px;
 use crate::sidebar::motion_clock;
+use crate::window::outside_drop::{OutsideDrop as _, has_words};
 use ardia_theme::FieldSurface;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementInputHandler, Entity,
@@ -3490,7 +3491,7 @@ impl Render for TextInput {
         .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
         .when(focused, |this| {
             this.drag_over::<ExternalItems>(|style, _, _, _| style)
-                .on_drop(cx.listener(Self::on_drop_items))
+                .on_dropped_items(has_words, cx.listener(Self::on_drop_items))
         })
         .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

@@ -42,24 +42,27 @@ impl AppCoordinator {
             self.bridge.lock().lifecycle.menu_sleeps.forget(&listed.id);
             return false;
         }
-        match listed.page.kind {
-            PageKind::Frozen { .. } => true,
-            PageKind::Asleep => {
-                let kept_by = self.webkit_kept_by(listed);
-                self.settle_menu_sleep(&listed.id, kept_by, false);
-                if kept_by.is_some() {
-                    log::info!("{} stays awake: it's busy", listed.id);
-                    self.mark_page_awake(listed);
-                } else if listed.page.made_by.is_some() {
-                    self.dispatch_quietly(Action::MarkPageMade {
-                        tab: listed.id.clone(),
-                        engine: None,
-                    });
-                }
-                kept_by.is_none()
-            }
-            _ => false,
+        let mut kept_by = match listed.page.kind {
+            PageKind::Frozen { .. } => None,
+            PageKind::Asleep => self.webkit_kept_by(listed),
+            _ => return false,
+        };
+        if kept_by.is_none()
+            && page::has(&listed.id)
+            && !page::prepare_sleep(&listed.id, super::webkit_destination(listed))
+        {
+            kept_by = Some(KeptAwake::Other);
         }
+        self.settle_menu_sleep(&listed.id, kept_by, false);
+        if kept_by.is_some() {
+            self.mark_page_awake(listed);
+        } else if listed.page.made_by.is_some() {
+            self.dispatch_quietly(Action::MarkPageMade {
+                tab: listed.id.clone(),
+                engine: None,
+            });
+        }
+        kept_by.is_none()
     }
 }
 
@@ -70,11 +73,11 @@ mod tests {
     use crate::tab_lifecycle::tests::World;
     use crate::webkit::services::PageMessage;
 
-    fn typed(world: &World, tab: &TabId) {
+    fn page_message(world: &World, tab: &TabId, kind: &str) {
         world.app.on_webkit_message(
             tab,
             PageMessage {
-                kind: "typed".into(),
+                kind: kind.into(),
                 data: serde_json::Value::Null,
                 frame: "webkit".into(),
                 main_frame: false,
@@ -90,7 +93,7 @@ mod tests {
         world.app.dispatch_quietly(Action::SleepTabs { tabs });
         world.app.bridge.lock().lifecycle.menu_sleeps.note(
             std::slice::from_ref(tab),
-            ardia_state::store::now_ms(),
+            crate::tab_lifecycle::lifecycle_now(),
             None,
         );
         let state = world.app.store().snapshot();
@@ -100,10 +103,47 @@ mod tests {
     }
 
     #[test]
+    fn a_webkit_form_choice_blocks_both_cleanup_and_menu_sleep_until_navigation() {
+        let output = std::process::Command::new("node")
+            .current_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ardia-webkit/tests"),
+            )
+            .args([
+                "--input-type=module",
+                "-e",
+                r#"
+                import { page } from "./form_edits.mjs";
+                const { send, posted } = page();
+                send("change", { tagName: "SELECT" });
+                process.stdout.write(JSON.stringify(posted));
+            "#,
+            ])
+            .output()
+            .expect("run the WebKit edit tracker");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let messages: Vec<[String; 1]> = serde_json::from_slice(&output.stdout).unwrap();
+        let world = World::new(2);
+        let [edited, clean] = [&world.hidden[0], &world.hidden[1]];
+        for [kind] in messages {
+            page_message(&world, edited, &kind);
+        }
+        let candidates = || world.app.without_unsaved_work(world.hidden.clone());
+        assert_eq!(candidates(), vec![clean.clone()]);
+        assert!(!rests_after_menu_sleep(&world, edited));
+        world.app.webkit_services_committed(edited);
+        assert_eq!(candidates(), world.hidden);
+        assert!(rests_after_menu_sleep(&world, edited));
+    }
+
+    #[test]
     fn a_webkit_page_someone_typed_in_stays_awake_until_it_is_left() {
         let world = World::new(2);
         let (written, read) = (&world.hidden[0], &world.hidden[1]);
-        typed(&world, written);
+        page_message(&world, written, "typed");
         assert!(
             rests_after_menu_sleep(&world, read),
             "a page nobody typed in goes to sleep"
@@ -134,10 +174,10 @@ mod tests {
     fn a_webkit_page_shown_again_drops_the_menu_sleep_it_was_asked_for() {
         let world = World::new(1);
         let tab = &world.hidden[0];
-        typed(&world, tab);
+        page_message(&world, tab, "typed");
         world.app.bridge.lock().lifecycle.menu_sleeps.note(
             std::slice::from_ref(tab),
-            ardia_state::store::now_ms(),
+            crate::tab_lifecycle::lifecycle_now(),
             None,
         );
         let rests = |shown: &HashSet<TabId>| {
@@ -176,7 +216,7 @@ mod tests {
             tabs: vec![opener.clone()],
             last_closes_window: false,
         });
-        typed(&world, written);
+        page_message(&world, written, "typed");
         assert!(!rests_after_menu_sleep(&world, written));
         assert!(rests_after_menu_sleep(&world, read));
         let state = world.app.store().snapshot();

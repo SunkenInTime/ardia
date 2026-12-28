@@ -7,7 +7,7 @@ pub(super) use super::card_change::{shown_page_ids_in, shown_pages_unchanged};
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::model::{EffectiveLayout, SidebarSide};
 use ardia_state::omnibox::url::resolve_input;
 use ardia_state::tabs::{FindState, Tab};
@@ -5345,6 +5345,9 @@ impl Render for BrowserWindowView {
         self.count_root_render();
         self.thumbnail_visible.set(false);
         crate::sidebar::drag::note_frame();
+        if !cx.has_active_drag() {
+            crate::sidebar::drag::outside_drag_ended(&self.window_id);
+        }
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
         self.follow_who_takes_keys(window, cx);
@@ -6374,7 +6377,7 @@ impl BrowserWindowView {
                 Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
             ))
             .on_action(cx.listener(Self::on_dismiss))
-            .on_drop(crate::window::file_drop::root_drop(
+            .on_dropped_files(crate::window::file_drop::root_drop(
                 &self.window_id,
                 browser.profile_id.is_incognito(),
                 &self.emit,

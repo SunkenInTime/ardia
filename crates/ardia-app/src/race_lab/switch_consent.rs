@@ -12,27 +12,18 @@ fn count(field: &str) -> u64 {
     counts()[field].as_u64().unwrap_or(0)
 }
 
-struct CountsOn;
-
-impl Drop for CountsOn {
-    fn drop(&mut self) {
-        crate::webkit::telemetry::set_allowed(false);
-    }
-}
-
-fn sharing_off_lab() -> (CountsOn, Lab) {
+fn sharing_off_lab() -> Lab {
     let lab = Lab::new(LabOptions {
         telemetry: true,
         ..LabOptions::default()
     });
-    crate::webkit::telemetry::set_allowed(true);
     lab.sharing(false);
-    (CountsOn, lab)
+    lab
 }
 
 #[test]
 fn switch_consent_a_swap_begun_before_sharing_turned_on_is_never_counted() {
-    let (_on, lab) = sharing_off_lab();
+    let lab = sharing_off_lab();
     let url = format!("{}/", lab.origin("swap"));
     let tab = lab.open(&url);
     let id = futures::executor::block_on(lab.app.hold_page_for_swap(
@@ -54,7 +45,7 @@ fn switch_consent_a_swap_begun_before_sharing_turned_on_is_never_counted() {
 
 #[test]
 fn switch_consent_an_engine_mode_change_begun_before_sharing_turned_on_is_never_counted() {
-    let (_on, lab) = sharing_off_lab();
+    let lab = sharing_off_lab();
     lab.open(&format!("{}/", lab.origin("mode")));
     lab.engine
         .set_evaluator(|_, body| Ok(body.contains("defaultValue").then_some(Value::Bool(true))));
@@ -83,7 +74,7 @@ fn seen_under() -> std::sync::Arc<parking_lot::Mutex<Vec<Option<ardia_telemetry:
 
 #[test]
 fn switch_consent_every_counted_continuation_keeps_the_consent_it_began_under() {
-    let (_on, lab) = sharing_off_lab();
+    let lab = sharing_off_lab();
     let began = crate::counted::token();
     assert!(began.is_none());
     let seen = seen_under();
@@ -123,9 +114,8 @@ fn switch_consent_every_counted_continuation_keeps_the_consent_it_began_under() 
 
 #[test]
 fn switch_consent_a_webkit_load_waiting_on_a_domain_lookup_counts_under_the_load_s_consent() {
-    let (_on, lab) = sharing_off_lab();
+    let lab = sharing_off_lab();
     let _off = super::offer_webkit();
-    crate::webkit::telemetry::set_allowed(true);
     lab.app.hook_site_gate_here();
     lab.engine.gate().hold_services(&["ac_registrable_domains"]);
     let state = lab.state();
@@ -144,7 +134,6 @@ fn switch_consent_a_webkit_load_waiting_on_a_domain_lookup_counts_under_the_load
         "the load waits on its domain lookup"
     );
     lab.sharing(true);
-    crate::webkit::telemetry::set_allowed(true);
     let _ = counts();
     lab.drain();
     lab.settle_until("the gate let the load go", |_| {

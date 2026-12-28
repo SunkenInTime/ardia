@@ -36,7 +36,7 @@ fn selected_rows(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
     let mut rows: Vec<String> = tree
         .nodes
         .iter()
-        .filter(|(_, data)| data.role() == Role::Button && data.is_selected() == Some(true))
+        .filter(|(_, data)| data.role() == Role::Tab && data.is_selected() == Some(true))
         .filter_map(|(_, data)| data.label().map(str::to_owned))
         .filter(|label| label.starts_with("Row "))
         .collect();

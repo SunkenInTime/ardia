@@ -352,6 +352,7 @@ fn history_entry(i: usize, now: i64) -> HistoryEntry {
         visits: 2,
         last_visit: now - (i as i64) * 1000,
         visit_times: vec![now - (i as i64) * 1000 - 500, now - (i as i64) * 1000],
+        earlier_visit: None,
     }
 }
 

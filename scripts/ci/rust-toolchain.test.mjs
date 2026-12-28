@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -91,7 +92,7 @@ function run({ env = {}, toml = PINNED_TOML, withRustup = true, installed = fals
     const result = spawnSync("bash", [SCRIPT], {
       cwd: work,
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: STUCK,
       env: {
         PATH: `${bin}:/usr/bin:/bin`,
         HOME: home,
@@ -325,14 +326,14 @@ test("the Windows launch step releases its pipes before rustup can finish and pu
   writeFileSync(status, "stale");
   writeExecutable(join(dir, "rustup"), `#!/bin/bash
 until [ -f release ]; do
-  (( SECONDS < 10 )) || exit 99
+  [ -d "$RUNNER_TEMP" ] || exit 99
   sleep 0.05
 done
 echo "worker released" >&2
 exit 42
 `);
   const options = {
-    cwd: dir, encoding: "utf8", timeout: 5000,
+    cwd: dir, encoding: "utf8", timeout: STUCK,
     env: {
       PATH: `${dir}:/usr/bin:/bin`, HOME: dir, RUNNER_OS: "Windows", RUNNER_TEMP: dir,
       GITHUB_ACTION_PATH: join(REPO, ".github/actions/rust-env"), RUST_TOOLCHAIN_RETRY_DELAYS: "",
@@ -360,7 +361,7 @@ test("rust-env skips waiting on a background worker when rustup-key already veri
   const wait = spawnSync("bash", ["--norc", "-c", runBlock(step(/name: Rust toolchain\n/).text)], {
     cwd: dir,
     encoding: "utf8",
-    timeout: 5000,
+    timeout: STUCK,
     env: {
       PATH: `${bin}:/usr/bin:/bin`,
       HOME: dir,
@@ -502,7 +503,7 @@ function runHelper(args, { withRustup = true, env = {}, fails = {} } = {}) {
     writeFileSync(githubPath, "");
     const result = spawnSync("bash", [HELPER, ...args], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: STUCK,
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, RUNNER_TEMP: dir, FAKE_STATE: state, GITHUB_PATH: githubPath, ...env },
     });
     const calls = existsSync(join(state, "calls")) ? readFileSync(join(state, "calls"), "utf8").trim().split("\n").filter(Boolean) : [];

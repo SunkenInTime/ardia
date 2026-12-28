@@ -26,12 +26,12 @@ export function gitIn(cwd) {
 
 const readable = (reason) => (typeof reason === "string" ? reason.replace(/[^\x20-\x7e]/g, " ").trim().slice(0, 120) : "");
 
-export function lookAtLane(git) {
-  const listed = git(["ls-remote", "--exit-code", "origin", BRANCH]);
+export function lookAtLane(git, remote = "origin") {
+  const listed = git(["ls-remote", "--exit-code", remote, BRANCH]);
   if (listed.status === 2) return { lane: { mode: "normal" }, at: "" };
   if (listed.status !== 0) return { lane: { mode: "normal", unread: listed.stderr || "git didn't answer" }, at: "" };
   const at = listed.stdout.split(/\s/)[0];
-  git(["fetch", ...WITHOUT_A_TRACE, "origin", BRANCH]);
+  git(["fetch", ...WITHOUT_A_TRACE, remote, BRANCH]);
   const shown = git(["show", `${at}:lane.json`]);
   try {
     const { mode, reason, until } = JSON.parse(shown.stdout);
@@ -43,7 +43,7 @@ export function lookAtLane(git) {
   }
 }
 
-export const readLane = (git) => lookAtLane(git).lane;
+export const readLane = (git, remote) => lookAtLane(git, remote).lane;
 
 export function held(lane, now) {
   const left = lane.mode === "release" ? Date.parse(lane.until) - now : 0;
@@ -63,10 +63,10 @@ export function writeLane(git, lane, seen) {
   must(["push", "--quiet", "--no-verify", unlessChanged, "origin", `${commit}:${BRANCH}`]);
 }
 
-export async function waitForLane(git, { now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = {}) {
+export async function waitForLane(git, { remote, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), log = console.error } = {}) {
   let said = "";
   for (;;) {
-    const lane = readLane(git);
+    const lane = readLane(git, remote);
     if (lane.unread) log(`ci-lane: couldn't read the switch, so nothing waits (${lane.unread.slice(0, 160)})`);
     if (!held(lane, now())) return;
     if (said !== lane.until) log(`ci-lane: CI is held for a release until ${lane.until} at the latest (${lane.reason}); waiting. This run starts by itself when the hold ends.`);

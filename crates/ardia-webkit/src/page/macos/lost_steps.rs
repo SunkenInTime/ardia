@@ -7,15 +7,18 @@ fn is(asked: &Retained<WKNavigation>, navigation: Option<&WKNavigation>) -> bool
     navigation.is_some_and(|navigation| std::ptr::eq(&**asked, navigation))
 }
 
+pub(super) fn sends(action: &WKNavigationAction) -> bool {
+    let method = unsafe { action.request() }.HTTPMethod();
+    method.is_some_and(|method| method.to_string() != "GET")
+}
+
 pub(super) fn note_history_step(
     delegate: &PageDelegate,
     action: &WKNavigationAction,
 ) -> Option<Retained<WKNavigation>> {
     let navigation = main_frame_navigation(action)
         .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) })?;
-    let request = unsafe { action.request() };
-    let (asked, method) = (request.URL(), request.HTTPMethod());
-    let sends_nothing = method.is_none_or(|method| method.to_string() == "GET");
+    let asked = unsafe { action.request() }.URL();
     let same = |one: &Retained<WKNavigation>, other: &Retained<WKNavigation>| {
         Retained::as_ptr(one) == Retained::as_ptr(other)
     };
@@ -28,7 +31,7 @@ pub(super) fn note_history_step(
     ivars
         .lost_step
         .borrow_mut()
-        .asked(navigation.clone(), sends_nothing, same, leads_to);
+        .asked(navigation.clone(), !sends(action), same, leads_to);
     Some(navigation)
 }
 
@@ -44,6 +47,8 @@ pub(super) fn note_allowed(web: &WKWebView, asked: Option<&WKNavigation>) {
 }
 
 pub(super) fn note_started(delegate: &PageDelegate, navigation: Option<&WKNavigation>) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    test_waits::note_event("started".to_owned());
     let mut lost_step = delegate.ivars().lost_step.borrow_mut();
     lost_step.started(|asked| is(asked, navigation));
 }
@@ -104,6 +109,7 @@ pub mod test_waits {
     #[derive(Default)]
     struct Waits {
         seen: Vec<f64>,
+        events: Vec<String>,
         held: Option<Vec<crate::counted::Counted<Look>>>,
     }
 
@@ -122,6 +128,18 @@ pub mod test_waits {
                 None => Some(look),
             }
         })
+    }
+
+    pub(in super::super) fn note_event(event: String) {
+        WAITS.with_borrow_mut(|waits| waits.events.push(event));
+    }
+
+    pub fn take_load_events_for_test() -> Vec<String> {
+        WAITS.with_borrow_mut(|waits| std::mem::take(&mut waits.events))
+    }
+
+    pub fn load_started_for_test() -> bool {
+        WAITS.with_borrow(|waits| waits.events.iter().any(|event| event == "started"))
     }
 
     pub fn forget_lost_step_waits_for_test() {

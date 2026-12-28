@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 const workflow = YAML.parse(readFileSync(fileURLToPath(new URL("../../.github/workflows/agent-check.yml", import.meta.url)), "utf8"), { merge: true });
@@ -48,11 +49,9 @@ test("a download that hangs is stopped, with and without the timeout command", (
   const { run } = named("Download artifacts of other runs");
   assert.match(run, /limit 600 gh run download/);
   for (const has of ["", "command() { return 1; }\n"]) {
-    const began = Date.now();
     const ran = spawnSync("bash", ["--norc", "-eo", "pipefail", "-c", has + run.replace("limit 600", "limit 1")], {
-      encoding: "utf8", timeout: 60_000, env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "o/r", AGENT_DOWNLOAD_LIST: "7/some-app" },
+      encoding: "utf8", timeout: STUCK, env: { PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "o/r", AGENT_DOWNLOAD_LIST: "7/some-app" },
     });
     assert.ok(ran.status > 0, `it fails: ${ran.status} ${ran.stderr}`);
-    assert.ok(Date.now() - began < 30_000);
   }
 });

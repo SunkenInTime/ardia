@@ -201,3 +201,13 @@ test("HeliumSelectorTokenCollector fast-path patch registers for all desktop pla
   assert.match(patch, /\+  const StringImpl\* recent_ids_\[2\] = \{\};/);
   assert.doesNotMatch(patch, /!element\.IsSVGElement\(\)/);
 });
+
+test("Windows leaves Chromium's hidden resize fallback intact and does not poll for opacity", () => {
+  for (const entry of read("../series-win").split("\n")) {
+    const [, name] = entry.match(/^chromium (\S+)/) ?? [];
+    if (!name) continue;
+    const patch = read(`../patches/${name}`);
+    assert.doesNotMatch(patch, /^\+.*ardia_recheck_timer_/m, name);
+    assert.doesNotMatch(patch, /^-\s*surface_dip_size_ != current_frame_size_in_dip_\) \{$/m, name);
+  }
+});

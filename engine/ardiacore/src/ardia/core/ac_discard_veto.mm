@@ -1,7 +1,6 @@
 #include "ardia/core/ac_discard_veto.h"
 
 #include <algorithm>
-#include <optional>
 #include <utility>
 
 #include "ardia/core/ac_engine_counts.h"
@@ -14,7 +13,7 @@
 #include "components/download/public/common/download_item.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
-#include "components/performance_manager/public/performance_manager.h"
+#include "content/public/browser/ardia_live_connection.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/document_user_data.h"
 #include "content/public/browser/download_item_utils.h"
@@ -134,19 +133,6 @@ bool RunsDownload(content::WebContents* contents) {
   return false;
 }
 
-bool HasBeforeUnloadHandler(content::WebContents* contents) {
-  bool found = false;
-  contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
-      [&found](content::RenderFrameHost* frame) {
-        found = found ||
-                (frame->IsRenderFrameLive() &&
-                 frame->GetSuddenTerminationDisablerState(
-                     blink::mojom::SuddenTerminationDisablerType::
-                         kBeforeUnloadHandler));
-      });
-  return found;
-}
-
 bool FrameTreeHadUserActivation(const performance_manager::FrameNode* frame) {
   if (frame->HadUserActivation()) {
     return true;
@@ -160,16 +146,7 @@ bool FrameTreeHadUserActivation(const performance_manager::FrameNode* frame) {
   return false;
 }
 
-std::optional<bool> PageHadUserActivation(content::WebContents* contents) {
-  if (!performance_manager::PerformanceManager::IsAvailable()) {
-    return std::nullopt;
-  }
-  base::WeakPtr<performance_manager::PageNode> page =
-      performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
-          contents);
-  if (!page) {
-    return std::nullopt;
-  }
+bool PageHadUserActivation(const performance_manager::PageNode* page) {
   for (const performance_manager::FrameNode* main :
        page->GetMainFrameNodes()) {
     if (FrameTreeHadUserActivation(main)) {
@@ -177,22 +154,6 @@ std::optional<bool> PageHadUserActivation(content::WebContents* contents) {
     }
   }
   return false;
-}
-
-bool BeforeUnloadKeepsPage(content::WebContents* contents) {
-  return HasBeforeUnloadHandler(contents) &&
-         (AgentUsed(contents) ||
-          PageHadUserActivation(contents).value_or(true));
-}
-
-bool UsesLiveWebRTC(content::WebContents* contents) {
-  if (!performance_manager::PerformanceManager::IsAvailable()) {
-    return false;
-  }
-  base::WeakPtr<performance_manager::PageNode> page =
-      performance_manager::PerformanceManager::GetPrimaryPageNodeForWebContents(
-          contents);
-  return page && page->UsesWebRTC();
 }
 
 bool PageVetoed(const performance_manager::PageNode* page) {
@@ -207,7 +168,7 @@ bool PageVetoed(const performance_manager::PageNode* page) {
     held->vetoed = true;
     ++g_cli_hold_vetoes;
   }
-  return !DiscardVetoesFor(contents.get()).empty();
+  return !DiscardVetoesFor(contents.get(), page).empty();
 }
 
 bool MemorySaverKeepsPage(const performance_manager::PageNode* page) {
@@ -220,7 +181,9 @@ bool MemorySaverKeepsPage(const performance_manager::PageNode* page) {
 
 }
 
-std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents) {
+std::vector<DiscardVeto> DiscardVetoesFor(
+    content::WebContents* contents,
+    const performance_manager::PageNode* page) {
   std::vector<DiscardVeto> vetoes;
   if (!contents) {
     return vetoes;
@@ -228,7 +191,20 @@ std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents) {
   if (PostedDocument::GetForCurrentDocument(contents->GetPrimaryMainFrame())) {
     vetoes.push_back(DiscardVeto::kPostedDocument);
   }
-  if (BeforeUnloadKeepsPage(contents)) {
+  bool before_unload = false;
+  bool connection = false;
+  contents->GetPrimaryMainFrame()->ForEachRenderFrameHost(
+      [&](content::RenderFrameHost* frame) {
+        if (!frame->IsRenderFrameLive()) {
+          return;
+        }
+        before_unload |= frame->GetSuddenTerminationDisablerState(
+            blink::mojom::SuddenTerminationDisablerType::kBeforeUnloadHandler);
+        connection = connection || content::ArdiaFrameHasLiveConnection(
+                                       frame, content::ArdiaWebRTC::kExclude);
+      });
+  if (before_unload &&
+      (!page || AgentUsed(contents) || PageHadUserActivation(page))) {
     vetoes.push_back(DiscardVeto::kBeforeUnload);
   }
   if (RunsDownload(contents)) {
@@ -237,8 +213,17 @@ std::vector<DiscardVeto> DiscardVetoesFor(content::WebContents* contents) {
   if (HeldNow(contents)) {
     vetoes.push_back(DiscardVeto::kCliHold);
   }
-  if (UsesLiveWebRTC(contents)) {
+  if (page && page->UsesWebRTC()) {
     vetoes.push_back(DiscardVeto::kLiveWebRTC);
+  }
+  if (connection) {
+    vetoes.push_back(DiscardVeto::kLiveConnection);
+  }
+  if (page && page->IsHoldingWebLock()) {
+    vetoes.push_back(DiscardVeto::kWebLock);
+  }
+  if (page && page->IsHoldingBlockingIndexedDBLock()) {
+    vetoes.push_back(DiscardVeto::kIndexedDBLock);
   }
   return vetoes;
 }

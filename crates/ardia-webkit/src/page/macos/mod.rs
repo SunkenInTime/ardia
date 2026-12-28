@@ -38,7 +38,7 @@ use super::first_load::{
 use super::fullscreen_retire::{FullscreenRetire, FullscreenState, RetireAction};
 use super::history_step::HistoryStep;
 use super::lost_step::LostStep;
-use super::stopped_load::StoppedLoad;
+use super::stopped_load::{StoppedLoad, moves_within_page};
 use super::{
     Disposition, Evaluated, FIND_MAX_COUNT, FRAUD_WARNINGS, HIDE_PASSKEYS, PAGE_SCRIPT, PageNote,
     PageSpec, PageTheme, Pictured, Rgba, application_name, asks_whether_a_text_panel_shows,
