@@ -7,7 +7,7 @@ use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
 use futures::future::pending;
 
-use super::leaving::{Answer, ask_page, document_of, end_silent_pages};
+use super::leaving::{Answer, Decision, ask_page, document_of, end_silent_pages, needs_question};
 use super::{AppCoordinator, LeaveState, action_name};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -187,11 +187,7 @@ impl AppCoordinator {
         }
         let asking: Vec<(TabId, EngineTabId)> = live
             .into_iter()
-            .filter(|(_, engine_tab)| {
-                engine
-                    .tab_info(*engine_tab)
-                    .is_ok_and(|info| info.asks_before_leaving)
-            })
+            .filter(|(_, engine_tab)| needs_question(&engine, *engine_tab))
             .collect();
         if asking.is_empty() {
             return false;
@@ -231,19 +227,20 @@ impl AppCoordinator {
                 }
                 log::info!("{tab} asks before it closes");
                 let document = document_of(&engine, engine_tab);
-                let leave = match ask_page(&me, &engine, &tab, engine_tab, &pending()).await {
-                    Answer::Leaves => true,
-                    Answer::Stays => false,
+                let reply = match ask_page(&me, &engine, &tab, engine_tab, &pending()).await {
+                    Answer::Replied(reply) => reply,
                     Answer::Silent(page) => {
                         silent.push(page);
                         continue;
                     }
                 };
-                log::info!("{tab} {}", if leave { "leaves" } else { "stays" });
+                log::info!("{tab}: {reply:?}");
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
-                if leave {
+                if reply == Decision::Gone {
+                    coordinator.page_stays(&tab, engine_tab);
+                } else if reply == Decision::Leaves {
                     coordinator.page_leaves(engine_tab, document);
                     leaving.push((tab.clone(), engine_tab));
                     if !all_or_nothing {

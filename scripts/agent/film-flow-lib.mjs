@@ -1356,6 +1356,7 @@ export function parseArgs(argv) {
     timeoutSeconds: 60,
     scratchRoot: null,
     visible: false,
+    retina: false,
     page: null,
     scroll: 0,
     help: false,
@@ -1379,6 +1380,7 @@ export function parseArgs(argv) {
     else if (flag === "--dry-run") options.dryRun = true;
     else if (flag === "--json") options.json = true;
     else if (flag === "--visible") options.visible = true;
+    else if (flag === "--retina") options.retina = true;
     else if (flag === "--scratch-root") options.scratchRoot = nextValue();
     else if (flag === "--page") options.page = nextValue();
     else if (flag === "--scroll") {
@@ -1394,6 +1396,7 @@ export function parseArgs(argv) {
     }
   }
   if (options.help || options.list) return options;
+  if (options.retina && !options.visible) throw new UsageError("--retina gives the real screen 2x pixels, which a hidden copy never uses: add --visible");
   if (options.visible && !options.dryRun) assertHostedMac();
   if (!options.scenario) throw new UsageError("--scenario is required (use --list to inspect available scenarios)");
   scenarioFor(options);
@@ -1890,6 +1893,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
     modes,
     out: options.out,
     visible: options.visible === true,
+    retina: options.retina === true,
     timeoutSeconds: options.timeoutSeconds,
     home: realHome,
     scratchParent,
@@ -2295,6 +2299,7 @@ export function defaultDeps() {
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
+    closeScreen: async () => {},
     keepRejected: (videoPath, keptPath) => copyFileSync(videoPath, keptPath),
     ...platformOf(filmPlatform()).deps(),
   };
@@ -2514,7 +2519,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
 
 export async function executePlan(plan, customDeps = {}) {
   const scenario = getScenario(plan.scenario.name);
-  const deps = { ...defaultDeps(), ...(plan.visible ? visibleDeps(scenario.actions) : {}), ...customDeps };
+  const deps = { ...defaultDeps(), ...(plan.visible ? visibleDeps(scenario.actions, process.env, { retina: plan.retina }) : {}), ...customDeps };
   const home = plan.home ?? realizePath(homedir());
   const scratchParent = plan.scratchParent ?? dirname(plan.scratchRoot);
   const scratchPrefix = plan.scratchPrefix ?? "ff-";
@@ -2669,6 +2674,11 @@ export async function executePlan(plan, customDeps = {}) {
       } catch (error) {
         if (!cleanupError) cleanupError = new Error(`scratch cleanup failed for ${ownedRunDir}: ${error?.message ?? error}`);
       }
+    }
+    try {
+      await deps.closeScreen();
+    } catch (error) {
+      if (!cleanupError) cleanupError = new Error(`the 2x screen didn't go away: ${error?.message ?? error}`);
     }
   }
 

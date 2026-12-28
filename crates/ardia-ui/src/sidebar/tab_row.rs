@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::TabId;
 use ardia_state::splits::SplitView;
 use ardia_state::tabs::Tab;
@@ -917,7 +917,7 @@ fn keyed_row_wrapper(
         .when(room.moving, |this| this.child(frame_pump()))
         .on_drag_move::<TabDrag>(move |event, window, cx| target.moved(event, window, cx))
         .on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
-        .on_drop({
+        .on_dropped_files({
             let shown = c.state.windows.get(&c.window.id).cloned();
             let row = tab.id.clone();
             drag::files_drop(c, move || {
@@ -939,7 +939,7 @@ fn keyed_row_wrapper(
                 )
             }
         })
-        .on_drop({
+        .on_dropped_links({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             let store = c.host.store().clone();
@@ -2118,14 +2118,14 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
             );
         })
         .on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
-        .on_drop(drag::files_drop(c, || None))
+        .on_dropped_files(drag::files_drop(c, || None))
         .on_drag_move::<gpui::ExternalItems>({
             let key = c.window.id.as_str().to_owned();
             move |event, window, _| {
                 drag::external_moved(&key, event.bounds, event.event.position, None, window)
             }
         })
-        .on_drop({
+        .on_dropped_links({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             move |items: &gpui::ExternalItems, window, cx| {

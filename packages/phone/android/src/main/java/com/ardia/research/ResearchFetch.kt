@@ -97,16 +97,18 @@ class ResearchFetch(private val dns: Dns = ResearchDns(), socketFactory: SocketF
     private fun open(request: Request, timeoutMillis: Long, allowsHop: (HttpUrl) -> Boolean, calls: Calls): Response {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         if (request.method != "GET" || request.body != null) throw ProtocolException("only GET")
+        val clientBuilder = client.newBuilder()
         var current = request
         var hops = 0
         while (true) {
             if (!allowsHop(current.url)) throw ResearchAddressRefused()
             val remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
             if (remaining <= 0) throw InterruptedIOException("timeout")
-            val call = calls.start(client.newBuilder().callTimeout(remaining, TimeUnit.MILLISECONDS).build().newCall(current))
+            val call = calls.start(clientBuilder.callTimeout(remaining, TimeUnit.MILLISECONDS).build().newCall(current))
             val response = call.execute()
             if (!response.isRedirect) return response
             val next = response.header("Location")?.let { location -> runCatching { current.url.resolve(location) }.getOrNull() } ?: return response
+            if (response.cacheControl.noStore) clientBuilder.cache(null)
             response.close()
             if (++hops > MAXIMUM_REDIRECTS) throw ProtocolException("too many redirects")
             val sameOrigin = next.scheme == current.url.scheme && next.host == current.url.host && next.port == current.url.port

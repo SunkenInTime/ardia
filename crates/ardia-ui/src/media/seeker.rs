@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ardia_state::TabId;
-use gpui::accesskit::{Action, ActionData};
+use gpui::accesskit::Action;
 use gpui::{App, Div, Stateful, StatefulInteractiveElement, Window};
 
 use super::mini_player::now_ms;
@@ -51,22 +51,17 @@ impl Seeker {
         if !self.duration.is_finite() || self.duration <= 0.0 {
             return bar;
         }
-        let (numbers, times, ahead, back) = (self.clone(), self.clone(), self.clone(), self);
+        let (seeker, ahead, back) = (self.clone(), self.clone(), self);
         bar.a11y_amount(
             position,
             0.0..=ahead.duration,
+            format_time,
+            seconds_in,
             Some(move |seconds: f64, window: &mut Window, _: &mut App| {
-                numbers.to(seconds, numbers.duration, window);
+                seeker.to(seconds, seeker.duration, window);
             }),
         )
         .aria_numeric_value_step(SKIP_SECONDS)
-        .on_a11y_action(Action::SetValue, move |data, window, _| {
-            if let Some(ActionData::Value(text)) = data
-                && let Some(seconds) = seconds_in(text)
-            {
-                times.to(seconds, times.duration, window);
-            }
-        })
         .on_a11y_action(Action::Increment, move |_, window, _| {
             ahead.by(SKIP_SECONDS, window);
         })

@@ -565,7 +565,6 @@ impl UiHost for AppCoordinator {
         source: ardia_telemetry::SharingSource,
         placement: Option<ardia_telemetry::AskPlacement>,
     ) {
-        crate::webkit::telemetry::set_allowed(on);
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::ntp_extras::set_sharing(dir, on, source, placement);
         }

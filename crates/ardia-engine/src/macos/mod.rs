@@ -909,10 +909,14 @@ impl BrowserEngine for MacEngine {
         profile: EngineProfileId,
         kind: ExtensionViewKind,
     ) -> EngineResult<Option<EngineTabId>> {
+        let view = json!(kind);
         tab_id(self.window_profile_call(
             window,
             profile,
-            &json!({ "op": "openExtensionView", "url": url, "profile": profile, "kind": kind }),
+            &json!({
+                "op": "openExtensionView", "url": url, "profile": profile,
+                "kind": view["kind"], "request": view["request"]
+            }),
         )?)
     }
 
@@ -1199,19 +1203,17 @@ impl BrowserEngine for MacEngine {
     }
 
     fn native_window_handle(&self, window: EngineWindowId) -> EngineResult<NativeWindow> {
-        let mut object = std::ptr::null_mut();
-        let status = unsafe { ffi::ardia_bridge_window_object(window.get(), 0, &mut object) };
-        let object = Self::retained_object(status, object, || EngineError::UnknownWindow(window))?
-            .ok_or(EngineError::UnknownWindow(window))?;
+        let object = platform::window_object(window, 0)?;
         Ok(unsafe { NativeWindow::adopt_retained(NativeWindowHandle(object), ownership()) })
     }
 
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView> {
-        let mut object = std::ptr::null_mut();
-        let status = unsafe { ffi::ardia_bridge_window_object(window.get(), 1, &mut object) };
-        let object = Self::retained_object(status, object, || EngineError::UnknownWindow(window))?
-            .ok_or(EngineError::UnknownWindow(window))?;
+        let object = platform::window_object(window, 1)?;
         Ok(unsafe { NativeView::adopt_retained(NativeViewHandle(object), ownership()) })
+    }
+
+    fn offer_page(&self, window: EngineWindowId, page: Option<(&str, &str)>) -> EngineResult<()> {
+        platform::set_handoff(&self.native_window_handle(window)?, page)
     }
 
     fn window_command(&self, window: EngineWindowId, command: WindowCommand) -> EngineResult<()> {

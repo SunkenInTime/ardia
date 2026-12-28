@@ -1,3 +1,4 @@
+import ArdiaDesign
 import SwiftUI
 
 nonisolated enum SearchFieldCopy {
@@ -200,6 +201,7 @@ final class CompletingTextField: UITextField {
     }
   }
   private let completionLabel = UILabel()
+  private let completionTarget = UIButton()
 
   private var showsCompletion: Bool {
     !completion.isEmpty && isFirstResponder && markedTextRange == nil && caretIsAtEnd
@@ -217,6 +219,9 @@ final class CompletingTextField: UITextField {
     completionLabel.layer.masksToBounds = true
     completionLabel.isUserInteractionEnabled = false
     addSubview(completionLabel)
+    completionTarget.isAccessibilityElement = false
+    completionTarget.addTarget(self, action: #selector(acceptPressed), for: .touchUpInside)
+    addSubview(completionTarget)
   }
 
   required init?(coder: NSCoder) { nil }
@@ -244,6 +249,7 @@ final class CompletingTextField: UITextField {
     super.layoutSubviews()
     guard showsCompletion else {
       completionLabel.isHidden = true
+      completionTarget.isHidden = true
       return
     }
     styleCompletion()
@@ -254,6 +260,10 @@ final class CompletingTextField: UITextField {
     completionLabel.frame = CGRect(x: x, y: lane.midY - size.height / 2, width: min(size.width, max(0, lane.maxX - x)), height: size.height)
     completionLabel.isHidden = false
     bringSubviewToFront(completionLabel)
+    let reach = min(max(completionLabel.frame.width, HitTarget.minimum), max(0, lane.maxX - x))
+    completionTarget.frame = CGRect(x: x, y: 0, width: reach, height: bounds.height)
+    completionTarget.isHidden = caretRect(for: beginningOfDocument).minX > caretRect(for: endOfDocument).minX
+    bringSubviewToFront(completionTarget)
   }
 
   private func styleCompletion() {

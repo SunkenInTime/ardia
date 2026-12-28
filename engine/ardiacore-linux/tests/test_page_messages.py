@@ -174,6 +174,8 @@ class PageMessageTests(unittest.TestCase):
         self.assertIn('return Options().LinkKeysConfig();', configure)
         theme = channel[channel.index('case LinuxPageMessageKind::kTheme:'):channel.index('void LinuxPageChannel::Follow(')]
         self.assertIn('if (!hooks_->theme) return;', theme)
+        refresh = channel[channel.index('void LinuxPageChannel::DidChangeThemeColor() {'):]
+        self.assertIn('Call(GetWebContents().GetPrimaryMainFrame(), "resampleTheme", "{}")', refresh[:refresh.index('\n}')])
         scroll = channel[channel.index('case LinuxPageMessageKind::kScroll:'):channel.index('case LinuxPageMessageKind::kLinkDrop:')]
         self.assertIn('if (auto emit = hooks_->emit) {', scroll)
         drop = channel[channel.index('void LinuxPageChannel::LinkDrop('):channel.index('void LinuxPageChannel::Watch(')]

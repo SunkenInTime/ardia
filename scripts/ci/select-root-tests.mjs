@@ -187,6 +187,7 @@ const SCANNED_PATHS = new Map([
 ]);
 const SCANNED_TEXT = new Map([
   ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
+  ["scripts/agent/start-workflow.test.mjs", [/^(?:(?:\.agents|\.github|scripts)\/|.*\/README\.md$)/, /gh workflow (?:run)\b|\/(?:dispatches)\b/]],
   ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
   ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
   ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
@@ -684,7 +685,7 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
-    const deadline = setTimeout(() => {
+    const giveUp = () => {
       timedOut = true;
       const family = processFamily(child.pid);
       const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
@@ -692,8 +693,16 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
       stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
-    }, limit);
+    };
+    const startsWith = process.env.ROOT_TEST_FILE_TIMEOUT_STARTS_WITH;
+    let deadline = startsWith ? undefined : setTimeout(giveUp, limit);
+    const watch = startsWith && setInterval(() => {
+      if (!existsSync(startsWith)) return;
+      clearInterval(watch);
+      deadline = setTimeout(giveUp, limit);
+    }, 20);
     child.on("close", (code, signal) => {
+      clearInterval(watch);
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = timedOut ? [] : jsonLines(skipped);

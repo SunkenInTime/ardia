@@ -218,7 +218,7 @@ fn pinned_tabs_only_in_a_nested_folder_can_be_collapsed_from_the_menu() {
 }
 
 #[test]
-fn a_blank_tab_alone_in_a_nested_folder_can_be_collapsed_while_the_sidebar_lists_it() {
+fn a_blank_tab_alone_in_a_nested_folder_can_be_collapsed_in_both_new_tab_modes() {
     let _scope = ControlScope::isolated();
     let h = Harness::new("menu-marks");
     let tab = h.open_active("https://outer.example/");
@@ -248,7 +248,7 @@ fn a_blank_tab_alone_in_a_nested_folder_can_be_collapsed_while_the_sidebar_lists
     h.settings(SettingsPatch::new().set("newTabOpens", "page"));
     assert!(offers_pinned_fold(&h));
     h.settings(SettingsPatch::new().set("newTabOpens", "commandBar"));
-    assert!(!offers_pinned_fold(&h));
+    assert!(offers_pinned_fold(&h));
 }
 
 #[test]

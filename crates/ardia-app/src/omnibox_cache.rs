@@ -98,6 +98,7 @@ fn entry_of(page: LocalPage) -> HistoryEntry {
         visits: page.visit_count,
         last_visit: page.last_visit_ms,
         visit_times: Vec::new(),
+        earlier_visit: None,
     }
 }
 

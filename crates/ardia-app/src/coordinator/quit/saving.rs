@@ -55,17 +55,9 @@ fn finish_or_warn(store: &BrowserStore, folder: Option<&Path>) {
 
 impl AppCoordinator {
     pub(super) fn start_saving_for(&self, id: u64) -> bool {
-        let Some(decided) = self.system_quit.lock().app_decided(id, true) else {
+        let still_open = self.catch_up_with_repeats();
+        if self.system_quit.lock().app_decided(id, true).is_none() || !still_open {
             return false;
-        };
-        if let Some(engine) = self.engine() {
-            let open = engine.events().open_quit_series();
-            let Some((_, series)) =
-                open.filter(|(arg, _)| EngineAttempt::from_arg(arg.as_deref()) == Some(decided))
-            else {
-                return false;
-            };
-            self.system_quit.lock().save_for_series(series);
         }
         self.mark_quit_handed(id);
         self.hold_for_quit();
@@ -73,7 +65,7 @@ impl AppCoordinator {
     }
 
     pub(super) fn answer_saved_quit(&self, id: u64) {
-        let newest = self.newest_repeat_of_the_saved_quit();
+        let newest = self.newest_request_of_the_held_quit();
         let step = self.system_quit.lock().saved(id, newest.as_ref());
         let ended = match step {
             OnSaved::Answer(attempt) if self.answer_engine_quit(true, &attempt) => return,
@@ -89,17 +81,38 @@ impl AppCoordinator {
         self.apply_quit_end(ended);
     }
 
-    pub(super) fn saves_for_a_system_quit(&self) -> bool {
-        matches!(&*self.system_quit.lock(), SystemQuit::Saving { .. })
+    pub(super) fn system_quit_is_agreed(&self) -> bool {
+        let waits_for_an_update = self
+            .quit_attempt
+            .lock()
+            .is_some_and(|open| open.from_system && open.update_hold_until.is_some());
+        waits_for_an_update || matches!(&*self.system_quit.lock(), SystemQuit::Saving { .. })
     }
 
-    pub(super) fn newest_repeat_of_the_saved_quit(&self) -> Option<EngineAttempt> {
+    pub(super) fn open_series_of(&self, attempt: &EngineAttempt) -> Option<u64> {
+        let Some(engine) = self.engine() else {
+            return Some(0);
+        };
+        let (newest, series) = engine.events().open_quit_series()?;
+        (EngineAttempt::from_arg(newest.as_deref()).as_ref() == Some(attempt)).then_some(series)
+    }
+
+    pub(super) fn newest_request_of_the_held_quit(&self) -> Option<EngineAttempt> {
         let Some(engine) = self.engine() else {
             return self.system_quit.lock().attempt().cloned();
         };
-        let series = self.system_quit.lock().saved_series()?;
+        let series = self.system_quit.lock().held_series()?;
         let newest = engine.events().open_quit_of_series(series)?;
         EngineAttempt::from_arg(newest.as_deref())
+    }
+
+    pub(super) fn catch_up_with_repeats(&self) -> bool {
+        let newest = self.newest_request_of_the_held_quit();
+        let open = newest.is_some();
+        if let Some(newest) = newest {
+            self.system_quit.lock().repeated_as(newest);
+        }
+        open
     }
 }
 

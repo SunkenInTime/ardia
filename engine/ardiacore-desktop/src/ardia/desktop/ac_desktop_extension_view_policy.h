@@ -2,8 +2,11 @@
 #define ARDIA_DESKTOP_AC_DESKTOP_EXTENSION_VIEW_POLICY_H_
 
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
+#include <utility>
 
 namespace ardia::desktop {
 
@@ -94,6 +97,73 @@ Browser* ExtensionViewBrowser(const std::map<Browser*, Hosted>& hosted,
   }
   return owner;
 }
+
+inline bool PopupRequestIsOver(bool loaded, bool drawn, bool taken_by_app) {
+  return loaded && (taken_by_app || !drawn);
+}
+
+template <typename Answer>
+class ExtensionPopupRequests {
+ public:
+  std::optional<int> Begin(const std::string& page_key,
+                           const void* browser,
+                           uint64_t window,
+                           std::string extension_id,
+                           Answer& answer,
+                           Answer& replaced) {
+    if (!answer || page_key.empty() || window == 0) {
+      return std::nullopt;
+    }
+    replaced = std::exchange(answer_, std::move(answer));
+    page_key_ = page_key;
+    browser_ = browser;
+    window_ = window;
+    extension_id_ = std::move(extension_id);
+    current_ = ++last_;
+    return current_;
+  }
+
+  bool IsWaiting(int request,
+                 const void* browser,
+                 uint64_t window,
+                 const std::string& extension_id) const {
+    return request != 0 && request == current_ && browser == browser_ &&
+           window == window_ && extension_id == extension_id_;
+  }
+
+  int Move(const std::string& page_key, const void* browser, uint64_t window) {
+    const int request = RequestOf(page_key);
+    if (request == 0 || window != window_) {
+      return request;
+    }
+    browser_ = browser;
+    return 0;
+  }
+
+  std::optional<Answer> Finish(int request) {
+    if (request == 0 || request != current_) {
+      return std::nullopt;
+    }
+    current_ = 0;
+    return std::exchange(answer_, Answer());
+  }
+
+  int RequestOf(const std::string& page_key) const {
+    return page_key == page_key_ ? current_ : 0;
+  }
+
+  int current() const { return current_; }
+  const void* browser() const { return browser_; }
+
+ private:
+  int last_ = 0;
+  int current_ = 0;
+  std::string page_key_;
+  const void* browser_ = nullptr;
+  uint64_t window_ = 0;
+  std::string extension_id_;
+  Answer answer_{};
+};
 
 }
 

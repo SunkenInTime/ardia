@@ -45,7 +45,7 @@ use crate::sidebar::pinned_split::{self, SplitSeat};
 use crate::sidebar::row_look;
 use crate::sidebar::tab_row::{drag_payload, row_id, row_key};
 use crate::sidebar::tile_transition::{self, Surface, cell_key};
-use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::chrome::{Chrome, OutsideDrop as _, TabDrag};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TileLook {
@@ -1325,7 +1325,7 @@ pub fn pinned_grid(
             .on_drag_move::<TabDrag>(move |event, window, cx| target.moved(event, window, cx))
             .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx))
             .on_drag_move(drag::link_left_rows(c))
-            .on_drop(drag::tile_link_drop(c))
+            .on_dropped_links(drag::tile_link_drop(c))
             .child(drag::pin_slot_zone(c))
             .into_any_element();
     }
@@ -1461,7 +1461,7 @@ pub fn pinned_grid(
         .child(retired_backdrop_sweep(c))
         .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx))
         .on_drag_move(drag::link_left_rows(c))
-        .on_drop(drag::tile_link_drop(c))
+        .on_dropped_links(drag::tile_link_drop(c))
         .children(rows)
         .when_some(glide.height, |this, height| this.h(px(height)))
         .when(

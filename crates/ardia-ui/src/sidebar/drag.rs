@@ -753,8 +753,8 @@ fn external_left_rows(window: &str, win: &mut Window) {
 
 mod link_drop;
 pub use link_drop::{
-    folder_link_drop, items_drop, link_left_rows, row_items_drop, sidebar_link_drop,
-    strip_link_drop, tile_link_drop,
+    folder_link_drop, items_drop, link_left_rows, outside_drag_ended, row_items_drop,
+    sidebar_link_drop, strip_link_drop, tile_link_drop,
 };
 
 pub fn external_live(c: &Chrome) -> bool {

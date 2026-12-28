@@ -225,14 +225,14 @@ void TestDownloadCommands() {
 void TestShellSelection() {
   static_assert(WebUIShellSelected(L"", L"", false, false));
   static_assert(WebUIShellSelected(L"", L"webui", false, false));
-  static_assert(WebUIShellSelected(L"", L"webui", false, true));
+  static_assert(!WebUIShellSelected(L"", L"webui", false, true));
   static_assert(!WebUIShellSelected(L"", L"rnw", false, false));
   static_assert(!WebUIShellSelected(L"", L"rnw", false, true));
   static_assert(!WebUIShellSelected(L"", L"", false, true));
   static_assert(!WebUIShellSelected(L"", L"", true, false));
   static_assert(!WebUIShellSelected(L"", L"", true, true));
   static_assert(WebUIShellSelected(L"", L"webui", true, false));
-  static_assert(WebUIShellSelected(L"", L"webui", true, true));
+  static_assert(!WebUIShellSelected(L"", L"webui", true, true));
   static_assert(!WebUIShellSelected(L"", L"rnw", true, false));
   assert(WebUIShellSelected(L"", L"RNW", false, false));
   assert(!WebUIShellSelected(L"", L"RNW", false, true));

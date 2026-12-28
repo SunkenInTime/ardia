@@ -28,6 +28,7 @@ fn agent_control(host: &MockUiHost) {
                 title: None,
             }),
             hidden: false,
+            off: false,
         });
     });
 }

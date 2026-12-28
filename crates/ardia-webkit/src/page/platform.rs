@@ -150,6 +150,10 @@ pub fn committed_document(tab: &TabId) -> Option<(i32, String)> {
     None
 }
 
+pub fn prepare_sleep(_: &TabId, _: &str) -> bool {
+    false
+}
+
 pub fn close(tab: &TabId) {
     let _ = tab;
 }

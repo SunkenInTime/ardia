@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use ardia_app::{AppCoordinator, CoordinatorConfig, ShellEffect};
 use ardia_engine::mock::MockCall;
 use ardia_engine::{
-    BrowserEngine, CastDialog, CastSink, EngineEvent, EngineTabId, GlobalCommand, HostPolicy,
-    KeyEvent, KeyEventKind, MockBrowserEngine, Modifiers, ServiceEvent, TabCommand,
+    BrowserEngine, CastDialog, CastSink, EngineBackend, EngineEvent, EngineTabId, GlobalCommand,
+    HostPolicy, KeyEvent, KeyEventKind, MockBrowserEngine, Modifiers, ServiceEvent, TabCommand,
 };
 use ardia_platform::OsKind;
 use ardia_state::actions::{Action, NewTab};
@@ -638,6 +638,24 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
     h.app.pump();
     let popup = h.app.extension_popup(&window).expect("engine popup opens");
     assert_eq!(popup.anchor, None);
+    h.engine
+        .set_ended_popup(ardia_engine::ExtensionViewKind::Popup { request: Some(1) });
+    for (request, replaces) in [(1, false), (2, true)] {
+        h.engine.take_calls();
+        h.engine.emit(EngineEvent::ExtensionActionPopup {
+            tab: h.app.engine_tab(&tab),
+            popup: json!({ "extensionId": "alpha", "request": request }),
+        });
+        h.app.pump();
+        assert!(h.app.extension_popup(&window).is_some());
+        let closed = h
+            .engine
+            .calls()
+            .iter()
+            .any(|call| matches!(call, MockCall::Tab(_, TabCommand::CloseNow)));
+        assert_eq!(closed, replaces, "request {request}");
+    }
+    h.engine.take_calls();
     h.app
         .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
             tab: tab.clone(),
@@ -784,6 +802,51 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
         });
     h.app.pump();
     assert!(h.app.side_panel(&window).is_none());
+}
+
+#[test]
+fn a_popup_that_ends_while_it_opens_leaves_the_open_one_alone() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        engine.report_backend(EngineBackend::Windows);
+        extensions_engine(engine);
+        engine.set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+    let ask = |request: i64| {
+        h.engine.emit(EngineEvent::ExtensionActionPopup {
+            tab: h.app.engine_tab(&tab),
+            popup: json!({ "extensionId": "alpha", "request": request }),
+        });
+        h.app.pump();
+    };
+    ask(1);
+    let open = h.app.extension_popup(&window).expect("popup opens");
+    assert!(open.view.is_some());
+    let closing = Arc::clone(&h.engine);
+    let during_open = h.engine.subscribe();
+    let first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let first_is_open = Arc::clone(&first);
+    during_open.set_tap(move |event| {
+        if let EngineEvent::TabActivated { tab, .. } = event
+            && first.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            closing.emit(EngineEvent::PreferredSizeChanged {
+                tab: *tab,
+                size: ardia_engine::Size {
+                    width: 500.0,
+                    height: 500.0,
+                },
+                content_scale: None,
+            });
+            closing.tab_command(*tab, TabCommand::CloseNow).unwrap();
+        }
+    });
+    ask(2);
+    drop(during_open);
+    assert!(!first_is_open.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(h.app.extension_popup(&window), Some(open));
 }
 
 fn delayed_extension_tab() -> (Harness, WindowId, TabId) {

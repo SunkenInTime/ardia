@@ -1,10 +1,17 @@
-use std::collections::HashMap;
+use std::{
+    cell::{Cell, OnceCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use anyhow::Result;
 use ardia_engine::out_of_process::OutOfProcessEngine;
 use ardia_engine::{EngineResult, EngineTabId};
 use ardia_engine_ipc::{SurfaceFrame, SurfaceHandle};
-use gpui::{App, ExternalSurfaceFrame, ExternalSurfaceView, NativeView, Pixels, Size, Window};
+use gpui::{
+    App, ExternalSurfaceBackoff, ExternalSurfaceFrame, ExternalSurfaceView, NativeView, Pixels,
+    Size, Task, UnsupportedExternalSurface, Window,
+};
 
 use crate::external_surface::external_frame;
 
@@ -28,9 +35,12 @@ impl PageSurfaces {
         cx: &mut App,
     ) {
         let scale = window.scale_factor();
-        self.0.sync(engine, pages, scale, || {
+        let retries = self.0.sync(engine, pages, scale, || {
             ExternalSurfaceView::new(window, cx)
         });
+        for page in retries {
+            page.schedule(window, cx, ExternalSurfaceView::new);
+        }
     }
 
     pub fn native_view(&self, tab: EngineTabId) -> Option<&NativeView> {
@@ -70,53 +80,124 @@ impl SurfaceView for ExternalSurfaceView {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Availability {
+    #[default]
+    Ready,
+    Unsupported,
+    Retired,
+}
+
 struct Page<V> {
-    view: Option<V>,
-    generation: u64,
-    showing: bool,
+    view: OnceCell<V>,
+    generation: Cell<u64>,
+    showing: Cell<bool>,
+    availability: Cell<Availability>,
+    pending: Cell<Option<ExternalSurfaceFrame>>,
+    retry: Cell<Option<Task<()>>>,
 }
 
 impl<V> Default for Page<V> {
     fn default() -> Self {
         Self {
-            view: None,
-            generation: 0,
-            showing: false,
+            view: OnceCell::new(),
+            generation: Cell::default(),
+            showing: Cell::default(),
+            availability: Cell::default(),
+            pending: Cell::default(),
+            retry: Cell::default(),
         }
     }
 }
 
 impl<V: SurfaceView> Page<V> {
-    fn drop_replaced(&mut self, newest: Option<SurfaceFrame>) {
-        let live = newest.map_or(self.generation.saturating_add(1), |frame| frame.epoch.get());
-        if live > self.generation {
-            self.showing = false;
-            if let Some(view) = &self.view {
+    fn cancel(&self) {
+        self.pending.set(None);
+        self.retry.set(None);
+    }
+
+    fn drop_replaced(&self, newest: Option<SurfaceFrame>) {
+        let generation = self.generation.get();
+        let live = newest.map_or(generation.saturating_add(1), |frame| frame.epoch.get());
+        if live > generation {
+            self.cancel();
+            self.showing.set(false);
+            if newest.is_some() {
+                self.generation.set(live);
+                self.availability.set(Availability::Ready);
+            } else {
+                self.availability.set(Availability::Retired);
+            }
+            if let Some(view) = self.view.get() {
                 view.drop_before(live);
             }
         }
     }
 
-    fn show(
-        &mut self,
-        frame: &ExternalSurfaceFrame,
-        make: impl FnOnce() -> Result<V>,
-    ) -> Result<()> {
-        let new_engine = frame.generation > self.generation;
-        self.generation = self.generation.max(frame.generation);
-        if self.view.is_none() && new_engine {
-            self.view = Some(make()?);
+    fn show(&self, frame: &ExternalSurfaceFrame, make: impl FnOnce() -> Result<V>) -> Result<()> {
+        if self.view.get().is_none() {
+            let _ = self.view.set(make()?);
         }
-        if let Some(view) = &self.view
+        if let Some(view) = self.view.get()
             && unsafe { view.put_up(frame) }?
         {
-            self.showing = true;
+            self.showing.set(true);
         }
         Ok(())
     }
+
+    fn attempt(&self, frame: ExternalSurfaceFrame, make: impl FnOnce() -> Result<V>) -> bool {
+        if let Err(problem) = self.show(&frame, make) {
+            log::debug!("External surface presentation failed: {problem:#}");
+            if problem.is::<UnsupportedExternalSurface>() {
+                self.availability.set(Availability::Unsupported);
+            } else {
+                self.pending.set(Some(frame));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn tick(&self, make: impl FnOnce() -> Result<V>) -> bool {
+        self.pending
+            .take()
+            .is_some_and(|frame| self.attempt(frame, make))
+    }
+
+    fn schedule(
+        self: &Rc<Self>,
+        window: &Window,
+        cx: &App,
+        mut make: impl FnMut(&mut Window, &mut App) -> Result<V> + 'static,
+    ) where
+        V: 'static,
+    {
+        let page = Rc::downgrade(self);
+        let clock = cx.background_executor().clone();
+        self.retry.set(Some(window.spawn(cx, async move |cx| {
+            let mut backoff = ExternalSurfaceBackoff::default();
+            loop {
+                clock.timer(backoff.next_delay()).await;
+                let Some(page) = page.upgrade() else { break };
+                if !matches!(
+                    cx.update(|window, cx| {
+                        let retry = page.tick(|| make(window, cx));
+                        if !retry {
+                            window.refresh();
+                        }
+                        retry
+                    }),
+                    Ok(true)
+                ) {
+                    break;
+                }
+            }
+        })));
+    }
 }
 
-struct Surfaces<V>(HashMap<EngineTabId, Page<V>>);
+struct Surfaces<V>(HashMap<EngineTabId, Rc<Page<V>>>);
 
 impl<V> Default for Surfaces<V> {
     fn default() -> Self {
@@ -131,28 +212,43 @@ impl<V: SurfaceView> Surfaces<V> {
         pages: &WindowPages,
         scale: f32,
         mut make: impl FnMut() -> Result<V>,
-    ) {
+    ) -> Vec<Rc<Page<V>>> {
+        let mut retries = Vec::new();
         self.0.retain(|tab, _| pages.contains_key(tab));
         for (&tab, slot) in pages {
             if let PageSlot::Shown(size) = slot {
                 fit(engine, tab, *size, scale);
             }
             let newest = engine.newest(tab);
-            if let Some(page) = self.0.get_mut(&tab) {
-                page.drop_replaced(newest);
-            }
-            if let PageSlot::Shown(_) = slot
-                && let Some(frame) = newest.as_ref().and_then(showable)
-                && let Err(problem) = self.0.entry(tab).or_default().show(&frame, &mut make)
+            let (PageSlot::Shown(_), Some(frame)) = (slot, newest.as_ref().and_then(showable))
+            else {
+                if let Some(page) = self.0.get(&tab) {
+                    page.drop_replaced(newest);
+                    page.cancel();
+                }
+                continue;
+            };
+            let page = self.0.entry(tab).or_default();
+            page.drop_replaced(newest);
+            if frame.generation != 0
+                && frame.generation == page.generation.get()
+                && page.availability.get() == Availability::Ready
             {
-                log::warn!("{tab} can't show its engine's surface: {problem:#}");
+                if let Some(previous) = page.pending.get() {
+                    if frame.sequence > previous.sequence {
+                        page.pending.set(Some(frame));
+                    }
+                } else if page.attempt(frame, &mut make) {
+                    retries.push(page.clone());
+                }
             }
         }
+        retries
     }
 
     fn showing(&self, tab: EngineTabId) -> Option<&V> {
-        let page = self.0.get(&tab).filter(|page| page.showing)?;
-        page.view.as_ref()
+        let page = self.0.get(&tab).filter(|page| page.showing.get())?;
+        page.view.get()
     }
 }
 
@@ -168,6 +264,7 @@ fn fit(engine: &mut impl PageEngine, tab: EngineTabId, size: Size<Pixels>, scale
 
 fn showable(frame: &SurfaceFrame) -> Option<ExternalSurfaceFrame> {
     match frame.handle {
+        SurfaceHandle::MacOsCaContext { context_id: 0, .. } => None,
         SurfaceHandle::MacOsCaContext { .. } => external_frame(frame, None),
         SurfaceHandle::WindowsDxgiHandle { .. } | SurfaceHandle::LinuxDmaBuf { .. } => None,
     }

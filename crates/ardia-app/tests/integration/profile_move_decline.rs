@@ -333,6 +333,12 @@ fn reimporting_a_profile_whose_name_is_taken_asks_before_making_another() {
     import_two(&h, " work ");
     let shown = asked(dir.path());
     assert_eq!(shown["title"], "Import as new profile?");
+    assert!(
+        shown["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Ardia already has a profile named “work”.")),
+        "{shown}"
+    );
     assert_eq!(shown[format!("{new}Title")], "Import as new profile");
     assert_eq!(shown[format!("{replace}Title")], "Replace this profile");
     assert_eq!(

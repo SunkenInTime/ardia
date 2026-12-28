@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_state::model::PageEngine;
 use ardia_telemetry::{Consent, PeriodTally};
@@ -16,7 +15,6 @@ static TALLY: Mutex<PeriodTally<Tallies>> = Mutex::new(PeriodTally::new(Tallies 
     counts: BTreeMap::new(),
     faults: BTreeMap::new(),
 }));
-static ALLOWED: AtomicBool = AtomicBool::new(false);
 
 pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ("autofillFill", "webkit_autofill_fills"),
@@ -248,24 +246,17 @@ pub struct EngineSwap {
     pub zoom: bool,
 }
 
-pub fn set_allowed(allowed: bool) {
-    let was = ALLOWED.swap(allowed, Ordering::Relaxed);
-    if was != allowed {
-        TALLY.lock().clear();
+fn counted_for(consent: Option<&Consent>, change: impl FnOnce(&mut Tallies)) {
+    if consent.is_some() {
+        TALLY.lock().count(consent, change);
     }
-}
-
-pub fn allowed() -> bool {
-    ALLOWED.load(Ordering::Relaxed)
 }
 
 fn counted(change: impl FnOnce(&mut BTreeMap<&'static str, u64>)) {
-    if allowed() {
-        TALLY.lock().count(
-            ardia_telemetry::counts::consent_in_scope().as_ref(),
-            |tallies| change(&mut tallies.counts),
-        );
-    }
+    counted_for(
+        ardia_telemetry::counts::consent_in_scope().as_ref(),
+        |tallies| change(&mut tallies.counts),
+    );
 }
 
 fn add(tally: &mut BTreeMap<&'static str, u64>, field: &'static str, by: u64) {
@@ -396,12 +387,8 @@ pub fn note_webkit_count(name: &str) {
 }
 
 pub fn note_webkit_count_for(consent: Option<&Consent>, name: &str) {
-    if let Some(field) = webkit_count_field(name)
-        && allowed()
-    {
-        TALLY
-            .lock()
-            .count(consent, |tallies| add(&mut tallies.counts, field, 1));
+    if let Some(field) = webkit_count_field(name) {
+        counted_for(consent, |tallies| add(&mut tallies.counts, field, 1));
     }
 }
 
@@ -557,6 +544,14 @@ pub fn media_fault_reasons() -> Vec<String> {
     out
 }
 
+pub const KEY_STATUSES_ONLY_IN_DIAGNOSTICS: [&str; 5] = [
+    "key_status_usable",
+    "key_status_expired",
+    "key_status_output_restricted",
+    "key_status_output_downscaled",
+    "key_status_internal_error",
+];
+
 #[derive(Debug, Default)]
 pub struct SessionFaults {
     reasons: BTreeMap<String, u64>,
@@ -615,28 +610,30 @@ pub fn media_fault_site(origin: &str) -> Option<&'static str> {
         .find(|site| host == *site || host.ends_with(&format!(".{site}")))
 }
 
-pub fn known_media_fault(reason: &str) -> bool {
+fn counted_media_fault(reason: &str) -> bool {
     media_fault_reasons().iter().any(|known| known == reason)
 }
 
+pub fn known_media_fault(reason: &str) -> bool {
+    KEY_STATUSES_ONLY_IN_DIAGNOSTICS.contains(&reason) || counted_media_fault(reason)
+}
+
 pub fn note_webkit_media_fault(reason: &str, muted: bool, blocker_active: bool) {
-    if !allowed() || !media_fault_reasons().iter().any(|known| known == reason) {
+    if !counted_media_fault(reason) {
         return;
     }
-    TALLY
-        .lock()
-        .count(crate::counted::token().as_ref(), |tallies| {
-            let faults = &mut tallies.faults;
-            *faults.entry(format!("webkit_fault_{reason}")).or_default() += 1;
-            if muted {
-                *faults.entry("webkit_faults_muted".into()).or_default() += 1;
-            }
-            if blocker_active {
-                *faults
-                    .entry("webkit_faults_blocker_active".into())
-                    .or_default() += 1;
-            }
-        });
+    counted_for(crate::counted::token().as_ref(), |tallies| {
+        let faults = &mut tallies.faults;
+        *faults.entry(format!("webkit_fault_{reason}")).or_default() += 1;
+        if muted {
+            *faults.entry("webkit_faults_muted".into()).or_default() += 1;
+        }
+        if blocker_active {
+            *faults
+                .entry("webkit_faults_blocker_active".into())
+                .or_default() += 1;
+        }
+    });
 }
 
 pub fn take_for(consent: Option<&Consent>) -> Map<String, Value> {

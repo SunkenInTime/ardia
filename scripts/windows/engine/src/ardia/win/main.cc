@@ -15,6 +15,7 @@
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_launch_links.h"
+#include "ardia/desktop/ac_desktop_launch_policy.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/linux/ac_linux_close_hooks.h"
@@ -377,6 +378,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
   while (!data_dir.empty() &&
@@ -999,6 +1001,7 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);

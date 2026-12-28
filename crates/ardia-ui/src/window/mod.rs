@@ -37,6 +37,7 @@ pub mod new_tab_linger;
 pub mod ntp_reveal;
 mod open_window;
 pub mod opening_display;
+pub mod outside_drop;
 pub mod overlay_layers;
 pub mod overlay_stage;
 pub mod page_full_screen;

@@ -1744,6 +1744,16 @@ if (ARGS.includes("--expired")) {
     const files = [...new Set(git(["ls-files", "-z"]).toString().split("\0"))].filter((path) => path && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
     assert.deepEqual(unusedScripts(files, (path) => readFileSync(REPO + path, "utf8")), [], "nothing in the repository names these: delete them, or say in a guide or README when to run them");
   });
+  test("job logs are fetched with --allow-escape-sequences, because gh api prints nothing for a log with colours (#18988)", () => {
+    const silent = (line) => /actions\/jobs\/[^\s"'`]*\/logs\b/.test(line) && !line.includes("--allow-escape-sequences");
+    assert.ok(silent("gh api repos/o/r/actions/jobs/$id/logs 2>/dev/null"));
+    assert.ok(!silent("gh api --allow-escape-sequences repos/o/r/actions/jobs/$id/logs"));
+    const kept = /(?:\.test|-fixtures)\.mjs$/;
+    const paths = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts", ".github", ".agents", "tools", "spec", "AGENTS.md"]).toString().split("\0");
+    const files = [...new Set(paths)].filter((path) => path && !kept.test(path) && existsSync(REPO + path) && lstatSync(REPO + path).isFile());
+    const found = files.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").flatMap((line, at) => (silent(line) ? [`${path}:${at + 1}`] : [])));
+    assert.deepEqual(found, [], "read a job log with scripts/agent/ci-status --job-log <job>");
+  });
   test("NOTICE names existing repository paths, a wrapped one included", () => {
     const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];
     assert.deepEqual(deadAgentDocPaths(REPO, [asDoc("- Kept (MIT, see third_party/bangs/LICENSE), and gone: apps/gone/\n  notices.json, https://example.com/apps/x")]), ["NOTICE:1 -> apps/gone/notices.json"]);

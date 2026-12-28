@@ -152,6 +152,9 @@ impl<'a> Patience<'a> {
     pub(super) fn take_unanswered(&self, plan: &ImportPlan) -> Vec<&'static str> {
         let mut kinds = self.unanswered.take();
         kinds.retain(|kind| plan.file.is_some() || super::wants(plan, kind));
+        if !kinds.is_empty() {
+            self.gave_up.set(true);
+        }
         kinds
     }
 
@@ -196,7 +199,9 @@ impl<'a> Patience<'a> {
         let found = self.wait_for(part, read);
         if found.is_none() && !self.cancelled() {
             ardia_telemetry::counts::count("import_parts_unanswered");
-            self.gave_up.set(true);
+            if part.kinds.is_empty() {
+                self.gave_up.set(true);
+            }
             self.unanswered.borrow_mut().extend(part.kinds);
         }
         found

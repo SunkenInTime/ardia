@@ -2816,12 +2816,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 request,
                 close_anyway,
             } => self.resolve_open_confirmation(request, close_anyway),
-            GlobalCommand::AskBeforeTerminating => {
-                self.shared.note_unsupported_op();
-                Err(EngineError::Unsupported(
-                    "resolve engine prompts outside the desktop host",
-                ))
-            }
+            GlobalCommand::AskBeforeTerminating => self.ask_before_quits_it_starts(),
             command => self.global_op(command),
         }
     }
@@ -2926,6 +2921,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         Ok(NativeWindow::borrowed(NativeWindowHandle(
             native as usize as *mut c_void,
         )))
+    }
+
+    fn offer_page(&self, _: EngineWindowId, _: Option<(&str, &str)>) -> EngineResult<()> {
+        Err(EngineError::Unsupported("offer a page to other devices"))
     }
 
     fn window_host_view(&self, window: EngineWindowId) -> EngineResult<NativeView> {
@@ -3776,6 +3775,55 @@ mod tests {
             assert_eq!(
                 ask(json!({ "question": "dialogParent", "window": broken })),
                 None
+            );
+        }
+    }
+
+    struct RefusesPopups;
+
+    impl HostPolicy for RefusesPopups {
+        fn takes_extension_popup(&self, _: Option<EngineTabId>, _: &Value) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn an_extension_popup_opens_only_for_a_known_tab_of_an_app_that_listens_and_takes_it() {
+        let (engine, _host, window, profile) = desktop();
+        let key = key_of(&engine, open(&engine, window, profile, true));
+        let ask = |tab: &str| {
+            engine.shared.answer(&json!({
+                "question": "extensionActionPopup",
+                "tab": tab,
+                "payload": { "extensionId": "alpha" },
+            }))
+        };
+        assert_eq!(ask(&key), Some(json!(false)), "nobody listens");
+        let _listener = engine.subscribe();
+        assert_eq!(ask(&key), Some(json!(true)));
+        assert_eq!(ask("not a tab"), None);
+        assert_eq!(ask(""), None);
+        engine.set_policy(Arc::new(RefusesPopups));
+        assert_eq!(ask(&key), Some(json!(false)), "the app refuses");
+    }
+
+    #[test]
+    fn the_engine_hears_whether_the_app_still_holds_a_quit_even_while_the_app_is_busy() {
+        struct Holds(bool);
+        impl HostPolicy for Holds {
+            fn holds_terminate(&self) -> bool {
+                self.0
+            }
+        }
+        let (engine, _host, _window, _profile) = desktop();
+        for held in [true, false] {
+            engine.set_policy(Arc::new(Holds(held)));
+            let _busy = engine.shared.state.lock();
+            assert_eq!(
+                engine
+                    .shared
+                    .answer(&json!({ "question": "holdsTerminate" })),
+                Some(json!(held))
             );
         }
     }

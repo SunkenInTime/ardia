@@ -528,6 +528,7 @@ test("executePlan drives split-view end-to-end, omits deleted scratch paths from
     let tick = 1000;
 
     const result = await executePlan(plan, {
+      closeScreen: async () => order.push("screen"),
       now: () => (tick += 50),
       waitMs: async () => {},
       prepareAppCopy: (_sourceApp, copyDir) => createFakeApp(join(copyDir, "Ardia.app")),
@@ -611,7 +612,7 @@ test("executePlan drives split-view end-to-end, omits deleted scratch paths from
       assert.equal(existsSync(kf.path), true);
     }
 
-    assert.deepEqual(order, ["forget", "remove"]);
+    assert.deepEqual(order, ["forget", "remove", "screen"]);
     assert.equal(removedDirs.length, 1);
     assert.notEqual(removedDirs[0], scratchBase);
     assert.ok(removedDirs[0].startsWith(`${scratchBase}/ff-`));
@@ -669,9 +670,14 @@ test("existing --scratch-root is never deleted when execution fails before or af
     assert.equal(readFileSync(join(scratchBase, "precious.txt"), "utf8"), "keep-me");
 
     const removedAfter = [];
+    const problems = [];
     await assert.rejects(
       () =>
         executePlan(plan, {
+          closeScreen: async () => {
+            throw new Error("it hangs");
+          },
+          reportCleanupError: (error) => problems.push(error.message),
           prepareAppCopy: () => {
             throw new Error("failed before first app launch");
           },
@@ -682,6 +688,7 @@ test("existing --scratch-root is never deleted when execution fails before or af
         }),
       /failed before first app launch/,
     );
+    assert.deepEqual(problems, ["the 2x screen didn't go away: it hangs"], "a failed film closes the screen too");
     assert.equal(removedAfter.length, 1);
     assert.ok(removedAfter[0].startsWith(`${scratchBase}/ff-`));
     assert.equal(existsSync(removedAfter[0]), false);

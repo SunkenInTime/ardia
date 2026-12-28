@@ -423,16 +423,24 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[expect(unsafe_code, reason = "only libc makes a FIFO without a process")]
+    fn make_fifo(path: &Path) {
+        let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::mkfifo(name.as_ptr(), 0o600) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_fifo_swapped_in_after_listing_is_set_aside_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
         let stem = stem();
         let path = dir.path().join(format!("{stem}{EXTENSION}"));
-        let made = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        make_fifo(&path);
         assert_eq!(judged_within(path, stem), Some(false));
     }
 

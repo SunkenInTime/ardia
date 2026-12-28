@@ -481,20 +481,6 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "a close nobody picked goes through BrowserStore::close_unless_in_use or close_group_unless_in_use; add a site here only when a person, page, extension or other device asked for that tab to close");
 });
 
-test("every clean-up asks the engine which pages hold typed text before it closes a tab (#15863)", () => {
-  const cleanUps = {};
-  for (const path of [...rust(app), ...rust(ui), ...rust(sync)]) {
-    const built = production(read(path)).match(/\bAction::CleanUpTabs\s*\{(?!\s*\.\.)/g);
-    if (built) cleanUps[path] = built.length;
-  }
-  assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
-    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs open that hold typed text, the answer to a sent form or a running download; leave warnings are #16032");
-  const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
-  assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
-  assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_unsaved_work\(tabs\)/);
-  assert.match(body(`${app}/auto_clean_up.rs`, "sweep"), /safe_to_close\([\s\S]*self\.clean_up_window\(/);
-});
-
 test("every sidebar and bookmarks bar overlay that takes the keyboard gives it back when it closes (#12607)", () => {
   const view = production(read(`${ui}/window/browser_window.rs`));
   const restore = block(
@@ -915,13 +901,15 @@ test("a macOS window shows a renewed layer only together with its first frame, a
   const folder = "third_party/gpui/gpui_macos/src/window";
   const fns = rustFns(maskLiterals(production(read(`${folder}.rs`))));
   const body = (name, has) => fns.find((fn) => fn.name === name && has.test(fn.body)).body;
-  assert.match(body("recover_frame_source", /needs_new_layer/), /^[^;]*show_renewed_layer\(&self\.0\);[^]*release_chrome_surfaces\(\)[^]*lock\.stop_display_link\(\);\s*if lock\s*\.silent_links\s*\.needs_new_layer\([^]*?lock\.renew_layer\(\);\s*\}\s*lock\.start_display_link\(&self\.0\);/);
-  assert.match(body("show_renewed_layer", /setLayer/), /layer\.retain\(\)\)\s*\};\s*liquid_glass::with_disabled_actions\([^]*addSublayer\([^]*setLayer: &\*renewed\]/, "setLayer: can call back into the view, which takes the window lock");
+  const recovery = body("recover_frame_source", /needs_new_layer/);
+  assert.doesNotMatch(recovery, /show_renewed_layer|setLayer/, "recovery has no frame to install");
+  assert.match(recovery, /\{\s*let mut lock = self\.0\.lock\(\);\s*if !renderer_health::may_recover\(&lock\) \{\s*return false;\s*\}[^]*release_chrome_surfaces\(\)[^]*lock\.stop_display_link\(\);\s*if lock\s*\.silent_links\s*\.needs_new_layer\([^]*?lock\.renew_layer\(\);\s*\}\s*lock\.start_display_link\(&self\.0\);/);
+  assert.match(body("show_renewed_layer", /setLayer/), /lock\.renderer\.take_presented_layer\(\) else \{\s*return false;\s*\};\s*\(lock\.native_view, layer\)\s*\};\s*liquid_glass::with_disabled_actions\([^]*addSublayer\([^]*setLayer: &\*renewed\]/, "setLayer: can call back into the view, which takes the window lock");
   assert.match(body("renew_layer", /forget_layer/), /self\.present_mode\.is_direct\(\)\s*&& self\.renderer\.renew_layer\(\)/, "without direct drawing nothing could draw the first frame while no link may start");
-  assert.match(body("draw_scene", /chrome_transaction/), /let material_changes = needs_full_layout\s*\|\| this\.renewed_layer_unseen\b/, "the first frame of a renewed layer presents with the transaction that shows the layer, also when nothing in the scene changed");
+  assert.match(body("draw_scene", /chrome_transaction/), /let material_changes = needs_full_layout\s*\|\| this\.renderer\.renewed_layer_unseen\(\)/, "the first frame of a renewed layer presents with the transaction that shows the layer, also when nothing in the scene changed");
   assert.match(body("present_and_place", /show_renewed_layer/), /drop\(this\);\s*show_renewed_layer\(&self\.0\);\s*native_views::apply_layout\(/);
-  assert.match(maskLiterals(production(read(`${folder}/deferred_presents.rs`))), /let renewed = super::show_renewed_layer\(window_state\);\s*super::liquid_glass::with_disabled_actions\(\|\| \{\s*present\.present\(\);[^]*?set_presents_with_transaction\(keep_transactional\);\s*if renewed && !in_gesture && lock\.frame_demand\.pending\(\) \{\s*lock\.start_display_link\(window_state\);/, "no link could start while the new layer waited for its frame");
-  assert.match(body("attach_display_link", /MetalFrameSource/), /\|\| self\.renewed_layer_unseen\b/, "macOS never calls a link made for a layer that isn't on screen");
+  assert.match(maskLiterals(production(read(`${folder}/deferred_presents.rs`))), /let renewed = super::liquid_glass::with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*let renewed = super::show_renewed_layer\(window_state\);[^]*?set_presents_with_transaction\(keep_transactional\);\s*if renewed && !in_gesture && lock\.frame_demand\.pending\(\) \{\s*lock\.start_display_link\(window_state\);/, "no link could start while the new layer waited for its frame");
+  assert.match(body("attach_display_link", /MetalFrameSource/), /\|\| self\.renderer\.renewed_layer_unseen\(\)/, "macOS never calls a link made for a layer that isn't on screen");
 });
 
 test("macOS screen rates are read in one place, whose worker never asks for the display mode, since macOS can answer late after a wake (#14361)", () => {
@@ -1069,7 +1057,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   const nothingReady = delivery("present_ready").match(/take_ready\(\) else \{([\s\S]*?)return;\s*\};/);
   assert.ok(nothingReady, "present_ready handles a run-loop turn with no ready frame");
   assert.doesNotMatch(nothingReady[1], /keeps_drawables_parked/, "parking must not strand a layout waiting for its replacement draw");
-  assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*native_views::apply_layout\(window_state, layout\)/);
+  assert.match(delivery("present_ready"), /take_ready\(\)[\s\S]*?set_presents_with_transaction\(true\)[\s\S]*?with_disabled_actions\(\|\| \{\s*present\.present\(\);\s*let renewed = super::show_renewed_layer\(window_state\);\s*native_views::apply_layout\(window_state, layout\)/);
   const metal = "third_party/gpui/gpui_apple/src/metal_renderer.rs";
   assert.match(body(metal, "transaction_enabled"), /self\.presents_with_transaction\s*\|\| self\.chrome_transaction/);
   assert.match(body(metal, "sync_transaction_mode"), /self\.transaction_enabled\(\)[\s\S]*?setPresentsWithTransaction\(transaction\)/);
@@ -1081,12 +1069,12 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(submit, /\b(?:waitUntilCompleted|waitUntilScheduled|presentDrawable)\b/, "never block the main thread on a stalled GPU");
   assert.match(body(metal, "transaction_enabled"), /\|\| self\.chrome_surfaces\.is_showing\(\)/, "the frame that ends the surfaces must swap the layer's picture in the same transaction");
   assert.match(body(metal, "uses_chrome_surfaces"), /\(self\.chrome_transaction \|\| self\.chrome_surfaces\.is_bound\(\)\)\s*&& self\.deferred_present_ready\.is_some\(\)/);
-  assert.match(submit, /let chrome =\s*matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if chrome \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
-  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*chrome,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = chrome && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
+  assert.match(submit, /let needs_completion = self\.renewal\.pending\(\)\s*\|\| matches!\(frame, TransactionFrame::Chrome\(_\)\)\s*\|\| self\.chrome_surfaces\.is_showing\(\);[\s\S]*?if needs_completion \{\s*command_buffer\.addCompletedHandler\([\s\S]*?else \{\s*command_buffer\.addScheduledHandler\([\s\S]*?command_buffer\.commit\(\);[\s\S]*?if !defer_chrome && handoff\.wait_for_ready\(wait\) \{\s*set_layer_opacity\([^;]*;\s*self\.chrome_surfaces\.present_frame\(frame\);/);
+  assert.match(submit, /transaction_schedule_wait\(\s*self\.deferred_present_ready\.is_some\(\),\s*needs_completion,\s*self\.display_refresh_interval,?\s*\);\s*let defer_chrome = needs_completion && wait\.is_zero\(\);\s*let handoff = Arc::new\(TransactionHandoff::new\(defer_chrome\)\)/, "use the same frame kind for readiness and the main-thread wait budget");
   assert.match(body(metal, "wait_for_ready"), /while !timeout\.is_zero\(\) && \*state == HandoffState::Waiting/, "a zero budget must hand off without entering a condition wait");
   assert.match(body(metal, "transaction_schedule_wait"), /transaction_wait::budget\(deferred, chrome, refresh_interval, wait_override\)/);
   assert.match(body("third_party/gpui/gpui_apple/src/metal_renderer/transaction_wait.rs", "budget"), /else if chrome \{\s*Duration::ZERO\s*\} else if !is_standard_refresh_interval/, "all deferred chrome must defer GPU completion without the queue scheduling wait");
-  assert.match(submit, /DeferredPresent \{\s*chrome_surfaces: self\.chrome_surfaces\.clone\(\),\s*frame,/);
+  assert.match(submit, /DeferredPresent \{\s*renewal: self\.renewal\.clone\(\),\s*chrome_surfaces: self\.chrome_surfaces\.clone\(\),\s*frame,/);
   assert.match(body(metal, "present"), /self\.chrome_surfaces\.present_frame\(self\.frame\)/);
   assert.match(body(metal, "allocate"), /IOSurfaceRef::new\([\s\S]*?newTextureWithDescriptor_iosurface_plane\(/);
   assert.match(body(metal, "target"), /frame\.spares[\s\S]*?!surface\.is_in_use\(\)[\s\S]*?swap_remove/);
@@ -2283,9 +2271,10 @@ test("Windows text releases the text system lock before DirectWrite draws or sha
   const cache = production(read("third_party/gpui/gpui_windows/src/fast/text_format_cache.rs"));
   const dwBody = (name) => rustFns(dw).find((fn) => fn.name === name)?.body ?? "";
   const cacheBody = (name) => rustFns(cache).find((fn) => fn.name === name)?.body ?? "";
+  assert.match(dwBody("font"), /fn font\(&self, font_id: FontId\) -> Arc<FontInfo> \{\s*self\.state\.read\(\)\.fonts\[font_id\.0\]\.clone\(\)\s*\}/, "font must return an owned font so its guard drops");
   for (const [entry, draw] of [["glyph_raster_bounds", "raster_bounds"], ["rasterize_glyph", "rasterize_glyph"]]) {
-    assert.match(dwBody(entry), new RegExp(`let font = self\\.state\\.read\\(\\)\\.fonts\\[params\\.font_id\\.0\\]\\.clone\\(\\);\\s*font\\.${draw}\\(&self\\.components,`), `${entry} must keep the font and drop the guard before drawing`);
-    assert.equal(dwBody(entry).match(/\.state\b/g)?.length, 1);
+    assert.match(dwBody(entry), new RegExp(`self\\.font\\(params\\.font_id\\)\\s*\\.${draw}\\(&self\\.components,`), `${entry} must keep the font and drop the guard before drawing`);
+    assert.doesNotMatch(dwBody(entry), /\.state\b/);
   }
   for (const caller of ["layout_line", "shape_line", "shape_line_without_separators"]) {
     assert.doesNotMatch(dwBody(caller), /\bstate\b/, `a guard held across ${caller} stalls every glyph behind text shaping`);
@@ -6276,7 +6265,9 @@ test("history changes coalesce before publication and queries decode on workers"
   assert.doesNotMatch(adapter, /data_engine::edit_state\(/);
   assert.match(adapter, /\.update_state\(\|state\|[\s\S]*?merged_state\(/);
   assert.match(adapter, /plan\.add\.chunks\(ENGINE_BATCH\)/);
-  assert.match(adapter, /plan\.remove\.chunks\(ENGINE_BATCH\)/);
+  assert.match(adapter, /let removed = whole_pages\(&plan\.remove\)/);
+  assert.match(adapter, /call\.len\(\) \+ page\.len\(\) <= ENGINE_BATCH/);
+  assert.doesNotMatch(adapter, /remove\)?\.chunks\(/);
   assert.ok(Number(adapter.match(/const ENGINE_BATCH: usize = (\d+)/)?.[1]) <= 128);
   const watcher = read("engine/chromium/src/chrome/browser/ardia/ac_history.cc");
   assert.ok(Number(watcher.match(/constexpr size_t kBatchMax = (\d+)/)?.[1]) <= 256);

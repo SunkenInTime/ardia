@@ -12,6 +12,8 @@ use crate::coordinator::tests::{
 };
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
+mod answers;
+
 const GIVE_UP: Duration = Duration::from_secs(30);
 
 fn answers(mock: &MockBrowserEngine) -> usize {
@@ -164,19 +166,28 @@ struct Agreed {
 
 impl Agreed {
     fn to_quit_with_a_download() -> Self {
+        Self::before_reading_repeats(0)
+    }
+
+    fn before_reading_repeats(unread: u64) -> Self {
         let (app, mock) = quitting_app();
         mock.emit(system_quit_attempt("terminateRequested", "1"));
         app.pump();
         assert_eq!(download_questions(&app), [(1, true)]);
         let id = app.quit_attempt.lock().unwrap().id;
+        let newest = 1 + unread;
+        for repeat in 2..=newest {
+            let repeat = repeat.to_string();
+            mock.emit(system_quit_attempt("terminateRequested", &repeat));
+        }
         assert!(app.start_saving_for(id));
         Self {
             app,
             mock,
             id,
             requests_at_once: 1,
-            newest: 1,
-            open: Some(1),
+            newest,
+            open: Some(newest),
             stands: true,
             accepted: false,
             saved: false,
@@ -275,9 +286,13 @@ fn every_order_of(length: u32) -> impl Iterator<Item = Vec<Step>> {
     })
 }
 
-fn keeps_the_yes_with_its_quit(mut order: Vec<Step>, requests_at_once: usize) {
+fn keeps_the_yes_with_its_quit(order: Vec<Step>, requests_at_once: usize) {
+    keeps_a_yes_given_before(0, order, requests_at_once);
+}
+
+fn keeps_a_yes_given_before(unread: u64, mut order: Vec<Step>, requests_at_once: usize) {
     order.extend([Step::Saves, Step::Reads, Step::Reads]);
-    let mut quit = Agreed::to_quit_with_a_download();
+    let mut quit = Agreed::before_reading_repeats(unread);
     quit.requests_at_once = requests_at_once;
     for step in &order {
         quit.take(*step, &order);
@@ -296,6 +311,15 @@ fn every_order_of_repeats_endings_reads_losses_and_the_save_keeps_the_yes_with_i
     ];
     for order in every_order_of(4).chain([a_repeat_of_an_open_question_is_given_up]) {
         keeps_the_yes_with_its_quit(order, 1);
+    }
+}
+
+#[test]
+fn a_yes_given_before_its_repeats_are_read_stays_with_its_quit_in_every_order() {
+    for unread in [1, 100] {
+        for order in every_order_of(3) {
+            keeps_a_yes_given_before(unread, order, 1);
+        }
     }
 }
 

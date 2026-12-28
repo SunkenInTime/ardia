@@ -1921,6 +1921,17 @@ echo "overlay=fb-overlay"
         self.assertIn("components/neterror/resources/game/game.html", out)
         self.assertGreater(len(out), 100)
 
+    def test_the_windows_sync_watches_a_target_with_a_space(self):
+        import sync_tree_win
+
+        with tempfile.TemporaryDirectory() as folder:
+            repo = pathlib.Path(folder)
+            write(repo / "engine/patches/a.patch", "--- a/ui/a b.cc\t\n+++ b/ui/a b.cc\t\n--- a/gone.cc\n+++ /dev/null\n")
+            write(repo / "win/patches/b.patch", "--- /dev/null\n+++ b/new.cc\n")
+            with mock.patch.object(sync_tree_win, "REPO", repo), mock.patch.object(sync_tree_win, "WIN", repo / "win"):
+                watched = sync_tree_win.watched(repo / "src")
+        self.assertEqual(watched, ["components/neterror/resources/game/game.html", "new.cc", "ui/a b.cc"])
+
 
 class TimeoutTest(unittest.TestCase):
     def test_external_term_starts_kill_after_before_the_build_budget_expires(self):

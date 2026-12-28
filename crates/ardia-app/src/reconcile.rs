@@ -352,7 +352,7 @@ impl AppCoordinator {
             }
         }
         self.bridge.lock().lifecycle.end_pass();
-        self.note_shown_tabs(&state, ardia_state::store::now_ms());
+        self.note_shown_tabs(&state, crate::tab_lifecycle::lifecycle_now());
         self.release_closed_hidden_pages();
         if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
             self.first_window_tabs_shown
@@ -2627,6 +2627,7 @@ impl AppCoordinator {
                 bridge.lifecycle.history_pages.bind(tab);
             }
             if fresh {
+                bridge.lifecycle.note_page_opened(tab);
                 bridge.chromium_groups.sessions.remove_left(tab);
             }
             let container = if fresh {

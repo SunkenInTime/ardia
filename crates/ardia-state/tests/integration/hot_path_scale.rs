@@ -44,6 +44,7 @@ fn build_history(n: usize) -> History {
             visits,
             last_visit: last,
             visit_times,
+            earlier_visit: None,
         }
     });
     History::from_entries(entries)
@@ -134,6 +135,7 @@ fn history_recent_and_search_match_reference_with_ties_and_unicode() {
             visits: ((i % 7) + 1) as u32,
             last_visit: last,
             visit_times,
+            earlier_visit: None,
         });
     }
     let history = History::from_entries(entries);
@@ -180,6 +182,7 @@ fn history_trim_evicts_exact_oldest_entries_for_single_and_bulk_overflow() {
                 visits: 1,
                 last_visit: visit,
                 visit_times: Vec::new(),
+                earlier_visit: None,
             }
         })
         .collect();
@@ -242,6 +245,7 @@ impl ReferenceHistory {
             visits: 0,
             last_visit: at,
             visit_times: Vec::new(),
+            earlier_visit: None,
         });
         entry.url = url.to_owned();
         if !title.is_empty() {
@@ -253,8 +257,12 @@ impl ReferenceHistory {
         entry.visits = entry.visits.saturating_add(1);
         entry.last_visit = entry.last_visit.max(at);
         entry.visit_times.push(at);
-        let over = entry.visit_times.len().saturating_sub(MAX_VISIT_TIMES);
-        entry.visit_times.drain(..over);
+        if entry.visit_times.len() > MAX_VISIT_TIMES {
+            let oldest = entry.visit_times.iter().copied().min().unwrap_or(at);
+            let place = entry.visit_times.iter().position(|at| *at == oldest);
+            entry.visit_times.remove(place.unwrap_or(0));
+            entry.earlier_visit = Some(entry.earlier_visit.unwrap_or(oldest).min(oldest));
+        }
         self.trim();
     }
 
@@ -439,6 +447,7 @@ fn history_trim_consecutive_overflows_preserve_tie_order_and_top_sites() {
         visits: 1,
         last_visit: t_old,
         visit_times: vec![t_old],
+        earlier_visit: None,
     });
     initial.push(HistoryEntry {
         url: "https://a.example/".into(),
@@ -447,6 +456,7 @@ fn history_trim_consecutive_overflows_preserve_tie_order_and_top_sites() {
         visits: 2,
         last_visit: t_tie,
         visit_times: vec![t_tie, t_tie],
+        earlier_visit: None,
     });
     for i in 0..(MAX_ENTRIES - 2) {
         initial.push(HistoryEntry {
@@ -456,6 +466,7 @@ fn history_trim_consecutive_overflows_preserve_tie_order_and_top_sites() {
             visits: 1,
             last_visit: t_mid,
             visit_times: vec![t_mid],
+            earlier_visit: None,
         });
     }
 

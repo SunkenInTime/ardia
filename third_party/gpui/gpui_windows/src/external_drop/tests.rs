@@ -182,6 +182,58 @@ fn files_win_over_the_address_and_text_beside_them() {
 }
 
 #[test]
+fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
+    let page = "https://example.com/";
+    let link = (*WIDE_URL, wide(page));
+    let text = |bytes: usize| "a".repeat(bytes / 2 - 1);
+    let most = text(ExternalItems::MAX_BYTES);
+    let kept = (CF_UNICODETEXT.0, wide(&most));
+    let long = wide(&text(ExternalItems::MAX_BYTES + 2));
+    let too_long = (CF_UNICODETEXT.0, long.clone());
+    let files = (CF_HDROP.0, file_list(&["C:\\a.txt"]));
+    let paths = vec![PathBuf::from("C:\\a.txt")];
+    let short = (CF_UNICODETEXT.0, wide("An example"));
+    let older = (*ANSI_URL, page.as_bytes().to_vec());
+    let both = [(*WIDE_URL, long.clone()), older, short.clone()];
+    let beside_short = |format| dropped(&[(format, long.clone()), short.clone()]);
+    let only_short = items(None, Some("An example"));
+    for (case, as_expected) in [
+        (
+            "the most that fits",
+            dropped(&[link.clone(), kept]) == items(Some(page), Some(&most)),
+        ),
+        (
+            "a link beside it",
+            dropped(&[link, too_long.clone()]) == items(Some(page), None),
+        ),
+        ("alone", dropped(std::slice::from_ref(&too_long)).is_none()),
+        (
+            "files beside it",
+            dropped(&[files, too_long]) == Some((paths, ExternalItems::default())),
+        ),
+        ("a long address", beside_short(*WIDE_URL) == only_short),
+        (
+            "a long address in both formats",
+            dropped(&both) == only_short,
+        ),
+        (
+            "a long older address",
+            beside_short(*ANSI_URL) == only_short,
+        ),
+    ] {
+        assert!(as_expected, "{case}");
+    }
+}
+
+#[test]
+fn oversized_text_is_never_decoded() {
+    let long = vec![b'a'; ExternalItems::MAX_BYTES + 2];
+    let data: IDataObject = Dragged(vec![(CF_UNICODETEXT.0, long)]).into();
+    let text = Medium::text(&data, CF_UNICODETEXT.0, |_| panic!("decoded"));
+    assert!(matches!(text, Err(TooBig)));
+}
+
+#[test]
 fn a_drag_without_files_links_or_text_is_refused() {
     assert_eq!(dropped(&[]), None);
     assert_eq!(dropped(&[(CF_DIB.0, vec![0; 40])]), None);
