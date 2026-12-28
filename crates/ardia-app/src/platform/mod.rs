@@ -39,7 +39,8 @@ pub(crate) mod child_cpu_stub;
 pub(crate) mod close_warnings;
 #[path = "../context_menu_share/platform.rs"]
 pub(crate) mod context_menu_share;
-#[path = "../control_signals/platform.rs"]
+#[cfg_attr(windows, path = "../control_signals/windows.rs")]
+#[cfg_attr(not(windows), path = "../control_signals/platform.rs")]
 pub(crate) mod control_signals;
 #[path = "../import_readers/dia_tabs.rs"]
 pub mod dia_tabs;
