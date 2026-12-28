@@ -257,6 +257,7 @@ impl Linker {
     fn withdraw_untrusted(&self, id: &str) {
         if let Ok(places) = self.places() {
             programs::withdraw(id, &places, false);
+            programs::launcher::settle_bin(&places);
         }
     }
 

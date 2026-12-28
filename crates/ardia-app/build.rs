@@ -192,6 +192,7 @@ fn build_program_runner() {
         .args(["-C", "opt-level=s", "-C", "panic=abort", "-C", "lto=fat"])
         .args(["-C", "codegen-units=1", "-C", "strip=symbols"])
         .args(["-C", "target-feature=+crt-static", "-C", "debuginfo=0"])
+        .args(env::var("RUSTC_LINKER").map(|linker| format!("-Clinker={linker}")))
         .arg("-o")
         .arg(&out)
         .arg(Path::new(&named("CARGO_MANIFEST_DIR")).join("windows/program_runner.rs"))

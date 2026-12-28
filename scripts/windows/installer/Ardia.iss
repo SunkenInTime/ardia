@@ -869,8 +869,8 @@ begin
         Kept := Kept + Piece + ';';
     end;
     Delete(Kept, Length(Kept), 1);
-    if Found then
-      RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept);
+    if Found and not RegWriteStringValue(HKCU, EnvironmentKey, 'Path', Kept) then
+      Exit;
   end;
   DeleteFile(Marker);
 end;

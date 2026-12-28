@@ -105,13 +105,15 @@ fn settle(key: &str, bin: &Path, linked: bool) -> windows_registry::Result<bool>
         return Ok(false);
     }
     if !linked {
-        let ours = marker.exists();
-        let _ = std::fs::remove_file(&marker);
-        if !ours || !lists(&list, &folder) {
+        if !marker.exists() {
             return Ok(false);
         }
-        write(key, &without(&list, &folder), kind)?;
-        return Ok(true);
+        let listed = lists(&list, &folder);
+        if listed {
+            write(key, &without(&list, &folder), kind)?;
+        }
+        let _ = std::fs::remove_file(&marker);
+        return Ok(listed);
     }
     if marker.exists() || lists(&list, &folder) {
         return Ok(false);
@@ -121,9 +123,13 @@ fn settle(key: &str, bin: &Path, linked: bool) -> windows_registry::Result<bool>
         log::warn!("the ardia command isn't added to PATH: PATH has no room for its folder");
         return Ok(false);
     }
-    write(key, &longer, kind)?;
     if let Err(problem) = std::fs::write(&marker, b"") {
-        log::warn!("Ardia can't note that it added its command to PATH: {problem}");
+        log::warn!("the ardia command isn't added to PATH, because that can't be noted: {problem}");
+        return Ok(false);
+    }
+    if let Err(problem) = write(key, &longer, kind) {
+        let _ = std::fs::remove_file(&marker);
+        return Err(problem);
     }
     Ok(true)
 }
