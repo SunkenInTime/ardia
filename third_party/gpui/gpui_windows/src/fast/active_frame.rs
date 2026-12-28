@@ -54,7 +54,8 @@ pub(crate) fn frame_activated(hwnd: HWND, wparam: WPARAM) -> Option<isize> {
 }
 
 fn owns_foreground(hwnd: HWND) -> bool {
-    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == hwnd }
+    let front = unsafe { GetForegroundWindow() };
+    front == hwnd || unsafe { GetAncestor(front, GA_ROOTOWNER) } == hwnd
 }
 
 fn draw_frame(hwnd: HWND, active: bool) -> isize {
