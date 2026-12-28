@@ -1606,6 +1606,15 @@ fn cast_devices_routes_and_casting_lifecycle() {
     });
     h.app.pump();
     assert!(h.app.casting(&window));
+    h.engine.emit(EngineEvent::CastRoutes {
+        profile: ardia_engine::EngineProfileId::from_raw(7),
+        routes: Vec::new(),
+    });
+    h.app.pump();
+    assert!(
+        h.app.casting(&window),
+        "another profile has nothing running"
+    );
     let routes = UiHost::cast_routes(&*h.app, &window);
     assert_eq!(
         ardia_ui::host_data::cast_routes_tooltip(&routes),

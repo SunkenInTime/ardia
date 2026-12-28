@@ -27,6 +27,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_extension_requests.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
@@ -745,6 +746,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
               .name = LinuxProgramForLinks(scheme, name)};
         });
     ardia::desktop::InstallDesktopExtensionSidePanel(emit_bridge);
+    ardia::desktop::InstallDesktopCast(emit_bridge, {});
     ardia::desktop::InstallDesktopExtensionRequests(
         emit_bridge, ask, [](const BrowserWindowInterface* browser) {
           return TheHost().ParentOfBrowser(browser);

@@ -7,11 +7,6 @@
       "issue": 12460,
       "reason": "Desktop capture source approval is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.closeCastDialog": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Cast dialog dismissal op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.closeNativeDisplaySource": {
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit native display picker stream teardown"
@@ -88,21 +83,6 @@
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling test hook"
     },
-    "engine.startCasting": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router start casting op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.stopCasting": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router stop casting op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
-    "engine.terminateCastRoute": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router terminate cast route op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.testChooserEvents": {
       "status": "tracked",
       "issue": 13139,
@@ -121,11 +101,6 @@
       "status": "tracked",
       "issue": 13142,
       "reason": "Idle profile unload op is not wired in DispatchDesktopProfileOp"
-    },
-    "profile.watchCastRoutes": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router cast route observer op is not wired in DispatchDesktopProfileOp"
     },
     "service.ac_tab_diagnostics": {
       "status": "tracked",
@@ -237,11 +212,6 @@
       "issue": 12460,
       "reason": "Tab capture source handoff op is not wired in DispatchDesktopTabOp"
     },
-    "tab.showCastDialog": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Cast dialog open op is not wired in DispatchDesktopTabOp"
-    },
     "tab.stopCapture": {
       "status": "tracked",
       "issue": 12460,
@@ -284,11 +254,6 @@
       "status": "tracked",
       "issue": 18660,
       "reason": "Asking the app before a quit that Chromium starts is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.closeCastDialog": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Cast dialog dismissal op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.closeNativeDisplaySource": {
       "status": "macOS-only",
@@ -375,21 +340,6 @@
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling test hook"
     },
-    "engine.startCasting": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router start casting op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.stopCasting": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router stop casting op is not wired in Windows Host::DispatchEngineOp"
-    },
-    "engine.terminateCastRoute": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router terminate cast route op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.testChooserEvents": {
       "status": "tracked",
       "issue": 13139,
@@ -412,11 +362,6 @@
       "status": "tracked",
       "issue": 13142,
       "reason": "Idle profile unload op is not wired in DispatchDesktopProfileOp"
-    },
-    "profile.watchCastRoutes": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Media Router cast route observer op is not wired in DispatchDesktopProfileOp"
     },
     "service.ac_local_storage_read": {
       "status": "macOS-only",
@@ -559,11 +504,6 @@
       "status": "tracked",
       "issue": 12460,
       "reason": "Tab capture source handoff op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.showCastDialog": {
-      "status": "tracked",
-      "issue": 13141,
-      "reason": "Cast dialog open op is not wired in DispatchDesktopTabOp"
     },
     "tab.stopCapture": {
       "status": "tracked",

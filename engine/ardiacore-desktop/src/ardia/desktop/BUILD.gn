@@ -74,6 +74,8 @@ source_set("host") {
   sources = [
     "ac_desktop_app_links.cc",
     "ac_desktop_app_links.h",
+    "ac_desktop_cast.cc",
+    "ac_desktop_cast.h",
     "ac_desktop_crash.h",
     "ac_desktop_engine_api.cc",
     "ac_desktop_engine_api.h",
@@ -157,6 +159,9 @@ source_set("host") {
     "//components/image_fetcher/core",
     "//components/input",
     "//components/javascript_dialogs",
+    "//components/media_router/browser",
+    "//components/media_router/common",
+    "//components/media_router/common/mojom:media_router",
     "//components/password_manager/core/common",
     "//components/performance_manager",
     "//components/prefs",

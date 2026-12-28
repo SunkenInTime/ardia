@@ -13,6 +13,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
@@ -621,6 +622,11 @@ void Host::Start() {
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
       }));
+  ardia::desktop::InstallDesktopCast(
+      base::BindRepeating([](base::DictValue event) {
+        Emit("bridge", std::move(event));
+      }),
+      ProfileDisplayNames());
   ardia::desktop::InstallDesktopExtensionRequests(
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));

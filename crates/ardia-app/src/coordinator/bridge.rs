@@ -428,7 +428,7 @@ pub struct Bridge {
     pub gpui_requested: HashSet<WindowId>,
     pub(crate) placed_windows: HashSet<WindowId>,
     pub(crate) exact_places: HashMap<WindowId, Option<u64>>,
-    pub cast_routes: Vec<CastRoute>,
+    pub cast_routes: Vec<(Option<EngineProfileId>, CastRoute)>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,
     pub password_app_asks: crate::password_app_pairing::Asks,

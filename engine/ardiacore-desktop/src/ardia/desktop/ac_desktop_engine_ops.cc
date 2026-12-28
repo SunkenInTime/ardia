@@ -11,6 +11,7 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_app_links.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
@@ -448,6 +449,25 @@ std::optional<base::Value> DispatchDesktopEngineOp(
   }
   if (op == "testExternalLaunches") {
     return base::Value(DesktopExternalLaunchesForTest());
+  }
+  if (op == "startCasting") {
+    StartDesktopCasting(args.FindInt("dialogId").value_or(0),
+                        StringArg(args, "sinkId"),
+                        args.FindInt("mode").value_or(0));
+    return base::Value(OkDict());
+  }
+  if (op == "stopCasting") {
+    StopDesktopCasting(args.FindInt("dialogId").value_or(0),
+                       StringArg(args, "routeId"));
+    return base::Value(OkDict());
+  }
+  if (op == "closeCastDialog") {
+    CloseDesktopCastDialog(args.FindInt("dialogId").value_or(0));
+    return base::Value(OkDict());
+  }
+  if (op == "terminateCastRoute") {
+    TerminateDesktopCastRoute(StringArg(args, "routeId"));
+    return base::Value(OkDict());
   }
   if (op == "resolveExtensionInstall") {
     ResolveDesktopExtensionInstall(StringArg(args, "requestId"),

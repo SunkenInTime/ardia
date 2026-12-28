@@ -212,7 +212,12 @@ impl AppCoordinator {
     }
 
     pub fn cast_routes(&self) -> Vec<CastRoute> {
-        self.bridge.lock().cast_routes.clone()
+        let bridge = self.bridge.lock();
+        bridge
+            .cast_routes
+            .iter()
+            .map(|(_, route)| route.clone())
+            .collect()
     }
 
     pub fn held_prompts(&self) -> Vec<ardia_engine::EngineEvent> {

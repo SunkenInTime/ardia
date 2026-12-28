@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "ardia/core/ac_content_hooks.h"
+#include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
@@ -733,6 +734,10 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
     const bool shown = ShowDesktopAutofillSuggestions(
         contents, args.FindBool("passwords").value_or(false));
     std::move(reply).Run(base::Value(shown));
+    return true;
+  }
+  if (op == "showCastDialog") {
+    std::move(reply).Run(base::Value(ShowDesktopCastDialog(contents)));
     return true;
   }
   return false;

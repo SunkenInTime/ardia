@@ -1621,13 +1621,10 @@
     },
     "cast": {
       "macos": "implemented",
-      "windows": "tracked:#13141",
-      "linux": "tracked:#13141",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-specific-command",
-      "android": "desktop-only:desktop-specific-command",
-      "needs": [
-        "op:tab.showCastDialog"
-      ]
+      "android": "desktop-only:desktop-specific-command"
     },
     "changeTabIcon": {
       "macos": "implemented",

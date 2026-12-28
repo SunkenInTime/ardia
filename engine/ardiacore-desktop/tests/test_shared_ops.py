@@ -10,6 +10,18 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 
 STUB_HEADERS = {
+    'ardia/desktop/ac_desktop_cast.h': r'''
+#pragma once
+#include <string>
+namespace content { class WebContents; }
+namespace ardia::desktop {
+bool ShowDesktopCastDialog(content::WebContents* contents);
+void StartDesktopCasting(int dialog_id, const std::string& sink_id, int cast_mode);
+void StopDesktopCasting(int dialog_id, const std::string& route_id);
+void CloseDesktopCastDialog(int dialog_id);
+void TerminateDesktopCastRoute(const std::string& route_id);
+}
+''',
     'base/auto_reset.h': r'''
 #ifndef BASE_AUTO_RESET_H_
 #define BASE_AUTO_RESET_H_
@@ -3391,7 +3403,25 @@ void TestEnterPipAndMediaCommands() {
 std::vector<std::string> g_search_engine_requests;
 std::optional<std::string> g_search_engine_error;
 
+std::vector<std::string> g_cast_calls;
+
 namespace ardia::desktop {
+bool ShowDesktopCastDialog(content::WebContents* contents) {
+  g_cast_calls.push_back("show");
+  return contents != nullptr;
+}
+void StartDesktopCasting(int dialog_id, const std::string& sink_id, int cast_mode) {
+  g_cast_calls.push_back("start|" + std::to_string(dialog_id) + "|" + sink_id + "|" + std::to_string(cast_mode));
+}
+void StopDesktopCasting(int dialog_id, const std::string& route_id) {
+  g_cast_calls.push_back("stop|" + std::to_string(dialog_id) + "|" + route_id);
+}
+void CloseDesktopCastDialog(int dialog_id) {
+  g_cast_calls.push_back("close|" + std::to_string(dialog_id));
+}
+void TerminateDesktopCastRoute(const std::string& route_id) {
+  g_cast_calls.push_back("terminate|" + route_id);
+}
 std::optional<std::string> SetDesktopDefaultSearchEngine(std::string name, std::string keyword, std::string url) {
   g_search_engine_requests.push_back(name + "|" + keyword + "|" + url);
   return g_search_engine_error;
@@ -3471,6 +3501,18 @@ void TestNativeViewReplyShape() {
 }
 
 void TestSharedEngineOpsServeEveryDesktopHost() {
+  {
+    base::DictValue cast;
+    cast.Set("dialogId", 3);
+    cast.Set("sinkId", "tv");
+    cast.Set("mode", 2);
+    cast.Set("routeId", "r1");
+    for (const char* op : {"startCasting", "stopCasting", "closeCastDialog", "terminateCastRoute"}) {
+      assert(DispatchDesktopEngineOp(op, cast, DesktopEngineOpHooks()));
+    }
+    assert((g_cast_calls == std::vector<std::string>{"start|3|tv|2", "stop|3|r1", "close|3", "terminate|r1"}));
+  }
+
   base::DictValue args;
   args.Set("name", "Example");
   args.Set("keyword", "ex");

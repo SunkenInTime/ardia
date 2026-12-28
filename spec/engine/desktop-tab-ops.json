@@ -1257,8 +1257,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "showDevTools": {

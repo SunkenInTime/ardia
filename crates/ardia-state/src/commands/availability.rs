@@ -21,7 +21,6 @@ impl Availability {
             Capture | CaptureVisiblePage => {
                 Self::MacOnly("Capturing what a page shows works only on macOS for now")
             }
-            Cast => Self::MacOnly("Casting works only on macOS for now"),
             Share => Self::NotOnLinux("Linux has no share dialog that every desktop supports"),
             VideoTour if VIDEO_TOUR_URL.is_none() => Self::Nowhere("There's no video tour yet"),
             _ => Self::Everywhere,
@@ -77,7 +76,6 @@ mod tests {
             Capture,
             CaptureVisiblePage,
             ToggleJavaScriptFromAppleEvents,
-            Cast,
             TogglePageEngine,
             Hide,
             HideOthers,
