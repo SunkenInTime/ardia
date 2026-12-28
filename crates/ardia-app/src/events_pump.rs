@@ -1175,6 +1175,9 @@ impl AppCoordinator {
             EngineEvent::ExternalAppRequest { tab, request } => {
                 self.apply_app_link_ask(tab, request, "external_app_prompts");
             }
+            EngineEvent::PageMenuPicked { tab, title, point } => {
+                self.page_menu_picked(tab, &title, point);
+            }
             EngineEvent::DeviceChooser { tab, ref chooser } => {
                 let open = chooser.open;
                 self.hold_or_release(event.clone(), open);

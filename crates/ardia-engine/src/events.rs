@@ -64,6 +64,11 @@ pub enum EngineEvent {
         tab: Option<EngineTabId>,
         chooser: DeviceChooser,
     },
+    PageMenuPicked {
+        tab: EngineTabId,
+        title: String,
+        point: Option<[f64; 2]>,
+    },
     CastDialog {
         tab: Option<EngineTabId>,
         dialog: CastDialog,

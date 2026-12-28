@@ -128,6 +128,22 @@ impl AppCoordinator {
         page_point(local, size, flipped, zoom)
     }
 
+    pub(crate) fn page_menu_picked(&self, tab: EngineTabId, title: &str, at: Option<[f64; 2]>) {
+        if title != MENU_TITLE {
+            return;
+        }
+        let zoom = self
+            .engine()
+            .and_then(|engine| engine.tab_info(tab).ok())
+            .map_or(1.0, |info| info.zoom_factor);
+        self.bridge.lock().blocker.menu_point = Some(MenuPoint {
+            tab,
+            point: at.and_then(|[x, y]| page_point([x, y], [f64::MAX, f64::MAX], true, zoom)),
+            at: Instant::now(),
+        });
+        self.hide_element_menu_picked();
+    }
+
     pub(crate) fn hide_element_menu_picked(&self) {
         let press = fresh_right_press(Instant::now());
         let profiles: Vec<ardia_engine::EngineProfileId> =
