@@ -8,7 +8,8 @@ pub(crate) mod active_icon_theme;
 pub(crate) mod adopt;
 #[path = "../app_commands/platform.rs"]
 pub(crate) mod app_commands;
-#[path = "../app_icons/platform.rs"]
+#[cfg_attr(windows, path = "../app_icons/windows.rs")]
+#[cfg_attr(not(windows), path = "../app_icons/platform.rs")]
 pub(crate) mod app_icons;
 #[cfg(test)]
 #[path = "../little_handoff/app_links.rs"]
