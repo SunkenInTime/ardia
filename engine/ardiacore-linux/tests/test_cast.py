@@ -48,6 +48,9 @@ class CastTests(unittest.TestCase):
         install = body(shared, 'void InstallDesktopCastHost(DesktopCastHolder holds', 'void InstallDesktopCast(')
         self.assertIn('g_ardia_wants_cast_dialog = &WantsCastDialog;', install)
         self.assertIn('g_ardia_cast_dialog = &HandleCastDialog;', install)
+        opened = body(shared, 'bool HandleCastDialog(', 'void InstallDesktopCastHost(')
+        self.assertIn('WatchDesktopCastRoutes(', opened)
+        self.assertIn('if (!profile || profile->IsOffTheRecord() ||', body(shared, 'void WatchDesktopCastRoutes(', 'void TerminateDesktopCastRoute('))
         self.assertNotIn('#import', linux)
 
     def test_the_host_routes_the_calls_delivers_both_events_and_advertises_the_calls(self):

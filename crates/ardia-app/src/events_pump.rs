@@ -1188,8 +1188,12 @@ impl AppCoordinator {
                 self.update_cast_dialog(tab, dialog, event.clone());
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
-            EngineEvent::CastRoutes { routes, .. } => {
-                self.bridge.lock().cast_routes = routes;
+            EngineEvent::CastRoutes { profile, routes } => {
+                {
+                    let running = &mut self.bridge.lock().cast_routes;
+                    running.retain(|(from, _)| *from != profile);
+                    running.extend(routes.into_iter().map(|route| (profile, route)));
+                }
                 self.signal.emit(ardia_ui::host_data::HostTopics::CAST);
             }
             EngineEvent::MediaAccessChanged { tab, access } => {

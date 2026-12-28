@@ -1632,7 +1632,7 @@ impl UiHost for AppCoordinator {
             .lock()
             .cast_routes
             .iter()
-            .map(|route| ardia_ui::host_data::CastRouteInfo {
+            .map(|(_, route)| ardia_ui::host_data::CastRouteInfo {
                 id: route.id.clone(),
                 sink: route.sink.clone(),
                 description: route.description.clone(),

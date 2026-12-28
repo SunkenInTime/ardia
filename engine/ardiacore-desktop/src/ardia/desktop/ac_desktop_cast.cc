@@ -287,6 +287,8 @@ bool HandleCastDialog(content::WebContents* initiator,
                        }
                      },
                      id));
+  WatchDesktopCastRoutes(
+      Profile::FromBrowserContext(initiator->GetBrowserContext()));
   return true;
 }
 
@@ -373,7 +375,8 @@ void WatchDesktopCastRoutes(Profile* profile) {
   if (profile && CastHost().prepare) {
     CastHost().prepare.Run(profile);
   }
-  if (!profile || Watchers().contains(profile) ||
+  if (!profile || profile->IsOffTheRecord() ||
+      Watchers().contains(profile) ||
       !media_router::MediaRouterEnabled(profile)) {
     return;
   }
