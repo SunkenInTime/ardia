@@ -28,7 +28,10 @@ impl PlatformEffect {
 }
 
 #[derive(Default)]
-pub(super) struct MenuState {}
+pub(super) struct MenuState {
+    #[cfg(windows)]
+    taskbar: windows::Taskbar,
+}
 
 impl MenuState {
     pub(super) fn invalidate(&mut self) {}
@@ -37,7 +40,10 @@ impl MenuState {
 pub(super) fn install_shift_layer(_: &mut App) {}
 
 impl Shell {
-    pub(super) fn sync_menu(&mut self, _: &mut App) {}
+    pub(super) fn sync_menu(&mut self, _: &mut App) {
+        #[cfg(windows)]
+        self.sync_taskbar();
+    }
 
     pub(super) async fn wait_for_pump(
         &mut self,

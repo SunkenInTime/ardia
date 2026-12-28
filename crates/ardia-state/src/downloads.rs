@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 mod addresses;
+mod running;
+pub use running::{WindowDownloads, downloads_running_in};
+
 #[cfg(unix)]
 #[path = "downloads/unix.rs"]
 mod platform;

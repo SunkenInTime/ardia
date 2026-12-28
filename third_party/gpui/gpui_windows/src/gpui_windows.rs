@@ -20,6 +20,7 @@ mod platform;
 mod system_notifications;
 mod system_settings;
 mod taskbar_icon;
+mod taskbar_progress;
 mod util;
 mod vsync;
 mod window;
@@ -50,6 +51,7 @@ pub(crate) use wrapper::*;
 pub use events::key_down_keystroke;
 pub use platform::{WindowsPlatform, pre_translate_message};
 pub use taskbar_icon::use_taskbar_icon_file;
+pub use taskbar_progress::{TaskbarProgress, set_taskbar_progress};
 pub use windows::Win32::UI::WindowsAndMessaging::MSG;
 
 pub(crate) use windows::Win32::Foundation::HWND;
