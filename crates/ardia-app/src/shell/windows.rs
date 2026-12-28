@@ -90,12 +90,17 @@ fn offer_tasks() {
     }
 }
 
-fn reopen_after_windows_restarts() {
+fn reopen_after_windows_restarts(arguments: &str) {
     const FLAGS: REGISTER_APPLICATION_RESTART_FLAGS = RESTART_NO_CRASH | RESTART_NO_HANG;
-    let answer = unsafe { RegisterApplicationRestart(std::ptr::null(), FLAGS) };
+    let arguments: Vec<u16> = arguments.encode_utf16().chain([0]).collect();
+    let answer = unsafe { RegisterApplicationRestart(arguments.as_ptr(), FLAGS) };
     if answer < 0 {
         log::warn!("Windows won't reopen Ardia after it restarts: {answer:#x}");
     }
+}
+
+fn started_private(config: &crate::CoordinatorConfig) -> bool {
+    config.launch_window == Some(crate::launch_open::LaunchWindow::Private)
 }
 
 fn installed_instance(background: bool) -> bool {
@@ -109,7 +114,10 @@ impl Shell {
             && installed_instance(self.coordinator.config().background)
         {
             offer_tasks();
-            reopen_after_windows_restarts();
+            let config = self.coordinator.config();
+            if !started_private(config) {
+                reopen_after_windows_restarts(&config.relaunch_flags.command_line());
+            }
         }
         let state = self.coordinator.shown_state();
         let running = state
