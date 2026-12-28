@@ -2142,8 +2142,9 @@ mod tests {
         ));
         let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
         app.set_content_blocker_extension(Some("blocker-fixture".into()));
-        app.show_windows_before_tabs();
-        app.start();
+        app.start_blocker_before_windows();
+        assert!(!app.is_started());
+        assert!(app.bridge.lock().gpui_requested.is_empty());
         let default = engine.default_profile().unwrap();
         assert!(
             engine.calls().iter().any(|call| matches!(
