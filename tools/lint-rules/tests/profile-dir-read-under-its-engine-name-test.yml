@@ -1,0 +1,9 @@
+id: profile-dir-read-under-its-engine-name
+valid:
+  - "fn read(&self, engine: &dyn BrowserEngine, id: &ProfileId) { let Some(dir) = self.service_profile_dir(id) else { return }; open(&profile_dir_on_disk(engine, &dir)); }"
+  - "fn ask(&self, engine: &dyn BrowserEngine, id: &ProfileId) { let Some(dir) = self.service_profile_dir(id) else { return }; engine.call_service(\"ac_history\", &dir, \"{}\"); }"
+  - "fn other(dir: &str) -> PathBuf { PathBuf::from(dir) }"
+  - "fn install(&self, id: &ProfileId, path: &str) { let Some(dir) = self.service_profile_dir(id) else { return }; copy(PathBuf::from(path), dir); }"
+invalid:
+  - "fn read(&self, id: &ProfileId) { let Some(dir) = self.service_profile_dir(id) else { return }; let dir = PathBuf::from(&dir); open(&dir); }"
+  - "fn list(&self, id: &ProfileId) { let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(id)) else { return }; self.spawn(async move { localized(rows, std::path::Path::new(&dir)) }); }"
