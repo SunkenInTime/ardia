@@ -1042,6 +1042,18 @@ fn evaluated(answer: &Value) -> EngineResult<Option<Value>> {
     }
 }
 
+fn rect_of(value: Option<&Value>) -> Option<Rect> {
+    let value = value?;
+    let number = |field: &str| value.get(field).and_then(Value::as_f64);
+    let rect = Rect::new(
+        number("x")?,
+        number("y")?,
+        number("width")?,
+        number("height")?,
+    );
+    rect.is_valid().then_some(rect)
+}
+
 impl DesktopShared {
     fn publish(&self, events: Vec<EngineEvent>) {
         for event in events {

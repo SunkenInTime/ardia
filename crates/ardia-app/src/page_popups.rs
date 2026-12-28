@@ -41,12 +41,16 @@ impl AppCoordinator {
     pub(crate) fn opens_page_popup(
         &self,
         tab: EngineTabId,
-        asked: PopupBounds,
+        asked: Option<PopupBounds>,
         home: EngineWindowId,
         opener: Option<EngineTabId>,
         info: &TabInfo,
-    ) -> bool {
-        self.decides_page_popup(tab, asked, home, opener, info, true)
+    ) -> Option<bool> {
+        let opened = self.decides_page_popup(tab, asked?, home, opener, info, true);
+        if !opened {
+            ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
+        }
+        Some(opened)
     }
 
     pub(crate) fn opens_waiting_popup(

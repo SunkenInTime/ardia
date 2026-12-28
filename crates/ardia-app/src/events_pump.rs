@@ -2178,11 +2178,7 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("popups_opened_as_tabs");
             return false;
         }
-        if let Some(asked) = asked {
-            let opened = self.opens_page_popup(tab, asked, window, opener, info);
-            if !opened {
-                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
-            }
+        if let Some(opened) = self.opens_page_popup(tab, asked, window, opener, info) {
             return opened;
         }
         let Some(engine) = self.engine() else {
