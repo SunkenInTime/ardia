@@ -138,8 +138,9 @@ impl AppCoordinator {
     fn pop_out_steps(&self, state: &BrowserState) -> Vec<(TabId, Step)> {
         let playing: Vec<(TabId, bool)> = {
             let bridge = self.bridge.lock();
-            let book = &bridge.media.book;
-            book.sessions
+            let sessions = &bridge.media.book.sessions;
+            let between_videos = bridge.media.pop_outs.ours.keys();
+            sessions
                 .iter()
                 .filter(|(tab, _)| !crate::webkit::page::has(tab))
                 .map(|(tab, session)| {
@@ -147,6 +148,11 @@ impl AppCoordinator {
                         session.now.has_video && session.now.playback == Playback::Playing;
                     (tab.clone(), playing)
                 })
+                .chain(
+                    between_videos
+                        .filter(|tab| !sessions.contains_key(*tab))
+                        .map(|tab| (tab.clone(), false)),
+                )
                 .collect()
         };
         let enabled = state.settings.auto_picture_in_picture;
@@ -341,6 +347,40 @@ mod tests {
         video.step(true, true, true);
         assert_eq!(video.step(false, true, true), Step::Nothing);
         assert_eq!(video.step(true, true, true), Step::Nothing);
+    }
+
+    #[test]
+    fn a_page_between_two_videos_still_owns_the_pop_out_it_was_given() {
+        let engine = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("between-videos"),
+        ));
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        let window = app
+            .dispatch_action(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some("https://video.example/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        let video = app.shown_state().window(window.as_str()).unwrap().tab_ids[0].clone();
+        {
+            let mut bridge = app.bridge.lock();
+            bridge
+                .media
+                .pop_outs
+                .ours
+                .insert(video.clone(), Stage::Open);
+            bridge.media.book.pip_open.insert(video.clone());
+        }
+        assert_eq!(
+            app.pop_out_steps(&app.shown_state()),
+            [(video, Step::Close)],
+            "no session, back in sight"
+        );
     }
 
     #[test]
