@@ -1,5 +1,6 @@
 #include "ardia/desktop/ac_desktop_app_links.h"
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <string>
@@ -18,6 +19,8 @@
 #include "base/values.h"
 #include "chrome/browser/external_protocol/external_protocol_handler.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -30,7 +33,7 @@ namespace ardia::desktop {
 
 namespace {
 
-constexpr size_t kMostAsksPerPage = 8;
+constexpr int kMostAsksPerPage = 8;
 
 struct Pending {
   base::WeakPtr<content::WebContents> contents;
@@ -40,7 +43,6 @@ struct Pending {
   std::optional<url::Origin> origin;
   bool asked_by_page = false;
   bool can_remember = false;
-  int sequence = 0;
 };
 
 std::map<std::string, Pending>& PendingAsks() {
@@ -135,35 +137,25 @@ bool AskApp(const GURL& url,
     return false;
   }
   std::erase_if(PendingAsks(),
-                [](const auto& entry) { return !entry.second.contents; });
-  for (;;) {
-    auto oldest = PendingAsks().end();
-    size_t asks = 0;
-    for (auto entry = PendingAsks().begin(); entry != PendingAsks().end();
-         ++entry) {
-      if (entry->second.contents.get() != web_contents) {
-        continue;
-      }
-      ++asks;
-      if (oldest == PendingAsks().end() ||
-          entry->second.sequence < oldest->second.sequence) {
-        oldest = entry;
-      }
-    }
-    if (asks < kMostAsksPerPage) {
-      break;
-    }
-    PendingAsks().erase(oldest);
+                [](const auto& entry) { return !StillAsked(entry.second); });
+  const auto waiting =
+      std::ranges::count_if(PendingAsks(), [web_contents](const auto& entry) {
+        return entry.second.contents.get() == web_contents;
+      });
+  if (waiting >= kMostAsksPerPage) {
+    return true;
   }
   static int last_id = 0;
-  const int sequence = ++last_id;
-  const std::string id = "x" + base::NumberToString(sequence);
+  const std::string id = "x" + base::NumberToString(++last_id);
   const bool has_origin = initiating_origin && !initiating_origin->opaque();
   const bool asked_by_page =
       initiating_origin &&
       initiating_origin->scheme() != extensions::kExtensionScheme;
   const bool can_remember =
       has_origin && !web_contents->GetBrowserContext()->IsOffTheRecord() &&
+      Profile::FromBrowserContext(web_contents->GetBrowserContext())
+          ->GetPrefs()
+          ->GetBoolean(prefs::kExternalProtocolDialogShowAlwaysOpenCheckbox) &&
       ExternalProtocolHandler::MayRememberAllowDecisionsForThisOrigin(
           &*initiating_origin);
   Pending pending{
@@ -173,8 +165,7 @@ bool AskApp(const GURL& url,
       .url = url,
       .origin = initiating_origin,
       .asked_by_page = asked_by_page,
-      .can_remember = can_remember,
-      .sequence = sequence};
+      .can_remember = can_remember};
   if (!StillAsked(pending)) {
     return true;
   }

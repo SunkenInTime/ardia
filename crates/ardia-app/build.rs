@@ -192,6 +192,7 @@ fn build_program_runner() {
         .args(["--edition", "2024", "--crate-type", "bin"])
         .args(["--target", &named("TARGET")])
         .args(["-C", "opt-level=s", "-C", "panic=abort", "-C", "lto=fat"])
+        .args(["-C", "embed-bitcode=yes"])
         .args(["-C", "codegen-units=1", "-C", "strip=symbols"])
         .args(["-C", "target-feature=+crt-static", "-C", "debuginfo=0"])
         .args(env::var("RUSTC_LINKER").map(|linker| format!("-Clinker={linker}")))
