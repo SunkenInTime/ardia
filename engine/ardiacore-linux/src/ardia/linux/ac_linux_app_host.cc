@@ -730,16 +730,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ardia::desktop::DesktopBridgeEventEmitter emit = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
           if (host) {
-            host->Emit("bridge", std::move(event);
+            host->Emit("bridge", std::move(event));
+          }
+        },
+        weak_factory_.GetWeakPtr());
     ardia::desktop::InstallDesktopExtensionInstallPrompt(emit);
     ardia::desktop::InstallDesktopExternalApps(
         emit, [](const std::string& scheme, const std::string& name) {
           return ardia::desktop::DesktopProgram{
               .name = LinuxProgramForLinks(scheme, name)};
         });
-          }
-        },
-        weak_factory_.GetWeakPtr()));
     ardia::desktop::InstallDesktopExtensionSidePanel(base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
           if (host) {
