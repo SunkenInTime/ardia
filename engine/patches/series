@@ -48,7 +48,7 @@ chromium chromium-linux-extension-keybindings.patch linux,win
 chromium chromium-webstore-direct.patch
 chromium chromium-extension-updates.patch
 chromium chromium-component-updater-security-only.patch
-chromium chromium-linux-widevine-component.patch linux
+chromium chromium-linux-widevine-component.patch linux,win
 chromium chromium-no-clear-data-on-exit-flag.patch
 chromium chromium-captive-portal.patch
 chromium chromium-extension-omaha-attributes.patch

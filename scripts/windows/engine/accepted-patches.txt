@@ -33,6 +33,7 @@ chromium-linux-extension-keybindings.patch
 chromium-webstore-direct.patch
 chromium-extension-updates.patch
 chromium-component-updater-security-only.patch
+chromium-linux-widevine-component.patch
 chromium-no-clear-data-on-exit-flag.patch
 chromium-captive-portal.patch
 chromium-extension-omaha-attributes.patch
