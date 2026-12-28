@@ -3403,7 +3403,7 @@ impl Window {
             }
             let initial_tree = accesskit::TreeUpdate {
                 nodes: vec![(ROOT_NODE_ID, initial_root_node)],
-                tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
+                tree: Some(accesskit::TreeInfo::new(ROOT_NODE_ID)),
                 tree_id: accesskit::TreeId::ROOT,
                 focus: ROOT_NODE_ID,
             };
@@ -12448,12 +12448,23 @@ impl Window {
         action: accesskit::Action,
         cx: &mut App,
     ) {
+        self.perform_a11y_action_with_data_for_tests(node, action, None, cx);
+    }
+
+    #[cfg(all(any(test, feature = "test-support"), not(target_family = "wasm")))]
+    pub fn perform_a11y_action_with_data_for_tests(
+        &mut self,
+        node: accesskit::NodeId,
+        action: accesskit::Action,
+        data: Option<accesskit::ActionData>,
+        cx: &mut App,
+    ) {
         self.handle_a11y_action(
             accesskit::ActionRequest {
                 action,
                 target_tree: accesskit::TreeId::ROOT,
                 target_node: node,
-                data: None,
+                data,
             },
             cx,
         );

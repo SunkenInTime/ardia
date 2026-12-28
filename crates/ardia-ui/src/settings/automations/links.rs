@@ -259,7 +259,7 @@ fn test_group(view: &SettingsWindowView, hooks: &[LinkHookRow]) -> AnyElement {
         RowSpec::new("setting:automations.testLink")
             .anchor("automations.testLink")
             .title("Test a link")
-            .control(popup(view, "auto:testApp", 180., false, items))
+            .control(popup(view, ("auto:testApp", "From"), 180., false, items))
             .render(view),
         RowSpec::new("test-link-row")
             .title_element(field(
@@ -324,7 +324,13 @@ fn fallback_group(view: &SettingsWindowView) -> AnyElement {
         } else {
             fallback.is_none().then_some(NO_FALLBACK)
         })
-        .control(popup(view, "auto:fallback", 180., false, items));
+        .control(popup(
+            view,
+            ("auto:fallback", "Links no rule catches"),
+            180.,
+            false,
+            items,
+        ));
     if let Some(current) = &fallback {
         let open_items = OPEN_CHOICES
             .iter()
@@ -336,8 +342,13 @@ fn fallback_group(view: &SettingsWindowView) -> AnyElement {
                 )
             })
             .collect();
-        fallback_row =
-            fallback_row.control(popup(view, "auto:fallbackOpen", 120., false, open_items));
+        fallback_row = fallback_row.control(popup(
+            view,
+            ("auto:fallbackOpen", "As"),
+            120.,
+            false,
+            open_items,
+        ));
     }
     let mut rows = vec![fallback_row.render(view)];
     if fallback_group_shown(&view.state)
@@ -357,7 +368,7 @@ fn fallback_group(view: &SettingsWindowView) -> AnyElement {
                 .description(gone.then(|| crate::i18n::t(FALLBACK_GROUP_CLOSED)))
                 .control(popup(
                     view,
-                    "auto:fallbackGroup",
+                    ("auto:fallbackGroup", "Tab group"),
                     180.,
                     false,
                     group_choices(&view.state, profile, group_key.as_deref(), "fallbackGroup"),

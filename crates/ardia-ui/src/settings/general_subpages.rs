@@ -598,8 +598,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
 }
 
 pub const SHOWN_TITLES: usize = 3;
-pub const HIDDEN_ELEMENTS_NOTE: &str =
-    "Hidden with View › Hide Element… (⇧⌘H). They stay hidden on every visit, subdomains included.";
+pub use crate::platform_copy::HIDDEN_ELEMENTS_NOTE;
 pub const NOTHING_HIDDEN: &str = "Nothing hidden in this profile.";
 
 pub fn hidden_by_host(filters: &[String]) -> Vec<(String, Vec<HiddenElement>)> {

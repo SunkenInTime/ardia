@@ -323,6 +323,31 @@ fn little_ardia_opens_in_the_chosen_profile_or_else_the_front_windows(cx: &mut T
 }
 
 #[gpui::test]
+fn a_new_window_in_any_profile_opens_the_new_tab_page_address(cx: &mut TestAppContext) {
+    let start = "https://start.example/";
+    let browser = Browser::open(cx);
+    let own = browser.profile();
+    let work = work_profile(&browser, cx);
+    browser.patch(cx, SettingsPatch::new().set("newTabUrl", start));
+    for (id, profile) in [
+        ("newWindow".to_owned(), &own),
+        (format!("newWindow:{own}"), &own),
+        (format!("newWindow:{work}"), &work),
+    ] {
+        let before = browser.state();
+        let opened = opened_by(&browser, cx, &id);
+        assert_eq!(opened, [(WindowKind::Main, profile.clone())], "{id}");
+        let state = browser.state();
+        let fresh = state
+            .tabs
+            .values()
+            .filter(|t| before.tab(t.id.as_str()).is_none());
+        let pages: Vec<_> = fresh.map(|t| (t.url.as_str(), &t.profile_id)).collect();
+        assert_eq!(pages, [(start, profile)], "{id}");
+    }
+}
+
+#[gpui::test]
 fn move_to_profile_from_the_menu_moves_the_tab(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.new_tab(cx, "https://routes.example/page");

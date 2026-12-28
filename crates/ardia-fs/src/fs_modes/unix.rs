@@ -42,3 +42,39 @@ pub fn set_file_mode(file: &File, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     file.set_permissions(std::fs::Permissions::from_mode(mode))
 }
+
+pub fn is_runnable_file(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        && std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|file| unsafe {
+            libc::faccessat(libc::AT_FDCWD, file.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_runnable_exactly_when_this_user_can_start_it() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [0o755, 0o700, 0o500, 0o641, 0o614, 0o644, 0o611, 0o000] {
+            let program = dir.path().join(format!("{mode:o}"));
+            std::fs::write(&program, "#!/bin/sh\nexit 0\n").unwrap();
+            set_mode(&program, mode).unwrap();
+            let link = dir.path().join(format!("link to {mode:o}"));
+            std::os::unix::fs::symlink(&program, &link).unwrap();
+            let starts = std::process::Command::new(&program)
+                .status()
+                .map_err(|error| error.kind())
+                != Err(std::io::ErrorKind::PermissionDenied);
+            for path in [&program, &link] {
+                assert_eq!(is_runnable_file(path), starts, "{mode:o}: {path:?}");
+            }
+        }
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        for path in ["folder", "missing", "with\0nul"] {
+            assert!(!is_runnable_file(&dir.path().join(path)), "{path:?}");
+        }
+    }
+}

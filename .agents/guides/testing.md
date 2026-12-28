@@ -499,7 +499,10 @@ no tight real-time budget (`class3_sync_cold_init` stays out, #10507). The plann
 uses one of its fixed waits without being listed. The first shard reports doctests. The last runs the
 attached harnesses after its libtests, because `attached_linux` checks focus as little as 20 ms after a change and busy
 workers could make it flaky. That shard gets fewer libtests to make up for its longest harness. When a harness gets
-slower, copy its `==> harness ... ended after` time into `LINUX_HARNESS_SECONDS`. `GPUI Linux shards` verifies every
+slower, copy its `==> harness ... ended after` time into `LINUX_HARNESS_SECONDS` and into
+`test_the_linux_harness_shard_ends_with_the_others_on_a_full_run`, which fails when `LINUX_WEIGHT_PER_HARNESS_SECOND`
+no longer fits. Average that factor over several inventories: one added test reshuffles the shards by several seconds, so
+a single run can't show which value is better (#18579). `GPUI Linux shards` verifies every
 listed test passed exactly once across all reports.
 `attached_linux` reads the X server over its own connection, and `engine.sync()` waits only for that one. Before it
 reads what GPUI has just changed, wait for the new state with `host.pump_until`, or call `server_applies_gpuis_requests`

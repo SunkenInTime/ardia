@@ -425,7 +425,7 @@ class CoverageTest(unittest.TestCase):
             self.assertEqual(exe.name, "hotpatch")
             return [] if ignored else ["hotpatch"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note, gpu):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(race_limit, 1)
@@ -2487,7 +2487,7 @@ class RunnerTest(unittest.TestCase):
         self.assertCountEqual([job.identity(n) for shard in tiny_shards for job in shard for n in job.names], tiny_expected)
 
     def test_the_linux_harness_shard_ends_with_the_others_on_a_full_run(self):
-        harness_seconds = {"attached_linux": 31.5, "refusal_dialog_attached": 2.1, "fake_engine": 4.3, "shots": 22.0}
+        harness_seconds = {"attached_linux": 43.5, "refusal_dialog_attached": 2.1, "fake_engine": 4.5, "shots": 23.6}
         workers = 4
         scenarios = (
             ("full", gpui.LINUX_HARNESSES, ((6, 2000, 25.0), (82, 380, 5.0), (160, 30, 1.5)), 4030, 0.30),
@@ -2573,6 +2573,29 @@ class RunnerTest(unittest.TestCase):
                 self.assertGreaterEqual(gpui.libtest_test_weight(prefix + "probe", "ardia-app"), 170)
                 name = prefix.rsplit("::", 1)[1]
                 self.assertTrue(any(f"fn {name}" in source for source in sources))
+
+    def test_every_quit_that_waits_out_its_deadline_runs_in_a_waiting_lane(self):
+        source = (gpui.REPO / "crates/ardia-app/tests/integration/shutdown_exit.rs").read_text()
+        bodies = dict(re.findall(r"^fn (\w+)\([^{]*\{\n(.*?)^\}", source, re.MULTILINE | re.DOTALL))
+        tests = re.findall(r"^#\[test\]\n(?:#\[[^\n]*\n)*fn (\w+)\(", source, re.MULTILINE)
+        self.assertLessEqual({"run_logging_child", *tests}, set(bodies))
+        runs_a_child = {"run_logging_child"}
+        while callers := {
+            name for name, body in bodies.items()
+            if name not in runs_a_child and runs_a_child & set(re.findall(r"\b(\w+)\(", body))
+        }:
+            runs_a_child |= callers
+        names = [f"shutdown_exit::{name}" for name in tests if name in runs_a_child]
+        for name in (
+            "usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit",
+            "stalled_sync_ends_the_quit_on_time_and_the_session_is_saved_anyway",
+        ):
+            self.assertIn(f"shutdown_exit::{name}", names)
+        for name in names:
+            with self.subTest(name=name):
+                job = gpui.LibtestJob("ardia-app", "integration", Path("integration"), self.scratch, [name])
+                self.assertTrue(job.waits)
+                self.assertGreaterEqual(job.weight, 350)
 
     def test_every_linux_test_built_on_a_fixed_wait_runs_in_a_waiting_lane(self):
         source = gpui.REPO / "crates/ardia-app/src"
@@ -3919,6 +3942,371 @@ class RunnerTest(unittest.TestCase):
                     self.assertEqual(gpui.run_lanes([[lambda: "", harness]], beside=beside, reserved=1), {"a", "b"})
             self.assertFalse(overlap.broken)
 
+    def test_pixel_readers_and_the_harness_that_ends_webkit_never_share_the_gpu(self):
+        ender, shots = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES)), next(iter(gpui.MACOS_READS_GPU_PIXELS_HARNESSES))
+        toast = "platform::toast_icons::case_"
+        for early in (True, False):
+            gpu, seen, lock, busy = gpui.SharedGpu(), [], threading.Lock(), threading.Event()
+
+            @contextlib.contextmanager
+            def using(kind):
+                with lock:
+                    seen.append((kind, +1))
+                busy.wait(0.01)
+                yield
+                with lock:
+                    seen.append((kind, -1))
+
+            def run_job(job):
+                with using("reads" if job.reads_gpu else "other"):
+                    return {job.identity(name) for name in job.names}
+
+            def harness(pair, manifest, **options):
+                kind = {ender: "ends", shots: "reads"}.get((pair, manifest), "other")
+                with using(kind):
+                    return ""
+
+            executables = {pair: pair for pair in (ender, shots, ("ardia-app", "window_layers"))}
+            queue = gpui.LibtestQueue(1, gpu=gpu)
+            names = [f"{toast}{index}" for index in range(12)] + [f"menu_marks::case_{index}" for index in range(12)]
+            queue.add([gpui.LibtestJob("ardia-app", "integration", Path("app"), gpui.REPO, [name]) for name in names])
+            with patch.object(gpui, "run_harness_binary", side_effect=harness):
+                jobs = {pair: gpui.harness_job(executables, pair, gpu=gpu) for pair in executables}
+                lanes = [[jobs[ender], jobs[("ardia-app", "window_layers")]], [jobs[shots]]]
+                beside = lambda: gpui.run_libtest_jobs(queue, workers=4, race_limit=1, run_job=run_job)
+                passed = gpui.run_lanes(lanes if early else lanes[::-1], beside=beside)
+            self.assertEqual(len(passed), 24)
+            running = gpui.Counter()
+            for kind, change in seen:
+                running[kind] += change
+                self.assertFalse(running["reads"] and running["ends"], seen)
+            self.assertEqual((gpu.readers, gpu.enders), (0, 0))
+            self.assertEqual(gpui.Counter(kind for kind, change in seen if change > 0)["reads"], 13)
+
+    def test_every_order_of_gpu_turns_keeps_readers_and_enders_apart_and_gives_each_turn_back(self):
+        pairs = {"ends": next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES)), "shots": next(iter(gpui.MACOS_READS_GPU_PIXELS_HARNESSES))}
+        outcomes = set()
+
+        class Actor(threading.Thread):
+            def __init__(self, order, kind):
+                super().__init__(daemon=True)
+                self.order, self.kind, self.at, self.locks = order, kind, "start", 0
+                self.go, self.back = threading.Semaphore(0), threading.Semaphore(0)
+
+            def pause(self, at):
+                self.at = at
+                self.back.release()
+                self.go.acquire()
+
+            def use(self):
+                self.order.inside.append(self.kind)
+                try:
+                    self.pause("inside")
+                    if self.order.fails:
+                        raise ValueError("the test failed")
+                finally:
+                    self.order.inside.remove(self.kind)
+
+            def act(self):
+                gpu = self.order.gpu
+                if self.kind in pairs:
+                    with gpu.turn(pairs[self.kind], self.order.cancelled):
+                        self.use()
+                elif not gpu.start_reading():
+                    return "refused"
+                else:
+                    try:
+                        self.use()
+                    finally:
+                        gpu.stop_reading()
+                return "ran"
+
+            def run(self):
+                self.go.acquire()
+                try:
+                    ending = self.act()
+                except (gpui.TestStopped, ValueError) as error:
+                    ending = type(error).__name__
+                outcomes.add((self.kind, ending))
+                self.at = "ended"
+                self.back.release()
+
+        class Turns:
+            def __enter__(self):
+                actor = threading.current_thread()
+                actor.locks += 1
+                actor.pause("locks")
+
+            def __exit__(self, *error):
+                return False
+
+            def notify_all(self):
+                pass
+
+            def wait(self, timeout):
+                threading.current_thread().pause("waits")
+
+        class Order:
+            def __init__(self, test, fails):
+                self.test, self.fails, self.inside = test, fails, []
+                self.gpu, self.cancelled = gpui.SharedGpu(), threading.Event()
+                self.gpu.changed = Turns()
+                self.actors = {kind: Actor(self, kind) for kind in (*pairs, "reads")}
+                for actor in self.actors.values():
+                    actor.start()
+
+            def choices(self):
+                running = [kind for kind, actor in self.actors.items() if actor.at != "ended"]
+                return running if self.cancelled.is_set() else [*running, "cancel"]
+
+            def step(self, choice):
+                if choice == "cancel":
+                    return self.cancelled.set()
+                readers, enders = self.gpu.readers, self.gpu.enders
+                actor = self.actors[choice]
+                actor.go.release()
+                self.test.assertTrue(actor.back.acquire(timeout=30), "an actor is stuck")
+                self.test.assertFalse("ends" in self.inside and len(self.inside) > 1, self.inside)
+                self.test.assertFalse(enders and self.gpu.readers > readers, "a reader went before a waiting harness")
+
+            def state(self):
+                actors = tuple((actor.at, actor.locks) for actor in self.actors.values())
+                return actors, self.gpu.readers, self.gpu.enders, self.cancelled.is_set()
+
+            def finish(self):
+                for _ in range(20):
+                    for kind in [kind for kind in self.choices() if kind != "cancel"]:
+                        self.step(kind)
+                self.test.assertEqual({actor.at for actor in self.actors.values()}, {"ended"})
+                self.test.assertEqual((self.gpu.readers, self.gpu.enders, self.inside), (0, 0, []))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            for fails in (False, True):
+                seen, orders = set(), [()]
+                while orders:
+                    path = orders.pop()
+                    order = Order(self, fails)
+                    for choice in path:
+                        order.step(choice)
+                    state = order.state()
+                    if state not in seen:
+                        seen.add(state)
+                        orders += [(*path, choice) for choice in order.choices()]
+                    order.finish()
+        ran = {(kind, ending) for kind in ("ends", "shots", "reads") for ending in ("ran", "ValueError")}
+        self.assertEqual(outcomes, ran | {("ends", "TestStopped"), ("shots", "TestStopped"), ("reads", "refused")})
+
+    def test_a_waiting_webkit_harness_goes_next_and_stops_with_the_run(self):
+        ender = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES))
+        gpu, cancelled, stopped = gpui.SharedGpu(), threading.Event(), []
+        self.addCleanup(cancelled.set)
+        self.assertTrue(gpu.start_reading())
+
+        def end():
+            try:
+                with gpu.turn(ender, cancelled):
+                    stopped.append("ran")
+            except gpui.TestStopped:
+                stopped.append("stopped")
+
+        for ending in ("stopped", "ran"):
+            thread = threading.Thread(target=end, daemon=True)
+            thread.start()
+            with gpu.changed:
+                self.assertTrue(gpu.changed.wait_for(lambda: gpu.enders, timeout=10))
+            self.assertFalse(gpu.start_reading(), "a new reader would keep the harness waiting")
+            cancelled.set() if ending == "stopped" else gpu.stop_reading()
+            thread.join(timeout=10)
+            self.assertEqual((stopped, gpu.enders), ([ending], 0))
+            stopped.clear()
+            cancelled.clear()
+        self.assertTrue(gpu.start_reading())
+
+    def test_a_run_never_waits_for_pixel_readers_of_another_run(self):
+        ender = next(iter(gpui.MACOS_ENDS_WEBKIT_HARNESSES))
+        left_over = gpui.LibtestQueue(1)
+        left_over.add([gpui.LibtestJob("gpui_apple", "gpui_apple", Path("apple"), gpui.REPO, ["fast::case"])])
+        self.assertTrue(left_over.take().reads_gpu)
+        self.assertEqual(left_over.gpu.readers, 1)
+        cancelled = threading.Event()
+        limit = threading.Timer(10, cancelled.set)
+        limit.start()
+        self.addCleanup(limit.cancel)
+        with patch.object(gpui, "run_harness_binary", return_value="ran"):
+            job = gpui.harness_job({ender: (Path("app"), gpui.REPO)}, ender, cancelled=cancelled, gpu=gpui.StreamedTests().gpu)
+            self.assertEqual(job(), "ran")
+
+    def test_every_macos_queue_and_harness_shares_the_gpu_of_its_run(self):
+        tree = ast.parse(Path(gpui.__file__).read_text())
+        parts = [node for node in tree.body if getattr(node, "name", "") in ("MacosTests", "run_macos_tests")]
+        self.assertEqual(len(parts), 2)
+        shared = ("LibtestQueue", "harness_job", "harness_lanes", "run_libtest_jobs")
+        calls = [
+            node for part in parts for node in ast.walk(part)
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") in shared
+        ]
+        self.assertEqual({call.func.id for call in calls}, set(shared))
+        for call in calls:
+            given = [ast.unparse(keyword.value) for keyword in call.keywords if keyword.arg == "gpu"]
+            self.assertIn(given, (["self.gpu"], ["streaming.gpu"]), f"line {call.lineno}")
+
+    def test_a_gpu_hang_names_the_process_macos_blames(self):
+        facts = "Date/Time:  Sun Dec 27\nApplication:  \nPath:  /x/com.apple.WebKit.GPU\n"
+        waited = []
+
+        def root(budget, *command):
+            if command[0] == "cat":
+                return f"Event: GPU Reset\n{facts}Version: 1\n"
+            return "/logs/Kernel_0.gpuRestart\n" + ("/logs/Kernel_1.gpuRestart\n" if len(waited) > 2 else "")
+
+        with patch.object(gpui, "read_as_root", side_effect=root), patch.object(gpui.time, "sleep", side_effect=waited.append):
+            told = gpui.gpu_resets(gpui.recent_gpu_resets(gpui.gpu_reset_budget()))
+        self.assertEqual(len(waited), 3, "macOS writes a report a moment after the hang, and an earlier one isn't it")
+        self.assertEqual(f"{told}\n", f"GPU reset Kernel_1.gpuRestart\n{facts}")
+
+    def test_a_failure_is_kept_when_the_reports_cannot_be_read(self):
+        for problem in (FileNotFoundError("sudo"), PermissionError("sudo")):
+            with patch.object(gpui.subprocess, "Popen", side_effect=problem), patch.object(gpui, "GPU_RESET_WAIT", 0):
+                self.assertEqual(gpui.recent_gpu_resets(gpui.gpu_reset_budget()), set())
+                self.assertIn("no new GPU reset report", gpui.gpu_resets(set()))
+        with patch.object(gpui.tempfile, "TemporaryFile", side_effect=OSError(24, "Too many open files")):
+            self.assertEqual(gpui.read_as_root(gpui.Deadline(30), "cat", "/a"), "")
+
+    def test_every_read_of_the_reports_shares_one_budget_that_ends_with_the_test_deadline(self):
+        for left, read in ((None, 1), (100, 1), (10, 1), (5, 0), (0, 0), (-3, 0)):
+            now, listed = [1000.0], [f"/logs/{index}.gpuRestart" for index in range(4)]
+
+            def root(budget, *command):
+                spent = budget.remaining(9)
+                now[0] += spent
+                if spent < 9:
+                    return None
+                return "\n".join(listed) if command[0] == "find" else "Path:  /x/WebKit.GPU\n"
+
+            deadline = gpui.Deadline(left, clock=lambda: now[0])
+            allowed = 15 if left is None else max(0, min(15, left))
+            with (
+                patch.object(gpui, "TEST_DEADLINE", deadline), patch.object(gpui, "read_as_root", side_effect=root),
+                patch.object(gpui.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)),
+            ):
+                told = gpui.gpu_resets(set())
+            self.assertLessEqual(now[0] - 1000, allowed + 1e-6, left)
+            self.assertEqual(told.count("not read: no time left"), 4 * read, told)
+            self.assertEqual("no new GPU reset report" in told, not read, told)
+
+    def test_a_report_is_read_when_there_is_time_and_the_rest_are_named(self):
+        now = [0.0]
+
+        def root(budget, *command):
+            spent = budget.remaining(1 if command[0] == "find" else 6)
+            now[0] += spent
+            if command[0] == "find":
+                return "/a.gpuRestart\n/b.gpuRestart\n/c.gpuRestart"
+            return "Path:  /x\n" if spent == 6 else None
+
+        with (
+            patch.object(gpui, "TEST_DEADLINE", gpui.Deadline(None, clock=lambda: now[0])),
+            patch.object(gpui, "read_as_root", side_effect=root),
+        ):
+            told = gpui.gpu_resets(set())
+        self.assertEqual(told, "\n".join((
+            "GPU reset a.gpuRestart", "Path:  /x", "GPU reset b.gpuRestart", "Path:  /x",
+            "GPU reset c.gpuRestart", "not read: no time left",
+        )))
+
+    def test_a_read_gets_only_the_time_that_is_left(self):
+        now, waits = [0.0], []
+        budget = gpui.Deadline(4, clock=lambda: now[0])
+        child = SimpleNamespace(wait=lambda timeout: waits.append(timeout))
+
+        def start(*command, **options):
+            now[0] += 0.5
+            return child
+
+        with patch.object(gpui.subprocess, "Popen", side_effect=start):
+            for spent, shown in ((0, ""), (2, ""), (1, None)):
+                now[0] += spent
+                self.assertEqual(gpui.read_as_root(budget, "cat", "/a"), shown)
+        self.assertEqual(waits, [3.5, 1], "starting the read counts too")
+
+    def test_a_read_that_cannot_be_killed_is_left_behind_at_the_limit(self):
+        for refused in (None, PermissionError("a process of root")):
+            waits = []
+
+            def wait(timeout=None):
+                waits.append(timeout)
+                raise subprocess.TimeoutExpired("sudo", timeout)
+
+            child = SimpleNamespace(wait=wait, kill=unittest.mock.Mock(side_effect=refused))
+            with patch.object(gpui.subprocess, "Popen", return_value=child):
+                self.assertIsNone(gpui.read_as_root(gpui.Deadline(4, clock=lambda: 0), "cat", "/a"))
+            self.assertEqual(waits, [4], "it waited for the read to end")
+            child.kill.assert_called_once_with()
+
+    @unittest.skipIf(os.name == "nt", "needs a POSIX shebang")
+    def test_a_real_read_shows_what_the_command_printed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            sudo = Path(folder, "sudo")
+            sudo.write_text(f"#!{sys.executable}\nimport sys\nprint(*sys.argv[1:])\n")
+            sudo.chmod(0o755)
+            with patch.dict(os.environ, {"PATH": folder}):
+                self.assertEqual(gpui.read_as_root(gpui.Deadline(30), "cat", "/a"), "-n cat /a\n")
+
+    def test_a_report_that_was_read_without_facts_is_never_called_unread(self):
+        for left_after in (5, 0):
+            now = [0.0]
+
+            def root(budget, *command):
+                if command[0] == "find":
+                    return "/a.gpuRestart"
+                now[0] = 15 - left_after
+                return "Version: 1\n"
+
+            deadline = gpui.Deadline(None, clock=lambda: now[0])
+            with patch.object(gpui, "TEST_DEADLINE", deadline), patch.object(gpui, "read_as_root", side_effect=root):
+                self.assertEqual(gpui.gpu_resets(set()), "GPU reset a.gpuRestart\nunreadable")
+
+    def test_waiting_for_a_report_never_sleeps_past_the_limit(self):
+        for left in (0.05, 0.2, 0.5, 5, 100):
+            now, slept = [1000.0], []
+
+            def sleep(seconds):
+                slept.append(seconds)
+                now[0] += seconds
+
+            deadline = gpui.Deadline(left, clock=lambda: now[0])
+            with (
+                patch.object(gpui, "TEST_DEADLINE", deadline), patch.object(gpui, "read_as_root", return_value=""),
+                patch.object(gpui.time, "sleep", side_effect=sleep),
+            ):
+                gpui.gpu_resets(set())
+            self.assertAlmostEqual(sum(slept), min(left, gpui.GPU_RESET_WAIT))
+            self.assertLessEqual(max(slept), gpui.SIGNAL_CHECK_SECONDS)
+
+    def test_only_a_failed_mac_run_with_a_gpu_hang_reads_the_reports(self):
+        options = {"cwd": gpui.REPO, "env": os.environ.copy(), "timeout": 30, "label": "hang"}
+        for platform, ci, text, code in itertools.product(("darwin", "linux"), ("true", ""), (gpui.GPU_HANG, "fine"), (0, 1)):
+            command = [sys.executable, "-c", f"print('{text}'); raise SystemExit({code})"]
+            with (
+                patch.object(gpui, "gpu_resets", side_effect=lambda earlier: f"blamed after {sorted(earlier)}"),
+                patch.object(gpui, "recent_gpu_resets", return_value={"old"}) as looked,
+                patch.dict(os.environ, {"CI": ci}), patch.object(gpui.sys, "platform", platform),
+            ):
+                _, output = gpui.run_logged(command, **options)
+            self.assertEqual(looked.called, (platform, ci) == ("darwin", "true"))
+            self.assertIn(text, output)
+            self.assertEqual("blamed after" in output, looked.called and (text, code) == (gpui.GPU_HANG, 1))
+
+    def test_a_slow_look_at_earlier_resets_counts_against_the_test_deadline(self):
+        order = []
+        with (
+            patch.object(gpui, "recent_gpu_resets", side_effect=lambda budget: order.append("looked") or set()),
+            patch.object(gpui, "bounded", side_effect=lambda timeout, label: order.append("limit") or timeout),
+            patch.dict(os.environ, {"CI": "true"}), patch.object(gpui.sys, "platform", "darwin"),
+        ):
+            gpui.run_logged([sys.executable, "-c", ""], cwd=gpui.REPO, env=os.environ.copy(), timeout=30, label="late")
+        self.assertEqual(order, ["looked", "limit"])
+
     def test_a_failed_lane_still_waits_for_the_others_and_reports_every_failure(self):
         def broken():
             raise ValueError("harness one failed")
@@ -4006,6 +4394,7 @@ class RunnerTest(unittest.TestCase):
             self.assertFalse(kwargs.pop("cancelled").is_set())
             self.assertEqual(len(kwargs.pop("reserved_lanes")), foreground_lanes)
             self.assertTrue(callable(kwargs.pop("note")))
+            self.assertIsInstance(kwargs.pop("gpu"), gpui.SharedGpu)
             self.assertEqual(kwargs, {"workers": 3, "race_limit": 1})
             headless_started.wait()
             concurrent.wait()
@@ -4079,7 +4468,7 @@ class RunnerTest(unittest.TestCase):
             self.note(exe.name)
             return ["bundle_script::a"]
 
-        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note):
+        def run(jobs, *, workers, race_limit, reserved_lanes, cancelled, note, gpu):
             self.assertFalse(cancelled.is_set())
             self.assertFalse(reserved_lanes)
             self.assertEqual(self.events, [*packages, "clippy"])
@@ -9632,6 +10021,7 @@ REPO_INVARIANT_TESTS = (
     "test_discovers_webkit_macos_adapter_tests",
     "test_expected_macos_harnesses_cover_every_workspace_custom_harness",
     "test_every_linux_waiting_prefix_is_weighted_and_names_a_real_test",
+    "test_every_quit_that_waits_out_its_deadline_runs_in_a_waiting_lane",
     "test_every_known_issue_names_a_test_or_message_that_still_exists",
     "test_windows_message_pump_rechecks_time_even_with_a_continuous_backlog",
     "test_macos_harnesses_have_distinct_objc_classes_and_relaunch_with_a_selector",

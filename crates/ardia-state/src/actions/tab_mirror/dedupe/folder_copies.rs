@@ -28,7 +28,7 @@ fn join(groups: &mut groups::Groups, kept: &GroupId, copy: &GroupId) -> Vec<TabI
     }
     let folder = Arc::make_mut(&mut groups[kept]);
     folder.tab_ids.extend(joining.iter().cloned());
-    if let Some(token) = token.filter(|_| folder.chromium_group_id().is_none()) {
+    if let Some(token) = token {
         folder.set_chromium_group_id(token);
     }
     groups::hold_in_ancestors(groups, kept, &joining);

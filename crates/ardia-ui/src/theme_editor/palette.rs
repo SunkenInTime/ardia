@@ -97,23 +97,33 @@ pub(super) fn stepped(
         _ if degrees => (value + sign * 5. * amount).rem_euclid(360.),
         _ => (value + sign * 0.05 * amount).clamp(0., 1.),
     };
+    if let Part::Color(i) = part
+        && matches!(key, "up" | "down")
+    {
+        let lightness = stop_lightness(before.look.stops.get(i)?) + sign * 0.04 * amount;
+        let mut next = before.clone();
+        next.look = before.look.with_stop_lightness(i, lightness.clamp(0., 1.));
+        return Some(next);
+    }
+    placed(before, part, v, independent)
+}
+
+pub(super) fn placed(
+    before: &ProfileTheme,
+    part: Part,
+    value: f64,
+    independent: bool,
+) -> Option<ProfileTheme> {
     let mut next = before.clone();
     match part {
         Part::Color(i) => {
             let s = before.look.stops.get(i)?;
-            next.look = if matches!(key, "up" | "down") {
-                before.look.with_stop_lightness(
-                    i,
-                    (stop_lightness(s) + sign * 0.04 * amount).clamp(0., 1.),
-                )
-            } else {
-                let r = (s.x - 0.5).hypot(s.y - 0.5).clamp(0.02, 0.5);
-                let (sin, cos) = v.to_radians().sin_cos();
-                linked(&before.look, i, (0.5 + cos * r, 0.5 + sin * r), independent)
-            };
+            let r = (s.x - 0.5).hypot(s.y - 0.5).clamp(0.02, 0.5);
+            let (sin, cos) = value.to_radians().sin_cos();
+            next.look = linked(&before.look, i, (0.5 + cos * r, 0.5 + sin * r), independent);
         }
         Part::Lightness(i) if i >= before.look.stops.len() => return None,
-        _ => part.set(&mut next.look, v),
+        _ => part.set(&mut next.look, value),
     }
     Some(next)
 }

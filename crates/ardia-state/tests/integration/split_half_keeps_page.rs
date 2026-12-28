@@ -1,5 +1,6 @@
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, PageUpdate};
+use ardia_state::ids::SplitId;
 use ardia_state::model::{Orientation, TabPin};
 use ardia_state::{TabId, WindowId};
 
@@ -119,4 +120,186 @@ fn a_split_half_keeps_its_page_when_its_tab_was_unpinned_in_a_window_that_never_
         assert!(w.state.split_of(half.as_str()).is_some(), "{page}");
         assert!(w.state.closed.snapshots().any(|t| t.url == OTHER), "{page}");
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Exit,
+    TakeOutThisHalf,
+    TakeOutTheOther,
+    CloseTheOther,
+    TearOffThisHalf,
+    TearOffTheOther,
+    MoveThisHalf,
+    MoveTheOther,
+    ReplaceThisHalf,
+    DragIntoThePins,
+    DragIntoThePinsWithItsRow,
+    PinBoth,
+    PinThisHalf,
+    PinAsFolder,
+}
+
+const ENDS: [End; 14] = [
+    End::Exit,
+    End::TakeOutThisHalf,
+    End::TakeOutTheOther,
+    End::CloseTheOther,
+    End::TearOffThisHalf,
+    End::TearOffTheOther,
+    End::MoveThisHalf,
+    End::MoveTheOther,
+    End::ReplaceThisHalf,
+    End::DragIntoThePins,
+    End::DragIntoThePinsWithItsRow,
+    End::PinBoth,
+    End::PinThisHalf,
+    End::PinAsFolder,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Row {
+    NeverOpened,
+    Opened,
+    OpenedBesideTheSplit,
+}
+
+const ROWS: [Row; 3] = [Row::NeverOpened, Row::Opened, Row::OpenedBesideTheSplit];
+
+fn end_of(
+    end: End,
+    split: SplitId,
+    [half, beside]: [TabId; 2],
+    [front, row]: [TabId; 2],
+    other: &WindowId,
+) -> Action {
+    let both = vec![half.clone(), beside.clone()];
+    match end {
+        End::Exit => Action::Unsplit { split },
+        End::TakeOutThisHalf => Action::RemoveFromSplit { tab: half },
+        End::TakeOutTheOther => Action::RemoveFromSplit { tab: beside },
+        End::CloseTheOther => Action::CloseTabs {
+            tabs: vec![beside],
+            last_closes_window: false,
+        },
+        End::TearOffThisHalf => Action::TearOffTabs {
+            tabs: vec![half],
+            frame: None,
+        },
+        End::TearOffTheOther => Action::TearOffTabs {
+            tabs: vec![beside],
+            frame: None,
+        },
+        End::MoveThisHalf => Action::MoveTabs {
+            tabs: vec![half],
+            window: other.clone(),
+            before: None,
+        },
+        End::MoveTheOther => Action::MoveTabs {
+            tabs: vec![beside],
+            window: other.clone(),
+            before: None,
+        },
+        End::ReplaceThisHalf => Action::ReplaceSplitPane {
+            pane: half,
+            tab: front,
+        },
+        End::DragIntoThePins => Action::DropPinnedRows {
+            tabs: both,
+            before: None,
+        },
+        End::DragIntoThePinsWithItsRow => Action::DropPinnedRows {
+            tabs: vec![half, row],
+            before: None,
+        },
+        End::PinBoth => Action::PinTabs {
+            tabs: both,
+            pin: Some(TabPin::Row),
+        },
+        End::PinThisHalf => Action::SetPin {
+            tab: half,
+            pin: Some(TabPin::Row),
+        },
+        End::PinAsFolder => Action::GroupTabs {
+            tabs: both,
+            name: "Docs".into(),
+            pinned: true,
+        },
+    }
+}
+
+#[test]
+fn a_split_that_ends_keeps_its_page_and_the_one_its_tab_shows_in_the_list() {
+    let listed = |w: &World, window: &WindowId, page: &str| {
+        let order = w.order(window).into_iter();
+        let rows = order.filter(|id| w.state.split_of(id.as_str()).is_none());
+        rows.filter(|id| w.state.tabs[id].url == page)
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    for end in ENDS {
+        for row in ROWS {
+            for asleep in [false, true] {
+                let case = format!("{end:?}, {row:?}, split asleep: {asleep}");
+                let mut w = World::new();
+                w.set_setting("shareTabsAcrossWindows", true);
+                let two = w.open();
+                let half = w.open_tab(&two, OWN);
+                w.set_pin(&half, Some(TabPin::TILE));
+                let one = w.open();
+                let elsewhere = rows_of(&w, &one, half.as_str()).remove(0);
+                split_in_window_two(&mut w, &half, &two, Some(AWAY));
+                w.set_pin(&elsewhere, None);
+                if asleep {
+                    let tabs = vec![half.clone()];
+                    w.act(Action::SleepTabs { tabs });
+                }
+                let opened_in = match row {
+                    Row::NeverOpened => None,
+                    Row::Opened => Some(&one),
+                    Row::OpenedBesideTheSplit => Some(&two),
+                };
+                if let Some(window) = opened_in {
+                    let tab = listed(&w, window, OWN).remove(0);
+                    w.act(Action::ActivateTab { tab });
+                    let tab = w.active(window);
+                    goes_to(&mut w, &tab, OTHER);
+                }
+                let own = if opened_in.is_some() { OTHER } else { OWN };
+                let split = w.state.split_of(half.as_str()).cloned().expect(&case);
+                assert_eq!(w.state.tabs[&half].url, AWAY, "{case}");
+                for window in [&one, &two] {
+                    assert_eq!(listed(&w, window, own).len(), 1, "{case}: {window}");
+                }
+                let mut panes = split.tab_ids().into_iter();
+                let beside = panes.find(|id| *id != half).expect("the other half");
+                let rest =
+                    ["https://front.test/", own].map(|page| listed(&w, &two, page).remove(0));
+
+                let ended = w.act(end_of(end, split.id.clone(), [half, beside], rest, &one));
+                if end == End::TearOffThisHalf {
+                    let window = ended.window.expect("a window of its own");
+                    assert_eq!(w.active_url(&window), AWAY, "{case}");
+                }
+                check_invariants(&w.state);
+                for page in [AWAY, own] {
+                    let times = [&one, &two].map(|window| {
+                        let order = w.order(window);
+                        let shown = order.iter().filter(|id| w.state.tabs[*id].url == page);
+                        shown.count()
+                    });
+                    let closed = end == End::ReplaceThisHalf && page == AWAY;
+                    let kept = if closed {
+                        w.state.closed.snapshots().any(|t| t.url == page)
+                    } else {
+                        times == [1, 1]
+                    };
+                    if !kept {
+                        wrong.push(format!("{case}: {page} is listed {times:?} times"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -21,7 +21,7 @@ mod system_probe;
 pub mod tour;
 mod window_layout;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -128,7 +128,8 @@ pub struct OnboardingWindowView {
     pub(crate) intro_muted: bool,
     pub(crate) importing: Option<Source>,
     pub(crate) import_after: Option<u64>,
-    pub(crate) import_kept: std::cell::RefCell<Option<crate::host_data::ImportProgress>>,
+    import_results: HashMap<String, crate::host_data::ImportProgress>,
+    seen_engines: HashSet<String>,
     _import_window: gpui::Subscription,
     pub(crate) intro_started: Instant,
     pub(crate) intro_skipped: Option<Instant>,
@@ -155,6 +156,15 @@ pub struct OnboardingWindowView {
 impl Focusable for OnboardingWindowView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+impl FlowContext {
+    fn offered(&self, key: &str, value: &Value) -> Value {
+        if key != "searchEngine" || self.engines.iter().any(|e| *value == e.id) {
+            return value.clone();
+        }
+        self.setting(key)
     }
 }
 
@@ -238,7 +248,8 @@ impl OnboardingWindowView {
             intro_muted: false,
             importing: None,
             import_after: None,
-            import_kept: std::cell::RefCell::new(None),
+            import_results: HashMap::new(),
+            seen_engines: HashSet::new(),
             _import_window: cx
                 .observe_global::<crate::import::ImportWindowOpen>(Self::on_import_window),
             intro_started: crate::sidebar::motion_clock::now(),
@@ -275,6 +286,7 @@ impl OnboardingWindowView {
             _store: store,
             _plugins: plugins_link,
         };
+        view.remember_engine();
         view.sync_app_appearance(cx);
         view.probe_system(cx);
         view.refresh_tiles();
@@ -359,6 +371,11 @@ impl OnboardingWindowView {
         cx.notify();
     }
 
+    fn remember_engine(&mut self) {
+        let engine = self.state.default_search_engine(&self.profile());
+        self.seen_engines.insert(engine.id);
+    }
+
     pub(crate) fn refresh_state(&mut self) {
         self.state = crate::store_link::utility_snapshot(self.host.store());
         if self.target.as_ref().is_none_or(|id| {
@@ -370,6 +387,7 @@ impl OnboardingWindowView {
         }) {
             self.target = self.state.main_window_for(None).cloned();
         }
+        self.remember_engine();
     }
 
     pub(crate) fn apply(&mut self, effects: Vec<Effect>) {
@@ -848,8 +866,11 @@ impl OnboardingWindowView {
             self.official_plugins = self.host.official_plugins();
         }
         let refresh = crate::platform::capabilities(cx).async_import_refresh();
-        if refresh && topics.contains(crate::host_data::HostTopics::IMPORT) {
-            self.refresh_tiles();
+        if topics.contains(crate::host_data::HostTopics::IMPORT) {
+            self.keep_import_result();
+            if refresh {
+                self.refresh_tiles();
+            }
         }
         cx.notify();
     }
@@ -863,48 +884,22 @@ impl OnboardingWindowView {
             }
             _ => {}
         }
-        self.importing = Some(source);
-        self.import_after = self.host.import_progress().map(|p| p.run);
-        self.import_kept.replace(None);
-        let tile = self.tiles.iter().find(|t| t.source == source);
-        let id = tile.and_then(|t| t.import_id).unwrap_or(source.key());
-        let name = tile
-            .filter(|t| t.found)
-            .map_or(source.name(), |t| t.name.as_str());
-        crate::import::request_source(id, name, cx);
+        let last = self.host.import_progress();
+        if last.as_ref().is_none_or(|p| p.finished) {
+            self.keep_import_result();
+            self.importing = Some(source);
+            self.import_after = last.map(|p| p.run);
+            let tile = self.tiles.iter().find(|t| t.source == source);
+            let again = tile.and_then(|t| self.import_from(t));
+            let (id, name) = match (&again, tile) {
+                (Some(run), _) => (source::import_id(run), run.source.as_str()),
+                (None, Some(t)) if t.found => (t.id(), t.name.as_str()),
+                _ => (source.key(), source.name()),
+            };
+            crate::import::request_source(id, name, cx);
+        }
         self.host.open_utility_window(UtilityWindowKind::Import);
         cx.notify();
-    }
-
-    pub(crate) fn this_import(&self) -> Option<crate::host_data::ImportProgress> {
-        self.importing?;
-        if let Some(kept) = self.import_kept.borrow().clone() {
-            return Some(kept);
-        }
-        let progress = self
-            .host
-            .import_progress()
-            .filter(|p| self.import_after.is_none_or(|after| p.run > after))?;
-        if progress.succeeded() && crate::import::failures(&progress).is_empty() {
-            self.import_kept.replace(Some(progress.clone()));
-        }
-        Some(progress)
-    }
-
-    fn on_import_window(&mut self, cx: &mut Context<Self>) {
-        let open = cx
-            .try_global::<crate::import::ImportWindowOpen>()
-            .is_some_and(|o| o.0);
-        if open || self.importing.is_none() {
-            return;
-        }
-        if !self
-            .this_import()
-            .is_some_and(|p| p.succeeded() && crate::import::failures(&p).is_empty())
-        {
-            self.importing = None;
-            cx.notify();
-        }
     }
 
     pub(crate) fn apply_system(&mut self) -> Vec<String> {

@@ -110,7 +110,7 @@ impl ThemeEditor {
                 .size(px(size))
                 .rounded_full()
         };
-        let description = "Left and right change hue. Up and down change lightness. Hold Option to move just this color. Press Return to edit its value.";
+        let description = crate::platform_copy::THEME_COLOR_DESCRIPTION;
         let centers = frame.map(|dot| dot.map(|d| (d.stop.x, d.stop.y)));
         let dots = frame
             .into_iter()

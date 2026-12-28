@@ -8,6 +8,7 @@ use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
 
 mod dedupe;
+mod ended_splits;
 mod list_folders;
 mod open_twins;
 mod own_pages;

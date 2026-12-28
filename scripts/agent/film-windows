@@ -21,7 +21,7 @@ and keyboard input. The two recordings come back and are stitched side by side, 
 
   scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF]
                              [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--session FILE] [--minutes N]
-                             [--dry-run]
+                             [--displays 2] [--dry-run]
 
 --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
 newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
@@ -46,6 +46,9 @@ a tab was last used, are refused. Read its texts, all of which --dry-run prints.
 Before the film starts, each side checks that the running Ardia loaded the chrome.dll of the engine it was given and
 that it lists the extension as on. It stops with the reason when one isn't so.
 
+--displays 2 adds a second 1024x768 monitor to the right of the first, so X runs to 2047. It comes from a signed virtual
+display driver that is installed on the runner. The film and the shots show both monitors, before above after.
+
 --minutes lets the scenario wait up to N minutes in all, at most 180, for a change that takes hours. Without it the waits
 may add up to 3 minutes. Such a film leaves out the middle of every wait over a minute: it shows the first and last
 5 seconds, and the strip says how long the wait was. Take a shot or ask the control socket between waits to show what
@@ -55,14 +58,16 @@ Stopping this script cancels the film, so start a long one where nothing ends it
 A scenario is a text file with one step per line:
   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
   open URL             open a web address in a new tab
-  key CHORD            press keys, such as ctrl+l, escape or f11
+  key CHORD            press keys, such as ctrl+l, escape, f11 or win+shift+rightbracket
   type TEXT            type into whatever has the keyboard
   click X,Y [BUTTON]   click a point of the 1024x768 screen with the left, right or middle button
   press X,Y [BUTTON]   press and hold a button there; move X,Y drags it and release [BUTTON] lets it go
   wheel X,Y up|down [N] turn the wheel N notches there (default 1)
   keydown CHORD        hold keys, such as shift for a click; keyup CHORD lets them go
   control METHOD JSON  ask the control socket and show its answer
-  note TEXT            show a line of text; state TEXT also says whether Ardia is still running
+  note TEXT            show a line of text; state TEXT also says whether Ardia is still running, which window is in
+                       front and where it is
+  launch [ARGUMENTS]   start Ardia a second time while it runs, such as: launch ardia://settings/tabs
   wait SECONDS         hold still
   shot NAME            save a screenshot beside the video
 X,Y counts from the screen's corner; page:X,Y counts from the web page's and window:X,Y from Ardia's window's.
@@ -104,13 +109,16 @@ VALUES = {
     "setting": JSON, "control": JSON, "open": r"https?://\S+", "key": KEYS, "keydown": KEYS, "keyup": KEYS, "type": r".+",
     "click": f"{POINT}( +{BUTTON})?", "press": f"{POINT}( +{BUTTON})?", "move": POINT, "release": f"{BUTTON}?",
     "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+    "launch": r"([^\s\"]+( +[^\s\"]+)*)?",
 }
 LONGEST_FILM = 180
 MOST_MINUTES = 180
 CUT_ABOVE = 60
 KEPT_OF_A_CUT_WAIT = 11
 LONG_FILMS = "film-windows/long/"
+DISPLAYS = "second-display.ps1"
 WORKFLOW = ".github/workflows/film-windows.yml"
+DRIVER = "scripts/windows/film-gpui.ps1"
 
 
 class Failed(SystemExit):
@@ -413,17 +421,17 @@ def trusted_main():
     return commit
 
 
-def scratch_commit(scenario, plan, extension=None, minutes=None, session=None):
+def scratch_commit(scenario, plan, extension=None, minutes=None, session=None, displays=None):
     main_commit = trusted_main()
-    workflow = out("git", "show", f"{main_commit}:{WORKFLOW}")
-    for option, asked, handles in (("another engine", any("engine" in build for build in plan.values()), ENGINE), ("another extension", extension, EXTENSION), ("a long film", minutes, LONG_FILMS), ("a session", session, SESSION)):
-        if asked and handles not in workflow:
+    recorder = "".join(out("git", "show", f"{main_commit}:{file}") for file in (WORKFLOW, DRIVER))
+    for option, asked, handles in (("another engine", any("engine" in build for build in plan.values()), ENGINE), ("another extension", extension, EXTENSION), ("a long film", minutes, LONG_FILMS), ("a session", session, SESSION), ("two displays", displays, DISPLAYS)):
+        if asked and handles not in recorder:
             fail(f"main's {WORKFLOW} can't take {option} yet, so the film would leave it out; nothing was pushed")
     with tempfile.TemporaryDirectory() as folder:
         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
         env = {**os.environ, **index}
         out("git", "read-tree", main_commit, env=env)
-        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps({**plan, "minutes": minutes} if minutes else plan) + "\n").encode()}
+        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps({**plan, **{name: value for name, value in (("minutes", minutes), ("displays", displays)) if value}}) + "\n").encode()}
         if extension:
             files[EXTENSION] = extension
         if session:
@@ -477,12 +485,12 @@ def cancel(branch):
     print(f"film-windows: the run on {branch} may still be going, so cancel it by hand ({problem})", file=sys.stderr)
 
 
-def stitch(folder, target):
+def stitch(folder, target, displays=None):
     sides = [folder / f"film-{side}" / f"{side}.mp4" for side in ("before", "after")]
     for film in sides:
         if not film.is_file():
             fail(f"no {film.name}; see {film.parent}/steps.txt")
-    joined = "[0:v]tpad=stop_mode=clone:stop_duration=60[a];[1:v]tpad=stop_mode=clone:stop_duration=60[b];[a][b]hstack=inputs=2[v]"
+    joined = f"[0:v]tpad=stop_mode=clone:stop_duration=60[a];[1:v]tpad=stop_mode=clone:stop_duration=60[b];[a][b]{'vstack' if displays else 'hstack'}=inputs=2[v]"
     lengths = [float(out("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(film))) for film in sides]
     out("ffmpeg", "-v", "error", "-y", "-i", str(sides[0]), "-i", str(sides[1]), "-filter_complex", joined, "-map", "[v]",
         "-t", f"{max(lengths):.2f}", "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(target))
@@ -502,6 +510,7 @@ def main():
     parser.add_argument("--extension", type=pathlib.Path)
     parser.add_argument("--session", type=pathlib.Path)
     parser.add_argument("--minutes", type=int)
+    parser.add_argument("--displays", type=int, choices=[2])
     parser.add_argument("--dry-run", action="store_true")
     asked = parser.parse_args()
     if asked.minutes is not None and not LONGEST_FILM / 60 < asked.minutes <= MOST_MINUTES:
@@ -528,7 +537,7 @@ def main():
         if engine:
             plan[side]["engine"] = engine_of(engine)
     named = (f"{side} {build['sha'][:10]}" + (f" with the engine of {build['engine']['sha'][:10]}" if "engine" in build else "") for side, build in plan.items())
-    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else "") + (f"; waits up to {asked.minutes} minutes" if asked.minutes else ""), flush=True)
+    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else "") + (f"; waits up to {asked.minutes} minutes" if asked.minutes else "") + ("; two displays" if asked.displays else ""), flush=True)
     if public:
         print(f"on a public branch: {', '.join(public)}", flush=True)
     if session:
@@ -537,7 +546,7 @@ def main():
         return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("film-windows: stopped"))
     branch = f"{LONG_FILMS if asked.minutes else 'film-windows/'}{after[:10]}-{secrets.token_hex(3)}"
-    commit = scratch_commit(scenario, plan, extension, asked.minutes, session)
+    commit = scratch_commit(scenario, plan, extension, asked.minutes, session, asked.displays)
     try:
         try:
             out("git", "push", "origin", f"{commit}:refs/heads/{branch}")
@@ -552,7 +561,7 @@ def main():
         out("gh", "run", "download", str(run["id"]), "-R", REPO, "--dir", str(folder))
     finally:
         subprocess.run(["git", "push", "-q", "origin", "--delete", branch], cwd=ROOT)
-    stitch(folder, asked.out.resolve())
+    stitch(folder, asked.out.resolve(), asked.displays)
     print(f"{asked.out} (each side, its steps and logs are in {folder})")
     if run["conclusion"] != "success":
         fail(f"a side stopped early: {run['html_url']}")

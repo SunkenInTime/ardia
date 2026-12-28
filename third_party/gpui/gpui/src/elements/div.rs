@@ -6980,16 +6980,16 @@ impl Interactivity {
         if let Some(count) = self.aria.column_count {
             node.set_column_count(count);
         }
-        if !(self.aria.busy && self.aria.disabled)
-            && (!self.click_listeners.is_empty() || self.aria.pressable)
-        {
+        if !self.aria.disabled && (!self.click_listeners.is_empty() || self.aria.pressable) {
             node.add_action(accesskit::Action::Click);
         }
         if self.tracked_focus_handle.is_some() || self.focusable {
             node.add_action(accesskit::Action::Focus);
         }
-        for (action, _) in &self.a11y_action_listeners {
-            node.add_action(*action);
+        if !self.aria.disabled {
+            for (action, _) in &self.a11y_action_listeners {
+                node.add_action(*action);
+            }
         }
     }
 }
@@ -9885,6 +9885,28 @@ mod tests {
         element.interactivity().write_a11y_info(&mut node);
 
         assert_eq!(node.author_id(), Some("settings.buffer-font-size"));
+    }
+
+    #[test]
+    fn a_disabled_element_offers_no_action_but_focus() {
+        for disabled in [false, true] {
+            let mut element = div()
+                .id("reset-all")
+                .focusable()
+                .aria_pressable()
+                .aria_disabled(disabled)
+                .on_click(|_, _, _| {})
+                .on_a11y_action(accesskit::Action::Increment, |_, _, _| {});
+            let mut node = accesskit::Node::new(accesskit::Role::Button);
+
+            element.interactivity().write_a11y_info(&mut node);
+
+            assert_eq!(node.is_disabled(), disabled);
+            for action in [accesskit::Action::Click, accesskit::Action::Increment] {
+                assert_eq!(node.supports_action(action), !disabled, "{action:?}");
+            }
+            assert!(node.supports_action(accesskit::Action::Focus));
+        }
     }
 
     #[test]

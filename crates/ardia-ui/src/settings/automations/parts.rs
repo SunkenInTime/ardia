@@ -247,26 +247,26 @@ fn menu_id(id: &str) -> SharedString {
 
 pub fn popup(
     view: &SettingsWindowView,
-    id: &str,
+    named: (&str, &'static str),
     min_width: f32,
     disabled: bool,
     items: Vec<Choice>,
 ) -> AnyElement {
-    popup_styled(view, id, min_width, disabled, items, true)
+    popup_styled(view, named, min_width, disabled, items, true)
 }
 
 pub fn sheet_popup(
     view: &SettingsWindowView,
-    id: &str,
+    named: (&str, &'static str),
     min_width: f32,
     items: Vec<Choice>,
 ) -> AnyElement {
-    popup_styled(view, id, min_width, false, items, false)
+    popup_styled(view, named, min_width, false, items, false)
 }
 
 pub fn popup_styled(
     view: &SettingsWindowView,
-    id: &str,
+    (id, name): (&str, &'static str),
     min_width: f32,
     disabled: bool,
     items: Vec<Choice>,
@@ -282,28 +282,15 @@ pub fn popup_styled(
     let selector = format!("popup:{id}");
     let popup_id = SharedString::from(format!("popup:{id}"));
     let trigger = if verbatim {
-        PopUp::raw(popup_id, label, &p)
+        PopUp::raw(popup_id, name, label, &p)
     } else {
-        PopUp::new(popup_id, label, &p)
+        PopUp::new(popup_id, name, label, &p)
     };
     div()
         .relative()
         .child(
             div().debug_selector(move || selector).child(
                 trigger
-                    .label(match id {
-                        "auto:meetingAlert" => "Meeting alert",
-                        "auto:meetingAlertCondition" => "Show alerts",
-                        "auto:countdown" => "Countdown to next meeting",
-                        "auto:testApp" | "auto:ruleFrom" => "From",
-                        "auto:ruleKind" => "Links",
-                        "auto:ruleProfile" => "Open in",
-                        "auto:ruleOpen" | "auto:fallbackOpen" => "As",
-                        "auto:fallback" => "Links no rule catches",
-                        "auto:fallbackGroup" | "auto:ruleGroup" => "Tab group",
-                        "auto:appLinksProfile" => "Profile",
-                        _ => "",
-                    })
                     .min_width(min_width)
                     .native(native)
                     .disabled(disabled)

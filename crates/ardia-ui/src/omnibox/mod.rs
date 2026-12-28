@@ -244,6 +244,7 @@ pub struct CommandPanel {
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
     pub keyword_scopes: bool,
+    pub(crate) fixed_placeholder: Option<&'static str>,
     provider_rows: HashMap<String, (String, Vec<ProviderRow>)>,
     provider_round: u64,
     provider_tasks: Vec<gpui::Task<()>>,
@@ -514,6 +515,7 @@ impl CommandPanel {
             extensions: Vec::new(),
             providers: Vec::new(),
             keyword_scopes: true,
+            fixed_placeholder: None,
             provider_rows: HashMap::new(),
             provider_round: 0,
             provider_tasks: Vec::new(),
@@ -1115,7 +1117,10 @@ impl CommandPanel {
         let preview = self.preview();
         let typed = self.typed.clone();
         let completion = self.completion.clone();
-        let hint = placeholder(self.scope.as_ref(), self.incognito);
+        let hint = match self.fixed_placeholder {
+            Some(fixed) => fixed.to_owned(),
+            None => placeholder(self.scope.as_ref(), self.incognito),
+        };
         self.input.update(cx, |input, cx| {
             input.set_placeholder(hint, cx);
             match preview {
@@ -1819,9 +1824,7 @@ pub fn active_providers(
     plugins: &[PluginProvider],
     approved: &dyn Fn(&str) -> bool,
 ) -> Vec<ActiveProvider> {
-    let private = state.window(window.as_str()).is_some_and(|w| {
-        w.kind == ardia_state::windows::WindowKind::Incognito || w.profile_id.is_incognito()
-    });
+    let private = crate::pages::links::private_window(state, window);
     let mut out = Vec::new();
     for config in provider_configs(&state.settings.omnibox_providers) {
         let ok = !config.needs_approval() || approved(&config.approval_key);

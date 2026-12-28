@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_crypto::RustCrypto;
+use ardia_fs::fs_modes::{is_runnable_file, mode_of};
 use ardia_ui::host::UpdateChannel;
 use ardia_update_core::{
     Channel, LINUX_UPDATE_PUBLIC_KEY, MAX_MANIFEST_BYTES, PUBLIC_KEY_BYTES, Package, PackageKind,
@@ -407,15 +408,9 @@ pub fn helper_env(read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, S
     env
 }
 
-pub(crate) fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
 fn read_kind_with(helper: &Path, env: &[(&'static str, String)]) -> InstallKind {
-    if !executable(helper) {
-        return InstallKind::Unsupported("noHelper".to_owned());
+    if !is_runnable_file(helper) {
+        return InstallKind::no_helper();
     }
     let mut command = Command::new(helper);
     command.arg("kind").env_clear().envs(env.iter().cloned());
@@ -436,8 +431,10 @@ fn read_capped(path: &Path, limit: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn any_executable(paths: &[&str]) -> bool {
-    paths.iter().any(|path| executable(Path::new(path)))
+pub(crate) fn sudo_can_run(paths: &[&str]) -> bool {
+    paths.iter().any(|path| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && mode_of(&meta) & 0o111 != 0)
+    })
 }
 
 fn repository_enabled_in(path: &str) -> bool {
@@ -449,7 +446,7 @@ fn repository_enabled_in(path: &str) -> bool {
 pub fn read_install(lib_dir: Option<&Path>, env: &[(&'static str, String)]) -> Install {
     let kind = match lib_dir {
         Some(dir) => read_kind_with(&dir.join(HELPER_NAME), env),
-        None => InstallKind::Unsupported("noHelper".to_owned()),
+        None => InstallKind::no_helper(),
     };
     let manager = match (&kind, lib_dir) {
         (InstallKind::Managed, Some(dir)) => kind::read_marker(
@@ -459,8 +456,8 @@ pub fn read_install(lib_dir: Option<&Path>, env: &[(&'static str, String)]) -> I
     };
     let repositories = if manager == PackageManager::Rpm {
         RpmRepositories {
-            dnf: any_executable(&DNF_COMMANDS) && repository_enabled_in(kind::DNF_REPOSITORY_FILE),
-            zypper: any_executable(&ZYPPER_COMMANDS)
+            dnf: sudo_can_run(&DNF_COMMANDS) && repository_enabled_in(kind::DNF_REPOSITORY_FILE),
+            zypper: sudo_can_run(&ZYPPER_COMMANDS)
                 && repository_enabled_in(kind::ZYPPER_REPOSITORY_FILE),
         }
     } else {
@@ -517,7 +514,7 @@ pub fn install(helper: &Path, ready: &Ready, env: &[(&'static str, String)]) -> 
         let Some(pkexec) = PKEXEC_PATHS
             .iter()
             .map(Path::new)
-            .find(|path| executable(path))
+            .find(|path| is_runnable_file(path))
         else {
             return Installed::Failed("polkit");
         };
@@ -586,7 +583,7 @@ impl UpdateInstaller for LinuxInstaller {
             return known;
         }
         let read = read_install(self.lib_dir.as_deref(), &self.env);
-        if read.kind != InstallKind::HelperFailed {
+        if read.kind.stays_true() {
             *self.read.lock() = Some(read.clone());
         }
         read

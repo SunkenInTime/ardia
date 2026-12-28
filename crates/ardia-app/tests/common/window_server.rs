@@ -13,7 +13,7 @@ unsafe extern "C" {
     fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
 }
 
-fn layer_now(window: &AnyObject) -> Result<i64, String> {
+fn layer_now(window: &AnyObject) -> Result<Option<i64>, String> {
     unsafe {
         let _: () = msg_send![class!(CATransaction), flush];
         let number: isize = msg_send![window, windowNumber];
@@ -24,7 +24,7 @@ fn layer_now(window: &AnyObject) -> Result<i64, String> {
         }
         let count: usize = msg_send![list, count];
         let layer = if count == 0 {
-            Err(format!("the window server doesn't list window {number}"))
+            Ok(None)
         } else {
             let info: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
             let key: Retained<AnyObject> =
@@ -36,7 +36,7 @@ fn layer_now(window: &AnyObject) -> Result<i64, String> {
                 ))
             } else {
                 let layer: i64 = msg_send![value, longLongValue];
-                Ok(layer)
+                Ok(Some(layer))
             }
         };
         let _: () = msg_send![list, release];
@@ -44,13 +44,17 @@ fn layer_now(window: &AnyObject) -> Result<i64, String> {
     }
 }
 
+fn listed_layer(window: &AnyObject) -> Result<i64, String> {
+    layer_now(window)?.ok_or_else(|| "the window server doesn't list the window".into())
+}
+
 pub(crate) fn layer_once_listed(window: &AnyObject) -> Result<i64, String> {
     let asked = Instant::now();
-    let mut answer = layer_now(window);
+    let mut answer = listed_layer(window);
     if let Err(problem) = &answer {
         println!("waiting, because {problem}");
         pump_until(LISTED_WITHIN, || {
-            answer = layer_now(window);
+            answer = listed_layer(window);
             answer.is_ok()
         });
         println!("the window server answered after {:?}", asked.elapsed());
@@ -60,7 +64,8 @@ pub(crate) fn layer_once_listed(window: &AnyObject) -> Result<i64, String> {
 
 pub(crate) fn not_listed_yet(window: &AnyObject) -> Result<(), String> {
     match layer_now(window) {
-        Ok(layer) => Err(format!("the window is listed already, on layer {layer}")),
-        Err(_) => Ok(()),
+        Ok(None) => Ok(()),
+        Ok(Some(layer)) => Err(format!("the window is listed already, on layer {layer}")),
+        Err(problem) => Err(format!("nobody knows if the window is listed: {problem}")),
     }
 }

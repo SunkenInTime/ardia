@@ -78,7 +78,7 @@ const DOCUMENT_NAME_LIMIT: usize = 200;
 const ACCOUNT_LIMIT: usize = 64;
 const SECRET_ACCOUNT_LIMIT: usize = 120;
 
-const RNW_SCRATCH_FILES: [&str; 7] = [
+const RNW_SCRATCH_FILES: [&str; 8] = [
     "dialog.json",
     "menu.json",
     "activation.log",
@@ -86,6 +86,7 @@ const RNW_SCRATCH_FILES: [&str; 7] = [
     "Ardia.png",
     "launch-guard.json",
     "launch-starts.txt",
+    "start-failure.json",
 ];
 
 const RNW_FOLDERS: [&str; 12] = [

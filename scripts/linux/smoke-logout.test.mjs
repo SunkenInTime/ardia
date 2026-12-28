@@ -13,10 +13,20 @@ function folder(t) {
   return dir;
 }
 
-function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = false, main = () => 42, noneLeft = () => {} } = {}) {
+function fakeClock() {
+  let time = 0;
+  return {
+    now: () => time,
+    wait: async (ms) => {
+      time += ms;
+    },
+  };
+}
+
+function logout(dataDir, { saves = true, savedEarly = 0, endsAfterMs = 0, open = false, main = () => 42, noneLeft = () => {}, clock = fakeClock() } = {}) {
   const session = join(dataDir, "session.json");
   writeFileSync(session, "{}");
-  let gone = false;
+  let goneAt = Infinity;
   const signals = [];
   const results = [];
   const opened = [];
@@ -32,12 +42,12 @@ function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = fal
       signals.push([pid, signal]);
       if (saves) writeFileSync(session, opened.join(" "));
       writeFileSync(join(dataDir, "telemetry.json"), JSON.stringify({ sessionOpen: open }));
-      gone = ends;
+      goneAt = clock.now() + endsAfterMs;
     },
-    exited: () => gone,
+    exited: () => clock.now() >= goneAt,
     noneLeft,
     results,
-    limitMs: 100,
+    ...clock,
   });
   return { run, signals, results, opened };
 }
@@ -52,7 +62,19 @@ test("a logout passes when the tab opened just before it is saved and the sessio
 test("a logout fails when it loses the tab, leaves the session open or hangs", async (t) => {
   await assert.rejects(logout(folder(t), { saves: false }).run, /isn't in session\.json/);
   await assert.rejects(logout(folder(t), { open: true }).run, /isn't marked as ended/);
-  await assert.rejects(logout(folder(t), { ends: false }).run, /still runs/);
+  await assert.rejects(logout(folder(t), { endsAfterMs: Infinity }).run, /still runs 60000 ms after SIGTERM/);
+});
+
+test("only the injected clock decides whether an unmarked session ran into the save limit, however long the test runner pauses", async (t) => {
+  let paused = 0;
+  t.mock.method(Date, "now", () => (paused += 60_000));
+  for (const endsAfterMs of [0, 1_980]) {
+    await assert.rejects(logout(folder(t), { open: true, endsAfterMs }).run, /isn't marked as ended/);
+  }
+  const slow = logout(folder(t), { open: true, endsAfterMs: 2_000 });
+  await slow.run;
+  assert.equal(slow.results.length, 1);
+  assert.match(slow.results[0], /^PASS  logout.* not marked, since saving ran into its limit on this slow machine, Ardia gone after 2000 ms$/);
 });
 
 test("a slow machine that saves a tab before the signal gets another tab, and never fails for it", async (t) => {
@@ -81,21 +103,21 @@ function processes(t) {
   };
   add(10, 1, shell, "bash\0ardia\0");
   const results = [];
-  let time = 0;
+  const clock = fakeClock();
   let waits = 0;
   const lookWith = (look) => (onWait = () => {}) => look({
     browser,
     results,
     procRoot,
-    now: () => time,
+    now: clock.now,
     wait: async (ms) => {
-      time += ms;
+      await clock.wait(ms);
       waits += 1;
       onWait(waits);
     },
   });
   const end = (pid) => rmSync(join(procRoot, String(pid)), { recursive: true });
-  return { add, browser, end, find: lookWith(browserProcess), findNone: lookWith(noBrowserProcess), now: () => time, results, waits: () => waits };
+  return { add, browser, clock, end, find: lookWith(browserProcess), findNone: lookWith(noBrowserProcess), results, waits: () => waits };
 }
 
 test("the signal goes to the one main process, never to a child whose command line Chromium rewrote with spaces", async (t) => {
@@ -127,7 +149,7 @@ test("a second Ardia that stays fails the logout and is described, and so does a
 });
 
 test("a second Ardia that starts after the first look and outlives the first fails the logout and is described, even when the tab is lost too", async (t) => {
-  const { add, browser, end, find, findNone } = processes(t);
+  const { add, browser, clock, end, find, findNone } = processes(t);
   add(11, 10, browser, "ardia\0--no-onboarding\0", 5_000);
   const main = async () => {
     const pid = await find();
@@ -138,14 +160,13 @@ test("a second Ardia that starts after the first look and outlives the first fai
     end(11);
     return findNone();
   };
-  await assert.rejects(logout(folder(t), { saves: false, main, noneLeft }).run, /1 main processes still run .* after 2000 ms, not 0; pid 15, 500 ms old, runs "ardia --headless=new", started by pid 10 "bash ardia"$/);
+  await assert.rejects(logout(folder(t), { saves: false, main, noneLeft, clock }).run, /1 main processes still run .* after 2000 ms, not 0; pid 15, 500 ms old, runs "ardia --headless=new", started by pid 10 "bash ardia"$/);
 });
 
 test("a child that is still ending after Ardia is waited for and named, and the wait isn't counted as Ardia's", async (t) => {
-  const { add, browser, end, findNone, now, results } = processes(t);
-  t.mock.method(Date, "now", now);
+  const { add, browser, clock, end, findNone, results } = processes(t);
   add(12, 1, browser, "");
-  const ended = logout(folder(t), { noneLeft: () => findNone((waits) => waits === 3 && end(12)) });
+  const ended = logout(folder(t), { clock, noneLeft: () => findNone((waits) => waits === 3 && end(12)) });
   await ended.run;
   assert.equal(results.length, 1);
   assert.match(results[0], /^INFO  logout: .* gone within 60 ms: pid 12, 500 ms old, /);
@@ -165,6 +186,7 @@ test("the main process is found before the tab opens, so waiting for it can't gi
     exited: () => true,
     noneLeft: () => {},
     results: [],
+    ...fakeClock(),
   });
   assert.deepEqual([order[0], order[1], order.at(-1)], ["main", "tab", "kill"]);
 });

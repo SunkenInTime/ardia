@@ -327,7 +327,13 @@ pub fn site_controls_panel(
             "site-customize-address-bar",
             "pencil",
             crate::i18n::t("Customize address bar"),
-            crate::i18n::t(crate::settings::rows::address_bar_choice(&c.state.settings).1),
+            crate::i18n::tf(
+                "Quick action: {name}",
+                &[(
+                    "name",
+                    crate::i18n::t(crate::settings::rows::address_bar_choice(&c.state.settings).1),
+                )],
+            ),
             false,
             Some(emit_click(
                 c,

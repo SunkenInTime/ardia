@@ -12,7 +12,7 @@ pub fn resolve_self() -> ControlPeer {
     ControlPeer::unknown(std::process::id() as i32)
 }
 
-pub(crate) fn own_executable() -> Option<String> {
+pub(crate) fn own_executable() -> Option<&'static std::path::Path> {
     None
 }
 

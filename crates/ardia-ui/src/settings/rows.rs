@@ -381,6 +381,7 @@ use super::platform_rows::{
 pub use super::platform_rows::{
     APP_ICON_PLACES, AUTO_UPDATE_TITLE, DesktopCapabilities, keys_for, shown_keys,
 };
+use crate::platform_copy::{BATTERY_LOW_SAYS, SWITCH_TO_TAB_SAYS, SYNC_EXPLAINS, UNPLUGGED_SAYS};
 
 const fn row(
     id: &'static str,
@@ -629,16 +630,8 @@ pub const MEMORY_SAVER: &[(&str, &str, &str)] = &[
     ),
 ];
 pub const BATTERY_SAVER: &[(&str, &str, &str)] = &[
-    (
-        "lowBattery",
-        "When battery is low",
-        "Pauses busy background tabs at 20% battery or in Low Power Mode.",
-    ),
-    (
-        "unplugged",
-        "When unplugged",
-        "Pauses busy background tabs on battery or in Low Power Mode.",
-    ),
+    ("lowBattery", "When battery is low", BATTERY_LOW_SAYS),
+    ("unplugged", "When unplugged", UNPLUGGED_SAYS),
     (
         "never",
         "Never",
@@ -691,7 +684,7 @@ pub const ROWS: &[Row] = &[
         .says("Searches and pages from your history.")
         .keys("autocomplete show search suggestions history visited pages browsing history command bar omnibox search suggestions history suggestions"),
     row("general.commandBarSwitchToTab", General, "Search", "Switch to open tabs first", Toggle("commandBarSwitchToTab"))
-        .says("Return goes to a tab you already have open when it matches what you type. Off, Return opens the page and the open tab is listed below it.")
+        .says(SWITCH_TO_TAB_SAYS)
         .keys("switch to tab open tabs pinned tabs new tab cmd t command bar omnibox duplicate tab prioritize url address existing tab jump"),
     row("general.showSelectionSearch", General, "Search", "Search button on selected text", Toggle("showSelectionSearch"))
         .says("Shows a Search button over text you select.")
@@ -715,7 +708,7 @@ pub const ROWS: &[Row] = &[
         .says("Extra filter lists for the blocker.")
         .keys("filter lists annoyances malware regional ad block settings custom filter list allowlist exceptions hidden elements"),
     row("general.sync", General, "Sync", "Sync", Control::Custom(C::SyncSection))
-        .explains("Keep your profiles, tabs and settings the same on every Mac.")
+        .explains(SYNC_EXPLAINS)
         .keys("icloud drive recovery phrase devices turn on sync end to end encrypted sync folder dropbox what syncs unpinned tabs open tabs data types computers macs remove device"),
     row("general.syncFolder", General, "Sync", "Sync folder", Control::Custom(C::SyncSectionPart))
         .keys("icloud drive dropbox folder")

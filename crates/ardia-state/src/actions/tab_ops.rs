@@ -400,6 +400,7 @@ impl Tx<'_> {
             }
             let gone = HashSet::from([id.clone()]);
             self.settle_peeks(&gone);
+            self.part_split_half(id);
             self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);

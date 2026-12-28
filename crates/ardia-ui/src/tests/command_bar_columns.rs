@@ -1,5 +1,8 @@
 use ardia_state::Action;
+use ardia_state::omnibox::providers::{PluginProvider, ProviderRow};
+use ardia_state::omnibox::suggest::Suggestion;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
 use gpui::{Bounds, Pixels, TestAppContext};
 
 use super::support::{Browser, FRAME};
@@ -93,7 +96,6 @@ fn the_command_bar_query_heads_the_icon_and_text_columns_of_its_results(cx: &mut
 fn fractional_scale_keeps_page_action_and_calculator_rows_in_the_query_columns(
     cx: &mut TestAppContext,
 ) {
-    use ardia_state::omnibox::suggest::Suggestion;
     for (address, query, scale) in [
         ("sidebar", "2+2", 1.25),
         ("toolbar", "reload", 1.1),
@@ -261,4 +263,96 @@ fn split_query_and_prompt_align_with_suggestion_titles(cx: &mut TestAppContext) 
     let title = browser.drawn(cx, "split-empty-item-0-title");
     assert_eq!(prompt.left(), query.left());
     assert_eq!(query.left(), title.left());
+}
+
+fn open_empty_split(cx: &mut TestAppContext, kind: WindowKind) -> (Browser, ardia_state::TabId) {
+    let browser = Browser::open_kind(cx, kind, |host| {
+        host.set_hook_providers(vec![PluginProvider {
+            id: format!("{}late", crate::omnibox::hero::HOOK_PROVIDER_PREFIX),
+            title: "Late".into(),
+            keyword: None,
+            global: true,
+        }]);
+    });
+    browser.new_tab(cx, "https://active.example/");
+    browser.act(
+        cx,
+        Action::OpenSplitPane {
+            window: browser.window.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+            url: None,
+        },
+    );
+    browser.settle_split_motion(cx);
+    let pane = browser.active();
+    (browser, pane)
+}
+
+fn run_ai_plugin(browser: &Browser, cx: &mut TestAppContext, official: bool, active: bool) {
+    browser
+        .host
+        .set_plugin_details(vec![crate::host::PluginDetail {
+            name: "ai".into(),
+            official,
+            active,
+            enabled: true,
+            ..Default::default()
+        }]);
+    browser.host.set_official_plugins(None, None);
+    cx.run_until_parked();
+}
+
+fn split_prompt(browser: &Browser, cx: &mut TestAppContext, pane: &ardia_state::TabId) -> String {
+    browser.update(cx, |view, _, cx| {
+        let panel = &view.split_empty.panes[pane].panel;
+        let spoken = panel.input.read(cx).spoken_label().to_string();
+        assert_eq!(panel.fixed_placeholder, Some(spoken.as_str()));
+        spoken
+    })
+}
+
+#[gpui::test]
+fn an_empty_split_only_offers_questions_while_the_ai_plugin_runs(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    for (kind, official, active, wanted) in [
+        (WindowKind::Main, true, false, "Search or enter address"),
+        (WindowKind::Main, true, true, "Search or Ask a Question"),
+        (WindowKind::Main, false, true, "Search or enter address"),
+        (WindowKind::Incognito, true, true, "Search or enter address"),
+    ] {
+        let (browser, pane) = open_empty_split(cx, kind);
+        run_ai_plugin(&browser, cx, official, active);
+        assert_eq!(split_prompt(&browser, cx, &pane), wanted, "{kind:?}");
+        browser.remove_window(cx);
+    }
+}
+
+#[gpui::test]
+fn a_late_answer_keeps_the_words_of_an_empty_split(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let (browser, pane) = open_empty_split(cx, WindowKind::Main);
+    run_ai_plugin(&browser, cx, true, true);
+    browser.typed(cx, "plan");
+    let ask = browser
+        .host
+        .take_hook_asks()
+        .pop()
+        .expect("the plugin is asked");
+    let _ = ask.answer.send(vec![ProviderRow {
+        title: "Late row".into(),
+        url: "https://late.example/".into(),
+        subtitle: None,
+        icon: None,
+    }]);
+    cx.run_until_parked();
+    assert!(browser.view(cx, |view| {
+        let items = &view.split_empty.panes[&pane].panel.result.items;
+        items
+            .iter()
+            .any(|item| matches!(item, Suggestion::Provider { .. }))
+    }));
+    assert_eq!(
+        split_prompt(&browser, cx, &pane),
+        "Search or Ask a Question"
+    );
 }

@@ -18,6 +18,9 @@ never answering all get it), then releases it (ChromeProcessSingleton::Cleanup, 
 or refuses, and either hands the launch's links to that Ardia over ArdiaControl.sock or, when another Ardia holds the
 profile without holding this launch's data folder, refuses the launch, so the call site never cleans up again and never
 opens a profile a running Ardia holds. Zero from either goes on as stock.
+Only a launch that is now the browser gets --profile-directory=Default (StartLinuxAppInItsOwnProfile), as on a Mac.
+Without it Chromium starts in the profile used last and opens it for nothing, since the app opens its own (#18553). A
+launch that goes to the running browser must not carry it: SwitchKeepsChromiumOpening would refuse its links.
 
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
@@ -53,7 +56,7 @@ opens a profile a running Ardia holds. Zero from either goes on as stock.
    // On platforms that support the process rendezvous, acquire the process
    // singleton. In case of failure, it means there is already a running browser
    // instance that handled the command-line.
-@@ -938,6 +949,12 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
+@@ -938,6 +949,13 @@ std::optional<int> ChromeMainDelegate::PostEarlyInitialization(
  
      return process_singleton_result;
    }
@@ -62,11 +65,12 @@ opens a profile a running Ardia holds. Zero from either goes on as stock.
 +          [] { ChromeProcessSingleton::GetInstance()->Cleanup(); })) {
 +    return ardia_exit_code;
 +  }
++  ardiacore::StartLinuxAppInItsOwnProfile();
 +#endif
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -1227,6 +1244,10 @@ bool IsArdiaLinuxContentBlocker(const extensions::ExtensionId& extension_id) {
+@@ -1227,6 +1245,10 @@ bool IsArdiaLinuxContentBlocker(const extensions::ExtensionId& extension_id) {
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
  #if BUILDFLAG(IS_LINUX)
    g_ardia_restricted_component_extension = &IsArdiaLinuxContentBlocker;

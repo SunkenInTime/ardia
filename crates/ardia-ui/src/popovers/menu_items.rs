@@ -1735,6 +1735,7 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
     if address_in_toolbar {
         address.push(
             MenuItem::new("layout:compactToolbar", "Compact Toolbar")
+                .icon(Icon::TopStrip)
                 .checked(s.compact_toolbar)
                 .msg(settings(
                     SettingsPatch::new().set("compactToolbar", !s.compact_toolbar),

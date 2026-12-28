@@ -319,6 +319,6 @@ fn resolve_code_checked(code: &Owned, pid: i32) -> (ControlPeer, bool) {
     )
 }
 
-pub(crate) fn own_executable() -> Option<String> {
+pub(crate) fn own_executable() -> Option<&'static std::path::Path> {
     None
 }

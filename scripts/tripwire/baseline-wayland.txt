@@ -44,7 +44,6 @@ disk	file	ardia_app::ipc::socket::folder::open_lock_file
 disk	file	ardia_app::live::read_doc
 disk	file	ardia_app::platform::backend::linux_hosts::open_private_folder
 disk	file	ardia_app::platform::backend::linux_hosts::sync_linux_hosts
-disk	file	ardia_app::platform::backend::linux_updates::executable
 disk	file	ardia_app::platform::backend::system_probe::is_flatpak
 disk	file	ardia_app::platform::folder_watch::paths::existing_ancestor
 disk	file	ardia_app::plugins::after_update::take_quit_stops
@@ -57,6 +56,7 @@ disk	file	ardia_app::webui_import::import_for_start
 disk	file	ardia_fs::atomic::fstat_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>
 disk	file	ardia_fs::atomic::open_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>
 disk	file	ardia_fs::atomic::open_path::<&str>
+disk	file	ardia_fs::fs_modes::platform::is_runnable_file
 disk	file	ardia_fs::opened_file::platform::open
 disk	file	ardia_profile::expect::launched
 disk	file	ardia_state::persistence::locked::open_regular

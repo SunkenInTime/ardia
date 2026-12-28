@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+use ardia_ui::keybindings::PageKeyReach;
 use gpui::{Action, AnyWindowHandle, App};
 
 #[derive(Debug, Default)]
@@ -233,6 +234,47 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
         push(format!("{}{key}", prefix(modifiers, shift)));
     }
     out
+}
+
+pub fn chromium_opens_a_tab_or_window(event: &KeyEvent) -> bool {
+    const KEY_N: u16 = 0x4E;
+    const KEY_T: u16 = 0x54;
+    let held = event
+        .modifiers
+        .intersection(Modifiers::CONTROL | Modifiers::OPTION | Modifiers::COMMAND);
+    event.kind == KeyEventKind::Down
+        && held == Modifiers::CONTROL
+        && matches!(event.key_code, KEY_N | KEY_T)
+}
+
+impl crate::coordinator::AppCoordinator {
+    pub(crate) fn run_or_keep_page_key(
+        &self,
+        engine_window: ardia_engine::EngineWindowId,
+        event: &KeyEvent,
+        reach: PageKeyReach,
+    ) -> bool {
+        self.run_page_key(engine_window, event, reach)
+            || self.keep_key_in_little_ardia(engine_window, event, reach)
+    }
+
+    pub(crate) fn keep_key_in_little_ardia(
+        &self,
+        engine_window: ardia_engine::EngineWindowId,
+        event: &KeyEvent,
+        reach: PageKeyReach,
+    ) -> bool {
+        self.backend() == ardia_engine::EngineBackend::Linux
+            && chromium_opens_a_tab_or_window(event)
+            && self.engine_windows.get(&engine_window).is_some_and(|id| {
+                let state = self.store().snapshot();
+                let page_first =
+                    reach == PageKeyReach::Reserved && state.fullscreen_tab(id.as_str()).is_some();
+                state.window(id.as_str()).is_some_and(|window| {
+                    window.kind == ardia_state::windows::WindowKind::LittleArdia && !page_first
+                })
+            })
+    }
 }
 
 pub const CHROMIUM_FINDS_IN_LINUX_PAGES: &[&str] = &[

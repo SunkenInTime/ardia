@@ -632,7 +632,7 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
         .child(line(
             view,
             "From",
-            sheet_popup(view, "auto:ruleFrom", 180., from_items),
+            sheet_popup(view, ("auto:ruleFrom", "From"), 180., from_items),
         ));
     if sheet.typing {
         dialog = dialog.child(below(field(
@@ -644,7 +644,7 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
     dialog = dialog.child(line(
         view,
         "Links",
-        sheet_popup(view, "auto:ruleKind", 180., kind_items),
+        sheet_popup(view, ("auto:ruleKind", "Links"), 180., kind_items),
     ));
     if sheet.kind != ConditionKind::Any {
         dialog = dialog.child(below(field(
@@ -659,7 +659,7 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
             "Open in",
             sheet_popup(
                 view,
-                "auto:ruleProfile",
+                ("auto:ruleProfile", "Open in"),
                 180.,
                 profile_choices(
                     view,
@@ -673,7 +673,7 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
         .child(line(
             view,
             "As",
-            sheet_popup(view, "auto:ruleOpen", 180., open_items),
+            sheet_popup(view, ("auto:ruleOpen", "As"), 180., open_items),
         ));
     if let (true, Some(profile)) = (sheet.grouped(), sheet.profile.as_ref()) {
         dialog = dialog.child(line(
@@ -681,7 +681,7 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
             "Group",
             sheet_popup(
                 view,
-                "auto:ruleGroup",
+                ("auto:ruleGroup", "Tab group"),
                 180.,
                 group_choices(&view.state, profile, sheet.group.as_deref(), "ruleGroup"),
             ),

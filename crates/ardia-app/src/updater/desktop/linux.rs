@@ -36,9 +36,9 @@ impl DesktopUpdateDriver for LinuxDriver {
     fn start_backend(downloads: PathBuf, transport: Arc<dyn Transport>) -> Option<Self::Backend> {
         Some(Backend::new(
             kind::feed()?,
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(PathBuf::from)),
+            crate::control_peer::remembered_executable()
+                .and_then(std::path::Path::parent)
+                .map(PathBuf::from),
             updates::helper_env(|name| std::env::var(name).ok()),
             downloads,
             transport,

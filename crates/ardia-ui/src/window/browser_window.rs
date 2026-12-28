@@ -936,13 +936,13 @@ impl BrowserWindowView {
             return;
         }
         if !self.removed {
-            if topics.contains(HostTopics::PLUGINS)
-                && !self
-                    .look
-                    .is_current(&self.state, self.window_id.as_str(), window.appearance())
-            {
-                crate::scale::sync(&self.state, cx);
-                self.restyle(window, cx);
+            if topics.contains(HostTopics::PLUGINS) {
+                self.sync_split_placeholder(cx);
+                let id = self.window_id.as_str();
+                if !self.look.is_current(&self.state, id, window.appearance()) {
+                    crate::scale::sync(&self.state, cx);
+                    self.restyle(window, cx);
+                }
             }
             if topics.contains(HostTopics::SITE) {
                 self.selection_changed(cx);

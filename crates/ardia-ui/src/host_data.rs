@@ -765,10 +765,11 @@ pub fn source_notes(extension: &ListedExtension, source_name: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportProgress {
     pub run: u64,
     pub source: String,
+    pub source_id: String,
     pub preparing: usize,
     pub quiet: Option<crate::import::QuietPart>,
     pub stages: Vec<ImportStage>,
@@ -786,14 +787,8 @@ impl ImportProgress {
             run,
             source: source.to_owned(),
             preparing: 1,
-            quiet: None,
             stages,
-            finished: false,
-            error: None,
-            extensions: None,
-            notes: Vec::new(),
-            addresses: 0,
-            search_engine: None,
+            ..ImportProgress::default()
         }
     }
 

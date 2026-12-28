@@ -241,9 +241,8 @@ pub fn cast_popover(
                 false,
             ))
             .child(
-                PopUp::new("cast-sources", "Sources", p)
+                PopUp::new("cast-sources", "Sources", "Sources", p)
                     .native(true)
-                    .label("Sources")
                     .on_click(move |event, window, cx| {
                         let at = super::drawn_anchor::bounds(&window_id, SOURCES_ANCHOR)
                             .map_or_else(|| event.position(), |button| button.bottom_left());

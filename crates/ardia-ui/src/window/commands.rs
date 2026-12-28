@@ -787,16 +787,11 @@ impl BrowserWindowView {
         };
         match command {
             Command::NewTab => self.new_tab(window, cx),
-            Command::NewWindow => self.new_window(self.chosen_profile(arg), window, cx),
+            Command::NewWindow => self.open_window(WindowKind::Main, arg, window, cx),
             Command::NewIncognitoWindow => {
                 self.open_window(WindowKind::Incognito, None, window, cx)
             }
-            Command::NewLittleArdia => self.open_window(
-                WindowKind::LittleArdia,
-                self.chosen_profile(arg),
-                window,
-                cx,
-            ),
+            Command::NewLittleArdia => self.open_window(WindowKind::LittleArdia, arg, window, cx),
             Command::ReopenClosedTab => self.dispatch(
                 Action::ReopenClosed {
                     window: Some(window_id),

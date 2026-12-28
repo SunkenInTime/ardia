@@ -4,7 +4,7 @@ use std::io::PipeReader;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) use crate::linux_updates::executable as available;
+pub(crate) use ardia_fs::fs_modes::is_runnable_file as available;
 
 pub(crate) const KEEPS_ENV_DATA_DIR: bool = true;
 
@@ -83,7 +83,17 @@ mod tests {
         executable(&binary);
         assert_eq!(linux_program(&binary, None, None), Some(binary.clone()));
         executable(&launcher);
-        assert_eq!(linux_program(&binary, Some(&image), None), Some(launcher));
+        assert_eq!(
+            linux_program(&binary, Some(&image), None),
+            Some(launcher.clone())
+        );
+        ardia_fs::fs_modes::set_mode(&launcher, 0o641).unwrap();
+        let expected = if available(&launcher) {
+            &launcher
+        } else {
+            &binary
+        };
+        assert_eq!(linux_program(&binary, None, None).as_ref(), Some(expected));
         let mounted = |path: &Path| linux_program(&binary, Some(path), Some(&mount));
         assert_eq!(mounted(Path::new("relative.AppImage")), None);
         assert_eq!(mounted(&image), None);

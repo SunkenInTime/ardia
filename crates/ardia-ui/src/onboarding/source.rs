@@ -1,8 +1,11 @@
 use crate::primitives::controls::flow_buttons;
 use crate::primitives::tokens::typography::TextRole;
+mod imported;
 mod picker;
 mod transfer;
 
+use imported::card_words;
+pub use imported::{Imported, import_id, imported};
 pub use picker::list_height;
 use picker::{mark_frame, pick_position};
 
@@ -181,6 +184,12 @@ pub struct SourceTile {
     pub found: bool,
     pub app: Option<&'static str>,
     pub import_id: Option<&'static str>,
+}
+
+impl SourceTile {
+    pub fn id(&self) -> &'static str {
+        self.import_id.unwrap_or(self.source.key())
+    }
 }
 
 #[cfg(test)]
@@ -475,8 +484,7 @@ pub enum Caption {
     Import {
         busy: bool,
         name: String,
-        done: bool,
-        from: String,
+        imported: Option<Imported>,
     },
 }
 
@@ -722,17 +730,13 @@ impl OnboardingWindowView {
             .and_then(|s| self.tiles.iter().find(|t| t.source == s).cloned());
         let fresh = source == Some(Source::Fresh);
         let found = found_tiles(&self.tiles);
-        let can_import = tile.as_ref().is_some_and(|t| t.found);
-        let progress = self.this_import();
-        let finished = progress.as_ref().is_some_and(|p| p.finished);
-        let failed = progress.as_ref().is_some_and(|p| {
-            p.finished && (p.error.is_some() || !crate::import::failures(p).is_empty())
+        let imported = tile.as_ref().and_then(|t| imported(&self.import_from(t)?));
+        let done = imported.is_some();
+        let busy = tile.as_ref().is_some_and(|t| match self.started_import() {
+            Some(run) => !run.finished && t.came_from(&run),
+            None => !done && self.importing == Some(t.source),
         });
-        let succeeded = finished && !failed;
-        let running = tile
-            .as_ref()
-            .is_some_and(|t| can_import && self.importing == Some(t.source) && !failed);
-        let done = running && succeeded;
+        let can_import = done || busy || tile.as_ref().is_some_and(|t| t.found);
         let list_shown = tile.is_none() && !fresh && !found.is_empty();
         let preset = tile
             .as_ref()
@@ -742,13 +746,9 @@ impl OnboardingWindowView {
         let tag = format!("Starts out {}-style", preset.name());
         let caption = match (&tile, fresh) {
             (Some(t), _) if can_import => Some(Caption::Import {
-                busy: running,
+                busy,
                 name: t.name.clone(),
-                done,
-                from: progress
-                    .as_ref()
-                    .filter(|_| done)
-                    .map_or_else(|| t.name.clone(), |p| p.source.clone()),
+                imported,
             }),
             (Some(_), _) | (None, true) => Some(Caption::Tag(tag)),
             _ => None,
@@ -803,29 +803,21 @@ impl OnboardingWindowView {
         if let Some(Caption::Import {
             busy,
             name,
-            done,
-            from,
+            imported,
         }) = &caption
         {
-            let title = if *done {
-                format!("Imported from {from}")
-            } else if *busy {
-                format!("Importing from {name}…")
-            } else {
-                format!("Bring your stuff from {name}")
-            };
-            motion
-                .titles
-                .show(Some((title.clone(), (title, *done))), now);
-            let text = if *busy {
-                "It runs in its own window. Carry on here."
-            } else {
-                "Bookmarks, history, passwords and tabs."
-            };
-            motion.texts.show(Some((text.into(), text.into())), now);
+            let [title, text, button] = card_words(*busy, name, imported.as_ref());
+            motion.titles.show(
+                Some((
+                    title.clone(),
+                    (title, imported.as_ref().is_some_and(|card| !card.partly)),
+                )),
+                now,
+            );
+            motion.texts.show(Some((text.clone(), text)), now);
             motion
                 .buttons
-                .show((!busy).then(|| (name.clone(), name.clone())), now);
+                .show((!busy).then(|| (button.clone(), button)), now);
         }
         let mut moving = motion.marks.settle(now)
             | motion.captions.settle(now)
@@ -883,11 +875,11 @@ impl OnboardingWindowView {
             .iter()
             .map(|l| (l.item.clone(), l.opacity.value(now)))
             .collect();
-        let texts: Vec<(String, f32)> = motion
+        let texts: Vec<(String, f32, bool)> = motion
             .texts
             .layers
             .iter()
-            .map(|l| (l.item.clone(), l.opacity.value(now)))
+            .map(|l| (l.item.clone(), l.opacity.value(now), done && l.live))
             .collect();
         let buttons: Vec<(String, f32, bool)> = motion
             .buttons
@@ -1001,13 +993,10 @@ impl OnboardingWindowView {
                                 })
                                 .into_any_element()
                         });
-                        let texts = texts.iter().map(|(text, o)| {
+                        let texts = texts.iter().map(|(text, o, in_flow)| {
                             TextRole::Supporting
                                 .apply(div())
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
+                                .when(!in_flow, |this| this.absolute().top_0().left_0().right_0())
                                 .opacity(*o)
                                 .text_center()
                                 .text_color(ink.row_subtitle)
@@ -1015,8 +1004,8 @@ impl OnboardingWindowView {
                                 .into_any_element()
                         });
                         let has_button = buttons.iter().any(|(_, _, live)| *live);
-                        let buttons_el = buttons.iter().map(|(name, opacity, button_live)| {
-                            let title = SharedString::from(format!("Import from {name}"));
+                        let buttons_el = buttons.iter().map(|(title, opacity, button_live)| {
+                            let title = SharedString::from(title.clone());
                             let button = if live
                                 && *button_live
                                 && interactive
@@ -1059,7 +1048,9 @@ impl OnboardingWindowView {
                                     .flex_col()
                                     .gap(px(space::XS))
                                     .child(div().relative().w_full().h(px(16.)).children(titles))
-                                    .child(div().relative().w_full().h(px(15.)).children(texts)),
+                                    .child(
+                                        div().relative().w_full().min_h(px(15.)).children(texts),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1106,6 +1097,13 @@ impl OnboardingWindowView {
 mod tests {
     use super::*;
 
+    impl SourceMotion {
+        pub(crate) fn shown(&self) -> [String; 3] {
+            [&self.titles.key, &self.texts.key, &self.buttons.key]
+                .map(|key| key.clone().unwrap_or_default())
+        }
+    }
+
     #[gpui::test]
     fn the_import_flow_runs_alone_and_holds_through_gestures(cx: &mut gpui::TestAppContext) {
         let host: Arc<dyn crate::host::UiHost> = crate::mock::MockUiHost::fresh();
@@ -1127,6 +1125,79 @@ mod tests {
                 .into_any_element()
             },
         );
+    }
+
+    #[gpui::test]
+    fn a_finished_import_says_whether_it_is_complete_and_keeps_saying_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::host_data::{ImportBrowser, ImportProgress, ImportStage, StageState};
+        use crate::import::ImportWindowOpen;
+        use crate::onboarding::flow::QuestionId;
+        use crate::tests::a11y_scenes_onboarding::{onboarding_window, show_question};
+        use crate::tests::support::OpenWindow as _;
+
+        const FAILED: StageState = StageState::Failed(String::new());
+        const FULL: [&str; 2] = [
+            "Imported from Google Chrome",
+            "You can import again at any time.",
+        ];
+        const PARTLY: [&str; 2] = [
+            "Import from Google Chrome incomplete",
+            "Some of your data didn't come over. You can import again at any time.",
+        ];
+        let (host, handle) = onboarding_window(cx);
+        host.set_import_progress(None);
+        host.set_import_browsers(Some(vec![ImportBrowser {
+            id: "chrome".to_owned(),
+            ..Default::default()
+        }]));
+        show_question(cx, handle, QuestionId::Source);
+        for (run, bookmarks, history, passwords, [title, text]) in [
+            (1, 16, 80, StageState::Done, FULL),
+            (2, 16, 0, FAILED, PARTLY),
+            (3, 0, 0, StageState::Done, FULL),
+            (4, 0, 0, FAILED, PARTLY),
+        ] {
+            handle.with_view(cx, |view, _, cx| {
+                view.tiles = source_tiles_on(false, |_| false, &["chrome".to_owned()]);
+                view.flow.follow_tile(Some(Source::Chrome));
+                view.open_import(Source::Chrome, cx);
+            });
+            let mut progress = ImportProgress::new(
+                run,
+                "Google Chrome",
+                [
+                    ("bookmarks", bookmarks),
+                    ("history", history),
+                    ("passwords", 0),
+                ]
+                .into_iter()
+                .map(|(key, done)| {
+                    let mut stage = ImportStage::new(key, key);
+                    stage.done = done;
+                    stage.state = StageState::Done;
+                    stage
+                })
+                .collect(),
+            );
+            progress.source_id = "chrome".to_owned();
+            progress.stages[2].state = passwords;
+            progress.finished = true;
+            host.set_import_progress(Some(progress));
+            for closed in [false, true] {
+                cx.update(|cx| cx.set_global(ImportWindowOpen(!closed)));
+                cx.run_until_parked();
+                handle.with_view(cx, |_, window, _| window.refresh());
+                cx.run_until_parked();
+                handle.with_view(cx, |view, _, _| {
+                    let motion = &view.source_motion;
+                    assert_eq!(motion.titles.key.as_deref(), Some(title));
+                    assert_eq!(motion.texts.key.as_deref(), Some(text));
+                    assert_eq!(motion.buttons.key.as_deref(), Some("Import Again"));
+                });
+            }
+        }
     }
 
     #[test]

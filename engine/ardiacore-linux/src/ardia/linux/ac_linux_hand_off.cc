@@ -714,9 +714,9 @@ Graced AwaitGrace(const std::string& socket_path,
 
 std::string Shortfall(const Takeable& takeable) {
   const std::string cap = "at most " + std::to_string(ardia::linux_open_urls::kLaunchUrls) + " links at once";
-  if (takeable.over_cap == 0) return "it takes only http, https and file links from other apps";
+  if (takeable.over_cap == 0) return "it takes only http, https, file and ardia links from other apps";
   if (takeable.unsupported == 0) return "it takes " + cap + " from another app";
-  return "it takes " + cap + ", and only http, https and file links, from another app";
+  return "it takes " + cap + ", and only http, https, file and ardia links, from another app";
 }
 
 std::string Declined(size_t count) {
@@ -1107,11 +1107,19 @@ std::optional<std::string> SwitchNeedingOwnLaunch(const std::vector<std::string>
   return found.front().name;
 }
 
+namespace {
+
+bool TakesUrl(std::string_view url) {
+  return ardia::linux_open_urls::ShellTakesUrl(url, ardia::linux_open_urls::LinkScope::kApp);
+}
+
+}
+
 Takeable TakeableUrls(const std::vector<std::string>& candidates) {
   Takeable takeable;
   takeable.asked = candidates.size();
   for (const std::string& url : candidates) {
-    if (!ardia::linux_open_urls::ShellTakesUrl(url)) {
+    if (!TakesUrl(url)) {
       ++takeable.unsupported;
     } else if (takeable.urls.size() >= ardia::linux_open_urls::kLaunchUrls) {
       ++takeable.over_cap;
@@ -1168,7 +1176,7 @@ Plan PlanLaunch(const std::vector<std::string>& argv, const std::vector<std::str
     return plan;
   }
   const bool foreign = std::ranges::any_of(
-      candidates, [](const std::string& url) { return !url.empty() && !ardia::linux_open_urls::ShellTakesUrl(url); });
+      candidates, [](const std::string& url) { return !url.empty() && !TakesUrl(url); });
   if (switches.empty() && !candidates.empty() && (!foreign || candidates.size() > ardia::linux_open_urls::kLaunchUrls)) {
     return plan;
   }

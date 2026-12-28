@@ -1,0 +1,40 @@
+id: chromium-group-on-open-folder
+language: rust
+severity: error
+message: "links a folder to a Chromium tab group outside the code that has just made the folder: copies of one folder could then belong to two groups, and joining them drops one"
+note: "Only the tab strip sync and the browser import set GroupPatch::chromium_group_id, each on a folder it has just made. Add the tabs to the folder that already has the group instead (#18500)."
+files:
+  - crates/**/src/**/*.rs
+ignores:
+  - crates/ardia-app/src/chromium_groups.rs
+  - crates/ardia-app/src/import_run/session_tabs.rs
+  - crates/ardia-state/src/actions/action/group_patch.rs
+  - crates/ardia-state/src/actions/tab_mirror/dedupe/folder_copies.rs
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - third_party/**
+rule:
+  all:
+    - any:
+        - kind: field_initializer
+          has:
+            field: field
+            regex: '^chromium_group_id$'
+          not:
+            has:
+              field: value
+              regex: '^None$'
+        - kind: shorthand_field_initializer
+          regex: '^chromium_group_id$'
+        - kind: assignment_expression
+          has:
+            field: left
+            regex: '\.chromium_group_id$'
+          not:
+            has:
+              field: right
+              regex: '^None$'
+        - pattern: $GROUP.set_chromium_group_id($ID)
+    - not:
+        matches: in-test-code

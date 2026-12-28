@@ -3199,6 +3199,18 @@
       "detected": false
     },
     {
+      "id": "native:windows-start-failure",
+      "source": "native",
+      "guard": "When Ardia for Windows can't start, its engine leaves start-failure.json in the data folder, and the next start that works reads it for telemetry. Any same-user process could write that file. At most one byte more than Limits::DOCUMENT is read, a longer file is refused, and only a kind from a fixed list of three, a whole-number code and a yes or no are taken from it, never its text. The file is removed before anything is sent, so one that can't be removed isn't sent again and again, and one older than the last decision about sharing is dropped unsent.",
+      "checks": [
+        "crates/ardia-app/src/launch_guard.rs#fn start_failure_props(",
+        "crates/ardia-app/src/launch_guard.rs#a_failed_start_is_sent_once_with_only_its_kind_code_and_block",
+        "crates/ardia-app/src/launch_guard.rs#a_record_that_may_not_be_sent_is_removed_unsent",
+        "crates/ardia-app/src/launch_guard.rs#a_record_that_cannot_be_removed_is_kept_and_not_sent"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:windows-set-aside-session",
       "source": "native",
       "guard": "After Windows' launch guard moved session.json to Recovery, the app copies it back. Any same-user process could write that folder or launch-guard.json. Recovery and the folder in it must be real folders, the folder's name an exact YYYYMMDD-HHMMSS time, and session.json a plain file, so a link is refused. At most one byte over the session limit is read, and the copy goes through the normal session checks and backups. It never replaces a session.json already in place. The folder tried is written to launch-rescue.json first. When that fails or can't be read, nothing is reopened after the guard acts, so a session that crashes Ardia can't be tried forever.",
@@ -4222,9 +4234,13 @@
     {
       "id": "native:default-browser-settings",
       "source": "native",
-      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Linux requires a desktop entry and an executable xdg-settings outside Flatpak. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
+      "guard": "Settings checks eligibility on a worker before probing or changing the default. Linux and Windows skip isolated instances. Outside Flatpak, Linux bounds the first ardia.desktop to 64 KiB, requires both web schemes and matches its Exec to this installation without running it. Linux refuses empty or relative search components before a match in XDG data directories or a bare Exec or TryExec lookup, and rejects XDG paths subject to shell expansion. Before using a lower-priority registration, Linux checks for nested entries in earlier directories, stopping at 32 levels or 8,192 entries. Outside Flatpak, Ardia selects the first regular xdg-settings file its effective user can execute on PATH and runs it only if its path is absolute. Separate xdg-mime and link router queries and commands run by xdg-settings still use the inherited PATH. Windows bounds registry strings to 64 KiB, checks both URL associations and matches the registered command to the current executable. Only a fixed Default Apps URI is opened.",
       "checks": [
-        "crates/ardia-app/src/system_probe/linux.rs#browser_installed",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#installed",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#xdg_settings",
+        "crates/ardia-fs/src/fs_modes/unix.rs#is_runnable_file",
+        "crates/ardia-app/src/system_probe/linux_browser.rs#matches_installation",
+        "crates/ardia-app/src/system_setup/linux.rs#registered_browser",
         "crates/ardia-app/src/system_probe/windows.rs#query_string",
         "crates/ardia-app/src/system_probe/windows_login.rs#windows_browser_registered",
         "crates/ardia-app/src/system_setup/windows.rs#open_default_apps"

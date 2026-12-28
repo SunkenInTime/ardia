@@ -505,6 +505,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
         return;
     };
     note_when_dumps_can_be_trusted();
+    crate::launch_guard::report_start_failure(&client);
     let first_crash_read = Duration::from_millis(if unclean { 1_000 } else { 5_000 });
     client.every(first_crash_read, None, report_native_crashes);
     client.every(
