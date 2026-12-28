@@ -2143,7 +2143,7 @@ mod tests {
         let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
         app.set_content_blocker_extension(Some("blocker-fixture".into()));
         app.dispatch_action(ardia_state::Action::OpenWindow {
-            kind: ardia_state::WindowKind::Main,
+            kind: ardia_state::windows::WindowKind::Main,
             profile: None,
             url: Some("https://first.example/".into()),
             frame: None,
