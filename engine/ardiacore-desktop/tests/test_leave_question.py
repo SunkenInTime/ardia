@@ -316,6 +316,14 @@ void ACloseDuringTheQuestionWaitsForTheAnswer() {
   }
 }
 
+void AShownPageSaysThatItsQuestionIsShowing() {
+  Page page;
+  DesktopTabObserver::sent.clear();
+  page.Ask();
+  page.ShowsDialog();
+  assert(DesktopTabObserver::sent == std::vector<std::string>{"asksToLeave"});
+}
+
 void AHiddenPageComesForwardBeforeItsQuestion() {
   Page page;
   page.contents.visibility = content::Visibility::HIDDEN;
@@ -448,6 +456,7 @@ int main() {
   AWindowThatClosesOrAQuitAsksByItself();
   ANewPageForgetsTheQuestion();
   ACloseDuringTheQuestionWaitsForTheAnswer();
+  AShownPageSaysThatItsQuestionIsShowing();
   AHiddenPageComesForwardBeforeItsQuestion();
   APageThatNeverShowsStillAsks();
   AWaitingQuestionEndsWithItsPage();

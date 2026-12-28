@@ -184,6 +184,10 @@ void DesktopLeaveQuestion::RunBeforeUnloadDialog(
   waiting_is_reload_ = is_reload;
   waiting_callback_ = std::move(callback);
   if (contents->GetVisibility() == content::Visibility::VISIBLE) {
+    if (DesktopTabObserver* tab = DesktopTabObserver::FromWebContents(contents);
+        tab && Asking(contents)) {
+      tab->Send("asksToLeave", base::DictValue());
+    }
     ShowWaitingDialog();
     return;
   }
