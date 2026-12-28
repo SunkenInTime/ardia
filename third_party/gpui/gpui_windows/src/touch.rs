@@ -90,9 +90,10 @@ impl Fingers {
         Some(finger.input(TouchPhase::Moved))
     }
 
-    pub(crate) fn lifts(&self, pointer: u32, now_ms: u32) -> Vec<PlatformInput> {
+    pub(crate) fn lifts(&self, pointer: u32, at: Point<Pixels>, now_ms: u32) -> Vec<PlatformInput> {
+        let mut inputs: Vec<PlatformInput> = self.moves(pointer, at).into_iter().collect();
         let Some(finger) = self.down.borrow_mut().remove(&pointer) else {
-            return Vec::new();
+            return inputs;
         };
         let held = finger.alone
             && !finger.taken
@@ -100,10 +101,11 @@ impl Fingers {
             && Duration::from_millis(now_ms.wrapping_sub(finger.since_ms).into())
                 >= self.tuning.long_press_duration;
         if held {
-            finger.menu_under().into()
+            inputs.extend(finger.menu_under());
         } else {
-            vec![finger.input(TouchPhase::Ended)]
+            inputs.push(finger.input(TouchPhase::Ended));
         }
+        inputs
     }
 
     pub(crate) fn lost(&self, pointer: u32) -> Option<PlatformInput> {
@@ -164,15 +166,31 @@ mod tests {
         );
         fingers.lands(8, at(9., 9.), now);
         assert_eq!(
-            phase(fingers.lifts(7, now + HELD_MS).pop()),
+            phase(fingers.lifts(7, at(1., 40.), now + HELD_MS).pop()),
             Some((1, TouchPhase::Ended, at(1., 40.)))
         );
         assert_eq!(
             phase(fingers.lost(8)),
             Some((2, TouchPhase::Cancelled, at(9., 9.)))
         );
-        assert!(!fingers.follows(8) && fingers.lifts(8, now).is_empty());
+        assert!(!fingers.follows(8) && fingers.lifts(8, at(9., 9.), now).is_empty());
         assert_eq!(phase(Some(fingers.lands(7, at(0., 0.), now))).unwrap().0, 3);
+    }
+
+    #[test]
+    fn where_a_finger_lifts_counts_as_its_last_move() {
+        let fingers = Fingers::default();
+        fingers.lands(1, at(50., 50.), 0);
+        let lifted = fingers.lifts(1, at(50., 80.), HELD_MS);
+        let phases: Vec<_> = lifted.into_iter().map(|input| phase(Some(input))).collect();
+        assert_eq!(
+            phases,
+            [
+                Some((1, TouchPhase::Moved, at(50., 80.))),
+                Some((1, TouchPhase::Ended, at(50., 80.))),
+            ],
+            "a flick that ends far away scrolls and opens no menu"
+        );
     }
 
     #[test]
@@ -188,15 +206,15 @@ mod tests {
             fingers.lands(1, landed, now);
             fingers.moves(1, moved);
             fingers.moves(1, landed);
-            let lifted = fingers.lifts(1, now.wrapping_add(rested));
+            let lifted = fingers.lifts(1, landed, now.wrapping_add(rested));
             assert_eq!(opens_a_menu(&lifted, landed), opens, "{moved:?} {rested:?}");
             assert_eq!(lifted.len(), if opens { 3 } else { 1 });
         }
         fingers.lands(1, landed, now);
         fingers.lands(2, at(5., 5.), now);
-        for finger in [1, 2] {
+        for (finger, at) in [(1, landed), (2, at(5., 5.))] {
             assert_eq!(
-                fingers.lifts(finger, now.wrapping_add(HELD_MS)).len(),
+                fingers.lifts(finger, at, now.wrapping_add(HELD_MS)).len(),
                 1,
                 "two fingers"
             );
@@ -204,7 +222,7 @@ mod tests {
         fingers.lands(3, landed, now);
         fingers.taken(3);
         assert_eq!(
-            fingers.lifts(3, now.wrapping_add(HELD_MS)).len(),
+            fingers.lifts(3, landed, now.wrapping_add(HELD_MS)).len(),
             1,
             "a finger that stopped a list"
         );
