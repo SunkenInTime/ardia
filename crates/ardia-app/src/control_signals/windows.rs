@@ -25,9 +25,11 @@ pub fn seconds_since_input() -> f64 {
     seconds_between(last.dwTime, unsafe { GetTickCount() })
 }
 
+const LATEST_EARLY_READING_MS: u32 = 60_000;
+
 fn seconds_between(last: u32, now: u32) -> f64 {
     let passed = now.wrapping_sub(last);
-    if passed > u32::MAX / 2 {
+    if passed > u32::MAX - LATEST_EARLY_READING_MS {
         return 0.0;
     }
     f64::from(passed) / 1000.0
@@ -151,6 +153,8 @@ mod tests {
         assert_eq!(seconds_between(1_000, 4_500), 3.5);
         assert_eq!(seconds_between(u32::MAX - 999, 1_000), 2.0);
         assert_eq!(seconds_between(1_001, 1_000), 0.0);
+        let thirty_days = 30 * 24 * 60 * 60 * 1_000;
+        assert_eq!(seconds_between(0, thirty_days), 2_592_000.0);
         assert!(seconds_since_input() >= 0.0);
     }
 
