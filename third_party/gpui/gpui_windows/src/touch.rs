@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
+use std::time::Duration;
 
 use collections::HashMap;
 use gpui::{
@@ -10,7 +10,7 @@ use gpui::{
 struct Finger {
     touch: TouchId,
     landed: Point<Pixels>,
-    since: Instant,
+    since_ms: u32,
     at: Point<Pixels>,
     alone: bool,
     strayed: bool,
@@ -55,7 +55,7 @@ pub(crate) struct Fingers {
 }
 
 impl Fingers {
-    pub(crate) fn lands(&self, pointer: u32, at: Point<Pixels>, now: Instant) -> PlatformInput {
+    pub(crate) fn lands(&self, pointer: u32, at: Point<Pixels>, now_ms: u32) -> PlatformInput {
         self.begun.set(self.begun.get() + 1);
         let mut down = self.down.borrow_mut();
         for other in down.values_mut() {
@@ -64,7 +64,7 @@ impl Fingers {
         let finger = Finger {
             touch: TouchId(self.begun.get()),
             landed: at,
-            since: now,
+            since_ms: now_ms,
             at,
             alone: down.is_empty(),
             strayed: false,
@@ -82,13 +82,14 @@ impl Fingers {
         Some(finger.input(TouchPhase::Moved))
     }
 
-    pub(crate) fn lifts(&self, pointer: u32, now: Instant) -> Vec<PlatformInput> {
+    pub(crate) fn lifts(&self, pointer: u32, now_ms: u32) -> Vec<PlatformInput> {
         let Some(finger) = self.down.borrow_mut().remove(&pointer) else {
             return Vec::new();
         };
         let held = finger.alone
             && !finger.strayed
-            && now.saturating_duration_since(finger.since) >= self.tuning.long_press_duration;
+            && Duration::from_millis(now_ms.wrapping_sub(finger.since_ms).into())
+                >= self.tuning.long_press_duration;
         if held {
             finger.menu_under().into()
         } else {
@@ -108,13 +109,11 @@ impl Fingers {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use gpui::{point, px};
 
     use super::*;
 
-    const HELD: Duration = Duration::from_millis(500);
+    const HELD_MS: u32 = 500;
 
     fn at(x: f32, y: f32) -> Point<Pixels> {
         point(px(x), px(y))
@@ -143,7 +142,7 @@ mod tests {
 
     #[test]
     fn a_finger_is_followed_from_landing_to_lifting_and_its_number_never_comes_back() {
-        let (fingers, now) = (Fingers::default(), Instant::now());
+        let (fingers, now) = (Fingers::default(), 0);
         assert!(fingers.moves(7, at(1., 1.)).is_none());
         assert_eq!(
             phase(Some(fingers.lands(7, at(1., 1.), now))),
@@ -156,7 +155,7 @@ mod tests {
         );
         fingers.lands(8, at(9., 9.), now);
         assert_eq!(
-            phase(fingers.lifts(7, now + HELD).pop()),
+            phase(fingers.lifts(7, now + HELD_MS).pop()),
             Some((1, TouchPhase::Ended, at(1., 40.)))
         );
         assert_eq!(
@@ -169,25 +168,29 @@ mod tests {
 
     #[test]
     fn only_a_lone_finger_that_rested_in_place_opens_a_menu_when_it_lifts() {
-        let (fingers, now) = (Fingers::default(), Instant::now());
+        let (fingers, now) = (Fingers::default(), u32::MAX - 100);
         let landed = at(50., 50.);
         for (moved, rested, opens) in [
-            (at(54., 47.), HELD, true),
-            (at(54., 47.), HELD - Duration::from_millis(1), false),
-            (at(50., 59.), HELD, false),
-            (at(56., 56.), HELD, false),
+            (at(54., 47.), HELD_MS, true),
+            (at(54., 47.), HELD_MS - 1, false),
+            (at(50., 59.), HELD_MS, false),
+            (at(56., 56.), HELD_MS, false),
         ] {
             fingers.lands(1, landed, now);
             fingers.moves(1, moved);
             fingers.moves(1, landed);
-            let lifted = fingers.lifts(1, now + rested);
+            let lifted = fingers.lifts(1, now.wrapping_add(rested));
             assert_eq!(opens_a_menu(&lifted, landed), opens, "{moved:?} {rested:?}");
             assert_eq!(lifted.len(), if opens { 3 } else { 1 });
         }
         fingers.lands(1, landed, now);
         fingers.lands(2, at(5., 5.), now);
         for finger in [1, 2] {
-            assert_eq!(fingers.lifts(finger, now + HELD).len(), 1, "two fingers");
+            assert_eq!(
+                fingers.lifts(finger, now.wrapping_add(HELD_MS)).len(),
+                1,
+                "two fingers"
+            );
         }
     }
 }
