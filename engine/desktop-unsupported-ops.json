@@ -493,11 +493,6 @@
       "issue": 13519,
       "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
     },
-    "service.ac_web_apps_launch": {
-      "status": "tracked",
-      "issue": 13143,
-      "reason": "Left out of the Windows build, and the app doesn't open links in installed apps on Windows yet"
-    },
     "tab.askBeforeLeaving": {
       "status": "tracked",
       "issue": 6739,

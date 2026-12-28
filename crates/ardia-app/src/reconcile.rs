@@ -5372,6 +5372,8 @@ mod tests {
         questions: Mutex<Option<ardia_engine::desktop::Questions>>,
         loses_profiles: AtomicBool,
         private_names: Mutex<Option<u64>>,
+        app_for_links: Mutex<Value>,
+        app_launches: Mutex<Vec<Value>>,
     }
 
     struct SharedTransport(Arc<SlotTransport>);
@@ -5448,8 +5450,16 @@ mod tests {
             };
             done(Ok(reply));
         }
-        fn engine_call(&self, _: &ServiceName, _: &str, _: ServiceArgs) -> Reply<Value> {
-            Reply::ready(Ok(json!({})))
+        fn engine_call(&self, name: &ServiceName, _: &str, args: ServiceArgs) -> Reply<Value> {
+            let args: Value = serde_json::from_str(args.as_str()).unwrap_or_default();
+            if name.as_str() == "ac_web_apps_launch" {
+                self.0.app_launches.lock().push(args);
+            }
+            let app = self.0.app_for_links.lock().clone();
+            Reply::ready(Ok(match name.as_str() {
+                "ac_web_apps_for_link" => json!({ "app": app }),
+                _ => json!({}),
+            }))
         }
         fn engine_call_secret(
             &self,
@@ -5498,6 +5508,8 @@ mod tests {
                 questions: Mutex::new(None),
                 loses_profiles: AtomicBool::new(false),
                 private_names: Mutex::new(None),
+                app_for_links: Mutex::new(Value::Null),
+                app_launches: Mutex::new(Vec::new()),
             });
             #[allow(clippy::arc_with_non_send_sync)]
             let engine: Arc<dyn BrowserEngine> =
@@ -7070,6 +7082,83 @@ mod tests {
             h.engine_sends("tab.opened", offer);
             h.wait_until(|h| peek(h).is_some() || listed(h) > before);
             assert_eq!(peek(&h), peeks.then(|| h.tab.clone()), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_plain_click_opens_the_links_app_and_a_click_with_keys_does_not() {
+        if ardia_platform::OsKind::current().is_mac() {
+            return;
+        }
+        const NOTES: &str = "https://notes.example/today";
+        for (backend, plain, setting_on) in [
+            (EngineBackend::Windows, true, true),
+            (EngineBackend::Windows, false, true),
+            (EngineBackend::Windows, true, false),
+            (EngineBackend::Linux, true, true),
+            (EngineBackend::Linux, false, true),
+            (EngineBackend::Linux, true, false),
+        ] {
+            let case = format!("{backend:?}, plain {plain}, setting {setting_on}");
+            let _scope = crate::control_scope::ControlScope::isolated();
+            crate::peek_links::spend_mouse_up();
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            *h.transport.app_for_links.lock() = json!({ "id": "notes", "name": "Notes" });
+            let profile = h.app.store().snapshot().profile_order[0].clone();
+            h.app
+                .bridge
+                .lock()
+                .profile_paths
+                .insert(profile, "Default".into());
+            h.app
+                .dispatch_action(ardia_state::Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabLinksOpenIn", "tab")
+                        .set("openLinksInApps", setting_on),
+                    from_sync: false,
+                })
+                .expect("the settings are saved");
+            let page = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let listed = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .window(h.window.as_str())
+                    .map_or(0, |window| window.tab_ids.len())
+            };
+            let before = listed(&h);
+            let mut offer = json!({
+                "adopt": "ardiacore:81", "url": NOTES, "foreground": true, "window": false,
+                "profile": "", "opener": page, "parent": "0", "fromClick": true
+            });
+            if backend == EngineBackend::Linux {
+                offer["mouseClick"] = json!(plain);
+                crate::peek_links::note_mouse_up(0, Instant::now());
+            } else {
+                let keys = if plain {
+                    0
+                } else {
+                    crate::peek_links::KEY_CONTROL
+                };
+                crate::peek_links::note_mouse_up(keys, Instant::now());
+            }
+            h.engine_sends("tab.opened", offer);
+            let launches = |h: &SlotApp| h.transport.app_launches.lock().clone();
+            h.wait_until(|h| !launches(h).is_empty() || listed(h) > before);
+            if plain && setting_on {
+                assert_eq!(
+                    launches(&h),
+                    [json!({ "appId": "notes", "url": NOTES })],
+                    "{case}"
+                );
+                assert_eq!(listed(&h), before, "{case}");
+            } else {
+                assert!(launches(&h).is_empty(), "{case}");
+                assert_eq!(listed(&h), before + 1, "{case}");
+            }
         }
     }
 

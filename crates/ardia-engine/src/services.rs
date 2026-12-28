@@ -508,6 +508,10 @@ impl<E: BrowserEngine + ?Sized> WebApps<'_, E> {
         self.0
             .call("ac_web_apps_launch", json!({ "appId": app_id, "url": url }))
     }
+
+    pub fn for_link(&self, url: &str) -> Reply<Value> {
+        self.0.call("ac_web_apps_for_link", json!({ "url": url }))
+    }
 }
 
 impl<E: BrowserEngine + ?Sized> Sites<'_, E> {

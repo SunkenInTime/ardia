@@ -158,10 +158,6 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
-    pub const fn opens_links_in_installed_apps(self) -> bool {
-        self.0.is_mac()
-    }
-
     pub const fn save_dialog_picks_its_first_folder(self) -> bool {
         matches!(self.0, Platform::Windows)
     }
@@ -360,7 +356,6 @@ mod tests {
         assert!(mac.capabilities.mac_key_codes());
         assert!(mac.capabilities.file_stamps_show_every_change());
         assert!(mac.capabilities.offers_middle_click_autoscroll());
-        assert!(mac.capabilities.opens_links_in_installed_apps());
         assert!(!mac.capabilities.save_dialog_picks_its_first_folder());
         assert!(!mac.capabilities.engine_uses_windows_profile_layout());
         assert!(mac.capabilities.bundle_id_marks_a_release());
@@ -419,7 +414,6 @@ mod tests {
         assert!(!windows.capabilities.mac_key_codes());
         assert!(!windows.capabilities.file_stamps_show_every_change());
         assert!(!windows.capabilities.offers_middle_click_autoscroll());
-        assert!(!windows.capabilities.opens_links_in_installed_apps());
         assert!(windows.capabilities.save_dialog_picks_its_first_folder());
         assert!(windows.capabilities.engine_uses_windows_profile_layout());
         assert!(!windows.capabilities.bundle_id_marks_a_release());
@@ -479,7 +473,6 @@ mod tests {
         assert!(!linux.capabilities.mac_key_codes());
         assert!(linux.capabilities.file_stamps_show_every_change());
         assert!(!linux.capabilities.offers_middle_click_autoscroll());
-        assert!(!linux.capabilities.opens_links_in_installed_apps());
         assert!(!linux.capabilities.save_dialog_picks_its_first_folder());
         assert!(!linux.capabilities.engine_uses_windows_profile_layout());
         assert!(!linux.capabilities.bundle_id_marks_a_release());
