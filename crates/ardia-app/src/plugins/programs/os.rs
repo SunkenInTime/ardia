@@ -1,4 +1,6 @@
-pub(super) use crate::platform::program_layout::{USES_BROWSER_LAUNCHER, program_dirs};
+pub(super) use crate::platform::program_layout::{
+    TELL_TERMINALS, USES_BROWSER_LAUNCHER, program_dirs,
+};
 pub use imp::*;
 
 use super::Swapped;
@@ -12,6 +14,9 @@ pub mod cmd;
 #[cfg(unix)]
 #[path = "os/platform/unix.rs"]
 mod imp;
+
+#[cfg(windows)]
+mod runner;
 
 #[cfg(windows)]
 #[path = "os/platform/windows.rs"]

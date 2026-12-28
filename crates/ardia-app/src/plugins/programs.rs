@@ -1386,7 +1386,7 @@ pub fn withdraw_all_but(
     }
 }
 
-mod launcher;
+pub mod launcher;
 mod leases;
 mod os;
 mod tree;
