@@ -112,6 +112,25 @@ pub(crate) fn keep_client_top(
     }
 }
 
+pub(crate) fn visible_border(hwnd: HWND) -> i32 {
+    let mut thickness = 0u32;
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            (&raw mut thickness).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    if read.is_ok() {
+        thickness.min(MAX_VISIBLE_BORDER) as i32
+    } else {
+        0
+    }
+}
+
+const MAX_VISIBLE_BORDER: u32 = 8;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AutohideEdges {
     pub(crate) left: bool,
