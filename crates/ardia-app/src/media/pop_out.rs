@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use ardia_engine::{Services, TabCommand};
 use ardia_state::{BrowserState, TabId, WindowId};
@@ -10,22 +11,27 @@ use crate::coordinator::AppCoordinator;
 
 const APP_DECIDES_POP_OUTS: bool = ardia_platform::OsKind::current().is_windows();
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Opened {
-    reported: bool,
+const LONGEST_OPENING: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Asking(u64),
+    Sent(Instant),
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Nothing,
-    Open,
+    Open(u64),
     Close,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct PopOuts {
     in_sight: HashSet<TabId>,
-    opened: HashMap<TabId, Opened>,
+    ours: HashMap<TabId, Stage>,
+    asked: u64,
     app_in_front: Option<bool>,
 }
 
@@ -34,38 +40,57 @@ impl PopOuts {
         self.app_in_front.replace(in_front) != Some(in_front)
     }
 
-    fn step(&mut self, tab: &TabId, seen: bool, wanted: bool, open: bool) -> Step {
+    fn step(&mut self, tab: &TabId, seen: bool, wanted: bool, open: bool, now: Instant) -> Step {
+        let stage = self.ours.get(tab).copied();
+        let opening = matches!(stage, Some(Stage::Sent(at)) if now.saturating_duration_since(at) < LONGEST_OPENING);
         if seen {
             self.in_sight.insert(tab.clone());
-            return match self.opened.remove(tab) {
-                Some(_) if open => Step::Close,
+            if opening && !open {
+                return Step::Nothing;
+            }
+            self.ours.remove(tab);
+            return match stage {
+                Some(Stage::Sent(_) | Stage::Open) if open => Step::Close,
                 _ => Step::Nothing,
             };
         }
-        if !self.in_sight.remove(tab) || !wanted || open {
+        let left = self.in_sight.remove(tab);
+        if !wanted && matches!(stage, Some(Stage::Asking(_))) {
+            self.ours.remove(tab);
+        }
+        if !left || !wanted || open || opening {
             return Step::Nothing;
         }
-        self.opened.insert(tab.clone(), Opened::default());
-        Step::Open
+        self.asked += 1;
+        self.ours.insert(tab.clone(), Stage::Asking(self.asked));
+        Step::Open(self.asked)
+    }
+
+    fn may_open(&mut self, tab: &TabId, asked: u64, allowed: bool, now: Instant) -> bool {
+        if self.ours.get(tab) != Some(&Stage::Asking(asked)) {
+            return false;
+        }
+        if allowed && !self.in_sight.contains(tab) {
+            self.ours.insert(tab.clone(), Stage::Sent(now));
+            return true;
+        }
+        self.ours.remove(tab);
+        false
     }
 
     pub(crate) fn reported(&mut self, tab: &TabId, active: bool) {
-        if active {
-            if let Some(opened) = self.opened.get_mut(tab) {
-                opened.reported = true;
+        match (self.ours.get_mut(tab), active) {
+            (Some(stage @ Stage::Sent(_)), true) => *stage = Stage::Open,
+            (Some(Stage::Asking(_)), true) | (Some(Stage::Open), false) => {
+                self.ours.remove(tab);
             }
-        } else if self.opened.get(tab).is_some_and(|opened| opened.reported) {
-            self.opened.remove(tab);
+            _ => {}
         }
-    }
-
-    fn still_wanted(&self, tab: &TabId) -> bool {
-        self.opened.contains_key(tab)
     }
 
     fn keep_only(&mut self, live: impl Fn(&TabId) -> bool) {
         self.in_sight.retain(&live);
-        self.opened.retain(|tab, _| live(tab));
+        self.ours.retain(|tab, _| live(tab));
     }
 }
 
@@ -89,6 +114,12 @@ impl AppCoordinator {
             .is_none_or(|geometry| geometry.is_visible() && !geometry.is_miniaturized())
     }
 
+    pub(crate) fn ask_to_reconsider_pop_outs(&self) {
+        if APP_DECIDES_POP_OUTS {
+            self.post(Self::reconsider_pop_outs);
+        }
+    }
+
     pub(crate) fn reconsider_pop_outs(&self) {
         if !APP_DECIDES_POP_OUTS || self.is_shutting_down() {
             return;
@@ -98,7 +129,7 @@ impl AppCoordinator {
         for (tab, step) in steps {
             match step {
                 Step::Nothing => {}
-                Step::Open => self.pop_out(&state, tab),
+                Step::Open(asked) => self.pop_out(&state, tab, asked),
                 Step::Close => self.with_media_tab(&tab, TabCommand::ExitPictureInPicture),
             }
         }
@@ -130,6 +161,7 @@ impl AppCoordinator {
                 Some((tab, seen, playing && enabled && !page_fills_a_screen))
             })
             .collect();
+        let now = self.clock_now();
         let mut bridge = self.bridge.lock();
         let media = &mut bridge.media;
         media
@@ -139,38 +171,48 @@ impl AppCoordinator {
             .into_iter()
             .map(|(tab, seen, wanted)| {
                 let open = media.book.pip_open.contains(&tab);
-                let step = media.pop_outs.step(&tab, seen, wanted, open);
+                let step = media.pop_outs.step(&tab, seen, wanted, open, now);
                 (tab, step)
             })
             .collect()
     }
 
-    fn pop_out(&self, state: &BrowserState, tab: TabId) {
+    fn pop_out(&self, state: &BrowserState, tab: TabId, asked: u64) {
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
-        let origin = ardia_webkit::site_settings::origin_of(&listed.url);
-        let (Some(engine), Some(dir), Some(origin)) = (
-            self.engine(),
-            self.service_profile_dir(&listed.profile_id),
-            origin,
-        ) else {
-            return;
-        };
-        let rules = Services::new(engine.as_ref(), &dir)
-            .sites()
-            .settings(&origin);
+        let url = listed.url.clone();
+        let rules = ardia_webkit::site_settings::origin_of(&url).map(|origin| {
+            let (engine, dir) = (self.engine(), self.service_profile_dir(&listed.profile_id));
+            engine.zip(dir).map(|(engine, dir)| {
+                Services::new(engine.as_ref(), &dir)
+                    .sites()
+                    .settings(&origin)
+            })
+        });
         let me = self.weak();
         self.spawn(async move {
-            let blocked = rules.await.is_ok_and(|rules| blocked_on_site(&rules));
+            let allowed = match rules {
+                None => true,
+                Some(None) => false,
+                Some(Some(rules)) => rules.await.is_ok_and(|rules| !blocked_on_site(&rules)),
+            };
             let Some(me) = me.upgrade() else {
                 return;
             };
-            let wanted = me.bridge.lock().media.pop_outs.still_wanted(&tab);
-            if blocked || !wanted {
-                return;
+            let state = me.shown_state();
+            let same_page = state.tab(tab.as_str()).is_some_and(|now| now.url == url);
+            let allowed = allowed && same_page && state.settings.auto_picture_in_picture;
+            let now = me.clock_now();
+            let opens = me
+                .bridge
+                .lock()
+                .media
+                .pop_outs
+                .may_open(&tab, asked, allowed, now);
+            if opens {
+                me.send(ardia_ui::host::HostCommand::EnterPip(tab));
             }
-            me.send(ardia_ui::host::HostCommand::EnterPip(tab));
         });
     }
 }
@@ -183,42 +225,122 @@ mod tests {
         TabId::from("video")
     }
 
+    struct Watched {
+        pops: PopOuts,
+        tab: TabId,
+        now: Instant,
+    }
+
+    impl Watched {
+        fn new() -> Self {
+            Self {
+                pops: PopOuts::default(),
+                tab: tab(),
+                now: Instant::now(),
+            }
+        }
+
+        fn step(&mut self, seen: bool, wanted: bool, open: bool) -> Step {
+            self.pops.step(&self.tab, seen, wanted, open, self.now)
+        }
+
+        fn leave(&mut self) -> u64 {
+            self.step(true, true, false);
+            match self.step(false, true, false) {
+                Step::Open(asked) => asked,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn may_open(&mut self, asked: u64, allowed: bool) -> bool {
+            self.pops.may_open(&self.tab, asked, allowed, self.now)
+        }
+
+        fn reported(&mut self, active: bool) {
+            self.pops.reported(&self.tab, active);
+        }
+    }
+
     #[test]
     fn a_playing_video_pops_out_when_it_leaves_sight_and_goes_back_in_after() {
-        let (mut pops, tab) = (PopOuts::default(), tab());
-        assert_eq!(pops.step(&tab, true, true, false), Step::Nothing);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Open);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Nothing);
-        pops.reported(&tab, true);
-        assert_eq!(pops.step(&tab, false, true, true), Step::Nothing);
-        assert_eq!(pops.step(&tab, true, true, true), Step::Close);
-        pops.reported(&tab, false);
-        assert_eq!(pops.step(&tab, true, true, false), Step::Nothing);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Open);
+        let mut video = Watched::new();
+        for _ in 0..2 {
+            let asked = video.leave();
+            assert_eq!(video.step(false, true, false), Step::Nothing);
+            assert!(video.may_open(asked, true));
+            assert_eq!(video.step(false, true, false), Step::Nothing);
+            video.reported(true);
+            assert_eq!(video.step(false, true, true), Step::Nothing);
+            assert_eq!(video.step(true, true, true), Step::Close);
+            video.reported(false);
+            assert_eq!(video.step(true, true, false), Step::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_return_before_the_window_is_there_still_closes_it() {
+        let mut video = Watched::new();
+        let asked = video.leave();
+        assert!(video.may_open(asked, true));
+        assert_eq!(video.step(true, true, false), Step::Nothing);
+        video.reported(true);
+        assert_eq!(video.step(true, true, true), Step::Close);
+
+        let asked = video.leave();
+        assert!(video.may_open(asked, true));
+        assert_eq!(video.step(true, true, false), Step::Nothing);
+        video.now += LONGEST_OPENING;
+        assert_eq!(video.step(true, true, false), Step::Nothing);
+        assert_eq!(
+            video.step(true, true, true),
+            Step::Nothing,
+            "one opened by hand long after is left alone"
+        );
+    }
+
+    #[test]
+    fn an_answer_opens_only_the_attempt_it_was_asked_for_and_only_while_away() {
+        let mut video = Watched::new();
+        let asked = video.leave();
+        assert_eq!(video.step(true, true, false), Step::Nothing);
+        assert!(!video.may_open(asked, true), "back before the answer");
+
+        let first = video.leave();
+        let second = video.leave();
+        assert!(!video.may_open(first, true), "an older attempt");
+        assert!(!video.may_open(second, false), "blocked or unreadable");
+        assert!(!video.may_open(second, true), "answered once");
+
+        let asked = video.leave();
+        assert_eq!(video.step(false, false, false), Step::Nothing);
+        assert!(!video.may_open(asked, true), "switched off meanwhile");
+
+        let asked = video.leave();
+        video.reported(true);
+        assert!(!video.may_open(asked, true), "opened by hand meanwhile");
+        assert_eq!(video.step(true, true, true), Step::Nothing);
     }
 
     #[test]
     fn one_closed_while_away_stays_closed_until_its_tab_was_seen_again() {
-        let (mut pops, tab) = (PopOuts::default(), tab());
-        pops.step(&tab, true, true, false);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Open);
-        pops.reported(&tab, true);
-        pops.reported(&tab, false);
-        assert!(!pops.still_wanted(&tab));
-        assert_eq!(pops.step(&tab, false, true, false), Step::Nothing);
-        pops.step(&tab, true, true, false);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Open);
+        let mut video = Watched::new();
+        let asked = video.leave();
+        assert!(video.may_open(asked, true));
+        video.reported(true);
+        video.reported(false);
+        assert_eq!(video.step(false, true, false), Step::Nothing);
+        video.leave();
     }
 
     #[test]
     fn what_was_not_playing_or_was_opened_by_hand_is_left_alone() {
-        let (mut pops, tab) = (PopOuts::default(), tab());
-        pops.step(&tab, true, false, false);
-        assert_eq!(pops.step(&tab, false, false, false), Step::Nothing);
-        assert_eq!(pops.step(&tab, false, true, false), Step::Nothing);
-        pops.step(&tab, true, true, true);
-        assert_eq!(pops.step(&tab, false, true, true), Step::Nothing);
-        assert_eq!(pops.step(&tab, true, true, true), Step::Nothing);
+        let mut video = Watched::new();
+        video.step(true, false, false);
+        assert_eq!(video.step(false, false, false), Step::Nothing);
+        assert_eq!(video.step(false, true, false), Step::Nothing);
+        video.step(true, true, true);
+        assert_eq!(video.step(false, true, true), Step::Nothing);
+        assert_eq!(video.step(true, true, true), Step::Nothing);
     }
 
     #[test]

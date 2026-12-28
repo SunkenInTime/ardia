@@ -108,6 +108,7 @@ fn watch<V: gpui::Render + 'static>(
             app.wake();
         }
     };
+    let shown_or_not = app.clone();
     let _ = handle.update(cx, |_, window, cx| {
         record(window);
         let resized = record.clone();
@@ -129,8 +130,13 @@ fn watch<V: gpui::Render + 'static>(
             .detach();
         })
         .detach();
-        cx.observe_window_visibility(window, move |_, _, window, _| record(window))
-            .detach();
+        cx.observe_window_visibility(window, move |_, _, window, _| {
+            record(window);
+            if let Some(app) = shown_or_not.upgrade() {
+                app.ask_to_reconsider_pop_outs();
+            }
+        })
+        .detach();
     });
 }
 
