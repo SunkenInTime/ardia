@@ -535,28 +535,12 @@ pub(crate) mod tests {
         );
     }
 
-    pub(crate) struct WebkitTelemetryGuard;
-
-    impl WebkitTelemetryGuard {
-        pub(crate) fn allow() -> Self {
-            crate::webkit::telemetry::set_allowed(true);
-            Self
-        }
-    }
-
-    impl Drop for WebkitTelemetryGuard {
-        fn drop(&mut self) {
-            crate::webkit::telemetry::set_allowed(false);
-        }
-    }
-
     #[test]
     fn webkit_save_page_archive_failure_surfaces_error_toast_and_telemetry() {
         use serde_json::Value;
 
         let _scope = crate::control_scope::ControlScope::isolated();
         let _telemetry = crate::telemetry::test_client::start_isolated(true);
-        let _webkit_telemetry = WebkitTelemetryGuard::allow();
         let consent = ardia_telemetry::consent_now();
         let taken = || crate::webkit::telemetry::take_for(consent.as_ref());
         let count_of = |counts: &serde_json::Map<String, Value>, name: &str| {
@@ -593,7 +577,6 @@ pub(crate) mod tests {
 
         let _scope = crate::control_scope::ControlScope::isolated();
         let _telemetry = crate::telemetry::test_client::start_isolated(true);
-        let _webkit_telemetry = WebkitTelemetryGuard::allow();
         let consent = ardia_telemetry::consent_now();
         let taken = || crate::webkit::telemetry::take_for(consent.as_ref());
         let count_of = |counts: &serde_json::Map<String, Value>, name: &str| {

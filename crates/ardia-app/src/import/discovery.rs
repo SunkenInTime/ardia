@@ -251,7 +251,7 @@ fn attach_arc_spaces(home: &Path, user_data: &Path, profiles: &mut Vec<ImportBro
         crate::import_readers::arc_extras::ROUTING_BYTES,
     )
     .and_then(|data| crate::import_readers::arc_extras::routing(&data, &names).ok())
-        && (!routing.rules.is_empty() || routing.skipped > 0 || routing.changes_fallback())
+        && (!routing.rules.is_empty() || !routing.skipped.is_empty() || routing.changes_fallback())
     {
         extras.push("linkRules");
     }

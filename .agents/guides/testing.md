@@ -22,7 +22,7 @@ End-to-end checks need a built app and are run by hand. Checks written in Node s
 
 | Check | Run | Guards |
 | --- | --- | --- |
-| Release smoke test | `.claude/skills/release/scripts/gpui-smoke.sh` (the `release` skill; CI's `gpui-update-smoke` job) | Every release, whole |
+| Release smoke test | `.claude/skills/release/scripts/gpui-smoke.sh` (the `release` skill; CI's `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke` jobs) | Every release, whole |
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/benchmarks/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/benchmarks/perf/README.md`) |
 | Password save offer | `node scripts/password-save-check.mjs <Ardia.app>` (Mac) | A sign-in on a real form makes the engine offer to save the login (`chromium-password-bubble-hook.patch`, #11119). Run it when that patch or its Chromium base changes |
@@ -101,7 +101,7 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `expiring-skips.yml` runs its expiry part every Monday and lists skips past their date, as warnings, in the run's
   summary.
 - CI runs short jobs on GitHub's runners and heavy ones on Blacksmith; the [runner guide](ci-runners.md) lists which.
-  On fresh Mac releases, `gpui-smoke` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
+  On fresh Mac releases, `gpui-smoke`, `gpui-smoke-rn` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
   The release's `macos-tests` run on `blacksmith-6vcpu-macos-27`, except `signed`: `signed-carryover.test.mjs` skips itself
   anywhere but on GitHub's machines, so keep it in that suite.

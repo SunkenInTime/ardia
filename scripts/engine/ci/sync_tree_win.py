@@ -25,7 +25,7 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parents[3]
 WIN = REPO / "scripts" / "windows" / "engine"
 LAYER_DIRS = ("ardia", "chrome/browser/ardia")
-TARGET = re.compile(r"^\+\+\+ (?:b/)?(\S+)", re.M)
+TARGET = re.compile(r"^\+\+\+ (?:b/)?([^\t\r\n]+)", re.M)
 
 
 def watched(src):

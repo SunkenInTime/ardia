@@ -819,6 +819,12 @@ pub struct ExternalItems {
 }
 
 impl ExternalItems {
+    pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+    pub fn fits(bytes: usize) -> bool {
+        bytes <= Self::MAX_BYTES
+    }
+
     pub fn from_drag(urls: impl IntoIterator<Item = String>, text: Option<String>) -> Option<Self> {
         let items = Self {
             paths: Vec::new(),

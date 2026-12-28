@@ -267,8 +267,8 @@ try {
     $verifier = Join-Path (Split-Path -Parent $PSScriptRoot) "verify-packaged-features.mjs"
     $featuresOut = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installed-features"
     $featureTime = [Diagnostics.Stopwatch]::StartNew()
-    & node $verifier --app $folder --platform windows --only updates.configured --expect-updates configured --out $featuresOut | ForEach-Object { Write-Host $_ }
-    if ($LASTEXITCODE -ne 0) { throw "the installed copy's Settings › Updates isn't set up (packaged feature check updates.configured, $featuresOut)" }
+    & node $verifier --app $folder --platform windows --only "updates.configured,adblock.settings" --expect-updates configured --out $featuresOut | ForEach-Object { Write-Host $_ }
+    if ($LASTEXITCODE -ne 0) { throw "the installed copy's Settings › Updates isn't set up or its uBlock Origin isn't loaded, ready and on (packaged feature checks updates.configured and adblock.settings, $featuresOut)" }
     Write-Host "installer-check: installed launch, feature verification and shutdown took $($featureTime.ElapsedMilliseconds) ms"
     $quitDeadline = (Get-Date).AddSeconds(30)
     do {
@@ -277,7 +277,7 @@ try {
       Start-Sleep -Milliseconds 100
     } while ($true)
     if ($running.Count) { throw "Ardia processes from $folder still run after the feature check: $(($running | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ', ')" }
-    Write-Host "installer-check: the installed copy's Settings › Updates is set up"
+    Write-Host "installer-check: the installed copy's Settings › Updates is set up and its uBlock Origin is loaded, ready and on"
   }
 
   if (Test-InShard "5") {

@@ -2320,6 +2320,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_cached_part_that_alone_changes_its_height_moves_the_row_below_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        GROWING.set(UNGROWN);
+        let (_, probe) = open_paned_probe(cx, part_above_a_row);
+        let mut visual = gpui::VisualTestContext::from_window(probe.into(), cx);
+        visual.run_until_parked();
+        for height in [60.0, 45.0, 20.0, 35.0, 0.0, 20.0] {
+            let drawn = GROWING.get();
+            GROWING.set(Growing { height, ..drawn });
+            visual.update(|_, cx| cx.notify(drawn.part.expect("drawn in a part")));
+            visual.run_until_parked();
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+            let below = visual.debug_bounds("below-part").expect("the row");
+            assert_eq!(below.top(), gpui::px(height));
+        }
+    }
+
+    #[gpui::test]
     fn a_deferred_hole_in_a_cached_pane_and_part_is_still_cut_on_the_next_frame(
         cx: &mut gpui::TestAppContext,
     ) {

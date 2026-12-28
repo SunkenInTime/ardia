@@ -251,9 +251,17 @@ public nonisolated final class LiveLibrarySource: LibrarySource {
       case .finished: .finished
       case .failed, .cancelled: .failed
       }
+    let failure: String?
+    if record.state == .cancelled {
+      failure = String(localized: "Cancelled")
+    } else if record.state == .failed, let code = record.failure, let reason = DownloadFailureReason(rawValue: code) {
+      failure = reason.detail
+    } else {
+      failure = record.failure
+    }
     return DownloadItem(
       id: record.id, fileName: shownFileName(name: record.fileName), mimeType: record.mimeType, expectedBytes: record.expectedBytes,
-      receivedBytes: record.receivedBytes, state: state, failure: record.state == .cancelled ? String(localized: "Cancelled") : record.failure,
+      receivedBytes: record.receivedBytes, state: state, failure: failure,
       startedAt: Date(unixMilliseconds: record.startedMs), finishedAt: record.finishedMs.map(Date.init(unixMilliseconds:)),
       fileURL: record.state == .finished ? saved.file(of: record) : nil)
   }

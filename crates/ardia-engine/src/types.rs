@@ -343,9 +343,9 @@ pub enum BrowsingDataKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ExtensionViewKind {
-    Popup,
+    Popup { request: Option<i64> },
     SidePanel,
 }
 

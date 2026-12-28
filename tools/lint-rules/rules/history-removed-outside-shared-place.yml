@@ -2,7 +2,7 @@ id: history-removed-outside-shared-place
 language: rust
 severity: error
 message: "changes the saved history without the closed lists: dispatch RemoveHistory, RemoveHistoryPages or ClearHistory instead"
-note: "Deleting a page from the history also has to take it out of Recently Closed, Recently Cleaned, Undo and the parked pins, or Reopen Closed Tab brings a deleted page back (#15893). The actions in crates/ardia-state/src/actions/library.rs and the sync adapter do that through closed::forget_removed_pages. DropHistoryPages is only for pages the engine says are gone, which may just be too old, so only history_sync.rs sends it. A new place that really has to change the saved history calls forget_removed_pages itself and is listed here with its reason in the PR."
+note: "Deleting a page from the history also has to take it out of Recently Closed, Recently Cleaned, Undo and the parked pins, or Reopen Closed Tab brings a deleted page back (#15893). The actions in crates/ardia-state/src/actions/library.rs do that through closed::forget_removed_pages, and the sync adapter through closed::forget_deleted_pages, which also clears typed redirects. DropHistoryPages is only for pages the engine says are gone, which may just be too old, so only history_sync.rs sends it. A new place that really has to change the saved history calls forget_removed_pages itself and is listed here with its reason in the PR."
 files:
   - crates/**/*.rs
 ignores:

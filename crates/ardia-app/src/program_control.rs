@@ -249,6 +249,7 @@ impl ProgramControlBook {
             runs: self.finished_runs,
             caller: self.caller.clone(),
             hidden: self.dismissed || !show_pill,
+            off: false,
         }
     }
 
@@ -535,8 +536,15 @@ fn note_pill_shown(before: &ProgramControlView, after: &ProgramControlView) {
 impl AppCoordinator {
     pub(crate) fn program_control_view(&self) -> ProgramControlView {
         let settings = &self.store().snapshot().settings;
-        let show_pill = settings.show_cli_pill;
-        self.bridge.lock().program_control.view(show_pill)
+        let view = self
+            .bridge
+            .lock()
+            .program_control
+            .view(settings.show_cli_pill);
+        ProgramControlView {
+            off: !settings.cli_control && !view.connected,
+            ..view
+        }
     }
 
     pub(crate) fn dismiss_control_pill_now(&self) {
@@ -951,6 +959,35 @@ mod tests {
         assert_eq!(send(&mut fresh, false), Some(json!({})));
         book.closed(1);
         assert!(!book.note_caller(1));
+    }
+
+    #[test]
+    fn the_pill_goes_with_control_but_never_while_a_program_is_still_connected() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine, data) = coordinator_with_control_engine("pill-off");
+        let host: &dyn ardia_ui::UiHost = app.as_ref();
+        let engine_says = |state: &str, connections: u32| {
+            let status = json!({ "state": state, "connections": connections });
+            app.with_program_control(|book| book.server_changed(&status));
+        };
+        assert!(host.program_control().off);
+        app.set_control_by_user(true);
+        engine_says("on", 1);
+        let used = host.program_control();
+        assert!(used.connected && !used.off);
+        host.dismiss_control_pill();
+        assert!(app.program_control_on(), "closing the pill stops nothing");
+        host.stop_program_control();
+        assert!(!app.program_control_on());
+        assert!(
+            !host.program_control().off,
+            "the engine hasn't let the program go yet"
+        );
+        engine_says("off", 0);
+        assert!(host.program_control().off);
+        app.set_control_by_user(true);
+        assert!(!host.program_control().off);
+        let _ = std::fs::remove_dir_all(data);
     }
 
     #[test]

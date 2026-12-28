@@ -16,7 +16,7 @@ pub fn quiet_unless_counting() -> Option<crate::counts::CountingNothing> {
 pub struct Started {
     pub client: Arc<crate::Client>,
     _dir: tempfile::TempDir,
-    _serial: MutexGuard<'static, ()>,
+    _serial: Option<MutexGuard<'static, ()>>,
     _scope: Option<crate::scope::Entered>,
 }
 
@@ -50,8 +50,21 @@ pub fn start(sharing: bool) -> Started {
 
 pub fn start_shared(sharing: bool) -> Started {
     let serial = serial();
-    COUNTING_HERE.with(|here| here.set(true));
     crate::counts::drop_counts();
+    let mut started = start_here(sharing);
+    started._serial = Some(serial);
+    started
+}
+
+pub fn start_beside(sharing: bool) -> Started {
+    let scope = crate::scope::isolated();
+    let mut started = start_here(sharing);
+    started._scope = Some(scope);
+    started
+}
+
+fn start_here(sharing: bool) -> Started {
+    COUNTING_HERE.with(|here| here.set(true));
     let dir = tempfile::tempdir().expect("dir");
     std::fs::write(
             dir.path().join("telemetry.json"),
@@ -73,7 +86,7 @@ pub fn start_shared(sharing: bool) -> Started {
     Started {
         client,
         _dir: dir,
-        _serial: serial,
+        _serial: None,
         _scope: None,
     }
 }

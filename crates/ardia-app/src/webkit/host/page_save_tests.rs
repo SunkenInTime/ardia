@@ -1,7 +1,4 @@
-use crate::page_actions::{
-    SAVE_PAGE_WRITE_FAILED, finish_webkit_page_save,
-    tests::{WebkitTelemetryGuard, save_test_app},
-};
+use crate::page_actions::{SAVE_PAGE_WRITE_FAILED, finish_webkit_page_save, tests::save_test_app};
 use crate::webkit::page_file;
 use ardia_state::windows::ToastKind;
 
@@ -14,7 +11,6 @@ fn webkit_save_page_background_write_failure_notifies_coordinator() {
 
     let _scope = crate::control_scope::ControlScope::isolated();
     let _telemetry = crate::telemetry::test_client::start_isolated(true);
-    let _webkit_telemetry = WebkitTelemetryGuard::allow();
     let consent = ardia_telemetry::consent_now();
     let taken = || crate::webkit::telemetry::take_for(consent.as_ref());
     let count_of = |counts: &serde_json::Map<String, Value>, name: &str| {

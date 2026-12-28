@@ -3,8 +3,8 @@ use super::{
     frame_drawable::{Acquisition, FrameRequest},
     layout_writes::{self, Writer},
     liquid_glass::{
-        configure_glass, glass_class, mask_layer, new_glass_view, ns_color, transparent_class,
-        with_disabled_actions,
+        configure_glass, glass_class, mask_layer, new_glass_view, ns_color, set_layer_color,
+        transparent_class, with_disabled_actions,
     },
 };
 use gpui::{
@@ -212,6 +212,7 @@ pub(super) struct ContainerClip {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ContainerHole {
+    pub(super) alpha: f32,
     pub(super) frame: [f64; 4],
     pub(super) clip: [f64; 4],
     pub(super) radii: [f64; 4],
@@ -289,6 +290,7 @@ fn hole_in_container(
         })
     });
     Some(ContainerHole {
+        alpha: hole.alpha,
         frame,
         clip,
         radii,
@@ -357,10 +359,10 @@ fn rounded_rect_cg_path(frame: [f64; 4], radii: [f64; 4]) -> impl std::ops::Dere
     CGPath::new_copy(Some(&path)).expect("cg path copy")
 }
 
-fn build_container_mask_path(
+fn build_container_mask_path<'a>(
     size: [f64; 2],
     rounded_clips: &[ContainerClip],
-    holes: &[ContainerHole],
+    holes: impl IntoIterator<Item = &'a ContainerHole>,
 ) -> impl std::ops::Deref<Target = CGPath> {
     let base = CGMutablePath::new();
     unsafe {
@@ -424,24 +426,48 @@ fn apply_container_mask(
     let Some(backing) = backing else {
         return;
     };
+    update_container_mask(&backing, size, rounded_clips, holes);
+}
+
+fn update_container_mask(
+    backing: &AnyObject,
+    size: [f64; 2],
+    rounded_clips: &[ContainerClip],
+    holes: &[ContainerHole],
+) {
     if rounded_clips.is_empty() && holes.is_empty() {
         unsafe {
-            let _: () = msg_send![&*backing, setMask: ptr::null::<AnyObject>()];
+            let _: () = msg_send![backing, setMask: ptr::null::<AnyObject>()];
         }
         return;
     }
-    let mask = mask_layer(&backing, true);
-    let path = build_container_mask_path(size, rounded_clips, holes);
-    let [width, height] = size;
-    let cg_path: *const CGPath = &*path;
+    let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(size[0], size[1]));
+    let attach = |parent: &AnyObject, path: &CGPath| {
+        let mask = mask_layer(parent, true);
+        let cg_path: *const CGPath = path;
+        unsafe {
+            let _: () = msg_send![&*mask, setFrame: frame];
+            let _: () = msg_send![&*mask, setFillRule: ns_string!("non-zero")];
+            let _: () = msg_send![&*mask, setPath: cg_path];
+            let _: () = msg_send![parent, setMask: &*mask];
+        }
+        mask
+    };
+    let opaque = holes.iter().filter(|hole| hole.alpha >= 1.);
+    let path = build_container_mask_path(size, rounded_clips, opaque);
+    let mut mask = attach(backing, &path);
+    for hole in holes.iter().filter(|hole| hole.alpha < 1.) {
+        let inverse = build_container_mask_path(size, &[], [hole]);
+        let next = attach(&mask, &inverse);
+        let kept = objc2_app_kit::NSColor::blackColor()
+            .colorWithAlphaComponent(f64::from(1. - hole.alpha));
+        unsafe {
+            set_layer_color(&next, Some(&kept));
+        }
+        mask = next;
+    }
     unsafe {
-        let _: () = msg_send![
-            &*mask,
-            setFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(width, height))
-        ];
-        let _: () = msg_send![&*mask, setFillRule: ns_string!("non-zero")];
-        let _: () = msg_send![&*mask, setPath: cg_path];
-        let _: () = msg_send![&*backing, setMask: &*mask];
+        let _: () = msg_send![&*mask, setMask: ptr::null::<AnyObject>()];
     }
 }
 
@@ -1805,6 +1831,7 @@ mod tests {
         host.addSubview(&gpui_view);
         let mut group = test_glass_group();
         group.holes.push(GlassHole {
+            alpha: 1.,
             bounds: scaled(20., 20., 100., 100.),
             clip: scaled(20., 20., 100., 100.),
             corner_radii: gpui::Corners::all(ScaledPixels(16.)),
@@ -1850,6 +1877,62 @@ mod tests {
     }
 
     #[test]
+    fn fading_glass_occluders_multiply_only_inside_their_clips_and_clear_on_reuse() {
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGBitmapContextGetData, CGColorSpace, CGImageAlphaInfo,
+            kCGColorSpaceSRGB,
+        };
+
+        let layer: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), layer] };
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 100.));
+        unsafe {
+            let _: () = msg_send![&*layer, setFrame: frame];
+            set_layer_color(&layer, Some(&objc2_app_kit::NSColor::blackColor()));
+        }
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+        let sample = |holes: &[ContainerHole]| {
+            update_container_mask(&layer, [100., 100.], &[], holes);
+            let context = unsafe {
+                CGBitmapContextCreate(
+                    ptr::null_mut(),
+                    100,
+                    100,
+                    8,
+                    400,
+                    Some(&space),
+                    CGImageAlphaInfo::PremultipliedLast.0,
+                )
+            }
+            .unwrap();
+            unsafe {
+                let _: () = msg_send![&*layer, renderInContext: &*context];
+            }
+            let pixels = CGBitmapContextGetData(Some(&context)).cast::<u8>();
+            [5, 20, 40, 70, 90].map(|x| unsafe { *pixels.add(400 * 50 + 4 * x + 3) })
+        };
+        let hole = |alpha, left, width| ContainerHole {
+            alpha,
+            frame: [0., 0., 100., 100.],
+            clip: [left, 0., width, 100.],
+            radii: [0.; 4],
+            triangle: None,
+        };
+        let opaque = hole(1., 0., 10.);
+        for alpha in [0.01, 0.5, 0.99, 1., 0.5, 0.01] {
+            let samples = sample(&[opaque, hole(alpha, 0., 60.), hole(0.25, 30., 50.)]);
+            let kept = 1. - alpha;
+            for (value, expected) in samples.into_iter().zip([0., kept, kept * 0.75, 0.75, 1.]) {
+                assert!(
+                    (f32::from(value) - expected * 255.).abs() <= 2.,
+                    "{alpha}: {samples:?}"
+                );
+            }
+        }
+        assert_eq!(sample(&[opaque]), [0, 255, 255, 255, 255]);
+        assert_eq!(sample(&[]), [255; 5]);
+    }
+
+    #[test]
     fn mask_subtracts_overlapping_duplicate_clipped_triangle_holes_and_keeps_rounded_clip() {
         let contains = |path: &CGPath, x: f64, y: f64| unsafe {
             CGPath::contains_point(Some(path), ptr::null(), NSPoint::new(x, y), false)
@@ -1859,18 +1942,21 @@ mod tests {
             &[],
             &[
                 ContainerHole {
+                    alpha: 1.,
                     frame: [0., 0., 60., 60.],
                     clip: [0., 0., 60., 60.],
                     radii: [0.; 4],
                     triangle: None,
                 },
                 ContainerHole {
+                    alpha: 1.,
                     frame: [30., 30., 60., 60.],
                     clip: [30., 30., 60., 60.],
                     radii: [0.; 4],
                     triangle: None,
                 },
                 ContainerHole {
+                    alpha: 1.,
                     frame: [30., 30., 60., 60.],
                     clip: [30., 30., 60., 60.],
                     radii: [0.; 4],
@@ -1898,6 +1984,7 @@ mod tests {
             [100., 100.],
             &[],
             &[ContainerHole {
+                alpha: 1.,
                 frame: [0., 0., 100., 100.],
                 clip: [1., 0., 99., 100.],
                 radii: [40., 40., 40., 40.],
@@ -1911,6 +1998,7 @@ mod tests {
             [100., 100.],
             &[],
             &[ContainerHole {
+                alpha: 1.,
                 frame: [0., 0., 100., 100.],
                 clip: [0., 0., 100., 100.],
                 radii: [0.; 4],

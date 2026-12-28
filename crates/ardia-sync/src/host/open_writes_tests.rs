@@ -191,6 +191,7 @@ fn visited(at: i64) -> HistoryEntry {
         visits: 1,
         last_visit: at,
         visit_times: vec![at],
+        earlier_visit: None,
     }
 }
 

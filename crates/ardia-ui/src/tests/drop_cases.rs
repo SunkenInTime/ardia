@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use ardia_state::actions::GroupPatch;
 use ardia_state::model::TabPin;
-use ardia_state::settings::SettingsPatch;
 use ardia_state::settings::TabHold;
 use ardia_state::{Action, BrowserState, GroupId, ProfileId, SplitId, TabId, WindowId};
 use serde_json::{Value, json};
@@ -866,7 +865,7 @@ fn a_folder_dropped_in_another_profiles_rows_moves_its_tabs_to_that_profile() {
 fn a_row_dropped_above_a_collapsed_group_whose_first_tab_is_hidden_lands_above_the_group() {
     let mut replay = scene_replay(
         r#"[
-        {"op":"newTab","w":"w0","bg":true,"opener":null},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n1.test/"},
         {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n2.test/"},
         {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n3.test/"},
         {"op":"group","ts":["t1","t2"],"pinned":false}
@@ -878,9 +877,14 @@ fn a_row_dropped_above_a_collapsed_group_whose_first_tab_is_hidden_lands_above_t
     let group = GroupId::new(replay.id_of('g', "g0").expect("group").as_str());
     let now = replay.now() + 1000;
     for action in [
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("newTabOpens", "commandBar"),
-            from_sync: false,
+        Action::SetTabLiveItem {
+            tab: t1.clone(),
+            live_item: Some(ardia_state::model::LiveItem {
+                folder_id: "lf".into(),
+                item_id: "1".into(),
+                completed: false,
+            }),
+            home: None,
         },
         Action::UpdateGroup {
             group: group.clone(),

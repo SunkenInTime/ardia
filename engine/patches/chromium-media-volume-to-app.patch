@@ -1,0 +1,100 @@
+A media element tells the browser how loud it is: when its player is made and on every change, 0 while muted. Chromium only
+reports whether it is muted, so the Linux and Windows apps never knew a page's volume. The hook is null until the shared
+desktop layer installs it.
+--- a/content/browser/media/media_web_contents_observer.cc
++++ b/content/browser/media/media_web_contents_observer.cc
+@@ -39,6 +39,10 @@
+ 
+ namespace content {
+ 
++void (*g_ardia_media_volume)(WebContents* contents,
++                             const MediaPlayerId& id,
++                             double volume) = nullptr;
++
+ namespace {
+ 
+ AudibleMetrics* GetAudibleMetrics() {
+@@ -452,6 +456,14 @@
+ 
+   player_info->set_muted(muted);
+   NotifyAudioStreamMonitorIfNeeded();
++}
++
++void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
++    OnArdiaVolumeChanged(double volume) {
++  if (g_ardia_media_volume) {
++    g_ardia_media_volume(media_web_contents_observer_->web_contents_impl(),
++                         media_player_id_, volume);
++  }
+ }
+ 
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+--- a/content/browser/media/media_web_contents_observer.h
++++ b/content/browser/media/media_web_contents_observer.h
+@@ -258,6 +258,7 @@
+     void OnMediaPlaying() override;
+     void OnMediaPaused(bool stream_ended) override;
+     void OnMutedStatusChanged(bool muted) override;
++    void OnArdiaVolumeChanged(double volume) override;
+     void OnMediaMetadataChanged(
+         bool has_audio,
+         bool has_video,
+--- a/media/mojo/mojom/media_player.mojom
++++ b/media/mojo/mojom/media_player.mojom
+@@ -94,6 +94,7 @@
+ 
+   // Notifies that the muted status of the media player has changed.
+   OnMutedStatusChanged(bool muted);
++  OnArdiaVolumeChanged(double volume);
+ 
+   // Notifies that the media metadata of the media player has changed, along
+   // with the kind of tracks the media player has, and the type of content.
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -1817,6 +1817,7 @@
+   GetMediaPlayerHostRemote().OnMediaPlayerAdded(
+       std::move(media_player_remote), AddMediaPlayerObserverAndPassReceiver(),
+       web_media_player_->GetPlayerId());
++  ArdiaReportVolume();
+ 
+   if (GetLayoutObject())
+     GetLayoutObject()->SetShouldDoFullPaintInvalidation();
+@@ -3509,6 +3510,7 @@
+ 
+   if (web_media_player_)
+     web_media_player_->SetVolume(EffectiveMediaVolume());
++  ArdiaReportVolume();
+ 
+   autoplay_policy_->StopAutoplayMutedWhenVisible();
+ }
+@@ -3561,6 +3563,7 @@
+   // information.
+   if (web_media_player_)
+     web_media_player_->SetVolume(EffectiveMediaVolume());
++  ArdiaReportVolume();
+ 
+   autoplay_policy_->StopAutoplayMutedWhenVisible();
+ }
+@@ -5315,6 +5318,12 @@
+ void HTMLMediaElement::DidPlayerMutedStatusChange(bool muted) {
+   for (auto& observer : media_player_observer_remote_set_->Value())
+     observer->OnMutedStatusChanged(muted);
++}
++
++void HTMLMediaElement::ArdiaReportVolume() {
++  for (auto& observer : media_player_observer_remote_set_->Value()) {
++    observer->OnArdiaVolumeChanged(EffectiveMediaVolume());
++  }
+ }
+ 
+ void HTMLMediaElement::DidMediaMetadataChange(
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -641,6 +641,7 @@
+   void DidPlayerStartPlaying() override;
+   void DidPlayerPaused(bool stream_ended) override;
+   void DidPlayerMutedStatusChange(bool muted) override;
++  void ArdiaReportVolume();
+   void DidMediaMetadataChange(bool has_audio,
+                               bool has_video,
+                               media::AudioCodec audio_codec,

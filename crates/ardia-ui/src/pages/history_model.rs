@@ -672,6 +672,7 @@ mod tests {
             visits: 1,
             last_visit: at,
             visit_times: vec![at],
+            earlier_visit: None,
         }
     }
 

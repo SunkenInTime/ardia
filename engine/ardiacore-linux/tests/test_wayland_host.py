@@ -3,7 +3,7 @@ import re
 import tempfile
 import unittest
 
-from support import compile_and_run, inline_body, ROOT, REPO, LINUX
+from support import compile_and_run, inline_body, ROOT, REPO, LINUX, DESKTOP
 
 PATCH = REPO / 'engine/patches/chromium-linux-wayland-hosted-pages.patch'
 
@@ -32,6 +32,12 @@ def added_lines(patch_text, path):
     sections = file_sections(patch_text)
     assert path in sections, f'{path} is not in the patch'
     return '\n'.join(line[1:] for line in sections[path] if line.startswith('+'))
+
+
+def surface_method(patch_text, signature):
+    methods = added_lines(patch_text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
+    start = methods.index(signature)
+    return methods[start:methods.index('\n  }', start) + 4]
 
 
 def patched_function(patch_text, path, signature):
@@ -93,6 +99,29 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('drag->received_drop = true;', device)
         self.assertRegex(device, r'if \(completed && received_drop\) \{\s*std::move\(done\).Run\(surface,')
         self.assertRegex(device, r'if \(!completed && !drop_performed && !offer\) \{\s*std::move\(done\).Run\(0, 0, 0\)')
+
+    def test_background_history_uses_the_shown_pages_viewport_before_navigation(self):
+        app = (LINUX / 'ac_linux_app_host.cc').read_text()
+        create = inline_body(app, 'Browser* NewHistoryPage(')
+        self.assertIn('IsRunningOnWayland()', create)
+        self.assertRegex(create, r'ShownBrowserIn\(\s*hosted_, extension_view_browsers_, parent, profile\)')
+        self.assertIn('InheritWaylandViewport(browser, shown, parent)', create)
+        wayland = (LINUX / 'ac_linux_wayland_host.cc').read_text()
+        self.assertRegex(wayland, r'if \(WaylandPageAttachedTo\(shown, parent\)\) \{\s*'
+                                  r'ui::ArdiaWaylandHostedInheritViewport\(WidgetOf\(browser\), WidgetOf\(shown\)\)')
+        ops = (DESKTOP / 'ac_desktop_window_ops.cc').read_text()
+        restore = ops[ops.index('base::Value HandleRestoreTab('):]
+        for start in ('chrome::AddRestoredTab(', 'GetController().Restore('):
+            self.assertLess(restore.index('hooks.create_browser.Run('), restore.index(start))
+        method = patched_function(PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc',
+                                  'void WaylandHostedWindow::InheritViewport(')
+        scale = surface_method(PATCH.read_text(), '  float InheritPreferredScale(')
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, 'inherit_scale.inc').write_text(scale)
+            pathlib.Path(directory, 'inherit_viewport.inc').write_text(method)
+            output = compile_and_run(self, 'restore-viewport', [ROOT / 'tests/fixtures/restore_viewport.cc'],
+                                     extra_includes=[directory])
+        self.assertEqual(output, 'ok\n')
 
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
@@ -360,7 +389,7 @@ int main() {
         request = request[:request.index('\n  }\n') + 4]
         destination = surface[surface.index('          dst_to_set[0] > 0.f'):]
         destination = destination[:destination.index(');')]
-        reapply = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_surface.h')
+        reapply = surface_method(text, '  void ReapplyCrop(')
         fixture = (ROOT / 'tests/fixtures/hosted_page_crop.cc').read_text()
         source = fixture.replace('PATCHED_REAPPLY_CROP', reapply).replace('PATCHED_FUNCTIONS', functions).replace('PATCHED_REQUEST', request).replace('PATCHED_DESTINATION', destination)
         self.assertNotIn('PATCHED_', source)

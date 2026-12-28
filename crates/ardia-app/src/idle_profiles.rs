@@ -431,7 +431,7 @@ impl AppCoordinator {
                         if !coordinator.is_shutting_down() {
                             let _ = coordinator.unload_idle_profile(
                                 &folder,
-                                ardia_state::store::now_ms(),
+                                crate::tab_lifecycle::lifecycle_now(),
                                 true,
                             );
                         }
@@ -462,7 +462,7 @@ impl AppCoordinator {
                         if !coordinator.is_shutting_down() {
                             let _ = coordinator.unload_idle_profile(
                                 &remaining,
-                                ardia_state::store::now_ms(),
+                                crate::tab_lifecycle::lifecycle_now(),
                                 true,
                             );
                         }
@@ -1600,7 +1600,10 @@ mod tests {
         h.close_tabs(shared.map(|t| t.id.clone()).collect());
         assert!(h.snap().tab(pinned.as_str()).is_some() && h.et(&pinned).is_none());
 
-        app.tend_profiles(&h.snap(), now_ms() + RELEASE_EVERY_MS + 1);
+        app.tend_profiles(
+            &h.snap(),
+            crate::tab_lifecycle::lifecycle_now() + RELEASE_EVERY_MS + 1,
+        );
         h.pump();
         assert!(h.ep(&work).is_none() && h.ep(&side).is_none());
 

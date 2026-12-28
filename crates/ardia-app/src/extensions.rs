@@ -17,6 +17,7 @@ mod commands;
 mod icons;
 mod popup_focus;
 pub(crate) mod popup_height;
+mod popup_lost;
 mod side_panel_close;
 
 pub(crate) use icons::TabActions;
@@ -956,6 +957,7 @@ impl AppCoordinator {
         tab: &TabId,
         extension_id: &str,
         anchor: Option<Rect>,
+        request: Option<i64>,
     ) {
         let (Some(engine_tab), Some(engine), Some(engine_window), Some(profile)) = (
             self.engine_tab(tab),
@@ -989,7 +991,7 @@ impl AppCoordinator {
             engine_tab,
             &url,
             profile,
-            ExtensionViewKind::Popup,
+            ExtensionViewKind::Popup { request },
         ) {
             Ok(Some(opened)) => opened,
             Ok(None) => return,
@@ -998,6 +1000,20 @@ impl AppCoordinator {
                 return;
             }
         };
+        self.bridge.lock().popup_tabs.insert(opened, window.clone());
+        let view = if self.hands_out_page_views() {
+            match engine.native_view_handle(opened) {
+                Ok(view) => Some(view),
+                Err(problem) => {
+                    log::warn!("the popup of {extension_id} can't be shown: {problem}");
+                    self.close_popup_page(engine.as_ref(), opened);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        self.close_popup(window);
         let name = self
             .extension_profile(window)
             .and_then(|(profile, _)| {
@@ -1030,7 +1046,6 @@ impl AppCoordinator {
         }
         {
             let mut bridge = self.bridge.lock();
-            bridge.popup_tabs.insert(opened, window.clone());
             bridge.popups.insert(
                 window.clone(),
                 PopupEntry {
@@ -1046,9 +1061,7 @@ impl AppCoordinator {
             );
             bridge.mirror_escape_facts(window);
         }
-        if self.hands_out_page_views()
-            && let Ok(view) = engine.native_view_handle(opened)
-        {
+        if let Some(view) = view {
             self.keep_page_view(opened, view);
         }
         self.signal.emit(HostTopics::EXTENSIONS);
@@ -1081,18 +1094,12 @@ impl AppCoordinator {
         }) else {
             return;
         };
-        self.bridge.lock().popup_tabs.remove(&entry.engine_tab);
         if let Some(side) = self.side() {
             let view = side.borrow_mut().views.remove(&entry.engine_tab);
             drop(view);
         }
-        if let Some(engine) = self.engine()
-            && let Err(problem) = engine.tab_command(entry.engine_tab, TabCommand::CloseNow)
-        {
-            log::debug!(
-                "the popup of {} was already gone: {problem}",
-                entry.extension_id
-            );
+        if let Some(engine) = self.engine() {
+            self.close_popup_page(engine.as_ref(), entry.engine_tab);
         }
         self.signal.emit(HostTopics::EXTENSIONS);
     }
@@ -1903,18 +1910,25 @@ impl AppCoordinator {
     }
 
     pub(crate) fn popup_tab_gone(&self, tab: EngineTabId) {
-        let window = self.bridge.lock().popup_tabs.remove(&tab);
-        let Some(window) = window else {
-            return;
+        let window = {
+            let mut bridge = self.bridge.lock();
+            bridge.strip_tabs.remove(&tab);
+            bridge.popup_tabs.remove(&tab)
         };
+        if let Some(window) = window {
+            self.take_down_popup(&window, tab);
+        }
+    }
+
+    fn take_down_popup(&self, window: &WindowId, tab: EngineTabId) {
         let removed = {
             let mut bridge = self.bridge.lock();
-            let popup = match bridge.popups.get(&window) {
-                Some(entry) if entry.engine_tab == tab => bridge.popups.remove(&window).is_some(),
+            let popup = match bridge.popups.get(window) {
+                Some(entry) if entry.engine_tab == tab => bridge.popups.remove(window).is_some(),
                 _ => false,
             };
-            bridge.mirror_escape_facts(&window);
-            let panel = match bridge.side_panels.get_mut(&window) {
+            bridge.mirror_escape_facts(window);
+            let panel = match bridge.side_panels.get_mut(window) {
                 Some(entry) if entry.cards.iter().any(|card| card.engine_tab == tab) => {
                     entry.cards.retain(|card| card.engine_tab != tab);
                     if entry.engine_tab == Some(tab) {
@@ -1922,7 +1936,7 @@ impl AppCoordinator {
                         entry.hidden = true;
                     }
                     if entry.cards.is_empty() {
-                        bridge.side_panels.remove(&window);
+                        bridge.side_panels.remove(window);
                     }
                     true
                 }
@@ -1952,7 +1966,9 @@ impl AppCoordinator {
                 return;
             };
             match bridge.popups.get_mut(&window) {
-                Some(entry) if width.is_finite() && height.is_finite() => {
+                Some(entry)
+                    if entry.engine_tab == tab && width.is_finite() && height.is_finite() =>
+                {
                     entry.size = (width as f32, height as f32);
                     entry.content_scale = content_scale.map(|scale| scale as f32);
                     entry.sized = true;
@@ -2344,6 +2360,53 @@ mod tests {
             world.engine.live_tabs().contains(&renewed),
             "the front tab still owns the reopened page"
         );
+    }
+
+    #[test]
+    fn a_popup_lost_while_it_opens_is_never_listed_and_never_stays_noted() {
+        use ardia_engine::{BrowserEngine as _, EngineEvent};
+
+        for reported in [true, false] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let world = crate::tab_lifecycle::tests::World::on(
+                ardia_engine::EngineBackend::Windows,
+                0,
+                |_| {},
+            );
+            let app = &world.app;
+            let window = app.store().snapshot().window_order[0].clone();
+            world
+                .engine
+                .set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
+            let pages = world.engine.live_tabs();
+            let before = app.store().snapshot();
+            let strips = app.bridge.lock().strip_tabs.clone();
+            let opening = world.engine.subscribe();
+            let engine = Arc::clone(&world.engine);
+            let lost = Arc::new(AtomicUsize::new(0));
+            let losing = Arc::clone(&lost);
+            opening.set_tap(move |event| {
+                if let EngineEvent::TabActivated { tab, .. } = event
+                    && losing.fetch_add(1, Ordering::Relaxed) == 0
+                {
+                    if reported {
+                        engine.tab_command(*tab, TabCommand::CloseNow).unwrap();
+                    } else {
+                        engine.remove_tab_losing_its_events(*tab);
+                    }
+                }
+            });
+            app.open_extension_popup(&window, &world.front, "alpha", None, Some(1));
+            assert!(lost.load(Ordering::Relaxed) > 0, "the popup opened");
+            assert_eq!(world.engine.live_tabs(), pages, "and was lost");
+            world.pump();
+            let after = app.store().snapshot();
+            assert_eq!(after.tabs, before.tabs);
+            assert_eq!(after.windows, before.windows);
+            assert!(app.bridge.lock().popup_tabs.is_empty());
+            assert!(app.bridge.lock().popups.is_empty());
+            assert_eq!(app.bridge.lock().strip_tabs, strips);
+        }
     }
 
     #[test]

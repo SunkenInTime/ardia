@@ -332,8 +332,9 @@ void TabOp::Pressed(std::string type, CdpResult result) {
       return StopRepeat();
     }
     hits_.ForgetScroll();
-    return HitAt(point_, -1, base::BindOnce(&TabOp::RepeatChecked,
-                                            weak_factory_.GetWeakPtr()));
+    return HitAt(point_, target_,
+                 base::BindOnce(&TabOp::RepeatChecked,
+                                weak_factory_.GetWeakPtr()));
   }
   result_.Set("clicked", true);
   Finish(std::move(result_));

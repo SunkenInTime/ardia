@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ardia_state::closed::{Removed, forget_removed_pages};
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, page_key};
+use ardia_state::closed::forget_deleted_pages;
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, page_key};
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_state::{BrowserState, ProfileId};
@@ -21,6 +21,8 @@ use ardia_sync_protocol::tabs::is_web_url;
 
 #[cfg(test)]
 mod before_18490;
+#[cfg(test)]
+mod delete_calls_tests;
 mod extract;
 mod merge;
 #[cfg(test)]
@@ -121,6 +123,17 @@ impl HistoryAdapter {
             return clock();
         }
         ardia_state::store::now_ms()
+    }
+
+    fn install(&self, plan: &ApplyPlan) -> bool {
+        let syncs = |profile: &ProfileId| {
+            let doc = self.cx.doc.lock();
+            let linked = doc.profiles.get(profile.as_str());
+            linked.is_some_and(|link| link.enabled) && doc.types.get("tabs") == Some(&true)
+        };
+        let host = &self.cx.host;
+        host.update_state(|state| (applied_state(state, &self.profile, plan, &syncs), ()))
+            .is_some()
     }
 }
 
@@ -251,32 +264,19 @@ impl Adapter for HistoryAdapter {
                 return false;
             }
         }
-        for batch in plan.remove.chunks(ENGINE_BATCH) {
-            let removed = data_engine::call(
-                &self.cx,
-                &self.profile,
-                "ac_history_delete_urls",
-                json!({ "urls": batch }),
-            );
-            if removed.is_none() {
-                log::warn!("[sync] the engine didn't remove synced history pages");
-                return false;
-            }
+        let removed = whole_pages(&plan.remove).into_iter().all(|urls| {
+            let args = json!({ "urls": urls });
+            data_engine::call(&self.cx, &self.profile, "ac_history_delete_urls", args).is_some()
+        });
+        if !removed {
+            log::warn!("[sync] the engine didn't remove synced history pages");
+            plan.updates.clear();
         }
-        self.cx
-            .host
-            .update_state(|state| {
-                let syncs = |profile: &ProfileId| {
-                    let doc = self.cx.doc.lock();
-                    let linked = doc.profiles.get(profile.as_str());
-                    linked.is_some_and(|link| link.enabled) && doc.types.get("tabs") == Some(&true)
-                };
-                (applied_state(state, &self.profile, &plan, &syncs), ())
-            })
-            .is_some()
+        self.install(&plan) && removed
     }
 }
 
+#[derive(Default)]
 pub struct ApplyPlan {
     pub add: Vec<(String, String, Vec<i64>)>,
     pub remove: Vec<String>,
@@ -304,6 +304,21 @@ fn name_every_address(removed: &mut Vec<String>, records: &ApplyRecords) {
         .collect();
     addresses.extend(others);
     *removed = addresses.into_iter().collect();
+}
+
+fn whole_pages(urls: &[String]) -> Vec<Vec<String>> {
+    let mut pages: IndexMap<Page, Vec<String>> = IndexMap::default();
+    for url in urls {
+        pages.entry(page_key(url)).or_default().push(url.clone());
+    }
+    let mut calls: Vec<Vec<String>> = Vec::new();
+    for page in pages.into_values() {
+        match calls.last_mut() {
+            Some(call) if call.len() + page.len() <= ENGINE_BATCH => call.extend(page),
+            _ => calls.push(page),
+        }
+    }
+    calls
 }
 
 fn leave_out_moved(
@@ -383,12 +398,7 @@ pub fn plan_apply(
     now: i64,
 ) -> Option<ApplyPlan> {
     let since = history_since_ms(now);
-    let mut plan = ApplyPlan {
-        add: Vec::new(),
-        remove: Vec::new(),
-        forget: Vec::new(),
-        updates: IndexMap::new(),
-    };
+    let mut plan = ApplyPlan::default();
     let visited_at = |url: &str| {
         let value = history_value(visible.get(&format!("{HISTORY}{url}")))?;
         Some(value.last_visit())
@@ -411,16 +421,17 @@ pub fn plan_apply(
         };
         let old = listed.get(&page_key(url)).or(kept);
         let have = old.map(|o| o.visit_times.clone()).unwrap_or_default();
+        let remembered = old.and_then(|o| o.earlier_visit);
+        let known: Vec<i64> = have.iter().copied().chain(remembered).collect();
         let fresh: Vec<i64> = kept_visits(&v.vt)
             .into_iter()
-            .filter(|t| *t >= since && !near(&have, *t))
+            .filter(|t| *t >= since && !near(&known, *t))
             .collect();
         if !fresh.is_empty() {
             plan.add.push((url.to_owned(), v.t.clone(), fresh.clone()));
         }
         let mut times: Vec<i64> = have.iter().chain(fresh.iter()).copied().collect();
         times.sort_unstable();
-        let times = times.split_off(times.len().saturating_sub(MAX_VISIT_TIMES));
         let Some(last) = times.last().copied() else {
             continue;
         };
@@ -446,14 +457,16 @@ pub fn plan_apply(
         if let Some(kept) = kept.filter(|kept| kept.url != address) {
             plan.updates.insert(kept.url.clone(), None);
         }
-        let entry = HistoryEntry {
+        let mut entry = HistoryEntry {
             url: address.clone(),
             title,
             favicon: old.and_then(|o| o.favicon.clone()),
             visits,
             last_visit: last,
             visit_times: times,
+            earlier_visit: old.and_then(|o| o.earlier_visit),
         };
+        entry.keep_newest_visits();
         listed.insert(page_key(url), entry.clone());
         plan.updates.insert(address, Some(entry));
     }
@@ -492,8 +505,7 @@ pub fn applied_state(
     let merged = merged_state(state, profile, &plan.updates);
     let changed = merged.is_some();
     let mut next = merged.unwrap_or_else(|| state.clone());
-    let deleted = Removed::Pages(&plan.forget);
-    let forgot = forget_removed_pages(&mut next, profile, deleted, open_tabs_sync);
+    let forgot = forget_deleted_pages(&mut next, profile, &plan.forget, open_tabs_sync);
     (changed || forgot).then_some(next)
 }
 
@@ -525,6 +537,7 @@ mod tests {
             visits: times.len() as u32,
             last_visit: *times.last().unwrap(),
             visit_times: times.to_vec(),
+            earlier_visit: None,
         }
     }
 

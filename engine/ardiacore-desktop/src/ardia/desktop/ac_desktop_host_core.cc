@@ -6,6 +6,7 @@
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_extension_requests.h"
 #include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
@@ -525,6 +526,7 @@ base::DictValue DesktopHostCore::CloseTab(
       std::move(hide_if_shown).Run(browser);
     }
     tabs_.erase(key);
+    EndExtensionPopupOfClosedTab(key);
     if (observer) {
       observer->ReleaseKey();
     }
@@ -546,6 +548,7 @@ base::DictValue DesktopHostCore::CloseTab(
       std::move(hide_if_shown).Run(browser);
     }
     tabs_.erase(key);
+    EndExtensionPopupOfClosedTab(key);
     if (observer) {
       observer->set_closed_by_host();
       observer->ReleaseKey();
@@ -623,6 +626,7 @@ void DesktopHostCore::ForceCloseBrowser(Browser* browser) {
       if (tab != tabs_.end() && tab->second == contents) {
         tabs_.erase(tab);
       }
+      EndExtensionPopupOfClosedTab(observer->key());
       observer->ReleaseKey();
     }
   }

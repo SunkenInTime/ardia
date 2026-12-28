@@ -250,6 +250,15 @@ jobs:
         timeout-minutes: 5
         with:
           python-version: "3.12"
+      - name: Unpack artifacts of other agent checks
+        if: inputs.downloads != ''
+        timeout-minutes: 10
+        env:
+          AGENT_UNPACK_LIMIT_MB: "10240"
+        run: |
+          python_cmd=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" -I .agent-check-tools/scripts/ci/unpack-agent-artifacts.py "$RUNNER_TEMP/agent-downloads"
       - name: Reuse Cargo artifacts for unchanged sources
         timeout-minutes: 5
         run: |

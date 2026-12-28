@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::actions::{Action, GroupPatch};
 use ardia_state::settings::ContainerIndicator;
 use ardia_state::tabs::Tab;
@@ -4093,13 +4093,13 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 w.refresh();
             }
         })
-        .on_drop({
+        .on_dropped_files({
             let window = c.window.id.clone();
             crate::sidebar::drag::files_drop(c, move || {
                 crate::sidebar::strip_drag::external_dropped(&window)
             })
         })
-        .on_drop(crate::sidebar::drag::strip_link_drop(c))
+        .on_dropped_links(crate::sidebar::drag::strip_link_drop(c))
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
             let local_at = crate::scale::logical_point(event.event.position);
             let (local_changed, hold) = crate::sidebar::strip_drag::local_moved(

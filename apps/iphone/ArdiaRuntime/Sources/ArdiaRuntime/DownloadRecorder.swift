@@ -92,7 +92,7 @@ public final class DownloadRecorder: DownloadObserving {
       finished = wallClock().unixMilliseconds
     case .failed(let reason):
       state = reason == .cancelled ? .cancelled : .failed
-      failure = reason == .cancelled ? nil : reason.detail
+      failure = reason == .cancelled ? nil : reason.rawValue
       finished = wallClock().unixMilliseconds
     }
     return DownloadRecord(

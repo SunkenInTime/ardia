@@ -23,6 +23,8 @@ static WIDE_URL: LazyLock<u16> =
 static ANSI_URL: LazyLock<u16> =
     LazyLock::new(|| register_clipboard_format(w!("UniformResourceLocator")) as u16);
 
+struct TooBig;
+
 struct Medium(STGMEDIUM);
 
 impl Medium {
@@ -46,9 +48,22 @@ impl Medium {
         unsafe { self.0.u.hGlobal }
     }
 
-    fn text(data: &IDataObject, format: u16, decode: fn(&[u8]) -> String) -> Option<String> {
-        let medium = Self::read(data, format)?;
-        Some(decode(LockedGlobal::lock(medium.global())?.as_bytes()))
+    fn text(
+        data: &IDataObject,
+        format: u16,
+        decode: fn(&[u8]) -> String,
+    ) -> Result<Option<String>, TooBig> {
+        let Some(medium) = Self::read(data, format) else {
+            return Ok(None);
+        };
+        let Some(locked) = LockedGlobal::lock(medium.global()) else {
+            return Ok(None);
+        };
+        let bytes = locked.as_bytes();
+        if !ExternalItems::fits(bytes.len()) {
+            return Err(TooBig);
+        }
+        Ok(Some(decode(bytes)))
     }
 }
 
@@ -83,12 +98,14 @@ fn files(data: &IDataObject) -> Option<ExternalPaths> {
 }
 
 fn items(data: &IDataObject) -> Option<ExternalItems> {
-    let url = Medium::text(data, *WIDE_URL, wide_text)
-        .filter(|url| !url.trim().is_empty())
-        .or_else(|| Medium::text(data, *ANSI_URL, ansi_text));
-    let text =
-        Medium::text(data, CF_UNICODETEXT.0, wide_text).map(|text| text.replace("\r\n", "\n"));
-    ExternalItems::from_drag(url, text)
+    let url = match Medium::text(data, *WIDE_URL, wide_text) {
+        Ok(Some(url)) if !url.trim().is_empty() => Ok(Some(url)),
+        Ok(_) => Medium::text(data, *ANSI_URL, ansi_text),
+        Err(TooBig) => Err(TooBig),
+    };
+    let text = Medium::text(data, CF_UNICODETEXT.0, wide_text);
+    let text = text.ok().flatten().map(|text| text.replace("\r\n", "\n"));
+    ExternalItems::from_drag(url.ok().flatten(), text)
 }
 
 pub(crate) fn entered(data: &IDataObject, position: Point<Pixels>) -> Option<FileDropEvent> {

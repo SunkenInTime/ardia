@@ -76,8 +76,8 @@ jobs:
       - name: Say that pull request engine builds are off
         if: github.event_name == 'pull_request' && vars.ENGINE_CI_ENABLED != 'true'
         run: |
-          echo '::notice::Engine build skipped — pull request builds and /engine are off until the repository variable ENGINE_CI_ENABLED is true. To build a branch of this repository now, run: gh workflow run engine-ci.yml --ref <branch>'
-          echo 'Engine build skipped — pull request builds and `/engine` are off until the repository variable `ENGINE_CI_ENABLED` is `true`. To build a branch of this repository now, run `gh workflow run engine-ci.yml --ref <branch>`.' >> "$GITHUB_STEP_SUMMARY"
+          echo '::notice::Engine build skipped — pull request builds and /engine are off until the repository variable ENGINE_CI_ENABLED is true. To build a branch of this repository now, run: scripts/agent/start-workflow engine-ci.yml --ref <branch>'
+          echo 'Engine build skipped — pull request builds and `/engine` are off until the repository variable `ENGINE_CI_ENABLED` is `true`. To build a branch of this repository now, run `scripts/agent/start-workflow engine-ci.yml --ref <branch>`.' >> "$GITHUB_STEP_SUMMARY"
       - name: Parallel checkout
         run: git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

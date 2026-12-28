@@ -8,7 +8,7 @@
 # --pr <n>    The engines live in a private repository whose read access is synced from .github/TEAM.td and
 #             .github/VOUCHED.td, so GitHub itself is the gate. It takes the pull request's newest manifest (by run and
 #             attempt) and checks every file against it.
-# --run <id>  A branch dispatch (gh workflow run engine-ci.yml --ref <branch>) posts no pull request comment and stores
+# --run <id>  A branch dispatch (scripts/agent/start-workflow engine-ci.yml --ref <branch>) posts no pull request comment and stores
 #             nothing in the engines repository: each platform it builds is the engine-dev-<platform> Actions artifact
 #             of that run, kept 3 days. It checks the run is an Engine CI workflow_dispatch run, takes the artifact, and
 #             checks every file against the .sha256 and SHA256SUMS files packed beside it, the engine archive included,
@@ -136,7 +136,7 @@ run = sys.argv[2]
 if d.get("workflowName") != "Engine CI":
     sys.exit(f"run {run} is a {d.get('workflowName')!r} run, not Engine CI")
 if d.get("event") != "workflow_dispatch":
-    sys.exit(f"run {run} was started by {d.get('event')}, and only a branch dispatch (gh workflow run engine-ci.yml --ref <branch>) uploads engine-dev artifacts: for a pull request use --pr")
+    sys.exit(f"run {run} was started by {d.get('event')}, and only a branch dispatch (scripts/agent/start-workflow engine-ci.yml --ref <branch>) uploads engine-dev artifacts: for a pull request use --pr")
 if not re.fullmatch(r"[0-9a-f]{40}", d.get("headSha", "")) or not isinstance(d.get("attempt"), int):
     sys.exit(f"run {run} names no head commit or attempt")
 print(d["headSha"], f"{run}-{d['attempt']}", re.sub(r"[^A-Za-z0-9._/-]", "?", d.get("headBranch") or "-"))

@@ -3619,6 +3619,11 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             && wait(10, titled(&slept, "strict"));
         page::load(&tab, &third);
         let visited = first && wait(10, || landed(&slept, true));
+        run.check(
+            "sleep refuses an address that would skip this list on wake",
+            visited && !page::prepare_sleep(&tab, &format!("{base}/strict")) && page::has(&tab),
+        );
+        let prepared = page::prepare_sleep(&tab, &third);
         page::close(&tab);
         page::flush_history();
         let woken: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -3626,6 +3631,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             "a tab opened again before its history could be written keeps its Back list",
             blocked
                 && visited
+                && prepared
                 && page::open(spec(&tab, third.clone(), &woken)).is_some()
                 && wait(15, || landed(&woken, true))
                 && page_behind(&tab).is_some_and(|url| url == format!("{base}/strict")),
@@ -3657,14 +3663,35 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             && wait(10, titled(&slept, "strict"));
         page::load(&tab, &third);
         let visited = first && wait(10, || landed(&slept, true));
+        run.check(
+            "private sleep refuses an address that would skip this list on wake",
+            visited && !page::prepare_sleep(&tab, &format!("{base}/strict")) && page::has(&tab),
+        );
+        let prepared = page::prepare_sleep(&tab, &third);
         page::close(&tab);
         page::flush_history();
         let woken: Seen = Arc::new(Mutex::new(Vec::new()));
         run.check(
             "a private tab that slept keeps its Back list",
             visited
+                && prepared
                 && page::open(private(third.clone(), &woken)).is_some()
                 && wait(15, || landed(&woken, true)),
+        );
+        run.check(
+            "a successful private restoration makes room for the next sleep",
+            page::prepare_sleep(&tab, &third),
+        );
+        page::close(&tab);
+        let replacement = Seen::default();
+        let replaced = page::open(private(format!("{base}/strict"), &replacement)).is_some()
+            && wait(10, titled(&replacement, "strict"));
+        page::load(&tab, &third);
+        run.check(
+            "a different page committed during private wake can sleep again",
+            replaced
+                && wait(10, || landed(&replacement, true))
+                && page::prepare_sleep(&tab, &third),
         );
         page::close(&tab);
         let ordinary = TabId::new("native-ordinary-sleep");

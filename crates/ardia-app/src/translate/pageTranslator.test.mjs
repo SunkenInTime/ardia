@@ -247,10 +247,58 @@ pageTest("the sample is spread over the whole page, so a menu in another languag
   assert.deepEqual([lang, active, parts.length], ["de", false, 5]);
   assert.ok(Math.abs(born - Date.now()) < 60000);
   assert.ok(parts.every((part) => part.length === 500));
-  assert.match(parts[0], /^Weather and travel news/);
+  assert.match(parts[0], /Weather and travel news/);
   for (const part of parts.slice(1)) assert.match(part, /Wetterlage/);
-  assert.match(parts[4], /wechselhaft\. $/);
-}, `<!doctype html><html lang="de"><body>${ENGLISH_MENU}${GERMAN_TEXT}</body></html>`);
+}, `<!doctype html><html lang="de"><body>${ENGLISH_MENU}${GERMAN_TEXT.replaceAll("main", "div")}</body></html>`);
+
+const chars = (text, letter) => text.split(letter).length - 1;
+const CHINESE_PROJECT = (menu, files = 30) => `<!doctype html><html lang="en"><body>${menu}<main>
+<ul>${"<li>src Initial commit</li>".repeat(files)}</ul>
+<article>${"<p>轻量简洁的桌面端插件框架，内置插件。</p>".repeat(50)}</article></main>
+<footer>${"<a>Terms and privacy</a> ".repeat(40)}</footer></body></html>`;
+
+pageTest("a page's main part decides its language, however long the menus around it are (#18839)", async (page) => {
+  const { parts } = await page.call("sample");
+  assert.equal(parts.length, 4);
+  for (const part of parts) assert.doesNotMatch(part, /Weather|Terms/);
+}, CHINESE_PROJECT(`<header hidden>${ENGLISH_MENU.repeat(5)}</header>`));
+
+pageTest("a script that says more in fewer characters gets a fair share of the sample (#18839)", async (page) => {
+  const { parts } = await page.call("sample");
+  const chinese = parts.filter((part) => chars(part, "插") > 10);
+  assert.ok(chinese.length > parts.length / 2, `${chinese.length} of ${parts.length}`);
+}, CHINESE_PROJECT("", 80));
+
+pageTest("a rare Chinese character counts as much as a common one", async (page) => {
+  const { parts } = await page.call("sample");
+  const chinese = parts.filter((part) => chars(part, "𠀀") > 100);
+  assert.ok(chinese.length > parts.length / 2, `${chinese.length} of ${parts.length}`);
+}, `<!doctype html><html><body><p>${"Terms and privacy ".repeat(80)}</p><p>${"𠀀".repeat(600)}</p></body></html>`);
+
+pageTest("half an emoji in a short text never breaks the sample", async (page) => {
+  await page.eval(`document.body.textContent = "Nur ein \\ud83d Satz."; true`);
+  const { parts } = await page.call("sample");
+  assert.deepEqual([parts.length, parts[0].isWellFormed()], [1, true]);
+}, "<!doctype html><html><body></body></html>");
+
+pageTest("a main part that isn't shown, such as a web app's last page, doesn't count", async (page) => {
+  const shown = async () => (await page.call("sample")).parts.join("");
+  assert.doesNotMatch(await shown(), /Weather/);
+  await page.eval("document.querySelectorAll('main')[1].remove(); true");
+  assert.match(await shown(), /插件/, "with none shown, the whole page is read");
+}, `<!doctype html><html lang="en"><body><main hidden>${ENGLISH_MENU}</main><main>${"<p>轻量简洁的桌面端插件框架。</p>".repeat(100)}</main><p>${"插件".repeat(400)}</p></body></html>`);
+
+pageTest("a page without a main part, or with an almost empty one, is sampled whole", async (page) => {
+  assert.equal((await page.call("sample")).parts.length, 5);
+  await page.eval("document.querySelector('main').remove(); true");
+  assert.equal((await page.call("sample")).parts.length, 5);
+}, `<!doctype html><html><body><main><p>Kurz.</p></main>${GERMAN_TEXT.replaceAll("main", "div")}</body></html>`);
+
+pageTest("no text is counted twice, so a page that still has little of it is asked again", async (page) => {
+  const { parts } = await page.call("sample");
+  assert.equal(parts.length, 2);
+  assert.equal(parts.join("").length, 600);
+}, `<!doctype html><html><body><p>${"Kurz ".repeat(120)}</p></body></html>`);
 
 pageTest("a short page is sampled once and an empty one not at all", async (page) => {
   assert.deepEqual((await page.call("sample")).parts, ["Nur ein Satz. "]);
