@@ -1,5 +1,6 @@
 mod autoplay;
 mod pip;
+mod pop_out;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -49,6 +50,7 @@ pub struct MediaState {
     pub pip_close_pauses_video_applied: Option<bool>,
     pub pip_glass_applied: Option<bool>,
     pub(crate) autoplay: autoplay::AutoplayCache,
+    pub(crate) pop_outs: pop_out::PopOuts,
     pip_caption_style: Option<pip::CaptionStyle>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,

@@ -377,6 +377,7 @@ impl AppCoordinator {
         let state = self.shown_state();
         self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
+        self.reconsider_pop_outs();
         if !swiping {
             self.apply_unhurried_settings(&engine);
         }
