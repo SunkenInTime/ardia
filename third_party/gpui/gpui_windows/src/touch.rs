@@ -1,20 +1,19 @@
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use collections::HashMap;
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, TouchEvent,
-    TouchId, TouchPhase, px,
+    GestureTuning, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, TouchEvent, TouchId, TouchPhase,
 };
-
-pub(crate) const HOLD_MILLISECONDS: u32 = 500;
-const HOLD_SLOP: f32 = 10.;
 
 struct Finger {
     touch: TouchId,
     landed: Point<Pixels>,
+    since: Instant,
     at: Point<Pixels>,
+    alone: bool,
     strayed: bool,
-    spent: bool,
 }
 
 impl Finger {
@@ -26,70 +25,11 @@ impl Finger {
             ..Default::default()
         })
     }
-}
 
-#[derive(Default)]
-pub(crate) struct Fingers {
-    down: RefCell<HashMap<u32, Finger>>,
-    begun: Cell<u64>,
-}
-
-impl Fingers {
-    pub(crate) fn lands(&self, pointer: u32, at: Point<Pixels>) -> (PlatformInput, bool) {
-        self.begun.set(self.begun.get() + 1);
-        let finger = Finger {
-            touch: TouchId(self.begun.get()),
-            landed: at,
-            at,
-            strayed: false,
-            spent: false,
-        };
-        let input = finger.input(TouchPhase::Started);
-        let mut down = self.down.borrow_mut();
-        down.insert(pointer, finger);
-        (input, down.len() == 1)
-    }
-
-    pub(crate) fn moves(&self, pointer: u32, at: Point<Pixels>) -> Option<PlatformInput> {
-        let mut down = self.down.borrow_mut();
-        let finger = down.get_mut(&pointer).filter(|finger| !finger.spent)?;
-        if finger.at == at {
-            return None;
-        }
-        finger.at = at;
-        let far = |from: Pixels, to: Pixels| (from - to).abs() > px(HOLD_SLOP);
-        finger.strayed |= far(finger.landed.x, at.x) || far(finger.landed.y, at.y);
-        Some(finger.input(TouchPhase::Moved))
-    }
-
-    pub(crate) fn lifts(&self, pointer: u32, canceled: bool) -> Option<PlatformInput> {
-        let finger = self.down.borrow_mut().remove(&pointer)?;
-        (!finger.spent).then(|| {
-            finger.input(if canceled {
-                TouchPhase::Cancelled
-            } else {
-                TouchPhase::Ended
-            })
-        })
-    }
-
-    pub(crate) fn follows(&self, pointer: u32) -> bool {
-        self.down.borrow().contains_key(&pointer)
-    }
-
-    pub(crate) fn held(&self) -> Option<[PlatformInput; 3]> {
-        let mut down = self.down.borrow_mut();
-        if down.len() != 1 {
-            return None;
-        }
-        let finger = down.values_mut().next()?;
-        if finger.strayed || finger.spent {
-            return None;
-        }
-        finger.spent = true;
-        let position = finger.landed;
-        Some([
-            finger.input(TouchPhase::Cancelled),
+    fn menu_under(&self) -> [PlatformInput; 3] {
+        let position = self.landed;
+        [
+            self.input(TouchPhase::Cancelled),
             PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Right,
                 position,
@@ -103,15 +43,78 @@ impl Fingers {
                 modifiers: Modifiers::default(),
                 click_count: 1,
             }),
-        ])
+        ]
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Fingers {
+    down: RefCell<HashMap<u32, Finger>>,
+    begun: Cell<u64>,
+    tuning: GestureTuning,
+}
+
+impl Fingers {
+    pub(crate) fn lands(&self, pointer: u32, at: Point<Pixels>, now: Instant) -> PlatformInput {
+        self.begun.set(self.begun.get() + 1);
+        let mut down = self.down.borrow_mut();
+        for other in down.values_mut() {
+            other.alone = false;
+        }
+        let finger = Finger {
+            touch: TouchId(self.begun.get()),
+            landed: at,
+            since: now,
+            at,
+            alone: down.is_empty(),
+            strayed: false,
+        };
+        let input = finger.input(TouchPhase::Started);
+        down.insert(pointer, finger);
+        input
+    }
+
+    pub(crate) fn moves(&self, pointer: u32, at: Point<Pixels>) -> Option<PlatformInput> {
+        let mut down = self.down.borrow_mut();
+        let finger = down.get_mut(&pointer).filter(|finger| finger.at != at)?;
+        finger.at = at;
+        finger.strayed |= (at - finger.landed).magnitude() > f64::from(self.tuning.touch_slop);
+        Some(finger.input(TouchPhase::Moved))
+    }
+
+    pub(crate) fn lifts(&self, pointer: u32, now: Instant) -> Vec<PlatformInput> {
+        let Some(finger) = self.down.borrow_mut().remove(&pointer) else {
+            return Vec::new();
+        };
+        let held = finger.alone
+            && !finger.strayed
+            && now.saturating_duration_since(finger.since) >= self.tuning.long_press_duration;
+        if held {
+            finger.menu_under().into()
+        } else {
+            vec![finger.input(TouchPhase::Ended)]
+        }
+    }
+
+    pub(crate) fn lost(&self, pointer: u32) -> Option<PlatformInput> {
+        let finger = self.down.borrow_mut().remove(&pointer)?;
+        Some(finger.input(TouchPhase::Cancelled))
+    }
+
+    pub(crate) fn follows(&self, pointer: u32) -> bool {
+        self.down.borrow().contains_key(&pointer)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui::point;
+    use std::time::Duration;
+
+    use gpui::{point, px};
 
     use super::*;
+
+    const HELD: Duration = Duration::from_millis(500);
 
     fn at(x: f32, y: f32) -> Point<Pixels> {
         point(px(x), px(y))
@@ -124,14 +127,26 @@ mod tests {
         }
     }
 
+    fn opens_a_menu(inputs: &[PlatformInput], under: Point<Pixels>) -> bool {
+        matches!(
+            inputs,
+            [
+                PlatformInput::Touch(touch),
+                PlatformInput::MouseDown(down),
+                PlatformInput::MouseUp(up),
+            ] if touch.phase == TouchPhase::Cancelled
+                && down.button == MouseButton::Right
+                && up.button == MouseButton::Right
+                && down.position == under
+        )
+    }
+
     #[test]
     fn a_finger_is_followed_from_landing_to_lifting_and_its_number_never_comes_back() {
-        let fingers = Fingers::default();
-        assert_eq!(fingers.moves(7, at(1., 1.)).map(|_| ()), None);
-        let (started, alone) = fingers.lands(7, at(1., 1.));
-        assert!(alone);
+        let (fingers, now) = (Fingers::default(), Instant::now());
+        assert!(fingers.moves(7, at(1., 1.)).is_none());
         assert_eq!(
-            phase(Some(started)),
+            phase(Some(fingers.lands(7, at(1., 1.), now))),
             Some((1, TouchPhase::Started, at(1., 1.)))
         );
         assert_eq!(phase(fingers.moves(7, at(1., 1.))), None);
@@ -139,46 +154,40 @@ mod tests {
             phase(fingers.moves(7, at(1., 40.))),
             Some((1, TouchPhase::Moved, at(1., 40.)))
         );
-        assert!(!fingers.lands(8, at(9., 9.)).1, "a second finger");
+        fingers.lands(8, at(9., 9.), now);
         assert_eq!(
-            phase(fingers.lifts(7, false)),
+            phase(fingers.lifts(7, now + HELD).pop()),
             Some((1, TouchPhase::Ended, at(1., 40.)))
         );
         assert_eq!(
-            phase(fingers.lifts(8, true)),
+            phase(fingers.lost(8)),
             Some((2, TouchPhase::Cancelled, at(9., 9.)))
         );
-        assert_eq!(phase(Some(fingers.lands(7, at(0., 0.)).0)).unwrap().0, 3);
+        assert!(!fingers.follows(8) && fingers.lifts(8, now).is_empty());
+        assert_eq!(phase(Some(fingers.lands(7, at(0., 0.), now))).unwrap().0, 3);
     }
 
     #[test]
-    fn only_a_lone_finger_that_stays_put_opens_a_menu_and_then_does_nothing_more() {
-        let fingers = Fingers::default();
-        fingers.lands(1, at(50., 50.));
-        fingers.moves(1, at(54., 47.));
-        let [cancelled, down, up] = fingers.held().expect("a hold");
-        assert_eq!(phase(Some(cancelled)).unwrap().1, TouchPhase::Cancelled);
-        assert!(matches!(
-            (down, up),
-            (PlatformInput::MouseDown(down), PlatformInput::MouseUp(up))
-                if down.button == MouseButton::Right
-                    && up.button == MouseButton::Right
-                    && down.position == at(50., 50.)
-        ));
-        assert!(fingers.held().is_none());
-        assert!(fingers.moves(1, at(90., 90.)).is_none());
-        assert!(fingers.follows(1));
-        assert!(fingers.lifts(1, false).is_none());
-        assert!(!fingers.follows(1));
-
-        fingers.lands(2, at(50., 50.));
-        fingers.moves(2, at(50., 70.));
-        fingers.moves(2, at(50., 50.));
-        assert!(fingers.held().is_none(), "a scroll that came back");
-        fingers.lifts(2, false);
-
-        fingers.lands(3, at(0., 0.));
-        fingers.lands(4, at(5., 5.));
-        assert!(fingers.held().is_none(), "two fingers");
+    fn only_a_lone_finger_that_rested_in_place_opens_a_menu_when_it_lifts() {
+        let (fingers, now) = (Fingers::default(), Instant::now());
+        let landed = at(50., 50.);
+        for (moved, rested, opens) in [
+            (at(54., 47.), HELD, true),
+            (at(54., 47.), HELD - Duration::from_millis(1), false),
+            (at(50., 59.), HELD, false),
+            (at(56., 56.), HELD, false),
+        ] {
+            fingers.lands(1, landed, now);
+            fingers.moves(1, moved);
+            fingers.moves(1, landed);
+            let lifted = fingers.lifts(1, now + rested);
+            assert_eq!(opens_a_menu(&lifted, landed), opens, "{moved:?} {rested:?}");
+            assert_eq!(lifted.len(), if opens { 3 } else { 1 });
+        }
+        fingers.lands(1, landed, now);
+        fingers.lands(2, at(5., 5.), now);
+        for finger in [1, 2] {
+            assert_eq!(fingers.lifts(finger, now + HELD).len(), 1, "two fingers");
+        }
     }
 }

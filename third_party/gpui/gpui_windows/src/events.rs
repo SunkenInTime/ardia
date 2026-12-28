@@ -33,7 +33,6 @@ pub(crate) const WM_GPUI_ATTACHED_QUIT: u32 = WM_USER + 12;
 pub(crate) const WM_GPUI_PAGE_POINTER: u32 = WM_USER + 13;
 
 pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
-const TOUCH_HOLD_TIMER_ID: usize = 2;
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -195,7 +194,7 @@ impl WindowsWindowInner {
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
                 self.handle_finger_msg(handle, msg, wparam, lparam)
             }
-            WM_POINTERCAPTURECHANGED => self.handle_finger_lost_msg(handle, wparam),
+            WM_POINTERCAPTURECHANGED => self.handle_finger_lost_msg(wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
             WM_GPUI_PAGE_POINTER => self.handle_page_pointer(wparam),
@@ -358,12 +357,6 @@ impl WindowsWindowInner {
                 WindowsDispatcher::execute_runnable(runnable);
             }
             self.handle_paint_msg(handle)
-        } else if wparam.0 == TOUCH_HOLD_TIMER_ID {
-            unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).log_err() };
-            for input in self.fingers.held().into_iter().flatten() {
-                self.dispatch_input(input);
-            }
-            Some(0)
         } else {
             None
         }
@@ -391,45 +384,23 @@ impl WindowsWindowInner {
         };
         unsafe { ScreenToClient(handle, &mut at).ok().log_err() };
         let at = logical_point(at.x as f32, at.y as f32, self.state.scale_factor.get());
-        let input = match message {
-            WM_POINTERDOWN => {
-                let (input, alone) = self.fingers.lands(pointer, at);
-                unsafe {
-                    if alone {
-                        SetTimer(
-                            Some(handle),
-                            TOUCH_HOLD_TIMER_ID,
-                            crate::touch::HOLD_MILLISECONDS,
-                            None,
-                        );
-                    } else {
-                        KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok();
-                    }
-                }
-                Some(input)
-            }
-            WM_POINTERUPDATE => self.fingers.moves(pointer, at),
-            _ => {
-                unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok() };
-                let canceled = wparam.hiword() as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
-                self.fingers.lifts(pointer, canceled)
-            }
+        let now = std::time::Instant::now();
+        let canceled = wparam.hiword() as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
+        let inputs = match message {
+            WM_POINTERDOWN => vec![self.fingers.lands(pointer, at, now)],
+            WM_POINTERUPDATE => self.fingers.moves(pointer, at).into_iter().collect(),
+            _ if canceled => self.fingers.lost(pointer).into_iter().collect(),
+            _ => self.fingers.lifts(pointer, now),
         };
-        if let Some(input) = input {
+        for input in inputs {
             self.dispatch_input(input);
         }
         Some(0)
     }
 
-    fn handle_finger_lost_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
-        let pointer = wparam.loword() as u32;
-        if !self.fingers.follows(pointer) {
-            return None;
-        }
-        unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok() };
-        if let Some(input) = self.fingers.lifts(pointer, true) {
-            self.dispatch_input(input);
-        }
+    fn handle_finger_lost_msg(&self, wparam: WPARAM) -> Option<isize> {
+        let input = self.fingers.lost(wparam.loword() as u32)?;
+        self.dispatch_input(input);
         Some(0)
     }
 
