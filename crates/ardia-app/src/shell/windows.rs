@@ -86,7 +86,9 @@ impl Shell {
             if wanted == shown {
                 continue;
             }
-            gpui_platform::windows_set_taskbar_progress(hwnd, wanted);
+            if !gpui_platform::windows_set_taskbar_progress(hwnd, wanted) {
+                continue;
+            }
             if wanted == WindowsTaskbarProgress::Hidden {
                 taskbar.shown.remove(window);
             } else {
