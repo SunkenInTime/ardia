@@ -136,10 +136,12 @@ impl Mirrors {
             self.drop_page(key);
         }
         if let Some(mirror) = self.pages.get_mut(&key) {
-            if mirror.placed != placed {
+            if mirror.placed != placed && show(mirror.thumbnail, placed) {
                 mirror.placed = placed;
-                show(mirror.thumbnail, placed);
             }
+            return;
+        }
+        if self.hook == 0 {
             return;
         }
         let mut thumbnail = 0;
