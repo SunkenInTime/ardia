@@ -16,8 +16,8 @@ fn reopen_after_windows_restarts() {
     }
 }
 
-fn installed_instance(background: bool) -> bool {
-    !background && !crate::system_probe::is_login_item_isolated()
+fn installed_instance(config: &crate::CoordinatorConfig) -> bool {
+    !config.background && !config.scratch && !crate::system_probe::is_login_item_isolated()
 }
 
 impl ShellBackend for Shell {
@@ -39,7 +39,7 @@ impl ShellBackend for Shell {
     }
 
     fn install_controls(_: &mut App, _: ShellMode, coordinator: &Arc<AppCoordinator>) {
-        if installed_instance(coordinator.config().background) {
+        if installed_instance(coordinator.config()) {
             reopen_after_windows_restarts();
         }
     }
