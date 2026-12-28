@@ -1209,7 +1209,7 @@ const extractFirstJsonObjectAfter = (text, startIdx) => {
 
 const extractRustSendVerb = (body, label) => {
   const m = body.match(
-    /\bself\.(?:now|sync|fire|later_answer)\s*\(\s*"([^"]+)"|\bself\.transport\.host_call\s*\(\s*"([^"]+)"/,
+    /\bself\.(?:now|sync|fire|later)\s*\(\s*"([^"]+)"|\bself\.transport\.host_call\s*\(\s*"([^"]+)"/,
   );
   assert.ok(m, `cannot derive desktop verb from Rust send site in ${label}`);
   return m[1] ?? m[2];

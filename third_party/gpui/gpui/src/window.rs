@@ -74,6 +74,9 @@ mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
 mod drag_frame_tests;
+pub(crate) mod drop_answer;
+#[cfg(test)]
+mod drop_answer_tests;
 #[allow(missing_docs, clippy::missing_safety_doc)]
 mod external_surface;
 mod frame_shown;
@@ -91,8 +94,9 @@ mod visual_effect;
 pub use a11y::A11ySubtreeBuilder;
 pub use control_click::ControlClick;
 pub use external_surface::{
-    DmaBufPlane, ExternalSurface, ExternalSurfaceFrame, ExternalSurfaceHandle, ExternalSurfaceSlot,
-    ExternalSurfaceView, PlatformExternalSurface,
+    DmaBufPlane, ExternalSurface, ExternalSurfaceBackoff, ExternalSurfaceFrame,
+    ExternalSurfaceHandle, ExternalSurfaceSlot, ExternalSurfaceView, PlatformExternalSurface,
+    UnsupportedExternalSurface,
 };
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
@@ -2757,6 +2761,7 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
     focus_lost_path: SmallVec<[FocusId; 8]>,
     pub(crate) default_prevented: bool,
+    pub(crate) drop_answer: Option<bool>,
     pub(crate) mouse_position: Point<Pixels>,
     pub(crate) mouse_hit_test: HitTest,
     pointer_exited: bool,
@@ -4174,6 +4179,7 @@ impl Window {
             focus_lost_listeners: SingleSubscriberSet::new(),
             focus_lost_path: SmallVec::new(),
             default_prevented: true,
+            drop_answer: None,
             mouse_position,
             mouse_hit_test: HitTest::default(),
             pointer_exited: false,
@@ -10765,6 +10771,9 @@ impl Window {
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
 
+        let drop_moment = drop_answer::DropMoment::of(&event);
+        self.drop_answer = None;
+
         let replayed_drag = self.pointer_exited && self.replays_last_drag(&event);
         self.note_drag_move(&event);
 
@@ -10916,6 +10925,7 @@ impl Window {
         crate::fast::dependencies::AmbientInput::stamp_changes(ambient, self, cx);
         crate::fast::layers::input::before_dispatch(self, cx, &event);
 
+        let own_drag = drop_moment.is_some() && self.carries_own_drag(cx);
         let native_target = crate::fast::composition::event_target(self, &event);
         if native_target.is_some()
             && matches!(
@@ -10973,8 +10983,16 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.end_input(caused_invalidation);
 
+        if drop_moment == Some(drop_answer::DropMoment::Over) && !own_drag {
+            self.ask_for_drop(cx);
+        }
+        let propagate = match drop_moment {
+            Some(_) => !own_drag && self.drop_answer != Some(true),
+            None => cx.propagate_event,
+        };
+
         DispatchEventResult {
-            propagate: cx.propagate_event,
+            propagate,
             default_prevented: self.default_prevented,
             invalidated: caused_invalidation,
         }

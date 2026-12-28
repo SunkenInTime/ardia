@@ -158,10 +158,26 @@ class DownloadItem {
 
 }
 
+namespace blink::scheduler {
+enum class WebSchedulerTrackedFeature {
+  kWebSocket, kWebSocketSticky, kWebTransport, kWebTransportSticky,
+  kWebRTC, kWebRTCSticky, kOutstandingNetworkRequestDirectSocket,
+};
+}
+
 namespace content {
 
 class RenderFrameHost {
  public:
+  using Feature = blink::scheduler::WebSchedulerTrackedFeature;
+  struct Features {
+    std::vector<Feature> values;
+    bool Has(Feature feature) const {
+      return std::ranges::find(values, feature) != values.end();
+    }
+  };
+  Features features;
+  const Features& GetBackForwardCacheDisablingFeatures() const { return features; }
   bool live = true;
   bool before_unload = false;
   std::vector<RenderFrameHost*> children;
@@ -178,6 +194,8 @@ class RenderFrameHost {
     }
   }
 };
+
+using RenderFrameHostImpl = RenderFrameHost;
 
 template <typename T>
 class DocumentUserData {
@@ -308,24 +326,16 @@ class FrameNode {
 class PageNode {
  public:
   bool uses_web_rtc = false;
+  bool web_lock = false;
+  bool indexed_db_lock = false;
+  bool IsHoldingWebLock() const { return web_lock; }
+  bool IsHoldingBlockingIndexedDBLock() const { return indexed_db_lock; }
   content::WebContents* contents = nullptr;
   std::vector<const FrameNode*> main_frames;
 
   bool UsesWebRTC() const { return uses_web_rtc; }
   base::WeakPtr<content::WebContents> GetWebContents() const { return base::WeakPtr<content::WebContents>(contents); }
   const std::vector<const FrameNode*>& GetMainFrameNodes() const { return main_frames; }
-};
-
-class PerformanceManager {
- public:
-  static inline bool available = true;
-  static inline content::WebContents* contents = nullptr;
-  static inline PageNode* page = nullptr;
-
-  static bool IsAvailable() { return available; }
-  static base::WeakPtr<PageNode> GetPrimaryPageNodeForWebContents(content::WebContents* value) {
-    return base::WeakPtr<PageNode>(value == contents ? page : nullptr);
-  }
 };
 
 }

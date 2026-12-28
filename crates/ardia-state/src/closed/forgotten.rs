@@ -51,6 +51,21 @@ pub(super) fn moved(indexes: &[usize], kept: &[usize]) -> Vec<usize> {
         .collect()
 }
 
+pub fn forget_deleted_pages(
+    state: &mut BrowserState,
+    profile: &ProfileId,
+    urls: &[String],
+    open_tabs_sync: &dyn Fn(&ProfileId) -> bool,
+) -> bool {
+    if urls.is_empty() {
+        return false;
+    }
+    let closed = forget_removed_pages(state, profile, Removed::Pages(urls), open_tabs_sync);
+    let redirects =
+        state.edit_typed_redirects(profile, |list, engine| list.remove_urls(engine, urls));
+    closed || redirects
+}
+
 pub fn forget_removed_pages(
     state: &mut BrowserState,
     profile: &ProfileId,

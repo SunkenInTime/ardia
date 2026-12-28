@@ -589,7 +589,7 @@ pub fn action_tile(
     id: &'static str,
     icon: &'static str,
     label: &'static str,
-    active: bool,
+    on: Option<bool>,
     on_click: Click,
 ) -> AnyElement {
     div()
@@ -598,7 +598,7 @@ pub fn action_tile(
         .child(
             ActionTile::new(id, label, c.p)
                 .outlined()
-                .selected(active)
+                .when_some(on, |tile, on| tile.selected(on))
                 .symbol(Arc::clone(c.host), icon)
                 .on_click(move |event, window, cx| on_click(event, window, cx)),
         )

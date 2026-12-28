@@ -4373,3 +4373,239 @@ fn a_page_that_leaves_ardias_windows_leaves_the_sidebar_and_one_that_moves_betwe
     }
     assert!(outcomes.iter().all(|count| *count > 5), "{outcomes:?}");
 }
+
+fn offers(h: &Harness, window: &WindowId) -> Vec<Option<(String, String)>> {
+    let engine_window = h.app.engine_window(window).unwrap();
+    h.calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::OfferPage(to, page) if to == engine_window => Some(page),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_window_offers_its_active_page_to_other_devices_until_it_leaves_the_web() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let first = h.open(&window, "https://one.example/");
+    let engine_tab = h.live(&first);
+    let page = |url: &str, title: &str| Some((url.to_owned(), title.to_owned()));
+
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://reader:hunter2@one.example/read".into(),
+    });
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "One".into(),
+    });
+    h.pump();
+    assert_eq!(
+        offers(&h, &window).last(),
+        Some(&page("https://one.example/read", "One")),
+        "a page that navigates by itself is offered under its new address, without the sign-in in it"
+    );
+
+    let settled = offers(&h, &window).len();
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    assert_eq!(
+        offers(&h, &window).len(),
+        settled,
+        "an unchanged page is offered once"
+    );
+
+    h.open(&window, "https://two.example/");
+    assert_eq!(
+        offers(&h, &window).last().unwrap().as_ref().unwrap().0,
+        "https://two.example/"
+    );
+    h.activate(&first);
+    assert_eq!(
+        offers(&h, &window).last(),
+        Some(&page("https://one.example/read", "One"))
+    );
+    h.open(&window, "ardia://settings");
+    assert_eq!(offers(&h, &window).last(), Some(&None));
+}
+
+#[test]
+fn a_window_offers_its_peek_to_other_devices_until_it_closes() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let source = h.open(&window, "https://source.example/");
+    let original = offers(&h, &window).pop().flatten().unwrap();
+    let peek = h
+        .app
+        .dispatch_action(Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peek.example/".into(),
+            source: Some(source.clone()),
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    h.pump();
+    assert_eq!(h.active(&window), source);
+    assert_eq!(
+        offers(&h, &window).last().unwrap().as_ref().unwrap().0,
+        "https://peek.example/"
+    );
+
+    let page = h.live(&peek);
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: page,
+        url: "https://reader:secret@peek.example/article".into(),
+    });
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: page,
+        title: "Article".into(),
+    });
+    h.pump();
+    assert_eq!(
+        offers(&h, &window).pop().flatten(),
+        Some(("https://peek.example/article".into(), "Article".into()))
+    );
+
+    h.app
+        .dispatch_action(Action::ClosePeek {
+            window: window.clone(),
+        })
+        .unwrap();
+    h.pump();
+    assert_eq!(offers(&h, &window).pop().flatten(), Some(original));
+}
+
+#[test]
+fn returning_after_a_failed_update_offers_the_page_to_other_devices_again() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let first = h.open(&window, "https://one.example/");
+    let original = offers(&h, &window).pop().flatten().unwrap();
+    h.engine
+        .set_page_offer_error(Some(ardia_engine::EngineError::failed("offer refused")));
+    h.open(&window, "https://two.example/");
+    assert_eq!(
+        offers(&h, &window).last().unwrap().as_ref().unwrap().0,
+        "https://two.example/"
+    );
+
+    h.engine.set_page_offer_error(None);
+    h.engine.take_calls();
+    h.activate(&first);
+    assert_eq!(offers(&h, &window), [Some(original)]);
+}
+
+#[test]
+fn a_private_window_never_offers_its_page_to_other_devices() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let (h, private, engine_tab) = private_harness();
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://secret.example/".into(),
+    });
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Secret".into(),
+    });
+    h.pump();
+    assert!(h.has_tab("https://secret.example/"));
+    assert_eq!(offers(&h, &private), [None]);
+}
+
+#[test]
+fn a_pinned_tab_waiting_for_saved_history_is_not_offered_to_other_devices() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let url = "https://pin.example/";
+    let setup = Harness::new();
+    let window = setup.window();
+    let tab = setup.open(&window, url);
+    setup.pin(&tab, TabPin::TILE);
+    let session = crate::chaos_support::session_round_trip(&setup.state());
+    drop(setup);
+    let store = BrowserStore::in_memory(
+        BrowserState::from_session(session, 1_795_000_001_000),
+        IdGen::with_launch("reloaded"),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let file = ardia_app::saved_history::history_file(&dir.path().join("Default"), &tab);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let saved = json!({
+        "version": 1,
+        "state": json!(["https://before.example/", url]).to_string(),
+        "url": url,
+        "generation": "g",
+    });
+    std::fs::write(file, saved.to_string()).unwrap();
+    let h = Harness::build(Arc::new(store), |engine| {
+        engine.set_profile_root(dir.path().to_string_lossy());
+        engine.set_service_handler("ac_tab_history_generation", |_, _| {
+            Ok(json!({ "generation": "g" }))
+        });
+        engine.gate().hold_services(&["ac_tab_history_generation"]);
+    });
+    assert_eq!(h.active(&window), tab);
+    assert_eq!(h.engine.gate().held().len(), 1);
+    h.app.post(|_| {});
+    h.pump();
+    assert_eq!(h.app.engine_tab(&tab), None);
+    assert_eq!(offers(&h, &window), [None]);
+
+    h.engine.gate().stop_holding();
+    assert_eq!(h.engine.gate().release_all(), 1);
+    h.app.poll_parked();
+    h.pump();
+    assert_eq!(h.engine.navigation_entries(h.live(&tab)).unwrap().len(), 2);
+    assert_eq!(offers(&h, &window).last().unwrap().as_ref().unwrap().0, url);
+}
+
+#[test]
+fn a_pinned_tab_on_its_initial_blank_document_is_not_offered_to_other_devices() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://pin.example/");
+    let engine_tab = h.live(&tab);
+    h.app
+        .dispatch_action(Action::SetPin {
+            tab: tab.clone(),
+            pin: Some(TabPin::TILE),
+        })
+        .unwrap();
+    h.pump();
+
+    h.engine.set_awaiting_first_document(engine_tab, true);
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "about:blank".into(),
+    });
+    h.pump();
+    assert_eq!(
+        h.state().tab(tab.as_str()).unwrap().url,
+        "https://pin.example/",
+        "the pin keeps its saved home address while the native tab is on its initial blank document"
+    );
+    assert_eq!(
+        offers(&h, &window).last(),
+        Some(&None),
+        "a pinned tab's saved home address is not offered while the native tab is still on its initial blank document"
+    );
+
+    h.engine.set_awaiting_first_document(engine_tab, false);
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump();
+    assert_eq!(
+        offers(&h, &window).last().unwrap().as_ref().unwrap().0,
+        "https://pin.example/",
+        "once the pinned tab commits its document, Handoff offers it"
+    );
+}

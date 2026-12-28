@@ -375,7 +375,7 @@ impl AppCoordinator {
     fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
         self.bridge.lock().lifecycle.menu_sleeps.note(
             &tabs,
-            ardia_state::store::now_ms(),
+            crate::tab_lifecycle::lifecycle_now(),
             crate::counted::token(),
         );
         self.dispatch(Action::SleepTabs { tabs });

@@ -16,6 +16,10 @@ pub fn on_tab(_: &TabId) -> bool {
     true
 }
 
+pub fn app_hidden() -> bool {
+    false
+}
+
 pub fn full_screen_changed() {}
 
 pub fn window_seen(_: ardia_engine::NativeWindowHandle) -> Option<bool> {

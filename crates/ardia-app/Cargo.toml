@@ -30,6 +30,7 @@ ardia-ui.workspace = true
 ardia-telemetry.workspace = true
 ardia-profile.workspace = true
 ardia-shell.workspace = true
+ardia-shell-migration.workspace = true
 ardia-import-core.workspace = true
 ardia-import-readers.workspace = true
 ardia-fs.workspace = true

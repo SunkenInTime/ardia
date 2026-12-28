@@ -1506,8 +1506,8 @@ impl AppCoordinator {
                     && let Some(window) = self.window_of(&tab)
                     && !extension.is_empty()
                 {
-                    self.close_popup(&window);
-                    self.open_extension_popup(&window, &tab, &extension, None);
+                    let request = popup.get("request").and_then(serde_json::Value::as_i64);
+                    self.open_extension_popup(&window, &tab, &extension, None, request);
                 }
             }
             EngineEvent::NotificationRefused { tab, frame_id, id } => {
@@ -2046,6 +2046,13 @@ impl AppCoordinator {
         if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
             return;
         }
+        let (opener, disposition, by_page) = if !window_private
+            && self.cli_blank_insert(&*engine, &state_window, &info, opener, disposition)
+        {
+            (None, "background_tab", false)
+        } else {
+            (opener, disposition, by_page)
+        };
         let disposition = if opener.is_some() {
             behind_if_blocked(disposition, &info.url)
         } else {
@@ -3207,6 +3214,7 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        self.forget_lost_popups(engine.as_ref());
         let open = engine.open_prompts_stamped();
         let still_asked: HashSet<String> = open
             .iter()

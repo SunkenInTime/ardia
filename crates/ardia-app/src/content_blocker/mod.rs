@@ -112,8 +112,10 @@ impl BlockerBook {
         Arc::clone(self.locks.entry(profile).or_default())
     }
 
-    fn keys(&mut self) -> Arc<PickerKeys> {
-        Arc::clone(self.keys.get_or_insert_with(|| Arc::new(PickerKeys::new())))
+    fn keys(&mut self) -> Option<Arc<PickerKeys>> {
+        let made = || PickerKeys::new().map(Arc::new);
+        self.keys = self.keys.take().or_else(made);
+        self.keys.clone()
     }
 
     pub fn session_filters(&self, profile: &ProfileId) -> &[String] {
@@ -1451,7 +1453,7 @@ impl AppCoordinator {
         op: PickerOp,
         args: &[Value],
     ) -> Option<futures::future::LocalBoxFuture<'static, Option<Value>>> {
-        let keys = self.bridge.lock().blocker.keys();
+        let keys = self.bridge.lock().blocker.keys()?;
         let engine_tab = self.engine_tab(tab)?;
         self.engine()?;
         Some(self.evaluate_engine_tab(engine_tab, &scripts::picker_call(&keys, op, args), None))

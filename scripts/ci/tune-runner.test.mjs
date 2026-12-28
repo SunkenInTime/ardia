@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -292,7 +293,7 @@ test("Linux setup joins apt after Node setup and propagates package failures bef
       const output = join(dir, "output");
       writeFileSync(output, "");
       const env = { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, PACKAGES: "clang curl", INSTALL_NODE: installNode, APT_RC: String(rc) };
-      const run = (script) => spawnSync("bash", ["-c", script], { cwd: dir, env, encoding: "utf8", timeout: 10000 });
+      const run = (script) => spawnSync("bash", ["-c", script], { cwd: dir, env, encoding: "utf8", timeout: STUCK });
       let result = run(steps[start].run);
       if (installNode === "true") {
         assert.equal(result.status, 0, result.stderr);

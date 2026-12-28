@@ -29,6 +29,8 @@ Exit 0: every step applies strictly. 1: a step doesn't. 2: the base is missing, 
 """
 
 import argparse
+import base64
+import collections
 import contextlib
 import functools
 import hashlib
@@ -60,6 +62,10 @@ FETCH_BACKOFF_BASE = 2.0
 FETCH_BACKOFF_CAP = 60.0
 FETCH_RETRY_CODES = {408, 429}
 SLEEP = time.sleep
+
+
+REGULAR = (0o100644, 0o100755)
+TaggedSource = collections.namedtuple("TaggedSource", "mode blob repository origin path")
 
 
 class Result:
@@ -347,7 +353,7 @@ def download(url, asset, sink, limit, sleep=None):
             return
         except (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError) as error:
             if attempt == FETCH_ATTEMPTS - 1 or not is_retryable_fetch_error(error):
-                raise series_base.Problem(f"couldn't download {url}: {error}")
+                raise series_base.Problem(f"couldn't download {url}: {error}") from error
             delay = fetch_retry_delay(error, attempt)
             print(f"series-zero-fuzz: retry {attempt + 1}/{FETCH_ATTEMPTS - 1} for {asset} after {error} (sleep {delay:.1f}s)", file=sys.stderr)
             wait(delay)
@@ -432,21 +438,38 @@ def tarball_for(tarballs, platform):
 
 def directory_blobs(listing, url):
     try:
-        entries = json.loads(listing.removeprefix(b")]}'\n"))["entries"]
-        return {entry["name"]: (entry["mode"], entry["id"]) for entry in entries if entry["type"] == "blob"}
+        document = json.loads(listing.removeprefix(b")]}'\n"))
+        if "entries" not in document and document["path"] and ("id" in document or "url" in document):
+            return {}
+        entries = document["entries"]
+        return {entry["name"]: (entry["mode"], entry["id"]) for entry in entries if entry["type"] in ("blob", "commit")}
     except (ValueError, TypeError, KeyError) as error:
         raise series_base.Problem(f"invalid Chromium directory at {url}: {error}") from error
 
 
 @functools.lru_cache(maxsize=None)
 def tag_directory(version, directory, cache):
+    return listed_directory(packer.CHROMIUM_REMOTE, f"refs/tags/{version}", directory, f"chromium-{version}", cache)
+
+
+@functools.lru_cache(maxsize=None)
+def checkout_directory(repository, revision, directory, cache):
+    return listed_directory(repository, revision, directory, f"checkout-{revision}", cache)
+
+
+def listed_directory(repository, revision, directory, asset, cache):
     folder = urllib.parse.quote(directory + "/" if directory else "")
-    url = f"{packer.CHROMIUM_REMOTE}/+/refs/tags/{version}/{folder}?format=JSON"
-    kept = pathlib.Path(cache, f"chromium-{version}-{hashlib.sha256(directory.encode()).hexdigest()}.json")
+    url = f"{repository}/+/{revision}/{folder}?format=JSON"
+    kept = pathlib.Path(cache, f"{asset}-{hashlib.sha256(directory.encode()).hexdigest()}.json")
     with contextlib.suppress(OSError, series_base.Problem):
         return directory_blobs(kept.read_bytes(), url)
     data = io.BytesIO()
-    download(url, directory, data, series_base.MAX_MANIFEST_BYTES)
+    try:
+        download(url, directory, data, series_base.MAX_MANIFEST_BYTES)
+    except series_base.Problem as problem:
+        if getattr(problem.__cause__, "code", None) == 404:
+            return {}
+        raise
     blobs = directory_blobs(data.getvalue(), url)
     store(kept, data.getvalue())
     return blobs
@@ -464,7 +487,55 @@ def store(path, data):
         raise series_base.Problem(f"couldn't cache {path.name}: {error}") from error
 
 
-def stage_extensions(row, manifest, scratch, cache, table=series_base.TABLE.with_name("series-extensions.tsv")):
+def checkout_blob(repository, revision, path, blob, cache):
+    def intact(data):
+        return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == blob
+
+    kept = pathlib.Path(cache, f"checkout-blob-{blob}")
+    with contextlib.suppress(OSError):
+        if intact(kept.read_bytes()):
+            return kept
+    encoded = io.BytesIO()
+    download(f"{repository}/+/{revision}/{urllib.parse.quote(path)}?format=TEXT", path, encoded,
+             series_base.MAX_MEMBER_BYTES // 3 * 4 + 4)
+    try:
+        data = base64.b64decode(encoded.getvalue(), validate=True)
+    except ValueError as error:
+        raise series_base.Problem(f"{path} from {repository} isn't base64: {error}") from error
+    if not intact(data):
+        raise series_base.Problem(f"{path} from {repository} isn't the file {revision} tracks")
+    store(kept, data)
+    return kept
+
+
+def tag_checkouts(version, cache):
+    root = tag_directory(version, "", cache)
+    if ".gitmodules" not in root:
+        return {}
+    listed = checkout_blob(packer.CHROMIUM_REMOTE, f"refs/tags/{version}", ".gitmodules", root[".gitmodules"][1], cache)
+    return packer.dep_checkouts(listed.read_text())
+
+
+def tagged_source(version, path, cache):
+    checkouts = tag_checkouts(version, cache)
+    checkout = packer.checkout_holding(path, checkouts)
+    if checkout is None:
+        directory, name = os.path.split(path)
+        entry = tag_directory(version, directory, cache).get(name)
+        return TaggedSource(*entry, None, None, path) if entry and entry[0] in REGULAR else None
+    parent, link = os.path.split(checkout)
+    mode, revision = tag_directory(version, parent, cache).get(link, (None, None))
+    if mode != int(packer.GITLINK, 8):
+        return None
+    inside = path[len(checkout) + 1:]
+    directory, name = os.path.split(inside)
+    entry = checkout_directory(checkouts[checkout], revision, directory, cache).get(name)
+    if not entry or entry[0] not in REGULAR:
+        return None
+    return TaggedSource(*entry, checkouts[checkout], f"{checkout} {revision}", inside)
+
+
+def stage_extensions(row, manifest, scratch, cache, table=series_base.EXTENSIONS):
     if not table.exists():
         return
     selected = {}
@@ -490,28 +561,40 @@ def stage_extensions(row, manifest, scratch, cache, table=series_base.TABLE.with
     blocked = packer.step3_blockers(selected, checkouts, manifest["absent"])
     if blocked:
         raise series_base.Problem(packer.REPACK + "\n  ".join(blocked.values()))
+    pristine, origins = {}, {}
     for path, (mode, digest) in selected.items():
-        directory, name = os.path.split(path)
-        entry = tag_directory(manifest["chromium"], directory, cache).get(name)
-        if not entry or entry[0] != 0o100000 | int(mode, 8):
+        tagged = tagged_source(manifest["chromium"], path, cache)
+        if not tagged or tagged.mode != 0o100000 | int(mode, 8):
             raise series_base.Problem(f"{path} is not a regular file with mode {mode} at Chromium's tag")
-        url = f"https://raw.githubusercontent.com/chromium/chromium/{pinned}/{urllib.parse.quote(path)}"
-        source = fetch_pinned(url, f"chromium-{digest}", digest, cache)
-        blob = subprocess.run(["git", "hash-object", "--no-filters", source], capture_output=True, text=True)
-        if blob.returncode or blob.stdout.strip() != entry[1]:
+        try:
+            if tagged.repository:
+                source = checkout_blob(tagged.repository, tagged.origin.split()[1], tagged.path, tagged.blob, cache)
+            else:
+                url = f"https://raw.githubusercontent.com/chromium/chromium/{pinned}/{urllib.parse.quote(path)}"
+                source = fetch_pinned(url, f"chromium-{digest}", digest, cache)
+            data = pathlib.Path(source).read_bytes()
+        except OSError as error:
+            raise series_base.Problem(f"couldn't read {path} from the cache: {error}") from error
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise series_base.Problem(f"{path} doesn't have the sha256 {table.name} pins")
+        blob = subprocess.run(["git", "hash-object", "--no-filters", "--stdin"], input=data, capture_output=True)
+        if blob.returncode or blob.stdout.decode().strip() != tagged.blob:
             raise series_base.Problem(f"{path} does not match Chromium's blob at the tag")
+        pristine[path], origins[path] = (data, int(mode, 8)), tagged.origin or f"chromium {pinned}"
+    for path, (data, mode) in packer.domain_substituted(checkouts[0], pristine).items():
         target = pathlib.Path(scratch, path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("xb") as out, open(source, "rb") as data:
-                copy_capped(data, out, series_base.MAX_MEMBER_BYTES)
-            if series_base.sha256_file(target) != digest:
-                raise series_base.Problem(f"{path} changed while staging the pinned extension")
-            target.chmod(int(mode, 8))
+            with target.open("xb") as out:
+                out.write(data)
+            target.chmod(mode)
         except OSError as error:
             raise series_base.Problem(f"couldn't stage {path}: {error}") from error
-        manifest["files"][path] = {"sha256": digest, "mode": mode}
-        manifest.setdefault("extensions", []).append({"path": path, "sha256": digest, "origin": f"chromium {pinned}"})
+        original = pristine[path][0]
+        added = packer.extension_entry(path, data, origins[path], manifest["helium_chromium"],
+                                       {path: original} if data != original else {})
+        manifest["files"][path] = {"sha256": added["sha256"], "mode": f"{mode:o}"}
+        manifest.setdefault("extensions", []).append(added)
 
 
 def stage_base(args, ident, scratch):

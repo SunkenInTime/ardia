@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -251,7 +252,7 @@ test("release Metal setup defers on cached shaders and propagates a background i
     const run = (extra) => {
       rmSync(join(dir, "prep/metal.rc"), { force: true });
       writeFileSync(env.GITHUB_ENV, "");
-      return spawnSync("bash", ["-ec", check], { cwd: repo, env: { ...env, ...extra }, encoding: "utf8", timeout: 15000 });
+      return spawnSync("bash", ["-ec", check], { cwd: repo, env: { ...env, ...extra }, encoding: "utf8", timeout: STUCK });
     };
     const warm = run({});
     assert.equal(warm.status, 0, warm.stderr);

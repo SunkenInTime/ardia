@@ -20,6 +20,71 @@ pub const WEBUI_DEFAULT_PROFILE: &str = "Ardia default";
 pub const PROFILE_PREFIX: &str = "Ardia ";
 const PROFILE_FOLDER_LIMIT: usize = 200;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    ToWebui,
+    BackToApp,
+}
+
+impl Direction {
+    pub fn target_folder(self) -> &'static str {
+        match self {
+            Direction::ToWebui => CHROMIUM_FOLDER,
+            Direction::BackToApp => CHROMIUM_USER_DATA,
+        }
+    }
+
+    pub fn kept_folder(self) -> &'static str {
+        match self {
+            Direction::ToWebui => KEPT_FOLDER,
+            Direction::BackToApp => "webui-return-kept",
+        }
+    }
+
+    pub fn staging_folder(self) -> &'static str {
+        match self {
+            Direction::ToWebui => CHROMIUM_STAGING_FOLDER,
+            Direction::BackToApp => "webui-return-staging",
+        }
+    }
+
+    pub fn marker(self) -> &'static str {
+        match self {
+            Direction::ToWebui => CHROMIUM_MARKER_NAME,
+            Direction::BackToApp => "webui-return.json",
+        }
+    }
+
+    pub fn attempt(self) -> &'static str {
+        match self {
+            Direction::ToWebui => CHROMIUM_ATTEMPT_NAME,
+            Direction::BackToApp => "webui-return-attempt.json",
+        }
+    }
+
+    pub fn progress(self) -> &'static str {
+        match self {
+            Direction::ToWebui => CHROMIUM_PROGRESS_NAME,
+            Direction::BackToApp => "webui-return-progress.json",
+        }
+    }
+
+    pub fn default_profile(self) -> &'static str {
+        match self {
+            Direction::ToWebui => RNW_DEFAULT_PROFILE,
+            Direction::BackToApp => WEBUI_DEFAULT_PROFILE,
+        }
+    }
+
+    pub fn profile_folder(self, source: &str) -> Option<String> {
+        match self {
+            Direction::ToWebui => webui_profile_folder(source),
+            Direction::BackToApp if source == WEBUI_DEFAULT_PROFILE => Some(RNW_DEFAULT_PROFILE.to_string()),
+            Direction::BackToApp => webui_profile_folder(source).filter(|_| source != RNW_DEFAULT_PROFILE),
+        }
+    }
+}
+
 const PROFILE_CACHE_FOLDERS: [&str; 11] = [
     "Cache",
     "Code Cache",

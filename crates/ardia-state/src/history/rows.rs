@@ -82,7 +82,7 @@ pub(super) struct Rows {
     len: usize,
 }
 
-pub(crate) fn key(url: &str) -> (&str, &str) {
+pub fn key(url: &str) -> (&str, &str) {
     (document_key(url), route_of(url))
 }
 

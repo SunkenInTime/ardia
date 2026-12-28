@@ -18,7 +18,7 @@ loopback, which Blacksmith doesn't give), signing and notarizing, Windows verifi
 GitHub's five Macs are left to these jobs, which `GITHUB_MAC_JOBS` in `scripts/ci/runners.test.mjs` lists:
 - `agent-check.yml` runs that ask for `--runner macos-26` or `--runner macos-15`. Only these need that macOS version, so
   they wait for a free Mac.
-- `release.yml` `sign-package`, `intel-sign-package`, `appcast-deltas`, `intel-appcast-deltas`, `gpui-smoke` and
+- `release.yml` `sign-package`, `intel-sign-package`, `appcast-deltas`, `intel-appcast-deltas`, `gpui-smoke`, `gpui-smoke-rn` and
   `gpui-update-smoke`, which hold signing keys or the team's certificate. `gpui-invariants` reads the app's windows through
   Accessibility, which macOS withholds on Blacksmith's Macs because their screen is locked (#16308). `macos-tests (signed)`
   runs `signed-carryover.test.mjs`, which changes keychains and skips itself anywhere but on GitHub's machines.
@@ -34,7 +34,11 @@ GitHub's five Macs are left to these jobs, which `GITHUB_MAC_JOBS` in `scripts/c
 GitHub starts waiting jobs oldest first and has no priorities. `scripts/agent/ci-lane release --minutes 90 --reason "nightly 2"`
 holds CI for a release, and `scripts/agent/ci-lane normal` gives it back. A hold always ends by itself, after four hours at
 most. `scripts/release/nightly.mjs` does both for the builds it starts. `scripts/agent/run` waits for it before a CI run; the release's own runs set `ARDIA_CI_LANE=release`. Pull request
-workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
+workflows don't obey it yet (#13659).
+Start any other workflow by hand with `scripts/agent/start-workflow <workflow>.yml --ref <branch>`, which waits for the
+hold and then runs `gh workflow run` with the same arguments (#18780). Plain `gh workflow run` skips the hold, so only a
+release's own workflows (`release.yml`, `arch.yml`, `deploy.yml`, `ios-release.yml`) are started with it. Before you
+re-run a workflow by hand, look at `scripts/agent/ci-lane show`. The switch is a file on the `ci-lane` branch, read through git, so it costs no API quota.
 
 ## GitHub runners (short jobs)
 
@@ -42,7 +46,7 @@ workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` bran
 | - | - | - |
 | `ubuntu-24.04-arm` | Native arm64 | `scripts/agent/run --runner ubuntu-24.04-arm`; otherwise reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, the site and telemetry deploys, symbolication, the engine bots, `gpui.yml`'s `GPUI Linux shards` check and Linux `engine-smoke`, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs |
-| `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `gpui-invariants`, `gpui-smoke` and `gpui-update-smoke`, `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/agent/run --runner macos-26` on CI |
+| `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `gpui-invariants`, `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke`, `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/agent/run --runner macos-26` on CI |
 | `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
 | `windows-latest` | 4 vCPU, 16 GB | `windows.yml` `gpui-x64`, `gpui-x64-smoke`, `gpui-x64-update` and `gpui-x64-installer` (packaging, smoke and installer checks of full runs and releases), `gpui.yml` Windows `engine-smoke`, `core-rs (windows-latest)`, `scripts/agent/run --runner windows-latest` (commands that need the desktop, such as `film-flow`) |
 | `windows-11-arm` | 4 vCPU, 16 GB | the native Windows Arm64 installer verification (`windows.yml` `gpui-arm64`, `gpui-arm64-update` and `gpui-arm64-installer`, packaging the binaries `gpui-arm64-build` cross-compiled), `scripts/agent/run --runner windows-arm` |
@@ -135,7 +139,7 @@ clear answer it runs and fails.
 
 Adding `full-ci` to an open pull request that changes a file in `linux.yml`'s `paths` starts it again (#17704).
 For any other pull request, start it by hand twice, because one run covers one CPU:
-`gh workflow run linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
+`scripts/agent/start-workflow linux.yml --ref <branch> -f cpu=x64 -f build=everything`, then the same with `cpu=arm64`. No other label starts it: `land` changes nothing it builds on a ready pull request,
 and marking such a draft ready starts it anyway.
 
 Adding `land` or `full-ci` starts `windows.yml` again, and `scripts/ci/windows-reuse.mjs` skips each job whose newest run on
@@ -157,7 +161,7 @@ A manual `windows.yml` run without a version on a branch other than main cancels
 with `build=everything` if you need both the x64 and arm64 apps.
 
 `installer-check.ps1` waits out the installer's own 30-second limit three times, so its checks have seven shards: `1` is
-the installed copy's update settings, `2`, `3` and `4` are the updates something blocks, `5` is the locked legacy file,
+the installed copy's update and uBlock Origin settings, `2`, `3` and `4` are the updates something blocks, `5` is the locked legacy file,
 `6` is the blocked installers and `7` is an update while a scanner reads `Ardia.exe`. Every shard but `6` alone checks the
 install, its registration and the uninstall. A shard whose last update was blocked installs once more after it.
 Unversioned Arm64 runs pass the installer `/waitlimit=3000`, so its three waits take 3 seconds. x64 runs and
@@ -299,6 +303,12 @@ execution environment.
 - A push to `main` that saves one of these three caches uploads its copy only when it has to (`windows-cache.sh copy-is-fresh`, #17643).
   It keeps the newest copy when the same workflow made it on `main` under 6 hours ago from the same `Cargo.lock`. A manual run, a run that
   matched no cache, and any lookup that fails or takes too long still upload, so a copy can be about 6 hours behind `main`, plus the time to the next save.
+- `release.yml`'s `build` and `intel-build` do the same for the Mac app (`.github/release/macos-cargo-copy.sh`, #18869): Blacksmith dropped their
+  caches between releases, so every release compiled from nothing. A run on `main` uploads `macos-<cpu>-release-cargo-<toolchain>-<xcode>.tar.zst`,
+  kept 7 days, and a build that matched no cache restores the newest one `release.yml` made on `main`. A restored copy counts as a match, so the build
+  skips `cargo fetch` and keeps its Metal shaders. Releases are dispatched by hand, so here a manual run also keeps a copy under 6 hours old with the
+  same `Cargo.lock`, as long as a cache matched. An exact cache hit still replaces a missing or old copy. A run whose `gpui_ref` is another commit
+  never uploads one, so a copy's `Cargo.lock` is always its run's. The upload adds to the job signing waits for. These artifacts are zipped, unlike the Windows ones.
 - Every Windows Cargo cache save logs one `Cargo cache pack stats:` line (`windows-cache-stats.py`, #17970): the packed size, `target/` by kind of file,
   and hashed outputs that are orphaned (no fingerprint has their hash) or duplicate (all but the largest copy of a name). `deps/*` also counts
   `build/<crate>/<hash>/out/`, where Cargo puts compiler outputs on Windows. The two counts can overlap, a hard-linked file counts once per name,

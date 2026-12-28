@@ -2534,7 +2534,7 @@ class RunnerTest(unittest.TestCase):
     def test_linux_timer_waits_leave_every_cpu_worker_to_other_tests(self):
         waits = [
             "shutdown_exit::a_healthy_quit_logs_no_step_as_unfinished",
-            "control_events::tests::a_hook_route_keeps_little_ardia_to_a_single_web_link",
+            "pin_handoff::open_in_split_view_splits_the_clicked_pin_when_another_window_holds_its_page",
             "pin_handoff::a_pin_isnt_split_after_all_when_another_tab_is_picked_first",
         ]
         names = [*waits, "race_lab::cold_init::class3_sync_cold_init", "content_blocker::tests::a_start_that_fails_or_hangs_lets_the_page_go_in_time", *(f"ordinary{i}" for i in range(60))]
@@ -2599,7 +2599,7 @@ class RunnerTest(unittest.TestCase):
 
     def test_every_linux_test_built_on_a_fixed_wait_runs_in_a_waiting_lane(self):
         source = gpui.REPO / "crates/ardia-app/src"
-        hook = r"wait_for\(\s*(?:&buffer\s*,\s*&app|Duration::from_\w+\([^)]+\))\s*,\s*\|_\|\s*false\b|\bpump_for\(\s*[^,]+,\s*Duration::from_\w+\([^)]+\)\s*\)|\ba_link_waiting_on_a_hook_stays_incognito_after_its_window_closes\("
+        hook = r"wait_for\(\s*(?:&buffer\s*,\s*&app|Duration::from_\w+\([^)]+\))\s*,\s*\|_\|\s*false\b|\bpump_for\(\s*[^,]+,\s*Duration::from_\w+\([^)]+\)\s*\)"
         regression_children = tuple(
             (
                 child.relative_to(source).as_posix(),
@@ -2610,7 +2610,7 @@ class RunnerTest(unittest.TestCase):
             for child in sorted((source / "control_events/regressions").rglob("*.rs"))
         )
         for path, module, waits, least in (
-            ("control_events.rs", "control_events::tests::", hook, 3),
+            ("control_events.rs", "control_events::tests::", hook, 0),
             ("control_events/regressions.rs", "control_events::regressions::", hook, 1),
             *regression_children,
         ):
@@ -2625,11 +2625,11 @@ class RunnerTest(unittest.TestCase):
                     self.assertTrue(gpui.is_singleton_libtest(name))
 
     def test_linux_longest_fixed_wait_starts_first_and_slow_ui_tests_leave_their_chunks(self):
-        longest = "control_events::tests::engine_hooks_and_decide_requests_reach_subscribers_like_the_old_app"
+        longest = "pin_handoff::open_in_split_view_splits_the_clicked_pin_when_another_window_holds_its_page"
         waits = [
             longest,
-            "control_events::tests::a_hook_route_keeps_little_ardia_to_a_single_web_link",
-            "control_events::tests::a_link_waiting_on_tab_opening_stays_incognito_after_its_window_closes",
+            "challenge::a_held_tab_announces_its_challenge_once_and_clears_once",
+            "socket_methods::a_handoff_whose_client_closes_only_its_writing_half_waits_for_the_person",
         ]
         slow = [
             "tests::closed_tab_page_focus::no_control_on_an_internal_page_takes_the_keyboard_with_it",

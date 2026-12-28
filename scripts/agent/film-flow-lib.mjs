@@ -1096,6 +1096,30 @@ export const SCENARIOS = Object.freeze({
       { label: "one-window", atSec: 3.6 },
     ],
   },
+  "little-ardia": {
+    name: "little-ardia",
+    description: "Open a page in Little Ardia, open its address bar with Cmd+L, type in it and close it with Escape (films the Little Ardia window)",
+    route: "ardia://newtab",
+    fps: DEFAULT_FPS,
+    window: "little",
+    holdSec: 2,
+    seed: { sidebarOpen: true, settings: { tabLayout: "sidebar" }, env: {} },
+    actions: [
+      { type: "rpc", method: "littleArdia.open", params: { url: PEEK_PAGE }, saveAs: "little", label: "open-little-ardia" },
+      { type: "wait", ms: 2000, label: "settle-opened" },
+      { type: "rpc", method: "input", params: { window: "$little.id", actions: [{ type: "key", key: "cmd-l" }] }, label: "command-l" },
+      { type: "wait", ms: 1000, label: "settle-address-bar" },
+      { type: "rpc", method: "input", params: { window: "$little.id", actions: [{ type: "text", text: "example" }] }, label: "type-address" },
+      { type: "wait", ms: 1500, label: "settle-typed", capture: "typed" },
+      { type: "rpc", method: "input", params: { window: "$little.id", actions: [{ type: "key", key: "escape" }] }, label: "close-address-bar" },
+      { type: "wait", ms: 1500, label: "settle-closed", capture: "closed" },
+    ],
+    keyframes: [
+      { label: "opened", atSec: 1.5 },
+      { label: "typed", atSec: 4.2 },
+      { label: "closed", atSec: 5.8 },
+    ],
+  },
   "settings-rule-drag": {
     name: "settings-rule-drag",
     description: "Seed three link-routing rules, open Settings > Automations and drag the first rule below the others, holding mid-drag so the dragged rule's chip and its shadow show",
@@ -1356,6 +1380,7 @@ export function parseArgs(argv) {
     timeoutSeconds: 60,
     scratchRoot: null,
     visible: false,
+    retina: false,
     page: null,
     scroll: 0,
     help: false,
@@ -1379,6 +1404,7 @@ export function parseArgs(argv) {
     else if (flag === "--dry-run") options.dryRun = true;
     else if (flag === "--json") options.json = true;
     else if (flag === "--visible") options.visible = true;
+    else if (flag === "--retina") options.retina = true;
     else if (flag === "--scratch-root") options.scratchRoot = nextValue();
     else if (flag === "--page") options.page = nextValue();
     else if (flag === "--scroll") {
@@ -1394,6 +1420,7 @@ export function parseArgs(argv) {
     }
   }
   if (options.help || options.list) return options;
+  if (options.retina && !options.visible) throw new UsageError("--retina gives the real screen 2x pixels, which a hidden copy never uses: add --visible");
   if (options.visible && !options.dryRun) assertHostedMac();
   if (!options.scenario) throw new UsageError("--scenario is required (use --list to inspect available scenarios)");
   scenarioFor(options);
@@ -1823,8 +1850,8 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
     allAppCopies.push(before.appCopy, after.appCopy);
     const beforeBadge = join(runScratch, `badge-${mode}-before.png`);
     const afterBadge = join(runScratch, `badge-${mode}-after.png`);
-    const beforeVideoPlaceholder = join(before.frameTapDir, scenario.window === "settings" ? "window-1-0.mp4" : "window-0-0.mp4");
-    const afterVideoPlaceholder = join(after.frameTapDir, scenario.window === "settings" ? "window-1-0.mp4" : "window-0-0.mp4");
+    const beforeVideoPlaceholder = join(before.frameTapDir, scenario.window === "main" ? "window-0-0.mp4" : "window-1-0.mp4");
+    const afterVideoPlaceholder = join(after.frameTapDir, scenario.window === "main" ? "window-0-0.mp4" : "window-1-0.mp4");
     const sideBySideSpec = buildSideBySideArgs({
       beforeVideo: beforeVideoPlaceholder,
       afterVideo: afterVideoPlaceholder,
@@ -1890,6 +1917,7 @@ export function buildPlan(options, { runId = randomBytes(3).toString("hex"), hom
     modes,
     out: options.out,
     visible: options.visible === true,
+    retina: options.retina === true,
     timeoutSeconds: options.timeoutSeconds,
     home: realHome,
     scratchParent,
@@ -2132,10 +2160,8 @@ export function pickTapVideo(tapDir, windowKind = "main") {
   if (!entries.length) {
     throw new Error(`no non-empty window-*-*.mp4 captured in ${tapDir}`);
   }
-  const preferred = windowKind === "settings"
-    ? entries.filter((entry) => entry.windowIndex >= 1)
-    : entries.filter((entry) => entry.windowIndex === 0);
-  const pool = preferred.length ? preferred : entries;
+  const pool = entries.filter((entry) => (windowKind === "main" ? entry.windowIndex === 0 : entry.windowIndex >= 1));
+  if (!pool.length) throw new Error(`the ${windowKind} window was never drawn; ${tapDir} has only ${entries.map(({ name }) => name).join(", ")}`);
   pool.sort((a, b) => (b.windowIndex - a.windowIndex) || (b.segment - a.segment) || (b.size - a.size));
   return pool[0].full;
 }
@@ -2295,6 +2321,7 @@ export function defaultDeps() {
     waitUntilDrawn: async () => {},
     stopFilming: async () => {},
     finishRecording: async () => {},
+    closeScreen: async () => {},
     keepRejected: (videoPath, keptPath) => copyFileSync(videoPath, keptPath),
     ...platformOf(filmPlatform()).deps(),
   };
@@ -2514,7 +2541,7 @@ async function runSide({ side, actions, syncAnchor, windowKind, timeoutSeconds, 
 
 export async function executePlan(plan, customDeps = {}) {
   const scenario = getScenario(plan.scenario.name);
-  const deps = { ...defaultDeps(), ...(plan.visible ? visibleDeps(scenario.actions) : {}), ...customDeps };
+  const deps = { ...defaultDeps(), ...(plan.visible ? visibleDeps(scenario.actions, process.env, { retina: plan.retina }) : {}), ...customDeps };
   const home = plan.home ?? realizePath(homedir());
   const scratchParent = plan.scratchParent ?? dirname(plan.scratchRoot);
   const scratchPrefix = plan.scratchPrefix ?? "ff-";
@@ -2669,6 +2696,11 @@ export async function executePlan(plan, customDeps = {}) {
       } catch (error) {
         if (!cleanupError) cleanupError = new Error(`scratch cleanup failed for ${ownedRunDir}: ${error?.message ?? error}`);
       }
+    }
+    try {
+      await deps.closeScreen();
+    } catch (error) {
+      if (!cleanupError) cleanupError = new Error(`the 2x screen didn't go away: ${error?.message ?? error}`);
     }
   }
 

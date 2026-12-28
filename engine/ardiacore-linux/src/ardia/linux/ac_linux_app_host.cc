@@ -26,6 +26,7 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_extension_requests.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_extension_windows.h"
@@ -663,6 +664,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_automation_window = [](const BrowserWindowInterface* browser) {
       return TheHost().IsAutomationBrowser(browser);
     };
+    g_ardia_hidden_from_extensions = [](const BrowserWindowInterface* browser) {
+      return TheHost().HidesFromExtensions(browser);
+    };
+    g_ardia_allows_hidden_navigate = [](const BrowserWindowInterface*) {
+      return TheHost().core_.creating_tab();
+    };
+    g_ardia_hidden_from_sharing = [](const BrowserWindowInterface* browser) {
+      return linux_app::IsHiddenParent(TheHost().ParentOfBrowser(browser));
+    };
     g_ardia_linux_tab_shown = &AppTabShownForAutoPictureInPicture;
     extension_windows_.TakeActivations();
     g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
@@ -725,20 +735,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ardia::desktop::InstallDesktopLinkToCopy(ask);
     ardia::desktop::InstallDesktopSwipeBack(ask);
     ac_engine_set_event_sink(&LinuxAppHost::OnEngineServiceEvent, nullptr);
-    ardia::desktop::InstallDesktopExtensionInstallPrompt(base::BindRepeating(
+    const auto emit_bridge = base::BindRepeating(
         [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
           if (host) {
             host->Emit("bridge", std::move(event));
           }
         },
-        weak_factory_.GetWeakPtr()));
-    ardia::desktop::InstallDesktopExtensionSidePanel(base::BindRepeating(
-        [](base::WeakPtr<LinuxAppHost> host, base::DictValue event) {
-          if (host) {
-            host->Emit("bridge", std::move(event));
-          }
-        },
-        weak_factory_.GetWeakPtr()));
+        weak_factory_.GetWeakPtr());
+    ardia::desktop::InstallDesktopExtensionInstallPrompt(emit_bridge);
+    ardia::desktop::InstallDesktopExtensionSidePanel(emit_bridge);
+    ardia::desktop::InstallDesktopExtensionRequests(
+        emit_bridge, ask, [](const BrowserWindowInterface* browser) {
+          return TheHost().ParentOfBrowser(browser);
+        });
     if (IsRunningOnWayland()) {
       WaylandHooks hooks;
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;
@@ -756,6 +765,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       fd_watches_.StopAll();
       ardia::desktop::UninstallDesktopExtensionInstallPrompt();
       ardia::desktop::UninstallDesktopExtensionSidePanel();
+      ardia::desktop::UninstallDesktopExtensionRequests();
       ac_engine_set_event_sink(nullptr, nullptr);
       event_sink_ = nullptr;
       event_sink_context_ = nullptr;
@@ -808,6 +818,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     wanted_keyboard_pages_.Clear();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
     ardia::desktop::UninstallDesktopExtensionSidePanel();
+    ardia::desktop::UninstallDesktopExtensionRequests();
     ac_engine_set_event_sink(nullptr, nullptr);
     event_sink_ = nullptr;
     event_sink_context_ = nullptr;
@@ -822,6 +833,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
+    g_ardia_hidden_from_extensions = nullptr;
+    g_ardia_allows_hidden_navigate = nullptr;
+    g_ardia_hidden_from_sharing = nullptr;
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_linux_present_companion = nullptr;
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
@@ -1101,6 +1115,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       ++hosted.focus_generation;
       hosted.placement.reset();
       hosted.placement_window = 0;
+      ardia::desktop::EndExtensionPopupOfMovedTab(browser);
     }
     wanted_keyboard_pages_.ForgetWindow(window_handle);
     ForgetWaylandHost(window_handle);
@@ -1907,12 +1922,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ardia::SetCliVisibleHoldObserver(nullptr);
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
     ardia::desktop::UninstallDesktopExtensionSidePanel();
+    ardia::desktop::UninstallDesktopExtensionRequests();
     DetachAllWindows();
     StopWatchingBrowsers();
     weak_factory_.InvalidateWeakPtrs();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
     g_ardia_linux_automation_window = nullptr;
+    g_ardia_hidden_from_extensions = nullptr;
+    g_ardia_allows_hidden_navigate = nullptr;
+    g_ardia_hidden_from_sharing = nullptr;
     g_ardia_linux_tab_shown = nullptr;
     g_ardia_linux_present_companion = nullptr;
     if (!ui_task_runner_) {
@@ -2146,13 +2165,27 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return core_.FindOfferedInOffers(adopt);
   }
 
+  bool IsOwnPageParent(uint64_t parent) const {
+    return linux_app::IsHiddenParent(parent) &&
+           !automation_parents_.contains(parent);
+  }
+
+  bool HidesFromExtensions(const BrowserWindowInterface* browser) const {
+    const uint64_t parent = ParentOfBrowser(browser);
+    return parent ? IsOwnPageParent(parent) : creating_own_page_;
+  }
+
   Browser* NewPage(uint64_t parent, Profile* profile) {
     if (PrefService* prefs = profile->GetPrefs()) {
       if (prefs->FindPreference("helium.browser.rounded_frame")) {
         prefs->SetBoolean("helium.browser.rounded_frame", false);
       }
     }
-    Browser* browser = core_.CreateHostedBrowser(profile, this);
+    Browser* browser = nullptr;
+    {
+      base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));
+      browser = core_.CreateHostedBrowser(profile, this);
+    }
     if (!browser) {
       return nullptr;
     }
@@ -2162,6 +2195,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hosted_[browser] = std::move(hosted);
     extension_windows_.Hosted(browser);
     ParkBrowser(browser);
+    return browser;
+  }
+
+  Browser* NewHistoryPage(uint64_t parent, Profile* profile) {
+    Browser* browser = NewPage(parent, profile);
+    if (browser && IsRunningOnWayland()) {
+      if (Browser* shown = ardia::desktop::ShownBrowserIn(
+              hosted_, extension_view_browsers_, parent, profile)) {
+        linux_app::InheritWaylandViewport(browser, shown, parent);
+      }
+    }
     return browser;
   }
 
@@ -2233,6 +2277,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       current->second.parent = parent;
       SyncCliHoldOf(from);
       extension_windows_.MembershipChanged();
+      ardia::desktop::EndExtensionPopupOfMovedTab(from);
       return true;
     }
     const std::string source_profile_name =
@@ -2693,6 +2738,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       placed_rect = *rect;
     }
     hosted.parent = parent;
+    ardia::desktop::EndExtensionPopupOfMovedTab(browser);
     if (placed_rect) {
       hosted.place = *placed_rect;
     }
@@ -3412,13 +3458,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        StringArg(args, "source"), url,
                        kind == "popup" ? AppExtensionViewKind::kPopup
                                        : AppExtensionViewKind::kSidePanel,
-                       window_handle, std::move(reply)));
+                       args.FindInt("request").value_or(0), window_handle,
+                       std::move(reply)));
   }
 
   void FinishOpenExtensionView(std::string key,
                                std::string source,
                                GURL url,
                                AppExtensionViewKind kind,
+                               int popup_request,
                                uint64_t window_handle,
                                AppReply reply,
                                Profile* profile) {
@@ -3437,11 +3485,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     Browser* browser = ardia::desktop::ExtensionViewBrowser(
         hosted_, extension_view_browsers_, window_handle, profile, source,
         BrowserOf(FindTab(source)), kind == AppExtensionViewKind::kPopup);
-    if (!browser) {
-      reply.SendDict(base::DictValue().Set("tab", base::Value()));
-      return;
-    }
     ardia::desktop::DesktopExtensionViewOptions options;
+    options.popup_request = popup_request;
     if (IsRunningOnWayland()) {
       options.configure_params =
           base::BindOnce(
@@ -3508,7 +3553,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     hooks.existing_browser = base::BindRepeating(
         &LinuxAppHost::ExistingBrowserIn, base::Unretained(this));
     hooks.create_browser = base::BindRepeating(
-        &LinuxAppHost::NewPage, base::Unretained(this));
+        &LinuxAppHost::NewHistoryPage, base::Unretained(this));
     hooks.close_browser = base::BindRepeating(
         &LinuxAppHost::CloseNewPage, base::Unretained(this));
     hooks.attach_tab = base::BindRepeating(&LinuxAppHost::AttachTab,
@@ -3591,6 +3636,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
                      : X11WindowOfNative(native))
               : 0;
       reply.SendValue(ardia::desktop::DesktopNativeViewReply(handle));
+      if (handle != 0) {
+        hosted.view->TakenByApp();
+      }
       return;
     }
     if (op == "hasLiveFrame") {
@@ -4017,6 +4065,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   AttachedWindows attached_windows_;
   linux_app::HiddenParents hidden_parents_;
   std::set<uint64_t> automation_parents_;
+  bool creating_own_page_ = false;
   std::map<Browser*, HostedBrowser> hosted_;
   LinuxPeekSiteTabs peek_site_tabs_;
   std::map<std::string, HostedExtensionView> extension_views_;

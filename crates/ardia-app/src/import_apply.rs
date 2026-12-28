@@ -1,3 +1,5 @@
+mod homes;
+
 use std::collections::HashSet;
 
 use ardia_state::ProfileId;
@@ -11,6 +13,8 @@ use crate::import_readers::arc_extras::{
 };
 use crate::import_readers::{ImportedFavicon, ImportedTab, PinNode, SPLIT_ROLE, SpaceSuggestion};
 use crate::import_run::{IncomingTab, profile_color_for};
+pub use homes::ArcHomes;
+use homes::home_of;
 
 pub struct PlannedSpace {
     pub space: SpaceSuggestion,
@@ -113,22 +117,6 @@ pub fn arc_rule_id(id: &str) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
     .then(|| format!("arc-{id}"))
-}
-
-pub struct ArcHomes<'a> {
-    pub spaces: &'a std::collections::HashMap<String, ProfileId>,
-    pub named: &'a dyn Fn(&str) -> Option<ProfileId>,
-    pub fallback: ProfileId,
-}
-
-fn home_of(
-    space_id: Option<&str>,
-    space_name: Option<&str>,
-    homes: &ArcHomes<'_>,
-) -> Option<ProfileId> {
-    space_id
-        .and_then(|id| homes.spaces.get(id).cloned())
-        .or_else(|| space_name.and_then(|n| (homes.named)(n)))
 }
 
 fn link_target(to: &Destination, homes: &ArcHomes<'_>) -> Option<Target> {
@@ -286,7 +274,7 @@ impl AppCoordinator {
         homes: &ArcHomes<'_>,
     ) -> RoutingImported {
         let mut out = RoutingImported {
-            skipped: routing.skipped,
+            skipped: homes.missed(&routing.skipped),
             ..RoutingImported::default()
         };
         let mut config = (*self.store.snapshot().air_traffic).clone();
@@ -296,7 +284,7 @@ impl AppCoordinator {
                 condition(rule),
                 link_target(&rule.to, homes),
             ) else {
-                out.skipped += 1;
+                out.skipped += usize::from(!homes.cleared_target(&rule.to));
                 continue;
             };
             match config.add(Rule {
@@ -308,7 +296,7 @@ impl AppCoordinator {
             }) {
                 Ok(()) => out.rules += 1,
                 Err("exists") => out.already += 1,
-                Err(_) => out.skipped += 1,
+                Err(_) => out.skipped += usize::from(!homes.cleared_target(&rule.to)),
             }
         }
         out.fallback = match routing.fallback.as_ref() {
@@ -342,6 +330,11 @@ impl AppCoordinator {
                 }
             },
         };
+        let cleared = |to| homes.cleared_target(to);
+        if out.fallback != SettingOutcome::Applied && routing.fallback.as_ref().is_some_and(cleared)
+        {
+            out.fallback = SettingOutcome::None;
+        }
         let _ = self.dispatch_quietly(ardia_state::Action::SetAirTraffic { config });
         out
     }
@@ -365,10 +358,11 @@ impl AppCoordinator {
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
         let mut out = ArchiveImported {
-            dropped: archive.dropped,
+            dropped: homes.missed(&archive.dropped),
             ..ArchiveImported::default()
         };
         for tab in &archive.tabs {
+            let cleared = homes.cleared(tab.space_id.as_deref());
             let profile = if tab.space_id.is_some() || tab.space_name.is_some() {
                 home_of(tab.space_id.as_deref(), tab.space_name.as_deref(), homes)
             } else {
@@ -377,7 +371,7 @@ impl AppCoordinator {
             let Some(profile) =
                 profile.filter(|p| state.profile(p.as_str()).is_some() && !p.is_incognito())
             else {
-                out.unresolved += 1;
+                out.unresolved += usize::from(!cleared);
                 continue;
             };
             let k = key(
@@ -389,6 +383,9 @@ impl AppCoordinator {
                 continue;
             }
             if entries.len() + out.already >= ardia_state::closed::MAX_CLEANED {
+                if cleared {
+                    seen.remove(&k);
+                }
                 continue;
             }
             if have.contains(&k) {

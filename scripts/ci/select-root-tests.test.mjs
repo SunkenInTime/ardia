@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -279,7 +281,7 @@ function routing(tests, sources) {
     return tests.filter((testFile) => patterns.some((pattern) => pattern.test(testFile)));
   };
   return (file) => {
-    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file], textOf: () => "" });
     return full ? tests : scopedTestFiles({ globs, allGlobs, changedFiles: [file], expand, namedPathsOf: (testFile) => named.get(testFile) });
   };
 }
@@ -429,6 +431,143 @@ test("a pull request that changes any script the process group scan reads runs i
   }
 });
 
+const picksFor = (file, textOf) => {
+  const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file], textOf });
+  return (testFile) => full || globs.some((glob) => globToRegExp(glob).test(testFile));
+};
+const listedBy = (source) => [...source.matchAll(/"ls-files",(?: "-z",)?(?: "--",)? ((?:"[^"]+"(?:, )?)+)\]/g)]
+  .flatMap(([, specs]) => execFileSync("git", ["ls-files", "-z", "--", ...JSON.parse(`[${specs}]`)], { encoding: "utf8", maxBuffer: 1 << 30 }).split("\0").filter(Boolean));
+
+test("a pull request that changes any file these scans read runs them", () => {
+  const python = String.raw`file.endsWith(".py") || (/(^|\/)[^./]+$/.test(file) && /^#!.*python/.test(readFileSync(join(root, file), "utf8")))`;
+  const everything = () => true;
+  const matching = (pattern) => (source) => {
+    const [, scan] = source.match(pattern);
+    return (file) => new RegExp(scan).test(file);
+  };
+  for (const [testFile, narrow, samples] of [
+    ["scripts/lib/ci-status-watchers.test.mjs", () => everything, ["scripts/agent/ci-status-fixtures.mjs", "scripts/linux/reauth-check.test.mjs"]],
+    ["scripts/lib/scratch-git.test.mjs", () => everything, ["apps/browser/src/conventions.test.mjs", "scripts/windows/engine/prebuilt_test.py", "engine/patches/build/tests/test_platform_tooling.py"]],
+    ["scripts/lib/packages.test.mjs", matching(/tracked\.filter\(\(name\) => \/(.+?)\/\.test\(name\)/), ["engine/engine-key.test.mjs", ".github/land/gate.cjs", "scripts/linux/smoke-gpui.mjs"]],
+    ["scripts/linux/reauth-check.test.mjs", () => everything, ["scripts/password-edit-check.mjs", "scripts/agent/warm-main-lib.mjs"]],
+    ["scripts/release-notes-paths.test.mjs", matching(/filter\(\(file\) => \/(.+?)\/\.test\(file\)/), ["scripts/linux/package.py", ".github/workflows/kani.yml", ".agents/skills/release/scripts/channel-test.sh"]],
+    ["scripts/engine/fetch-ci-engine.test.mjs", (source) => {
+      assert.ok(source.includes(python), "the Python scan reads other files now, so match runsPython to it");
+      return (file) => file.endsWith(".py") || (/(^|\/)[^./]+$/.test(file) && statSync(file, { throwIfNoEntry: false })?.isFile() && /^#!.*python/.test(readFileSync(file, "utf8")));
+    }, ["scripts/linux/package.py", "scripts/engine/ci/bin/timeout", "crates/ardia-web-demo/"]],
+  ]) {
+    const source = readFileSync(testFile, "utf8");
+    const scanned = listedBy(source).filter(narrow(source));
+    for (const sample of samples) assert.ok(scanned.some((file) => file.startsWith(sample)), `${testFile} still scans ${sample}`);
+    assert.deepEqual(scanned.filter((file) => !picksFor(file)(testFile)), [], `these leave ${testFile} out of the scoped run`);
+  }
+});
+
+test("a pull request runs the scans that list folders or search text, and leaves out the ones it can't break", () => {
+  const phrase = (...words) => words.join(" ");
+  for (const [testFile, file, text] of [
+    ["scripts/lib/git-fetch.test.mjs", "scripts/agent/film-gnome"],
+    ["scripts/symbols/build-versions.test.mjs", "scripts/linux/new.mjs"],
+    ["scripts/symbols/build-versions.test.mjs", "apps/dashboard/src/new.tsx"],
+    ["scripts/ci/app-types.test.mjs", "apps/site/src/pages/new.astro"],
+    ["scripts/ci/app-types.test.mjs", "apps/dashboard/new.ts"],
+    ["scripts/agent/run.test.mjs", "scripts/linux/new.sh", phrase("gh", "auth", "status")],
+    ["scripts/agent/run.test.mjs", "engine/new.sh", phrase("gh", "auth", "status")],
+    ["scripts/ci/metal-toolchain.test.mjs", "scripts/release/new.sh", phrase("xcodebuild", "-downloadComponent", "MetalToolchain")],
+    ["scripts/lib/cargo-path.test.mjs", "apps/iphone/scripts/new", 'PATH="$HOME/.cargo/bin:$PATH"'],
+    ["scripts/lib/cargo-path.test.mjs", "scripts/windows/new.ps1", '$env:USERPROFILE\\.cargo\\bin'],
+    ["scripts/lib/cargo-path.test.mjs", "packages/core-rs/scripts/new.sh", 'rustup target add "$target"'],
+    ["scripts/release/sparkle-key.test.mjs", "crates/ardia-app/build.rs", ["sign", "update"].join("_")],
+  ]) {
+    assert.ok(picksFor(file, () => text ?? "")(testFile), `${file} runs ${testFile}`);
+    if (text) assert.ok(!picksFor(file, () => "")(testFile), `${file} without that text leaves out ${testFile}`);
+  }
+  const scans = ["lib/ci-status-watchers", "lib/scratch-git", "lib/packages", "linux/reauth-check", "release-notes-paths", "engine/fetch-ci-engine", "lib/git-fetch", "symbols/build-versions", "ci/app-types", "agent/run", "ci/metal-toolchain", "lib/cargo-path", "release/sparkle-key"].map((name) => `scripts/${name}.test.mjs`);
+  for (const file of ["crates/ardia-ui/src/lib.rs", "crates/ardia-app/Cargo.toml", "third_party/gpui/gpui/src/window.rs", "apps/iphone/App/New.swift", "apps/android/app/src/main/New.kt"]) {
+    assert.deepEqual(scans.filter(picksFor(file, () => "")), [], file);
+  }
+  const sparkle = "scripts/release/sparkle-key.test.mjs";
+  const tool = ["sign", "update"].join("_");
+  const [, spec] = readFileSync(sparkle, "utf8").match(/"--", "\.", ([^\]]+)\]/);
+  const leftOut = [...spec.matchAll(/":!\*(\.\w+)"/g)].map(([, extension]) => extension);
+  assert.ok(leftOut.includes(".md") && leftOut.includes(".mp4"));
+  const files = (extensions) => extensions.map((extension) => `apps/dashboard/src/new${extension}`);
+  assert.deepEqual(files([...leftOut, ".pdf", ".zip", ".jpeg", ".woff2", ".ts"]).filter((file) => picksFor(file, () => tool)(sparkle)), files([".pdf", ".zip", ".jpeg", ".woff2", ".ts"]), "the selector leaves out only the kinds of file the Sparkle scan does");
+  for (const [text, picked] of [[`${"x".repeat(7999)}\0${tool}`, false], [`${"x".repeat(8000)}\0${tool}`, true]]) {
+    assert.equal(picksFor("apps/dashboard/src/new.pdf", () => text)(sparkle), picked, "git grep -I calls a file binary when its first 8000 bytes hold a NUL");
+  }
+  const python = "scripts/engine/fetch-ci-engine.test.mjs";
+  assert.ok(!picksFor("scripts/agent/new", () => "#!/usr/bin/env node\n")(python) && !picksFor("scripts/linux/new.mjs", () => "")(python) && !picksFor("third_party/gpui/new.py")(python));
+  assert.ok(picksFor("scripts/agent/new", () => "#!/usr/bin/env python3\n")(python) && picksFor("scripts/agent/new", () => null)(python));
+});
+
+test("the plan counts the tests picked by a changed file's text though its checkout leaves that file out", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "checks-plan-text-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const full = join(box, "full");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const write = (path, text) => {
+    mkdirSync(dirname(join(full, path)), { recursive: true });
+    writeFileSync(join(full, path), text);
+  };
+  mkdirSync(full);
+  git(full, "init", "-q", "-b", "base");
+  git(full, "config", "uploadpack.allowFilter", "true");
+  git(full, "config", "uploadpack.allowAnySHA1InWant", "true");
+  write("package.json", JSON.stringify({ scripts: { "test:root": 'node --test "scripts/**/*.test.mjs"' } }));
+  const [python, cargo, signedIn, sparkle] = ["engine/fetch-ci-engine", "lib/cargo-path", "agent/run", "release/sparkle-key"].map((name) => `scripts/${name}.test.mjs`);
+  for (const testFile of [python, cargo, signedIn, sparkle]) write(testFile, 'import { test } from "node:test"; for (let n = 0; n < 6; n++) test(`ok ${n}`, () => {});');
+  write("infra/docs/gone", "#!/usr/bin/env python3\n");
+  git(full, "add", ".");
+  git(full, "commit", "-qm", "base");
+  const plans = (changed, { offline = false } = {}) => {
+    git(full, "checkout", "-q", "-B", "topic", "base");
+    for (const [path, text] of Object.entries(changed)) {
+      if (text === null) rmSync(join(full, path));
+      else if (text.target) symlinkSync(text.target, join(full, path));
+      else write(path, text);
+    }
+    git(full, "add", "-A");
+    git(full, "commit", "-qm", "change");
+    const head = git(full, "rev-parse", "HEAD");
+    git(full, "checkout", "-q", "-B", "merge", "base");
+    git(full, "merge", "-q", "--no-ff", "--no-edit", "topic");
+    const sparse = mkdtempSync(join(box, "sparse-"));
+    git(box, "clone", "-q", "--no-checkout", "--filter=blob:none", "--depth=2", "--branch=merge", pathToFileURL(full).href, sparse);
+    git(sparse, "sparse-checkout", "set", "--no-cone", "/package.json", "/scripts/**/*.test.mjs");
+    git(sparse, "checkout", "-q", "merge");
+    for (const [path, text] of Object.entries(changed)) if (text !== null) assert.ok(!existsSync(join(sparse, path)), `${path} is left out of the checkout`);
+    if (offline) git(sparse, "remote", "set-url", "origin", pathToFileURL(join(box, "nowhere")).href);
+    const event = join(box, "event");
+    writeFileSync(event, JSON.stringify({ pull_request: { head: { sha: head } } }));
+    const run = (cwd, mode, env = {}) => execFileSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), mode], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, EVENT_NAME: "pull_request", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, RUN_DOCS: "", RUN_PIN: "", ...env },
+    });
+    const plan = run(sparse, "--plan");
+    const ran = [...run(full, "--run", { SHARD: "1", SHARDS: "1" }).matchAll(/^PASS (\S+)/gm)].map(([, file]) => file);
+    const fetched = (path) => spawnSync("git", ["cat-file", "-e", git(full, "rev-parse", `merge:${path}`)], { cwd: sparse, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } }).status === 0;
+    return { plan, planInFull: run(full, "--plan"), ran: [...new Set(ran)].sort(), fetched };
+  };
+  const planned = (count, shards) => `Planned root tests: full=false files=${count} shards=${JSON.stringify(shards)}\n`;
+  const picked = plans({
+    "scripts/windows/new.ps1": '$env:USERPROFILE\\.cargo\\bin\n',
+    "infra/docs/new": "#!/usr/bin/env python3\n",
+    "engine/new.sh": `${["gh", "auth", "status"].join(" ")}\n`,
+    "apps/docs/new.md": "text no scan reads\n",
+  });
+  assert.deepEqual(picked.ran, [signedIn, python, cargo].sort());
+  assert.deepEqual([picked.plan, picked.planInFull], [planned(3, [1, 2]), planned(3, [1, 2])]);
+  assert.ok(picked.fetched("scripts/windows/new.ps1") && !picked.fetched("apps/docs/new.md"), "only a file some scan may read is fetched");
+  const plain = plans({ "scripts/windows/new.ps1": "Get-Date\n", "infra/docs/new": "#!/bin/sh\n" });
+  assert.deepEqual([plain.plan, plain.planInFull, plain.ran], [planned(0, [1]), planned(0, [1]), []]);
+  const deleted = plans({ "infra/docs/gone": null, "infra/docs/new": "#!/bin/sh\n" });
+  assert.deepEqual([deleted.plan, deleted.planInFull, deleted.ran], [planned(1, [1]), planned(1, [1]), [python]]);
+  const linked = plans({ "infra/docs/new": { target: "gone" } });
+  assert.deepEqual([linked.plan, linked.planInFull, linked.ran], [planned(3, [1, 2]), planned(1, [1]), [python]], "a link counts as unreadable, never as the path it holds");
+  const offline = plans({ "scripts/windows/new.ps1": "Get-Date\n" }, { offline: true });
+  assert.deepEqual([offline.plan, offline.planInFull], [planned(3, [1]), planned(0, [1])], "a file that can't be read counts as one its scans may fail on");
+});
+
 test("the named-path contract reads literal, relative and folder paths and flags each gap", () => {
   const testFile = "scripts/gpui-invariants.test.mjs";
   const tracked = ["assets/brand/ardia/source/app-icon.svg", "apps/site/src/assets/app-icon.svg", "scripts/a-baseline.json", "spec/x/one.md", "spec/x/two.md", "spec/y.md", "notes/b.txt", "README.md"];
@@ -556,15 +695,22 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
 });
 
-test("a test file that hangs is stopped and named", (t) => {
+const untilExec = (command) => `(until ps -o args= -p $$ | grep -q "^${command}"; do sleep 0.02; done; : > ready) & exec ${command}`;
+
+function hangingRun(t, name, source) {
   const cwd = mkdtempSync(join(tmpdir(), "checks-hang-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  writeFileSync(join(cwd, `${name}.test.mjs`), source);
+  const env = { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "100", ROOT_TEST_FILE_TIMEOUT_STARTS_WITH: join(cwd, "ready") };
+  return { cwd, ...spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env, encoding: "utf8", timeout: STUCK }) };
+}
+
+test("a test file that hangs is stopped and named", (t) => {
+  const { cwd, status, stderr } = hangingRun(t, "hangs", 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => { writeFileSync("ready", ""); return new Promise(() => setInterval(() => {}, 1000)); });');
   assert.equal(status, 1);
   assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
-  assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
+  assert.match(stderr, /hangs\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
   assert.match(stderr, /Still running: "hangs" \(1 finished\)/);
   assert.match(stderr, /\n  \d+ \S+ \S*node .*hangs\.test\.mjs\n    \d+ \S+ \S*node .*hangs\.test\.mjs\n/);
   assert.match(stderr, /Failed files: hangs\.test\.mjs/);
@@ -572,47 +718,31 @@ test("a test file that hangs is stopped and named", (t) => {
 });
 
 test("a test file that hangs while it loads says so and shows the command it waits for", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-load-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "loads.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sleep", ["61"]); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "loads", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 601"))}]); test("never starts", () => {});`);
   assert.equal(status, 1);
   assert.match(stderr, /No test had started, so the file itself hangs while it loads \(0 finished\)/);
-  assert.match(stderr, /\n      \d+ \S+ sleep 61\n/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 601\n/);
 });
 
 test("a test that blocks its whole process is still named, with the command it waits for", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-block-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "blocks.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sleep", ["62"]); }); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "blocks", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 602"))}]); }); test("never starts", () => {});`);
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "blocks" \(1 finished\)/);
-  assert.match(stderr, /\n      \d+ \S+ sleep 62\n/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 602\n/);
 });
 
 test("a hung test is named with its group when an earlier test with the same name has finished", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-same-name-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "same.test.mjs"), 'import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => new Promise(() => setInterval(() => {}, 1000))); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "same", 'import { writeFileSync } from "node:fs"; import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => { writeFileSync("ready", ""); return new Promise(() => setInterval(() => {}, 1000)); }); });');
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
 });
 
 test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-left-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "leaves.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 60 & echo $! >pid"], { stdio: "inherit" }); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: 30_000 });
+  const { cwd, status, stderr } = hangingRun(t, "leaves", 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 603 & echo $! >pid; (while kill -0 $PPID; do sleep 0.02; done 2>/dev/null; : > ready) &"], { stdio: "inherit" }); });');
   const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
   t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
   assert.equal(status, 1, stderr);
-  assert.match(stderr, /leaves\.test\.mjs didn't finish within 2\.5 s, so it was stopped/);
+  assert.match(stderr, /leaves\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
   assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too");
 });
 

@@ -266,6 +266,10 @@ void LinuxPageChannel::Attach(LinuxPageChannelHooks hooks) {
                                                              weak_factory_.GetWeakPtr()));
 }
 
+void LinuxPageChannel::DidChangeThemeColor() {
+  if (hooks_) Call(GetWebContents().GetPrimaryMainFrame(), "resampleTheme", "{}");
+}
+
 void LinuxPageChannel::RefreshPageConfig() {
   if (!hooks_) return;
   GetWebContents().ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {

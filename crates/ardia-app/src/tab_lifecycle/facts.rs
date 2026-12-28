@@ -24,9 +24,7 @@ impl AppCoordinator {
             sleepable: is_web_page(&tab.url) && state.tab(tab.id.as_str()).is_some(),
             shown: shown.contains(&tab.id),
             cli_session: crate::control_tabs::held_by_cli(&tab.id),
-            last_seen_at: tab
-                .last_active_at
-                .max(book.seen_at.get(&tab.id).copied().unwrap_or(0)),
+            last_seen_at: book.last_seen(tab, now),
             switches: book.switches.get(&tab.id).copied().unwrap_or(0),
             audible: playing || tab.live.audible,
             last_audible_at: book.last_audible_at.get(&tab.id).copied().unwrap_or(0),
@@ -34,6 +32,7 @@ impl AppCoordinator {
             picture_in_picture: bridge.media.book.pip_open.contains(&tab.id),
             loading: tab.live.loading,
             ask_again_at: book.ask_again_at.get(&tab.id).copied().unwrap_or(0),
+            seen_refused_at: book.seen_refused_at.get(&tab.id).copied(),
             reopened_soon: book.reopened_soon_active(&tab.id, now),
         }
     }
@@ -72,12 +71,8 @@ impl AppCoordinator {
     ) -> TabSleepFacts {
         let bridge = self.bridge.lock();
         let mut facts = Self::sleep_facts_locked(&bridge, state, tab, shown, now);
-        facts.ask_again_at = bridge
-            .lifecycle
-            .unused_ask_again_at
-            .get(&tab.id)
-            .copied()
-            .unwrap_or(0);
+        facts.ask_again_at = bridge.lifecycle.unused_ask_again(&tab.id);
+        facts.seen_refused_at = None;
         facts
     }
 
@@ -94,12 +89,8 @@ impl AppCoordinator {
             .filter(|tab| tab.page.has_page())
             .map(|tab| {
                 let mut facts = Self::sleep_facts_locked(&bridge, state, tab, shown, now);
-                facts.ask_again_at = bridge
-                    .lifecycle
-                    .unused_ask_again_at
-                    .get(&tab.id)
-                    .copied()
-                    .unwrap_or(0);
+                facts.ask_again_at = bridge.lifecycle.unused_ask_again(&tab.id);
+                facts.seen_refused_at = None;
                 facts
             })
             .collect()

@@ -70,7 +70,6 @@ class LinuxDesktopPlatform final : public desktop::DesktopPlatform {
 
   void Invoke(PlatformCapability capability, const PlatformCall& call, PlatformReply done) override {
     switch (capability) {
-      case PlatformCapability::kDefaultBrowser:
       case PlatformCapability::kLoginItem:
       case PlatformCapability::kOpenExternal:
         return ardiacore::LinuxSystemInvoke(call.method, call.args, std::move(done));
@@ -78,6 +77,7 @@ class LinuxDesktopPlatform final : public desktop::DesktopPlatform {
         return LinuxCalendarInvoke(call.documents, std::string(call.method), call.args, std::move(done));
       case PlatformCapability::kSelfUpdate:
         return linux_self_update::Invoke(call.method, call.args, std::move(done));
+      case PlatformCapability::kDefaultBrowser:
       case PlatformCapability::kSecrets:
       case PlatformCapability::kReauth:
       case PlatformCapability::kLocation:
@@ -116,7 +116,6 @@ class LinuxDesktopPlatform final : public desktop::DesktopPlatform {
 }
 
 std::optional<desktop::PlatformCapability> CapabilityForMethod(std::string_view method) {
-  if (Lists(kDefaultBrowserCalls, method)) return PlatformCapability::kDefaultBrowser;
   if (Lists(kLoginItemCalls, method)) return PlatformCapability::kLoginItem;
   if (Lists(kOpenExternalCalls, method)) return PlatformCapability::kOpenExternal;
   if (LinuxCalendarInvokes(method)) return PlatformCapability::kCalendar;

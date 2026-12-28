@@ -9,12 +9,13 @@ mod appkit {
     use ardia_engine::macos::{missing_classes, platform, retain_window};
     use ardia_engine::{Modifiers, NativeWindow, NativeWindowHandle};
     use objc2::rc::Retained;
-    use objc2::{MainThreadMarker, MainThreadOnly};
+    use objc2::runtime::AnyObject;
+    use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSMenu, NSMenuItem,
         NSWindow, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
     use serde_json::{Value, json};
 
     type Check = fn(MainThreadMarker) -> Result<(), String>;
@@ -189,6 +190,47 @@ mod appkit {
                 && field["width"].as_f64() == Some(340.0),
             format!("expected a 340 pt horizontally scrolling single-line field, got {field}"),
         )
+    }
+
+    fn a_window_offers_its_page_to_other_devices(mtm: MainThreadMarker) -> Result<(), String> {
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(320.0, 200.0));
+        let window: Retained<NSWindow> = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                true,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        let handle = unsafe { retain_window(Retained::as_ptr(&window) as *mut c_void) }
+            .ok_or("no window")?;
+        let offered = || -> Option<(String, String, bool)> {
+            unsafe {
+                let activity: Option<Retained<AnyObject>> = msg_send![&*window, userActivity];
+                let activity = activity?;
+                let url: Retained<AnyObject> = msg_send![&*activity, webpageURL];
+                let url: Retained<NSString> = msg_send![&*url, absoluteString];
+                let title: Retained<NSString> = msg_send![&*activity, title];
+                let eligible: bool = msg_send![&*activity, isEligibleForHandoff];
+                Some((url.to_string(), title.to_string(), eligible))
+            }
+        };
+        for (url, title) in [
+            ("https://one.example/read", "One"),
+            ("https://one.example/read", "One, renamed"),
+            ("https://two.example/", "Two\0parts"),
+        ] {
+            platform::set_handoff(&handle, Some((url, title))).map_err(|e| e.to_string())?;
+            let now = offered();
+            ensure(
+                now == Some((url.into(), title.replace('\0', " "), true)),
+                format!("the window offers {url} as {title}, got {now:?}"),
+            )?;
+        }
+        platform::set_handoff(&handle, None).map_err(|e| e.to_string())?;
+        ensure(offered().is_none(), "a window with no page offers nothing")
     }
 
     fn background_guard_keeps_test_instances_from_activating(
@@ -2394,7 +2436,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 28] = [
+        let checks: [(&str, Check); 29] = [
             (
                 "a question that blocks the app keeps the keyboard",
                 a_question_that_blocks_the_app_keeps_the_keyboard,
@@ -2466,6 +2508,10 @@ mod appkit {
             (
                 "engine classes are absent without the framework",
                 engine_classes_are_absent_without_the_framework,
+            ),
+            (
+                "a window offers its page to other devices",
+                a_window_offers_its_page_to_other_devices,
             ),
             (
                 "background guard keeps test instances from activating",

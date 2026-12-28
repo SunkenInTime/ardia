@@ -101,11 +101,6 @@ if (channel === "stable" && !dmg) {
 }
 
 if (linux) {
-  const pin = `${root}/nix/${channel}.json`;
-  const current = JSON.parse(readFileSync(pin, "utf8"));
-  if (compareVersions(version, current.version) < 0) {
-    throw new Error(`v${version} is older than the ${channel} Nix pin v${current.version}`);
-  }
   const pinned = ({ name, state, digest }) => {
     const sha256 = /^sha256:([a-f0-9]{64})$/.exec(digest);
     if (state !== "uploaded" || !sha256) {
@@ -115,11 +110,19 @@ if (linux) {
   };
   const armName = linuxTarball(version, "arm64");
   const arm = assets.find((asset) => asset.name === armName);
-  const next = { ...pinned(linux), arm64: arm ? pinned(arm) : current.arm64 };
-  writeFileSync(pin, `${JSON.stringify(next, null, 2)}\n`);
-  console.log(`Nix: pinned ${linuxName} (${next.hash})`);
-  if (arm) console.log(`Nix: pinned ${armName} (${next.arm64.hash})`);
-  else console.log(`note: v${version} has no ${armName}, so the ${channel} Nix pin for ARM64 stays on ${current.arm64.version}`);
+  const [next, nextArm] = [pinned(linux), arm && pinned(arm)];
+  for (const output of channel === "stable" ? ["stable", "nightly"] : ["nightly"]) {
+    const pin = `${root}/nix/${output}.json`;
+    const current = JSON.parse(readFileSync(pin, "utf8"));
+    if (compareVersions(version, current.version) < 0) {
+      if (output !== channel) continue;
+      throw new Error(`v${version} is older than the ${output} Nix pin v${current.version}`);
+    }
+    writeFileSync(pin, `${JSON.stringify({ ...next, arm64: nextArm ?? current.arm64 }, null, 2)}\n`);
+    console.log(`Nix ${output}: pinned ${linuxName} (${next.hash})`);
+    if (nextArm) console.log(`Nix ${output}: pinned ${armName} (${nextArm.hash})`);
+    else console.log(`note: v${version} has no ${armName}, so the ${output} Nix pin for ARM64 stays on ${current.arm64.version}`);
+  }
 } else {
   console.log(`note: v${version} has no ${linuxName}, so the Linux download and ${channel} Nix pin stay unchanged`);
 }

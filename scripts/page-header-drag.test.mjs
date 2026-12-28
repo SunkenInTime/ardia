@@ -6,15 +6,40 @@ import vm from "node:vm";
 
 const source = readFileSync(fileURLToPath(new URL("../crates/ardia-app/assets/page-header-drag.js", import.meta.url)), "utf8");
 
-const element = (tagName, { role = null, style = {}, text = null, editable = false } = {}, parentElement = null) => ({
-  tagName,
-  parentElement,
-  isContentEditable: editable,
-  style: { touchAction: "auto", cursor: "auto", userSelect: "auto", ...style },
-  getAttribute: (name) => (name === "role" ? role : null),
-  matches: (selector) => [tagName.toLowerCase(), ...(role ? ["[role]"] : [])].some((name) => selector.split(",").some((part) => part.trim() === name)),
-  childNodes: text ? [{ nodeType: 3, textContent: "Title", rect: text }] : [],
-});
+class FakeNode {
+  static TEXT_NODE = 3;
+  constructor(own) {
+    this.own = own;
+    this.style = own.style;
+  }
+  get parentElement() {
+    return this.own.parentElement;
+  }
+  get childNodes() {
+    return this.own.text ? [{ nodeType: 3, textContent: "Title", rect: this.own.text }] : [];
+  }
+}
+
+class FakeElement extends FakeNode {
+  get tagName() {
+    return this.own.tagName;
+  }
+  getAttribute(name) {
+    return name === "role" ? this.own.role : null;
+  }
+  matches(selector) {
+    return [this.own.tagName.toLowerCase(), ...(this.own.role ? ["[role]"] : [])].some((name) => selector.split(",").some((part) => part.trim() === name));
+  }
+}
+
+class FakeHTMLElement extends FakeElement {
+  get isContentEditable() {
+    return this.own.editable;
+  }
+}
+
+const element = (tagName, { role = null, style = {}, text = null, editable = false } = {}, parentElement = null) =>
+  new FakeHTMLElement({ tagName, role, text, editable, parentElement, style: { touchAction: "auto", cursor: "auto", userSelect: "auto", ...style } });
 
 const drags = (hit, { html = {}, body = {}, scale = 1, anySite = false } = {}) => {
   const root = element("HTML", html);
@@ -39,7 +64,7 @@ const drags = (hit, { html = {}, body = {}, scale = 1, anySite = false } = {}) =
   };
   const window = { visualViewport: { scale, offsetLeft: 0, offsetTop: 0 } };
   const code = source.replace("__X__", "0.5").replace("__Y__", "0.01").replace("__ANY_SITE__", String(anySite));
-  return vm.runInNewContext(code, { window, document, innerWidth: 1200, innerHeight: 800, getComputedStyle: (el) => el.style, Node: { TEXT_NODE: 3 } }) !== null;
+  return vm.runInNewContext(code, { window, document, innerWidth: 1200, innerHeight: 800, getComputedStyle: (el) => el.style, Node: FakeNode, Element: FakeElement, HTMLElement: FakeHTMLElement }) !== null;
 };
 
 test("blank header space drags the window inside landmark roles and app roots, as on YouTube and GitHub", () => {

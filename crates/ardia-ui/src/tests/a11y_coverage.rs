@@ -457,7 +457,7 @@ const OLD: &[Old] = &[
         "sidebar/TileFace.tsx",
         "{title}",
         S::Sidebar,
-        Role::Button,
+        Role::Tab,
         Exactly("Tile Page"),
     ),
     old(
@@ -940,6 +940,15 @@ const DISABLED: &[(Scene, &str)] = &[
 
 fn check(scene: Scene, cx: &mut TestAppContext) {
     let nodes = render(scene, cx);
+    let stuck: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.role == Role::Slider && !node.disabled && !node.adjusts)
+        .map(|node| &node.label)
+        .collect();
+    assert!(
+        stuck.is_empty(),
+        "sliders in {scene:?} without a number that can be set and stepped: {stuck:?}"
+    );
     let gone: Vec<String> = OLD
         .iter()
         .filter(|row| row.scene == scene)

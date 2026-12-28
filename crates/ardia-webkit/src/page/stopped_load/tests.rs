@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Event {
+    Allowed,
     Started,
     ProgressFilled,
     Stop { still_loading: bool },
@@ -44,17 +45,19 @@ fn expected(history: &[Event]) -> (bool, bool, bool) {
     (!over && dropped, !over && owes, !over && !dropped)
 }
 
-fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
+fn walk(load: StoppedLoad, coming: bool, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
     *seen += 1;
+    let (dropped, owes, unshown) = expected(history);
     assert_eq!(
         (load.dropped(), load.owes_stop(), load.unshown()),
-        expected(history),
+        (dropped, owes, unshown || coming),
         "{history:?}"
     );
     if left == 0 {
         return;
     }
     for event in [
+        Event::Allowed,
         Event::Started,
         Event::ProgressFilled,
         STILL,
@@ -70,6 +73,12 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
     ] {
         let mut next = load;
         let recorded = match event {
+            Event::Allowed => {
+                next.allowed();
+                assert!(next.unshown(), "{history:?}");
+                assert_eq!(next.dropped(), load.dropped(), "{history:?}");
+                event
+            }
             Event::Started => {
                 next.started();
                 event
@@ -100,8 +109,15 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
                 Event::Stop { still_loading }
             }
         };
+        let still_coming = match recorded {
+            Event::Allowed => true,
+            Event::Started | Event::Settled => false,
+            Event::Stop { still_loading } if still_loading => coming && !next.dropped(),
+            Event::Stop { .. } => coming && next.dropped(),
+            _ => coming,
+        };
         history.push(recorded);
-        walk(next, history, left - 1, seen);
+        walk(next, still_coming, history, left - 1, seen);
         history.pop();
     }
 }
@@ -109,7 +125,7 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
 #[test]
 fn every_order_of_events_ends_only_a_stopped_load_whose_old_process_let_go() {
     let mut seen = 0;
-    walk(StoppedLoad::default(), &mut Vec::new(), 7, &mut seen);
+    walk(StoppedLoad::default(), false, &mut Vec::new(), 7, &mut seen);
     assert!(seen > 50_000, "walked only {seen} histories");
 }
 
@@ -141,4 +157,57 @@ fn a_dropped_load_that_shows_again_after_a_refused_newer_one_is_dropped_again() 
     load.stop_pressed();
     assert!(load.stop_sent(true));
     assert!(load.dropped());
+}
+
+#[test]
+fn an_allowed_load_is_unshown_until_it_starts_ends_or_is_stopped() {
+    type End = fn(&mut StoppedLoad);
+    let ends: [End; 3] = [
+        |load| assert!(!load.settled()),
+        |load| {
+            load.stop_pressed();
+            assert!(!load.stop_sent(false));
+        },
+        StoppedLoad::forgotten,
+    ];
+    for end in ends {
+        let mut load = StoppedLoad::default();
+        assert!(!load.unshown());
+        load.allowed();
+        assert!(load.unshown());
+        load.replaced();
+        assert!(load.unshown(), "a newer load doesn't end it by itself");
+        end(&mut load);
+        assert!(!load.unshown());
+    }
+}
+
+#[test]
+fn only_an_address_with_a_new_fragment_moves_within_the_page() {
+    let page = "https://a.test/one?x=1";
+    for (url, shown, within) in [
+        ("https://a.test/one?x=1#two", Some(page), true),
+        (
+            "https://a.test/one?x=1#two",
+            Some("https://a.test/one?x=1#one"),
+            true,
+        ),
+        (
+            "https://a.test/one?x=1",
+            Some("https://a.test/one?x=1#one"),
+            false,
+        ),
+        (page, Some(page), false),
+        ("https://a.test/one#two", Some(page), false),
+        ("https://b.test/one?x=1#two", Some(page), false),
+        ("https://a.test/one?x=1#two", None, false),
+    ] {
+        for (reloads, sends) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert_eq!(
+                moves_within_page(url, shown, reloads, sends),
+                within && !reloads && !sends,
+                "{url} on {shown:?}: reloads={reloads}, sends={sends}"
+            );
+        }
+    }
 }

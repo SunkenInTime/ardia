@@ -18,7 +18,7 @@ pub(crate) use whole_closes::settle_closed_tabs;
 
 pub use cleared::ClearedTabs;
 pub use clearing::{RECENTLY_CLOSED_SHOWN, history_keys_to_clear, recently_closed_to_clear};
-pub use forgotten::{Removed, forget_removed_pages};
+pub use forgotten::{Removed, forget_deleted_pages, forget_removed_pages};
 pub use history_keys::{HistoryKeys, drop_history_keys_in_use};
 pub use left_histories::{
     LeftHistory, MAX_CLEARED_HISTORIES, MAX_LEFT_HISTORIES, cleared_histories_of,

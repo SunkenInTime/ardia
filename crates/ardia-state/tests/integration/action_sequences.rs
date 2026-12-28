@@ -3126,3 +3126,45 @@ fn ending_a_split_loses_no_page_its_shared_tab_shows_elsewhere() {
         assert!(checked.is_ok(), "{ops:?}: {checked:?}");
     }
 }
+
+#[test]
+fn an_undone_clear_after_reopening_a_cleaned_copy_leaves_no_key_shared() {
+    use Lane::*;
+    use Op::*;
+    let ops = vec![
+        Pin(0, 1),
+        NewTab(6, true, None, false),
+        Close(vec![133, 30], true),
+        OpenWindow(2, false),
+        OpenWindow(0, true),
+        Reopen(None),
+        CreateProfile,
+        PinTabs(vec![4], 0),
+        NewTab(81, false, None, false),
+        CloseWindow(121),
+        Reopen(None),
+        MoveTabsToProfile(vec![129], 187, None, false),
+        Move(213, 121, 0),
+        NewTab(8, true, None, false),
+        RestoreLayout(100, 113, false),
+        Move(192, 142, 18),
+        Close(vec![132, 27], false),
+        CleanUp(vec![129]),
+        MoveTabs(216, vec![0, 4], None),
+        FocusWindow(6),
+        Close(vec![136, 31, 17], true),
+        NewTab(216, true, Some(151), false),
+        PinTabs(vec![162], 1),
+        DropTabsInProfile(vec![3, 20, 81], 215, None, Row),
+        NewTab(85, false, None, false),
+        RestoreClosed(0, None),
+        CleanUp(vec![55, 104]),
+        Clear(12),
+        RestoreClosed(162, None),
+        MoveTabs(0, vec![0], None),
+        ArrangeTabs(0, vec![151, 72]),
+        Undo(110),
+    ];
+    let checked = keeps_the_state_consistent(&ops);
+    assert!(checked.is_ok(), "{checked:?}");
+}

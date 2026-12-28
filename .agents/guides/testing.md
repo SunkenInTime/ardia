@@ -22,7 +22,7 @@ End-to-end checks need a built app and are run by hand. Checks written in Node s
 
 | Check | Run | Guards |
 | --- | --- | --- |
-| Release smoke test | `.claude/skills/release/scripts/gpui-smoke.sh` (the `release` skill; CI's `gpui-update-smoke` job) | Every release, whole |
+| Release smoke test | `.claude/skills/release/scripts/gpui-smoke.sh` (the `release` skill; CI's `gpui-smoke`, `gpui-smoke-rn` and `gpui-update-smoke` jobs) | Every release, whole |
 | Engine patches | `python3 engine/patches/series.py check` | The patch series reproduces the Chromium tree (`spec/engine/build.md`) |
 | Native perf | `node scripts/benchmarks/desktop/native-bench.mjs --app <Release app> --out <dir>` | Launch, idle, memory, tab and window latency; the release perf gate (`scripts/benchmarks/perf/README.md`) |
 | Password save offer | `node scripts/password-save-check.mjs <Ardia.app>` (Mac) | A sign-in on a real form makes the engine offer to save the login (`chromium-password-bubble-hook.patch`, #11119). Run it when that patch or its Chromium base changes |
@@ -47,6 +47,8 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   root test names a file its job doesn't start on. On a scoped PR, `select-root-tests.mjs --plan` and `--run` also add
   every root test whose source names a changed file or one of its folders (`namedPaths`), and every file
   `gpui-invariants.test.mjs` scans (its pub item corpus and AppKit sources) selects that test.
+  A test that lists files another way, such as with `git ls-files "scripts/*.mjs"`, needs a rule in `SCANNED_PATHS`, or in
+  `SCANNED_TEXT` when only files with a certain text can fail it, and a case in the selector's test.
   `scripts/ci/select-root-tests.test.mjs` fails when a root test names or scans a file that doesn't run it or start
   Checks. List a root file a test only writes into a temporary repo in its `FIXTURE_NAMES`, and build a folder you
   only use as a fixture with a template (`${top}/${folder}/`) so it does not route.
@@ -99,7 +101,7 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
   `expiring-skips.yml` runs its expiry part every Monday and lists skips past their date, as warnings, in the run's
   summary.
 - CI runs short jobs on GitHub's runners and heavy ones on Blacksmith; the [runner guide](ci-runners.md) lists which.
-  On fresh Mac releases, `gpui-smoke` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
+  On fresh Mac releases, `gpui-smoke`, `gpui-smoke-rn` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
   The release's `macos-tests` run on `blacksmith-6vcpu-macos-27`, except `signed`: `signed-carryover.test.mjs` skips itself
   anywhere but on GitHub's machines, so keep it in that suite.
@@ -416,7 +418,10 @@ everything. A job that reads a new `needs.plan.outputs` value needs it in `JOBS`
 
 `kani.yml` and `linux-engine-fixtures.yml` follow the same rules through `scripts/ci/matrix-reuse.mjs`, which takes passed jobs
 out of the matrix. Kani drops each job on its own. Fixture shards are dropped together or not at all, since which test runs in
-which shard depends on the number of shards. Fixtures that waited for `land` haven't run yet, so `land` runs them all.
+which shard depends on the number of shards. A pull request that edits `engine/ardiacore-linux/` or the
+`engine/ardiacore-desktop/` it shares with Windows, other than a `.md`, and can't be scoped to a few fixtures runs them all
+at once: a fixture that slices the text of such a file breaks with it (#18667, #18697). Any other change that can't be scoped,
+also elsewhere in `engine/`, waits for `land` or `full-ci`, which then runs them all.
 
 `rust.yml` follows them through `scripts/ci/rust-reuse.mjs`. Its jobs pass nothing to each other, so each is kept or run again
 on its own. The scope is what the path filter answered: without an answer, everything runs. The labels aren't part of it,

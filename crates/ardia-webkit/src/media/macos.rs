@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Once;
 
 use block2::RcBlock;
@@ -73,6 +73,10 @@ fn user_in() -> bool {
     !unsafe { ardia_pip_user_in_another_app() }
 }
 
+pub fn app_hidden() -> bool {
+    APP_HIDDEN.get()
+}
+
 pub fn on_tab(tab: &TabId) -> bool {
     let Some(web) = crate::page::web_of(tab) else {
         return false;
@@ -111,6 +115,7 @@ fn owner_window(window: *mut AnyObject) -> Option<usize> {
 type SightChanged = std::rc::Rc<dyn Fn(bool)>;
 
 thread_local! {
+    static APP_HIDDEN: Cell<bool> = Cell::new(objc2_app_kit::NSRunningApplication::currentApplication().isHidden());
     static SIGHTS: RefCell<crate::media::WindowSights> = RefCell::new(crate::media::WindowSights::default());
     static CHANGED: RefCell<Option<SightChanged>> = const { RefCell::new(None) };
 }
@@ -196,8 +201,9 @@ pub fn watch(changed: impl Fn(bool) + 'static) {
                 ("NSWindowDidDeminiaturizeNotification", Scope::Window),
                 ("NSWindowWillCloseNotification", Scope::Closing),
                 ("NSWindowDidBecomeKeyNotification", Scope::Key),
+                ("NSApplicationWillHideNotification", Scope::WillHide),
                 ("NSApplicationDidHideNotification", Scope::App),
-                ("NSApplicationDidUnhideNotification", Scope::App),
+                ("NSApplicationDidUnhideNotification", Scope::DidUnhide),
                 ("NSApplicationDidResignActiveNotification", Scope::App),
                 (
                     "NSApplicationDidBecomeActiveNotification",
@@ -211,15 +217,9 @@ pub fn watch(changed: impl Fn(bool) + 'static) {
                     } else {
                         msg_send![note, object]
                     };
-                    match scope {
-                        Scope::Window => note_window(object),
-                        Scope::Closing => {
-                            SIGHTS.with(|sights| sights.borrow_mut().forget(object as usize))
-                        }
-                        Scope::App | Scope::BecameActive => note_every_window(),
-                        Scope::Key => {}
+                    if note_scope(scope, object, note_every_window) {
+                        changed(matches!(scope, Scope::BecameActive))
                     }
-                    changed(matches!(scope, Scope::BecameActive))
                 });
                 let observer: Option<Retained<AnyObject>> = msg_send![
                     &*center,
@@ -234,11 +234,75 @@ pub fn watch(changed: impl Fn(bool) + 'static) {
     });
 }
 
+fn note_scope(scope: Scope, object: *mut AnyObject, refresh_windows: impl FnOnce()) -> bool {
+    match scope {
+        Scope::WillHide => {
+            APP_HIDDEN.set(true);
+            return false;
+        }
+        Scope::DidUnhide | Scope::BecameActive => {
+            APP_HIDDEN.set(false);
+            refresh_windows();
+        }
+        Scope::Window => note_window(object),
+        Scope::Closing => {
+            SIGHTS.with(|sights| sights.borrow_mut().forget(object as usize));
+        }
+        Scope::App => refresh_windows(),
+        Scope::Key => {}
+    }
+    true
+}
+
 #[derive(Clone, Copy)]
 enum Scope {
+    WillHide,
+    DidUnhide,
     Window,
     Closing,
     Key,
     App,
     BecameActive,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hide_and_unhide_scopes_track_app_hidden_state() {
+        APP_HIDDEN.set(false);
+        let mut refreshes = 0usize;
+        assert!(!note_scope(Scope::WillHide, std::ptr::null_mut(), || {
+            refreshes += 1;
+        }));
+        assert!(app_hidden());
+        assert_eq!(refreshes, 0);
+
+        assert!(note_scope(Scope::App, std::ptr::null_mut(), || {
+            refreshes += 1;
+        }));
+        assert!(app_hidden());
+        assert_eq!(refreshes, 1);
+
+        assert!(note_scope(Scope::DidUnhide, std::ptr::null_mut(), || {
+            refreshes += 1;
+        }));
+        assert!(!app_hidden());
+        assert_eq!(refreshes, 2);
+
+        assert!(!note_scope(Scope::WillHide, std::ptr::null_mut(), || {
+            refreshes += 1;
+        }));
+        assert!(app_hidden());
+        assert!(note_scope(
+            Scope::BecameActive,
+            std::ptr::null_mut(),
+            || {
+                refreshes += 1;
+            }
+        ));
+        assert!(!app_hidden());
+        assert_eq!(refreshes, 3);
+    }
 }

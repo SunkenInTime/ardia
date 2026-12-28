@@ -54,7 +54,7 @@ impl Pair {
     }
 
     fn slept_after_three_hours(&self) -> [bool; 2] {
-        let now = ardia_state::store::now_ms() + 3 * 60 * MINUTE_MS;
+        let now = lifecycle_now() + 3 * 60 * MINUTE_MS;
         self.world
             .app
             .sleep_unused_tabs_with_slice(now, SLEEPS_PER_TICK, u64::MAX);
@@ -65,7 +65,7 @@ impl Pair {
     fn vetoes(&self) -> [Option<SleepVeto>; 2] {
         let state = self.world.app.store().snapshot();
         let shown = self.world.app.shown_family(&state);
-        let now = ardia_state::store::now_ms() + 3 * 60 * MINUTE_MS;
+        let now = lifecycle_now() + 3 * 60 * MINUTE_MS;
         [&self.woken, &self.never_slept].map(|tab| {
             let facts = self
                 .world
@@ -277,7 +277,7 @@ fn what_the_app_notes_about_a_page_keeps_a_woken_tab_awake_too() {
     type Start = fn(&World, &TabId, EngineTabId);
     let sound: Start = |world, _, page| world.engine.simulate_audio(page, true).unwrap();
     let sound_ended: Start = |world, tab, _| {
-        let later = ardia_state::store::now_ms() + 3 * 60 * MINUTE_MS;
+        let later = lifecycle_now() + 3 * 60 * MINUTE_MS;
         let mut bridge = world.app.bridge.lock();
         bridge.lifecycle.last_audible_at.insert(tab.clone(), later);
     };
@@ -359,7 +359,7 @@ fn what_the_engine_answers_keeps_a_woken_tab_awake_too() {
             .bridge
             .lock()
             .lifecycle
-            .unused_ask_again_at
+            .unused_refused
             .clear();
         assert_eq!(pair.slept_after_three_hours(), [true; 2], "code {code}");
     }

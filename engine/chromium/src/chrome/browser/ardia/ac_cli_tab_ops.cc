@@ -282,7 +282,9 @@ void TabOp::OcclusionHit(int item, int hit) {
 
 void TabOp::HitAt(gfx::PointF point, int target, HitDone done) {
   hits_.Use(probe_.get(), &*model_);
-  hits_.HitAt(point, target, std::move(done));
+  hits_.HitAt(point, target, std::move(done),
+              args_.kind == TabOpKind::kHitTest ||
+                  args_.kind == TabOpKind::kClick);
 }
 
 bool TabOp::RetakeIfStale() {

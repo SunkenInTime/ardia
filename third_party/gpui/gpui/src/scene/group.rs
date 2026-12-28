@@ -1,8 +1,6 @@
 use std::{cell::RefCell, mem, rc::Rc};
 
-use super::glass_holes::{
-    HoleRect, clip_hole, rect_covered_by_clipped_triangle, rect_fully_covered,
-};
+use super::glass_holes::{clip_hole, rect_covered_by_clipped_triangle, rect_fully_covered};
 use super::underlay::{GlassShape, fold_underlay};
 use super::{
     Bounds, ContentMask, Corners, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId,
@@ -21,6 +19,7 @@ pub struct GlassClip {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[allow(missing_docs)]
 pub struct GlassHole {
+    pub alpha: f32,
     pub bounds: Bounds<ScaledPixels>,
     pub clip: Bounds<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
@@ -1029,126 +1028,94 @@ impl Scene {
             origin: point(ScaledPixels(r[0]), ScaledPixels(r[1])),
             size: size(ScaledPixels(r[2] - r[0]), ScaledPixels(r[3] - r[1])),
         };
-        let to_hole = |hole: HoleRect| GlassHole {
-            bounds: from_rect(hole.bounds),
-            clip: from_rect(hole.clip),
-            corner_radii: Corners {
-                top_left: ScaledPixels(hole.radii[0]),
-                top_right: ScaledPixels(hole.radii[1]),
-                bottom_right: ScaledPixels(hole.radii[2]),
-                bottom_left: ScaledPixels(hole.radii[3]),
-            },
-            triangle: None,
-        };
         let surface_rect = to_rect(bounds);
-        let mut raw = Vec::new();
-        let mut tri_holes = Vec::new();
+        let mut opaque = Vec::new();
+        let mut holes = Vec::new();
         let mut occluded_by_triangle = false;
-        for region in &self.liquid_glass_regions {
-            if region.order <= order || region.alpha <= 0. {
-                continue;
+        let mut add = |mut hole: GlassHole| {
+            if hole.alpha <= 0. || !hole.clip.intersects(&bounds) {
+                return;
             }
-            let vis = region.visible_bounds();
-            if !vis.intersects(&bounds) {
-                continue;
-            }
-            if let Some(tri) = region.triangle {
-                let tri_f32 = tri.map(|[ux, uy]| {
-                    [
-                        region.bounds.origin.x.0 + region.bounds.size.width.0 * ux,
-                        region.bounds.origin.y.0 + region.bounds.size.height.0 * uy,
-                    ]
-                });
-                if rect_covered_by_clipped_triangle(surface_rect, to_rect(vis), tri_f32) {
-                    occluded_by_triangle = true;
+            hole.alpha = hole.alpha.min(1.);
+            if let Some(tri) = hole.triangle {
+                if hole.alpha >= 1. {
+                    let points = tri.map(|[ux, uy]| {
+                        [
+                            hole.bounds.origin.x.0 + hole.bounds.size.width.0 * ux,
+                            hole.bounds.origin.y.0 + hole.bounds.size.height.0 * uy,
+                        ]
+                    });
+                    occluded_by_triangle |=
+                        rect_covered_by_clipped_triangle(surface_rect, to_rect(hole.clip), points);
                 }
-                tri_holes.push(GlassHole {
-                    bounds: region.bounds,
-                    clip: vis,
-                    corner_radii: Corners::default(),
-                    triangle: Some(tri),
-                });
-                continue;
+                hole.corner_radii = Corners::default();
+            } else {
+                let c = hole.corner_radii;
+                let Some(rect) = clip_hole(
+                    to_rect(hole.bounds),
+                    to_rect(hole.clip),
+                    [
+                        c.top_left.0,
+                        c.top_right.0,
+                        c.bottom_right.0,
+                        c.bottom_left.0,
+                    ],
+                ) else {
+                    return;
+                };
+                if hole.alpha >= 1. {
+                    opaque.push(rect);
+                }
+                hole.bounds = from_rect(rect.bounds);
+                hole.clip = from_rect(rect.clip);
+                hole.corner_radii = Corners {
+                    top_left: ScaledPixels(rect.radii[0]),
+                    top_right: ScaledPixels(rect.radii[1]),
+                    bottom_right: ScaledPixels(rect.radii[2]),
+                    bottom_left: ScaledPixels(rect.radii[3]),
+                };
             }
-            let r = region.corner_radius.0;
-            if let Some(hole) = clip_hole(
-                to_rect(region.bounds),
-                to_rect(region.content_mask),
-                [r, r, r, r],
-            ) {
-                raw.push(hole);
+            holes.push(hole);
+        };
+        for region in &self.liquid_glass_regions {
+            if region.order > order {
+                add(GlassHole {
+                    alpha: region.alpha,
+                    bounds: region.bounds,
+                    clip: region.visible_bounds(),
+                    corner_radii: Corners::all(region.corner_radius),
+                    triangle: region.triangle,
+                });
             }
         }
         for region in &self.visual_effect_regions {
-            if region.order <= order || region.alpha <= 0. {
-                continue;
-            }
-            let vis = region.visible_bounds();
-            if !vis.intersects(&bounds) {
-                continue;
-            }
-            if let Some(tri) = region.triangle {
-                let tri_f32 = tri.map(|[ux, uy]| {
-                    [
-                        region.bounds.origin.x.0 + region.bounds.size.width.0 * ux,
-                        region.bounds.origin.y.0 + region.bounds.size.height.0 * uy,
-                    ]
-                });
-                if rect_covered_by_clipped_triangle(surface_rect, to_rect(vis), tri_f32) {
-                    occluded_by_triangle = true;
-                }
-                tri_holes.push(GlassHole {
+            if region.order > order {
+                add(GlassHole {
+                    alpha: region.alpha,
                     bounds: region.bounds,
-                    clip: vis,
-                    corner_radii: Corners::default(),
-                    triangle: Some(tri),
+                    clip: region.visible_bounds(),
+                    corner_radii: region.corner_radii,
+                    triangle: region.triangle,
                 });
-                continue;
-            }
-            let c = region.corner_radii;
-            if let Some(hole) = clip_hole(
-                to_rect(region.bounds),
-                to_rect(region.content_mask),
-                [
-                    c.top_left.0,
-                    c.top_right.0,
-                    c.bottom_right.0,
-                    c.bottom_left.0,
-                ],
-            ) {
-                raw.push(hole);
             }
         }
         for view in self.attached_native_views() {
-            if view.order <= order || view.opacity <= 0. {
-                continue;
-            }
-            let vis = view.bounds.intersect(&view.content_mask.bounds);
-            if !vis.intersects(&bounds) {
-                continue;
-            }
-            let hole_bounds = if view.round_visible_clip {
-                vis
-            } else {
-                view.bounds
-            };
-            let c = view.hole_corner_radii;
-            if let Some(hole) = clip_hole(
-                to_rect(hole_bounds),
-                to_rect(view.content_mask.bounds),
-                [
-                    c.top_left.0,
-                    c.top_right.0,
-                    c.bottom_right.0,
-                    c.bottom_left.0,
-                ],
-            ) {
-                raw.push(hole);
+            if view.order > order {
+                let clip = view.bounds.intersect(&view.content_mask.bounds);
+                add(GlassHole {
+                    alpha: view.opacity,
+                    bounds: if view.round_visible_clip {
+                        clip
+                    } else {
+                        view.bounds
+                    },
+                    clip,
+                    corner_radii: view.hole_corner_radii,
+                    triangle: None,
+                });
             }
         }
-        let occluded = occluded_by_triangle || rect_fully_covered(surface_rect, &raw);
-        let mut holes: Vec<GlassHole> = raw.into_iter().map(to_hole).collect();
-        holes.extend(tri_holes);
+        let occluded = occluded_by_triangle || rect_fully_covered(surface_rect, &opaque);
         (holes, occluded)
     }
 
@@ -3664,6 +3631,58 @@ mod tests {
         let layers = scene.composited_groups();
         assert_eq!(layers.len(), 1);
         assert_eq!(layers[0].bounds, square(30., 40.));
+    }
+
+    #[test]
+    fn fading_glass_occluders_keep_the_surface_until_the_overlay_is_opaque() {
+        for kind in ["glass", "triangle", "effect", "view"] {
+            for alpha in [0., 0.01, 0.5, 0.99, 1.] {
+                let mut scene = Scene::default();
+                scene.push_glass_surface(
+                    NativeGlassSurface {
+                        id: 41,
+                        bounds: square(0., 10.),
+                        content_mask: square(0., 10.),
+                        corner_radius: ScaledPixels(0.),
+                        style: LiquidGlassStyle::Regular,
+                        tint: None,
+                    },
+                    1.,
+                );
+                scene.insert_primitive(opaque(0., 10.));
+                scene.pop_group();
+                scene.push_group(alpha);
+                match kind {
+                    "glass" => scene.insert_liquid_glass(glass(0.)),
+                    "triangle" => scene.insert_liquid_glass(LiquidGlassRegion {
+                        triangle: Some([[0., 0.], [1., 0.], [0.5, 1.]]),
+                        ..glass_in(-20., -10., 50., 50.)
+                    }),
+                    "effect" => scene.insert_visual_effect(effect(0.)),
+                    _ => scene.insert_primitive(PaintNativeView::new(
+                        NativeViewId::for_test(7),
+                        HitboxId::placeholder(),
+                        square(0., 10.),
+                        ContentMask {
+                            bounds: square(0., 10.),
+                        },
+                        crate::Hsla::default(),
+                    )),
+                }
+                scene.insert_primitive(opaque(2., 4.));
+                scene.pop_group();
+                scene.finish();
+                let layers = scene.composited_groups();
+                let lower = layers.iter().find(|layer| layer.key == 41);
+                assert_eq!(lower.is_some(), alpha < 1., "{kind}, alpha={alpha}");
+                if alpha > 0. && alpha < 1. {
+                    assert_eq!(layers[0].key, 41);
+                    assert_eq!(layers[0].holes.len(), 1);
+                    assert_eq!(layers[0].holes[0].alpha, alpha);
+                    assert_eq!(layers[1].key, !41u64);
+                }
+            }
+        }
     }
 
     #[test]

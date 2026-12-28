@@ -77,13 +77,7 @@ fn refusal(r: &Refusal) -> ControlError {
 }
 
 fn arm_id() -> Option<String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .ok()?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!("f-{hex}"))
+    Some(format!("f-{}", crate::random::hex::<16>()?))
 }
 
 fn id_list(p: &Value) -> Option<Vec<String>> {
@@ -581,3 +575,14 @@ pub const METHODS: &[SocketMethod] = &[
         )
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_system_can_name_an_arm() {
+        let id = || super::arm_id().expect("an arm id");
+        let (first, second) = (id(), id());
+        assert!(first.strip_prefix("f-").is_some_and(|hex| hex.len() == 32));
+        assert_ne!(first, second);
+    }
+}

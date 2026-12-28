@@ -7,6 +7,7 @@ use ardia_ui::ClearBrowsingData;
 use futures::channel::oneshot;
 
 use crate::coordinator::AppCoordinator;
+use crate::history_sync::RunningRangeClear;
 
 pub(super) const HISTORY_KINDS: [BrowsingDataKind; 2] =
     [BrowsingDataKind::History, BrowsingDataKind::Downloads];
@@ -216,6 +217,12 @@ impl AppCoordinator {
                 let (engine, engine_profile) = engine_side.as_ref().filter(|_| wanted)?;
                 Some(engine.clear_browsing_data(*engine_profile, kinds, since))
             };
+            let range = request
+                .since
+                .filter(|_| request.history && engine_side.is_some());
+            let range_clear = range.zip(me.upgrade()).map(|(since, me)| {
+                RunningRangeClear::begin(&me, &carry_profile, (since, request.started_at))
+            });
             let history_reply = ask(request.history, &HISTORY_KINDS);
             let site_data_reply = ask(request.site_data, &SITE_DATA_KINDS);
             let engine_asked = engine_side.is_some();
@@ -248,6 +255,9 @@ impl AppCoordinator {
                 );
             }
             let history_refused = refused("history", history_reply).await;
+            if let Some(range_clear) = range_clear {
+                range_clear.answered(history_refused);
+            }
             let site_data_refused = refused("site data", site_data_reply).await;
             if history_refused {
                 Self::engine_events_applied(&me).await;
@@ -268,11 +278,7 @@ impl AppCoordinator {
                 && let Some(me) = me.upgrade()
             {
                 me.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
-                me.dispatch_quietly(Action::ClearHistory {
-                    profile,
-                    since: request.since,
-                    until: request.started_at,
-                });
+                me.forget_visits_between(&profile, request.since, request.started_at);
                 me.store().flush_soon();
             }
             let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {

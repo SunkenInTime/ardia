@@ -597,7 +597,7 @@ struct OpenPrompts {
     quit_cancellations: u64,
     engine_shutting_down: bool,
     quit_requests: u64,
-    quits_replaced: VecDeque<Option<String>>,
+    quit_series: u64,
 }
 
 pub const OPEN_PROMPT_BYTES: usize = 16 * 1024 * 1024;
@@ -673,7 +673,7 @@ impl OpenPrompts {
                 if let Some(key) = event.prompt() {
                     if key == PromptKey::Terminate {
                         self.quit_requests += 1;
-                        self.note_replaced_quit();
+                        self.number_quit();
                     }
                     self.settle(&key);
                     if self.open.len() >= OPEN_PROMPT_LIMIT {

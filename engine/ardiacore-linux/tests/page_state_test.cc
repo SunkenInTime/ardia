@@ -245,8 +245,19 @@ void SampledTheme() {
   assert(theme.SetSampled(std::make_pair(std::string("#a1b2c3"),std::string("header")),document));
   assert(Text(theme.Snapshot(),"themeColor")=="#a1b2c3" && Text(theme.Snapshot(),"themeColorSource")=="header");
   assert(Text(h.deliveries.back().FindDict("event")->Find("data")->GetDict(),"themeColorSource")=="header");
-  h.page.theme=0xff12abef;assert(Text(theme.Snapshot(),"themeColor")=="#a1b2c3" && Text(theme.Snapshot(),"themeColorSource")=="header");
-  h.page.Notify([](auto* o) { o->DidChangeThemeColor(); });assert(Text(h.deliveries.back().FindDict("event")->Find("data")->GetDict(),"themeColorSource")=="header");h.page.theme.reset();
+  const auto before=h.deliveries.size();
+  for (auto color : {0xff12abefu, 0xff345678u}) {
+    h.page.theme=color;
+    h.page.Notify([](auto* o) { o->DidChangeThemeColor(); });
+    assert(h.deliveries.size()==before);
+    assert(Text(theme.Snapshot(),"themeColorSource")=="meta");
+  }
+  assert(Text(theme.Snapshot(),"themeColor")=="#345678");
+  assert(theme.SetSampled(std::make_pair(std::string("#a1b2c3"),std::string("header")),document));
+  assert(Text(theme.Snapshot(),"themeColorSource")=="header");
+  h.page.theme.reset();
+  h.page.Notify([](auto* o) { o->DidChangeThemeColor(); });
+  assert(theme.Snapshot().Find("themeColor")->is_none());
   assert(theme.SetSampled(std::nullopt,document) && theme.Snapshot().Find("themeColor")->is_none());
   assert(theme.SetSampled(std::make_pair(std::string("#010203"),std::string("background")),document));
   h.page.frame.NewDocument();h.Boundary();assert(theme.Snapshot().Find("themeColor")->is_none());

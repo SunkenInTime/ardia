@@ -14,7 +14,7 @@ use ardia_engine::engine_api::{
 mod platform;
 
 #[cfg(windows)]
-pub use platform::{ArdiaAppPreTranslateMessage, ArdiaAppStartFailure};
+pub use platform::{ArdiaAppBringBackProfile, ArdiaAppPreTranslateMessage, ArdiaAppStartFailure};
 
 pub const START_REFUSED: i32 = 1;
 pub const START_PANICKED: i32 = 2;

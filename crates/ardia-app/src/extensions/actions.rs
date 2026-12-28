@@ -58,7 +58,7 @@ impl AppCoordinator {
         };
         match engine.execute_extension_action(engine_tab, extension_id) {
             Ok(result) if result == "popup" => {
-                self.open_extension_popup(&window, tab, extension_id, anchor)
+                self.open_extension_popup(&window, tab, extension_id, anchor, None)
             }
             Ok(result) if result == "sidePanel" => {
                 self.flip_side_panel_on(&window, Some(tab.clone()), extension_id)

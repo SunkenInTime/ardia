@@ -1,5 +1,5 @@
 use super::*;
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::{Accessible, Role, Scale};
 use crate::primitives::controls::{
     Checkbox, PopUp, RadioLook, ReadOnlyFace, ReadOnlyText, Segmented, Select, Slider, Toggle,
     ToggleLook, field_metrics, pop_up_metrics, radio, read_only_field, search_field_box,
@@ -303,9 +303,9 @@ impl Gallery {
             .enumerate()
             .map(|(i, label)| {
                 let fraction = self.form.levels[i];
-                let value = format!("{:.0}%", fraction * 100.);
+                let value = Scale::PERCENT.shown(fraction);
                 let slider = Slider::new(format!("gallery-slider-{i}"), fraction, p)
-                    .keyboard(label, value.clone())
+                    .keyboard(label, Scale::PERCENT)
                     .on_change(cx.processor(move |this, next, _, cx| {
                         this.form.levels[i] = next;
                         cx.notify();

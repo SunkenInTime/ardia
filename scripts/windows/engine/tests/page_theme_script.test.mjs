@@ -201,7 +201,7 @@ function page({ top = true, protocol = "https:", metas = [], headerColor = null,
       mutations([{ type: "childList", target: documentElement, addedNodes: [headNode], removedNodes: [] }]);
     },
     changeMeta: (content) => {
-      metaNodes = [meta(content)];
+      metaNodes = [Object.assign(meta(content), { parentElement: headNode })];
       mutations([{ type: "attributes", target: metaNodes[0], attributeName: "content" }]);
     },
     addStyle: (tag, parent, color) => {
@@ -378,14 +378,20 @@ test("a route whose header renders after the commit is caught by the settle pass
   assert.equal(env.pending(), 0);
 });
 
-test("a theme-color added or changed later sends nothing", () => {
+test("a late theme-color change samples the painted header without copying the metadata", () => {
   const env = page({ metas: [{ content: "rgb(16, 32, 48)" }] });
   env.run();
   env.advance(5000);
-  assert.equal(env.watches(env.head(), "content"), false, "the head isn't watched for theme-color");
+  env.setHeader("rgb(1, 4, 9)");
   env.changeMeta("rgb(0, 64, 0)");
   env.advance(5000);
-  assert.deepEqual(env.themes(), [{ color: "#FFFFFF", source: "background" }]);
+  env.changeMeta("#FF0000");
+  env.advance(5000);
+  assert.deepEqual(env.themes(), [
+    { color: "#FFFFFF", source: "background" },
+    { color: "#010409", source: "header" },
+  ]);
+  assert.equal(env.pending(), 0);
 });
 
 test("resend sends the cached colour again when a tab is adopted", () => {
@@ -520,6 +526,7 @@ const SHARED = [
   "transitionTheme",
   "queueStyleTheme",
   "holdsStyles",
+  "themeMeta",
   "styleLoaded",
   "watchLoad",
   "watchStyles",

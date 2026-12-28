@@ -224,11 +224,6 @@ WINDOWS_SINGLETON_WEIGHTS = {
     **WINDOWS_BESIDE_HARNESSES_WEIGHTS,
 }
 FIXED_WAITS = (
-    ("control_events::tests::engine_hooks_and_decide_requests_", 510),
-    ("control_events::tests::a_hook_route_", 340),
-    ("control_events::tests::a_batch_waiting_on_a_hook_", 170),
-    ("control_events::tests::a_link_held_for_its_batch_", 170),
-    ("control_events::tests::a_link_waiting_on_", 170),
     ("control_events::regressions::a_newer_typed_navigation_is_never_overwritten_by_an_older_answer", 170),
     ("control_events::regressions::app_link_openings::a_tab_opened_for_a_mail_link_stays_out_of_the_sidebar_while_the_mail_app_is_found", 170),
     ("control_events::regressions::app_link_openings::a_tab_that_arrives_already_on_a_mail_link_stays_out_of_the_sidebar", 170),

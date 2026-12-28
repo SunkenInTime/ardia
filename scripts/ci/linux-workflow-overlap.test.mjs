@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import { STUCK } from "../lib/stuck.mjs";
 
 const YAML = requirePackage("yaml");
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
@@ -111,7 +112,7 @@ test("the smoke step runs exactly the checks its job names, and refuses to pass 
     mkdirSync(join(dir, "linux"));
     for (const ext of ["tar.xz", "AppImage"]) writeFileSync(join(dir, "linux", `Ardia-test-linux-x64.${ext}`), "");
     const result = spawnSync("bash", ["--norc", "-c", mock + run], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: STUCK,
       env: { PATH: process.env.PATH, HOME: dir, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: join(dir, "summary"), VERSION: "test", CPU: "x64", CHECKS, SMOKE_DISPLAY, FAILS,
         HAS_LOADER: "true", HAS_WAYLAND: "true", ENGINE_EXACT: "true", DRM_CHECK: "false" },
     });

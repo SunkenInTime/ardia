@@ -301,10 +301,17 @@ mod tests {
             &found(InstallKind::Managed),
             UpdateChannel::Nightly
         ));
-        assert!(
-            !shows_steps(&found(InstallKind::HelperFailed), UpdateChannel::Stable),
-            "a kind the helper couldn't report is read again instead"
-        );
+        for (kind, shows) in [
+            (InstallKind::Unsupported("notRoot".to_owned()), true),
+            (InstallKind::HelperFailed, false),
+            (InstallKind::no_helper(), false),
+        ] {
+            assert_eq!(
+                shows_steps(&found(kind.clone()), UpdateChannel::Stable),
+                shows,
+                "{kind:?}: an answer that can change is read again instead"
+            );
+        }
     }
 
     #[test]
@@ -704,7 +711,7 @@ mod tests {
                     lib.path().join("installed").display()
                 ),
             );
-            let app = super::super::tests::test_coordinator(data.path().to_path_buf());
+            let app = super::super::tests::test_coordinator_in(data.path().to_path_buf(), false);
             app.set_waker(|| {});
             app.start();
             super::super::attach_desktop(&app);
@@ -744,6 +751,19 @@ mod tests {
         fn installed(&self) -> Option<String> {
             let version = std::fs::read_to_string(self.lib.path().join("installed")).ok()?;
             Some(version.trim().split('+').next()?.to_owned())
+        }
+
+        fn notices(&self) -> Vec<String> {
+            use crate::coordinator::ShellEffect;
+            let effects = self.app.take_effects().into_iter();
+            effects
+                .filter_map(|effect| match effect {
+                    ShellEffect::Platform(crate::shell::PlatformEffect::UpdateNotice(it, _)) => {
+                        Some(it.message)
+                    }
+                    _ => None,
+                })
+                .collect()
         }
 
         fn reaches(&self, done: impl Fn() -> bool) -> bool {
@@ -823,6 +843,37 @@ mod tests {
             });
             assert!(checked, "the switch still gets its own check");
         }
+    }
+
+    #[test]
+    fn a_click_on_a_shown_offer_asks_a_helper_that_can_run_again() {
+        use ardia_ui::host::UpdateCommand;
+        let _serial = RELAUNCH_TESTS.lock();
+        let appimage = ardia_update_core::PackageKind::AppImage;
+        let files = updates::tests::release("9.9.9", &[(appimage, b"intact")]);
+        let release = updates::tests::with_appcast(&[("9.9.9", false)], files);
+        let run = Running::start(None, move |url| (release.handler)("GET", url, None));
+        let helper = run.lib.path().join(kind::HELPER_NAME);
+        ardia_fs::fs_modes::set_mode(&helper, 0o644).unwrap();
+        updater::with(true, true, |updater| {
+            updater.sparkle.as_ref().unwrap().check()
+        });
+        assert!(run.reaches(|| pending_downloaded() == Some(false)));
+        assert!(run.notices().is_empty());
+
+        run.ask(UpdateCommand::Install);
+        let told = RefCell::new(Vec::new());
+        assert!(run.reaches(|| {
+            told.borrow_mut().extend(run.notices());
+            !told.borrow().is_empty()
+        }));
+        assert!(told.borrow()[0].contains("can't install updates by itself"));
+        assert_eq!(run.installed(), None);
+
+        ardia_fs::fs_modes::set_mode(&helper, 0o755).unwrap();
+        run.ask(UpdateCommand::Install);
+        assert!(run.reaches(|| run.installed().is_some()));
+        assert_eq!(run.installed().as_deref(), Some("9.9.9"));
     }
 
     #[test]

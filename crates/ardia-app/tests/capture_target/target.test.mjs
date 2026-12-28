@@ -4,17 +4,39 @@ import { test } from "node:test";
 
 const source = readFileSync(new URL("../../assets/capture/target.js", import.meta.url), "utf8");
 
-function element(tagName, [left, top, width, height], style = {}) {
-  const node = {
-    tagName,
-    shadowRoot: null,
-    root: null,
-    style: { display: "block", visibility: "visible", opacity: "1", backgroundImage: "none", ...style },
-    getBoundingClientRect: () => ({ left, top, width, height, right: left + width, bottom: top + height }),
-    getRootNode: () => node.root,
-  };
-  return node;
+class FakeNode {
+  parent = null;
+  root = null;
+  get parentElement() {
+    return this.parent;
+  }
+  get ownerDocument() {
+    return null;
+  }
+  getRootNode() {
+    return this.root;
+  }
 }
+
+class FakeElement extends FakeNode {
+  shadow = null;
+  constructor(tag, box, style) {
+    super();
+    Object.assign(this, { tag, box, style });
+  }
+  get tagName() {
+    return this.tag;
+  }
+  get shadowRoot() {
+    return this.shadow;
+  }
+  getBoundingClientRect() {
+    const [left, top, width, height] = this.box;
+    return { left, top, width, height, right: left + width, bottom: top + height };
+  }
+}
+
+const element = (tagName, box, style = {}) => new FakeElement(tagName, box, { display: "block", visibility: "visible", opacity: "1", backgroundImage: "none", ...style });
 
 const contains = (node, x, y) => {
   const r = node.getBoundingClientRect();
@@ -36,7 +58,7 @@ function root(nodes, outside = () => []) {
 }
 
 function shadow(host, inner) {
-  host.shadowRoot = root(inner, (x, y) => [...hits(host.root.nodes, x, y), ...host.root.outside(x, y)]);
+  host.shadow = root(inner, (x, y) => [...hits(host.root.nodes, x, y), ...host.root.outside(x, y)]);
 }
 
 function pick(nodes, [x, y], { width = 1280, height = 800, dpr = 2, backing = 2, visual } = {}) {
@@ -49,7 +71,7 @@ function pick(nodes, [x, y], { width = 1280, height = 800, dpr = 2, backing = 2,
   };
   const document = root(nodes);
   lookups = 0;
-  const run = new Function("window", "document", "getComputedStyle", "post", `return (${source});`)(window, document, (n) => n.style, (kind, json) => {
+  const run = new Function("window", "document", "getComputedStyle", "Node", "Element", "post", `return (${source});`)(window, document, (n) => n.style, FakeNode, FakeElement, (kind, json) => {
     if (kind === "result") reply = JSON.parse(json);
   });
   run(x, y, backing);
@@ -180,7 +202,7 @@ test("a frame inside a shadow root is searched", () => {
 test("a block cut by a container that hides its overflow is offered cut to it", () => {
   const card = element("DIV", [100, 100, 300, 200], { overflowX: "hidden", overflowY: "hidden" });
   const image = element("IMG", [40, 60, 600, 400]);
-  image.parentElement = card;
+  image.parent = card;
   const reply = pick([card, image], [150, 150]);
   assert.deepEqual(reply.candidates, [[100, 100, 300, 200]]);
 });
@@ -188,7 +210,7 @@ test("a block cut by a container that hides its overflow is offered cut to it", 
 test("an absolutely placed box isn't cut by a static container that hides its overflow", () => {
   const clipper = element("DIV", [100, 100, 200, 100], { overflowX: "hidden", overflowY: "hidden" });
   const popup = element("DIV", [100, 100, 400, 300], { position: "absolute" });
-  popup.parentElement = clipper;
+  popup.parent = clipper;
   const reply = pick([clipper, popup], [150, 150]);
   assert.ok(reply.candidates.some((box) => box[2] === 400 && box[3] === 300), JSON.stringify(reply.candidates));
 });
@@ -196,7 +218,7 @@ test("an absolutely placed box isn't cut by a static container that hides its ov
 test("a container that clips only one direction cuts the block only that way", () => {
   const strip = element("DIV", [100, 100, 300, 200], { overflowX: "clip", overflowY: "visible" });
   const poster = element("DIV", [120, 50, 600, 400]);
-  poster.parentElement = strip;
+  poster.parent = strip;
   const reply = pick([strip, poster], [150, 150]);
   assert.ok(reply.candidates.some((box) => box.join() === [120, 50, 280, 400].join()), JSON.stringify(reply.candidates));
 });

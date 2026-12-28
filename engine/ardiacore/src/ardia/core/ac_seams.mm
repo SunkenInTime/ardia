@@ -210,6 +210,7 @@ void InstallChromeHooks() {
   g_ardia_cast_dialog = &HandleCastDialog;
   g_ardia_extension_side_panel = &HandleExtensionSidePanel;
   g_ardia_hidden_from_extensions = &IsHiddenFromExtensions;
+  g_ardia_hidden_from_sharing = &IsHiddenFromExtensions;
   g_ardia_allows_hidden_navigate = &AllowsHiddenNavigate;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   g_ardia_outlives_its_tabs = &OutlivesItsTabs;

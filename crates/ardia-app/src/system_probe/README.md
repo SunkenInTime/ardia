@@ -34,3 +34,7 @@ For bare names in `Exec` and `TryExec`, lookup stops at the first empty or relat
 Outside Flatpak, Ardia looks up `xdg-settings` on its own `PATH` before each check or write (#18548). It skips files the current user cannot execute and runs the first usable match only if its path is absolute. This check covers only `xdg-settings`. The separate `xdg-mime` and link router queries and commands run by the script still use the inherited `PATH`.
 
 When a direct entry is missing, generic `xdg-open` searches non-hidden subdirectories before moving to the next XDG data directory (#18548). Ardia declines a later registration if an earlier folder contains a nested `ardia.desktop` or the search cannot finish within 32 directory levels and 8,192 entries. The limits bound work on the probe thread even when directory symlinks form a loop.
+
+## Open at Login on Linux
+
+Settings shows what the next login would do right now. An `autostart/ardia.desktop` that starts this copy shows on, whichever of its programs it names, and turning it off removes the file (#18635). One with extra options, such as `ardia --ozone-platform=wayland`, isn't recognized and shows off. An entry whose program this user can't run shows off (#18605).

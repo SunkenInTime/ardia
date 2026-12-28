@@ -83,7 +83,7 @@ fn height(bounds: Bounds<Pixels>) -> f32 {
     points(bounds.size.height)
 }
 
-fn hover(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
+pub(super) fn hover(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
     visual.run_until_parked();
@@ -353,7 +353,7 @@ fn many_sessions_cap_the_chips_and_the_stack(cx: &mut TestAppContext) {
     crate::sidebar::motion_clock::run_freely();
 }
 
-fn press(browser: &Browser, cx: &mut TestAppContext, key: &'static str) {
+pub(super) fn press(browser: &Browser, cx: &mut TestAppContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).expect("a key");
     let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
     visual.simulate_event(gpui::KeyDownEvent {
@@ -382,7 +382,7 @@ fn ring_on(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -
         && width(ring) > width(target)
 }
 
-fn tab_to(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> bool {
+pub(super) fn tab_to(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> bool {
     for _ in 0..200 {
         tab_once(browser, cx);
         if ring_on(browser, cx, selector) {
@@ -902,7 +902,7 @@ pub(super) fn tab_muted(browser: &Browser, tab: &TabId) -> bool {
         .is_some_and(|t| ardia_state::mute::silenced(&browser.state(), t))
 }
 
-fn filled(browser: &Browser, cx: &mut TestAppContext) -> f32 {
+pub(super) fn filled(browser: &Browser, cx: &mut TestAppContext) -> f32 {
     let track = browser.drawn(cx, "sidebar-player-volume-track");
     let fill = browser
         .bounds(cx, "sidebar-player-volume-fill")
@@ -910,7 +910,7 @@ fn filled(browser: &Browser, cx: &mut TestAppContext) -> f32 {
     fill / width(track)
 }
 
-fn at_level(track: Bounds<Pixels>, level: f32) -> gpui::Point<Pixels> {
+pub(super) fn at_level(track: Bounds<Pixels>, level: f32) -> gpui::Point<Pixels> {
     gpui::point(track.left() + track.size.width * level, track.center().y)
 }
 
@@ -918,7 +918,7 @@ fn volume_pill(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
     browser.drawn(cx, "sidebar-player-volume-pill")
 }
 
-fn open_volume(browser: &Browser, cx: &mut TestAppContext) {
+pub(super) fn open_volume(browser: &Browser, cx: &mut TestAppContext) {
     let speaker = volume_pill(browser, cx);
     let at = gpui::point(speaker.left() + gpui::px(12.0), speaker.center().y);
     hover(browser, cx, at);
@@ -1628,7 +1628,7 @@ fn pip_calls(browser: &Browser, tab: &TabId) -> usize {
         .count()
 }
 
-fn set_sidebar_width(browser: &Browser, cx: &mut TestAppContext, width: f32) {
+pub(super) fn set_sidebar_width(browser: &Browser, cx: &mut TestAppContext, width: f32) {
     browser.patch(
         cx,
         ardia_state::settings::SettingsPatch::new().set("sidebarWidth", width),

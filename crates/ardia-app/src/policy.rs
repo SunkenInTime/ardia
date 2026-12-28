@@ -1193,6 +1193,63 @@ mod tests {
     }
 
     #[test]
+    fn the_command_bar_refuses_whatever_the_menu_refuses_because_of_the_page() {
+        use ardia_state::commands::Command;
+        use ardia_ui::omnibox::page_commands::runs_on;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let web = "https://example.com/article";
+        let (app, window) = started_app("page-commands");
+        let tab = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some(web.into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("a tab");
+        for _ in 0..24 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        assert!(app.engine_tab(&tab).is_some());
+        let enabled_on = |url: &str| -> Vec<Command> {
+            let mut state = (*app.store().snapshot()).clone();
+            let tabs = std::sync::Arc::make_mut(&mut state.tabs);
+            std::sync::Arc::make_mut(tabs.get_mut(&tab).unwrap()).url = url.into();
+            app.store().replace(state);
+            let state = app.store().snapshot();
+            let marks = crate::menu_marks::MenuMarks::default();
+            let enabled = |command: &Command| {
+                app.command_enabled_in(&state, Some(&window), &marks, command.id(), None)
+            };
+            Command::ALL.iter().copied().filter(enabled).collect()
+        };
+        let on_a_page = enabled_on(web);
+        for command in Command::ALL.iter().copied() {
+            assert!(runs_on(command, web), "{command:?}");
+        }
+        for url in ["", "ardia://newtab", "ardia://history", "ardia://bookmarks"] {
+            let here = enabled_on(url);
+            let refused: Vec<Command> = on_a_page
+                .iter()
+                .copied()
+                .filter(|command| !here.contains(command))
+                .collect();
+            assert!(refused.contains(&Command::CaptureFullPage), "{url:?}");
+            for command in refused {
+                assert!(!runs_on(command, url), "{command:?} on {url:?}");
+            }
+            let emailed = crate::app_commands::email_page_link(None, url).is_some();
+            assert_eq!(runs_on(Command::EmailPageLocation, url), emailed, "{url:?}");
+        }
+    }
+
+    #[test]
     fn return_to_pinned_url_refuses_a_blank_home() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let store = std::sync::Arc::new(crate::test_fixtures::fresh_store(

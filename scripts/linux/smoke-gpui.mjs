@@ -2363,7 +2363,7 @@ export async function verifyExtensionPopup({ viewport, capture, click, control, 
   results.push(`PASS  extension: a click inside the popup reached it, a second one closed it with window.close(), no click reached the page and Ardia keeps running (${shot("popup-click")}, ${shot("popup-closed")})`);
 }
 
-export async function waitForPaint(display, sample, deadline) {
+export async function waitForPaint(display, sample, deadline, { now = Date.now, wait = waitTick } = {}) {
   let last = null;
   let lastError = null;
   for (;;) {
@@ -2374,8 +2374,8 @@ export async function waitForPaint(display, sample, deadline) {
     } catch (error) {
       lastError = error;
     }
-    if (Date.now() >= deadline) return { painted: false, sample: last, error: last ? null : lastError };
-    await waitTick(500);
+    if (now() >= deadline) return { painted: false, sample: last, error: last ? null : lastError };
+    await wait(500);
   }
 }
 

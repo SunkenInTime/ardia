@@ -4,7 +4,7 @@ use super::windows_login::{
 use super::*;
 use crate::platform::linux_login::{
     linux_autostart_dir, linux_escape_exec, linux_is_flatpak, linux_login_executable,
-    linux_parse_exec_executable,
+    linux_parse_exec_command,
 };
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
@@ -158,7 +158,7 @@ fn linux_login_executable_prefers_appimage_then_launcher_then_current_exe() {
 }
 
 #[test]
-fn linux_parse_exec_executable_round_trips_and_rejects_malformed_values() {
+fn linux_parse_exec_command_round_trips_and_rejects_malformed_values() {
     for path in [
         "/usr/bin/ardia",
         "/opt/My Ardia/ardia",
@@ -168,18 +168,21 @@ fn linux_parse_exec_executable_round_trips_and_rejects_malformed_values() {
     ] {
         let escaped = linux_escape_exec(path).expect("escape");
         assert_eq!(
-            linux_parse_exec_executable(&escaped).as_deref(),
+            linux_parse_exec_command(&escaped).as_deref(),
             Some(path),
             "{path:?} -> {escaped:?}"
         );
     }
     assert_eq!(
-        linux_parse_exec_executable("/usr/bin/ardia %U").as_deref(),
+        linux_parse_exec_command("/usr/bin/ardia %U").as_deref(),
         Some("/usr/bin/ardia")
+    );
+    assert_eq!(
+        linux_parse_exec_command("ardia %U").as_deref(),
+        Some("ardia")
     );
     for invalid in [
         "",
-        "ardia",
         "/usr/bin/ardia --other",
         "\"/opt/Ardia/ardia\"extra",
         "\"/opt/Ardia/ardia",
@@ -187,7 +190,7 @@ fn linux_parse_exec_executable_round_trips_and_rejects_malformed_values() {
         "/opt/a=b/ardia",
         r"/opt/bad\x/ardia",
     ] {
-        assert_eq!(linux_parse_exec_executable(invalid), None, "{invalid:?}");
+        assert_eq!(linux_parse_exec_command(invalid), None, "{invalid:?}");
     }
 }
 
@@ -195,9 +198,13 @@ fn linux_parse_exec_executable_round_trips_and_rejects_malformed_values() {
 #[test]
 fn linux_autostart_round_trips_atomically_and_honors_hidden_and_disable() {
     use crate::platform::linux_login::{
-        LINUX_AUTOSTART_FILE, linux_login_item_in, linux_set_open_at_login_in,
+        LINUX_AUTOSTART_FILE, linux_login_item_in as login_item_in, linux_set_open_at_login_in,
     };
     use std::path::Path;
+
+    fn linux_login_item_in(autostart: &Path, exe: &Path) -> LoginItem {
+        login_item_in(autostart, exe, |_| false)
+    }
 
     let root = tempfile::tempdir().expect("tempdir");
     let autostart = root.path().join("autostart");

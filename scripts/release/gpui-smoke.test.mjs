@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -367,9 +367,8 @@ test("a GPUI nightly after GPUI stables carries GPUI data from the nightly and R
   assert.ok(!planLines(result.stdout).some((line) => line.startsWith("PLAN  update-test.sh 0.2.50")), result.stdout);
 });
 
-test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own TMPDIR, the install name and the published builds", { skip: !onMac && "needs a Mac" }, () => {
-  prepare();
-  const repo = join(dir, "stub-repo");
+function stubTools(name) {
+  const repo = join(dir, name);
   const tools = join(repo, "release-scripts");
   mkdirSync(join(repo, "scripts/lib"), { recursive: true });
   mkdirSync(tools, { recursive: true });
@@ -379,11 +378,21 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
   mkdirSync(join(repo, "scripts/release"), { recursive: true });
   copyFileSync(join(root, "scripts/release/shipped-engine.py"), join(repo, "scripts/release/shipped-engine.py"));
   for (const file of ["gpui-smoke.sh", "ed25519.swift", "appcast.py"]) copyFileSync(join(root, ".claude/skills/release/scripts", file), join(tools, file));
-  const log = join(dir, "stub-calls.log");
+  const log = join(dir, `${name}-calls.log`);
   for (const tool of ["update-test.sh", "delta-test.sh", "carryover.sh", "signed-carryover.sh"]) {
     writeFileSync(join(tools, tool), `#!/bin/bash\nshown=()\nfor arg in "$@"; do if [ -f "$arg/Contents/Info.plist" ]; then shown+=("$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$arg/Contents/Info.plist")"); else shown+=("\${arg##*/}"); fi; done\ncase "$TMPDIR" in */ac-gpui-smoke.*) tmp=smoke ;; *) tmp="other:$TMPDIR" ;; esac\nprintf '%s %s tmp=%s name=%s\\n' "$(basename "$0")" "\${shown[*]}" "$tmp" "\${UPDATE_TEST_INSTALLED_NAME:-}" >> ${JSON.stringify(log)}\n`);
     chmodSync(join(tools, tool), 0o755);
   }
+  return { tools, log };
+}
+
+function stubSignedCarry(tools, failing) {
+  writeFileSync(join(tools, "signed-carryover.sh"), `#!/bin/bash\nold="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist")"\necho "INFO  $old restores to [\${SIGNED_CARRY_RESTORE-unset}]"\n[ "$old" != "${failing}" ] || { echo "FAIL  the key of $old"; exit 1; }\necho "PASS  the key of $old"\n`);
+}
+
+test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own TMPDIR, the install name and the published builds", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const { tools, log } = stubTools("stub-repo");
   const feed = publishedFeed("real-step", [{ version: "0.2.52-nightly.1", build: 153, channel: "nightly", kind: "gpui" }, { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" }, rnStable]);
   const result = spawnSync("bash", [join(tools, "gpui-smoke.sh"), release("0.2.52", "gpui", { channel: "stable", build: "160" }), "0.2.52"], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_PLAN: "", UPDATE_TEST_INSTALLED_NAME: "" }, timeout: 120_000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -409,7 +418,7 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
   assert.equal(source.match(/^signed_update_must_pass=[01]$/gm)?.length, 1, "one line turns the check on");
   const judged = (mustPass, failing) => {
     writeFileSync(smoke, source.replace(/^signed_update_must_pass=[01]$/m, `signed_update_must_pass=${mustPass}`));
-    writeFileSync(join(tools, "signed-carryover.sh"), `#!/bin/bash\nold="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist")"\necho "INFO  $old restores to [\${SIGNED_CARRY_RESTORE-unset}]"\n[ "$old" != "${failing}" ] || { echo "FAIL  the key of $old"; exit 1; }\necho "PASS  the key of $old"\n`);
+    stubSignedCarry(tools, failing);
     return spawnSync("bash", [smoke, release("0.2.52", "gpui", { channel: "stable", build: "160" }), "0.2.52"], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_PLAN: "", GPUI_SMOKE_SCOPE: "carryover", UPDATE_TEST_INSTALLED_NAME: "", SIGNED_CARRY_RESTORE: "/the/workflow's/list" }, timeout: 120_000 });
   };
   const reported = judged(0, "0.2.51");
@@ -456,4 +465,94 @@ test("the early signed copy and final update together cover every stable and nig
     assert.doesNotMatch(updates.stdout, /carryover\.sh/);
     assert.deepEqual([...planLines(updates.stdout), ...planLines(carry.stdout)], planLines(full.stdout));
   }
+});
+
+const stableGpui = { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" };
+const nightlyGpui = { version: "0.2.52-nightly.1", build: 153, channel: "nightly", kind: "gpui" };
+const nightlyNative = { version: "0.2.50-nightly.5", build: 140, channel: "nightly", kind: "react-native" };
+
+test("the two carryover halves together plan exactly what carryover plans, whatever builds are published", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const nightly = "0.2.61-nightly.9";
+  const cases = [
+    ["halves-all", nightly, [nightlyGpui, stableGpui, rnStable], 2, 2],
+    ["halves-stable", "0.2.61", [nightlyGpui, stableGpui, rnStable], 2, 2],
+    ["halves-no-native", nightly, [nightlyGpui, stableGpui], 2, 0],
+    ["halves-native-nightly", nightly, [nightlyNative, rnStable], 0, 2],
+    ["halves-native-nightly-gpui-stable", nightly, [nightlyNative, stableGpui, rnStable], 0, 2],
+    ["halves-first-gpui-stable", "0.2.61", [rnStable], 0, 2],
+    ["halves-native-stable", nightly, [gpuiNightly, rnStable], 0, 2],
+  ];
+  for (const [name, version, builds, gpuiCount, nativeCount] of cases) {
+    const feed = publishedFeed(name, builds);
+    const dist = release(version, "gpui", { channel: version === nightly ? "nightly" : "stable", build: "190" });
+    const [whole, gpui, native] = ["carryover", "carryover-gpui", "carryover-rn"].map((scope) => plan(dist, version, feed, scope));
+    for (const result of [whole, gpui, native]) assert.equal(result.status, 0, name + result.stdout + result.stderr);
+    assert.equal(planLines(gpui.stdout).length, gpuiCount, name + gpui.stdout);
+    assert.equal(planLines(native.stdout).length, nativeCount, name + native.stdout);
+    assert.deepEqual([...planLines(gpui.stdout), ...planLines(native.stdout)].sort(), planLines(whole.stdout).sort(), name);
+    assert.ok(planLines(gpui.stdout).every((line) => !line.includes("(react-native)")), name);
+    assert.ok(planLines(native.stdout).every((line) => line.includes("(react-native)")), name);
+    const passes = (result) => result.stdout.split("\n").filter((line) => line.startsWith("PASS  "));
+    assert.ok(passes(whole).length >= 4, name);
+    assert.deepEqual(passes(gpui), passes(whole), name);
+    assert.deepEqual(passes(native), passes(whole), name);
+    assert.equal(/INFO {2}no React Native build among the published stables/.test(native.stdout), nativeCount === 0, name);
+    assert.equal(/INFO {2}.*so no GPUI data to carry over/.test(gpui.stdout), gpuiCount === 0, name);
+    assert.doesNotMatch(gpui.stdout, /no React Native build/);
+  }
+});
+
+test("each carryover half stops a release whose identity check fails, and an unknown half is refused", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const feed = publishedFeed("halves-identity", [nightlyGpui, stableGpui, rnStable]);
+  const dist = release("0.2.62-nightly.1", "gpui", { build: "100" });
+  for (const scope of ["carryover-gpui", "carryover-rn"]) {
+    const result = plan(dist, "0.2.62-nightly.1", feed, scope);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /FAIL {2}the GPUI app has a higher build number/);
+  }
+  const unknown = plan(dist, "0.2.62-nightly.1", feed, "carryover-other");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown GPUI_SMOKE_SCOPE carryover-other/);
+});
+
+test("each carryover half runs only its own checks, restores the workflow's keychains and downloads only the builds it needs", { skip: !onMac && "needs a Mac" }, () => {
+  prepare();
+  const { tools, log } = stubTools("halves-repo");
+  const feed = publishedFeed("halves-run", [nightlyGpui, stableGpui, rnStable]);
+  const dist = release("0.2.63-nightly.1", "gpui", { build: "190" });
+  const half = (scope, failing, published = feed) => {
+    stubSignedCarry(tools, failing);
+    writeFileSync(log, "");
+    const cache = testFolder("halves-zips-", dir);
+    const result = spawnSync("bash", [join(tools, "gpui-smoke.sh"), dist, "0.2.63-nightly.1"], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: published, GPUI_SMOKE_PLAN: "", GPUI_SMOKE_SCOPE: scope, GPUI_SMOKE_ZIP_CACHE: cache, UPDATE_TEST_INSTALLED_NAME: "", SIGNED_CARRY_RESTORE: "/the/workflow's/list" }, timeout: 120_000 });
+    return {
+      ...result,
+      calls: readFileSync(log, "utf8").split("\n").filter(Boolean),
+      signed: result.stdout.split("\n").filter((line) => line.includes(" restores to ")),
+      zips: readdirSync(cache).sort(),
+    };
+  };
+  const gpui = half("carryover-gpui", "none");
+  assert.equal(gpui.status, 0, gpui.stdout + gpui.stderr);
+  assert.deepEqual(gpui.calls, ["carryover.sh 0.2.52-nightly.1 0.2.63-nightly.1 --gpui-update tmp=smoke name="]);
+  assert.deepEqual(gpui.signed, ["INFO  0.2.52-nightly.1 restores to [/the/workflow's/list]"]);
+  assert.deepEqual(gpui.zips, ["build-153.zip"]);
+  const native = half("carryover-rn", "none");
+  assert.equal(native.status, 0, native.stdout + native.stderr);
+  assert.deepEqual(native.calls, ["carryover.sh 0.2.50 0.2.63-nightly.1 --gpui tmp=smoke name="]);
+  assert.deepEqual(native.signed, ["INFO  0.2.50 restores to [/the/workflow's/list]"]);
+  assert.deepEqual(native.zips, ["build-141.zip", "build-153.zip"]);
+
+  const reported = half("carryover-gpui", "0.2.52-nightly.1");
+  assert.equal(reported.status, 0, reported.stdout + reported.stderr);
+  assert.match(reported.stdout, /INFO {2}REPORT ONLY: /);
+  const stopped = half("carryover-rn", "0.2.50");
+  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+
+  const nothing = half("carryover-rn", "none", publishedFeed("halves-run-no-native", [nightlyGpui, stableGpui]));
+  assert.equal(nothing.status, 0, nothing.stdout + nothing.stderr);
+  assert.match(nothing.stdout, /INFO {2}no React Native build among the published stables/);
+  assert.deepEqual([nothing.calls, nothing.signed], [[], []]);
 });

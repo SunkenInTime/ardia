@@ -39,7 +39,7 @@ test("macOS tests ask the window server only through helpers that can't judge to
   assert.deepEqual(asksBy(sources.map((path) => [path, read(path)])), APP_ASKS,
     `AppKit shows a window before the window server lists it, by 2 s on a busy Mac: a test uses layer_once_listed from ${HOME}. Change a number here only for a query of the app itself`);
   const home = withoutComments(read(HOME));
-  assert.deepEqual(matches(home, /^\s*pub(?:\([^)]*\))? (?:unsafe )?(\w+ \w+)/gm), ["fn layer_once_listed", "fn not_listed_yet"],
+  assert.deepEqual(matches(home, /^\s*pub(?:\([^)]*\))? (?:unsafe )?(\w+ \w+)/gm), ["fn layer_once_listed", "fn not_listed_yet", "fn once_stacked"],
     "every other way to ask could judge an answer that came too early");
   assert.deepEqual(judgedTooEarly(home), [], "layer_once_listed");
   assert.deepEqual(missingIsNotKnown(home), [], "a missing window");

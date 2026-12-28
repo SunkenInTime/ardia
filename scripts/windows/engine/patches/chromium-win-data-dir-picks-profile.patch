@@ -29,7 +29,7 @@
 +bool HostsReactNativeApp(const std::wstring& command_line) {
 +  const LaunchSwitches switches = ParseLaunchSwitches(command_line);
 +  return switches.process_type.empty() && !switches.headless &&
-+         switches.shell != L"webui" && ReactNativeAppLibraryBesideExe();
++         ReactNativeAppLibraryBesideExe();
 +}
 +
 +struct ProfileChoice {

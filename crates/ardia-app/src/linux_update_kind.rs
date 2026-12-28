@@ -370,9 +370,7 @@ pub(crate) fn has_other_channel_found(current: UpdateChannel) -> bool {
 }
 
 pub(crate) fn shows_steps(found: &Found, channel: UpdateChannel) -> bool {
-    found.channel == channel
-        && found.offer.package.is_none()
-        && found.install.kind != InstallKind::HelperFailed
+    found.channel == channel && found.offer.package.is_none() && found.install.kind.stays_true()
 }
 
 pub(crate) fn show_found_steps(channel: UpdateChannel) -> bool {

@@ -407,8 +407,8 @@
 +bool IsWebUIShellCommandLine(const std::wstring& command_line) {
 +  const LaunchSwitches switches = ParseLaunchSwitches(command_line);
 +  return switches.process_type.empty() && switches.shell != L"rnw" &&
-+         (switches.shell == L"webui" ||
-+          (!switches.headless && !ReactNativeAppLibraryBesideExe()));
++         (switches.shell == L"webui" || !switches.headless) &&
++         !ReactNativeAppLibraryBesideExe();
 +}
 +
 +bool WebUIShellSelectedForUserDataDirectory() {
@@ -748,8 +748,8 @@
 +      const std::wstring shell = parsed.GetSwitchValueNative("ardia-shell");
 +      const bool late =
 +          parsed.GetSwitchValueNative("type").empty() && shell != L"rnw" &&
-+          (shell == L"webui" ||
-+           (!parsed.HasSwitch("headless") && !react_native_app_present));
++          (shell == L"webui" || !parsed.HasSwitch("headless")) &&
++          !react_native_app_present;
 +      EXPECT_EQ(early, late);
 +      if (!react_native_app_present && c.webui != kEither)
 +        EXPECT_EQ(late, c.webui == 1);
@@ -765,10 +765,10 @@
 +  EXPECT_FALSE(IsWebUIShellCommandLine(L"chrome.exe --type=renderer"));
 +}
 +
-+TEST_F(UserDataDir, ArdiaShellDefaultsToReactNativeBesideTheReactNativeApp) {
++TEST_F(UserDataDir, ArdiaShellIsAlwaysTheAppBesideTheApp) {
 +  SetReactNativeAppLibraryPresentForTesting(true);
 +  EXPECT_FALSE(IsWebUIShellCommandLine(L"chrome.exe"));
-+  EXPECT_TRUE(IsWebUIShellCommandLine(L"chrome.exe --ardia-shell=webui"));
++  EXPECT_FALSE(IsWebUIShellCommandLine(L"chrome.exe --ardia-shell=webui"));
 +  EXPECT_FALSE(IsWebUIShellCommandLine(L"chrome.exe --ardia-shell=rnw"));
 +  EXPECT_FALSE(
 +      IsWebUIShellCommandLine(L"chrome.exe --type=renderer --ardia-shell=webui"));
@@ -904,7 +904,7 @@
 +TEST_F(UserDataDir, ArdiaShellPicksTheProfileForEachLaunch) {
 +  ExpectShellProfile(L"m.exe", false, true);
 +  ExpectShellProfile(L"m.exe", true, false);
-+  ExpectShellProfile(L"m.exe --ardia-shell=webui", true, true);
++  ExpectShellProfile(L"m.exe --ardia-shell=webui", true, false);
 +  ExpectShellProfile(L"m.exe --ardia-shell=rnw", false, false);
 +  ExpectShellProfile(L"m.exe --type=renderer", false, false);
 +  ExpectShellProfile(L"m.exe --type=renderer --ardia-shell=webui", true,

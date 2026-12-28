@@ -12,7 +12,7 @@ use gpui::{
 use smallvec::SmallVec;
 
 use crate::look::Palette;
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::{Accessible, Role, Scale};
 use crate::primitives::hover_fill::{Interaction, press_state, resolve_interaction, track_press};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::press_scale;
@@ -377,7 +377,7 @@ pub struct Slider {
     key: u64,
     value: f32,
     steps: Option<u32>,
-    keyboard: Option<(SharedString, SharedString)>,
+    keyboard: Option<(SharedString, Scale)>,
     contained: bool,
     p: Palette,
     on_change: Option<ValueHandler<f32>>,
@@ -414,12 +414,8 @@ impl Slider {
         self
     }
 
-    pub fn keyboard(
-        mut self,
-        label: impl Into<SharedString>,
-        value: impl Into<SharedString>,
-    ) -> Self {
-        self.keyboard = Some((label.into(), value.into()));
+    pub fn keyboard(mut self, label: impl Into<SharedString>, scale: Scale) -> Self {
+        self.keyboard = Some((label.into(), scale));
         self
     }
 
@@ -451,7 +447,7 @@ impl RenderOnce for Slider {
         let keyboard = focus.is_some();
         div()
             .id(self.id)
-            .when_some(self.keyboard, |this, (label, shown)| {
+            .when_some(self.keyboard, |this, (label, scale)| {
                 let nudge = |by: i32| {
                     let handler = keyed.clone();
                     move |_: Option<&gpui::accesskit::ActionData>,
@@ -467,9 +463,10 @@ impl RenderOnce for Slider {
                         handler(snapped(asked as f32, steps), window, cx);
                     }
                 });
+                let show = move |fraction: f64| scale.shown(fraction as f32);
+                let read = move |text: &str| scale.fraction_in(text);
                 this.a11y(Role::Slider, label)
-                    .aria_value(shown)
-                    .a11y_amount(f64::from(value), 0.0..=1.0, set)
+                    .a11y_amount(f64::from(value), 0.0..=1.0, show, read, set)
                     .on_a11y_action(gpui::accesskit::Action::Increment, nudge(1))
                     .on_a11y_action(gpui::accesskit::Action::Decrement, nudge(-1))
             })

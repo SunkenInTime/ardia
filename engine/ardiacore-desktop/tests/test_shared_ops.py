@@ -646,6 +646,7 @@ struct TimeTicks {
   static TimeTicks Now() { return TimeTicks{g_test_ticks_s}; }
 };
 inline TimeDelta Seconds(double s) { return TimeDelta{s, false}; }
+constexpr TimeDelta Milliseconds(double ms) { return TimeDelta{ms / 1000.0, false}; }
 }
 #endif
 ''',
@@ -1479,6 +1480,7 @@ namespace content {
 struct MediaPlayerId {
   GlobalRenderFrameHostId frame_routing_id;
   int player_id;
+  bool operator<(const MediaPlayerId& other) const { return std::tuple(frame_routing_id.child_id.value, frame_routing_id.frame_routing_id, player_id) < std::tuple(other.frame_routing_id.child_id.value, other.frame_routing_id.frame_routing_id, other.player_id); }
 };
 }
 ''',
@@ -1669,6 +1671,7 @@ class WebContents {
 #ifndef CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_OBSERVER_H_
 #define CONTENT_PUBLIC_BROWSER_WEB_CONTENTS_OBSERVER_H_
 #include <algorithm>
+#include "content/public/browser/media_player_id.h"
 #include "content/public/browser/web_contents.h"
 namespace content {
 class WebContentsObserver {
@@ -3472,6 +3475,33 @@ int main() {
 
 
 OBSERVER_EXTRA_STUBS = {
+    'base/timer/timer.h': r'''
+#pragma once
+#include <functional>
+#include "base/time/time.h"
+namespace base {
+class OneShotTimer {
+ public:
+  static inline std::function<void()> task;
+  static inline double delay = 0;
+  template <typename T>
+  void Start(int, TimeDelta after, T* receiver, void (T::*method)()) {
+    delay = after.InSecondsF();
+    task = [this, receiver, method] { running_ = false; (receiver->*method)(); };
+    running_ = true;
+  }
+  bool IsRunning() const { return running_; }
+  void Stop() { if (running_) task = nullptr; running_ = false; }
+  static bool Fire() {
+    if (!task) return false;
+    std::exchange(task, nullptr)();
+    return true;
+  }
+ private:
+  bool running_ = false;
+};
+}
+''',
     'components/javascript_dialogs/app_modal_dialog_controller.h': r'''
 #pragma once
 #include <cassert>
@@ -3943,6 +3973,12 @@ class WebContentsObserver {
   virtual void DidUpdateAudioMutingState(bool) {}
   virtual void MediaPictureInPictureChanged(bool) {}
   virtual void MediaSessionCreated(MediaSession*) {}
+  struct MediaPlayerInfo { bool has_video = false; bool has_audio = false; };
+  enum class MediaStoppedReason { kUnspecified };
+  virtual void MediaStartedPlaying(const MediaPlayerInfo&, const MediaPlayerId&) {}
+  virtual void MediaStoppedPlaying(const MediaPlayerInfo&, const MediaPlayerId&, MediaStoppedReason) {}
+  virtual void MediaMetadataChanged(const MediaPlayerInfo&, const MediaPlayerId&) {}
+  virtual void MediaDestroyed(const MediaPlayerId&) {}
   virtual void OnWebContentsFocused(RenderWidgetHost*) {}
   virtual void PrimaryMainFrameRenderProcessGone(base::TerminationStatus) {}
   virtual void WasDiscarded() {}
@@ -4060,6 +4096,10 @@ OBSERVER_TEST_MAIN = r'''
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/image/image.h"
+
+namespace content {
+void (*g_ardia_media_volume)(WebContents*, const MediaPlayerId&, double) = nullptr;
+}
 
 namespace content {
 WebContents::~WebContents() {
@@ -4345,6 +4385,79 @@ void TestDesktopTabObserverMediaSession() {
 
 }
 
+void TestThePagesVolumeReachesTheApp() {
+  using Observer = content::WebContentsObserver;
+  using media_session::MediaPosition;
+  using media_session::mojom::MediaPlaybackState;
+  const auto playing = [] { return MakeInfo(MediaSessionInfo::SessionState::kActive, MediaPlaybackState::kPlaying, true, {}); };
+  std::vector<SentEvent> sent;
+  DesktopTabObserverDelegate delegate;
+  delegate.send = base::BindRepeating([&](std::string_view topic, base::DictValue payload) {
+    if (topic == "bridge") sent.push_back({std::string(topic), std::move(payload)});
+  });
+  auto wc = std::make_unique<content::WebContents>(nullptr, 5);
+  auto* tab = DesktopTabObserver::Attach(wc.get(), "t-volume", std::move(delegate));
+  Observer* observer = tab;
+  const auto volume_in = [](const SentEvent& event) {
+    const std::string& json = *event.payload.FindString("json");
+    const std::string field = "\"volume\":";
+    const size_t at = json.find(field);
+    return at == std::string::npos ? std::string() : json.substr(at + field.size(), json.find_first_of(",}", at) - at - field.size());
+  };
+  const auto volume = [&] { return volume_in(sent.back()); };
+  const auto fire = [] { assert(base::OneShotTimer::delay == 0.1); return base::OneShotTimer::Fire(); };
+  sent.clear();
+  base::OneShotTimer::task = nullptr;
+
+  content::MediaPlayerId song;
+  song.player_id = 1;
+  content::MediaPlayerId advert;
+  advert.player_id = song.player_id;
+  advert.frame_routing_id.frame_routing_id = song.frame_routing_id.frame_routing_id + 1;
+  content::g_ardia_media_volume(wc.get(), song, 0.9);
+  observer->MediaStartedPlaying({false, true}, song);
+  assert(!base::OneShotTimer::task && sent.empty());
+  tab->MediaSessionInfoChanged(playing());
+  assert(sent.size() == 1 && volume() == "0.9");
+
+  for (int step = 1; step <= 50; ++step) content::g_ardia_media_volume(wc.get(), song, step / 100.0);
+  assert(sent.size() == 1 && fire() && sent.size() == 2 && volume() == "0.5" && !fire());
+  content::g_ardia_media_volume(wc.get(), song, 0.75);
+  for (int frame = 1; frame <= 5; ++frame) tab->MediaSessionPositionChanged(MediaPosition(1.0, base::Seconds(20), base::Seconds(2.0 * frame)));
+  for (size_t at = 2; at < sent.size(); ++at) assert(volume_in(sent[at]) == "0.5");
+  assert(sent.size() == 7 && fire() && sent.size() == 8 && volume() == "0.75");
+  tab->MediaSessionPositionChanged(std::nullopt);
+  sent.resize(2);
+  content::g_ardia_media_volume(wc.get(), song, 0.5);
+  assert(fire() && sent.size() == 3 && volume() == "0.5");
+  sent.resize(2);
+
+  content::g_ardia_media_volume(wc.get(), advert, 0);
+  observer->MediaStartedPlaying({true, true}, advert);
+  assert(fire() && sent.size() == 2);
+  content::g_ardia_media_volume(wc.get(), song, 0);
+  assert(fire() && sent.size() == 3 && volume() == "0");
+  content::g_ardia_media_volume(wc.get(), advert, 0.25);
+  assert(fire() && sent.size() == 4 && volume() == "0.25");
+  observer->MediaStoppedPlaying({true, true}, advert, Observer::MediaStoppedReason::kUnspecified);
+  assert(fire() && sent.size() == 5 && volume() == "0");
+
+  observer->MediaStartedPlaying({true, true}, advert);
+  content::g_ardia_media_volume(wc.get(), advert, 0.25);
+  assert(fire() && sent.size() == 6 && volume() == "0.25");
+  observer->MediaDestroyed(advert);
+  assert(fire() && sent.size() == 7 && volume() == "0");
+
+  content::g_ardia_media_volume(wc.get(), song, 1);
+  assert(base::OneShotTimer::task);
+  observer->WebContentsDestroyed();
+  assert(!base::OneShotTimer::task);
+  wc.reset();
+  auto other = std::make_unique<content::WebContents>(nullptr, 6);
+  content::g_ardia_media_volume(other.get(), song, 1);
+  assert(!base::OneShotTimer::task);
+}
+
 void TestFaviconUpdatesIncludeClears() {
   std::vector<SentEvent> sent;
   DesktopTabObserverDelegate delegate;
@@ -4539,6 +4652,7 @@ int main() {
   TestDesktopDevToolsLifetime();
   TestPageQuestionsNameTheirTab();
   TestDesktopTabObserverMediaSession();
+  TestThePagesVolumeReachesTheApp();
   TestFaviconUpdatesIncludeClears();
   TestSubframeLoadsSendNoNavigation();
   TestMainFrameStartWhileLoadingUpdatesVisibleUrl();

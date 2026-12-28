@@ -35,7 +35,12 @@ fn tick(browser: &Browser, cx: &mut TestAppContext, millis: u64) {
     browser.redraw(cx);
 }
 
-fn pinned_playing(browser: &Browser, cx: &mut TestAppContext, url: &str, video: bool) -> TabId {
+pub(super) fn pinned_playing(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    url: &str,
+    video: bool,
+) -> TabId {
     let tab = browser.new_tab(cx, url);
     browser.set_pin(cx, &tab, Some(TabPin::TILE));
     browser
@@ -44,7 +49,7 @@ fn pinned_playing(browser: &Browser, cx: &mut TestAppContext, url: &str, video: 
     tab
 }
 
-fn rest(browser: &Browser, cx: &mut TestAppContext) {
+pub(super) fn rest(browser: &Browser, cx: &mut TestAppContext) {
     browser.new_tab(cx, "https://example.org/");
     browser.settle_rows(cx);
 }
@@ -55,7 +60,11 @@ fn move_to(browser: &Browser, cx: &mut TestAppContext, at: Point<Pixels>) {
     visual.run_until_parked();
 }
 
-fn open_hover_player(browser: &Browser, cx: &mut TestAppContext, tab: &TabId) -> Bounds<Pixels> {
+pub(super) fn open_hover_player(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    tab: &TabId,
+) -> Bounds<Pixels> {
     let tile = browser.drawn(cx, leak(format!("tile:{}", tab.as_str())));
     move_to(browser, cx, tile.center());
     move_to(browser, cx, tile.center() + point(px(2.), px(0.)));

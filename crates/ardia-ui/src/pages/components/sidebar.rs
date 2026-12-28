@@ -223,8 +223,7 @@ fn pinned_tiles(look: &Look, window: &Window, chosen: Option<usize>, cx: &Contex
             } else {
                 control
                     .app(id, width, state.app(look, mode, width))
-                    .a11y_button(format!("{name} pinned tile"))
-                    .aria_selected(active)
+                    .a11y_tab(format!("{name} pinned tile"), active)
             }
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {

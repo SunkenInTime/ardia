@@ -397,7 +397,7 @@ impl DirectXRenderer {
     pub(crate) fn frame_drawn(&self) -> bool {
         self.devices
             .as_ref()
-            .is_none_or(|devices| self.fast_presented.is_drawn(&devices.device_context))
+            .is_some_and(|devices| self.fast_presented.is_drawn(&devices.device_context))
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
@@ -413,7 +413,7 @@ impl DirectXRenderer {
         self.target_generation = self.target_generation.wrapping_add(1);
         self.pending_backdrop = None;
         self.settled_backdrop.clear();
-        self.fast_presented = Default::default();
+        self.fast_presented.device_lost();
         self.resources = None;
         self.direct_composition = None;
         crate::fast::draw_state::DrawState::forget(&mut self.fast_frame.state);

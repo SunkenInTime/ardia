@@ -18,6 +18,7 @@ use crate::primitives::favicon::{Favicon, FaviconInker, render_favicon, resolve_
 use crate::primitives::text_input::TextInput;
 use crate::sidebar::model::Sections;
 use crate::window::layout::ChromeLayout;
+pub use crate::window::outside_drop::OutsideDrop;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChromeUi {

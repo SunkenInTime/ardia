@@ -15,8 +15,74 @@ index a2b1ee5..4346112 100644
    if (enable_spellcheck) {
      deps += [ "//chrome/browser/spellchecker" ]
    }
+diff --git a/chrome/browser/extensions/api/extension_action/extension_action_api.cc b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+index 46fc48e..5f5ba47 100644
+--- a/chrome/browser/extensions/api/extension_action/extension_action_api.cc
++++ b/chrome/browser/extensions/api/extension_action/extension_action_api.cc
+@@ -578,6 +578,14 @@ ExtensionFunction::ResponseAction ActionOpenPopupFunction::Run() {
+       // does not support this operation.
+       return RespondNow(Error(kNoActiveWindowFound));
+     }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    tabs::TabInterface* active_tab =
++        TabListInterface::From(browser)->GetActiveTab();
++    if (active_tab && ExtensionTabUtil::GetWindowIdOfTab(
++                          active_tab->GetContents()) != window_id) {
++      return RespondNow(Error(kOpenPopupInactiveWindow));
++    }
++#endif
+   }
+ 
+   if (!browser->GetWindow()->IsActive()) {
+diff --git a/chrome/browser/extensions/api/side_panel/side_panel_api.cc b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+index 99e9cc3..e40323e 100644
+--- a/chrome/browser/extensions/api/side_panel/side_panel_api.cc
++++ b/chrome/browser/extensions/api/side_panel/side_panel_api.cc
+@@ -8,10 +8,14 @@
+ 
+ #include "base/types/expected.h"
+ #include "base/values.h"
++#include "build/build_config.h"
+ #include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
+ #include "chrome/browser/extensions/chrome_extension_function_details.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/common/extensions/api/side_panel.h"
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#include "chrome/browser/extensions/ardia_app_windows.h"
++#endif
+ 
+ namespace extensions {
+ 
+@@ -88,6 +92,13 @@ ExtensionFunction::ResponseAction SidePanelOpenFunction::RunFunction() {
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (params->options.window_id &&
++      ardia_app_windows::HasNoWebTab(this, *params->options.window_id)) {
++    return RespondNow(Error("The specified window has no web tab."));
++  }
++#endif
++
+   if (params->options.window_id) {
+     // Resolve the window ID. This handles e.g. the `WINDOW_ID_CURRENT` constant
+     // by converting it to the concrete window ID. See crbug.com/466946001.
+@@ -147,6 +158,13 @@ ExtensionFunction::ResponseAction SidePanelCloseFunction::RunFunction() {
+         Error("At least one of `tabId` and `windowId` must be provided"));
+   }
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (params->options.window_id &&
++      ardia_app_windows::HasNoWebTab(this, *params->options.window_id)) {
++    return RespondNow(Error("The specified window has no web tab."));
++  }
++#endif
++
+   SidePanelService* service = GetService();
+   base::expected<bool, std::string> close_panel_result;
+   if (params->options.tab_id) {
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.cc b/chrome/browser/extensions/api/tabs/tabs_api.cc
-index a62d1e8..7839556 100644
+index aabe403..a9672ce 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.cc
 +++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
 @@ -3,6 +3,14 @@
@@ -368,6 +434,31 @@ index a62d1e8..7839556 100644
  bool TabsMoveFunction::MoveTab(int tab_id,
                                 int* new_index,
                                 base::ListValue& tab_values,
+@@ -2188,6 +2457,11 @@ ExtensionFunction::ResponseAction TabsGroupFunction::Run() {
+         params->options.create_properties->window_id) {
+       window_id = *params->options.create_properties->window_id;
+     }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    if (ardia_app_windows::HasNoWebTab(this, window_id)) {
++      return RespondNow(Error("The target window has no web tab."));
++    }
++#endif
+     target_window = ExtensionTabUtil::GetControllerFromWindowID(
+         ChromeExtensionFunctionDetails(this), window_id, &error);
+     if (!target_window) {
+@@ -2645,6 +2919,12 @@ bool TabsCaptureVisibleTabFunction::ClientAllowsTransparency() {
+ content::WebContents* TabsCaptureVisibleTabFunction::GetWebContentsForID(
+     int window_id,
+     std::string* error) {
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  if (ardia_app_windows::HasNoWebTab(this, window_id)) {
++    *error = "No active web contents to capture";
++    return nullptr;
++  }
++#endif
+   WindowController* window_controller =
+       ExtensionTabUtil::GetControllerFromWindowID(chrome_details_, window_id,
+                                                   error);
 diff --git a/chrome/browser/extensions/api/tabs/tabs_api.h b/chrome/browser/extensions/api/tabs/tabs_api.h
 index b2c4973..38e84f4 100644
 --- a/chrome/browser/extensions/api/tabs/tabs_api.h
@@ -935,10 +1026,10 @@ index 719c121..7a613fa 100644
        profile_->IsSameOrParent(window_controller->profile())) {
 diff --git a/chrome/browser/extensions/ardia_app_windows.cc b/chrome/browser/extensions/ardia_app_windows.cc
 new file mode 100644
-index 0000000..64fdc13
+index 0000000..f5e57ee
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1572 @@
+@@ -0,0 +1,1581 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1744,6 +1835,10 @@ index 0000000..64fdc13
 +          if (!Hosts(browser) || browser->IsDeleteScheduled()) {
 +            return true;
 +          }
++          if (g_ardia_hidden_from_extensions &&
++              g_ardia_hidden_from_extensions(browser)) {
++            return true;
++          }
 +          TabListInterface* list = TabListInterface::From(browser);
 +          if (!list) {
 +            return true;
@@ -2480,6 +2575,11 @@ index 0000000..64fdc13
 +                                             window->profile.get());
 +}
 +
++bool HasNoWebTab(ExtensionFunction* function, int window_id) {
++  const std::optional<int> seen = SeenWindowId(function, window_id);
++  return seen && TabsOf(*seen).empty();
++}
++
 +bool OpenerHostsNewTab(ExtensionFunction* function,
 +                       int window_id,
 +                       content::WebContents& opener) {
@@ -2513,10 +2613,10 @@ index 0000000..64fdc13
 +}
 diff --git a/chrome/browser/extensions/ardia_app_windows.h b/chrome/browser/extensions/ardia_app_windows.h
 new file mode 100644
-index 0000000..bbc1dcc
+index 0000000..1183e6d
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.h
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,157 @@
 +#ifndef CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +#define CHROME_BROWSER_EXTENSIONS_ARDIA_APP_WINDOWS_H_
 +
@@ -2662,6 +2762,7 @@ index 0000000..bbc1dcc
 +                       content::WebContents& opener);
 +BrowserWindowInterface* OpenEmptyWindowAnchor(ExtensionFunction* function,
 +                                              int window_id);
++bool HasNoWebTab(ExtensionFunction* function, int window_id);
 +std::optional<Placement> TakePlacement(content::WebContents* contents);
 +base::DictValue WindowValue(int window_id,
 +                            const Extension* extension,

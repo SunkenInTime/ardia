@@ -3,6 +3,11 @@ use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::ids::IdGen;
 
 use super::actions::SCRIPTED_REMOVAL;
+use crate::race_lab::GIVE_UP;
+use held_file::HeldFile;
+
+#[path = "../../tests/integration/held_file.rs"]
+mod held_file;
 
 struct Mac {
     app: Arc<AppCoordinator>,
@@ -14,7 +19,7 @@ struct Mac {
     _shared: tempfile::TempDir,
 }
 
-fn mac(launch: &str, held_doc: bool) -> (Mac, Option<std::sync::mpsc::Sender<()>>) {
+fn mac(launch: &str, held_doc: bool) -> (Mac, Option<HeldFile>) {
     let data = tempfile::tempdir().unwrap();
     let shared = tempfile::tempdir().unwrap();
     let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
@@ -66,7 +71,7 @@ fn mac(launch: &str, held_doc: bool) -> (Mac, Option<std::sync::mpsc::Sender<()>
         },
     );
     save_folders(data.path(), &bound, None).unwrap();
-    let release = held_doc.then(|| hold_sync_doc(data.path()));
+    let held = held_doc.then(|| hold_sync_doc(data.path()));
     let engine = Arc::new(MockBrowserEngine::started());
     let shared_engine: Arc<dyn BrowserEngine> = engine.clone();
     let app = AppCoordinator::new(
@@ -90,38 +95,12 @@ fn mac(launch: &str, held_doc: bool) -> (Mac, Option<std::sync::mpsc::Sender<()>
         _shared: shared,
     };
     mac.pump();
-    (mac, release)
+    (mac, held)
 }
 
-fn hold_sync_doc(dir: &Path) -> std::sync::mpsc::Sender<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
-    let doc = dir.join("sync.json");
-    assert!(
-        std::process::Command::new("mkfifo")
-            .arg(&doc)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let _ = released.recv();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline
-            && std::fs::symlink_metadata(&doc).is_ok_and(|m| m.file_type().is_fifo())
-        {
-            if let Ok(mut reader) = std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&doc)
-            {
-                let _ = reader.write_all(br#"{"v": 1, "enabled": false}"#);
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-    release
+fn hold_sync_doc(dir: &Path) -> HeldFile {
+    let doc = json!({"v": 1, "enabled": false, "deviceId": "dev"});
+    HeldFile::new(dir, "sync.json", doc.to_string())
 }
 
 impl Mac {
@@ -135,7 +114,7 @@ impl Mac {
     }
 
     fn pump_until(&self, done: impl Fn(&Mac) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + GIVE_UP;
         while !done(self) {
             assert!(Instant::now() < deadline, "timed out waiting");
             self.pump();
@@ -164,7 +143,8 @@ fn asked() -> usize {
 #[test]
 fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
     script(false);
-    let (mac, release) = mac("guard-cold", true);
+    let (mac, held) = mac("guard-cold", true);
+    let held = held.unwrap();
     assert!(crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_none());
     let _ = mac.app.dispatch_action(Action::DeleteGroup {
         group: mac.group.clone(),
@@ -172,7 +152,7 @@ fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
     mac.pump();
     assert!(mac.has_group(), "the group is deleted before anyone asked");
     assert_eq!(asked(), 0);
-    drop(release);
+    held.let_go();
     mac.pump_until(|mac| crate::sync_engine::ui_bridge::shared_folders(&mac.app).is_some());
     mac.pump_until(|_| asked() == 1);
     mac.pump();
@@ -184,7 +164,8 @@ fn removing_a_shared_group_while_sync_gets_ready_waits_and_then_asks() {
 #[test]
 fn shared_folders_run_and_can_be_removed_without_the_sync_engine() {
     script(true);
-    let (mac, release) = mac("guard-alone", true);
+    let (mac, held) = mac("guard-alone", true);
+    let held = held.unwrap();
     let folders = SharedFolders::new(
         mac._data.path(),
         true,
@@ -199,7 +180,7 @@ fn shared_folders_run_and_can_be_removed_without_the_sync_engine() {
     mac.pump_until(|_| asked() == 1);
     mac.pump_until(|mac| !mac.has_group() && !mac.bound());
     assert!(crate::sync_engine::ui_bridge::running(&mac.app).is_none());
-    drop(release);
+    held.let_go();
     mac.app.begin_shutdown();
 }
 

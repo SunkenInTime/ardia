@@ -97,6 +97,44 @@ fn rename_in_place(browser: &Browser, cx: &mut TestAppContext, group: &GroupId, 
 }
 
 #[gpui::test]
+fn blank_group_from_the_sidebar_stays_visible_after_escape(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://a.example/");
+    super::support::apply_settings(
+        &browser,
+        cx,
+        ardia_state::settings::SettingsPatch::new().set("newTabOpens", "commandBar"),
+    );
+    super::support::send_and_park(
+        &browser,
+        cx,
+        crate::msg::Msg::Menu(Some((
+            crate::msg::MenuTarget::NewTab,
+            point(px(60.), px(180.)),
+        ))),
+    );
+    browser.redraw(cx);
+    browser.click(cx, "menu-newGroup");
+    browser.redraw(cx);
+    let blank = browser.active();
+    assert!(!super::support::bar_open(&browser, cx));
+    assert!(browser.bounds(cx, "rename-input").is_some());
+    browser.keys(cx, "escape");
+    assert_eq!(renaming(&browser, cx), None);
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let state = browser.state();
+    assert!(state.is_empty_card_tab(&state.tabs[&blank]));
+    let made = state.group_of(blank.as_str()).expect("the new group");
+    assert!(made.pinned);
+    assert_eq!(made.tab_ids, std::slice::from_ref(&blank));
+    let header = header_over(&browser, cx, &blank);
+    right_click_rename(&browser, cx, header);
+    rename_in_place(&browser, cx, &made.id, "Reading");
+}
+
+#[gpui::test]
 fn the_group_menu_renames_the_group_in_place(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let a = browser.new_tab(cx, "https://a.example/");

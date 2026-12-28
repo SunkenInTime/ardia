@@ -1,0 +1,27 @@
+id: selected-button
+language: rust
+severity: error
+message: "a button that says whether it is selected: a screen reader calls it a button, and on Windows it can't be pressed at all"
+note: "Use .a11y_tab(title, selected) for a tab, .a11y(Role::ListBoxOption, ..) for a row in a list, or .a11y_toggled(on) for a button that stays pressed. Windows offers Invoke only without a selected state, and SelectionItem only for tabs and list items (#18681)."
+files:
+  - crates/ardia-ui/src/**
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - third_party/**
+rule:
+  all:
+    - kind: call_expression
+      has:
+        field: function
+        kind: field_expression
+        all:
+          - has:
+              field: field
+              regex: ^aria_selected$
+          - has:
+              field: value
+              matches: spine-a11y-button
+    - not:
+        matches: in-test-code

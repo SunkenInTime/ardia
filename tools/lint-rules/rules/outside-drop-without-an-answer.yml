@@ -1,0 +1,41 @@
+id: outside-drop-without-an-answer
+language: rust
+severity: error
+message: "this view takes drags from other apps without saying which ones it can use"
+note: "GPUI tells the other app that a drop was copied when the view under the pointer has a drop listener for it and doesn't refuse it. A plain on_drop never refuses, so words dropped where only a link works were reported as copied (#18757). Use OutsideDrop from window/outside_drop.rs: on_dropped_links, on_dropped_files or on_dropped_items with the check for what the listener can use."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/ardia-ui/src/window/outside_drop.rs
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        any:
+          - kind: field_expression
+            has:
+              field: field
+              regex: ^on_drop$
+          - kind: generic_function
+            has:
+              field: function
+              kind: field_expression
+              has:
+                field: field
+                regex: ^on_drop$
+    - any:
+        - has:
+            field: function
+            kind: generic_function
+            has:
+              field: type_arguments
+              regex: External(Items|Paths)
+        - has:
+            field: arguments
+            regex: 'External(Items|Paths)|\b\w*(link|file|files|root|window)_drop\(|on_drop_items'
+    - not:
+        matches: in-test-code

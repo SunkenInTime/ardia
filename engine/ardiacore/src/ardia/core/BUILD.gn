@@ -45,6 +45,7 @@ source_set("core") {
     "ac_find_bar.mm",
     "ac_location_bar.mm",
     "ac_tab_bridge.mm",
+    "ac_tab_bridge_leaving.mm",
     "ac_tab_bridge_media.mm",
     "ac_tab_bridge_navigation.mm",
     "ac_power_reads.h",

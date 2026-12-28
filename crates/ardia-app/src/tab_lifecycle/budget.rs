@@ -383,6 +383,7 @@ mod tests {
             picture_in_picture: false,
             loading: false,
             ask_again_at: 0,
+            seen_refused_at: None,
             reopened_soon: false,
         }
     }

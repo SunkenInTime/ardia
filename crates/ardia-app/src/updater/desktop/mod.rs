@@ -1063,6 +1063,10 @@ pub(super) mod tests {
     }
 
     pub(crate) fn test_coordinator(data_dir: PathBuf) -> Arc<AppCoordinator> {
+        test_coordinator_in(data_dir, true)
+    }
+
+    pub(crate) fn test_coordinator_in(data_dir: PathBuf, background: bool) -> Arc<AppCoordinator> {
         let store = Arc::new(crate::test_fixtures::fresh_store(
             ardia_state::ids::IdGen::with_launch("updater-desktop-test"),
         ));
@@ -1074,7 +1078,7 @@ pub(super) mod tests {
             CoordinatorConfig {
                 data_dir: Some(data_dir),
                 scratch: true,
-                background: true,
+                background,
                 ..CoordinatorConfig::default()
             },
         )

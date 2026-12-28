@@ -1,3 +1,4 @@
+use std::ptr;
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -67,5 +68,49 @@ pub(crate) fn not_listed_yet(window: &AnyObject) -> Result<(), String> {
         Ok(None) => Ok(()),
         Ok(Some(layer)) => Err(format!("the window is listed already, on layer {layer}")),
         Err(problem) => Err(format!("nobody knows if the window is listed: {problem}")),
+    }
+}
+
+fn places_now(windows: &[&AnyObject]) -> Vec<Option<usize>> {
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let ordered: *mut AnyObject = msg_send![app, orderedWindows];
+        let count: usize = msg_send![ordered, count];
+        windows
+            .iter()
+            .map(|window| {
+                (0..count).find(|index| {
+                    let other: *mut AnyObject = msg_send![ordered, objectAtIndex: *index];
+                    ptr::eq(other, *window)
+                })
+            })
+            .collect()
+    }
+}
+
+fn front_to_back(places: &[Option<usize>]) -> bool {
+    places.iter().all(Option::is_some) && places.is_sorted_by(|front, back| front < back)
+}
+
+pub(crate) fn once_stacked(windows: &[&AnyObject]) -> Result<(), String> {
+    let asked = Instant::now();
+    let mut places = places_now(windows);
+    if !front_to_back(&places) {
+        println!("waiting, because the windows stand at {places:?}");
+        pump_until(LISTED_WITHIN, || {
+            places = places_now(windows);
+            front_to_back(&places)
+        });
+        println!(
+            "the windows stand at {places:?} after {:?}",
+            asked.elapsed()
+        );
+    }
+    if front_to_back(&places) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the windows stand at {places:?}, not front to back, {LISTED_WITHIN} s after they were ordered"
+        ))
     }
 }

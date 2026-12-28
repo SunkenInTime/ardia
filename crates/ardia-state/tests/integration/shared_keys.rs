@@ -442,6 +442,29 @@ fn undoing_a_clear_gives_a_page_the_key_it_had_and_not_the_one_of_its_old_pin() 
 }
 
 #[test]
+fn a_page_that_undo_brings_back_gets_a_new_key_if_another_tab_has_its_key_by_then() {
+    let mut w = World::new();
+    let first = w.open();
+    let mail = w.open_tab(&first, MAIL);
+    w.open_tab(&first, "https://front.example/");
+    let second = w.open();
+    w.act(Action::ClearUnpinned {
+        window: first.clone(),
+    });
+    assert!(!w.state.tabs.contains_key(&mail));
+    let arrived = w.open_tab(&second, MAIL);
+    let tabs = Arc::make_mut(&mut w.state.tabs);
+    let tab = Arc::make_mut(tabs.get_mut(&arrived).expect("open"));
+    tab.pin_key = Some(mail.to_string());
+    check_invariants(&w.state);
+    w.act(Action::UndoClear { window: first });
+    let keys = [&mail, &arrived].map(|id| w.state.tabs[id].pin_key());
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(keys[1], mail.as_str(), "the tab that was open keeps it");
+    check_invariants(&w.state);
+}
+
+#[test]
 fn nothing_moves_into_a_little_ardia_window() {
     for in_folder in [false, true] {
         let mut t = in_two_windows(in_folder);

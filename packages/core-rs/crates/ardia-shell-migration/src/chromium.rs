@@ -11,7 +11,7 @@ use crate::migrate::{
     check_layout, overlapping, read_report, source_root, valid_run, Faults, Layout, Locking, MigrationLock, Outcome,
     Sealer,
 };
-use crate::names;
+use crate::names::{self, Direction};
 
 pub const REPORT_VERSION: u64 = 1;
 pub const STEP: &str = "chromium";
@@ -389,7 +389,7 @@ impl Progress {
         })
     }
 
-    fn parse(value: &Value) -> Option<Progress> {
+    fn parse(value: &Value, direction: Direction) -> Option<Progress> {
         if value.get("version")?.as_u64()? != REPORT_VERSION {
             return None;
         }
@@ -413,7 +413,7 @@ impl Progress {
         for pair in value.get("profiles")?.as_array()? {
             let pair = pair.as_array()?;
             let (from, to) = (pair.first()?.as_str()?, pair.get(1)?.as_str()?);
-            if pair.len() != 2 || names::webui_profile_folder(from).as_deref() != Some(to) {
+            if pair.len() != 2 || direction.profile_folder(from).as_deref() != Some(to) {
                 return None;
             }
             profiles.push((from.to_string(), to.to_string()));
@@ -552,6 +552,7 @@ enum Undo {
 }
 
 struct Run<'a> {
+    direction: Direction,
     webui: &'a Root,
     sealer: &'a dyn Sealer,
     faults: &'a Faults,
@@ -595,23 +596,23 @@ impl Run<'_> {
     fn save_progress(&mut self, progress: &Progress) -> StepResult<()> {
         let bytes = Self::progress_bytes(progress).map_err(|e| (ChromiumStage::Progress, e))?;
         let root = self.webui.dir();
-        self.write(root, names::CHROMIUM_PROGRESS_NAME, &bytes)
+        self.write(root, self.direction.progress(), &bytes)
             .map_err(|e| (ChromiumStage::Progress, e))
     }
 
     fn save_progress_now(&self, progress: &Progress) -> io::Result<()> {
         self.webui
             .dir()
-            .write(names::CHROMIUM_PROGRESS_NAME, &Self::progress_bytes(progress)?)
+            .write(self.direction.progress(), &Self::progress_bytes(progress)?)
     }
 
     fn read_progress(&self) -> io::Result<Option<Progress>> {
         Ok(
-            match self.webui.dir().read(names::CHROMIUM_PROGRESS_NAME, PROGRESS_LIMIT)? {
+            match self.webui.dir().read(self.direction.progress(), PROGRESS_LIMIT)? {
                 Fetched::Data(bytes) => serde_json::from_slice::<Value>(&bytes)
                     .ok()
                     .as_ref()
-                    .and_then(Progress::parse),
+                    .and_then(|value| Progress::parse(value, self.direction)),
                 _ => None,
             },
         )
@@ -619,11 +620,11 @@ impl Run<'_> {
 
     fn kept(&mut self) -> io::Result<&Dir> {
         if self.kept.is_none() {
-            let folder = format!("{}-{}", names::CHROMIUM_FOLDER, self.run);
+            let folder = format!("{}-{}", self.direction.target_folder(), self.run);
             let root = self
                 .webui
-                .folder(&[names::KEPT_FOLDER], true)?
-                .ok_or_else(|| fsafe::unsafe_path(names::KEPT_FOLDER.into()))?;
+                .folder(&[self.direction.kept_folder()], true)?
+                .ok_or_else(|| fsafe::unsafe_path(self.direction.kept_folder().into()))?;
             if root.entry(&folder)? != Entry::Missing {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -639,16 +640,16 @@ impl Run<'_> {
     }
 
     fn chromium(&self, create: bool) -> io::Result<Option<Dir>> {
-        self.webui.folder(&[names::CHROMIUM_FOLDER], create)
+        self.webui.folder(&[self.direction.target_folder()], create)
     }
 
     fn live(&self) -> io::Result<Dir> {
         self.chromium(true)?
-            .ok_or_else(|| fsafe::unsafe_path(names::CHROMIUM_FOLDER.into()))
+            .ok_or_else(|| fsafe::unsafe_path(self.direction.target_folder().into()))
     }
 
     fn staging(&self, create: bool) -> io::Result<Option<Dir>> {
-        self.webui.folder(&[names::CHROMIUM_STAGING_FOLDER], create)
+        self.webui.folder(&[self.direction.staging_folder()], create)
     }
 
     fn sweep(&mut self) -> io::Result<()> {
@@ -662,9 +663,9 @@ impl Run<'_> {
     fn plan(&mut self, source: &Dir) -> io::Result<Vec<(String, String)>> {
         let mut planned = BTreeMap::new();
         let mut names_in_source = source.list()?;
-        names_in_source.sort_by_key(|name| name != names::RNW_DEFAULT_PROFILE);
+        names_in_source.sort_by_key(|name| name != self.direction.default_profile());
         for name in names_in_source {
-            let Some(target) = names::webui_profile_folder(&name) else {
+            let Some(target) = self.direction.profile_folder(&name) else {
                 continue;
             };
             match source.entry(&name)? {
@@ -840,7 +841,7 @@ impl Run<'_> {
         {
             let staging = self
                 .staging(true)
-                .and_then(|staging| staging.ok_or_else(|| fsafe::unsafe_path(names::CHROMIUM_STAGING_FOLDER.into())))
+                .and_then(|staging| staging.ok_or_else(|| fsafe::unsafe_path(self.direction.staging_folder().into())))
                 .map_err(|e| (ChromiumStage::Scan, e))?;
             let targets: BTreeSet<&str> = profiles.iter().map(|(_, to)| to.as_str()).collect();
             for stale in staging.list().map_err(|e| (ChromiumStage::Scan, e))? {
@@ -984,6 +985,10 @@ impl Run<'_> {
         Ok(())
     }
 
+    fn replaces_present(&self, mode: Mode) -> bool {
+        mode == Mode::Replace || self.direction == Direction::BackToApp
+    }
+
     fn reconcile(&self, progress: &mut Progress, webui: &WebUIState) -> io::Result<()> {
         let staging = self.staging(false)?;
         let live = self.chromium(false)?;
@@ -1039,7 +1044,7 @@ impl Run<'_> {
             self.save_progress(progress)?;
         }
         for to in &pending {
-            if progress.mode == Mode::Restored
+            if !self.replaces_present(progress.mode)
                 && self.live().and_then(|live| live.entry(to)).map_err(swap)? == Entry::Directory
             {
                 continue;
@@ -1067,7 +1072,7 @@ impl Run<'_> {
                 Undo::Installed(name) => {
                     let staging = self
                         .staging(true)?
-                        .ok_or_else(|| fsafe::unsafe_path(names::CHROMIUM_STAGING_FOLDER.into()))?;
+                        .ok_or_else(|| fsafe::unsafe_path(self.direction.staging_folder().into()))?;
                     progress.installed.remove(&name);
                     self.rollback_step()?;
                     self.save_progress_now(progress)?;
@@ -1182,7 +1187,7 @@ impl Run<'_> {
                         }
                         None => false,
                     };
-                    if mode == Mode::Restored && present {
+                    if !self.replaces_present(mode) && present {
                         continue;
                     }
                     profiles.push((from, to));
@@ -1214,9 +1219,9 @@ impl Run<'_> {
         };
         self.counts.key_shared = u64::from(progress.mode == Mode::Restored);
 
-        let swapped_here = !progress.local_state;
+        let undoes_a_failure = self.direction == Direction::BackToApp || !progress.local_state;
         if let Err((stage, error)) = self.swap(&mut progress, &webui) {
-            if swapped_here && !crashed(&error) {
+            if undoes_a_failure && !crashed(&error) {
                 if let Err(stopped) = self.roll_back(&mut progress) {
                     if crashed(&stopped) {
                         return Err((stage, stopped));
@@ -1237,7 +1242,7 @@ impl Run<'_> {
                 }
             }
         }
-        let _ = self.webui.dir().remove_tree(names::CHROMIUM_STAGING_FOLDER);
+        let _ = self.webui.dir().remove_tree(self.direction.staging_folder());
         Ok(Step::Done)
     }
 
@@ -1268,7 +1273,7 @@ impl Run<'_> {
                 continue;
             }
             progress.installed.remove(&to);
-            if progress.mode == Mode::Restored && in_live {
+            if !self.replaces_present(progress.mode) && in_live {
                 profiles.push((from, to));
                 continue;
             }
@@ -1299,9 +1304,9 @@ impl Run<'_> {
         let live_key = live.as_ref().and_then(WebUIState::encrypted_key);
         let committed = matches!(self.read_progress(), Ok(Some(progress)) if progress.local_state
             || (progress.mode == Mode::Replace && progress.key.is_some() && progress.key.as_deref() == live_key));
-        let _ = self.webui.dir().remove_tree(names::CHROMIUM_STAGING_FOLDER);
+        let _ = self.webui.dir().remove_tree(self.direction.staging_folder());
         if !committed {
-            let _ = self.webui.dir().remove_file(names::CHROMIUM_PROGRESS_NAME);
+            let _ = self.webui.dir().remove_file(self.direction.progress());
         }
         self.counts.staging_cleared = 1;
     }
@@ -1312,6 +1317,24 @@ fn report_bytes(report: &ChromiumReport) -> io::Result<Vec<u8>> {
 }
 
 pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -> ChromiumReport {
+    migrate_towards(Direction::ToWebui, layout, sealer, faults, true)
+}
+
+pub fn return_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -> ChromiumReport {
+    migrate_towards(Direction::BackToApp, layout, sealer, faults, true)
+}
+
+pub fn return_chromium_again(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -> ChromiumReport {
+    migrate_towards(Direction::BackToApp, layout, sealer, faults, false)
+}
+
+fn migrate_towards(
+    direction: Direction,
+    layout: &Layout,
+    sealer: &dyn Sealer,
+    faults: &Faults,
+    new_try: bool,
+) -> ChromiumReport {
     let started = Instant::now();
     let mut report = ChromiumReport {
         outcome: Outcome::Failed,
@@ -1371,20 +1394,17 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
         }
     };
 
-    if !matches!(
-        webui.dir().entry(names::CHROMIUM_MARKER_NAME),
-        Ok(Entry::Missing | Entry::File)
-    ) {
+    if !matches!(webui.dir().entry(direction.marker()), Ok(Entry::Missing | Entry::File)) {
         return refuse(report, ChromiumStage::Marker);
     }
-    if read_report(&webui, names::CHROMIUM_MARKER_NAME)
+    if read_report(&webui, direction.marker())
         .filter(valid_chromium_marker)
         .is_some()
     {
         report.outcome = Outcome::AlreadyMigrated;
         return finish(report);
     }
-    let previous = match webui.dir().read(names::CHROMIUM_ATTEMPT_NAME, REPORT_LIMIT) {
+    let previous = match webui.dir().read(direction.attempt(), REPORT_LIMIT) {
         Ok(Fetched::Data(bytes)) => serde_json::from_slice::<Value>(&bytes)
             .ok()
             .filter(valid_chromium_attempt),
@@ -1393,10 +1413,13 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
     report.attempt = previous
         .as_ref()
         .and_then(|previous| previous.get("attempt").and_then(Value::as_u64))
-        .map_or(1, |previous| previous.saturating_add(1).min(ATTEMPT_CAP));
+        .map_or(1, |previous| {
+            previous.saturating_add(u64::from(new_try)).min(ATTEMPT_CAP)
+        });
     report.prior_failed_stage = previous.as_ref().and_then(prior_failed_stage);
 
     let mut run = Run {
+        direction,
         webui: &webui,
         sealer,
         faults,
@@ -1423,7 +1446,7 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
     report.counts = run.counts.clone();
     let write_attempt = |report: &mut ChromiumReport| {
         if report_bytes(report)
-            .and_then(|bytes| webui.dir().write(names::CHROMIUM_ATTEMPT_NAME, &bytes))
+            .and_then(|bytes| webui.dir().write(direction.attempt(), &bytes))
             .is_err()
         {
             report.failed_stage = Some(ChromiumStage::Report);
@@ -1456,8 +1479,8 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
     let mut report = finish(report);
     let root = webui.dir();
     let commits = [
-        (names::CHROMIUM_ATTEMPT_NAME, ChromiumStage::Report),
-        (names::CHROMIUM_MARKER_NAME, ChromiumStage::Marker),
+        (direction.attempt(), ChromiumStage::Report),
+        (direction.marker(), ChromiumStage::Marker),
     ];
     for (name, stage) in commits {
         let written = report_bytes(&report).and_then(|bytes| run.write(root, name, &bytes));
@@ -1468,7 +1491,7 @@ pub fn migrate_chromium(layout: &Layout, sealer: &dyn Sealer, faults: &Faults) -
             return report;
         }
     }
-    let _ = root.remove_file(names::CHROMIUM_PROGRESS_NAME);
+    let _ = root.remove_file(direction.progress());
     drop(lock);
     report
 }
