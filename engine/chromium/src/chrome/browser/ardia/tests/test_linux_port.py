@@ -91,7 +91,7 @@ class RegistryTests(unittest.TestCase):
         paths = service_sources("linux")
         self.assertEqual(DISPATCH.service_names(paths), DISPATCH.service_names(paths[::-1]))
         with self.assertRaisesRegex(ValueError, "duplicate service"):
-            DISPATCH.service_names([ROOT / "ac_external_apps.mm", ROOT / "ac_external_apps_linux.cc"])
+            DISPATCH.service_names([ROOT / "ac_external_apps.mm", ROOT / "ac_external_apps_desktop.cc"])
         with self.assertRaisesRegex(ValueError, "no engine services"):
             DISPATCH.service_names([ROOT / "ac_engine_dispatch.cc"])
 
