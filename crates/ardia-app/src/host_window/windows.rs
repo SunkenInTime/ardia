@@ -12,7 +12,10 @@ use ardia_state::WindowId;
 use ardia_ui::host::UtilityWindowKind;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MONITORINFOEXW, MonitorFromRect,
+    MonitorFromWindow,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -102,6 +105,20 @@ pub fn native_handle(coordinator: &AppCoordinator, window: &WindowId) -> Option<
     (unsafe { IsWindow(hwnd) != 0 }).then_some(handle)
 }
 
+fn display_of(hwnd: HWND) -> Option<String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null()
+        || unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) } == 0
+    {
+        return None;
+    }
+    let end = info.szDevice.iter().position(|unit| *unit == 0)?;
+    let name = String::from_utf16_lossy(&info.szDevice[..end]);
+    Some(name.trim_start_matches(r"\\.\").to_owned()).filter(|name| !name.is_empty())
+}
+
 fn state_geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry> {
     let state = coordinator.store().snapshot();
     let row = state.window(window.as_str())?;
@@ -154,7 +171,7 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
         return Some(WindowGeometry {
             frame,
             flags,
-            display: None,
+            display: display_of(hwnd),
         });
     }
     coordinator.gpui_window(window)?;
@@ -338,3 +355,16 @@ pub fn handoff_closed(_window: &WindowId) {}
 pub fn handoff_disarm(_window: &WindowId) {}
 
 pub fn handoff_app_link_opened_from(_tab: Option<ardia_state::TabId>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+
+    #[test]
+    fn a_window_says_which_display_it_is_on() {
+        let display = display_of(unsafe { GetDesktopWindow() }).unwrap();
+        assert!(display.starts_with("DISPLAY"), "{display}");
+        assert_eq!(display_of(std::ptr::null_mut()), None);
+    }
+}
