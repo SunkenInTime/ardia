@@ -384,12 +384,12 @@ impl WindowsWindowInner {
         };
         unsafe { ScreenToClient(handle, &mut at).ok().log_err() };
         let at = logical_point(at.x as f32, at.y as f32, self.state.scale_factor.get());
-        let now = std::time::Instant::now();
+        let now = unsafe { GetMessageTime() }.cast_unsigned();
         let canceled = wparam.hiword() as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
         let inputs = match message {
             WM_POINTERDOWN => vec![self.fingers.lands(pointer, at, now)],
-            WM_POINTERUPDATE => self.fingers.moves(pointer, at).into_iter().collect(),
             _ if canceled => self.fingers.lost(pointer).into_iter().collect(),
+            WM_POINTERUPDATE => self.fingers.moves(pointer, at).into_iter().collect(),
             _ => self.fingers.lifts(pointer, now),
         };
         for input in inputs {
