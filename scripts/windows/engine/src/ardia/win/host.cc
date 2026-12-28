@@ -25,6 +25,7 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/extension_view_policy.h"
+#include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
@@ -606,11 +607,13 @@ void Host::Start() {
   }
   started_ = true;
   PrivateSessions::Get();
-  ardia::desktop::InstallDesktopExtensionInstallPrompt(
+  ardia::desktop::DesktopBridgeEventEmitter emit =
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
-      }),
-      ProfileDisplayNames());
+      });
+  ardia::desktop::InstallDesktopExtensionInstallPrompt(emit,
+                                                       ProfileDisplayNames());
+  ardia::desktop::InstallDesktopExternalApps(emit, &ProgramForLinks);
   ardia::desktop::InstallDesktopExtensionSidePanel(
       base::BindRepeating([](base::DictValue event) {
         Emit("bridge", std::move(event));
@@ -674,6 +677,7 @@ void Host::Stop() {
   g_ardia_linux_unhandled_key = nullptr;
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+  ardia::desktop::UninstallDesktopExternalApps();
   ardia::desktop::UninstallDesktopExtensionSidePanel();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
