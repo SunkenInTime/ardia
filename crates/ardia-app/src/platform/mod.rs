@@ -168,7 +168,8 @@ pub(crate) mod synthetic_input;
 #[cfg(test)]
 #[path = "../synthetic_input/characters.rs"]
 pub(crate) mod synthetic_input_characters;
-#[path = "../system_contrast/platform.rs"]
+#[cfg_attr(windows, path = "../system_contrast/windows.rs")]
+#[cfg_attr(not(windows), path = "../system_contrast/platform.rs")]
 pub(crate) mod system_contrast;
 #[path = "../telemetry_events/platform/native.rs"]
 pub(crate) mod system_metrics;
