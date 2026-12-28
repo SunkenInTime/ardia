@@ -125,6 +125,8 @@ pub fn launchable_path(_relative: &str) -> bool {
     true
 }
 
+pub fn settle_runners(_bin: &Path, _store: &Path, _names: &[String]) {}
+
 pub fn bin_shadow(_bin: &Path, _name: &str) -> Option<PathBuf> {
     None
 }

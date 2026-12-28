@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::super::{CURRENT, launcher_owner, resolved};
 use super::cmd;
+use super::runner;
 use crate::fs_modes::{NO_FOLLOW, OpenFlags};
 pub use crate::platform::plugin_fs::link_count;
 use crate::platform::plugin_fs::rewrite;
@@ -13,6 +14,16 @@ use crate::plugins::beneath::{
 };
 use crate::plugins::os_fs::busy::once_free;
 use crate::plugins::os_fs::{is_reparse, pointer};
+
+pub fn settle_runners(bin: &Path, store: &Path, names: &[String]) {
+    let native = |name: &String| {
+        read_launcher(&bin.join(launcher_file(name)), store)
+            .and_then(|target| parse(&target, store))
+            .is_some_and(|launcher| launcher.rest.to_ascii_lowercase().ends_with(".exe"))
+    };
+    let wanted: Vec<String> = names.iter().filter(|name| native(name)).cloned().collect();
+    runner::settle(bin, &wanted);
+}
 
 const RUNNABLE: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
@@ -223,7 +234,7 @@ pub fn bin_shadow(bin: &Path, name: &str) -> Option<PathBuf> {
     cmd::shadowing_extensions(&listed)
         .into_iter()
         .map(|extension| bin.join(format!("{name}{extension}")))
-        .find(|path| std::fs::symlink_metadata(path).is_ok())
+        .find(|path| std::fs::symlink_metadata(path).is_ok() && !runner::is_runner(path))
 }
 
 pub fn launchable_path(relative: &str) -> bool {

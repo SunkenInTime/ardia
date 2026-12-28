@@ -161,7 +161,11 @@ fn main() {
     println!("cargo:rerun-if-changed=swift/translate");
     println!("cargo:rerun-if-changed=swift/popovers");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=windows/program_runner.rs");
     println!("cargo:rerun-if-env-changed=ARDIA_LINK_CHROMIUM_FRAMEWORK");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        build_program_runner();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -177,6 +181,25 @@ fn main() {
     if env::var_os("CARGO_FEATURE_DEV_DYLIB").is_some() {
         dev_dylib_rpaths();
     }
+}
+
+fn build_program_runner() {
+    let named = |key: &str| env::var(key).unwrap_or_else(|_| panic!("cargo didn't set {key}"));
+    let out = Path::new(&named("OUT_DIR")).join("program-runner.exe");
+    let built = Command::new(named("RUSTC"))
+        .args(["--edition", "2024", "--crate-type", "bin"])
+        .args(["--target", &named("TARGET")])
+        .args(["-C", "opt-level=s", "-C", "panic=abort", "-C", "lto=fat"])
+        .args(["-C", "codegen-units=1", "-C", "strip=symbols"])
+        .args(["-C", "target-feature=+crt-static", "-C", "debuginfo=0"])
+        .arg("-o")
+        .arg(&out)
+        .arg(Path::new(&named("CARGO_MANIFEST_DIR")).join("windows/program_runner.rs"))
+        .status();
+    assert!(
+        built.is_ok_and(|status| status.success()),
+        "rustc couldn't build windows/program_runner.rs"
+    );
 }
 
 fn build_swift_shims() {
