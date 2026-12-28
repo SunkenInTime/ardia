@@ -38,8 +38,8 @@ fn offer_tasks() {
     }
 }
 
-fn installed_instance(background: bool) -> bool {
-    !background && !crate::system_probe::is_login_item_isolated()
+fn installed_instance(config: &crate::CoordinatorConfig) -> bool {
+    !config.background && !config.scratch && !crate::system_probe::is_login_item_isolated()
 }
 
 impl ShellBackend for Shell {
@@ -71,7 +71,7 @@ impl ShellBackend for Shell {
 impl Shell {
     pub(super) fn sync_taskbar(&mut self) {
         if !std::mem::replace(&mut self.menus.taskbar.introduced, true)
-            && installed_instance(self.coordinator.config().background)
+            && installed_instance(self.coordinator.config())
         {
             offer_tasks();
         }
