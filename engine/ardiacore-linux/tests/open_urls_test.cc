@@ -53,6 +53,26 @@ void Policy() {
   assert(!open_urls::ChromiumOpensWebApp(true, "mldnpnnoiloahfhddhobgjeophloidmo", true));
 }
 
+void AppLinks() {
+  for (const char* link : {"ardia://settings", "ardia://settings/tabs", "ardia://settings/nowhere", "ardia://history", "ardia://flags",
+                           "chrome://settings/", "about:blank"}) {
+    for (const bool with_a_page : {false, true}) {
+      open_urls::Launch app = Running(with_a_page ? std::vector<std::string>{link, "https://example.com/"} : std::vector<std::string>{link});
+      assert(!open_urls::ShellTakesLaunch(app));
+      app.app = true;
+      assert(open_urls::ShellTakesLaunch(app));
+      assert(!open_urls::ShellWindowFor(app));
+      for (const char* name : {"new-window", "incognito"}) {
+        app.switches = {name};
+        assert(!open_urls::ShellTakesLaunch(app));
+        const std::optional<open_urls::WindowAsk> window = open_urls::ShellWindowFor(app);
+        assert(window && window->urls == app.urls);
+      }
+    }
+    assert(!open_urls::ShellTakesUrl(link, open_urls::LinkScope::kWebOnly));
+  }
+}
+
 void Instances() {
   open_urls::Launch background = Running({"https://example.com/"});
   background.background = true;
@@ -163,6 +183,7 @@ int main(int argc, char** argv) {
   assert(argc == 2);
   const std::string scenario = argv[1];
   if (scenario == "policy") Policy();
+  else if (scenario == "app-links") AppLinks();
   else if (scenario == "instances") Instances();
   else if (scenario == "pending") Pending();
   else if (scenario == "window") Window();

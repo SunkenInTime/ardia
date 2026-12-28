@@ -3,7 +3,6 @@ use crate::platform::plugin_process as platform;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -358,10 +357,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
     })
 }
 
-pub fn is_executable(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
+pub use ardia_fs::fs_modes::is_runnable_file as is_executable;
 
 fn merged(login: &str, current: &str) -> String {
     let mut seen: Vec<&str> = Vec::new();
@@ -477,6 +473,29 @@ pub fn login_path() -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_program_only_others_can_run_never_hides_a_later_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, second] = ["first", "second"].map(|name| dir.path().join(name));
+        for (folder, mode) in [(&first, 0o641), (&second, 0o755)] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("tool"), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(folder.join("tool"), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let path = format!("{}:{}", first.display(), second.display());
+        let expected = if is_executable(&first.join("tool")) {
+            first
+        } else {
+            second
+        };
+        assert_eq!(
+            super::super::resolve_program("tool", &path, None),
+            Some(expected.join("tool"))
+        );
+    }
 
     fn run(script: &str, pty: Option<(u16, u16)>) -> Spawned {
         spawn(&Launch {

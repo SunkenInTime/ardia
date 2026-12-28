@@ -4,7 +4,7 @@ pub use imp::*;
 use super::Swapped;
 
 #[cfg(unix)]
-pub(super) mod ardia_launcher;
+pub(super) use crate::platform::ardia_launcher;
 
 #[cfg(any(windows, test))]
 pub mod cmd;

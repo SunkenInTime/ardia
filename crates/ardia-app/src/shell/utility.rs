@@ -64,6 +64,9 @@ impl Shell {
             return;
         }
         self.show_utility(kind, true, cx);
+        if kind == UtilityWindowKind::Import {
+            ardia_ui::import::drop_untaken_request(cx);
+        }
     }
 
     pub(super) fn intro_closed(&mut self, was_active: bool, cx: &mut App) {

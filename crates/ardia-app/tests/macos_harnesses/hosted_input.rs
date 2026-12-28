@@ -1471,6 +1471,7 @@ mod macos {
 
     fn a_window_handed_over_late_is_judged_once_the_window_server_lists_it() -> Result<(), String> {
         let host = host_window(class!(NSWindow));
+        let unknown = not_listed_yet(&host);
         unsafe {
             let _: () = msg_send![class!(CATransaction), begin];
             let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
@@ -1481,6 +1482,10 @@ mod macos {
             let _: () = msg_send![class!(CATransaction), commit];
         });
         let layer = layer_once_listed(&host);
+        ensure(
+            unknown.is_err(),
+            "a window without a number can't be looked up, so it isn't called missing",
+        )?;
         ensure(shown.as_bool(), "AppKit calls the window shown")?;
         early?;
         layer.map(drop)

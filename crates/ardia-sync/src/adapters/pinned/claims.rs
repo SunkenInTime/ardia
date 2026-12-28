@@ -233,9 +233,13 @@ fn with_unsent_moves<'v>(
     let mut moves = Vec::new();
     let mut back: BTreeMap<&str, bool> = BTreeMap::new();
     for (k, here) in &local {
-        let Some(key) = k.strip_prefix(PIN_TAB).filter(|_| records.known(k)) else {
+        let Some(key) = k.strip_prefix(PIN_TAB) else {
             continue;
         };
+        let is_new = unsynced(records, PIN_TAB, key);
+        if !is_new && !records.known(k) {
+            continue;
+        }
         let is_after = |choice: &str, names: &[String]| {
             let shared = names.iter().filter_map(|name| records.record(name));
             let last = shared.map(|record| record.h.as_str()).max();
@@ -250,6 +254,9 @@ fn with_unsent_moves<'v>(
         let inner = local.get(&places[1]).and_then(|own| text(own, "g"));
         let mut around = inner.into_iter().chain(text(here, "g"));
         let folder = around.find(|folder| folders.stays(folder, &is_newer));
+        if is_new && folder.is_none() {
+            continue;
+        }
         let mut at = folder;
         for _ in 0..=MAX_GROUP_DEPTH {
             let Some(folder) = at else { break };

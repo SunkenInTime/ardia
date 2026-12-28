@@ -33,7 +33,7 @@ def without_comments(text):
 
 
 def gn_sources(text):
-    return re.findall(r'^\s*"([^"/:]+\.(?:h|cc))",$', text, re.M)
+    return re.findall(r'^\s*(?:sources = \[ )?"([^"/:]+\.(?:h|cc))"(?:,| \])$', text, re.M)
 
 
 class DesktopLayerTests(unittest.TestCase):
@@ -140,6 +140,15 @@ class StandaloneHeaderTests(unittest.TestCase):
             binary = pathlib.Path(scratch, 'extension_view_policy_test')
             subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_running_ardia_gets_every_link_of_a_launch_in_order(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-launch-links-') as scratch:
+            binary = pathlib.Path(scratch, 'launch_links_test')
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/launch_links_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
 

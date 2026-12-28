@@ -98,14 +98,18 @@ impl Tx<'_> {
                 .into_iter()
                 .skip(may_keep_key)
             {
-                self.with_own_keys(std::slice::from_ref(&page.shown.id));
-                let key = self.s.tabs[&page.shown.id].pin_key().to_owned();
-                for copy in &page.copies {
-                    let _ = self.edit_tab(&copy.id, Topics::TABS, false, |e| {
-                        e.pin_key = key_field(e.id.as_str(), &key);
-                    });
-                }
+                self.part_from_family(&page);
             }
+        }
+    }
+
+    pub(super) fn part_from_family(&mut self, page: &SharedPage) {
+        self.with_own_keys(std::slice::from_ref(&page.shown.id));
+        let key = self.s.tabs[&page.shown.id].pin_key().to_owned();
+        for copy in &page.copies {
+            let _ = self.edit_tab(&copy.id, Topics::TABS, false, |e| {
+                e.pin_key = key_field(e.id.as_str(), &key);
+            });
         }
     }
 }

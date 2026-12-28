@@ -25,6 +25,14 @@ enum MenuIcon {
     Image(Arc<gpui::Image>),
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CheckSlot {
+    #[default]
+    Inline,
+    Leading,
+    Trailing,
+}
+
 #[derive(IntoElement)]
 pub struct MenuRow {
     id: ElementId,
@@ -33,9 +41,10 @@ pub struct MenuRow {
     middle_down: Option<MiddleDown>,
 
     trailing_icon: Option<Icon>,
+    trailing_ink: Hsla,
     swatch: Option<Hsla>,
     icon_column: bool,
-    check_column: bool,
+    check_slot: CheckSlot,
     title: SharedString,
     trailing: Option<SharedString>,
     destructive: bool,
@@ -78,9 +87,10 @@ impl MenuRow {
             tooltip: None,
             middle_down: None,
             trailing_icon: None,
+            trailing_ink: p.icon,
             swatch: None,
             icon_column: false,
-            check_column: false,
+            check_slot: CheckSlot::Inline,
             title: title.into(),
             trailing: None,
             destructive: false,
@@ -127,6 +137,12 @@ impl MenuRow {
         self
     }
 
+    pub fn opens_submenu(mut self) -> Self {
+        self.trailing_icon = Some(Icon::ChevronRight);
+        self.trailing_ink = self.p.text_tertiary;
+        self
+    }
+
     pub fn swatch(mut self, swatch: Option<Hsla>) -> Self {
         self.swatch = swatch;
         self
@@ -138,7 +154,11 @@ impl MenuRow {
     }
 
     pub fn check_column(mut self, check_column: bool) -> Self {
-        self.check_column = check_column;
+        if check_column {
+            self.check_slot = CheckSlot::Leading;
+        } else if self.check_slot == CheckSlot::Leading {
+            self.check_slot = CheckSlot::Inline;
+        }
         self
     }
 
@@ -169,6 +189,15 @@ impl MenuRow {
 
     pub fn checked(mut self, checked: bool) -> Self {
         self.checked = checked;
+        self
+    }
+
+    pub fn trailing_check(mut self, trailing_check: bool) -> Self {
+        if trailing_check {
+            self.check_slot = CheckSlot::Trailing;
+        } else if self.check_slot == CheckSlot::Trailing {
+            self.check_slot = CheckSlot::Inline;
+        }
         self
     }
 
@@ -205,9 +234,12 @@ impl RenderOnce for MenuRow {
         let title_selector = selector.clone();
         let swatch_selector = selector.clone();
         let check_selector = selector.clone();
+        let trailing_check_selector = selector.clone();
         let image_selector = selector.clone();
         let has_glyph = self.glyph.is_some();
-        let check_in_slot = self.checked && !self.check_column;
+        let leading_check = self.check_slot == CheckSlot::Leading;
+        let trailing_check = self.check_slot == CheckSlot::Trailing;
+        let check_in_slot = self.checked && self.check_slot == CheckSlot::Inline;
         let slot = menu_row_reserves_icon_slot(
             self.icon_column,
             has_glyph,
@@ -267,14 +299,14 @@ impl RenderOnce for MenuRow {
                         handler(event, window, cx);
                     })
                 })
-                .when(self.check_column || slot, |this| {
+                .when(leading_check || slot, |this| {
                     this.child(
                         div()
                             .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(MENU_ROW_CHECK_GAP))
-                            .when(self.check_column, |this| {
+                            .when(leading_check, |this| {
                                 this.child(
                                     div()
                                         .w(px(panel::ICON_SIZE))
@@ -372,11 +404,30 @@ impl RenderOnce for MenuRow {
                             )
                         }),
                 )
+                .when(trailing_check, |this| {
+                    this.child(
+                        div()
+                            .w(px(panel::ICON_SIZE))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(self.checked, |this| {
+                                this.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("{trailing_check_selector}:check")
+                                        })
+                                        .child(icon(Icon::Check, panel::ICON_SIZE, p.text)),
+                                )
+                            }),
+                    )
+                })
                 .when(check_in_slot && has_glyph, |this| {
                     this.child(icon(Icon::Check, panel::ICON_SIZE, p.text))
                 })
                 .when_some(self.trailing_icon, |this, glyph| {
-                    this.child(icon(glyph, panel::ICON_SIZE, p.icon))
+                    this.child(icon(glyph, panel::ICON_SIZE, self.trailing_ink))
                 })
                 .when_some(self.trailing, |this, text| {
                     this.child(

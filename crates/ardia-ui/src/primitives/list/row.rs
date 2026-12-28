@@ -6,6 +6,7 @@ pub mod row_metrics {
     pub const MIN_HEIGHT: f32 = 40.;
     pub const COMFORTABLE_HEIGHT: f32 = MIN_HEIGHT + ardia_theme::tokens::space::M;
     pub const NATIVE_MIN_HEIGHT: f32 = 34.;
+    pub const WRAPPING_TEXT_WIDTH: f32 = 120.;
     pub const CHEVRON: f32 = 11.;
     pub const CHEVRON_BOX: (f32, f32) = (12., 14.);
 }
@@ -21,6 +22,7 @@ pub struct Row {
     icon: Option<AnyElement>,
     native: bool,
     comfortable: bool,
+    wrapping: bool,
     p: Palette,
     on_click: Option<ClickHandler>,
     children: SmallVec<[AnyElement; 2]>,
@@ -38,6 +40,7 @@ impl Row {
             icon: None,
             native: false,
             comfortable: false,
+            wrapping: false,
             p: *p,
             on_click: None,
             children: SmallVec::new(),
@@ -96,6 +99,11 @@ impl Row {
 
     pub fn comfortable(mut self) -> Self {
         self.comfortable = true;
+        self
+    }
+
+    pub fn wrapping(mut self) -> Self {
+        self.wrapping = true;
         self
     }
 
@@ -199,6 +207,7 @@ impl RenderOnce for Row {
             .flex()
             .flex_row()
             .items_center()
+            .when(self.wrapping, |this| this.flex_wrap().justify_end())
             .gap(px(spacing(space::L)))
             .children(reveal_layer(row_reveal_fit(), self.reveal, &p))
             .when_some(fill, |this, (state, opacity)| {
@@ -219,6 +228,9 @@ impl RenderOnce for Row {
             .child(
                 div()
                     .flex_1()
+                    .when(self.wrapping, |this| {
+                        this.flex_basis(px(row_metrics::WRAPPING_TEXT_WIDTH))
+                    })
                     .min_w_0()
                     .flex()
                     .flex_col()

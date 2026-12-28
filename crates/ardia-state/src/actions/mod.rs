@@ -1121,6 +1121,7 @@ impl BrowserState {
         tx.settle_groups();
         tx.settle_windows();
         tx.window_restore = restore;
+        tx.part_pages_of_ended_splits(prev);
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
         tx.mirror_tabs(prev);

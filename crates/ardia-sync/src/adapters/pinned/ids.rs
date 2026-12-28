@@ -56,6 +56,11 @@ impl<'a> Ids<'a> {
         saved.or_else(|| page.map(|page| app_new_tab_address(page.to_owned())))
     }
 
+    pub(super) fn shows_another_page(&self, key: &str, url: &str) -> bool {
+        let page = self.arrives_with(&[PIN_TAB], key, "u");
+        page.is_some_and(|page| !same_address(page, url)) && !self.is_at(key, url)
+    }
+
     fn is_at(&self, key: &str, home: &str) -> bool {
         let home = app_new_tab_address(home.to_owned());
         let address = self.address_of(key);

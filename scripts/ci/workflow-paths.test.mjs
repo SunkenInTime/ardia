@@ -3452,6 +3452,7 @@ test("Linux and Windows package triggers drop unused actions and scripts and Win
   assert.ok(!matched(windowsTriggers, "scripts/windows/engine/patches/sample.patch"));
   assert.ok(!matched(windowsTriggers, "scripts/windows/film-gpui.ps1"));
   assert.ok(!matched(windowsTriggers, "scripts/windows/keep-in-front.ps1"));
+  assert.ok(!matched(windowsTriggers, "scripts/windows/second-display.ps1"));
   assert.ok(matched(windowsTriggers, "scripts/windows/engine/prebuilt.json"));
   assert.ok(matched(windowsTriggers, "scripts/windows/engine/inputs/Ardia.ico"));
   assert.ok(matched(windowsTriggers, "scripts/windows/assemble-gpui.ps1"));

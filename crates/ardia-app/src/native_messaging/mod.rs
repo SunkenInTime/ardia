@@ -37,10 +37,7 @@ fn manifest_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn is_executable(path: &str) -> bool {
-    let Ok(c_path) = std::ffi::CString::new(path) else {
-        return false;
-    };
-    Path::new(path).is_file() && unsafe { libc::access(c_path.as_ptr(), libc::X_OK) == 0 }
+    ardia_fs::fs_modes::is_runnable_file(Path::new(path))
 }
 
 pub fn is_usable(manifest: &Value, name: &str) -> bool {

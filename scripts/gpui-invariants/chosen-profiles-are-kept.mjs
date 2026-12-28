@@ -32,5 +32,6 @@ test("every command a menu or shortcut sends with a profile is tested to open or
   const tested = matches(block(read(routes), /const COMMANDS_WITH_A_PROFILE: \[Command; \d+\] = \[([^\]]*)\]/, "COMMANDS_WITH_A_PROFILE"), /Command::(\w+)/g).sort();
   assert.deepEqual(tested, sent, `add the command to COMMANDS_WITH_A_PROFILE in ${routes}, and read its argument where the window runs it`);
   const arms = production(read(`${ui}/window/commands.rs`));
-  for (const name of ["NewWindow", "NewLittleArdia"]) assert.match(arms, new RegExp(`Command::${name} => [^;]*?self\\.chosen_profile\\(arg\\)`), `${name} reads the chosen profile`);
+  for (const [name, kind] of [["NewWindow", "Main"], ["NewLittleArdia", "LittleArdia"]]) assert.match(arms, new RegExp(`Command::${name} => \\{?\\s*self\\.open_window\\(WindowKind::${kind}, arg,`), `${name} passes the chosen profile on`);
+  assert.match(production(read(`${ui}/window/open_window.rs`)), /fn open_window\([\s\S]*?let profile = self\s*\.chosen_profile\(chosen\)/);
 });

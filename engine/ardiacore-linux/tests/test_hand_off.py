@@ -383,7 +383,7 @@ class HandOffTests(unittest.TestCase):
         after = ('     return process_singleton_result;\n   }\n+#if BUILDFLAG(IS_LINUX)\n'
                  '+  if (const int ardia_exit_code = ardiacore::HandOffAfterSingleton(\n'
                  '+          [] { ChromeProcessSingleton::GetInstance()->Cleanup(); })) {\n+    return ardia_exit_code;\n'
-                 '+  }\n+#endif\n #endif\n')
+                 '+  }\n+  ardiacore::StartLinuxAppInItsOwnProfile();\n+#endif\n #endif\n')
         self.assertIn(after, patch)
         self.assertEqual(patch.count('Cleanup()'), 1)
         self.assertNotIn('g_ardia_profile_acquired', patch)

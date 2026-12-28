@@ -1,4 +1,7 @@
-use gpui::{SharedString, StatefulInteractiveElement};
+use std::ops::RangeInclusive;
+
+use gpui::accesskit::{Action, ActionData};
+use gpui::{App, SharedString, StatefulInteractiveElement, Window};
 
 pub use gpui::accesskit::{Role, Toggled};
 
@@ -31,6 +34,29 @@ pub trait Accessible: StatefulInteractiveElement {
             None => self.role(role),
         }
         .aria_pressable()
+    }
+
+    fn a11y_amount(
+        self,
+        value: f64,
+        range: RangeInclusive<f64>,
+        set: Option<impl Fn(f64, &mut Window, &mut App) + 'static>,
+    ) -> Self {
+        let (min, max) = range.into_inner();
+        let element = self
+            .aria_numeric_value(value)
+            .aria_min_numeric_value(min)
+            .aria_max_numeric_value(max);
+        let Some(set) = set else {
+            return element;
+        };
+        element.on_a11y_action(Action::SetValue, move |data, window, cx| {
+            if let Some(ActionData::NumericValue(asked)) = data
+                && !asked.is_nan()
+            {
+                set(asked.clamp(min, max), window, cx);
+            }
+        })
     }
 
     fn a11y_toggled(self, on: bool) -> Self {

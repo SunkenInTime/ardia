@@ -413,6 +413,11 @@ impl TestAppContext {
         self.test_platform.clipboard_refuses.set(refuses);
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_refused_windows(&self, count: usize) {
+        self.test_platform.windows_to_refuse.set(count);
+    }
+
     /// Simulates reading from the platform clipboard.
     /// This will return the most recent value from `write_to_clipboard`.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {

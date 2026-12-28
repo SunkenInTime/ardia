@@ -1,5 +1,6 @@
 pub mod identity;
 pub mod pill;
+mod preview;
 pub mod record;
 pub mod sheet;
 pub mod state;

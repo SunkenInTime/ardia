@@ -203,6 +203,7 @@ inline Value::Value(DictValue&& value) : dict(std::make_shared<DictValue>(std::m
 namespace switches {
 inline constexpr char kUserDataDir[] = "user-data-dir";
 inline constexpr char kNoStartupWindow[] = "no-startup-window";
+inline constexpr char kProfileDirectory[] = "profile-directory";
 inline constexpr char kNoFirstRun[] = "no-first-run";
 inline constexpr char kNoDefaultBrowserCheck[] = "no-default-browser-check";
 inline constexpr char kHideCrashRestoreBubble[] = "hide-crash-restore-bubble";
@@ -468,6 +469,11 @@ int main(int argc, char** argv) {
     assert(ardiacore::LinuxAppLibraryMode());
     assert(command->HasSwitch("no-startup-window"));
     assert(command->HasSwitch("ardia-added-no-startup-window") == !own_no_startup_window);
+    const char* own_directory = std::getenv("FIXTURE_OWN_PROFILE_DIRECTORY");
+    assert(command->HasSwitch("profile-directory") == (own_directory != nullptr));
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(command->GetSwitchValueASCII("profile-directory") == std::string(own_directory ? own_directory : "Default"));
+    assert(command->SwitchCount("profile-directory") == 1);
     const char* expected = std::getenv("FIXTURE_EXPECTED_DATA_DIR");
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
@@ -498,6 +504,8 @@ int main(int argc, char** argv) {
     assert(command->SwitchCount("disk-cache-size") == 1);
   } else if (scenario == "app-library-inactive") {
     assert(!ardiacore::LinuxAppLibraryMode());
+    ardiacore::StartLinuxAppInItsOwnProfile();
+    assert(!command->HasSwitch("profile-directory"));
   } else {
     assert(false);
   }
@@ -939,6 +947,20 @@ fn main() {
         self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', environment=env)
         self.run_case('app-library-data-dir', '--no-startup-window',
                       environment={**env, 'FIXTURE_OWN_NO_STARTUP_WINDOW': '1'})
+
+    def test_the_app_starts_in_its_own_profile_once_it_is_the_browser(self):
+        bundle = self.root / 'own-profile'
+        bundle.mkdir()
+        (bundle / 'libardia_app.so').write_text('stub')
+        env = {'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-app',
+               'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-app'}
+        self.run_case('app-library-data-dir', environment=env)
+        self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', '--profile-directory=Profile 1',
+                      environment={**env, 'FIXTURE_OWN_PROFILE_DIRECTORY': 'Profile 1'})
+        patch = (REPO / 'engine/patches/chromium-linux-launch-config.patch').read_text()
+        added = patch[patch.index('--- a/chrome/app/chrome_main_delegate.cc'):]
+        self.assertEqual(added.count('StartLinuxAppInItsOwnProfile();'), 1)
+        self.assertLess(added.index('ardiacore::HandOffAfterSingleton('), added.index('ardiacore::StartLinuxAppInItsOwnProfile();'))
 
     def test_an_out_of_process_engine_starts_like_the_app_without_its_library(self):
         bundle = self.root / 'no-library-bundle'

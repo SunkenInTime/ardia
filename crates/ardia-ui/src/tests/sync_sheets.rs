@@ -598,6 +598,37 @@ fn sync_menus_open_in_the_window_without_native_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_recovery_kit_menu_opens_at_its_button_in_a_narrow_window(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for (width, scale) in [(720., 1.5_f64), (720., 1.), (1400., 1.5)] {
+        let host = MockUiHost::fresh();
+        let handle = open(cx, &host);
+        VisualTestContext::from_window(handle.into(), cx)
+            .simulate_resize(size(px(width), px(1200.)));
+        host.dispatch(ardia_state::Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceScale", scale),
+            from_sync: false,
+        });
+        host.set_sync_status(on(SyncState::Updated));
+        cx.run_until_parked();
+        run(cx, handle, "kit");
+        click(cx, handle, "sync-kit-more");
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        let button = visual.debug_bounds("sync-kit-more").expect("the button");
+        let menu = visual.debug_bounds("sync-kit-more-menu").expect("the menu");
+        assert!(
+            menu.left() < button.right() && button.left() < menu.right(),
+            "{menu:?} {button:?} at {width} and {scale}"
+        );
+        assert!(
+            menu.left() >= px(0.) && menu.right() <= px(width),
+            "{menu:?}"
+        );
+    }
+    crate::scale::set(1.);
+}
+
+#[gpui::test]
 fn escape_and_sync_changes_close_only_the_in_window_sync_menu(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let host = MockUiHost::fresh();

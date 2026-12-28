@@ -193,12 +193,12 @@ pub struct SettingsWindowView {
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
-    pub(crate) menu_viewport: gpui::Size<gpui::Pixels>,
+    pub(crate) menu_viewport: (gpui::Size<gpui::Pixels>, f32),
     pub(crate) menu_anchors: std::rc::Rc<
         std::cell::RefCell<std::collections::HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>,
     >,
     pub(crate) menu_focus: FocusHandle,
-    pub(crate) menu_scroll: gpui::ScrollHandle,
+    pub(crate) menu_scroll: fitted_menu::MenuScroll,
     pub(crate) menu_active: Option<usize>,
     pub(crate) menu_return: Option<FocusHandle>,
     pub(crate) system: rows::System,
@@ -420,15 +420,15 @@ impl SettingsWindowView {
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
-            menu_viewport: gpui::size(px(SETTINGS_SIZE[0]), px(SETTINGS_SIZE[1])),
+            menu_viewport: (gpui::size(px(SETTINGS_SIZE[0]), px(SETTINGS_SIZE[1])), 1.),
             menu_anchors: Default::default(),
             menu_focus: cx.focus_handle(),
-            menu_scroll: gpui::ScrollHandle::new(),
+            menu_scroll: fitted_menu::MenuScroll::default(),
             menu_active: None,
             menu_return: None,
             system: rows::System::default(),
             login: None,
-            popup: cx.new(|_| fitted_menu::Popup::default()),
+            popup: cx.new(|_| fitted_menu::Popup::in_settings()),
             pane_scroller: slots::PaneScroller::new(cx),
             menu: None,
             profile: requested.as_ref().and_then(|d| d.profile.clone()),
@@ -1799,23 +1799,6 @@ impl SettingsWindowView {
         cx.notify();
     }
 
-    fn focus_fitted_menu(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu_active = None;
-        if open {
-            if !self.menu_focus.is_focused(window) {
-                self.menu_return = window.focused(cx);
-            }
-            window.focus(&self.menu_focus, cx);
-        } else if self.menu_focus.is_focused(window) {
-            let back = self
-                .menu_return
-                .take()
-                .unwrap_or_else(|| self.focus.clone());
-            window.focus(&back, cx);
-        }
-        cx.notify();
-    }
-
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             other if other.starts_with(sync_sheets::PREFIX) => {
@@ -1835,7 +1818,7 @@ impl SettingsWindowView {
             other if other.starts_with(panes::MENU_ACTIVE_COMMAND) => {
                 if let Ok(index) = other[panes::MENU_ACTIVE_COMMAND.len()..].parse::<usize>() {
                     self.menu_active = Some(index);
-                    self.menu_scroll.scroll_to_item(index);
+                    self.menu_scroll.show_row(index);
                     cx.notify();
                 }
             }
@@ -2668,7 +2651,7 @@ impl SettingsWindowView {
         self.sync_new_tab_url(cx);
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
-        self.menu_viewport = window.viewport_size();
+        self.menu_viewport = (window.viewport_size(), window.scale_factor());
         extras::pairing_probe::ensure_pairing_probe(self, cx);
         div()
             .id("settings-window")

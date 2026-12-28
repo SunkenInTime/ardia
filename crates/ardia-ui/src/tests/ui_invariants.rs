@@ -162,7 +162,7 @@ impl Render for DisabledButtonsHost {
             )
             .child(
                 div().debug_selector(|| "disabled-popup-btn".into()).child(
-                    PopUp::new("disabled-popup-btn", "Menu", &p)
+                    PopUp::new("disabled-popup-btn", "Menu", "Menu", &p)
                         .disabled(true)
                         .on_click(move |_, _, _| {
                             cc.fetch_add(1, Ordering::SeqCst);

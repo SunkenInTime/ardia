@@ -4,6 +4,7 @@ use ardia_state::actions::Action;
 use ardia_state::group_names::{Member, group_label};
 use ardia_state::groups;
 use ardia_state::ids::IdGen;
+use ardia_state::platform::PlatformProfile;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, DownloadId, ProfileId, TabId, WindowId};
@@ -324,18 +325,22 @@ fn group_warning(state: &BrowserState, group: &str) -> Option<Warning> {
     let private = state
         .window(g.window_id.as_str())
         .is_some_and(|w| w.kind == WindowKind::Incognito);
-    let tabs = plural(g.tab_ids.len(), "tab");
+    let count = g.tab_ids.len();
+    let closes = if count == 1 { "closes" } else { "close" };
+    let menu = PlatformProfile::current().capabilities.closed_groups_menu();
+    let back = if private || !menu {
+        ""
+    } else {
+        " History \u{203a} Recently Closed Groups brings it back."
+    };
     Some(Warning {
         kind: WarningKind::ClosingTabGroup,
         window: Some(g.window_id.clone()),
         title: format!("Close \u{201c}{}\u{201d}?", group_title(state, g)),
-        message: if private {
-            format!("Its {tabs} close with it.")
-        } else {
-            format!(
-                "Its {tabs} close with it. History \u{203a} Recently Closed Groups brings it back."
-            )
-        },
+        message: format!(
+            "This group's {} {closes} with it.{back}",
+            plural(count, "tab")
+        ),
         confirm: "Close Group".to_owned(),
         suppression: ASK_AGAIN,
         closing: membership::group_members(&g.tab_ids),
@@ -928,22 +933,52 @@ mod tests {
         let tabs = w.tabs(&window);
         let group = w
             .act(Action::CreateGroup {
-                tabs,
+                tabs: tabs.clone(),
                 name: "Work".into(),
             })
             .group
             .expect("group");
-        let asked = w
-            .warning(&Action::CloseGroup {
-                group: group.clone(),
-            })
-            .expect("groups ask");
+        let close = Action::CloseGroup {
+            group: group.clone(),
+        };
+        let asked = w.warning(&close).expect("groups ask");
         assert_eq!(asked.title, "Close \u{201c}Work\u{201d}?");
+        let back = if PlatformProfile::current().capabilities.closed_groups_menu() {
+            " History \u{203a} Recently Closed Groups brings it back."
+        } else {
+            ""
+        };
         assert_eq!(
             asked.message,
-            "Its 2 tabs close with it. History \u{203a} Recently Closed Groups brings it back."
+            format!("This group's 2 tabs close with it.{back}")
+        );
+        w.act(Action::CloseTabs {
+            tabs: vec![tabs[0].clone()],
+            last_closes_window: false,
+        });
+        let asked = w.warning(&close).expect("a group of one asks");
+        assert_eq!(
+            asked.message,
+            format!("This group's 1 tab closes with it.{back}")
         );
         assert_eq!(asked.confirm, "Close Group");
+        let window = w.act(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some("https://c.example".to_owned()),
+            frame: None,
+        });
+        let tabs = w.tabs(&window.window.expect("a private window"));
+        let made = w.act(Action::CreateGroup {
+            tabs,
+            name: "Hidden".into(),
+        });
+        let private = made.group.expect("a private group");
+        let asked = w.warning(&Action::CloseGroup { group: private });
+        assert_eq!(
+            asked.expect("a private group asks").message,
+            "This group's 1 tab closes with it."
+        );
         w.set("warnBeforeClosingTabGroup", false);
         assert_eq!(w.warning(&Action::CloseGroup { group }), None);
     }

@@ -8,11 +8,17 @@ gone (#16522).
 A normal quit also waits up to 10 s for the network process to exit, so that cookies reach the disk. Its low threads get
 no turn either, so right before that wait g_ardia_win_keep_threads_raised does the same for that process until it is
 gone. The wait and its limit stay Chromium's.
+Then the quit waits for Chromium's IO thread, which closes its pipes to the page processes (#18432). A page's thread that
+Windows interrupted while it was finishing one of Ardia's reads holds up the close of that pipe, and page processes in the
+background are in the idle class. g_ardia_win_io_thread_ends says when that wait starts and ends. If it takes more than
+250 ms, Ardia's helper processes are kept at normal until it's over. Raising them in every quit would slow it down on a
+computer with few processors, because they'd compete with it.
 A normal quit ends in AfterChromeMain (ardia/win/main.cc), which raises the threads until none is low. It first puts the
 process in the high class: a pool thread that leaves background mode after the last look, two below its normal, is then
 still above other programs.
 Unset, Chrome runs as stock. Removable when Chromium raises its own threads from the start of a shutdown until it ends,
-SessionEnding() included, and the network process's while it waits for that process.
+SessionEnding() included, the network process's while it waits for that process, and the page processes' while it closes
+their pipes.
 
 --- a/chrome/browser/lifetime/application_lifetime_desktop.cc
 +++ b/chrome/browser/lifetime/application_lifetime_desktop.cc
@@ -61,6 +67,35 @@ SessionEnding() included, and the network process's while it waits for that proc
  
    // Start flushing cookies and storage partitions asynchronously so network
    // and DOMStorage persistence runs in parallel with browser and profile
+--- a/content/browser/browser_main_loop.cc
++++ b/content/browser/browser_main_loop.cc
+@@ -221,6 +221,8 @@
+ #include "content/public/browser/child_process_launcher_utils.h"
+ #include "net/base/winsock_init.h"
+ #include "sandbox/policy/win/sandbox_win.h"
++
++void (*g_ardia_win_io_thread_ends)(bool waiting) = nullptr;
+ #endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1356,7 +1358,17 @@
+ 
+   {
+     TRACE_EVENT0("shutdown", "BrowserMainLoop::Subsystem:IOThread");
++#if BUILDFLAG(IS_WIN)
++    if (g_ardia_win_io_thread_ends) {
++      g_ardia_win_io_thread_ends(true);
++    }
++#endif  // BUILDFLAG(IS_WIN)
+     ResetThread_IO(std::move(io_thread_));
++#if BUILDFLAG(IS_WIN)
++    if (g_ardia_win_io_thread_ends) {
++      g_ardia_win_io_thread_ends(false);
++    }
++#endif  // BUILDFLAG(IS_WIN)
+   }
+ 
+   // Must be done before ThreadPool shutdown since the trace report database
 --- a/content/browser/browser_process_io_thread.cc
 +++ b/content/browser/browser_process_io_thread.cc
 @@ -29,6 +29,8 @@

@@ -114,7 +114,10 @@ The bullets below that name the React Native app describe what it did, for an up
   `AddLaunchSwitches` and `BeforeWebUIChromeMain` also disable `MemoryMeasurementInFreezingPolicy` (`launch_features.h`
   `kFrozenTabMemoryPoll`, #9871) by default via `AddDefaultDisabledFeatures` to stop Chromium 159's 60 s idle
   MemoryInfra global dump (matching macOS #9863 and Linux `ac_launch_switches_linux.cc`), while preserving an explicit
-  `--enable-features=MemoryMeasurementInFreezingPolicy` override.
+  `--enable-features=MemoryMeasurementInFreezingPolicy` override. They turn `DevToolsAcceptDebuggingConnections`
+  (`kApprovalDebugging`, #11702) off the same way, as the Mac does; Linux turns it off even when a launcher asks for
+  it. The remote debugging switch in chrome://inspect would replace the process's one DevTools handler, the `ardia`
+  command's control server.
 - Features the engine turns on at launch, in both the GPUI host's `AddLaunchSwitches` and the WebUI shell's
   `BeforeWebUIChromeMain`: `WebContentsDiscard` (GPUI host only) and V8's concurrent Sparkplug with high-priority
   Sparkplug, Maglev and marking threads (`launch_features.h` `kV8HighPriorityThreads`, #9679), the same four the Mac
@@ -255,7 +258,17 @@ The bullets below that name the React Native app describe what it did, for an up
   the engine shows why in a message box (none in a hidden instance), writes it to the launch log as
   `app start failed: <reason>`, and quits from inside the run loop, so the process exits 0. It used to call
   `QuitApp()` before the run loop and CHECK-crash at `browser_process_impl.cc:1959` with nothing on screen (#2044).
-  The app hands back its reason through `ArdiaAppStartFailure`.
+  The app hands back its reason through `ArdiaAppStartFailure`, and that box doesn't suggest installing Ardia again.
+  The engine also writes `start-failure.json` in the data folder, with only the kind, the Windows error or refusal code
+  and whether a security policy blocked it. It writes the file only when none is there, so a start that fails while the
+  app reads an earlier record can't replace it, and several failed starts in a row leave the first one's record. The
+  next start that works removes the file and then sends it once as `app_start_failed`, if sharing is on and it is newer
+  than the last decision about sharing (`crates/ardia-app/src/launch_guard.rs`). A report the event queue refuses is
+  lost. An installation with no app library at all never gets here: it starts the web interface instead, whose refusals
+  leave no file.
+- The "opened without your last session" message is a window of the engine that nothing waits for, so the start
+  still settles and Ardia still quits while it is open. It opens on top without taking the keyboard focus, and closes
+  when Ardia quits.
 - A start that crashes or fails before it has run for 15 s counts as unfinished (`launch-starts.txt` in the data folder;
   a quit before then counts as finished). The 15 s run on the main thread, so a start that hangs doesn't count as
   finished, but a worker writes the file. A quit writes it itself, or waits for the worker's write (`start_settled.h`).

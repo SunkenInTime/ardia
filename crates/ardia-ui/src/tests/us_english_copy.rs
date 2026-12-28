@@ -31,14 +31,15 @@ const UK_SPELLINGS: [&str; 28] = [
     "analysed",
 ];
 
-const WIRE_VALUES: [(&str, &str); 2] = [
+const WIRE_VALUES: [(&str, &str); 3] = [
+    ("import/shortfall.rs", "Cancelled"),
     ("onboarding/plugins_step.rs", "Cancelled"),
     ("settings/extras.rs", "Cancelled"),
 ];
 
 const SEARCH_SYNONYMS: &str = ".keys(";
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("the source folder reads") {
         let path = entry.expect("an entry").path();
         if path.is_dir() {
@@ -86,7 +87,7 @@ fn test_item_depth(depth: usize, byte: u8) -> Option<usize> {
     }
 }
 
-fn string_literals(source: &str) -> Vec<(usize, String)> {
+pub(super) fn string_literals(source: &str) -> Vec<(usize, String)> {
     let bytes = source.as_bytes();
     let mut found = Vec::new();
     let mut test_item: Option<usize> = None;
@@ -145,7 +146,7 @@ fn string_literals(source: &str) -> Vec<(usize, String)> {
     found
 }
 
-fn is_copy(literal: &str) -> bool {
+pub(super) fn is_copy(literal: &str) -> bool {
     literal.chars().any(char::is_whitespace) || literal.chars().any(char::is_uppercase)
 }
 

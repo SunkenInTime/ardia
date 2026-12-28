@@ -48,6 +48,7 @@ struct LinuxDesktopEnvironment {
 
 void CaptureLinuxLaunchArgs();
 void InitializeLinuxLaunchConfig();
+void StartLinuxAppInItsOwnProfile();
 
 void MergeLinuxFeatures(base::CommandLine* command_line,
                         std::string_view list,

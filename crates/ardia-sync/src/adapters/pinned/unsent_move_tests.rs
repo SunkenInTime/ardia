@@ -692,3 +692,96 @@ fn a_new_folder_keeps_its_pages_and_stays_out_of_the_one_that_was_ungrouped_late
         );
     }
 }
+
+#[test]
+fn a_new_page_brings_its_folder_back_only_if_it_was_put_there_after_the_ungrouping() {
+    let now = ardia_state::store::now_ms();
+    for case in 0..8 {
+        let [is_in_a_new_folder, own_is_later, pin_follows] = [1, 2, 4].map(|bit| case & bit != 0);
+        let case = format!(
+            "new folder {is_in_a_new_folder}, own later {own_is_later}, a pin follows {pin_follows}"
+        );
+        let ([stays, rejoins], folder) = two_computers();
+        rejoins.engine.stop(false);
+        let page = open(&rejoins, PLAN);
+        let put_it_there = || {
+            if is_in_a_new_folder {
+                group(&rejoins, "New", vec![page.clone()]);
+                nest(&rejoins, "New", "Work");
+            } else {
+                let group = self::folder(&rejoins, "Work");
+                let tabs = vec![page.clone()];
+                edit(&rejoins, Action::DropIntoGroup { group, tabs });
+            }
+        };
+        if !own_is_later {
+            put_it_there();
+        }
+        change_next(&stays, &rejoins, now);
+        let work = self::folder(&stays, "Work");
+        edit(&stays, Action::Ungroup { group: work });
+        stays.cycles(1);
+        change_next(&rejoins, &stays, now);
+        if own_is_later {
+            put_it_there();
+        }
+        if pin_follows {
+            mail_in(&rejoins, "Work");
+        }
+        let found = meet(&rejoins, &stays, &folder);
+        let place = match (is_in_a_new_folder, own_is_later) {
+            (true, true) => Some("Work/New"),
+            (true, false) => Some("New"),
+            (false, true) => Some("Work"),
+            (false, false) => pin_follows.then_some("Work"),
+        };
+        let mail = if pin_follows { "Work" } else { "" };
+        let mut want = vec![format!("{mail} {MAIL}")];
+        want.extend(place.map(|place| format!("{place} {PLAN}")));
+        want.sort();
+        assert_eq!(found, want, "{case}");
+        let s = rejoins.store.snapshot();
+        assert!(s.tabs.contains_key(&page), "{case}: the page is gone");
+        assert!(s.tabs[&page].pin.is_none(), "{case}: it became a loose pin");
+    }
+}
+
+#[test]
+fn a_page_opened_in_a_new_folder_stays_in_it_when_the_outer_one_was_ungrouped() {
+    const SECOND: &str = "https://second.example/";
+    let now = ardia_state::store::now_ms();
+    for outer_comes_back in [false, true] {
+        let ([stays, rejoins], folder) = two_computers();
+        let tab = open(&stays, SECOND);
+        let pin = Some(TabPin::Row);
+        edit(&stays, Action::SetPin { tab, pin });
+        settle(&[&stays, &rejoins]);
+        rejoins.engine.stop(false);
+        group(&rejoins, "New", vec![tab_at(&rejoins, MAIL)]);
+        nest(&rejoins, "New", "Work");
+        let tab = NewTab {
+            url: Some(PLAN.into()),
+            group: Some(self::folder(&rejoins, "New")),
+            ..NewTab::default()
+        };
+        let window = window(&rejoins);
+        edit(&rejoins, Action::NewTab { window, tab });
+        let own = pins(&rejoins.store.snapshot());
+        assert!(own.contains(&format!("Work/New {PLAN}")), "{own:?}");
+        change_next(&stays, &rejoins, now);
+        let work = self::folder(&stays, "Work");
+        edit(&stays, Action::Ungroup { group: work });
+        stays.cycles(1);
+        change_next(&rejoins, &stays, now);
+        if outer_comes_back {
+            let tabs = vec![tab_at(&rejoins, SECOND)];
+            let group = self::folder(&rejoins, "Work");
+            edit(&rejoins, Action::DropIntoGroup { group, tabs });
+        }
+        let found = meet(&rejoins, &stays, &folder);
+        for page in [MAIL, PLAN] {
+            let is_there = found.contains(&format!("New {page}"));
+            assert!(is_there, "{outer_comes_back}: {found:?}");
+        }
+    }
+}

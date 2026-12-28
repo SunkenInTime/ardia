@@ -203,7 +203,13 @@ fn calendar_rows(view: &SettingsWindowView, calendar: &CalendarView) -> Vec<AnyE
         RowSpec::new("setting:automations.meetingAlert")
             .anchor("automations.meetingAlert")
             .title(crate::i18n::t("Meeting alert"))
-            .control(popup(view, "auto:meetingAlert", 170., false, alert_items))
+            .control(popup(
+                view,
+                ("auto:meetingAlert", "Meeting alert"),
+                170.,
+                false,
+                alert_items,
+            ))
             .render(view),
     );
     let active = live.alert_condition == AlertCondition::ActiveOnly;
@@ -213,7 +219,7 @@ fn calendar_rows(view: &SettingsWindowView, calendar: &CalendarView) -> Vec<AnyE
             .title("Show alerts")
             .control(popup(
                 view,
-                "auto:meetingAlertCondition",
+                ("auto:meetingAlertCondition", "Show alerts"),
                 170.,
                 live.alert_lead == "never",
                 vec![
@@ -256,7 +262,13 @@ fn calendar_rows(view: &SettingsWindowView, calendar: &CalendarView) -> Vec<AnyE
         RowSpec::new("setting:automations.countdown")
             .anchor("automations.countdown")
             .title(crate::i18n::t("Countdown to next meeting"))
-            .control(popup(view, "auto:countdown", 170., false, countdown_items))
+            .control(popup(
+                view,
+                ("auto:countdown", "Countdown to next meeting"),
+                170.,
+                false,
+                countdown_items,
+            ))
             .render(view),
     );
     rows.push(group_meeting_tabs_row(view, None));

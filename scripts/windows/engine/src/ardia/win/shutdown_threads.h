@@ -9,6 +9,8 @@ void RaiseLowThreadsUntilNoneIsLeft();
 
 void KeepThreadsRaisedWhileQuitting(void* process);
 
+void RaiseHelpersIfTheIoThreadIsStuck(bool waiting);
+
 }
 
 #endif

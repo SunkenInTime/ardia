@@ -21,6 +21,10 @@ impl UnixMode for DirBuilder {
     }
 }
 
+pub fn is_runnable_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 pub fn mode_of(meta: &Metadata) -> u32 {
     match (meta.is_dir(), meta.permissions().readonly()) {
         (true, false) => 0o755,

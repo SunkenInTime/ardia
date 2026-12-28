@@ -182,19 +182,61 @@ fn a_quit_counts_a_scan_as_running_until_it_has_ended() {
         manager.install_hot(Arc::clone(&hot));
         hot.track(vec![tracked(&manager, PLUGIN)]);
         inside.recv_timeout(WAIT).expect("the scan starts");
-        if in_time {
-            gate.open();
-        }
         let limit = if in_time {
             WAIT
         } else {
             Duration::from_millis(300)
         };
-        let closed = manager.shutdown_by(Instant::now() + limit);
-        assert_eq!(closed.ended, in_time);
+        let quitting = Arc::clone(&manager);
+        let closing = std::thread::spawn(move || quitting.shutdown_by(Instant::now() + limit));
+        if in_time {
+            let asked = Instant::now();
+            while !hot.stopped() && asked.elapsed() < WAIT {
+                std::thread::yield_now();
+            }
+            assert!(hot.stopped(), "the quit stops hot reload");
+            gate.open();
+        }
+        let closed = closing.join().unwrap();
         gate.open();
+        assert_eq!(closed.ended, in_time);
         assert!(hot.idle(WAIT));
     }
+}
+
+#[test]
+fn a_quit_never_waits_for_an_extension_copy_that_an_ended_scan_asked_for() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let dir = manager.running(PLUGIN).unwrap().dir.clone();
+    std::fs::write(dir.join("ext/bg.js"), "2").unwrap();
+    let (entered, copying) = channel();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    engine.on_call(move |_, _, _, _| {
+        let _ = entered.send(());
+        let _ = held.lock().recv();
+        None
+    });
+    let hot = HotReloader::build(&manager, true, Arc::new(Fingerprint::scan));
+    manager.install_hot(Arc::clone(&hot));
+    hot.track(vec![tracked(&manager, PLUGIN)]);
+    copying
+        .recv_timeout(WAIT)
+        .expect("the scan asks for a copy");
+    assert!(hot.idle(WAIT), "the scan has ended");
+    let closing = Instant::now();
+    let closed = manager.shutdown_by(closing + WAIT);
+    let waited = closing.elapsed();
+    drop(release);
+    assert!(!closed.ended, "the copy still runs");
+    assert!(waited < WAIT, "the quit waited {waited:?} for the copy");
+    assert!(manager.settle_extensions(WAIT));
+    assert!(manager.shutdown_by(Instant::now() + WAIT).ended);
 }
 
 const WHOLE: &str = "whole";

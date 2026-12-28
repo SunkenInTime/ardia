@@ -216,6 +216,25 @@ pub const fn os_name(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn appearance_follows(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Appearance follows your Mac",
+        Platform::Windows => "Appearance follows Windows",
+        Platform::Linux => "Appearance follows your system",
+    }
+}
+
+pub const fn auto_appearance(platform: Platform, dark: bool) -> &'static str {
+    match (platform, dark) {
+        (Platform::Mac, true) => "Auto · Dark like your Mac",
+        (Platform::Mac, false) => "Auto · Light like your Mac",
+        (Platform::Windows, true) => "Auto · Dark like Windows",
+        (Platform::Windows, false) => "Auto · Light like Windows",
+        (Platform::Linux, true) => "Auto · Dark like your system",
+        (Platform::Linux, false) => "Auto · Light like your system",
+    }
+}
+
 pub const fn kept_on_this_computer(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "Kept on this Mac",
@@ -445,11 +464,14 @@ pub fn tour_split_body(platform: Platform) -> String {
 
 pub fn tour_done_body(platform: Platform) -> String {
     let text = match platform {
-        Platform::Mac | Platform::Windows => {
+        Platform::Mac => {
             "Everything else is in the menu bar and in Settings (⌘,). You can take this tour again from the Help menu."
         }
+        Platform::Windows => {
+            "Everything else is in the ··· menu in the window's top corner and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
+        }
         Platform::Linux => {
-            "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu."
+            "Everything else is in the menu at the top of the window and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\"."
         }
     };
     key_text(text, platform).into_owned()
@@ -462,6 +484,35 @@ pub const fn capture_block_hint(platform: Platform) -> &'static str {
         }
         Platform::Windows | Platform::Linux => {
             "Click or drag to capture \u{b7} Ctrl-scroll for a bigger or smaller block \u{b7} Esc to cancel"
+        }
+    }
+}
+
+pub const fn battery_low_says(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Pauses busy background tabs at 20% battery or in Low Power Mode.",
+        Platform::Windows | Platform::Linux => {
+            "Pauses busy background tabs at 20% battery or when battery saver is on."
+        }
+    }
+}
+
+pub const fn unplugged_says(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Pauses busy background tabs on battery or in Low Power Mode.",
+        Platform::Windows | Platform::Linux => {
+            "Pauses busy background tabs on battery or when battery saver is on."
+        }
+    }
+}
+
+pub const fn switch_to_tab_says(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Return goes to a tab you already have open when it matches what you type. Off, Return opens the page and the open tab is listed below it."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Enter goes to a tab you already have open when it matches what you type. When off, Enter opens the page and the open tab is listed below it."
         }
     }
 }
@@ -485,6 +536,51 @@ pub fn current_keys_for(text: &str) -> String {
 
 pub const fn current_password_manager_apps_note(in_applications: bool) -> &'static str {
     password_manager_apps_note(PLATFORM, in_applications)
+}
+
+pub const fn sync_explains(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => "Keep your profiles, tabs and settings the same on every Mac.",
+        Platform::Windows | Platform::Linux => {
+            "Keep your profiles, tabs and settings the same on every computer."
+        }
+    }
+}
+
+pub const fn hidden_elements_note(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Hidden with View › Hide Element… (⇧⌘H). They stay hidden on every visit, subdomains included."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Hidden with Hide Element… (⇧⌘H). They stay hidden on every visit, subdomains included."
+        }
+    }
+}
+
+pub const fn report_leaves(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Exactly what leaves your Mac when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+        Platform::Windows => {
+            "Exactly what leaves this PC when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+        Platform::Linux => {
+            "Exactly what leaves this computer when you press Send. Only the title, description, kind and version go to the public GitHub issue."
+        }
+    }
+}
+
+pub const fn theme_color_description(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Left and right change hue. Up and down change lightness. Hold Option to move just this color. Press Return to edit its value."
+        }
+        Platform::Windows | Platform::Linux => {
+            "Left and right change hue. Up and down change lightness. Hold Alt to move just this color. Press Enter to edit its value."
+        }
+    }
 }
 
 pub const COMPUTER: &str = computer(PLATFORM);
@@ -518,6 +614,18 @@ pub const CAPTURE_BLOCK_HINT: &str = capture_block_hint(PLATFORM);
 pub const EXTENSION_FOLDER_STAYS: &str = extension_folder_stays(PLATFORM);
 pub const NO_BROWSERS_TO_IMPORT: &str = no_browsers_to_import(PLATFORM);
 pub const FOUND_ON_THIS_COMPUTER: &str = found_on_this_computer(PLATFORM);
+pub const BATTERY_LOW_SAYS: &str = battery_low_says(PLATFORM);
+pub const UNPLUGGED_SAYS: &str = unplugged_says(PLATFORM);
+pub const SWITCH_TO_TAB_SAYS: &str = switch_to_tab_says(PLATFORM);
+pub const SYNC_EXPLAINS: &str = sync_explains(PLATFORM);
+pub const HIDDEN_ELEMENTS_NOTE: &str = hidden_elements_note(PLATFORM);
+pub const REPORT_LEAVES: &str = report_leaves(PLATFORM);
+pub const THEME_COLOR_DESCRIPTION: &str = theme_color_description(PLATFORM);
+pub const APPEARANCE_FOLLOWS: &str = appearance_follows(PLATFORM);
+pub const AUTO_APPEARANCE: [&str; 2] = [
+    auto_appearance(PLATFORM, false),
+    auto_appearance(PLATFORM, true),
+];
 
 pub const MAC_ONLY_WORDS: [&str; 7] = [
     "iCloud",
@@ -567,6 +675,9 @@ mod tests {
                 found_on_this_computer(platform),
                 open_at_login_approval(platform),
                 os_name(platform),
+                appearance_follows(platform),
+                auto_appearance(platform, true),
+                auto_appearance(platform, false),
                 kept_on_this_computer(platform),
                 synced_folder_examples(platform),
                 sync_qr_note(platform),
@@ -588,6 +699,13 @@ mod tests {
                 &tour_split_body(platform),
                 &tour_done_body(platform),
                 capture_block_hint(platform),
+                battery_low_says(platform),
+                unplugged_says(platform),
+                switch_to_tab_says(platform),
+                sync_explains(platform),
+                hidden_elements_note(platform),
+                report_leaves(platform),
+                theme_color_description(platform),
                 &unlock_lead,
                 &unlock_detail,
                 &format!("this {}", computer(platform)),
@@ -599,6 +717,9 @@ mod tests {
                     "{platform:?}: {text}"
                 );
                 assert!(!text.contains("Mac"), "{platform:?}: {text}");
+                for word in ["Low Power Mode", "Option", "Return", "View ›"] {
+                    assert!(!text.contains(word), "{platform:?}: {text}");
+                }
             }
         }
     }
@@ -893,13 +1014,13 @@ mod tests {
             (
                 Platform::Windows,
                 "Drag a tab onto the page to split the window, or press Ctrl+\\. Win+Shift+] and Win+Shift+[ move between the panes.",
-                "Everything else is in the menu bar and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Everything else is in the ··· menu in the window's top corner and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\".",
                 "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
             ),
             (
                 Platform::Linux,
                 "Drag a tab onto the page to split the window, or press Ctrl+\\. Super+Shift+] and Super+Shift+[ move between the panes.",
-                "Everything else is in the menu button's menus and in Settings (Ctrl+,). You can take this tour again from the Help menu.",
+                "Everything else is in the menu at the top of the window and in Settings (Ctrl+,). To see this tour again, open the command bar and type \"Tool Tour\".",
                 "Click or drag to capture · Ctrl-scroll for a bigger or smaller block · Esc to cancel",
             ),
         ] {

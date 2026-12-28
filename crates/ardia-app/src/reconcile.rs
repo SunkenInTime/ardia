@@ -8451,6 +8451,109 @@ mod tests {
     }
 
     #[test]
+    fn chromium_opens_nothing_elsewhere_for_a_key_pressed_in_little_ardia_on_linux() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        use ardia_state::{Action, PageUpdate};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let press = |key_code: u16, typed: &str, modifiers: Modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: typed.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let ctrl = Modifiers::CONTROL;
+        let shift = Modifiers::SHIFT;
+        let chromium_reserves = [
+            press(0x4E, "n", ctrl),
+            press(0x54, "t", ctrl),
+            press(0x4E, "N", ctrl | shift),
+            press(0x54, "T", ctrl | shift),
+            press(0x4E, "\u{442}", ctrl),
+            press(0x57, "w", ctrl),
+        ];
+        let left_to_the_page = [
+            press(0x4E, "n", Modifiers::NONE),
+            press(0x4E, "n", ctrl | Modifiers::OPTION),
+            press(0x4B, "k", ctrl),
+        ];
+        for (backend, kept) in [
+            (EngineBackend::Linux, true),
+            (EngineBackend::Windows, false),
+        ] {
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let main_engine = h.app.engine_window(&h.window).expect("attached");
+            let little = open_window(&h, WindowKind::LittleArdia, None);
+            let little_engine = attach_window(&h, &little, 0x80);
+            let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+            let taken = |window, event: &KeyEvent| {
+                h.app.take_effects();
+                ardia_engine::HostPolicy::pre_handle_key(&policy, window, event)
+            };
+            for event in &chromium_reserves {
+                assert_eq!(taken(little_engine, event), kept, "{backend:?} {event:?}");
+                let ran = h.app.take_effects();
+                let elsewhere = ran.iter().any(|effect| {
+                    matches!(effect, ShellEffect::RunPageShortcut { window, .. } if *window != little)
+                });
+                assert!(!elsewhere, "{event:?} ran {ran:?}");
+            }
+            for event in &left_to_the_page {
+                assert!(!taken(little_engine, event), "{backend:?} {event:?}");
+            }
+            assert_eq!(taken(main_engine, &chromium_reserves[1]), kept);
+            let ran = h.app.take_effects();
+            let new_tab = ran.iter().any(|effect| {
+                matches!(effect, ShellEffect::RunPageShortcut { window, command, .. }
+                    if *window == h.window && command == "newTab")
+            });
+            assert_eq!(
+                new_tab, kept,
+                "a browser window still opens its tab: {ran:?}"
+            );
+            let reach = ardia_ui::keybindings::PageKeyReach::Reserved;
+            for (window, keeps) in [(little_engine, kept), (main_engine, false)] {
+                let event = &chromium_reserves[0];
+                let kept_here = h.app.keep_key_in_little_ardia(window, event, reach);
+                assert_eq!(kept_here, keeps, "only Little Ardia keeps the key");
+            }
+            let page = h
+                .app
+                .store()
+                .snapshot()
+                .active_tab(little.as_str())
+                .expect("a page")
+                .id
+                .clone();
+            h.app.dispatch_quietly(Action::UpdatePage {
+                tab: page,
+                update: PageUpdate {
+                    fullscreen: Some(true),
+                    ..PageUpdate::default()
+                },
+            });
+            for event in &chromium_reserves[..5] {
+                assert!(
+                    !taken(little_engine, event),
+                    "a full-screen page gets {event:?} first"
+                );
+                let left = ardia_engine::HostPolicy::handle_key(&policy, little_engine, event);
+                assert_eq!(
+                    left, kept,
+                    "{backend:?} keeps what the page leaves of {event:?}"
+                );
+            }
+            let released = KeyEvent {
+                kind: KeyEventKind::Up,
+                ..press(0x4E, "n", ctrl)
+            };
+            assert!(!taken(little_engine, &released));
+        }
+    }
+
+    #[test]
     fn a_new_tab_offer_passes_over_a_main_window_still_attaching() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let h = SlotApp::build(EngineBackend::Linux, false);

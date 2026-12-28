@@ -43,7 +43,7 @@ fn primary(browser: &Browser) -> Vec<TabId> {
         .sidebar_player_tabs(&browser.window, &profile(browser))
 }
 
-fn playing_in_background(
+pub(super) fn playing_in_background(
     cx: &mut TestAppContext,
     browser: &Browser,
     count: usize,
@@ -873,14 +873,14 @@ fn dark_classic_and_across_profiles_still_show_every_session(cx: &mut TestAppCon
     assert_eq!(primary(&browser)[0], order[1]);
 }
 
-fn voiced(volume: f64) -> NowPlaying {
+pub(super) fn voiced(volume: f64) -> NowPlaying {
     NowPlaying {
         volume: Some(volume),
         ..titled("Song", "Band", None)
     }
 }
 
-fn volumes_sent(browser: &Browser, tab: &TabId) -> Vec<f64> {
+pub(super) fn volumes_sent(browser: &Browser, tab: &TabId) -> Vec<f64> {
     browser
         .host
         .calls()
@@ -895,7 +895,7 @@ fn volumes_sent(browser: &Browser, tab: &TabId) -> Vec<f64> {
         .collect()
 }
 
-fn tab_muted(browser: &Browser, tab: &TabId) -> bool {
+pub(super) fn tab_muted(browser: &Browser, tab: &TabId) -> bool {
     browser
         .state()
         .tab(tab.as_str())

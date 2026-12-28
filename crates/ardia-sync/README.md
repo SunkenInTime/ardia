@@ -29,5 +29,8 @@ A computer that joins applies the shared records before it sends its own. `with_
 shared change that is older, also over a removed pin and an ungrouped folder. A newer shared change wins over the move. If the
 folder itself was moved elsewhere, the pin goes along.
 
+That also counts for a page that was never synced and was put into a folder there (#18528). A page opened directly in a folder
+has no noted time, so it doesn't bring an ungrouped folder back.
+
 What stays: Ardia notes a time only for moving a pin. A removal, a new name, a new address or a moved folder that wasn't sent
 before is undone when the computer joins again (#18459).

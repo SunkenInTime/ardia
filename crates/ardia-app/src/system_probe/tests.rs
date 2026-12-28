@@ -115,6 +115,17 @@ fn linux_login_executable_prefers_appimage_then_launcher_then_current_exe() {
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o644))
             .expect("chmod non-exec");
         assert_eq!(linux_login_executable(None, Some(&bin)), Some(bin.clone()));
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o641))
+            .expect("chmod for others only");
+        let expected = if ardia_fs::fs_modes::is_runnable_file(&launcher) {
+            &launcher
+        } else {
+            &bin
+        };
+        assert_eq!(
+            linux_login_executable(None, Some(&bin)).as_ref(),
+            Some(expected)
+        );
         std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755))
             .expect("chmod exec");
     }
@@ -213,6 +224,14 @@ fn linux_autostart_round_trips_atomically_and_honors_hidden_and_disable() {
 
     assert!(linux_set_open_at_login_in(&autostart, exe, true));
     assert_eq!(linux_login_item_in(&autostart, exe), LoginItem::Enabled);
+    ardia_fs::fs_modes::set_mode(exe, 0o641).expect("chmod for others only");
+    let runs = ardia_fs::fs_modes::is_runnable_file(exe);
+    assert_eq!(
+        linux_login_item_in(&autostart, exe) == LoginItem::Enabled,
+        runs
+    );
+    assert_eq!(linux_set_open_at_login_in(&autostart, exe, true), runs);
+    ardia_fs::fs_modes::set_mode(exe, 0o755).expect("chmod exe");
     assert!(linux_set_open_at_login_in(&autostart, exe, true));
     assert_eq!(linux_login_item_in(&autostart, exe), LoginItem::Enabled);
     assert_eq!(

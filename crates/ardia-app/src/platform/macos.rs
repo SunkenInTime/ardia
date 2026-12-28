@@ -16,6 +16,8 @@ pub(crate) mod app_commands;
 pub(crate) mod app_icons;
 #[path = "../little_handoff/app_links.rs"]
 mod app_links;
+#[path = "ardia_launcher/mod.rs"]
+pub(crate) mod ardia_launcher;
 #[cfg(test)]
 #[path = "avif_tests.rs"]
 mod avif_tests;

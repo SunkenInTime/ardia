@@ -643,6 +643,27 @@ fn a_folder_that_joins_its_copy_keeps_the_copys_engine_group() {
 }
 
 #[test]
+fn a_folder_that_joins_an_open_copy_takes_the_open_ones_engine_group() {
+    let mut scene = Scene::new(false, None);
+    for (window, token) in [(0, "open"), (1, "arriving")] {
+        let group = scene.named(OUTER, window);
+        let known = GroupPatch {
+            chromium_group_id: Some(token.into()),
+            ..GroupPatch::default()
+        };
+        update(&mut scene, group, known);
+    }
+    scene.move_folder(Case {
+        nested: false,
+        moved: OUTER,
+        from: 1,
+        how: How::Menu,
+    });
+    let joined = &scene.w.state.groups[&scene.named(OUTER, 0)];
+    assert_eq!(joined.chromium_group_id(), Some("open"));
+}
+
+#[test]
 fn a_new_name_reaches_every_window_that_still_has_the_folder() {
     for renamed_in in [0, 2] {
         let mut scene = Scene::new(false, None);

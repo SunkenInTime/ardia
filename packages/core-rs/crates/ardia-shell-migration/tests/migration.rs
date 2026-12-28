@@ -342,6 +342,7 @@ fn engine_launch_files_are_not_migrated_or_overwritten() {
         b"{\"unfinishedStartsBefore\":3}\n",
     );
     write(&populated.layout.rnw_data.join("launch-starts.txt"), b"3\n");
+    write(&populated.layout.rnw_data.join("start-failure.json"), b"{}\n");
     write(
         &populated.layout.webui_data.join("launch-guard.json"),
         b"{\"unfinishedStartsBefore\":0}\n",
@@ -353,6 +354,7 @@ fn engine_launch_files_are_not_migrated_or_overwritten() {
         "{\"unfinishedStartsBefore\":0}\n"
     );
     assert!(!populated.layout.webui_data.join("launch-starts.txt").exists());
+    assert!(!populated.layout.webui_data.join("start-failure.json").exists());
 }
 
 #[test]

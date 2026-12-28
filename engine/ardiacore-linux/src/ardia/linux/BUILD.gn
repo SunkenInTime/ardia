@@ -85,6 +85,7 @@ source_set("open_urls_core") {
     "ac_linux_open_urls.cc",
     "ac_linux_open_urls.h",
   ]
+  public_deps = [ "//ardia/desktop:launch_links" ]
 }
 
 source_set("hand_off") {

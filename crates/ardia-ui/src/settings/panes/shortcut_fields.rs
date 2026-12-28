@@ -16,8 +16,11 @@ pub(super) fn shortcut_label(id: &str, title: &SharedString) -> SharedString {
         }
         let proper = matches!(
             word,
-            "Little" | "Ardia" | "Apple" | "Markdown" | "Top" | "Finder"
-        ) || matches!((previous, word), ("Top", "Apps") | ("Apple", "Events"));
+            "Little" | "Ardia" | "Apple" | "Arc" | "Markdown" | "Top" | "Finder"
+        ) || matches!(
+            (previous, word),
+            ("Top", "Apps") | ("Apple", "Events") | ("Arc", "Folders") | ("as", "Groups")
+        );
         if previous.is_empty() || proper || word.chars().skip(1).any(|c| c.is_ascii_uppercase()) {
             label.push_str(word);
         } else {
@@ -27,6 +30,8 @@ pub(super) fn shortcut_label(id: &str, title: &SharedString) -> SharedString {
     }
     label.into()
 }
+
+const FIELDS_MAX_WIDTH: f32 = 450.;
 
 pub(super) fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> AnyElement {
     let p = view.look.p;
@@ -56,11 +61,13 @@ pub(super) fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> 
     let warn = !entry.conflicts.is_empty() && view.recording.as_deref() != Some(id);
     FormRow::new(SharedString::from(format!("shortcut-row:{id}")), &p)
         .comfortable()
+        .wrapping()
         .title_element(
             crate::primitives::tokens::typography::TextRole::Body
                 .apply(div())
                 .text_color(p.panel_text.label)
                 .truncate()
+                .debug_selector(|| format!("shortcut-title:{id}"))
                 .child(shortcut_label(id, &entry.title)),
         )
         .when_some(detail, |this, text| {
@@ -83,7 +90,7 @@ pub(super) fn shortcut_row(view: &SettingsWindowView, entry: &ShortcutEntry) -> 
                 ),
             )
         })
-        .children(shortcut_key_fields(view, entry, "shortcut"))
+        .child(shortcut_key_fields(view, entry, "shortcut"))
         .into_any_element()
 }
 
@@ -91,7 +98,7 @@ pub(super) fn shortcut_key_fields(
     view: &SettingsWindowView,
     entry: &ShortcutEntry,
     prefix: &'static str,
-) -> Vec<AnyElement> {
+) -> gpui::Div {
     let p = view.look.p;
     let id: &str = &entry.id;
     let recording = view.recording.as_deref() == Some(id);
@@ -114,6 +121,8 @@ pub(super) fn shortcut_key_fields(
         record
             .debug_selector(move || format!("{prefix}:{id}"))
             .min_w(px(110.))
+            .max_w_full()
+            .flex_none()
             .flex()
             .flex_col()
             .items_stretch()
@@ -165,6 +174,8 @@ pub(super) fn shortcut_key_fields(
                 .debug_selector(move || format!("{prefix}-mouse:{id}"))
                 .relative()
                 .min_w(px(110.))
+                .max_w_full()
+                .flex_none()
                 .flex()
                 .flex_col()
                 .items_stretch()
@@ -185,5 +196,32 @@ pub(super) fn shortcut_key_fields(
                 .into_any_element(),
         );
     }
-    fields
+    div()
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .max_w(px(FIELDS_MAX_WIDTH))
+        .items_center()
+        .justify_end()
+        .gap(px(space::L))
+        .children(fields)
+}
+
+pub(super) fn auto_hide_tabs_control(view: &SettingsWindowView, key: &'static str) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::L))
+        .children(
+            hide_tabs_entry(view).map(|entry| shortcut_key_fields(view, entry, "tabs-shortcut")),
+        )
+        .child(toggle_in(
+            view,
+            key,
+            shown_auto_hide_tabs(&view.state),
+            false,
+            Some(crate::press_telemetry::dead_click::SETTINGS_TOGGLE),
+            |hides| Msg::Store(Action::SetAutoHideTabs { hides }),
+        ))
+        .into_any_element()
 }
