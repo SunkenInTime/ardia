@@ -419,6 +419,7 @@ pub struct Bridge {
     pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub open_questions: HashMap<EngineTabId, super::leaving::OpenQuestion>,
     pub strays: HashMap<WindowId, EngineTabId>,
+    pub(crate) popup_offers: HashMap<EngineTabId, ardia_engine::PopupBounds>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
