@@ -10,5 +10,5 @@ invalid:
   - "fn link() -> Msg { Msg::SettingsAt(Pane::General) }"
   - "fn link() -> Msg { Msg::SettingsAt(crate::settings::rows::Pane::General) }"
   - "fn open() -> SettingsDestination { SettingsDestination::pane(Pane::General) }"
-  - "fn open() -> SettingsDestination { ardia_ui::settings::SettingsDestination::pane(ardia_ui::settings::rows::Pane::General,) }"
+  - "fn open() -> SettingsDestination { ui::settings::SettingsDestination::pane(ui::settings::rows::Pane::General,) }"
   - "fn links() -> Vec<Msg> { closing(vec![Msg::SettingsAt(Pane::General)]) }"

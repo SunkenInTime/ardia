@@ -1,13 +1,13 @@
 {
   "named": {
-    "crates/ardia-app/src/host_window/mod.rs::HostWindowBridge": "one implementation hands every call to the OS file",
-    "crates/ardia-engine/src/lib.rs::BrowserEngine": "macOS and the wire engine for Linux and Windows"
+    "crates/app/src/host_window/mod.rs::HostWindowBridge": "one implementation hands every call to the OS file",
+    "crates/engine/src/lib.rs::BrowserEngine": "macOS and the wire engine for Linux and Windows"
   },
   "defaults": {
-    "crates/ardia-app/src/control_doorbell/transport/mod.rs::IpcTransport": [
+    "crates/app/src/control_doorbell/transport/mod.rs::IpcTransport": [
       "FULL_CODE"
     ],
-    "crates/ardia-app/src/updater/desktop/mod.rs::DesktopUpdateDriver": [
+    "crates/app/src/updater/desktop/mod.rs::DesktopUpdateDriver": [
       "after_launch",
       "dispatch_later",
       "handle_install_without_ready",
@@ -18,7 +18,7 @@
       "on_found_install_after",
       "on_held_update_dropped"
     ],
-    "crates/ardia-engine/src/lib.rs::BrowserEngine": [
+    "crates/engine/src/lib.rs::BrowserEngine": [
       "activate_tab",
       "adopt_offer",
       "allow_desktop_capture",
@@ -99,10 +99,10 @@
       "uncover_page",
       "zoom_step"
     ],
-    "crates/ardia-profile/src/freeze/watch.rs::Sampler": [
+    "crates/profile/src/freeze/watch.rs::Sampler": [
       "reading"
     ],
-    "crates/ardia-sync/src/keys.rs::KeyStore": [
+    "crates/sync/src/keys.rs::KeyStore": [
       "load",
       "reachable"
     ]

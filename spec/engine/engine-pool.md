@@ -1,6 +1,6 @@
 # Engine pool: one engine per profile, started on demand
 
-Status: the pool exists in `crates/ardia-engine-ipc/src/pool.rs`; nothing in the app uses it yet. Issue: #17733. Part of
+Status: the pool exists in `crates/engine-ipc/src/pool.rs`; nothing in the app uses it yet. Issue: #17733. Part of
 the out-of-process engine ([out-of-process-architecture.md](out-of-process-architecture.md), #12430).
 
 `EngineHost` supervises one engine, and the pool decides how many hosts there are. Today Incognito is an off-the-record
@@ -25,7 +25,7 @@ profile inside the regular profile's engine; the pool gives each Incognito sessi
   the pool reports `TeardownFailed` and the profile stays closed. The keeper keeps trying while the pool exists, and
   the profile starts once the tree is gone.
 
-These follow what the app does today (`crates/ardia-app/src/idle_profiles.rs`): shown and held profiles stay loaded,
+These follow what the app does today (`crates/app/src/idle_profiles.rs`): shown and held profiles stay loaded,
 Incognito is not unloaded, and turning Memory Saver off turns unloading off. That code also never unloads the personal
 profile, or the only profile. The caller keeps both rules by leaving those profiles in use.
 

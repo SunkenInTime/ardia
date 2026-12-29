@@ -4,7 +4,7 @@ severity: error
 message: "reading a server's certificate evaluates its trust, which can wait on the network, and WebKit asks this on the main thread"
 note: "Do it in the closure check_challenge_off_main runs on its own thread. exception_check may only read what the challenge already carries."
 files:
-  - crates/ardia-webkit/src/**/*.rs
+  - crates/webkit/src/**/*.rs
 rule:
   all:
     - any:

@@ -31,12 +31,12 @@ const unguarded = (body) => {
 };
 
 test("a check that was stopped starts nothing more in the seconds it has left to end", () => {
-  const source = readFileSync(new URL("../linux/smoke-gpui.mjs", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../build/linux/smoke.mjs", import.meta.url), "utf8");
   const smoke = source.slice(source.indexOf("export async function runSmoke("), source.indexOf("\nasync function main("));
   assert.ok(smoke.split("\n").filter((line) => STARTS.test(line)).length >= 8);
   assert.deepEqual(unguarded(smoke), []);
   assert.match(smoke, /if \(interrupted\) throw error;\n[^;]*;\n\s*const retry = /, "the rerun under the debugger checks it, too");
-  const reauth = readFileSync(new URL("../linux/reauth-check.mjs", import.meta.url), "utf8");
+  const reauth = readFileSync(new URL("../build/linux/reauth-check.mjs", import.meta.url), "utf8");
   assert.match(reauth, /const withLaunch = async \([^)]*\) => \{\n\s*launching\(\);\n/);
   assert.match(reauth, /launching\(\);\n\s*await startRecorder\(/);
   assert.deepEqual(unguarded("launching();\nawait runLaunch(a);\nawait family.stop();\nawait checkLaunchWork(b);"), ["await checkLaunchWork(b);"]);

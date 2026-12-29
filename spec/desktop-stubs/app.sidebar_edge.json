@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/sidebar_edge/platform.rs",
+  "stubs": {
+    "watch": "tracked:#13837"
+  }
+}

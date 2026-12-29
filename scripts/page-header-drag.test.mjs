@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const source = readFileSync(fileURLToPath(new URL("../crates/ardia-app/assets/page-header-drag.js", import.meta.url)), "utf8");
+const source = readFileSync(fileURLToPath(new URL("../crates/app/assets/page-header-drag.js", import.meta.url)), "utf8");
 
 class FakeNode {
   static TEXT_NODE = 3;

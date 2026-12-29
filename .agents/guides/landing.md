@@ -7,13 +7,13 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
 ## How a PR lands
 
 1. Open the PR (it closes an issue, as always). Once it's truly done (CI green, threads resolved, its review round and
-   any real-input check finished, no owner decision pending), run `scripts/agent/land <pr>`. It adds the `land`
+   any real-input check finished, no owner decision pending), run `scripts/dev/agent/land <pr>`. It adds the `land`
    label, the author's opt-in to the merge queue, then tries GitHub's auto-merge with a squash (two GraphQL calls).
    Here auto-merge is off, so it says the repository merges by hand and queues nothing. It never merges on the spot.
-   Once `scripts/agent/land --watch <pr>` or `--status` says "it's green: merge it by hand", merge it with
+   Once `scripts/dev/agent/land --watch <pr>` or `--status` says "it's green: merge it by hand", merge it with
    the command it prints: `gh pr merge <pr> --squash --match-head-commit <head>`. GitHub then refuses if someone pushed
    after the checks ran.
-2. The **Land gate** check (`.github/workflows/land.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
+2. The **Land gate** check (`.github/workflows/pr-gate.yml`, `.github/land/gate.cjs`) is green only when all of these hold:
    - the latest run of every other check and status on the head passed or was skipped, and none is running. A manual run
      that skips a job never replaces what that job said on the PR;
    - `Conventions` ran on the head (it runs on every PR, so its run proves the PR's workflows started; its fork-only
@@ -31,7 +31,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - a PR that changes UI files shows it: its description embeds or links a before/after video, or before and after
      screenshots. No label waives it. See [Visual proof](#visual-proof) below;
    - a PR that adds or moves visible desktop UI chrome (`div`/`svg`/`img`, `Icon::`, pill/border/shadow shapes) or
-     Settings controls/rows in `crates/ardia-ui/src/` or `crates/ardia-theme/src/` (`.github/land/ui-surface.cjs`)
+     Settings controls/rows in `crates/ui/src/` or `crates/theme/src/` (`.github/land/ui-surface.cjs`)
      carries the `ui-approved` label regardless of `bug` labels or external PR scope. Pure bug fixes, color/layout
      tweaks, cross-file helper refactors with net zero additions, and pure removals/reverts pass without `ui-approved`.
      That never exempts a change under golden rules 3 to 5, which the gate doesn't check: see `ui-approved` under
@@ -49,7 +49,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - When several open PRs share a head, they share the strictest verdict.
    - The gate never asks for an up-to-date branch (#16252): a green PR merges without another run on today's `main`.
      Two green PRs can still break `main` together; whoever merges fixes that forward. The `Merge check` workflow is now
-     manual, for a PR you suspect clashes: `scripts/agent/start-workflow merge-check.yml -f sha=<full head SHA>` merges that commit
+     manual, for a PR you suspect clashes: `scripts/dev/agent/start-workflow merge-check.yml -f sha=<full head SHA>` merges that commit
      into the current `main` and runs the repository-wide rule tests either side changed. It runs the commit's code, so
      read it first. The gate ignores the runs it left on older PRs, whatever they say.
    - `Land` has two jobs that write verdicts. `evaluate` runs on each `pull_request_target` event and judges only that
@@ -68,7 +68,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      `Land / evaluate` on a head means only that a newer event replaced it: read the `Land gate` check instead.
 3. Nothing merges by itself: auto-merge and the "land on green" ruleset are off. Once the gate is green, the PR's agent
    merges it with `gh pr merge <pr> --squash --match-head-commit <head>`, naming the head the gate checked.
-4. `scripts/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
+4. `scripts/dev/agent/land --watch <pr> --deadline 3600`, run with `run_in_background`, reads the PR board and exits:
    - 0 when the PR landed;
    - 3 when it needs you, printing why (it's green and waits for your hand merge, a failed check, a workflow that
      didn't start, no closing issue, a conflict, an open thread, a base that isn't `main`);
@@ -90,7 +90,7 @@ or calls a script other than its reviewed entry point.
 ## Opt-in, holds and waivers
 
 - `land`: the author's opt-in. Without it the Land gate fails and the shepherd leaves the PR alone (no stall note,
-  no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it. A verified engine tables PR gets it from CI:
+  no JSON merge, no flake re-run). `scripts/dev/agent/land <pr>` adds it. A verified engine tables PR gets it from CI:
   see [Engine tables PRs](#engine-tables-prs).
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
 - `ai-review-waived` (or legacy `codex-waived`): land without a passing AI review of the head. Use it in one of two cases:
@@ -126,11 +126,11 @@ or calls a script other than its reviewed entry point.
 
 ## Engine tables PRs
 
-`.github/workflows/land-tables.yml` (`.github/land/engine-tables.cjs`) checks every head of a PR from an
+`.github/workflows/pr-gate.yml` (`.github/land/engine-tables.cjs`) checks every head of a PR from an
 `engine-tables/<run>` branch of this repository and adds `land` once all of this holds:
 
-- the diff changes only the four `packages/ardiacore/prebuilt-engines*.tsv` tables and
-  `scripts/windows/engine/prebuilt.json`, and GitHub listed as many files as the PR says it changes;
+- the diff changes only the four `engine/prebuilt/*.tsv` tables and
+  `engine/windows/prebuilt.json`, and GitHub listed as many files as the PR says it changes;
 - a table only gains rows, each for a key it doesn't have yet. The Windows pin moves to a new key whose source commit
   comes after the old one, with the Chromium version that commit builds;
 - each row's release is a prerelease that Engine CI published from a commit on `main`, and its archive has the name and
@@ -158,15 +158,15 @@ visual proof in the description) and GitHub's rendered HTML description (`bodyHT
 description re-checks it. A file list GitHub can't page to the end (no cursor, a cursor that doesn't move, or a
 changed total count) waits instead of passing.
 
-- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust;
-  `apps/iphone` and `apps/android` source, layouts and images; `apps/site/src/**` pages, components,
-  styles, scripts and assets; `packages/shaders` `src` (except generated native types), `assets` and `windows`
+- **UI files.** `crates/ui/src/**` and `crates/theme/src/**` Rust;
+  `apps/ios` and `apps/android` source, layouts and images; `apps/site/src/**` pages, components,
+  styles, scripts and assets; `apps/site/src/scripts/meadow` `src` (except generated native types), `assets` and `windows`
   source, pages and images. Android XML counts only under UI resource directories (`res/layout*`, `drawable*`,
   `values*`, `color*`, `anim*`, `menu*`, `navigation*`, `mipmap*`, `font*`). Tests and snapshots never
   count (`tests/`, `test/`, `__tests__/`, `__snapshots__/`, `androidTest/`, `tests.rs`, `*_test.rs`, `*.test.*`,
   `*.spec.*`, `*Tests.swift`, `*Test.kt`), and neither do JSON data, docs, phone scripts and config (`res/xml/` backup
   rules, the manifest), the site's release notes and `data/*.json`, or its `.txt`/`.xml` endpoints. Every other directory
-  (`crates/ardia-state`, `engine/`, `scripts/`, `.github/`) needs no proof.
+  (`crates/state`, `engine/`, `scripts/`, `.github/`) needs no proof.
 - **What counts.** The gate scans GitHub's rendered `bodyHTML`, ignoring `<pre>`, `<code>`, and HTML comments, so
   unused link reference definitions and code blocks never count while reference-style images and `alt` text do. Only
   HTTPS links on GitHub's user-attachment hosts (`github.com/user-attachments/assets/...`,
@@ -182,10 +182,10 @@ changed total count) waits instead of passing.
 
 ## The PR shepherd
 
-`.github/workflows/pr-shepherd.yml` runs every 5 minutes on the Actions token, from the default branch. GitHub drops
+`.github/workflows/maintenance.yml` runs every 5 minutes on the Actions token, from the default branch. GitHub drops
 scheduled runs on this repository (in one 48-hour stretch it ran twice, and the board went 1,167 minutes stale, #6553),
 so Land nudges it. On each `pull_request_target` event, Land's `nudge` job fetches `pr-board` anonymously with `git`
-and reads `board.json`'s `generatedAt`, the time `scripts/agent/land` measures. When the board is over 5 minutes old
+and reads `board.json`'s `generatedAt`, the time `scripts/dev/agent/land` measures. When the board is over 5 minutes old
 (or unreadable, or dated more than 5 minutes ahead) and no shepherd run started in the last 5 minutes, it dispatches
 the shepherd (`.github/land/nudge.cjs`). The job holds only `actions: write` and `contents: read`, checks out only the
 default branch and reads no pull request data. It nudges only the shepherd; the shepherd in turn dispatches `land.yml`
@@ -203,7 +203,7 @@ request activity, so during a quiet stretch with no PR events the board can stil
      "added": "2026-11-30", "expires": "2026-12-14" }]
   ```
 - **JSON-only conflicts.** A trusted, same-repository branch whose only conflicts are in
-  `crates/ardia-ui/src/settings/whats_sent.json` or `apps/browser/src/boundaries.json` gets `main` merged in by `.github/land/json-merge.cjs`. That three-way merge
+  `crates/ui/src/settings/whats_sent.json` or `tools/checks/security/boundaries.json` gets `main` merged in by `.github/land/json-merge.cjs`. That three-way merge
   takes keys and list items both sides added, and stops on a key both sides changed. The push uses the ardia-agents
   App token so CI runs on it, and leaves a note: pull before your next push (`git pull --no-rebase`).
 - **Stalled PRs.** A team PR that has been quiet for 30 minutes and isn't landing gets the `stalled` label and one
@@ -218,12 +218,12 @@ request activity, so during a quiet stretch with no PR events the board can stil
   head, Land gate verdict and reasons, open threads, conflicts, auto-merge and stalled reasons.
   A PR that isn't queued and hasn't changed keeps its entry without being read again, and a low GraphQL budget leaves
   the whole board, `generatedAt` included, as it was (`.agents/guides/ci-api-budget.md`).
-  `scripts/agent/land --board` lists what's stuck. Run the workflow with `dry_run` to see what it would do.
+  `scripts/dev/agent/land --board` lists what's stuck. Run the workflow with `dry_run` to see what it would do.
 
 ## API budget
 
 The gate and the shepherd run on the repository's Actions token, not the owner's (`.agents/guides/ci-api-budget.md`). Agents
-read the board with `git fetch`, which counts against no API limit. `scripts/agent/gh-app-token` gives agents the
+read the board with `git fetch`, which counts against no API limit. `scripts/dev/agent/gh-app-token` gives agents the
 ardia-agents App's own token once the owner has created the App (#5613), so they stop sharing the owner's 5,000 calls
 an hour.
 
@@ -234,4 +234,4 @@ and agents merge a green PR by hand. If the owner ever turns on auto-merge and t
 
 - delete the local merge-queue and stalled-PR scripts;
 - replace hold lists with the `hold` label;
-- agents use `scripts/agent/land` instead of `gh pr merge` or a merge loop.
+- agents use `scripts/dev/agent/land` instead of `gh pr merge` or a merge loop.

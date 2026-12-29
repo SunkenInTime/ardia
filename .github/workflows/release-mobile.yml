@@ -1,0 +1,1122 @@
+name: Mobile Release
+run-name: >-
+  ${{ github.event_name == 'release' && 'Update Android download' ||
+  !inputs.dry_run && inputs.ios_action != 'release' && format('iOS {0}', inputs.ios_action) ||
+  format('Mobile {0} release ({1}{2})', inputs.channel, inputs.platforms,
+  inputs.dry_run && ', dry run' || (inputs.platforms != 'android' && inputs.channel == 'stable' && inputs.ios_build != '' && ', app-store' || '')) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: beta ships iOS to TestFlight and Android as a GitHub Releases APK; stable ships iOS to the App Store and prepares a signed Google Play AAB artifact for manual Play Console upload
+        type: choice
+        options:
+          - beta
+          - stable
+        default: beta
+      platforms:
+        description: Platforms to build and release in parallel
+        type: choice
+        options:
+          - both
+          - ios
+          - android
+        default: both
+      dry_run:
+        description: Build, sign and verify artifacts without uploading or publishing
+        type: boolean
+        default: true
+      android_version:
+        description: Android release version (e.g. 1.1.0 for stable or 1.1.0-nightly.1 for beta)
+        type: string
+        default: ''
+      ios_build:
+        description: Optional iOS build number (empty auto-increments on upload; set to submit a processed build in stable mode)
+        type: string
+        default: ''
+      ios_notes:
+        description: Optional repo path to What's New text for iOS App Store submission
+        type: string
+        default: ''
+      ios_action:
+        description: status lists what App Store Connect holds; dry-run builds and signs the archive and sends nothing to App Store Connect; upload sends the build to TestFlight's Internal group; device registers an iPhone's UDID on the team and builds a development-signed .ipa it can install over a cable; public-link submits a build for Beta App Review and prints the link to share; listing pushes the App Store listing from apps/ios/store; app-store submits a processed build for App Review with a manual release; add-tester invites an email to the Public Testers group; expire ends testing of an older build for good; certificate makes the development certificate CI signs with
+        type: choice
+        options:
+          - release
+          - status
+          - dry-run
+          - upload
+          - device
+          - public-link
+          - listing
+          - app-store
+          - add-tester
+          - expire
+          - certificate
+        default: release
+      email:
+        description: add-tester mode only, the tester's email address
+        type: string
+        default: ''
+      udid:
+        description: device mode only, the iPhone's UDID (xcrun devicectl list devices)
+        type: string
+        default: ''
+      default_browser:
+        description: Sign with the default-browser entitlement, which lists Ardia as a browser in iOS Settings
+        type: boolean
+        default: true
+      lab:
+        description: device mode only, turn the lab on so the phone's log carries PAGELAB and MEDIALAB lines (never for the owner's everyday build)
+        type: boolean
+        default: false
+      public_testers:
+        description: Uploads go to Internal. Use public-link to submit the processed build to Public Testers.
+        type: boolean
+        default: false
+      signing_request:
+        description: certificate mode only, the base64 of a certificate signing request
+        type: string
+        default: ''
+      version:
+        description: Device build version. Leave empty to use apps/ios/Config/release-version (TestFlight and the App Store refuse any other).
+        type: string
+        default: ''
+  release:
+    types:
+      - published
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor)
+    outputs:
+      ios: ${{ inputs.ios_action != 'release' && inputs.ios_action || (inputs.dry_run && 'dry-run' || (inputs.channel == 'stable' && inputs.ios_build != '' && 'app-store' || 'upload')) }}
+      android: ${{ inputs.channel == 'stable' && (inputs.dry_run && 'play-dry-run' || 'play-release') || (inputs.dry_run && 'dry-run' || 'draft') }}
+    steps:
+      - run: |
+          test "$ACTION" = release || test "$PLATFORMS" = ios
+          if [[ "$DRY_RUN" == true ]]; then
+            case "$ACTION" in
+              release|status|dry-run) ;;
+              *) echo "::error::This App Store operation requires dry_run=false"; exit 1 ;;
+            esac
+          fi
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ACTION: ${{ inputs.ios_action }}
+          PLATFORMS: ${{ inputs.platforms }}
+
+  status:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'status')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: App Store Connect
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs status | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  public-link:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'public-link')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Public test link
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          BUILD: ${{ inputs.ios_build }}
+        run: |
+          set -euo pipefail
+          [ -n "$BUILD" ] || { echo "::error::public-link mode needs build"; exit 1; }
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs public-link --build "$BUILD" \
+            --what-to-test apps/ios/Config/TestFlight-WhatToTest.txt --privacy-policy https://ardia.dev/privacy | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  app-store:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'app-store')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: ios-app-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Preflight
+        env:
+          APP: native
+          DEFAULT_BROWSER: ${{ inputs.default_browser }}
+        run: |
+          set -euo pipefail
+          args=(preflight --app "$APP")
+          [ "$DEFAULT_BROWSER" = true ] || args+=(--no-default-browser)
+          node apps/ios/scripts/asc.mjs "${args[@]}"
+      - name: Submit for App Review
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_APP_MANAGER_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_APP_MANAGER_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_APP_MANAGER_ISSUER }}
+          BUILD: ${{ inputs.ios_build }}
+          VERSION_INPUT: ${{ inputs.version }}
+          NOTES: ${{ inputs.ios_notes }}
+          APP: native
+          DEFAULT_BROWSER: ${{ inputs.default_browser }}
+        run: |
+          set -euo pipefail
+          [ -n "$BUILD" ] || { echo "::error::app-store mode needs build"; exit 1; }
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER" ]; then
+            echo "::error::app-store mode needs the App Manager key in ASC_APP_MANAGER_KEY_P8, ASC_APP_MANAGER_KEY_ID and ASC_APP_MANAGER_ISSUER (apps/phone/ARCHITECTURE.md › The App Store)"
+            exit 1
+          fi
+          args=(app-store --build "$BUILD" --timeout 1200 --app "$APP")
+          [ -z "$VERSION_INPUT" ] || args+=(--version "$VERSION_INPUT")
+          [ -z "$NOTES" ] || args+=(--notes "$NOTES" --notes-root "$GITHUB_WORKSPACE")
+          [ "$DEFAULT_BROWSER" = true ] || args+=(--no-default-browser)
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          grep -q 'BEGIN PRIVATE KEY' "$key" || { echo "::error::ASC_APP_MANAGER_KEY_P8 isn't a base64 .p8 key"; exit 1; }
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  listing:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'listing')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: ios-app-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Check the listing
+        env:
+          APP: native
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          args=(listing --check --app "$APP")
+          [ -z "$VERSION_INPUT" ] || args+=(--version "$VERSION_INPUT")
+          node apps/ios/scripts/asc.mjs "${args[@]}"
+      - name: Push the listing
+        env:
+          APP: native
+          VERSION_INPUT: ${{ inputs.version }}
+          ASC_KEY_P8: ${{ secrets.ASC_APP_MANAGER_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_APP_MANAGER_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_APP_MANAGER_ISSUER }}
+          ASC_REVIEW_CONTACT_FIRST_NAME: ${{ secrets.ASC_REVIEW_CONTACT_FIRST_NAME }}
+          ASC_REVIEW_CONTACT_LAST_NAME: ${{ secrets.ASC_REVIEW_CONTACT_LAST_NAME }}
+          ASC_REVIEW_CONTACT_PHONE: ${{ secrets.ASC_REVIEW_CONTACT_PHONE }}
+          ASC_REVIEW_CONTACT_EMAIL: ${{ secrets.ASC_REVIEW_CONTACT_EMAIL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ASC_KEY_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER" ]; then
+            echo "::error::listing mode needs the App Manager key in ASC_APP_MANAGER_KEY_P8, ASC_APP_MANAGER_KEY_ID and ASC_APP_MANAGER_ISSUER (apps/phone/ARCHITECTURE.md › The App Store)"
+            exit 1
+          fi
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          grep -q 'BEGIN PRIVATE KEY' "$key" || { echo "::error::ASC_APP_MANAGER_KEY_P8 isn't a base64 .p8 key"; exit 1; }
+          args=(listing --app "$APP")
+          [ -z "$VERSION_INPUT" ] || args+=(--version "$VERSION_INPUT")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  add-tester:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'add-tester')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Invite tester
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          EMAIL: ${{ inputs.email }}
+        run: |
+          set -euo pipefail
+          [ -n "$EMAIL" ] || { echo "::error::add-tester mode needs email"; exit 1; }
+          echo "::add-mask::$EMAIL"
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs add-tester --email "$EMAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  expire:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'expire')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Expire build
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          BUILD: ${{ inputs.ios_build }}
+        run: |
+          set -euo pipefail
+          [ -n "$BUILD" ] || { echo "::error::expire mode needs build"; exit 1; }
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs expire --build "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
+    needs:
+      - plan
+
+  certificate:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (needs.plan.outputs.ios == 'certificate')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Make the development certificate
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          SIGNING_REQUEST: ${{ inputs.signing_request }}
+        run: |
+          set -euo pipefail
+          [ -n "$SIGNING_REQUEST" ] || { echo "::error::certificate mode needs signing_request"; exit 1; }
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          printf '%s' "$SIGNING_REQUEST" | base64 -d > "$RUNNER_TEMP/request.csr"
+          mkdir -p "$RUNNER_TEMP/certificate"
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs certificates --create "$RUNNER_TEMP/request.csr" --out "$RUNNER_TEMP/certificate/development.cer"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-development-certificate
+          path: ${{ runner.temp }}/certificate/development.cer
+          if-no-files-found: error
+          retention-days: 1
+    needs:
+      - plan
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && ((needs.plan.outputs.ios == 'dry-run' || needs.plan.outputs.ios == 'upload' || needs.plan.outputs.ios == 'device'))
+    runs-on: macos-26
+    timeout-minutes: 30
+    concurrency:
+      group: ios-release
+      cancel-in-progress: false
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+    env:
+      ASC_KEY: ${{ github.workspace }}/.ci/asc/AuthKey.p8
+      ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+      OUT: ${{ github.workspace }}/.ci/ios-release
+      MODE: ${{ needs.plan.outputs.ios }}
+      APP: native
+      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+      CARGO_NET_RETRY: '5'
+      CARGO_HTTP_TIMEOUT: '30'
+      GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+      GIT_HTTP_LOW_SPEED_TIME: '30'
+      BUILD_INPUT: ${{ inputs.ios_build }}
+      DEFAULT_BROWSER: ${{ inputs.default_browser }}
+      LAB: ${{ inputs.lab }}
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - if: needs.plan.outputs.ios == 'device'
+        name: Mask the UDID
+        run: jq -r '.inputs.udid // empty' "$GITHUB_EVENT_PATH" | sed 's/^/::add-mask::/'
+      - name: Uploads go to the Internal group first
+        if: needs.plan.outputs.ios == 'upload' && inputs.public_testers
+        run: |
+          echo "::error::Upload with public_testers=false. Use public-link after App Store Connect processes the build."
+          exit 1
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - uses: ./.github/actions/tune-runner
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Use the pinned iPhone version
+        run: |
+          set -euo pipefail
+          pinned="$(node apps/ios/scripts/asc.mjs version)"
+          if [ "$MODE" = device ]; then
+            [ -n "$RELEASE_VERSION" ] || echo "RELEASE_VERSION=$pinned" >> "$GITHUB_ENV"
+          else
+            if [ -n "$RELEASE_VERSION" ] && [ "$RELEASE_VERSION" != "$pinned" ]; then
+              echo "::error::Leave version empty for TestFlight. This workflow uses $pinned from apps/ios/Config/release-version."
+              exit 1
+            fi
+            echo "RELEASE_VERSION=$pinned" >> "$GITHUB_ENV"
+          fi
+      - name: Toolchain
+        run: xcodebuild -version
+      - name: The app to archive
+        run: |
+          case "$APP" in
+            native) echo "### Archiving the $APP iPhone app" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::app must be native, not '$APP'"; exit 1 ;;
+          esac
+      - id: mobile-lock
+        name: Compute mobile Cargo lock hash
+        run: |
+          set -euo pipefail
+          echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py --lock Cargo.lock --manifest Cargo.toml --toolchain rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - id: prebuilt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            mobile/core/ArdiaMobileFFI.xcframework
+            mobile/core/Sources/ArdiaMobile/ArdiaMobile.swift
+            mobile/core/.inputs-hash
+          key: mobile-core-xcframework-ios-mobile-v1-${{ steps.mobile-lock.outputs.hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-core.sh', 'Cargo.toml', 'crates/**', 'spec/data/tlds.ts', 'spec/data/bangList.json') }}
+      - id: cas-key
+        env:
+          PREBUILT_KEY: ${{ steps.prebuilt.outputs.cache-primary-key }}
+        run: |
+          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+          tree_oids=""
+          for p in apps/ios/App apps/ios/Ardia.xcodeproj apps/ios/ArdiaRuntime apps/ios/ArdiaUI apps/ios/Config apps/ios/Extensions mobile/core; do
+            oid="$(git rev-parse --verify -q "HEAD:$p" 2>/dev/null || true)"
+            if [ -n "$oid" ]; then
+              tree_oids+="$p=$oid"$'\n'
+            fi
+          done
+          if [ -n "$tree_oids" ]; then
+            src_hash="$(printf '%s%s\n' "$tree_oids" "$PREBUILT_KEY" | shasum -a 256 | cut -c1-12)"
+          else
+            src_hash="${GITHUB_SHA:0:12}"
+          fi
+          {
+            echo "xcode=$xcode"
+            echo "prefix=xcode-cas-iphone-native-release-$xcode-$(date -u +%G-W%V)-"
+            echo "src_hash=$src_hash"
+          } >> "$GITHUB_OUTPUT"
+      - id: cas
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/cas
+          key: ${{ steps.cas-key.outputs.prefix }}${{ steps.cas-key.outputs.src_hash }}
+          restore-keys: ${{ steps.cas-key.outputs.prefix }}
+      - id: spm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/spm
+          key: mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-${{ hashFiles('apps/ios/**/Package.resolved', 'mobile/core/Package.resolved') }}
+          restore-keys: |
+            mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-
+            mobile-core-spm-${{ steps.cas-key.outputs.xcode }}-
+      - id: rust-env
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          target: aarch64-apple-ios
+      - name: App Store Connect key
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$ASC_KEY")" && chmod 700 "$(dirname "$ASC_KEY")"
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -D > "$ASC_KEY")
+          grep -q 'BEGIN PRIVATE KEY' "$ASC_KEY" || { echo "::error::NOTARY_KEY_P8 isn't a base64 .p8 key"; exit 1; }
+      - name: Development certificate
+        env:
+          IOS_DEVELOPMENT_P12: ${{ secrets.IOS_DEVELOPMENT_P12 }}
+          IOS_DEVELOPMENT_P12_PASSWORD: ${{ secrets.IOS_DEVELOPMENT_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$IOS_DEVELOPMENT_P12" ] && [ -n "$IOS_DEVELOPMENT_P12_PASSWORD" ] || { echo "::error::missing secrets IOS_DEVELOPMENT_P12 and IOS_DEVELOPMENT_P12_PASSWORD (apps/phone/ARCHITECTURE.md)"; exit 1; }
+          secrets="$(dirname "$ASC_KEY")"
+          keychain="$secrets/signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          (umask 077 && printf '%s' "$IOS_DEVELOPMENT_P12" | base64 -D > "$secrets/development.p12")
+          security import "$secrets/development.p12" -k "$keychain" -f pkcs12 -P "$IOS_DEVELOPMENT_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security >/dev/null
+          rm -f "$secrets/development.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          others="$(security list-keychains -d user | tr -d '"' | grep -v "^ *$keychain$" | xargs)"
+          read -r -a others_list <<<"$others"
+          security list-keychains -d user -s "$keychain" ${others_list[@]+"${others_list[@]}"}
+          security find-identity -v -p codesigning "$keychain" | grep 'Apple Development: ' >/dev/null \
+            || { echo "::error::the stored certificate isn't a valid Apple Development identity: $(security find-identity -v -p codesigning "$keychain" | tail -1)"; exit 1; }
+      - id: plan
+        name: Build number and certificate snapshot
+        run: |
+          set -euo pipefail
+          cert_log="$RUNNER_TEMP/asc-certificates.log"
+          build_log="$RUNNER_TEMP/asc-next-build.log"
+          build_err="$RUNNER_TEMP/asc-next-build.err"
+          node apps/ios/scripts/asc.mjs certificates --save "$(dirname "$ASC_KEY")/certificates.json" >"$cert_log" 2>&1 &
+          pid_cert=$!
+          pid_build=""
+          if [ -z "$BUILD_INPUT" ]; then
+            node apps/ios/scripts/asc.mjs next-build >"$build_log" 2>"$build_err" &
+            pid_build=$!
+          fi
+          rc_cert=0
+          wait "$pid_cert" || rc_cert=$?
+          rc_build=0
+          if [ -n "$pid_build" ]; then
+            wait "$pid_build" || rc_build=$?
+          fi
+          cat "$cert_log"
+          if [ -s "$build_err" ]; then
+            cat "$build_err" >&2
+          fi
+          if [ "$rc_cert" != 0 ] || [ "$rc_build" != 0 ]; then
+            exit 1
+          fi
+          build="$BUILD_INPUT"
+          [ -n "$build" ] || build="$(cat "$build_log")"
+          if [ "$MODE" = device ] && [ -z "$BUILD_INPUT" ]; then build="$build.$GITHUB_RUN_NUMBER"; [ "$GITHUB_RUN_ATTEMPT" = 1 ] || build="$build.$GITHUB_RUN_ATTEMPT"; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "### Ardia for iPhone $RELEASE_VERSION, build $build ($MODE)" >> "$GITHUB_STEP_SUMMARY"
+      - if: needs.plan.outputs.ios == 'device'
+        name: Register the iPhone
+        env:
+          UDID: ${{ inputs.udid }}
+        run: |
+          set -euo pipefail
+          [ -n "$UDID" ] || { echo "::error::device mode needs udid"; exit 1; }
+          node apps/ios/scripts/asc.mjs register-device --udid "$UDID"
+      - name: Archive, sign${{ needs.plan.outputs.ios == 'upload' && ', export' || '' }}
+        env:
+          BUILD: ${{ steps.plan.outputs.build }}
+          ARDIA_MOBILE_PREBUILT: ${{ steps.prebuilt.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          args=("$BUILD" --out "$OUT")
+          [ -z "$RELEASE_VERSION" ] || args+=(--version "$RELEASE_VERSION")
+          if [ "$MODE" = device ]; then
+            args+=(--development)
+          elif [ "$MODE" = upload ]; then
+            args+=(--export-ipa)
+          else
+            args+=(--no-upload)
+          fi
+          [ "$DEFAULT_BROWSER" = true ] || args+=(--no-default-browser)
+          if [ "$LAB" = true ]; then
+            [ "$MODE" = device ] || { echo "::error::lab goes only with device mode"; exit 1; }
+            args+=(--lab)
+          fi
+          export RELEASE_COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/.ci/cas"
+          export RELEASE_SPM_CACHE_DIR="$GITHUB_WORKSPACE/.ci/spm"
+          apps/ios/scripts/release-ios "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: github.ref == 'refs/heads/main' && (steps.prebuilt.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            mobile/core/ArdiaMobileFFI.xcframework
+            mobile/core/Sources/ArdiaMobile/ArdiaMobile.swift
+            mobile/core/.inputs-hash
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+      - if: github.ref == 'refs/heads/main' && (steps.cas.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/cas
+          key: ${{ steps.cas.outputs.cache-primary-key }}
+      - if: github.ref == 'refs/heads/main' && (steps.spm.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/spm
+          key: ${{ steps.spm.outputs.cache-primary-key }}
+      - if: ${{ true && steps.prebuilt.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/rust-cache-save
+        with:
+          key_prefix: ${{ steps.rust-env.outputs.key_prefix }}
+          lock: ${{ steps.rust-env.outputs.lock }}
+          save: ${{ steps.rust-env.outputs.save }}
+          main_scope: ${{ steps.rust-env.outputs.main_scope }}
+      - if: always()
+        name: No certificate was made
+        run: |
+          snapshot="$(dirname "$ASC_KEY")/certificates.json"
+          [ ! -f "$snapshot" ] || node apps/ios/scripts/asc.mjs certificates --new-since "$snapshot" \
+            || echo "::error::this run made a development certificate instead of signing with the stored one; it is still on the team"
+      - if: always()
+        name: Remove the key
+        run: |
+          keychain="$(dirname "$ASC_KEY")/signing.keychain-db"
+          if [ -f "$keychain" ]; then security delete-keychain "$keychain" || true; fi
+          rm -rf "$(dirname "$ASC_KEY")"
+          [ ! -e "$ASC_KEY" ] || { echo "::error::couldn't remove the App Store Connect key"; exit 1; }
+      - if: needs.plan.outputs.ios == 'upload'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-release-ipa
+          path: ${{ github.workspace }}/.ci/ios-release/export/*.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: needs.plan.outputs.ios == 'device'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-device-build
+          path: ${{ github.workspace }}/.ci/ios-release/export/*.ipa
+          if-no-files-found: error
+          retention-days: 3
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-release-logs
+          path: |
+            ${{ github.workspace }}/.ci/ios-release/*.log
+            ${{ github.workspace }}/.ci/ios-release/export/*.plist
+            ${{ github.workspace }}/.ci/ios-release/bundle/stamp.plist
+          if-no-files-found: ignore
+          retention-days: 14
+    needs:
+      - plan
+
+  upload:
+    needs:
+      - plan
+      - release
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (!cancelled() && needs.plan.outputs.ios == 'upload' && needs.release.result == 'success')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ios-release-ipa
+          path: ${{ runner.temp }}/ios-release-ipa
+      - name: Upload to App Store Connect
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          BUILD: ${{ needs.release.outputs.build }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ -n "$ASC_KEY_P8" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER" ] || { echo "::error::upload requires NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER"; exit 1; }
+          ipas=()
+          while IFS= read -r file; do
+            [ -n "$file" ] && ipas+=("$file")
+          done < <(find "$RUNNER_TEMP/ios-release-ipa" -type f -name '*.ipa' | sort)
+          [ "${#ipas[@]}" -eq 1 ] || { echo "::error::expected 1 .ipa in ios-release-ipa, found ${#ipas[@]}"; exit 1; }
+          ipa="${ipas[0]}"
+          key_dir="$RUNNER_TEMP/asc-keys"
+          mkdir -p "$key_dir" && chmod 700 "$key_dir"
+          key="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          grep -q 'BEGIN PRIVATE KEY' "$key" || { echo "::error::NOTARY_KEY_P8 isn't a base64 .p8 key"; exit 1; }
+          log="$RUNNER_TEMP/ios-upload.log"
+          status=0
+          API_PRIVATE_KEYS_DIR="$key_dir" xcrun altool --upload-app \
+            -f "$ipa" -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" >"$log" 2>&1 || status=$?
+          perl -pi -e 's/\Q$ENV{ASC_KEY_ID}\E/<key id>/g; s/\Q$ENV{ASC_ISSUER}\E/<issuer>/g' "$log"
+          if [ "$status" != 0 ]; then
+            cat "$log" >&2
+            exit "$status"
+          fi
+          echo "Uploaded Ardia for iPhone (native) $RELEASE_VERSION ($BUILD) to App Store Connect." | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-upload-logs
+          path: ${{ runner.temp }}/ios-upload.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  wait-upload:
+    needs:
+      - plan
+      - release
+      - upload
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'ios') && (!cancelled() && needs.plan.outputs.ios == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Wait for App Store Connect to process the build
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          BUILD: ${{ needs.release.outputs.build }}
+          PUBLIC_TESTERS: ${{ inputs.public_testers }}
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/AuthKey.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          ASC_KEY="$key" node apps/ios/scripts/asc.mjs wait --build "$BUILD" --timeout 2400 | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$PUBLIC_TESTERS" = true ]; then
+            ASC_KEY="$key" node apps/ios/scripts/asc.mjs public-link --build "$BUILD" \
+              --what-to-test apps/ios/Config/TestFlight-WhatToTest.txt --privacy-policy https://ardia.dev/privacy | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  android:
+    if: github.event_name == 'workflow_dispatch' && needs.plan.result == 'success' && (inputs.platforms == 'both' || inputs.platforms == 'android')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ needs.plan.outputs.android }}
+      APP: native
+      VERSION_INPUT: ${{ inputs.android_version }}
+      GH_TOKEN: ${{ github.token }}
+      IS_PLAY: ${{ needs.plan.outputs.android == 'play-dry-run' || needs.plan.outputs.android == 'play-release' }}
+      CARGO_INCREMENTAL: '0'
+      GRADLE_OPTS: -Xmx2g -XX:+UseParallelGC
+      GRADLE_DAEMON_JVMARGS: -Xmx6g -XX:MaxMetaspaceSize=1024m -XX:+UseParallelGC -Dfile.encoding=UTF-8
+      RELEASE_SIGNER: 8A:B5:0E:90:D9:09:5D:F3:6A:0C:C7:EA:61:AD:AD:2B:DD:58:26:27:52:D2:9F:1B:83:D9:EA:69:62:41:98:BC
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: 'true'
+      - name: The release scripts are at this commit
+        run: |
+          set -euo pipefail
+          missing=""
+          needed="apps/android/scripts/android-version.ts apps/android/scripts/androidRelease.ts apps/android/scripts/sign-release-apk apps/android/scripts/sign-release-apk.test.sh apps/android/scripts/sign-release-aab apps/android/scripts/release-plan apps/android/scripts/release-plan.test.sh apps/android/scripts/build-release-apk apps/android/scripts/check-release-apk apps/android/scripts/check-release-apk.test.py scripts/mobile/phonon/phonon-check.py"
+          for file in $needed; do
+            [ -f "$file" ] || missing="$missing $file"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::This commit doesn't have the Android release scripts (missing:$missing). Dispatch from a commit that has them."
+            exit 1
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: The release plan refuses a version phones already have
+        run: apps/android/scripts/release-plan.test.sh
+      - id: plan
+        name: Commit, version and tag (above every published android-v tag)
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          planned="$(apps/android/scripts/release-plan ${VERSION_INPUT:+"$VERSION_INPUT"})"
+          version="$(sed -n 's/^name=//p' <<<"$planned")"
+          code="$(sed -n 's/^code=//p' <<<"$planned")"
+          channel="$(sed -n 's/^channel=//p' <<<"$planned")"
+          tag="$(sed -n 's/^tag=//p' <<<"$planned")"
+          newest="$(sed -n 's/^published=//p' <<<"$planned")"
+          if [ "$IS_PLAY" = true ] && [ "$channel" != stable ]; then
+            echo "::error::Google Play builds require a stable version (got $version, channel $channel)"
+            exit 1
+          fi
+          if [ "$MODE" = draft ] && gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$tag already exists: a release version is built once"
+            exit 1
+          fi
+          {
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "code=$code"
+            echo "channel=$channel"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          format="APK"
+          [ "$IS_PLAY" != true ] || format="Play AAB"
+          echo "### Ardia for Android $version ($format, $APP app, $channel, versionCode $code, above the published $newest) from $commit, $MODE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Start Android SDK check in background
+        run: |
+          set -euo pipefail
+          ndk="$(sed -n 's/^ndkVersion=//p' mobile/core/android/core.properties)"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          cat > "$RUNNER_TEMP/sdk-install.sh" <<'SCRIPT'
+          set -euo pipefail
+          sdk="$1"; ndk="$2"; log="$3"; rc_file="$4"
+          rc=0
+          {
+            missing=()
+            for pkg in "platforms;android-36" "platforms;android-37.0" "build-tools;37.0.0" "ndk;$ndk"; do
+              dir="$sdk/${pkg//;//}"
+              [ -f "$dir/package.xml" ] || missing+=("$pkg")
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              { yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true; }
+              "$sdk/cmdline-tools/latest/bin/sdkmanager" "${missing[@]}" >/dev/null
+            fi
+          } >"$log" 2>&1 || rc=$?
+          printf "%s\n" "$rc" > "$rc_file.tmp"
+          mv "$rc_file.tmp" "$rc_file"
+          SCRIPT
+          nohup bash "$RUNNER_TEMP/sdk-install.sh" "$sdk" "$ndk" "$RUNNER_TEMP/sdk-install.log" "$RUNNER_TEMP/sdk-install.rc" </dev/null >/dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sdk-install.pid"
+      - id: mobile-lock
+        name: Compute mobile Cargo lock hash
+        run: |
+          set -euo pipefail
+          if [ -f scripts/ci/mobile-lock-hash.py ]; then
+            echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py --lock Cargo.lock --manifest Cargo.toml --toolchain rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          fi
+      - id: prebuilt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: mobile/core/android/core
+          key: mobile-core-android-prebuilt-arm64-mobile-v1-${{ steps.mobile-lock.outputs.hash || hashFiles('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-android-core.sh', 'mobile/core/android/uniffi.toml', 'mobile/core/android/core.properties', 'Cargo.toml', 'crates/**', 'spec/data/tlds.ts', 'spec/data/bangList.json') }}
+      - id: rust-env
+        if: true && steps.prebuilt.outputs.cache-hit != 'true'
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          target: aarch64-linux-android
+          use_lld: 'true'
+      - id: gradle-key
+        env:
+          HASH: ${{ hashFiles('apps/android/gradle/wrapper/gradle-wrapper.properties', 'apps/android/build.gradle.kts', 'apps/android/settings.gradle.kts', 'apps/android/app/build.gradle.kts', 'apps/android/design/build.gradle.kts', 'apps/android/engine/build.gradle.kts', 'apps/android/gradle/phone-tests.gradle.kts', 'mobile/core/android/build.gradle.kts', 'mobile/core/android/core.properties') }}
+        run: |
+          {
+            echo "prefix=mobile-core-gradle-v3-$HASH-main-"
+            echo "save_key=mobile-core-gradle-v3-$HASH-main-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+      - id: gradle
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-key.outputs.save_key }}
+          restore-keys: |
+            ${{ steps.gradle-key.outputs.prefix }}
+            mobile-core-gradle-v3-
+      - name: Join Android SDK install
+        run: |
+          set -euo pipefail
+          pid="$(cat "$RUNNER_TEMP/sdk-install.pid")"
+          for _ in $(seq 1 300); do
+            [ -f "$RUNNER_TEMP/sdk-install.rc" ] && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          rc="$(cat "$RUNNER_TEMP/sdk-install.rc" 2>/dev/null || echo 1)"
+          if [ "$rc" != 0 ]; then
+            cat "$RUNNER_TEMP/sdk-install.log" 2>/dev/null || true
+            exit "$rc"
+          fi
+      - id: phonon
+        name: Talk to Me's engine (Phonon, built from source or restored)
+        if: ${{ hashFiles('.github/actions/phonon-android/action.yml') != '' }}
+        uses: ./.github/actions/phonon-android
+      - name: Build Android Rust release core
+        if: true && steps.prebuilt.outputs.cache-hit != 'true'
+        run: scripts/mobile/build-android-core.sh --abi arm64-v8a --profile mobile
+      - if: github.ref == 'refs/heads/main' && (success() && true && steps.prebuilt.outputs.cache-hit != 'true')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: mobile/core/android/core
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+      - name: Build the native release artifact (unsigned)
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          PHONON: ${{ steps.phonon.outputs.dir }}
+          ARDIA_GRADLE_WORKERS: '16'
+        run: |
+          set -euo pipefail
+          [ -n "$PHONON" ] || { echo "::error::a native release carries Talk to Me's engine, and the Phonon step gave no folder"; exit 1; }
+          format="apk"
+          [ "$IS_PLAY" != true ] || format="aab"
+          TMPDIR="$RUNNER_TEMP" apps/android/scripts/build-release-apk "$RUNNER_TEMP/android-release" --version "$VERSION" --phonon "$PHONON" --format "$format" --prebuilt
+      - if: ${{ success() && true && steps.prebuilt.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/rust-cache-save
+        with:
+          key_prefix: ${{ steps.rust-env.outputs.key_prefix }}
+          lock: ${{ steps.rust-env.outputs.lock }}
+          save: ${{ steps.rust-env.outputs.save }}
+          main_scope: ${{ steps.rust-env.outputs.main_scope }}
+      - name: Trim volatile Gradle files before cache save
+        if: ${{ success() && !startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) }}
+        run: |
+          set -euo pipefail
+          gradle_ver="$(sed -nE 's@^distributionUrl=.*gradle-([0-9][^/]*)-(bin|all)\.zip$@\1@p' apps/android/gradle/wrapper/gradle-wrapper.properties)"
+          rm -rf ~/.gradle/caches/*/fileHashes ~/.gradle/caches/*/file-access.bin ~/.gradle/caches/*/transforms ~/.gradle/caches/transforms-* ~/.gradle/caches/*/generated-gradle-jars ~/.gradle/caches/jars-* ~/.gradle/caches/journal-1 ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          python3 -I - <<'PY'
+          import os, time
+          from pathlib import Path
+
+          caches = Path.home() / ".gradle" / "caches"
+          cutoff = time.time() - 3 * 86400
+          max_bytes = int(os.environ.get("GRADLE_BUILD_CACHE_MAX_BYTES", str(200 * 1024 * 1024)))
+          entries = []
+          for root in sorted(caches.glob("build-cache-*")):
+              if not root.is_dir():
+                  continue
+              for dirpath, _, filenames in os.walk(root):
+                  for name in filenames:
+                      p = Path(dirpath) / name
+                      if name.endswith((".lock", ".tmp")) or name == "gc.properties":
+                          p.unlink(missing_ok=True)
+                          continue
+                      try:
+                          st = p.stat()
+                      except OSError:
+                          continue
+                      if st.st_mtime < cutoff:
+                          p.unlink(missing_ok=True)
+                          continue
+                      entries.append((st.st_mtime, st.st_size, p))
+          total = sum(size for _, size, _ in entries)
+          if total > max_bytes:
+              entries.sort(key=lambda item: (item[0], -item[1]))
+              for _, size, p in entries:
+                  if total <= max_bytes:
+                      break
+                  p.unlink(missing_ok=True)
+                  total -= size
+          PY
+          if [ -d ~/.gradle/wrapper/dists ]; then
+            find ~/.gradle/wrapper/dists -type f -name '*.zip' -delete
+          fi
+          if [ -n "$gradle_ver" ]; then
+            for d in ~/.gradle/caches/[0-9]*; do
+              [ -d "$d" ] || continue
+              [ "$(basename "$d")" = "$gradle_ver" ] || rm -rf "$d"
+            done
+            for d in ~/.gradle/wrapper/dists/gradle-*; do
+              [ -e "$d" ] || continue
+              case "$(basename "$d")" in
+                "gradle-${gradle_ver}-"*) ;;
+                *) rm -rf "$d" ;;
+              esac
+            done
+          fi
+      - if: github.ref == 'refs/heads/main' && (success() && !startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix))
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ steps.gradle-key.outputs.save_key }}
+      - name: The signing script loads a PKCS12 keystore (a throwaway key)
+        if: ${{ needs.plan.outputs.android != 'play-dry-run' && needs.plan.outputs.android != 'play-release' }}
+        run: apps/android/scripts/sign-release-apk.test.sh
+      - name: Sign with the release key
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ (needs.plan.outputs.android == 'play-dry-run' || needs.plan.outputs.android == 'play-release') && (secrets.ANDROID_PLAY_UPLOAD_KEYSTORE_B64 || secrets.ANDROID_RELEASE_KEYSTORE_B64) || secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ (needs.plan.outputs.android == 'play-dry-run' || needs.plan.outputs.android == 'play-release') && (secrets.ANDROID_PLAY_UPLOAD_KEYSTORE_PASSWORD || secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD) || secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ (needs.plan.outputs.android == 'play-dry-run' || needs.plan.outputs.android == 'play-release') && (secrets.ANDROID_PLAY_UPLOAD_KEY_ALIAS || secrets.ANDROID_RELEASE_KEY_ALIAS) || secrets.ANDROID_RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          [ -n "$ANDROID_RELEASE_KEYSTORE_B64" ] && [ -n "$ANDROID_RELEASE_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_RELEASE_KEY_ALIAS" ] \
+            || { echo "::error::missing the keystore secrets ANDROID_RELEASE_KEYSTORE_B64, ANDROID_RELEASE_KEYSTORE_PASSWORD and ANDROID_RELEASE_KEY_ALIAS"; exit 1; }
+          out="$RUNNER_TEMP/android-release"
+          mkdir -p "$RUNNER_TEMP/release-keys"
+          if [ "$IS_PLAY" = true ]; then
+            signer="$(TMPDIR="$RUNNER_TEMP/release-keys" apps/android/scripts/sign-release-aab "$out/android-$VERSION.aab" "$out/Ardia-$VERSION.aab")"
+            echo "ACTUAL_SIGNER=$signer" >> "$GITHUB_ENV"
+            rm -f "$out/android-$VERSION.aab"
+          else
+            TMPDIR="$RUNNER_TEMP/release-keys" apps/android/scripts/sign-release-apk "$out/android-$VERSION.apk" "$out/Ardia-$VERSION.apk" > /dev/null
+            rm -f "$out/android-$VERSION.apk"
+          fi
+      - name: The native release check's rules
+        run: python3 -I apps/android/scripts/check-release-apk.test.py
+      - name: Check the signed artifact
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          PLAY_SIGNER: ${{ secrets.ANDROID_PLAY_UPLOAD_SIGNER }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PLAY" = true ]; then
+            artifact="$RUNNER_TEMP/android-release/Ardia-$VERSION.aab"
+            signer="${PLAY_SIGNER:-${ACTUAL_SIGNER:-$RELEASE_SIGNER}}"
+            python3 -I apps/android/scripts/check-release-apk "$artifact" --commit "$COMMIT" --version "$VERSION" --signer "$signer" --updater forbidden | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            artifact="$RUNNER_TEMP/android-release/Ardia-$VERSION.apk"
+            updater=required
+            [ "$MODE" = draft ] || updater=optional
+            python3 -I apps/android/scripts/check-release-apk "$artifact" --commit "$COMMIT" --version "$VERSION" --signer "$RELEASE_SIGNER" --updater "$updater" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Stamp and checksum
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          CODE: ${{ steps.plan.outputs.code }}
+          PLAY_SIGNER: ${{ secrets.ANDROID_PLAY_UPLOAD_SIGNER }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/android-release"
+          ext="apk"
+          signer_fp="$(printf '%s' "$RELEASE_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          if [ "$IS_PLAY" = true ]; then
+            ext="aab"
+            signer_fp="$(printf '%s' "${PLAY_SIGNER:-${ACTUAL_SIGNER:-$RELEASE_SIGNER}}" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          fi
+          artifact="Ardia-$VERSION.$ext"
+          sum="$(sha256sum "$out/$artifact" | cut -d' ' -f1)"
+          {
+            echo "$ext: $artifact"
+            echo "release version: $VERSION (versionCode $CODE)"
+            grep -v -E '^(apk|aab|sha256|size|signer sha256):' "$out/android-$VERSION.txt"
+            echo "signer sha256: $signer_fp"
+            echo "sha256: $sum"
+            echo "size: $(wc -c < "$out/$artifact" | tr -d ' ')"
+            echo "built on: GitHub Actions run $GITHUB_RUN_ID"
+          } > "$out/$artifact.txt"
+          echo "$sum  $artifact" > "$out/$artifact.sha256"
+          cat "$out/$artifact.txt" >> "$GITHUB_STEP_SUMMARY"
+      - if: needs.plan.outputs.android == 'dry-run'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-release-${{ steps.plan.outputs.version }}
+          path: |
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.apk
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.apk.txt
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - if: needs.plan.outputs.android == 'play-dry-run' || needs.plan.outputs.android == 'play-release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-play-${{ steps.plan.outputs.version }}
+          path: |
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.aab
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.aab.txt
+            ${{ runner.temp }}/android-release/Ardia-${{ steps.plan.outputs.version }}.aab.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - if: needs.plan.outputs.android == 'play-release'
+        name: Report manual Google Play Console upload requirement
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          echo "::notice::Signed Google Play bundle Ardia-$VERSION.aab uploaded as workflow artifact android-play-$VERSION. Manual upload to Google Play Console is required."
+          echo "Signed Google Play bundle Ardia-$VERSION.aab is attached as workflow artifact android-play-$VERSION; manual upload to Google Play Console is required." >> "$GITHUB_STEP_SUMMARY"
+      - if: needs.plan.outputs.android == 'draft'
+        name: Attach to a draft prerelease (never published here)
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/android-release"
+          apk="Ardia-$VERSION.apk"
+          {
+            echo "Ardia for Android $VERSION, built from $COMMIT."
+            echo
+            echo "For Android 10 or newer on a 64-bit Arm phone. Download $apk, check it against $apk.sha256, and let your browser install it."
+            echo "It installs over Ardia for Android as an update and brings its tabs, history and settings across. Keep a copy of anything you can't lose: going back to an earlier version means uninstalling, which deletes the app's data."
+            echo "A test build of Ardia installed before this one was signed with another key: uninstall it first."
+          } > "$out/notes.md"
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --prerelease --latest=false --target "$COMMIT" \
+            --title "Ardia for Android $VERSION" --notes-file "$out/notes.md" "$out/$apk" "$out/$apk.txt" "$out/$apk.sha256"
+          state="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease -q '"\(.isDraft) \(.isPrerelease)"')"
+          [ "$state" = "true true" ] || { echo "::error::$TAG isn't a draft prerelease ($state)"; exit 1; }
+          echo "Draft prerelease $TAG made; the owner publishes it." >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        name: No key left behind
+        run: |
+          rm -rf "$RUNNER_TEMP/release-keys"
+          [ ! -e "$RUNNER_TEMP/release-keys" ] || { echo "::error::couldn't remove the release key"; exit 1; }
+    needs:
+      - plan
+
+  site-download:
+    if: github.event_name == 'release' && (startsWith(github.event.release.tag_name, 'android-v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh the published downloads from main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run deploy.yml --ref main -f service=site
+
+concurrency:
+  group: mobile-${{ github.event_name }}
+  cancel-in-progress: false

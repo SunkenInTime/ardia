@@ -411,7 +411,7 @@ test("cleanup counts names in both folders but charges shared file contents once
 });
 
 test("--download help gives both limits on an archive's list of files", () => {
-  const help = execFileSync("bash", ["scripts/agent/run", "--help"], { cwd: ROOT, encoding: "utf8" });
+  const help = execFileSync("bash", ["scripts/dev/agent/run", "--help"], { cwd: ROOT, encoding: "utf8" });
   const download = help.slice(help.indexOf("--download RUN_ID/NAME  "), help.indexOf("--fail-on-revert PATH  "));
   assert.match(download, /list of files.*1 KB per allowed file.*8 MB per entry/s);
 });

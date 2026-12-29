@@ -12,7 +12,7 @@ test("failed and overlapping mobile core builds leave one complete core and no s
 });
 
 test("the iPhone release asks build-core.sh for its inputs hash instead of running pieces of its source", () => {
-  const release = readFileSync(`${ROOT}apps/iphone/scripts/release-ios`, "utf8");
+  const release = readFileSync(`${ROOT}apps/ios/scripts/release-ios`, "utf8");
   assert.match(release, /scripts\/mobile\/build-core\.sh" --print-hash > "\$core_hash_file"/);
   assert.doesNotMatch(release, /\beval\b/);
 });

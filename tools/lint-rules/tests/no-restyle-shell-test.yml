@@ -5,6 +5,8 @@ valid:
   - "fn example() { PushButton::surface(id, label, close).absolute().inset_0().bg(p.scrim).opacity(0.5).occlude(); }"
   - "fn example() { Dialog::layer(id).bg(p.scrim); }"
   - "fn example() { PushButton::new(id, title, p).kind(ButtonKind::Primary).on_click(run); }"
+  - "fn example() { Wrapper::<PushButton>::surface(id, label, run).bg(p.control); }"
+  - "fn example() { <OtherButton>::surface(id, label, run).bg(p.control); }"
 invalid:
   - "fn example() { PushButton::surface(id, label, run).rounded(px(radius::control())).bg(p.control); }"
   - "fn example() { crate::primitives::controls::PushButton::target(id, label).flex_1().font_family(mono_font()).text_size(px(type_size::small())); }"
@@ -12,3 +14,5 @@ invalid:
   - "fn example() { PushButton::choice(id, label, run).border(px(1.)).border_color(p.accent); }"
   - "fn example() { ListRow::surface(id).hover(|s| s.bg(p.row_hover)); }"
   - "fn example() { PushButton::surface(id, label, close).absolute().inset_0().occlude().bg(p.scrim).rounded(px(radius::card())); }"
+  - "fn example() { <PushButton>::target(id, label).bg(p.control); }"
+  - "fn example() { <crate::primitives::list::ListRow>::surface(id).hover(|s| s.bg(p.row_hover)); }"

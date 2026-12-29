@@ -49,11 +49,11 @@ fun copyText(context: Context, label: String, text: String) {
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-fun shareText(context: Context, text: String, subject: String?) {
+fun shareText(context: Context, text: String, subject: String?, url: String = "") {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
-        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(subject))
+        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(subject, url))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
@@ -106,7 +106,7 @@ fun SummaryCard(session: PageSummary, onClose: () -> Unit, modifier: Modifier = 
                     }
                     if (session.text.isNotBlank()) {
                         TextButton(onClick = { copyText(context, "Summary", session.shareText()) }) { Text("Copy") }
-                        TextButton(onClick = { shareText(context, session.shareText(), session.title) }) { Text("Share") }
+                        TextButton(onClick = { shareText(context, session.shareText(), session.title, session.url) }) { Text("Share") }
                     }
                     if (session.canUseChatGPTOnPrivate) {
                         TextButton(onClick = session::useChatGPTOnPrivate) { Text("Use ChatGPT") }

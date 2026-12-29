@@ -140,12 +140,12 @@
     "service.ac_tab_diagnostics": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.diagnostics falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.diagnostics falls back to DevTools"
     },
     "service.ac_tab_input": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.input falls back to DevTools"
     },
     "tab.askBeforeLeaving": {
       "status": "tracked",
@@ -488,12 +488,12 @@
     "service.ac_tab_diagnostics": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.diagnostics falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.diagnostics falls back to DevTools"
     },
     "service.ac_tab_input": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.input falls back to DevTools"
     },
     "service.ac_web_apps_launch": {
       "status": "tracked",

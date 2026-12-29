@@ -1,0 +1,468 @@
+name: Windows
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      version:
+        type: string
+        default: ''
+      arm64:
+        type: boolean
+        default: false
+      engine_floor:
+        type: string
+        default: ''
+      signing_policy:
+        type: string
+        default: test-signing
+      cpu:
+        type: string
+        default: x64
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: false
+      LINUX_UPDATE_ED_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  RELEASE_ENGINE_FLOOR: ${{ inputs.engine_floor }}
+  GIT_CONFIG_COUNT: "5"
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: "false"
+  GIT_CONFIG_KEY_1: core.longpaths
+  GIT_CONFIG_VALUE_1: "true"
+  GIT_CONFIG_KEY_2: core.fscache
+  GIT_CONFIG_VALUE_2: "true"
+  GIT_CONFIG_KEY_3: core.preloadindex
+  GIT_CONFIG_VALUE_3: "true"
+  GIT_CONFIG_KEY_4: checkout.workers
+  GIT_CONFIG_VALUE_4: "0"
+
+jobs:
+  build:
+    if: inputs.mode == 'ci' || inputs.mode == 'release'
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+    env:
+      CPU: ${{ matrix.cpu }}
+      TARGET: ${{ matrix.cpu == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: ${{ env.TARGET }}
+      - name: Test Authenticode verification
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        shell: pwsh
+        run: scripts/build/windows/verify-authenticode.test.ps1
+      - name: Windows engine inputs
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        shell: pwsh
+        run: |
+          clang++ -std=c++20 -Wall -Wextra -Werror -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -I engine/windows/src engine/windows/tests/native_hosts_test.cc -o "$env:RUNNER_TEMP/native_hosts_test.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & "$env:RUNNER_TEMP/native_hosts_test.exe"
+      - name: Native tests
+        timeout-minutes: 70
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        shell: bash
+        run: |-
+          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+          cargo test --locked --workspace
+      - name: Build Windows application
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: none
+        shell: bash
+        run: |-
+          if [[ -n "$VERSION" ]]; then export ARDIA_RELEASE_VERSION="$VERSION"; fi
+          cargo build --locked --release -p app-host --target "$TARGET"
+          mkdir bins
+          cp "target/$TARGET/release/ardia_app_host."{dll,pdb} bins/
+      - shell: pwsh
+        run: scripts/build/windows/update-verify.ps1 -Cpu $env:CPU -CoreDir . -Out bins
+      - run: node scripts/build/windows/app-symbols.mjs check bins/ardia_app_host.dll bins/ardia_app_host.pdb bins/ardia-update-verify.exe bins/ardia_update_verify.pdb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-windows-${{ matrix.cpu }}
+          path: bins
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  package:
+    needs: build
+    if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-x64
+          path: x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-arm64
+          path: arm64
+      - uses: ./.github/actions/ubo
+        id: ubo
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |-
+          scripts/build/windows/fetch-engine.ps1 -Cpu x64 -Out engine-x64
+          scripts/build/windows/fetch-engine.ps1 -Cpu arm64 -Out engine-arm64
+      - uses: ./.github/actions/ubo-seed
+        with:
+          chrome: ${{ github.workspace }}/engine-x64/chrome.exe
+          out_dir: ${{ runner.temp }}/ubo
+      - name: Assemble and create installers
+        env:
+          UBO: ${{ steps.ubo.outputs.ext_dir }}
+        run: |-
+          $build = (Get-Content version.env | ConvertFrom-StringData).ARDIA_BUILD
+          foreach ($cpu in "x64","arm64") {
+            & (scripts/ci/windows-script.ps1 assemble) -Engine "engine-$cpu" -AppDll "$cpu/ardia_app_host.dll" -UpdateVerify "$cpu/ardia-update-verify.exe" -UboDir $env:UBO -Shippable -Version $env:VERSION -Build $build -Out "app-$cpu"
+            scripts/build/windows/make-installer.ps1 -Source "app-$cpu" -Out "installer-$cpu" -Cpu $cpu -Version $env:VERSION
+            scripts/build/windows/release-files.ps1 -Installer "installer-$cpu" -Identity "app-$cpu/Ardia.build.json" -Cpu $cpu -AppDll "$cpu/ardia_app_host.dll" -AppPdb "$cpu/ardia_app_host.pdb" -VerifierExe "$cpu/ardia-update-verify.exe" -VerifierPdb "$cpu/ardia_update_verify.pdb" -Out windows
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-windows-packages
+          path: windows
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  sign:
+    needs: package
+    if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-packages
+          path: windows
+      - name: Sign the joint update feed
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
+        run: |-
+          umask 077
+          key="$RUNNER_TEMP/update.pem"
+          trap 'rm -f "$key"' EXIT
+          printf "%s" "$SIGNING_KEY" > "$key"
+          node scripts/build/windows/sign-update.mjs --release-dir windows --version "$VERSION" --key "$key"
+      - name: Verify the signed Windows update and both installers
+        shell: bash
+        run: |
+          windows=windows
+          node --input-type=module - "$windows" "$VERSION" <<'VERIFY'
+            import assert from "node:assert/strict";
+            import { createHash, createPublicKey, verify } from "node:crypto";
+            import { readFileSync, statSync } from "node:fs";
+            import { basename, join } from "node:path";
+            import { openWindowsEnvelope } from "./scripts/build/windows/sign-update.mjs";
+            const [dir, version] = process.argv.slice(2);
+            const pub = createPublicKey(readFileSync("scripts/build/windows/windows-update.pem"));
+            const { signature, manifest } = openWindowsEnvelope(readFileSync(join(dir, "windows-update.feed")));
+            assert.equal(verify(null, manifest, pub, signature), true, "Ed25519 signature invalid");
+            const parsed = JSON.parse(manifest.toString("utf8"));
+            assert.equal(parsed.version, version);
+            for (const cpu of ["x64", "arm64"]) {
+              const entry = parsed[cpu];
+              assert.ok(entry && entry.url && entry.sha256 && entry.bytes > 0, `missing ${cpu}`);
+              const file = join(dir, basename(new URL(entry.url).pathname));
+              assert.equal(statSync(file).size, entry.bytes, `${cpu} size mismatch`);
+              assert.equal(createHash("sha256").update(readFileSync(file)).digest("hex"), entry.sha256, `${cpu} sha256 mismatch`);
+            }
+          VERIFY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows
+          path: windows
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  signpath:
+    if: ${{ inputs.mode == 'signpath' && github.event_name == 'workflow_dispatch' && contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) }}
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON(inputs.cpu == 'both' && '["x64","arm64"]' || inputs.cpu == 'arm64' && '["arm64"]' || '["x64"]') }}
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CPU: ${{ matrix.cpu }}
+      TARGET: ${{ matrix.cpu == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+      POLICY: ${{ inputs.signing_policy }}
+      RELEASE_SUBJECT: ""
+      RELEASE_THUMBPRINT: ""
+      PROFILE: ${{ inputs.signing_policy == 'release-signing' && 'release' || 'ci-package' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Resolve Windows build identity
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
+        run: |
+          if ($env:POLICY -eq "release-signing" -and ([string]::IsNullOrWhiteSpace($env:RELEASE_SUBJECT) -or $env:RELEASE_THUMBPRINT -notmatch '^[0-9a-f]{40}\z')) {
+            throw "Pin the subject and thumbprint of Release certificate 2026 before requesting release signing"
+          }
+          $project = ConvertFrom-StringData (Get-Content -Raw version.env)
+          $version = if ($env:VERSION_OVERRIDE) { $env:VERSION_OVERRIDE } else { $project.ARDIA_VERSION }
+          if ($version -notmatch '^[0-9][0-9A-Za-z.+-]{0,63}\z' -or $project.ARDIA_BUILD -notmatch '^[1-9][0-9]*\z') {
+            throw "Expected an updater-compatible version and a positive ARDIA_BUILD"
+          }
+          "ARDIA_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "BUILD=$($project.ARDIA_BUILD)" >> $env:GITHUB_ENV
+          "SETUP=Ardia-$version-windows-$env:CPU-setup.exe" >> $env:GITHUB_ENV
+          "SYMBOLS=Ardia-$version-windows-$env:CPU-symbols.zip" >> $env:GITHUB_ENV
+          "Ardia $version build $($project.ARDIA_BUILD) ($env:CPU, $env:POLICY) at $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+      - name: Test Authenticode verification
+        run: scripts/build/windows/verify-authenticode.test.ps1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install pinned Rust for the native Windows target
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUSTUP_INIT_HOST="$TARGET" scripts/ci/rustup.sh
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup set default-host "$TARGET"
+          scripts/ci/rustup.sh toolchain install
+      - name: Build ArdiaApp.dll and the update verifier
+        env:
+          CARGO_PROFILE_CI_PACKAGE_STRIP: none
+          CARGO_PROFILE_RELEASE_STRIP: none
+        run: |
+          cargo build --locked --profile $env:PROFILE -p app-host --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "Building app-host failed" }
+          $hostDir = "target/$env:TARGET/$env:PROFILE"
+          $verify = "$env:RUNNER_TEMP/verify"
+          scripts/build/windows/update-verify.ps1 -Cpu $env:CPU -Out $verify
+          node scripts/build/windows/app-symbols.mjs check "$hostDir/ardia_app_host.dll" "$hostDir/ardia_app_host.pdb" "$verify/ardia-update-verify.exe" "$verify/ardia_update_verify.pdb"
+      - name: Fetch and verify the pinned Windows engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/build/windows/fetch-engine.ps1 -Cpu $env:CPU -Out "$env:RUNNER_TEMP/engine"
+      - name: Prepare pinned uBlock Origin
+        shell: bash
+        env:
+          UBO_VENDOR_DIR: ${{ runner.temp }}/windows-ubo
+          UBO_LOCKED: "1"
+          PYTHONUTF8: "1"
+        run: bash crates/app/resources/ubo.sh
+      - name: Assemble the app and stage only Ardia binaries
+        run: |
+          $app = "$env:RUNNER_TEMP/Ardia"
+          $params = @{
+            Engine = "$env:RUNNER_TEMP/engine"
+            AppDll = "target/$env:TARGET/$env:PROFILE/ardia_app_host.dll"
+            UpdateVerify = "$env:RUNNER_TEMP/verify/ardia-update-verify.exe"
+            UboDir = "$env:RUNNER_TEMP/windows-ubo/ubo/ext"
+            Out = $app
+            Version = $env:ARDIA_RELEASE_VERSION
+            Build = $env:BUILD
+          }
+          scripts/build/windows/assemble.ps1 @params -Shippable
+          scripts/build/windows/dependency-check.ps1 -App $app
+          if ($LASTEXITCODE -ne 0) { throw "Windows dependency check failed" }
+          . scripts/build/windows/layout.ps1
+          $stage = New-Item -ItemType Directory "$env:RUNNER_TEMP/unsigned-binaries"
+          foreach ($name in $GpuiLayout.Launcher, $GpuiLayout.AppLibrary, $GpuiLayout.UpdateVerifier) {
+            Copy-Item -LiteralPath "$app/$name" -Destination $stage.FullName
+          }
+      - id: binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-binaries-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/unsigned-binaries/
+          if-no-files-found: error
+          retention-days: 1
+      - id: sign-binaries
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fc23a57d-c5d4-4b7c-971a-7b2fa28a72ea
+          project-slug: ardia
+          signing-policy-slug: ${{ inputs.signing_policy }}
+          artifact-configuration-slug: windows-binaries
+          github-artifact-id: ${{ steps.binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signed-binaries
+      - name: Verify the signed binaries and build the installer
+        run: |
+          . scripts/build/windows/layout.ps1
+          $app = "$env:RUNNER_TEMP/Ardia"
+          foreach ($name in $GpuiLayout.Launcher, $GpuiLayout.AppLibrary, $GpuiLayout.UpdateVerifier) {
+            Copy-Item -LiteralPath "$env:RUNNER_TEMP/signed-binaries/$name" -Destination "$app/$name" -Force
+            scripts/build/windows/verify-authenticode.ps1 -Path "$app/$name" -Policy $env:POLICY -ExpectedSubject $env:RELEASE_SUBJECT -ExpectedThumbprint $env:RELEASE_THUMBPRINT
+          }
+          $hostDir = "target/$env:TARGET/$env:PROFILE"
+          node scripts/build/windows/app-symbols.mjs pack "$app/ArdiaApp.dll" "$hostDir/ardia_app_host.pdb" "$app/ardia-update-verify.exe" "$env:RUNNER_TEMP/verify/ardia_update_verify.pdb" "$env:RUNNER_TEMP/$env:SYMBOLS"
+          if ($LASTEXITCODE -ne 0) { throw "Packing symbols for the signed Windows binaries failed" }
+          $out = "$env:RUNNER_TEMP/installer"
+          scripts/build/windows/make-installer.ps1 -Source $app -Out $out -Cpu $env:CPU -Version $env:ARDIA_RELEASE_VERSION
+          Rename-Item -LiteralPath "$out/Ardia-Setup-$env:CPU.exe" -NewName $env:SETUP
+      - id: installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-installer-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/installer/${{ env.SETUP }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - id: sign-installer
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: fc23a57d-c5d4-4b7c-971a-7b2fa28a72ea
+          project-slug: ardia
+          signing-policy-slug: ${{ inputs.signing_policy }}
+          artifact-configuration-slug: windows-installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/signed-installer
+      - name: Verify the signed installer and hash its final bytes
+        env:
+          BINARIES_URL: ${{ steps.sign-binaries.outputs.signing-request-web-url }}
+          INSTALLER_URL: ${{ steps.sign-installer.outputs.signing-request-web-url }}
+        run: |
+          $file = "$env:RUNNER_TEMP/signed-installer/$env:SETUP"
+          scripts/build/windows/verify-authenticode.ps1 -Path $file -Policy $env:POLICY -ExpectedSubject $env:RELEASE_SUBJECT -ExpectedThumbprint $env:RELEASE_THUMBPRINT
+          $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:SETUP" | Set-Content -LiteralPath "$file.sha256" -Encoding ascii
+          "Verified [binaries]($env:BINARIES_URL) and [installer]($env:INSTALLER_URL). SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-signpath-symbols-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/${{ env.SYMBOLS }}
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-${{ inputs.signing_policy }}-${{ matrix.cpu }}
+          path: |
+            ${{ runner.temp }}/signed-installer/${{ env.SETUP }}
+            ${{ runner.temp }}/signed-installer/${{ env.SETUP }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+        shard: ${{ fromJSON(inputs.mode == 'release' && '["1,6,7","2","5","3,4"]' || '["all"]') }}
+    env:
+      CHECK_SHARD: ${{ matrix.shard }}
+      CPU: ${{ matrix.cpu }}
+      TARGET: ${{ matrix.cpu == 'arm64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+    needs:
+      - build
+      - sign
+    if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
+    runs-on: ${{ matrix.cpu == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - if: inputs.mode == 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-${{ matrix.cpu }}
+          path: bins
+      - if: inputs.mode == 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: ./.github/actions/ubo
+        id: ubo
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+      - if: inputs.mode == 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: scripts/build/windows/fetch-engine.ps1 -Cpu $env:CPU -Out runtime
+      - name: Windows smoke
+        shell: pwsh
+        if: inputs.mode == 'ci' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        env:
+          UBO: ${{ steps.ubo.outputs.ext_dir }}
+        run: |-
+          & (scripts/ci/windows-script.ps1 assemble) -Engine runtime -AppDll bins/ardia_app_host.dll -UboDir $env:UBO -Out app -TestBuild -LauncherName Ardia.exe
+          & (scripts/ci/windows-script.ps1 smoke) -App app -Out smoke
+      - if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows
+          path: windows
+      - name: Smoke, update, install and uninstall
+        shell: pwsh
+        if: inputs.mode == 'release'
+        run: |
+          $name = "Ardia-$env:VERSION-windows-$env:CPU-setup.exe"
+          $setup = "windows/$name"
+          $recorded = (Get-Content -Raw -LiteralPath "$setup.sha256").TrimEnd()
+          $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($recorded -cne "$hash  $name") { throw "$name does not match its release hash" }
+          scripts/build/windows/installer-check.ps1 -Setup $setup -Shard ($env:CHECK_SHARD -split ",")

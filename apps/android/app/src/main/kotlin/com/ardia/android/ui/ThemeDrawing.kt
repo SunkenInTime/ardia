@@ -34,8 +34,8 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
+import kotlin.math.sqrt
 
-private const val TILE_SIDE = 128
 private const val TILE_POINTS_PER_TEXEL = 0.5f
 private const val BASE_REACH = 0.75f
 
@@ -44,8 +44,10 @@ private object TextureTiles {
 
     fun bitmap(name: String): Bitmap? = synchronized(bitmaps) {
         bitmaps.getOrPut(name) {
-            themeTextureTile(name)?.takeIf { it.size == TILE_SIDE * TILE_SIDE }?.let { alpha ->
-                Bitmap.createBitmap(IntArray(alpha.size) { (alpha[it].toInt() and 0xFF) shl 24 }, TILE_SIDE, TILE_SIDE, Bitmap.Config.ARGB_8888)
+            themeTextureTile(name)?.let { alpha ->
+                val side = sqrt(alpha.size.toDouble()).toInt()
+                if (side == 0 || side * side != alpha.size) return@let null
+                Bitmap.createBitmap(IntArray(alpha.size) { (alpha[it].toInt() and 0xFF) shl 24 }, side, side, Bitmap.Config.ARGB_8888)
             }
         }
     }

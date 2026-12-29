@@ -1,3 +1,5 @@
+#[cfg(feature = "wayland")]
+use std::time::Duration;
 use std::{collections::VecDeque, path::PathBuf};
 
 use gpui::{ExternalItems, ExternalPaths, FileDropEvent, Pixels, Point};
@@ -66,6 +68,16 @@ impl DropReader {
             return self.reading;
         }
         None
+    }
+
+    #[cfg(feature = "wayland")]
+    pub(crate) fn time_kept_for_the_rest(&self, each: Duration) -> Duration {
+        each * self.left.len() as u32
+    }
+
+    #[cfg(feature = "x11")]
+    pub(crate) fn is_the_last_chance(&self) -> bool {
+        self.left.is_empty() && !self.is_usable()
     }
 
     pub(crate) fn received(&mut self, bytes: Option<&[u8]>) {
@@ -316,6 +328,49 @@ mod tests {
         let (_, reader) = read(&[link, (TEXT, &too_big)]);
         assert_eq!(reader.payload(), items(&["https://a.test/"], None));
         assert!(read(&[(TEXT, &too_big)]).1.refuses());
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn every_type_has_time_left_however_slow_the_ones_before_it_are() {
+        let (whole, each) = (Duration::from_secs(4), Duration::from_millis(500));
+        let types = [URI_LIST, MOZ_URL, TEXT];
+        for offered in 1..1usize << types.len() {
+            let offered: Vec<&str> = (0..types.len())
+                .filter(|at| offered & (1 << at) != 0)
+                .map(|at| types[at])
+                .collect();
+            for slow in 0..1usize << offered.len() {
+                let mut reader = DropReader::new(&offered);
+                let mut spent = Duration::ZERO;
+                for at in 0..offered.len() {
+                    reader.start_next().unwrap();
+                    let until = whole - reader.time_kept_for_the_rest(each);
+                    assert!(until - spent >= each, "{offered:?} {slow:b}");
+                    assert!(at + 1 < offered.len() || until == whole);
+                    if slow & (1 << at) != 0 {
+                        spent = until;
+                    }
+                    reader.received(None);
+                }
+                assert!(spent <= whole && reader.is_done());
+            }
+        }
+    }
+
+    #[cfg(feature = "x11")]
+    #[test]
+    fn only_a_type_that_could_still_save_the_drag_is_its_last_chance() {
+        let mut reader = DropReader::new(&[URI_LIST, TEXT]);
+        reader.start_next();
+        assert!(!reader.is_the_last_chance(), "the text is left");
+        let mut with_link = reader.clone();
+        with_link.received(Some(b"https://a.test/"));
+        with_link.start_next();
+        assert!(!with_link.is_the_last_chance(), "the link can be dropped");
+        reader.received(None);
+        reader.start_next();
+        assert!(reader.is_the_last_chance());
     }
 
     #[test]

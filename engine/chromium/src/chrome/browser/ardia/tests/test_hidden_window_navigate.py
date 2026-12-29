@@ -8,9 +8,9 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 PATCH = ROOT.parents[4] / "patches/chromium-hidden-window-navigate.patch"
 EXTENSIONS = ROOT / "ac_extensions.cc"
-SEAMS = ROOT.parents[4] / "ardiacore/src/ardia/core/ac_seams.mm"
-WINDOW = ROOT.parents[4] / "ardiacore/src/ardia/core/ardiacore_window.mm"
-CLOSE = ROOT.parents[4] / "ardiacore/src/ardia/core/ac_window_host_close.mm"
+SEAMS = ROOT.parents[4] / "core/src/ardia/core/ac_seams.mm"
+WINDOW = ROOT.parents[4] / "core/src/ardia/core/ardiacore_window.mm"
+CLOSE = ROOT.parents[4] / "core/src/ardia/core/ac_window_host_close.mm"
 
 
 def patched_lines(patch_text):

@@ -1,0 +1,146 @@
+#!/bin/bash
+# Type-checks the crates this branch changed on a build Mac, before a push. Nothing is compiled on this Mac.
+#
+#   scripts/dev/agent/remote-check [-p CRATE]… [--host HOST] [--wait SECS] [--timeout SECS] [--as WHO]
+#   scripts/dev/agent/remote-check -h | --help
+#
+# It runs `cargo check --tests --message-format=short` on the working tree, uncommitted changes included, and prints one
+# line per compiler error. It links and runs nothing, so it doesn't replace clippy or the tests, and it checks macOS code
+# only. Crates that depend on a changed one aren't checked unless you name them.
+#   -p CRATE         check this crate; give it once per crate, or `-p all` for the workspace. Without it, the crates that
+#                    scripts/check.sh --print-touched finds.
+#   --host HOST      use this Mac. Without it, the first of AC_REMOTE_CHECK_HOSTS (default "mini2 mini") that answers, has
+#                    AC_REMOTE_CHECK_MIN_FREE_GB (default 35) GB free, isn't held by its build gate or a timing run
+#                    (perflab), has a free cargo slot and isn't running another check; when all are busy, the first of them.
+#                    On a Mac below that, the folder kept for these checks is deleted first, unless it is in use.
+#   --wait SECS      how long to wait for a cargo slot there (default 60).
+#   --timeout SECS   stop the check there after this long (default 1800).
+# scripts/dev/agent/run --host HOST --warm --check does the work: one checkout and build folder per Mac stay between checks,
+# and only files that differ from the last check are written, so cargo rebuilds only what changed. The first check on a
+# Mac, or the first after its folder expired, compiles every dependency and takes minutes: run it in the background.
+# Exits with cargo's status, or 75 when no Mac could take it. It never falls back to this Mac or to CI.
+set -uo pipefail
+
+help() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+  exit 0
+}
+usage() {
+  sed -n '4,5p' "$0" | sed 's/^# *//' >&2
+  exit 64
+}
+say() { printf 'remote-check: %s\n' "$*" >&2; }
+
+here="$(cd "$(dirname "$0")" && pwd -P)"
+crates=() host="" wait=60 timeout=1800 as="${AC_LOCKED_AS:-}" in_slot=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h | --help) help ;;
+    --here) in_slot=1; shift; continue ;;
+    -p | --package | --host | --wait | --timeout | --as) [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; } ;;
+    *) say "unknown option $1"; usage ;;
+  esac
+  case "$1" in
+    -p | --package)
+      [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || { say "'$2' isn't a crate name"; usage; }
+      crates+=("$2")
+      ;;
+    --host)
+      [[ "$2" =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]*$ ]] || { say "--host takes an SSH host name, like mini2"; usage; }
+      host=$2
+      ;;
+    --wait) wait=$2 ;;
+    --timeout) timeout=$2 ;;
+    --as) as=$2 ;;
+  esac
+  shift 2
+done
+[[ "$wait" =~ ^[0-9]+$ && "$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
+top=$(git rev-parse --show-toplevel 2>/dev/null) && cd "$top" || { say "this needs a git checkout"; exit 64; }
+
+if ((in_slot == 1)); then
+  [[ -n "${AC_LOCKED_CARGO_SLOT:-}" && ${#crates[@]} -gt 0 ]] || { say "--here is for scripts/dev/agent/run on the build Mac, which holds a cargo slot"; exit 64; }
+  . "$here/../../lib/runtime-shaders.sh"
+  selected=(-p test-features) shaders=("${crates[@]}")
+  for name in "${crates[@]}"; do selected+=(-p "$name"); done
+  if [[ " ${crates[*]} " == *" all "* ]]; then selected=(--workspace) shaders=(--workspace); fi
+  set_shader_flags "${shaders[@]}" || exit 1
+  exec cargo check --locked --tests --message-format=short "${selected[@]}" ${shader_flags[@]+"${shader_flags[@]}"}
+fi
+
+if [[ ${#crates[@]} -eq 0 ]]; then
+  touched=$(scripts/check.sh --print-touched) && [[ -n "$touched" ]] || { say "couldn't tell which crates changed; name them with -p"; exit 1; }
+  [[ "$touched" != none ]] || { say "no crate changed since origin/main, so there is nothing to check"; exit 0; }
+  IFS=, read -r -a crates <<<"$touched"
+fi
+
+. "$here/../../lib/shared-ssh.sh"
+probe() {
+  local shared_ssh=()
+  share_ssh "$1" 2>"$answers/$1.err" || { echo "it can't be reached ($(head -n 1 "$answers/$1.err"))"; return; }
+  {
+    printf 'repo=%q floor=%q asker=%q\n' "${AC_RUN_REMOTE_REPO:-ardia}" "${AC_REMOTE_CHECK_MIN_FREE_GB:-35}" "${as:-agent}"
+    cat <<'REMOTE'
+cd || exit 1
+locks=${AC_LOCK_ROOT:-/tmp}
+case $repo in /*) ;; *) repo=$HOME/$repo ;; esac
+kept=$HOME/.cache/ardia-warm-check
+free_gb() { df -Pk "$repo" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+free=$(free_gb)
+if [ "${free:-0}" -lt "$floor" ] && [ -d "$repo/target/agent-run-warm-check" ] && [ -x "$kept/tree/scripts/dev/agent/build-folders" ]; then
+  export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" ARDIA_WARM_CHECK_FREE_GB="$floor"
+  "$kept/tree/scripts/dev/agent/build-folders" --warm-check >/dev/null 2>&1
+  free=$(free_gb)
+fi
+[ "${free:-0}" -ge "$floor" ] || { echo "only ${free:-0} GB is free there, and a check needs $floor"; exit; }
+timing=0
+if [ -r "$locks/ac-perflab.holder" ] && read -r kind value _ <"$locks/ac-perflab.holder"; then
+  case $kind in
+    pid) kill -0 "$value" 2>/dev/null && timing=1 ;;
+    take) [ "$value" -gt "$(date +%s)" ] && timing=1 ;;
+  esac
+fi
+[ "$timing" = 0 ] || { echo "a timing run holds it (perflab)"; exit; }
+gate=$HOME/.config/ardia/build-gate
+if [ -x "$gate" ]; then
+  why=$("$gate" ask "$asker" 2>&1)
+  [ $? != 75 ] || { echo "it takes no new runs now: $why"; exit; }
+fi
+checkout_free() {
+  [ -e "$kept/lock" ] || return 0
+  if command -v lockf >/dev/null 2>&1; then lockf -k -s -t 0 "$kept/lock" true; else flock -n "$kept/lock" true; fi
+}
+slots=$(bash "$repo/scripts/dev/agent/locked" cargo --check --who)
+if checkout_free && grep '^cargo-.* free$' <<<"$slots" >/dev/null; then echo ready; else echo busy; fi
+REMOTE
+  } | ssh "${shared_ssh[@]}" "$1" bash -s 2>/dev/null
+}
+
+if [[ -z "$host" ]]; then
+  answers=$(mktemp -d "${TMPDIR:-/tmp}/remote-check.XXXXXX") || exit 1
+  trap 'rm -rf "$answers"' EXIT
+  read -r -a hosts <<<"${AC_REMOTE_CHECK_HOSTS:-mini2 mini}"
+  for name in "${hosts[@]}"; do probe "$name" >"$answers/$name" & done
+  wait
+  for state in ready busy; do
+    for name in "${hosts[@]}"; do
+      [[ -n "$host" || "$(<"$answers/$name")" != "$state" ]] || host=$name
+    done
+  done
+  for name in "${hosts[@]}"; do
+    answer=$(<"$answers/$name")
+    case "$answer" in ready | busy) ;; *) say "skipped $name: ${answer:-it gave no answer}" ;; esac
+  done
+fi
+
+flags=()
+for name in "${crates[@]}"; do flags+=(-p "$name"); done
+status=75
+if [[ -n "$host" ]]; then
+  "$here/run" --host "$host" --warm --check --wait "$wait" --timeout "$timeout" ${as:+--as "$as"} -- scripts/dev/agent/remote-check --here "${flags[@]}"
+  status=$?
+fi
+if ((status == 75)); then
+  say "no build Mac finished this check, and nothing was compiled here. Try again later, name a Mac with --host, or let CI do it: scripts/dev/agent/run --ci --runner macos -- scripts/check.sh --touched clippy"
+fi
+exit "$status"

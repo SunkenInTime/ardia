@@ -1,0 +1,308 @@
+name: macOS
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      version:
+        type: string
+        default: ''
+      arm64:
+        type: boolean
+        default: false
+      engine_floor:
+        type: string
+        default: ''
+    secrets:
+      MACOS_CERTIFICATE_P12:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_PROVISIONING_PROFILE:
+        required: false
+      NOTARY_KEY_P8:
+        required: false
+      NOTARY_KEY_ID:
+        required: false
+      NOTARY_ISSUER:
+        required: false
+      SPARKLE_ED_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  RELEASE_ENGINE_FLOOR: ${{ inputs.engine_floor }}
+
+jobs:
+  ubo-seed:
+    if: inputs.mode == 'release'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      ENGINE_ARCH: linux-x86_64
+      ARDIACORE_PREBUILT_REPO: ${{ vars.ARDIACORE_PREBUILT_REPO || 'ardia-browser/ardia' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: ubo
+        uses: ./.github/actions/ubo
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+      - id: seeded
+        env:
+          BLOCKER: ${{ runner.temp }}/ubo/ubo/ext
+        run: |
+          if node scripts/build/ubo/seed.mjs --check --blocker "$BLOCKER"; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+          fi
+      - id: engine
+        if: steps.seeded.outputs.valid != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(engine/scripts/fetch-engine.sh --arch "$ENGINE_ARCH")
+          [ -n "$dir" ]
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - if: steps.seeded.outputs.valid != 'true'
+        uses: ./.github/actions/ubo-seed
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+          chrome: ${{ steps.engine.outputs.dir }}/chrome
+          save: ${{ steps.ubo.outputs.cache_hit != 'true' }}
+      - run: node scripts/build/ubo/seed.mjs --check --blocker "$RUNNER_TEMP/ubo/ubo/ext"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ubo-seeded
+          path: |
+            ${{ runner.temp }}/ubo/ubo/ext/
+            ${{ runner.temp }}/ubo/ubo/.version
+          include-hidden-files: true
+          compression-level: 1
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    needs: ubo-seed
+    if: "!cancelled() && (inputs.mode == 'ci' || needs.ubo-seed.result == 'success')"
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release') && '["arm64", "x64"]' || '["arm64"]') }}
+    env:
+      ARDIA_ARCH: ${{ matrix.cpu == 'x64' && 'x86_64' || 'arm64' }}
+      DIST: dist/${{ inputs.version }}${{ matrix.cpu == 'x64' && '-x86_64' || '' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          metal: 'true'
+          target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+      - name: Native tests
+        timeout-minutes: 70
+        if: inputs.mode == 'ci'
+        env:
+          ARDIA_GOLDENS: check
+          ARDIA_GOLDENS_OUT: ${{ runner.temp }}/ui-goldens
+        run: |-
+          node --test engine/tests/invisible-window-pin.test.mjs
+          cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+          cargo test --locked -p gpui_platform --no-run
+          cargo test --locked --workspace --exclude gpui_platform
+      - name: Upload UI golden diffs on failure
+        if: failure() && inputs.mode == 'ci'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ui-goldens-macos
+          path: ${{ runner.temp }}/ui-goldens
+          if-no-files-found: ignore
+          retention-days: 7
+      - if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ubo-seeded
+          path: ${{ runner.temp }}/ubo-seeded
+      - name: Unsigned application
+        env:
+          ARDIA_REQUIRE_UBO_SEED: '1'
+          GPUI_TARGET_DIR: ${{ github.workspace }}/target/release-macos
+        if: inputs.mode == 'release'
+        run: |-
+          scripts/ci/desktop.sh stage-ubo
+          scripts/release/release.sh "$VERSION" --phase build
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -cf "$RUNNER_TEMP/archive.tar" -C "$DIST" Ardia.xcarchive provenance.txt
+      - if: inputs.mode == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-macos-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/archive.tar
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  sign:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release') && '["arm64", "x64"]' || '["arm64"]') }}
+    env:
+      ARDIA_ARCH: ${{ matrix.cpu == 'x64' && 'x86_64' || 'arm64' }}
+      DIST: dist/${{ inputs.version }}${{ matrix.cpu == 'x64' && '-x86_64' || '' }}
+    needs: build
+    if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-macos-${{ matrix.cpu }}
+          path: unsigned
+      - name: Unpack and validate the unsigned archive
+        run: |-
+          python3 -I scripts/release/unpack-build.py unsigned/archive.tar "$DIST" "$VERSION"
+          rm -f unsigned/archive.tar
+          . scripts/release/engine-checks.sh
+          engine_key=$(provenance_line "$DIST/provenance.txt" "engine key")
+          [ -n "$engine_key" ]
+          echo "ARDIACORE_FRAMEWORK_ENGINE=$engine_key" >> "$GITHUB_ENV"
+      - name: Prepare Developer ID, notary and Sparkle
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: scripts/release/signing.sh setup
+      - name: Sign, notarize and create the appcast
+        env:
+          GPUI_PORT_SHA: ${{ github.sha }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: scripts/release/release.sh "$VERSION" --phase sign
+      - name: Remove the signing keychain
+        if: always()
+        run: scripts/release/signing.sh cleanup
+      - run: |-
+          source scripts/lib/releases.sh
+          test -s "$DIST/$(app_symbols_name "$VERSION")"
+          test -s "$DIST/$(app_uuids_name "$VERSION")"
+          mkdir assets
+          find "$DIST" -maxdepth 1 -type f ! -name "notarize.zip" -exec mv {} assets/ \;
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-${{ matrix.cpu }}
+          path: assets/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release') && '["arm64", "x64"]' || '["arm64"]') }}
+    env:
+      ARDIA_ARCH: ${{ matrix.cpu == 'x64' && 'x86_64' || 'arm64' }}
+      DIST: dist/${{ inputs.version }}${{ matrix.cpu == 'x64' && '-x86_64' || '' }}
+    needs:
+      - build
+      - sign
+    if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - if: inputs.mode == 'ci'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - name: Install dependencies
+        if: inputs.mode == 'ci'
+        run: pnpm install --frozen-lockfile
+      - id: mac-scripts
+        if: inputs.mode == 'ci'
+        run: node scripts/ci/select-root-tests.mjs --plan-mac
+      - name: macOS script tests
+        if: inputs.mode == 'ci' && steps.mac-scripts.outputs.mac == 'true'
+        run: node scripts/ci/select-root-tests.mjs --run-mac
+      - if: inputs.mode == 'ci'
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          metal: 'true'
+          target: ${{ matrix.cpu == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
+      - name: AppKit keyboard and activation regressions
+        timeout-minutes: 15
+        if: inputs.mode == 'ci'
+        env:
+          ARDIA_REQUIRE_KEYBOARD: '1'
+        run: |
+          scripts/ci/desktop.sh keyboard
+          cargo test --locked -p engine --test appkit_main_thread
+      - if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-${{ matrix.cpu }}
+          path: assets
+      - name: Smoke and verify the Sparkle signatures
+        if: inputs.mode == 'release'
+        run: |-
+          source scripts/lib/releases.sh
+          stem=$(mac_asset_stem "$VERSION")
+          scripts/release/check-packages.sh "$PWD/assets" "$VERSION"
+          ditto -x -k "assets/$stem.zip" assets/export
+          scripts/release/launch-check.sh assets/export/Ardia.app
+          scripts/release/check-sparkle.sh "$PWD/assets" "$VERSION"
+      - name: Navigation and UI invariants
+        if: inputs.mode == 'release' && matrix.cpu == 'arm64'
+        run: scripts/ci/desktop.sh macos-ux assets/export/Ardia.app "$(mktemp -d "$HOME/.ux.XXXXXX")"

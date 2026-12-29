@@ -9,7 +9,7 @@ test("apt updates on a host survive a third-party repository changing its label"
   const found = [...files]
     .filter((path) => /^\.github\/.*\.ya?ml$/.test(path) || (/^scripts\//.test(path) && !/\.(?:mjs|py|md|png|json)$/.test(path)))
     .flatMap((path) => bareUpdates(read(path)).map((line) => `${path}: ${line.trim()}`));
-  assert.deepEqual(found, [], "runner images carry PPAs, so use scripts/linux/apt-install.sh or pass --allow-releaseinfo-change");
+  assert.deepEqual(found, [], "runner images carry PPAs, so use scripts/build/linux/apt-install.sh or pass --allow-releaseinfo-change");
 });
 
 test("bare updates are told apart from tolerant ones", () => {
@@ -24,10 +24,10 @@ test("a package installed for two architectures still counts as installed", () =
   const found = [...files]
     .filter((path) => /^\.github\/.*\.ya?ml$/.test(path) || (/^scripts\//.test(path) && !/\.(?:mjs|py|md|png|json)$/.test(path)))
     .flatMap((path) => joinedStates(read(path)).map((line) => `${path}: ${line.trim()}`));
-  assert.deepEqual(found, [], "dpkg-query answers once per architecture, so ask scripts/linux/apt-install.sh --installed <package>");
+  assert.deepEqual(found, [], "dpkg-query answers once per architecture, so ask scripts/build/linux/apt-install.sh --installed <package>");
 });
 
 test("a joined package state is told apart from other package questions", () => {
   for (const line of [`[ "$(dpkg-query -W -f='\${db:Status-Status}' "$package" 2>/dev/null)" = installed ] || return 1`, `if [[ $(dpkg-query -W -f '\${Status}' x) == "install ok installed" ]]; then`]) assert.equal(joinedStates(line).length, 1, line);
-  for (const line of [`[ "$(dpkg-query -W -f='\${Version}' ardia)" = "$version" ]`, `scripts/linux/apt-install.sh --installed mold`]) assert.equal(joinedStates(line).length, 0, line);
+  for (const line of [`[ "$(dpkg-query -W -f='\${Version}' ardia)" = "$version" ]`, `scripts/build/linux/apt-install.sh --installed mold`]) assert.equal(joinedStates(line).length, 0, line);
 });
