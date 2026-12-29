@@ -2,7 +2,8 @@ use std::cell::Cell;
 use std::sync::{Arc, Weak};
 
 use serde_json::Value;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::SystemServices::MK_RBUTTON;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -101,10 +102,12 @@ fn seconds(milliseconds: u32) -> f64 {
 }
 
 fn point(event: &MSG, scale: f64) -> Point {
-    Point::new(
-        f64::from(event.lParam as i16) / scale,
-        -f64::from((event.lParam >> 16) as i16) / scale,
-    )
+    let mut at = POINT {
+        x: i32::from(event.lParam as i16),
+        y: i32::from((event.lParam >> 16) as i16),
+    };
+    unsafe { ClientToScreen(event.hwnd, &raw mut at) };
+    Point::new(f64::from(at.x) / scale, -f64::from(at.y) / scale)
 }
 
 fn began(event: &MSG, on: bool, page_at: impl FnOnce(&MSG) -> Option<(Site, f64)>) -> bool {
@@ -233,7 +236,8 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SW_SHOWNOACTIVATE,
-        ShowWindow, WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, ShowWindow, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_POPUP,
     };
 
     const HELD: usize = MK_RBUTTON as usize;
@@ -441,6 +445,37 @@ mod tests {
                     }
                 }
             }
+        });
+    }
+
+    #[test]
+    fn a_page_that_moves_under_a_still_pointer_draws_nothing() {
+        ControlScope::fresh().run(|| {
+            let page = Page::open();
+            MENUS.set(0);
+            assert!(began(&page.event(WM_RBUTTONDOWN, HELD, 180), true, |_| {
+                page.site()
+            }));
+            unsafe {
+                SetWindowPos(
+                    page.0,
+                    std::ptr::null_mut(),
+                    -8920,
+                    -9000,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
+            assert!(moved(&page.event(WM_MOUSEMOVE, HELD, 100)));
+            let release = page.event(WM_RBUTTONUP, 0, 100);
+            assert!(!ended(
+                &release,
+                true,
+                |_| page.site(),
+                |_, _| panic!("no gesture was drawn")
+            ));
+            assert_eq!(MENUS.get(), 1, "the click still opens the page's menu");
         });
     }
 
