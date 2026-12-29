@@ -37,6 +37,8 @@ ardia_sources = [
   "ac_cli_hit_probe_internal.h",
   "ac_cli_hit_tester.cc",
   "ac_cli_hit_tester.h",
+  "ac_cli_hold_priority.cc",
+  "ac_cli_hold_priority.h",
   "ac_cli_kept_frames.cc",
   "ac_cli_kept_frames.h",
   "ac_cli_lean_mode.cc",

@@ -25,7 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaCardArtworkTest {
-    private val sources = listOf(File("src/main/kotlin"), File("../../../packages/phone/android/src/main/java"))
+    private val sources = listOf(File("src/main/kotlin"), File("../../../mobile/shared/android/src/main/java"))
         .flatMap { root -> root.walkTopDown().filter { it.extension == "kt" } }
         .associate { it.name to it.readText() }
 

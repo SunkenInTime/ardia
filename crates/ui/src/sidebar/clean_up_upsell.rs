@@ -1,0 +1,331 @@
+use crate::primitives::tokens::typography::TextRole;
+use std::cell::Cell;
+
+use crate::scale::px;
+use gpui::{
+    AnyElement, IntoElement, MouseButton, ParentElement, SharedString, Styled, div, prelude::*,
+};
+use state::Action;
+use state::clean_up::{
+    DAILY_CLEAN_UP_MINUTES, UPSELL_MIN, clean_up_candidates, inactive_after_ms, upsell_wanted,
+};
+use state::settings::SettingsPatch;
+
+use crate::msg::{Emit, Msg};
+use crate::primitives::controls::{ButtonKind, CloseButton, PushButton};
+use crate::primitives::icons::{Icon, icon};
+use crate::primitives::tokens::{HAIRLINE, space};
+use crate::window::chrome::Chrome;
+
+pub const CARD_TOP: f32 = space::ML;
+pub const CARD_PAD: f32 = space::ML;
+pub const CARD_GAP: f32 = space::S;
+
+thread_local! {
+    static DECLINED: Cell<bool> = const { Cell::new(false) };
+    static SHOWN_NOTED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn shown_count(candidates: usize, wanted: bool, declined: bool) -> Option<usize> {
+    (wanted && !declined && candidates >= UPSELL_MIN).then_some(candidates)
+}
+
+fn decline(window: &mut gpui::Window) {
+    DECLINED.with(|d| d.set(true));
+    window.refresh();
+}
+
+fn send_all(emit: &Emit, msgs: Vec<Msg>, window: &mut gpui::Window, cx: &mut gpui::App) {
+    for msg in msgs {
+        emit.send(msg, window, cx);
+    }
+}
+
+pub const UNDO_PREFIX: &str = "undoCleanUp:";
+
+pub fn cleaned_message(count: usize) -> String {
+    if count == 1 {
+        "Cleaned Up 1 Tab".to_owned()
+    } else {
+        format!("Cleaned Up {count} Tabs")
+    }
+}
+
+fn cleaned_toast(window: &state::WindowId, closed: &[state::TabId]) -> Option<Action> {
+    if closed.is_empty() {
+        return None;
+    }
+    let undo = format!(
+        "{UNDO_PREFIX}{}",
+        closed
+            .iter()
+            .map(|t| t.as_str())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let mut toast = crate::popovers::toast::toast(
+        cleaned_message(closed.len()),
+        state::windows::ToastKind::Undo,
+        Some(&undo),
+        crate::sidebar::motion_clock::now_ms(),
+    );
+    toast.icon = Some("wand.and.stars".to_owned());
+    Some(Action::PushToast {
+        window: window.clone(),
+        toast,
+    })
+}
+
+pub fn clean_up_now(host: &dyn crate::host::UiHost, window: &state::WindowId) {
+    let state = host.store().snapshot();
+    let now = state::store::now_ms();
+    let unused = clean_up_candidates(&state, window.as_str(), inactive_after_ms(&state), now);
+    let mut tabs = host.tabs_safe_to_clean_up(unused);
+    if tabs.is_empty() {
+        return;
+    }
+    host.dispatch(Action::CleanUpTabs { tabs: tabs.clone() });
+    let after = host.store().snapshot();
+    tabs.retain(|tab| after.tab(tab.as_str()).is_none());
+    if let Some(toast) = cleaned_toast(window, &tabs) {
+        host.dispatch(toast);
+    }
+}
+
+pub fn can_undo(state: &state::BrowserState, arg: &str) -> bool {
+    arg.split(',').filter(|s| !s.is_empty()).all(|wanted| {
+        state
+            .closed
+            .all_cleaned()
+            .any(|c| c.tab_id.as_ref().is_some_and(|t| t.as_str() == wanted))
+    })
+}
+
+pub fn undo_actions(
+    state: &state::BrowserState,
+    window: &state::WindowId,
+    arg: &str,
+) -> Vec<Action> {
+    let wanted: std::collections::HashSet<&str> =
+        arg.split(',').filter(|s| !s.is_empty()).collect();
+    state
+        .cleaned_tabs_for(window.as_str())
+        .iter()
+        .filter(|c| {
+            c.tab_id
+                .as_ref()
+                .is_some_and(|t| wanted.contains(t.as_str()))
+        })
+        .map(|c| Action::RestoreClosed {
+            id: c.id.clone(),
+            window: Some(window.clone()),
+        })
+        .collect()
+}
+
+struct CandidateSources {
+    windows: std::sync::Arc<state::state::WindowMap>,
+    tabs: std::sync::Arc<state::state::TabMap>,
+    groups: std::sync::Arc<state::groups::Groups>,
+    splits: std::sync::Arc<state::state::SplitMap>,
+    settings: std::sync::Arc<state::settings::Settings>,
+    window: String,
+    second: i64,
+}
+
+impl CandidateSources {
+    fn of(c: &Chrome, window: &str, now: i64) -> Self {
+        CandidateSources {
+            windows: std::sync::Arc::clone(&c.state.windows),
+            tabs: std::sync::Arc::clone(&c.state.tabs),
+            groups: std::sync::Arc::clone(&c.state.groups),
+            splits: std::sync::Arc::clone(&c.state.splits),
+            settings: std::sync::Arc::clone(&c.state.settings),
+            window: window.to_owned(),
+            second: now / 1000,
+        }
+    }
+
+    fn same(&self, other: &CandidateSources) -> bool {
+        std::sync::Arc::ptr_eq(&self.windows, &other.windows)
+            && std::sync::Arc::ptr_eq(&self.tabs, &other.tabs)
+            && std::sync::Arc::ptr_eq(&self.groups, &other.groups)
+            && std::sync::Arc::ptr_eq(&self.splits, &other.splits)
+            && std::sync::Arc::ptr_eq(&self.settings, &other.settings)
+            && self.window == other.window
+            && self.second == other.second
+    }
+}
+
+thread_local! {
+    static CANDIDATES: std::cell::RefCell<Option<(CandidateSources, Vec<state::TabId>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn cached_candidates(c: &Chrome, window_key: &str, now: i64) -> Vec<state::TabId> {
+    let sources = CandidateSources::of(c, window_key, now);
+    if let Some(found) = CANDIDATES.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|(cached, _)| cached.same(&sources))
+            .map(|(_, found)| found.clone())
+    }) {
+        return found;
+    }
+    let found = clean_up_candidates(c.state, window_key, inactive_after_ms(c.state), now);
+    CANDIDATES.with(|cell| *cell.borrow_mut() = Some((sources, found.clone())));
+    found
+}
+
+pub fn upsell(c: &Chrome) -> Option<AnyElement> {
+    let now = state::store::now_ms();
+    let window_key = c.window.id.as_str();
+    let (wanted, declined) = (upsell_wanted(c.state), DECLINED.with(Cell::get));
+    let candidates = if wanted && !declined {
+        cached_candidates(c, window_key, now).len()
+    } else {
+        0
+    };
+    let Some(count) = shown_count(candidates, wanted, declined) else {
+        SHOWN_NOTED.with(|noted| noted.set(false));
+        return None;
+    };
+    if !SHOWN_NOTED.with(|noted| noted.replace(true)) {
+        telemetry::counts::count("clean_up_suggestion_shows");
+    }
+    let p = *c.p;
+    let (fill, stroke) = (p.group_fill, p.group_border);
+    let daily = Msg::Store(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", DAILY_CLEAN_UP_MINUTES),
+        from_sync: false,
+    });
+    let never = Msg::Store(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("suggestCleanUp", false),
+        from_sync: false,
+    });
+    let (now_emit, daily_emit, never_emit) = (c.emit.clone(), c.emit.clone(), c.emit.clone());
+    Some(
+        div()
+            .id("clean-up-upsell")
+            .debug_selector(|| "clean-up-upsell".into())
+            .mt(px(CARD_TOP))
+            .p(px(CARD_PAD))
+            .rounded(px(theme::tokens::radius::card()))
+            .bg(fill)
+            .border(px(HAIRLINE))
+            .border_color(stroke)
+            .flex()
+            .flex_col()
+            .gap(px(CARD_GAP))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(CARD_GAP))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(Icon::Wand, 12.0, p.icon)),
+                    )
+                    .child(
+                        TextRole::SupportingStrong
+                            .apply(div())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(p.text)
+                            .child(SharedString::from(format!("{count} unused tabs"))),
+                    )
+                    .child(
+                        div().my(px(-space::XS)).mr(px(-space::XS)).child(
+                            CloseButton::new("clean-up-not-now", c.p)
+                                .tooltip("Not Now")
+                                .on_click(|_, window, _| {
+                                    telemetry::counts::count("clean_up_suggestion_not_now");
+                                    decline(window)
+                                }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(crate::primitives::tokens::type_size::small()))
+                    .text_color(p.text_secondary)
+                    .child(SharedString::new_static(
+                        "Auto Clean Up clears any tab unused for a day.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(CARD_GAP))
+                    .child(
+                        PushButton::new("clean-up-now", "Clean Up Now", c.p)
+                            .kind(ButtonKind::Primary)
+                            .on_click(move |_, window, cx| {
+                                telemetry::counts::count("clean_up_suggestion_once");
+                                now_emit.send(Msg::CleanUpTabs, window, cx);
+                                decline(window);
+                            }),
+                    )
+                    .child(
+                        PushButton::new("clean-up-daily", "Auto Clean Up", c.p).on_click(
+                            move |_, window, cx| {
+                                telemetry::counts::count("clean_up_suggestion_daily");
+                                send_all(
+                                    &daily_emit,
+                                    vec![Msg::CleanUpTabs, daily.clone()],
+                                    window,
+                                    cx,
+                                );
+                            },
+                        ),
+                    ),
+            )
+            .child(
+                div().flex().justify_center().mt(px(-space::XXS)).child(
+                    PushButton::new("clean-up-never", "Don’t show again", c.p)
+                        .kind(ButtonKind::Link)
+                        .on_click(move |_, window, cx| {
+                            telemetry::counts::count("clean_up_suggestion_never_again");
+                            send_all(&never_emit, vec![never.clone()], window, cx)
+                        }),
+                ),
+            )
+            .into_any_element(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_card_shows_from_ten_candidates_until_declined() {
+        assert_eq!(shown_count(9, true, false), None);
+        assert_eq!(shown_count(10, true, false), Some(10));
+        assert_eq!(shown_count(30, true, true), None);
+        assert_eq!(shown_count(30, false, false), None);
+    }
+
+    #[test]
+    fn the_undo_toast_counts_tabs_and_names_them_in_its_command() {
+        assert_eq!(cleaned_message(1), "Cleaned Up 1 Tab");
+        assert_eq!(cleaned_message(3), "Cleaned Up 3 Tabs");
+        let window = state::WindowId::new("w");
+        assert!(cleaned_toast(&window, &[]).is_none());
+        let closed = [state::TabId::new("a"), state::TabId::new("b")];
+        match cleaned_toast(&window, &closed) {
+            Some(Action::PushToast { toast, .. }) => {
+                assert_eq!(toast.action.as_deref(), Some("undoCleanUp:a,b"));
+                assert_eq!(toast.message, "Cleaned Up 2 Tabs");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

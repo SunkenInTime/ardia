@@ -11,7 +11,7 @@ ROOT = TESTS.parent
 FASTPATHS_STUBS = TESTS / "cli_fastpaths"
 TRACK_B_STUBS = TESTS / "cli_agentic_track_b" / "stubs"
 TRACK_C_STUBS = TESTS / "cli_track_c"
-ARDIACORE = ROOT.parents[4] / "ardiacore" / "src"
+ARDIACORE = ROOT.parents[4] / "core" / "src"
 
 @unittest.skipUnless(shutil.which("clang++"), "clang++ is required")
 class CliTrackCTests(unittest.TestCase):
@@ -201,7 +201,7 @@ int main() {
         self.assertIn('"Ardia.pageScriptId"', signals)
 
         linux_host = (
-            ROOT.parents[4] / "ardiacore-linux" / "src" / "ardia" / "linux" / "ac_linux_host.cc"
+            ROOT.parents[4] / "linux" / "src" / "ardia" / "linux" / "ac_linux_host.cc"
         ).read_text()
         gpui_return = linux_host.index("if (ardiacore::StartLinuxAppHost()) return;")
         for hook in (
@@ -220,7 +220,7 @@ int main() {
             self.assertLess(linux_host.index(hook), gpui_return)
 
         win_main = (
-            ROOT.parents[4].parent / "scripts" / "windows" / "engine" / "src" / "ardia" / "win" / "main.cc"
+            ROOT.parents[4].parent / "engine" / "windows" / "src" / "ardia" / "win" / "main.cc"
         ).read_text()
         for hook in (
             "ardia::InstallCliTabInterceptors();",

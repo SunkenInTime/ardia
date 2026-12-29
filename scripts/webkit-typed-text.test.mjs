@@ -1,68 +1,140 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import vm from "node:vm";
-
-const WORLD = readFileSync(new URL("../crates/ardia-webkit/assets/webkit/world.js", import.meta.url), "utf8");
-const START = "  let typed = false;\n";
-const END = 'typed && post("typed"));\n';
-
-function page() {
-  const from = WORLD.indexOf(START);
-  const to = WORLD.indexOf(END, from);
-  assert.ok(from > 0 && to > from, "world.js notes typing in one block");
-  const listeners = {};
-  const posted = [];
-  const addEventListener = (type, run) => (listeners[type] ??= []).push(run);
-  vm.runInNewContext(`(() => {${WORLD.slice(from, to + END.length)}})()`, { addEventListener, post: (kind) => posted.push(kind) });
-  const send = (type, field, more = {}) => {
-    const event = { isTrusted: true, target: field, composedPath: () => [field], ...more };
-    for (const run of listeners[type] ?? []) run(event);
-  };
-  return { posted, send };
-}
+import { page } from "../crates/webkit/tests/form_edits.mjs";
 
 const input = (type) => ({ tagName: "INPUT", type });
+const fields = [
+  ...["text", "email", "search", "password", "tel", "url", "number"].map(input),
+  ...["date", "time", "month", "week", "datetime-local"].map(input),
+  ...["checkbox", "radio", "range", "color", "file"].map(input),
+  { tagName: "SELECT" },
+  { tagName: "SELECT", multiple: true },
+  { tagName: "TEXTAREA" },
+];
 
-test("typing in a text field, a text area or an editable element is noted once", () => {
-  for (const field of [input("text"), input("email"), input("search"), input("password"), input("date"), { tagName: "TEXTAREA" }, { tagName: "DIV" }]) {
+for (const type of ["input", "change"]) {
+  test(`a trusted ${type} alone protects every editable control without sending its value`, () => {
+    for (const field of fields) {
+      const { posted, send } = page();
+      send("focus", field);
+      send("click", field);
+      send(type, field, { isTrusted: false });
+      assert.deepEqual(posted, [], JSON.stringify(field));
+      send(type, field);
+      assert.deepEqual(posted, [["typed"]], JSON.stringify(field));
+      send("input", field);
+      send("change", field);
+      assert.deepEqual(posted, [["typed"]], "one message per document");
+    }
+  });
+}
+
+test("script clicks can produce trusted input and change events on checkboxes and radios", async () => {
+  for (const type of ["checkbox", "radio"]) {
+    const field = input(type);
     const { posted, send } = page();
+    send("click", field, { isTrusted: false });
     send("input", field);
+    send("change", field);
+    assert.deepEqual(posted, [], type);
+    await Promise.resolve();
     send("input", field);
-    assert.deepEqual(posted, ["typed"], JSON.stringify(field));
+    assert.deepEqual(posted, [["typed"]], "later user edits still count");
   }
 });
 
-test("a click on a checkbox, slider or list is not typing", () => {
-  for (const field of [...["checkbox", "radio", "range", "color", "file"].map(input), { tagName: "SELECT" }]) {
+test("a script click inside a closed shadow root consumes only the matching input", async () => {
+  for (const next of ["input", "click", "later"]) {
     const { posted, send } = page();
-    send("input", field);
-    assert.deepEqual(posted, [], JSON.stringify(field));
-    send("input", input("text"));
-    assert.deepEqual(posted, ["typed"], "text typed later still counts");
+    const host = { tagName: "MY-SWITCH" };
+    send("click", host, { isTrusted: false });
+    if (next === "input") {
+      send("input", host);
+      assert.deepEqual(posted, [], "the scripted toggle is retargeted to the host");
+    } else if (next === "click") {
+      send("click", host);
+    } else {
+      await Promise.resolve();
+    }
+    send("input", host);
+    assert.deepEqual(posted, [["typed"]], next);
   }
 });
 
-test("an editor that handles the text itself is noted before it cancels the input", () => {
+test("a script click cannot hide text edits or edits in another closed component", () => {
+  for (const type of ["beforeinput", "input"]) {
+    const { posted, send } = page();
+    const host = { tagName: "DIV" };
+    send("click", host, { isTrusted: false });
+    send(type, host, { inputType: "insertText" });
+    assert.deepEqual(posted, [["typed"]], type);
+  }
   const { posted, send } = page();
-  send("beforeinput", { tagName: "DIV" });
-  assert.deepEqual(posted, ["typed"]);
+  send("click", { tagName: "MY-SWITCH" }, { isTrusted: false });
+  send("input", { tagName: "MY-SWITCH" });
+  assert.deepEqual(posted, [["typed"]]);
 });
 
-test("a field inside a component counts as itself, and a script's own events never count", () => {
-  const { posted, send } = page();
-  send("input", { tagName: "MY-SWITCH" }, { composedPath: () => [input("checkbox")] });
-  send("input", input("text"), { isTrusted: false });
+test("a custom control forwarding a user gesture still protects the changed checkbox", () => {
+  const { posted, send } = page(true);
+  const field = input("checkbox");
+  send("click", field, { isTrusted: false });
+  send("input", field, { isTrusted: false });
   assert.deepEqual(posted, []);
-  send("input", { tagName: "MY-FIELD" }, { composedPath: () => [] });
-  assert.deepEqual(posted, ["typed"], "a closed component counts, to be safe");
+  send("input", field);
+  assert.deepEqual(posted, [["typed"]]);
 });
 
-test("a page that comes back from the page cache reports its typed text again", () => {
+test("a script click cannot suppress an edit on a different control", () => {
   const { posted, send } = page();
-  send("pageshow", null, { persisted: true });
+  send("click", input("checkbox"), { isTrusted: false });
+  send("change", input("checkbox"));
+  assert.deepEqual(posted, [["typed"]]);
+});
+
+test("buttons, hidden fields and unrelated changes leave the page eligible for sleep", () => {
+  const { posted, send } = page();
+  for (const field of ["hidden", "button", "submit", "reset", "image"].map(input)) {
+    for (const type of ["beforeinput", "input", "change"]) send(type, field);
+  }
+  send("change", { tagName: "VIDEO" });
   assert.deepEqual(posted, []);
-  send("input", input("text"));
-  send("pageshow", null, { persisted: true });
-  assert.deepEqual(posted, ["typed", "typed"]);
+});
+
+test("editable content and editors that cancel beforeinput still count", () => {
+  for (const type of ["beforeinput", "input"]) {
+    for (const field of [input("text"), { tagName: "DIV", isContentEditable: true }, { tagName: "MY-FIELD" }]) {
+      const { posted, send } = page();
+      send(type, field, { isTrusted: false });
+      assert.deepEqual(posted, []);
+      send(type, field, { composedPath: () => [] });
+      assert.deepEqual(posted, [["typed"]]);
+    }
+  }
+});
+
+test("a control inside a component counts as itself", () => {
+  const { posted, send } = page();
+  const host = { tagName: "MY-SWITCH" };
+  send("input", host, { composedPath: () => [input("button"), host] });
+  assert.deepEqual(posted, []);
+  send("input", host, { composedPath: () => [input("checkbox"), host] });
+  assert.deepEqual(posted, [["typed"]]);
+});
+
+test("only a trusted page-cache restore after an edit replays it", () => {
+  for (const edited of [false, true]) {
+    for (const isTrusted of [false, true]) {
+      for (const persisted of [false, true]) {
+        const { posted, send } = page();
+        send("pageshow", null, { isTrusted, persisted });
+        assert.deepEqual(posted, []);
+        send("change", input("file"), { isTrusted: edited });
+        send("pageshow", null, { isTrusted, persisted });
+        const expected = edited ? [["typed"]] : [];
+        if (edited && isTrusted && persisted) expected.push(["typed"]);
+        assert.deepEqual(posted, expected);
+      }
+    }
+  }
 });

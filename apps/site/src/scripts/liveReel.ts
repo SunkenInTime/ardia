@@ -1,4 +1,4 @@
-import { calm, springs } from "./features/spring";
+import { springs } from "./features/spring";
 
 type Box = Partial<Record<(typeof SIDES)[number], string>>;
 type Shot = { steps: string; camera: { zoom: number; x: number; y: number }; spots: [Box, Box] | null; sides: [string, string] | null };
@@ -16,6 +16,7 @@ const BEFORE_AT = 0.12;
 const STEPS = 60;
 const PIN_AT = 0.04;
 
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 const reel = document.querySelector<HTMLElement>("[data-live-reel]")!;
 const viewer = reel.querySelector<HTMLElement>("[data-viewer]")!;
 const sides = [...viewer.querySelectorAll<HTMLButtonElement>("[data-side]")];
@@ -36,6 +37,7 @@ let demo: Demo | undefined;
 let pinned = false;
 let touched = false;
 let arriving = 0;
+let destination: number | undefined;
 
 const view = springs({ zoom: 1, x: 0, y: 0 }, { response: 0.62, damping: 1 }, ({ zoom, x, y }) => {
   const shift = (1 - zoom) * 100;
@@ -92,17 +94,20 @@ function place(index: number) {
   look();
   frameShot(past < 0);
   clearTimeout(arriving);
+  if (reduced.matches) return arrive();
   viewer.setAttribute("data-arriving", "");
-  arriving = window.setTimeout(() => {
-    point(true);
-    viewer.removeAttribute("data-arriving");
-  }, ARRIVE_MS);
+  arriving = window.setTimeout(arrive, ARRIVE_MS);
+}
+
+function arrive() {
+  point(!reduced.matches);
+  viewer.removeAttribute("data-arriving");
 }
 
 function frameShot(cut = false) {
   const { zoom, x, y } = shots[current].camera;
   const next = { zoom: pinned ? zoom : 1, x, y };
-  if (cut || calm()) view.jump(next);
+  if (cut || reduced.matches) view.jump(next);
   else view.to(next);
 }
 
@@ -131,7 +136,8 @@ function read() {
 
 function go(index: number, at: number) {
   const top = reel.getBoundingClientRect().top + scrollY + (index + at) * span();
-  scrollTo({ top, behavior: calm() ? "instant" : "smooth" });
+  destination = !reduced.matches && "onscrollend" in window && Math.abs(top - scrollY) > 1 ? top : undefined;
+  scrollTo({ top, behavior: reduced.matches ? "instant" : "smooth" });
 }
 
 sides.forEach((side) => side.addEventListener("click", () => go(current, side.dataset.side === "after" ? AFTER_AT : BEFORE_AT)));
@@ -163,6 +169,20 @@ const queue = () => {
   });
 };
 addEventListener("scroll", queue, { passive: true });
+addEventListener("scrollend", () => {
+  destination = undefined;
+});
+reduced.addEventListener("change", () => {
+  if (!reduced.matches) return;
+  if (destination !== undefined) {
+    scrollTo({ top: destination, behavior: "instant" });
+    destination = undefined;
+    read();
+  }
+  clearTimeout(arriving);
+  frameShot(true);
+  arrive();
+});
 new ResizeObserver(() => {
   fit();
   queue();

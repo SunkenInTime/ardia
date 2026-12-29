@@ -3,6 +3,7 @@ use super::{
     layout_writes::{self, Writer},
     visual_effect::{set_triangle_path, within_noise},
 };
+pub(super) use crate::renderer::with_disabled_actions;
 use core_foundation::base::{CFType, TCFType};
 use gpui::{
     BackdropAppearance, Bounds, DrawOrder, LiquidGlassRegion, LiquidGlassStyle, Rgba, ScaledPixels,
@@ -22,7 +23,6 @@ use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
 use objc2_foundation::{
     NSComparisonResult, NSOperatingSystemVersion, NSPoint, NSRect, NSSize, NSString,
 };
-use objc2_quartz_core::CATransaction;
 use std::{
     cmp::Ordering,
     ffi::{CStr, c_void},
@@ -2088,26 +2088,11 @@ fn style_glass(view: &NSView, placement: &GlassPlacement) {
     }
 }
 
-pub(super) fn with_disabled_actions<R>(f: impl FnOnce() -> R) -> R {
-    struct RestoreActions;
-
-    impl Drop for RestoreActions {
-        fn drop(&mut self) {
-            CATransaction::setDisableActions(false);
-        }
-    }
-
-    let _restore = (!CATransaction::disableActions()).then(|| {
-        CATransaction::setDisableActions(true);
-        RestoreActions
-    });
-    f()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Bounds, point, size};
+    use objc2_quartz_core::CATransaction;
     use std::cell::RefCell;
 
     const DARK: BackdropAppearance = BackdropAppearance::Dark;

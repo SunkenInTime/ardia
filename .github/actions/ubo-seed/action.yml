@@ -1,5 +1,5 @@
 name: Precompile uBlock Origin
-description: Seeds the prepared uBlock Origin with its compiled default filters (scripts/ubo/seed.mjs) and caches the seeded directory, so every packaging job ships a blocker that filters a new profile's first page without compiling every list first.
+description: Seeds the prepared uBlock Origin with its compiled default filters (scripts/build/ubo/seed.mjs) and caches the seeded directory, so every packaging job ships a blocker that filters a new profile's first page without compiling every list first.
 inputs:
   out_dir:
     required: true
@@ -17,9 +17,9 @@ runs:
       env:
         CHROME: ${{ inputs.chrome }}
         BLOCKER: ${{ inputs.out_dir }}/ubo/ext
-      run: node scripts/ubo/seed.mjs --if-unseeded --chrome "$CHROME" --blocker "$BLOCKER"
+      run: node scripts/build/ubo/seed.mjs --if-unseeded --chrome "$CHROME" --blocker "$BLOCKER"
     - if: ${{ inputs.save == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.out_dir }}
-        key: ${{ runner.os == 'Windows' && 'gpui-ubo-win-v2-' || 'gpui-ubo-v2-' }}${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+        key: ${{ runner.os == 'Windows' && 'desktop-ubo-win-v2-' || 'desktop-ubo-v2-' }}${{ hashFiles('crates/app/resources/ubo.sh', 'scripts/build/ubo/seed.mjs') }}

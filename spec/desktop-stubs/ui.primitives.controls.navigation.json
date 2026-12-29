@@ -1,0 +1,6 @@
+{
+  "source": "crates/ui/src/primitives/controls/navigation/platform.rs",
+  "stubs": {
+    "glass_capsule": "desktop-only:liquid-glass-is-an-apple-material"
+  }
+}

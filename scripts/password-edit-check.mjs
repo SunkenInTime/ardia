@@ -7,9 +7,9 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { devtools, freePort, launch } from "./lib/instance.mjs";
-import { openPage } from "./verify-packaged-features.mjs";
+import { openPage } from "./dev/verify-packaged-features.mjs";
 
 const USAGE = `usage: node scripts/password-edit-check.mjs <Ardia.app | Linux package folder> [--steps edit,offer] [--out DIR] [--record]
 
@@ -131,8 +131,8 @@ async function openOnMac(app, url) {
 }
 
 async function openOnLinux(app, url) {
-  const { RUN_MARKER, SOCKET_NAME, XVFB_SCREEN, captureX11Frame, clickX11, encodePng, finishRecording, keysX11, markedEnvirons, recorderCommand, resolveAppLayout, startRecorder, watchProcessFamily, xDisplayOf } = await import("./linux/smoke-gpui.mjs");
-  const { CHKPWD_PATHS, CONFIRM_TITLE, LOGIN_PASSWORD_ENV, findField, launchPlan, middleOf, viewableWindow } = await import("./linux/reauth-check.mjs");
+  const { RUN_MARKER, SOCKET_NAME, XVFB_SCREEN, captureX11Frame, clickX11, encodePng, finishRecording, keysX11, markedEnvirons, recorderCommand, resolveAppLayout, startRecorder, watchProcessFamily, xDisplayOf } = await import("./build/linux/smoke.mjs");
+  const { CHKPWD_PATHS, CONFIRM_TITLE, LOGIN_PASSWORD_ENV, findField, launchPlan, middleOf, viewableWindow } = await import("./build/linux/reauth-check.mjs");
   const login = process.env[LOGIN_PASSWORD_ENV] ?? "";
   if (!/^[a-z0-9]{8,64}$/.test(login)) throw new Error(`set ${LOGIN_PASSWORD_ENV} to the login password of a throwaway user, 8 to 64 lowercase letters and digits`);
   if (!CHKPWD_PATHS.some((path) => existsSync(path))) throw new Error("no unix_chkpwd here, so Ardia can't check a login password");
@@ -170,7 +170,7 @@ async function openOnLinux(app, url) {
     const bus = environs.map((environ) => /(?:^|\0)DBUS_SESSION_BUS_ADDRESS=([^\0]+)/.exec(environ)?.[1]).find(Boolean);
     if (!display || !bus) throw new Error("found no display or session bus for Ardia");
     const env = { ...process.env, DISPLAY: display.DISPLAY, ...(display.XAUTHORITY ? { XAUTHORITY: display.XAUTHORITY } : {}), DBUS_SESSION_BUS_ADDRESS: bus };
-    const reader = fileURLToPath(new URL("./linux/a11y_tree.py", import.meta.url));
+    const reader = fileURLToPath(new URL("./build/linux/a11y_tree.py", import.meta.url));
     const tree = (...args) => {
       const read = spawnSync("/usr/bin/python3", [reader, ...args], { env, encoding: "utf8", timeout: 60_000, maxBuffer: 1 << 26 });
       if (read.status !== 0) throw new Error(`a11y_tree.py failed: ${(read.stderr ?? "").trim().split("\n").at(-1)}`);

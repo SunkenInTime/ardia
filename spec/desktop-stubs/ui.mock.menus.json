@@ -1,0 +1,7 @@
+{
+  "source": "crates/ui/src/mock/menus/platform.rs",
+  "stubs": {
+    "SHOWS_POPUPS": "desktop-only:preview-popups-use-appkit-menus",
+    "show_popup": "desktop-only:preview-popups-use-appkit-menus"
+  }
+}

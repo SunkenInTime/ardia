@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { gitIn, lookAtLane, writeLane } from "../agent/ci-lane.mjs";
+import { gitIn, lookAtLane, writeLane } from "../dev/agent/ci-lane.mjs";
 import { REPO } from "../lib/repo.mjs";
 import { HOLD_MINUTES, holdCi, reviewHold } from "./nightly-hold.mjs";
 import { COMMIT_FIELDS, PULL_FIELDS, handles, missingCredits } from "./note-credits.mjs";
@@ -17,20 +17,20 @@ const USAGE = `usage: scripts/release/nightly.mjs [status] [<version>]    only r
        scripts/release/nightly.mjs <version> --publish     publishes the dry run whose speed gate passed, nothing else
   --issue <n>   the release issue, for the two steps that open a PR
   --credit-checked <PR>   a person read this PR and its thanks are right, whatever the check says; once for each PR
-While a build it started runs, other agents' checks on CI wait (scripts/agent/ci-lane), for ${HOLD_MINUTES} minutes at most.
+While a build it started runs, other agents' checks on CI wait (scripts/dev/agent/ci-lane), for ${HOLD_MINUTES} minutes at most.
 It never merges, labels, reruns or cancels. Exits 0 when a step is ready or done, 75 while it waits, 1 when
 something is wrong, 64 for a wrong command.`;
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SELF = "scripts/release/nightly.mjs";
-const SKILL = ".claude/skills/release/scripts";
+const SKILL = "scripts/release";
 const API = `repos/${REPO}`;
 const NOTES = "apps/site/src/content/release-notes";
-const HISTORY = "apps/browser/official-plugins-history.json";
-export const PINS = ["apps/site/src/data/release.json", "nix/nightly.json"];
+const HISTORY = "spec/data/official-plugins-history.json";
+export const PINS = ["apps/site/src/data/release.json", "packaging/nix/nightly.json"];
 const ENGINES = {
-  macos: ["packages/ardiacore/prebuilt-engines.tsv", "packages/ardiacore/prebuilt-engines-mac-x64.tsv"],
-  linux: ["packages/ardiacore/prebuilt-engines-linux.tsv", "packages/ardiacore/prebuilt-engines-linux-arm64.tsv"],
-  win: ["scripts/windows/engine/prebuilt.json"],
+  macos: ["engine/prebuilt/macos-arm64.tsv", "engine/prebuilt/macos-x64.tsv"],
+  linux: ["engine/prebuilt/linux-x64.tsv", "engine/prebuilt/linux-arm64.tsv"],
+  win: ["engine/windows/prebuilt.json"],
 };
 const PLACEHOLDER = "REPLACE ME";
 const BENCH = "mini";
@@ -102,7 +102,7 @@ async function survey(io, wanted, issue, checked) {
     const [count] = await github(`${API}/actions/runs?status=queued&per_page=1`, ".total_count");
     return count > 20 ? `. ${count} runs are queued in CI, so its jobs may wait for machines` : "";
   };
-  const watch = (run) => ({ run: ["scripts/agent/ci-status", "--run", String(run.id), "--wait"] });
+  const watch = (run) => ({ run: ["scripts/dev/agent/ci-status", "--run", String(run.id), "--wait"] });
 
   const change = (argv, answers = [0]) => {
     io.say(`$ ${argv.join(" ")}`);
@@ -134,7 +134,7 @@ async function survey(io, wanted, issue, checked) {
     if (state === "closed") change(["gh", "api", "-X", "PATCH", `${API}/issues/${issue}`, "-f", "state=open"]);
   };
   const dispatch = (title, inputs) => ({
-    run: ["gh", "api", "-X", "POST", `${API}/actions/workflows/release.yml/dispatches`, "-f", "ref=main", ...Object.entries({ version, windows: true, linux: true, ...inputs }).flatMap(([name, value]) => ["-f", `inputs[${name}]=${value}`])],
+    run: ["gh", "api", "-X", "POST", `${API}/actions/workflows/release.yml/dispatches`, "-f", "ref=main", ...Object.entries({ version, ...inputs }).flatMap(([name, value]) => ["-f", `inputs[${name}]=${value}`])],
     async act() {
       const before = await releaseRuns();
       const other = before.find(live);
@@ -216,10 +216,12 @@ async function survey(io, wanted, issue, checked) {
     if (local("git", "rev-parse", "HEAD") !== main) return end(name, "blocked", "the checks read this checkout, which isn't at main's newest commit", { run: ["git", "checkout", "--detach", main] });
     if (local("git", "status", "--porcelain", "--untracked-files=no")) return end(name, "blocked", "the checks read this checkout, which has uncommitted changes: use a clean one");
     if (local("git", "rev-parse", "--is-shallow-repository") === "true") return end(name, "blocked", "the checks need the whole history, and this checkout is shallow", { run: ["git", "fetch", "--unshallow", "origin"] });
-    const [gpui] = from ? [] : await github(`${API}/actions/workflows/gpui.yml/runs?branch=main&event=push&per_page=1`, ".workflow_runs[] | {id, status, sha: .head_sha}");
-    if (gpui && live(gpui)) return end(name, "waiting", `main's GPUI run for ${gpui.sha.slice(0, 10)} hasn't finished. A merge that changes the app starts this wait again, so hold merges`, watch(gpui));
+    const [ci] = from ? [] : await github(`${API}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1`, ".workflow_runs[] | {id, status, conclusion, sha: .head_sha}");
+    if (ci && live(ci)) return end(name, "waiting", `main's CI run for ${ci.sha.slice(0, 10)} hasn't finished. A merge that changes the app starts this wait again, so hold merges`, watch(ci));
+    if (!from && (!ci || ci.sha !== main)) return end(name, "waiting", `main's CI hasn't started for ${main.slice(0, 10)} yet`);
+    if (!from && ci.conclusion !== "success") return failedRun(name, ci);
     const script = planScript(io.readFile(".github/workflows/release.yml"));
-    const env = { VERSION: version, DRY_RUN: String(!from), FROM_RUN: String(from), GPUI_REF: "", IPHONE: "false", LINUX_REQUESTED: "true", WINDOWS_REQUESTED: "true", GITHUB_REPOSITORY: REPO, GITHUB_SHA: main, RELEASE_PREFLIGHT_WAIT_BUDGET: "0" };
+    const env = { VERSION: version, DRY_RUN: String(!from), FROM_RUN: String(from), GITHUB_REPOSITORY: REPO, GITHUB_SHA: main };
     const problem = await retried(() => {
       const { status, stdout, stderr } = io.plan(script, env);
       if (status === 0) return { value: "" };
@@ -243,7 +245,7 @@ async function survey(io, wanted, issue, checked) {
         act() {
           startBranch(branch);
           save("version.env", mainEnv.replace(/^ARDIA_VERSION=.*$/m, `ARDIA_VERSION=${version}`).replace(/^ARDIA_BUILD=(\d+)$/m, (_, build) => `ARDIA_BUILD=${Number(build) + 1}`));
-          save(HISTORY, historyWith(io.readFile(HISTORY), JSON.parse(io.readFile("apps/browser/official-plugins.json")), version));
+          save(HISTORY, historyWith(io.readFile(HISTORY), JSON.parse(io.readFile("spec/data/official-plugins.json")), version));
           if (!io.exists(notes)) save(notes, `---\ndate: ${io.today()}\nheadline: "${PLACEHOLDER}: one dry, true sentence of 30 to 60 characters."\n---\n\n## Fixed\n\n- **${PLACEHOLDER}: what works again, from the user's side.** At most three plain sentences.\n`);
         },
       });
@@ -262,7 +264,7 @@ async function survey(io, wanted, issue, checked) {
 
   async function cut(runs) {
     done("bump PR", "merged; reopen the release issue if that closed it");
-    const builtHere = (run) => run.title === "macOS release dry run" && run.branch === "main" && run.conclusion !== "cancelled" && versionIn(io.exec(["git", "show", `${run.sha}:version.env`]).stdout) === version;
+    const builtHere = (run) => run.title === `Release ${version} (dry run)` && run.branch === "main" && run.conclusion !== "cancelled" && versionIn(io.exec(["git", "show", `${run.sha}:version.env`]).stdout) === version;
     const dry = runs.find(builtHere);
     const other = runs.find((run) => live(run) && run !== dry);
     const busy = (name) => end(name, "waiting", `Release run ${other.id} (${other.title}) is live, and only one may run`, watch(other));
@@ -272,9 +274,9 @@ async function survey(io, wanted, issue, checked) {
       benchProblems();
       if (enginesMissing() || (await notesAhead()) || (await refused("main's checks"))) return;
       if (other) return busy("dry run");
-      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}${await queued()}`, dispatch("macOS release dry run", { dry_run: true }));
+      return end("dry run", "next", `builds the candidate from ${main.slice(0, 10)}${failed ? `; run ${dry.id} failed on an older commit` : ""}${await queued()}`, dispatch(`Release ${version} (dry run)`, { dry_run: true }));
     }
-    const artifacts = await github(`${API}/actions/runs/${dry.id}/artifacts?name=release-dmg&per_page=100`, ".artifacts[] | {id, expired}");
+    const artifacts = await github(`${API}/actions/runs/${dry.id}/artifacts?name=macos-arm64&per_page=100`, ".artifacts[] | {id, expired}");
     const artifact = Math.max(...artifacts.filter(({ expired }) => !expired).map(({ id }) => id));
     if (artifact < 0) return live(dry) ? end("dry run", "waiting", `run ${dry.id} is building; the speed gate can start once its DMG exists${await queued()}`, watch(dry)) : end("dry run", "blocked", `run ${dry.id} has no DMG left to publish`);
     const record = `dist/${version}-gate/gate.json`;
@@ -300,7 +302,7 @@ async function survey(io, wanted, issue, checked) {
     done("speed gate", `passed for run ${dry.id}`);
     if (other) return busy("publish");
     if (await refused("publish", dry.id)) return;
-    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly${await queued()}`, { ...dispatch(`Publish macOS release ${version}`, { dry_run: false, from_run: dry.id }), flag: "--publish" });
+    return end("publish", "next", `ships run ${dry.id}'s files to everyone on Nightly${await queued()}`, { ...dispatch(`Release ${version}`, { dry_run: false, from_run: dry.id }), flag: "--publish" });
   }
 
   async function aftercare() {
@@ -318,15 +320,13 @@ async function survey(io, wanted, issue, checked) {
     const run = [`${SKILL}/update-tap.sh`, version];
     if (!Buffer.from(cask.content, "base64").toString().includes(`\n  version "${version}"\n`)) return end("Homebrew tap", "next", "CI has no token for the tap, so it is updated from here", { run, act: () => change(run) });
     done("Homebrew tap", `ardia@nightly is ${version}`);
-    const [arch] = await github(`${API}/actions/workflows/arch.yml/runs?event=workflow_dispatch&per_page=20`, `[.workflow_runs[] | select(.display_title == "Publish ardia-bin ${version}")][0] // empty | {id, status, conclusion}`);
-    if (!arch) return end("Arch packages", "blocked", "arch.yml has no run for it: start that workflow by hand with this version");
-    if (live(arch)) return end("Arch packages", "waiting", `run ${arch.id} is adding them`, watch(arch));
-    if (arch.conclusion !== "success") return failedRun("Arch packages", arch);
-    done("Arch packages", `added by run ${arch.id}`);
     const [base, count] = version.split("-nightly.");
     const earlier = `${base}-nightly.${count - 1}`;
     const files = async (name) => (await github(`${API}/releases/tags/v${name}`, "[.assets[].name]", { missing: true }))[0]?.filter((file) => !file.endsWith(".delta")) ?? [];
     const [now, then] = [await files(version), await files(earlier)];
+    const arch = `ardia-bin-${version.replace("-", "")}-1-x86_64.pkg.tar.zst`;
+    if (!now.includes(arch) || !now.includes(arch + ".sig")) return end("Arch packages", "blocked", `the release is missing ${arch} or its signature: check the publish job`);
+    done("Arch packages", "the package and its signature are on the release");
     const lost = then.map((file) => file.replaceAll(earlier, version).replaceAll(earlier.replace("-", ""), version.replace("-", ""))).filter((file) => !now.includes(file));
     if (lost.length) return end("release files", "blocked", `${earlier} had these and it doesn't: ${lost.join(", ")}`);
     done("release files", then.length ? `all ${now.length} there, none that ${earlier} had is missing` : `${now.length} there; no ${earlier} to compare with, so check them by hand`);
@@ -353,7 +353,7 @@ async function survey(io, wanted, issue, checked) {
     const merged = local("git", "log", "-1", "--format=%H", main, "--", ...PINS);
     const deploys = (await github(`${API}/actions/workflows/deploy.yml/runs?branch=main&per_page=30`, ".workflow_runs[] | {id, status, conclusion, sha: .head_sha}")).filter(({ sha }) => io.exec(["git", "merge-base", "--is-ancestor", merged, sha]).status === 0);
     for (const run of deploys.filter((candidate) => !live(candidate)).slice(0, 5)) {
-      const [job] = await github(`${API}/actions/runs/${run.id}/jobs?per_page=100`, '.jobs[] | select(.name == "site / deploy") | {conclusion}');
+      const [job] = await github(`${API}/actions/runs/${run.id}/jobs?per_page=100`, '.jobs[] | select(.name == "site / deploy" or .name == "site") | {conclusion}');
       if (job?.conclusion === "success") return done("site deploy", `run ${run.id} put them live`);
     }
     const going = deploys.find(live);
@@ -377,7 +377,7 @@ async function survey(io, wanted, issue, checked) {
   if (version === upcoming) await prepare();
   else {
     runs = await releaseRuns();
-    const publishing = runs.find((run) => run.title === `Publish macOS release ${version}`);
+    const publishing = runs.find((run) => run.title === `Release ${version}`);
     if (publishing && live(publishing)) end("publish", "waiting", `run ${publishing.id} is publishing it`, watch(publishing));
     else if (publishing && publishing.conclusion !== "success") await failedRun("publish", publishing);
     else await (published ? aftercare() : cut(runs));

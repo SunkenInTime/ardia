@@ -1,0 +1,13 @@
+id: chromium-group-on-open-folder
+valid:
+  - "fn f(name: String) -> GroupPatch { GroupPatch { name: Some(name), ..GroupPatch::default() } }"
+  - "fn f() -> GroupPatch { GroupPatch { chromium_group_id: None, ..GroupPatch::default() } }"
+  - "fn f(patch: &mut GroupPatch) { patch.chromium_group_id = None; }"
+  - "fn f(group: &TabGroup) -> Option<&str> { group.chromium_group_id() }"
+  - "struct GroupPatch { chromium_group_id: Option<String> }"
+  - "#[test] fn joins() { let patch = GroupPatch { chromium_group_id: Some(\"a\".into()), ..GroupPatch::default() }; }"
+invalid:
+  - "fn f(id: String) -> GroupPatch { GroupPatch { chromium_group_id: Some(id), ..GroupPatch::default() } }"
+  - "fn f(chromium_group_id: Option<String>) -> GroupPatch { GroupPatch { chromium_group_id, ..GroupPatch::default() } }"
+  - "fn f(patch: &mut GroupPatch, id: String) { patch.chromium_group_id = Some(id); }"
+  - "fn f(group: &mut TabGroup, id: String) { group.set_chromium_group_id(id); }"

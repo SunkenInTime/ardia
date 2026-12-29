@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { cli, gitIn, readLane } from "../agent/ci-lane.mjs";
+import { cli, gitIn, readLane } from "../dev/agent/ci-lane.mjs";
 import "../lib/scratch-git.mjs";
 import { holdCi, reviewHold } from "./nightly-hold.mjs";
 import { laneIn } from "./nightly.mjs";

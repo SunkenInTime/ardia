@@ -1,7 +1,7 @@
 # Release notes
 
 One Markdown file per version: `apps/site/src/content/release-notes/<version>.md`, where `<version>` is the app's
-`MARKETING_VERSION` exactly (`0.1.4.md`). Write it before running `scripts/release.sh`, which refuses
+`MARKETING_VERSION` exactly (`0.1.4.md`). Write it before running `scripts/release/release.sh`, which refuses
 to build without it. The same file ends up in three places:
 
 - **The website**, `https://ardia.dev/release-notes#<version>` (`apps/site/src/pages/release-notes.astro`),

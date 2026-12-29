@@ -194,7 +194,7 @@ test("signing cleanup deletes the temporary keychain, key files and exported pat
 echo "$@" >> "$RUNNER_TEMP/calls"
 `, { mode: 0o755 });
   const env = { ...process.env, RUNNER_TEMP: state, GITHUB_ENV: join(state, "env"), PATH: closedPath(bin, HARMLESS) };
-  const result = spawnSync("/bin/bash", [join(dirname(lib), "../../.github/release/signing.sh"), "cleanup"], { env, encoding: "utf8" });
+  const result = spawnSync("/bin/bash", [join(dirname(lib), "signing.sh"), "cleanup"], { env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(secrets), false);
   assert.equal(readFileSync(join(state, "calls"), "utf8"), `delete-keychain ${keychain}\nfind-identity -v -p codesigning\n`);

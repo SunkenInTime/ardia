@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-ROOTS = ('engine', 'apps/browser/assets/offline-game', 'apps/browser/assets/offline-game-pipeline')
+ROOTS = ('engine', 'crates/app/assets/offline-game', 'crates/app/assets/offline-game-pipeline')
+OLD_ROOTS = tuple(root.replace('crates/app/', 'apps/browser/') for root in ROOTS)
 TOOLING_PREFIXES = ('engine/engine-key.', 'engine/patches/build/tests/')
 TOOLING_PATHSPECS = (':(exclude,glob)engine/engine-key.*', ':(exclude)engine/patches/build/tests')
 SERIES = 'engine/patches/series'
@@ -27,11 +28,11 @@ OTHERS = {'mac': ('linux', 'win'), 'linux': ('mac', 'win')}
 GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux', 'is_win': 'win'}
 GN_TOKEN = r'\s*(\|\||&&|==|!=|<=|>=|[!()<>,\[\]]|"(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_.]*|-?[0-9]+)'
 GN_COMPARISONS = ('==', '!=', '<', '>', '<=', '>=')
-WINDOWS_OWN_LAYERS = ('engine/chromium', 'engine/ardiacore-desktop')
+WINDOWS_OWN_LAYERS = ('engine/chromium', 'engine/desktop')
 GN_INTERPOLATION = r'\$(\{[^}]*\}|0x[0-9A-Fa-f]{2}|[A-Za-z_][A-Za-z0-9_]*)'
 CHECKOUT = pathlib.Path(__file__).resolve().parents[1]
-WIN_ROOT = 'scripts/windows/engine'
-WIN_DECLARATIONS = 'scripts/windows/engine/key-inputs.json'
+WIN_ROOT = 'engine/windows'
+OLD_WIN_ROOT = 'scripts/windows/engine'
 WIN_DECLARATIONS_V1 = 'engine/engine-key.win-v1.json'
 WIN_FIRST = '991f98e9e7d382e41eee9646b94d937834bee0d2'
 WIN_FIELDS = {'series': str, 'series_win': str, 'win_patches': str, 'series_tags': list, 'trees': list, 'files': list,
@@ -51,8 +52,8 @@ def under(path, prefix):
     return path == prefix or path.startswith(prefix + '/')
 
 
-def in_roots(path):
-    return any(under(path, root) for root in ROOTS)
+def in_roots(path, roots):
+    return any(under(path, root) for root in roots)
 
 
 def glob_matches(pattern, path):
@@ -89,11 +90,15 @@ class GitTree:
         self.rev = rev
         if git('rev-parse', '--verify', '--quiet', f'{rev}^{{tree}}', check=False).returncode != 0:
             raise Problem(f"{rev} isn't a commit or tree")
-        for root in ROOTS:
+        self.roots = ROOTS
+        if (git('rev-parse', '--verify', '--quiet', f'{rev}:crates/app/assets', check=False).returncode != 0
+                and git('rev-parse', '--verify', '--quiet', f'{rev}:{OLD_ROOTS[1]}', check=False).returncode == 0):
+            self.roots = OLD_ROOTS
+        for root in self.roots:
             if git('rev-parse', '--verify', '--quiet', f'{rev}:{root}', check=False).returncode != 0:
                 raise Problem(f'{rev} has no {root}')
         self.entries = {}
-        self.load(ROOTS)
+        self.load(self.roots)
 
     def load(self, paths):
         listing = git('ls-tree', '-r', '-z', '--full-tree', self.rev, '--', *paths).stdout
@@ -112,9 +117,11 @@ class GitTree:
 
 
 class WorkTree:
+    roots = ROOTS
+
     def __init__(self):
         self.entries = set()
-        self.load(ROOTS)
+        self.load(self.roots)
 
     def load(self, paths):
         for path in paths:
@@ -388,7 +395,7 @@ def gn_sources(value, base, roots, files):
 
 
 def interpolated_unit(value):
-    if '$' not in value:
+    if '$' not in value or value.startswith('CARGO_MANIFEST_DIR='):
         return False
     tail = re.split(GN_INTERPOLATION, value)[-1]
     extension = re.search(r'\.[A-Za-z0-9_+-]+$', tail)
@@ -423,7 +430,9 @@ def foreign_units(tree, platform):
 class Plan:
     def __init__(self, tree, platform):
         self.platform = platform
+        self.roots = tree.roots
         self.steps, self.skipped_patches, self.skipped_layers, self.borrowed = [], set(), set(), []
+        self.skipped_layers.update(('engine/windows', 'engine/prebuilt', 'engine/scripts', 'engine/vendor', 'engine/tests', 'engine/ios'))
         text = tree.read(SERIES)
         if text is not None:
             module = series_module()
@@ -439,7 +448,7 @@ class Plan:
         for kind, name in self.steps:
             if kind == 'layer':
                 self.borrowed.extend(read_copies(tree, name))
-        self.outside = sorted({path for path in self.borrowed if not in_roots(path)})
+        self.outside = sorted({path for path in self.borrowed if not in_roots(path, self.roots)})
         if self.outside:
             tree.load(self.outside)
         missing = [path for path in self.borrowed if tree.read(path) is None]
@@ -455,7 +464,7 @@ class Plan:
             return False
         if path in self.lent:
             return True
-        if not in_roots(path) or path.startswith(TOOLING_PREFIXES) or path == SERIES:
+        if not in_roots(path, self.roots) or path.startswith(TOOLING_PREFIXES) or path == SERIES:
             return False
         if path in self.skipped_patches or path in self.foreign_units:
             return False
@@ -474,13 +483,15 @@ def text_of(tree, path):
     return None if raw is None else raw.decode('utf-8', 'surrogateescape').replace('\r\n', '\n').replace('\r', '\n')
 
 
-def win_declarations(tree, rev):
-    raw, origin, first = tree.read(WIN_DECLARATIONS), f'{rev}:{WIN_DECLARATIONS}', False
+def win_declarations(tree, rev, declarations):
+    raw, origin, first = tree.read(declarations), f'{rev}:{declarations}', False
     if raw is None:
         path = CHECKOUT / WIN_DECLARATIONS_V1
         if not path.is_file():
-            raise Problem(f'{rev} has no {WIN_DECLARATIONS}, and {WIN_DECLARATIONS_V1}, the first Windows plan, is not in this checkout')
+            raise Problem(f'{rev} has no {declarations}, and {WIN_DECLARATIONS_V1}, the first Windows plan, is not in this checkout')
         raw, origin, first = path.read_bytes(), WIN_DECLARATIONS_V1, True
+    if first and declarations.startswith(OLD_WIN_ROOT + '/'):
+        raw = raw.replace(b'engine/windows/', b'scripts/windows/engine/').replace(b'"engine/windows"', b'"scripts/windows/engine"').replace(b'engine/core/', b'engine/ardiacore/')
     return normalized_declarations(raw, origin), origin, first
 
 
@@ -572,16 +583,20 @@ def tracked_under(tree, roots):
 
 class WinPlan:
     def __init__(self, tree, rev='the tree', complete=True):
-        tree.load((WIN_ROOT,))
-        if not any(under(path, WIN_ROOT) for path in tree.files()):
+        root = WIN_ROOT
+        if isinstance(tree, GitTree) and not any(under(path, root) for path in tree.files()):
+            root = OLD_WIN_ROOT
+        tree.load((root,))
+        if not any(under(path, root) for path in tree.files()):
             raise Problem(f'{rev} has no {WIN_ROOT}')
-        data, origin, first = win_declarations(tree, rev)
+        declarations = f'{root}/key-inputs.json'
+        data, origin, first = win_declarations(tree, rev, declarations)
         self.trees = tuple(data['trees'])
-        self.test_paths = test_paths(tree)
+        self.test_paths = tuple(pattern.replace(WIN_ROOT + '/', root + '/') for pattern in test_paths(tree))
         self.series = (data['series'], data['series_win'])
         tree.load(sorted({*data['trees'], *data['files'], *data['resource_lists'], *self.series, data['win_patches']}))
         modes = tree.entries if isinstance(tree.entries, dict) else {}
-        linked = [path for path in (WIN_DECLARATIONS, *self.series, *data['resource_lists']) if modes.get(path, ('',))[0] == '120000']
+        linked = [path for path in (declarations, *self.series, *data['resource_lists']) if modes.get(path, ('',))[0] == '120000']
         if linked:
             raise Problem(f'{rev}: {", ".join(linked)} {"is a symlink" if len(linked) == 1 else "are symlinks"}; the key reads '
                           'these as text and would hash the link, not the list the build reads')
@@ -593,7 +608,10 @@ class WinPlan:
         legacy = 'mac' in data['series_tags']
         skips = skip_names(series_win) if legacy else set()
         takes = take_names(series_win) if legacy else set()
-        shared = [name for name in chromium_names(text_of(tree, data['series']), f'{rev}:{data["series"]}', data['series_tags'], takes,
+        series_text = text_of(tree, data['series'])
+        if root == OLD_WIN_ROOT and series_text:
+            series_text = series_text.replace('engine/ardiacore-desktop', 'engine/desktop')
+        shared = [name for name in chromium_names(series_text, f'{rev}:{data["series"]}', data['series_tags'], takes,
                                                   strict=not legacy)
                   if name not in skips]
         own = chromium_names(series_win, f'{rev}:{data["series_win"]}', data['series_tags'], strict=not legacy)
@@ -622,7 +640,7 @@ class WinPlan:
         missing = sorted(path for path in self.listed if path not in tree.entries)
         if missing and complete:
             if first:
-                raise Problem(f'{rev} predates {WIN_DECLARATIONS}; the first Windows plan ({WIN_DECLARATIONS_V1}) keys commits '
+                raise Problem(f'{rev} predates {declarations}; the first Windows plan ({WIN_DECLARATIONS_V1}) keys commits '
                               f'from {WIN_FIRST[:9]} on, and {rev} lacks {", ".join(missing)}')
             raise Problem(f'the Windows build reads {", ".join(missing)}, which is not there')
 
