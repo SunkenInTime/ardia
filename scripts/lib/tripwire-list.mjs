@@ -7,7 +7,7 @@ const plumbing = [
   /^(clone3?|start_thread|_start|__libc_start\w*)$/,
 ];
 const moduleOnly = /\+0x[0-9a-f]+$/;
-const ours = /(^|[<& ])(ardia_\w+|gpui\w*)(\[[0-9a-f]+\])?::/;
+const ours = /(^|[<& ])(ardia_\w+|gpui\w*|app|ui|engine|engine_ipc|theme|state|telemetry|profile|platform|storage|fs|sync|sync_core|sync_merge|sync_protocol|shell|webkit|flight_recorder|import_readers|import_core|shell_migration|browsing|omnibox|crypto|update_core|units|motion|content_rules)(\[[0-9a-f]+\])?::/;
 
 const isPlumbing = (name) => plumbing.some((pattern) => pattern.test(name));
 const compilerMade = /( \[clone [^\]]*\]|\.llvm\.\d+|\.[0-9a-f]{32}|\.cfi)+/g;
@@ -33,7 +33,7 @@ export function siteOf(stack) {
   const own = known.map(({ name }) => name).filter((name) => ours.test(name) && !isPlumbing(name));
   const first = known.find((frame) => !isPlumbing(frame.name) && (frame.module || !moduleOnly.test(frame.name))) ?? known[0] ?? stack[0];
   const nearest = own[0] ?? (first ? outsideName(first) : "?");
-  const app = own.find((name) => /^<?ardia_/.test(name) && !loop.test(name) && !generic.test(name));
+  const app = own.find((name) => !/^<?gpui/.test(name) && !loop.test(name) && !generic.test(name));
   return app && steady(app) !== steady(nearest) ? `${steady(nearest)} < ${steady(app)}` : steady(nearest);
 }
 
@@ -48,14 +48,14 @@ const driverLocks = new Set([
 
 const leftOut = [
   { kind: "lock", in: /./, why: "a lock is noted only when another thread happened to hold it" },
-  { kind: "file", in: /^ardia_profile::platform::freeze::platform::(reading$|head::<.*::reading::\{closure#\d+\}>$)/, why: "the freeze watcher reads /proc/stat only after a turn that was slow" },
+  { kind: "file", in: /^profile::platform::freeze::platform::(reading$|head::<.*::reading::\{closure#\d+\}>$)/, why: "the freeze watcher reads /proc/stat only after a turn that was slow" },
   { kind: "sleep", in: /^ardiacore::linux_hand_off::GuardProfile\(/, why: "a second launch retries only while the first one hasn't answered yet" },
   { kind: "file", in: /./, on: /^\/memfd:/, why: "a file that exists only in memory never waits for a disk" },
   { kind: "file", in: /./, on: /^\/sys\/(dev\/char|class\/drm|devices\/system\/cpu)\//, why: "which processor and graphics card files are read depends on the machine, and they never wait for a disk" },
   { kind: "file", in: /./, on: /\/mesa_shader_cache(_db)?\//, why: "the graphics driver reads its shader cache on whichever thread builds a pipeline first" },
   ...["condition", "semaphore", "join"].map((kind) => ({ kind, in: /^lib(vulkan_\w+|gallium)\.so$/, why: "the graphics driver waits for its own threads" })),
   { kind: "condition", within: "libvulkan_lvp.so", at: driverLocks, why: "the software graphics driver locks itself while its own threads draw, and we meet that lock only by chance" },
-  { kind: "poll", in: /X11NativeViews>::(view_destroyed$|parent_of < ardia_ui::window::native_views::release$)/, why: "the engine destroys a closed page's window either before or after we let go of it" },
+  { kind: "poll", in: /X11NativeViews>::(view_destroyed$|parent_of < ui::window::native_views::release$)/, why: "the engine destroys a closed page's window either before or after we let go of it" },
   { kind: "pipe", in: /^base::MessagePumpGlib::ScheduleWork\(\)$/, why: "the message loop wakes itself only when it isn't awake already" },
 ];
 

@@ -1,0 +1,200 @@
+name: CI
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+      - converted_to_draft
+      - labeled
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land') && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci' || github.event.label.name == 'land'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      issues: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.vouch.outputs.run }}
+      macos: ${{ steps.plan.outputs.macos }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+      mobile: ${{ steps.plan.outputs.mobile }}
+      ios: ${{ steps.plan.outputs.ios }}
+      android: ${{ steps.plan.outputs.android }}
+      arm64: ${{ steps.plan.outputs.arm64 }}
+      web: ${{ steps.plan.outputs.web }}
+      rust: ${{ steps.plan.outputs.rust }}
+      cli: ${{ steps.plan.outputs.cli }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github
+      - id: vouch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          retries: 3
+          script: |
+            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
+            await vouch.gate({ github, context, core });
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+        if: steps.vouch.outputs.run == 'true'
+      - name: Classify changed paths
+        if: steps.vouch.outputs.run == 'true'
+        id: plan
+        run: node scripts/ci/plan.mjs
+      - name: Check that tracked parity gaps point to open issues
+        if: steps.vouch.outputs.run == 'true' && github.event_name == 'pull_request'
+        timeout-minutes: 22
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TABLES_CHANGED: ${{ steps.plan.outputs.parity }}
+        run: node scripts/parity-open-issues.mjs
+
+  checks:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    name: checks${{ github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'land') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && ' (draft)' || '' }}
+    runs-on: ${{ needs.gate.outputs.rust == 'true' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: needs.gate.outputs.rust == 'true'
+        uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+      - uses: ./.github/actions/checks
+        with:
+          rust: ${{ needs.gate.outputs.rust }}
+          windows: ${{ needs.gate.outputs.windows }}
+      - uses: ./.github/actions/rust-cache-save
+        if: needs.gate.outputs.rust == 'true' && github.event_name == 'push'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  macos:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.macos == 'true'
+    uses: ./.github/workflows/_os-macos.yml
+    with:
+      mode: ci
+      arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
+
+  linux:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.linux == 'true'
+    uses: ./.github/workflows/_os-linux.yml
+    with:
+      mode: ci
+      arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
+
+  windows:
+    permissions:
+      actions: read
+      contents: read
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.windows == 'true'
+    uses: ./.github/workflows/_os-windows.yml
+    with:
+      mode: ci
+      arm64: ${{ needs.gate.outputs.arm64 == 'true' }}
+
+  mobile:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.mobile == 'true'
+    uses: ./.github/workflows/_mobile.yml
+    with:
+      ios: ${{ needs.gate.outputs.ios == 'true' }}
+      android: ${{ needs.gate.outputs.android == 'true' }}
+
+  web:
+    needs: gate
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - site
+          - docs
+          - dashboard
+          - bot
+          - vault
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.web == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - env:
+          APP: ${{ matrix.app }}
+        run: |-
+          cd "apps/$APP"
+          if [[ -f package-lock.json ]]; then
+            npm ci
+            npm run --if-present check
+            npm run --if-present typecheck
+            npm run --if-present test
+            npm run --if-present build
+          else
+            install_args=(--frozen-lockfile)
+            if [[ ! -f pnpm-workspace.yaml ]]; then
+              install_args+=(--ignore-workspace)
+            fi
+            pnpm install "${install_args[@]}"
+            pnpm --if-present check
+            pnpm --if-present typecheck
+            pnpm --if-present test
+            pnpm --if-present build
+          fi
+
+  cli:
+    needs: gate
+    if: needs.gate.outputs.run == 'true' && needs.gate.outputs.cli == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cli

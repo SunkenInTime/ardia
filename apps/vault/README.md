@@ -1,6 +1,6 @@
 # Cloud Vault service
 
-The zero-knowledge sync server behind the [Cloud Vault plugin](../../extras/plugins/cloud-vault/README.md):
+The zero-knowledge sync server behind the [Cloud Vault plugin](../../plugins/cloud-vault/README.md):
 Elysia routes, Better Auth sessions and PostgreSQL. It stores only ciphertext; the design is in
 [`spec/cloud-vault.md`](../../spec/cloud-vault.md).
 
@@ -53,7 +53,7 @@ address is verified, so nobody can claim a vault for an email they don't own. Th
 characters), so any SMTP relay or mail API with an HTTPS endpoint works. Verification on without a webhook
 refuses to start.
 
-Then install the plugin (copy `extras/plugins/cloud-vault` to `~/.config/ardia/plugins/cloud-vault`), turn it
+Then install the plugin (copy `plugins/cloud-vault` to `~/.config/ardia/plugins/cloud-vault`), turn it
 on, and enter `http://localhost:3000` as the server on its sign-in screen. Only loopback addresses may use http.
 
 ## Test

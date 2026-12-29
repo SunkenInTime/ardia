@@ -14,11 +14,10 @@ import { REPOSITORY } from "./repository.js";
 import { recordReleaseStatusRefresh, recordReleaseStatusUpdate } from "./telemetry.js";
 
 const RELEASE_NOTES = "https://ardia.dev/release-notes";
-const WORKFLOWS = ["release.yml", "ios-release.yml", "android-release.yml"] as const;
+const WORKFLOWS = ["release.yml", "release-mobile.yml"] as const;
 const PUBLIC_VERSION = /^v?(\d{1,3}\.\d{1,3}\.\d{1,4}(?:-nightly\.\d{1,4})?)$/;
 const QUEUED_STATUSES = new Set(["queued", "requested", "pending", "waiting"]);
 const NO_JOBS_YET_STATUSES = new Set(["queued", "requested", "pending"]);
-const APP_SUFFIX = / ?\(native\)$/;
 const RUN_MARKER_PATTERN = /^Ref ([A-Za-z0-9_-]{12})$/;
 const ANON_MS_PER_REQUEST = 75_000;
 const LIST_PAGE_SIZE = 30;
@@ -39,61 +38,60 @@ export interface ReleaseKind {
   stages: readonly Stage[];
 }
 
+const matrix = (job: string, shards = [""]) => ["arm64", "x64"].flatMap((cpu) =>
+  shards.map((shard) => [`${job} (${shard ? `${cpu}, ${shard}` : cpu})`] as const));
+const testFlight: readonly Stage[] = [
+  ["Preflight", ["release", "Build number and certificate snapshot"]],
+  ["Build, Sign & Upload", ["release", "Archive, sign, export"], ["upload"]],
+  ["Verification", ["wait-upload"]],
+];
+const appStore: readonly Stage[] = [
+  ["Preflight", ["app-store", "Preflight"]],
+  ["Submission", ["app-store", "Submit for App Review"]],
+];
+const android: readonly Stage[] = [
+  ["Preflight", ["android", "Commit, version and tag (above every published android-v tag)"]],
+  ["Build", ["android", "Build the native release artifact (unsigned)"]],
+  ["Signing", ["android", "Sign with the release key"]],
+  ["Verification", ["android", "Check the signed artifact"]],
+];
+const draft: Stage = ["Prepare Draft", ["android", "Attach to a draft prerelease (never published here)"]];
+const play: Stage = ["Prepare Bundle", ["android", "Report manual Google Play Console upload requirement"]];
+
+function mobile(marker: string, title: string, success: string, stages: readonly Stage[]): ReleaseKind {
+  return { workflow: "release-mobile.yml", marker, title, success, stages };
+}
+
 export const RELEASE_KINDS: readonly ReleaseKind[] = [
   {
     workflow: "release.yml",
-    marker: "Publish macOS release",
-    title: "macOS Release",
+    marker: "Release",
+    title: "Desktop Release",
     success: "Release live",
     stages: [
-      ["Preflight", ["preflight"]],
-      ["Build & Checks", ["build"], ["checks"], ["checks-macos"]],
-      ["Sign & Notarize", ["sign-package"]],
-      ["Verification", ["gpui-invariants"], ["gpui-smoke"], ["gpui-update-smoke"]],
+      ["Checks", ["generalized-tests"]],
+      ["Build", ...matrix("macos / build"), ...matrix("linux / build"), ...matrix("windows / build")],
+      ["Sign & Package", ...matrix("macos / sign"), ...matrix("linux / package"), ...matrix("linux / sign"), ["windows / package"], ["windows / sign"]],
+      ["Verification", ...matrix("macos / test"), ...matrix("linux / test"), ...matrix("windows / test", ["1,6,7", "2", "5", "3,4"]), ["perf-gate"]],
       ["Publish", ["publish"]],
     ],
   },
-  {
-    workflow: "ios-release.yml",
-    marker: "Upload iOS TestFlight build",
-    title: "iOS TestFlight Release",
-    success: "TestFlight build ready",
-    stages: [
-      ["Preflight", ["release", "Build number and certificate snapshot"]],
-      ["Build, Sign & Upload", ["release", "Archive, sign, export"], ["upload"]],
-      ["Verification", ["wait-upload"]],
-    ],
-  },
-  {
-    workflow: "ios-release.yml",
-    marker: "Submit iOS App Store release",
-    title: "iOS App Store Release",
-    success: "Submitted for review",
-    stages: [
-      ["Preflight", ["app-store", "Preflight"]],
-      ["Submission", ["app-store", "Submit for App Review"]],
-    ],
-  },
-  {
-    workflow: "ios-release.yml",
-    marker: "Submit iOS TestFlight build for beta review",
-    title: "iOS TestFlight Beta",
-    success: "Submitted for beta review",
-    stages: [["Submission", ["public-link", "Public test link"]]],
-  },
-  {
-    workflow: "android-release.yml",
-    marker: "Prepare Android GitHub APK draft",
-    title: "Android Release",
-    success: "Draft ready",
-    stages: [
-      ["Preflight", ["release", "Commit, version and tag (above every published android-v tag)"]],
-      ["Build", ["release", "Build the native release artifact (unsigned)"]],
-      ["Signing", ["release", "Sign with the release key"]],
-      ["Verification", ["release", "Check the signed artifact"]],
-      ["Prepare Draft", ["release", "Attach to a draft prerelease (never published here)"]],
-    ],
-  },
+  ...["Mobile beta release (ios)", "Mobile stable release (ios)", "iOS upload"].map((marker) =>
+    mobile(marker, "iOS TestFlight Release", "TestFlight build ready", testFlight)),
+  ...["Mobile stable release (ios, app-store)", "iOS app-store"].map((marker) =>
+    mobile(marker, "iOS App Store Release", "Submitted for review", appStore)),
+  mobile("iOS public-link", "iOS TestFlight Beta", "Submitted for beta review", [["Submission", ["public-link", "Public test link"]]]),
+  mobile("Mobile beta release (android)", "Android Release", "Draft ready", [...android, draft]),
+  mobile("Mobile stable release (android)", "Android Play Release", "Bundle ready for manual upload", [...android, play]),
+  mobile("Mobile beta release (both)", "Mobile Beta Release", "TestFlight build and Android draft ready", [
+    ["TestFlight", ["release"], ["upload"], ["wait-upload"]], ["Android draft", ["android"]],
+  ]),
+  mobile("Mobile stable release (both)", "Mobile Release", "TestFlight build and Play bundle ready", [
+    ["TestFlight", ["release"], ["upload"], ["wait-upload"]], ["Android bundle", ["android"]],
+  ]),
+  mobile("Mobile stable release (both, app-store)", "Mobile Release", "Submitted for App Review and Play bundle ready", [
+    ["App Review", ["app-store"]], ["Android bundle", ["android"]],
+  ]),
 ];
 
 const workflowRun = z.object({
@@ -129,11 +127,12 @@ interface MatchedRelease {
 
 export function matchRelease(workflow: Workflow, run: Run): MatchedRelease | undefined {
   if (run.event !== "workflow_dispatch") return;
-  const title = run.display_title.trim().replace(APP_SUFFIX, "");
+  const title = run.display_title.trim();
+  if (title.endsWith("(dry run)")) return;
   for (const kind of RELEASE_KINDS) {
     if (kind.workflow !== workflow) continue;
     if (title === kind.marker) return { kind };
-    if (title.startsWith(`${kind.marker} `)) {
+    if (workflow === "release.yml" && title.startsWith(`${kind.marker} `)) {
       const matched = PUBLIC_VERSION.exec(title.slice(kind.marker.length + 1).trim());
       return { kind, version: matched?.[1] };
     }
@@ -160,7 +159,8 @@ function extractRunMarker(embed: ReleaseMessage["embeds"][number]): string | und
 
 function stageState(stage: Stage, jobs: Jobs): "done" | "active" | "waiting" {
   const [, ...checks] = stage;
-  const states = checks.map(([jobName, stepName]) => {
+  const skipPerf = jobs.some((job) => job.name === "perf-gate" && job.conclusion === "skipped");
+  const states = checks.filter(([name]) => !skipPerf || name !== "perf-gate").map(([jobName, stepName]) => {
     const job = jobs.find(({ name }) => name === jobName);
     return stepName ? job?.steps?.find(({ name }) => name === stepName) : job;
   });
@@ -172,7 +172,11 @@ function stageState(stage: Stage, jobs: Jobs): "done" | "active" | "waiting" {
 }
 
 function isSkipped([, ...checks]: Stage, jobs: Jobs): boolean {
-  return checks.every(([jobName]) => jobs.find(({ name }) => name === jobName)?.conclusion === "skipped");
+  return checks.every(([jobName]) => {
+    const parent = jobName.split(" / ")[0];
+    const job = jobs.find(({ name }) => name === jobName) ?? jobs.find(({ name }) => name === parent);
+    return job?.conclusion === "skipped";
+  });
 }
 
 export function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: string; state: "done" | "active" | "waiting" }> {

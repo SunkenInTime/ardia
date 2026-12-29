@@ -7,10 +7,6 @@
       "issue": 12460,
       "reason": "Desktop capture source approval is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.askBeforeTerminating": {
-      "status": "macOS-only",
-      "reason": "macOS NSApplicationDelegate::applicationShouldTerminate hook; desktop hosts run quit confirmation via app.quit"
-    },
     "engine.closeCastDialog": {
       "status": "tracked",
       "issue": 13141,
@@ -144,12 +140,12 @@
     "service.ac_tab_diagnostics": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.diagnostics falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.diagnostics falls back to DevTools"
     },
     "service.ac_tab_input": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.input falls back to DevTools"
     },
     "tab.askBeforeLeaving": {
       "status": "tracked",
@@ -184,6 +180,11 @@
       "status": "tracked",
       "issue": 5077,
       "reason": "Docked DevTools split layout query op is not wired in DispatchDesktopTabOp"
+    },
+    "tab.endSilentPage": {
+      "status": "tracked",
+      "issue": 6739,
+      "reason": "The host cannot verify a pending askBeforeLeaving question until it supports that operation"
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
@@ -290,8 +291,9 @@
       "reason": "Quit confirmation answer op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.askBeforeTerminating": {
-      "status": "macOS-only",
-      "reason": "macOS NSApplicationDelegate::applicationShouldTerminate hook; desktop hosts run quit confirmation via app.quit"
+      "status": "tracked",
+      "issue": 18660,
+      "reason": "Asking the app before a quit that Chromium starts is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.closeCastDialog": {
       "status": "tracked",
@@ -486,12 +488,12 @@
     "service.ac_tab_diagnostics": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.diagnostics falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.diagnostics falls back to DevTools"
     },
     "service.ac_tab_input": {
       "status": "tracked",
       "issue": 13519,
-      "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
+      "reason": "The service lives in the Mac's own layer (engine/core), so tabs.input falls back to DevTools"
     },
     "service.ac_web_apps_launch": {
       "status": "tracked",
@@ -531,6 +533,11 @@
       "status": "tracked",
       "issue": 5077,
       "reason": "Docked DevTools split layout query op is not wired in DispatchDesktopTabOp"
+    },
+    "tab.endSilentPage": {
+      "status": "tracked",
+      "issue": 6739,
+      "reason": "The host cannot verify a pending askBeforeLeaving question until it supports that operation"
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",

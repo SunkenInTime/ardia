@@ -845,7 +845,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; label
     const section = link && document.getElementById(link.dataset.section!);
     if (!section) return;
     e.preventDefault();
-    if (location.hash === `#${section.id}`) section.scrollIntoView();
+    if (location.hash === `#${section.id}`) location.replace(location.hash);
     else location.hash = section.id;
   });
   matchMedia("(min-width: 901px)").addEventListener("change", (e) => e.matches && setOpen(false));

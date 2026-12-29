@@ -3,13 +3,13 @@ const crypto = require("node:crypto");
 const LAND = "land";
 const BRANCH = /^engine-tables\/[0-9]+(?:-[0-9]+)?$/;
 const PUBLISHER = "github-actions[bot]";
-const PIN = "scripts/windows/engine/prebuilt.json";
-const PINS_INI = "scripts/windows/engine/helium-pins.ini";
+const PIN = "engine/windows/prebuilt.json";
+const PINS_INI = "engine/windows/helium-pins.ini";
 const TABLES = {
-  "packages/ardiacore/prebuilt-engines.tsv": { platform: "mac-arm64", asset: "ArdiaCore-{k}.tar.xz" },
-  "packages/ardiacore/prebuilt-engines-mac-x64.tsv": { platform: "mac-x64", asset: "ArdiaCore-{k}-mac-x64.tar.xz" },
-  "packages/ardiacore/prebuilt-engines-linux.tsv": { platform: "linux-x64", asset: "ArdiaCore-{k}-linux-x64.tar.xz" },
-  "packages/ardiacore/prebuilt-engines-linux-arm64.tsv": { platform: "linux-arm64", asset: "ArdiaCore-{k}-linux-arm64.tar.xz" },
+  "engine/prebuilt/macos-arm64.tsv": { platform: "mac-arm64", asset: "ArdiaCore-{k}.tar.xz" },
+  "engine/prebuilt/macos-x64.tsv": { platform: "mac-x64", asset: "ArdiaCore-{k}-mac-x64.tar.xz" },
+  "engine/prebuilt/linux-x64.tsv": { platform: "linux-x64", asset: "ArdiaCore-{k}-linux-x64.tar.xz" },
+  "engine/prebuilt/linux-arm64.tsv": { platform: "linux-arm64", asset: "ArdiaCore-{k}-linux-arm64.tar.xz" },
 };
 const WINDOWS = { x64: "ardia-chromium-win-x64.zip", arm64: "ardia-chromium-win-arm64.zip" };
 const ALLOWED = new Set([...Object.keys(TABLES), PIN]);

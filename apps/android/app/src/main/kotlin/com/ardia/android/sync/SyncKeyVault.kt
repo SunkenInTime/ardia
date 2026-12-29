@@ -147,7 +147,12 @@ class SyncKeyVault(private val directory: File, private val alias: String = ALIA
 
     fun delete(deviceId: String): Boolean = !SyncPairing.isDeviceId(deviceId) || DurableFile.remove(file(deviceId))
 
-    private fun file(deviceId: String) = File(directory, "key-$deviceId.sealed")
+    fun deviceIds(): List<String> = directory.list().orEmpty()
+        .filter { it.startsWith(FILE_PREFIX) && it.endsWith(FILE_SUFFIX) }
+        .map { it.removePrefix(FILE_PREFIX).removeSuffix(FILE_SUFFIX) }
+        .filter(SyncPairing::isDeviceId)
+
+    private fun file(deviceId: String) = File(directory, "$FILE_PREFIX$deviceId$FILE_SUFFIX")
 
     private fun aad(deviceId: String) = "ardia-sync-key:v1:$deviceId".toByteArray(Charsets.UTF_8)
 
@@ -170,6 +175,8 @@ class SyncKeyVault(private val directory: File, private val alias: String = ALIA
     companion object {
         const val ALIAS = "Ardia Sync Key"
         const val ENTROPY_BYTES = 32
+        private const val FILE_PREFIX = "key-"
+        private const val FILE_SUFFIX = ".sealed"
         private const val PROVIDER = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val FORMAT: Byte = 1

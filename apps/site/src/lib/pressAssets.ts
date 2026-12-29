@@ -30,7 +30,7 @@ const builders: Record<string, () => Promise<Buffer> | Buffer> = {
   "ardia-app-icon.svg": () =>
     readFileSync(`${siteRoot}/src/assets/app-icon.svg`),
   "ardia-app-icon.png": () =>
-    readFileSync(`${repoRoot}/crates/ardia-app/resources/AppIcon.appiconset/icon_512x512_2x.png`),
+    readFileSync(`${repoRoot}/crates/app/resources/AppIcon.appiconset/icon_512x512_2x.png`),
   "ardia-mark-painted.png": () =>
     sharp(`${siteRoot}/src/assets/ardia-mark.png`).trim({ threshold: 16 }).png({ compressionLevel: 9 }).toBuffer(),
   ...Object.fromEntries(

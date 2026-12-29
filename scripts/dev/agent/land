@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Land a pull request: add the land label, queue GitHub auto-merge where the repository allows it, then read its state
+from the PR board, not GitHub. This repository merges by hand: once the Land gate is green, `gh pr merge <pr> --squash --match-head-commit <head>`.
+
+  scripts/dev/agent/land <pr>                         add the land label (the author's opt-in: only when the PR is done), queue
+                                                  GitHub auto-merge where allowed (squash; it never merges on the spot), print
+                                                  where it stands
+  scripts/dev/agent/land --status <pr> [--json]       where the PR stands, from the board only
+  scripts/dev/agent/land --watch <pr> [--head SHA] [--deadline SECS]
+                                                  wait until the PR lands or needs you (run it with run_in_background)
+  scripts/dev/agent/land --board [--json]             every PR on the board that is stalled, red or green without auto-merge
+
+The board is board.json on the pr-board branch, which the PR shepherd workflow rewrites every 5 minutes from
+GitHub's own state (the Land gate verdict, checks, review threads, conflicts, auto-merge, stalled reasons). It is read
+with `git fetch` into one shared cache per Mac (~/.cache/ardia-board, or LAND_BOARD_CACHE), which costs no REST or
+GraphQL quota; fetches within 60 s of each other reuse the last one. Queuing auto-merge is two GraphQL calls, and when GitHub
+would merge at once instead (before the Land gate is required) it says so and merges nothing. --watch
+asks GitHub only when the PR has left the board (merged or closed), at most every 10 minutes.
+
+A hold is the `hold` label, never a list on a Mac: GitHub won't merge while the Land gate fails, and the gate fails
+while `hold` is on.
+
+Exits: 0 when the PR landed (or is labelled and waiting on its gate, for the plain form), 3 when it needs you (it's
+green and waits for a hand merge, the gate failed, a conflict, an open review thread, a base that isn't main, or a
+stall note), 4 when it was closed without landing, 2
+when the board can't answer (unreachable, or older than 20 minutes), 124 at the deadline.
+"""
+import argparse
+import calendar
+import fcntl
+import hashlib
+import re
+import json
+import os
+import subprocess
+import sys
+import time
+
+REPO = os.environ.get("LAND_REPO", "ardia-browser/ardia")
+CACHE = os.environ.get("LAND_BOARD_CACHE") or os.path.expanduser("~/.cache/ardia-board")
+BOARD_FILE = os.environ.get("LAND_BOARD_FILE")
+BOARD_REMOTE = os.environ.get("LAND_BOARD_REMOTE") or f"https://github.com/{REPO}.git"
+BOARD_BRANCH = "pr-board"
+FETCH_EVERY = float(os.environ.get("LAND_FETCH_EVERY", "60"))
+UNQUEUED_PREFIX = "Not in the merge queue"
+WAITING_PREFIXES = ("Running:", "Draft:", "More than ", "Vouch hasn't labelled", "Conventions hasn't started", "CI hasn't started", "Couldn't check which issue it closes", "Couldn't check whether it changes UI files", "Couldn't check whether it changes UI surfaces", "The Land gate hasn't written this verdict", "CodeRabbit hasn't finished reviewing", "Codex hasn't finished reviewing")
+SIBLING_PREFIX = re.compile(r"^#\d+: ")
+LAND_LABEL = "land"
+ASK_EVERY = float(os.environ.get("LAND_ASK_EVERY", "600"))
+LOCK_WAIT = float(os.environ.get("LAND_LOCK_WAIT", "75"))
+STALE_AFTER = float(os.environ.get("LAND_STALE_AFTER", str(20 * 60)))
+NOW = float(os.environ["LAND_NOW"]) if os.environ.get("LAND_NOW") else None
+EXIT_LANDED, EXIT_BOARD, EXIT_NEEDS_YOU, EXIT_CLOSED, EXIT_DEADLINE = 0, 2, 3, 4, 124
+
+
+class BoardUnavailable(Exception):
+    pass
+
+
+def now():
+    return NOW if NOW is not None else time.time()
+
+
+def git(*args, cwd=None):
+    try:
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise BoardUnavailable(f"git {args[0]} timed out after 60 s")
+
+
+def fetch_board():
+    if BOARD_FILE:
+        try:
+            with open(BOARD_FILE) as handle:
+                return json.load(handle)
+        except (OSError, ValueError) as error:
+            raise BoardUnavailable(f"can't read {BOARD_FILE}: {error}")
+    cache = os.path.join(CACHE, hashlib.sha256(BOARD_REMOTE.encode()).hexdigest()[:16])
+    os.makedirs(cache, exist_ok=True)
+    with open(os.path.join(cache, ".lock"), "w") as lock:
+        waited_until = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= waited_until:
+                    raise BoardUnavailable(f"another fetch of the board held its cache for {int(LOCK_WAIT)} s")
+                time.sleep(0.2)
+        if not os.path.exists(os.path.join(cache, "HEAD")):
+            init = git("init", "--bare", "-q", cache)
+            if init.returncode:
+                raise BoardUnavailable(f"can't make the board cache: {init.stderr.strip()}")
+        stamp = os.path.join(cache, "fetched-at")
+        fresh = os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < FETCH_EVERY
+        if not fresh:
+            fetched = git("fetch", "-q", "--no-tags", "--depth=1", BOARD_REMOTE, f"+refs/heads/{BOARD_BRANCH}:refs/heads/{BOARD_BRANCH}", cwd=cache)
+            if fetched.returncode:
+                raise BoardUnavailable(f"can't fetch the board: {fetched.stderr.strip()[:200]}")
+            with open(stamp, "w"):
+                pass
+        shown = git("show", f"{BOARD_BRANCH}:board.json", cwd=cache)
+    if shown.returncode:
+        raise BoardUnavailable(f"the board has no board.json: {shown.stderr.strip()[:200]}")
+    try:
+        return json.loads(shown.stdout)
+    except ValueError as error:
+        raise BoardUnavailable(f"the board isn't JSON: {error}")
+
+
+def board_time(board):
+    stamp = board.get("generatedAt", "")
+    try:
+        return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return None
+
+
+def board_age(board):
+    written = board_time(board)
+    return float("inf") if written is None else now() - written
+
+
+def checked_board():
+    board = fetch_board()
+    age = board_age(board)
+    if age == float("inf"):
+        raise BoardUnavailable("the board has no readable generatedAt time")
+    if age > STALE_AFTER:
+        raise BoardUnavailable(f"the board is {int(age // 60)} min old; is the PR shepherd workflow running?")
+    return board
+
+
+def find(board, number):
+    for entry in board.get("prs", []):
+        if entry.get("number") == number:
+            return entry
+    return None
+
+
+def queued_since_board(board, labelled_at):
+    written = board_time(board)
+    return labelled_at is not None and written is not None and written < labelled_at
+
+
+def needs_you(entry, board, labelled_at=None):
+    default_branch = board.get("defaultBranch", "main")
+    reasons = []
+    unqueued_is_stale = queued_since_board(board, labelled_at)
+    if entry.get("draft"):
+        reasons.append("it's a draft: mark it ready for review")
+    if entry.get("base") != default_branch:
+        reasons.append(f"based on {entry.get('base')}, not {default_branch}")
+    if entry.get("mergeable") == "CONFLICTING":
+        reasons.append(f"conflicts with {entry.get('base')}")
+    if entry.get("threads"):
+        reasons.append(f"{entry['threads']} unresolved review thread(s)")
+    if entry.get("gate") == "failure":
+        for reason in entry.get("gateReasons") or ["the Land gate failed"]:
+            bare = SIBLING_PREFIX.sub("", reason)
+            if bare.startswith(WAITING_PREFIXES) or (unqueued_is_stale and bare.startswith(UNQUEUED_PREFIX)):
+                continue
+            reasons.append(reason)
+    if entry.get("gate") == "success" and not entry.get("autoMerge") and board.get("autoMergeAllowed") and not reasons and not unqueued_is_stale:
+        reasons.append(f"it's green but auto-merge is off: run scripts/dev/agent/land {entry['number']}")
+    if entry.get("gate") == "success" and not entry.get("autoMerge") and not board.get("autoMergeAllowed") and not reasons:
+        reasons.append(f"it's green: merge it by hand with gh pr merge {entry['number']} --squash --match-head-commit {entry['head']}")
+    for reason in entry.get("stalled") or []:
+        if reason not in reasons and not reason.startswith("Still waiting"):
+            reasons.append(reason)
+    return reasons
+
+
+def describe(entry, board, labelled_at=None):
+    gate = entry.get("gate", "unknown")
+    lines = [f"#{entry['number']} {entry.get('title', '')}".rstrip(), f"  head {entry.get('head', '')[:9]}  gate {gate}  auto-merge {'on' if entry.get('autoMerge') else 'off'}"]
+    for reason in entry.get("gateReasons") or []:
+        lines.append(f"  gate: {reason}")
+    for reason in needs_you(entry, board, labelled_at):
+        if reason not in (entry.get("gateReasons") or []):
+            lines.append(f"  needs you: {reason}")
+    return "\n".join(lines)
+
+
+def pr_state(number):
+    result = subprocess.run(["gh", "pr", "view", str(number), "-R", REPO, "--json", "state,mergeCommit,headRefOid"], capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        raise BoardUnavailable(f"gh pr view failed: {result.stderr.strip()[:200]}")
+    return json.loads(result.stdout)
+
+
+def gh_graphql(query, **variables):
+    args = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for key, value in variables.items():
+        args += ["-F" if isinstance(value, int) else "-f", f"{key}={value}"]
+    return subprocess.run(args, capture_output=True, text=True, timeout=60)
+
+
+def add_land_label(number):
+    result = subprocess.run(["gh", "api", "-X", "POST", f"repos/{REPO}/issues/{number}/labels", "-f", f"labels[]={LAND_LABEL}"], capture_output=True, text=True, timeout=60)
+    if result.returncode == 0:
+        return True, f"labelled {LAND_LABEL}: it's in the merge queue"
+    return False, f"couldn't add the {LAND_LABEL} label: {(result.stdout + result.stderr).strip()[:300]}"
+
+
+def enable_auto_merge(number):
+    owner, name = REPO.split("/", 1)
+    found = gh_graphql("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }", owner=owner, name=name, number=number)
+    try:
+        pull_id = json.loads(found.stdout)["data"]["repository"]["pullRequest"]["id"]
+    except (ValueError, KeyError, TypeError):
+        return False, f"couldn't find the PR: {(found.stdout + found.stderr).strip()[:300]}"
+    result = gh_graphql("mutation($id: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: SQUASH }) { pullRequest { autoMergeRequest { enabledAt } } } }", id=pull_id)
+    text = (result.stdout + result.stderr).strip()
+    try:
+        errors = json.loads(result.stdout).get("errors") or []
+    except ValueError:
+        errors = [{"message": text}]
+    if result.returncode == 0 and not errors:
+        return True, "auto-merge is on: GitHub squashes it once the Land gate is green and its threads are resolved"
+    message = " ".join(error.get("message", "") for error in errors) or text
+    if "clean status" in message.lower():
+        return False, "GitHub could merge it right now, so it won't queue auto-merge: the Land gate isn't required yet (#5613). Nothing was merged; check the board and merge it by hand"
+    if "auto merge is not allowed" in message.lower() or "not enabled" in message.lower():
+        return True, f"this repository merges by hand, not with auto-merge: once the Land gate is green, --watch {number} prints the merge command for the commit it checked"
+    return False, message[:300]
+
+
+def watch(number, head, deadline, labelled_at=None):
+    labelled_at = labelled_at if labelled_at is not None else now()
+    end = time.monotonic() + deadline
+    last = None
+    asked_at = None
+    while True:
+        board = checked_board()
+        entry = find(board, number)
+        if entry is None:
+            if asked_at is None or time.monotonic() - asked_at >= ASK_EVERY:
+                asked_at = time.monotonic()
+                state = pr_state(number)
+                if state.get("state") == "MERGED" and head and not (state.get("headRefOid") or "").startswith(head):
+                    print(f"#{number} landed, but from head {(state.get('headRefOid') or '')[:9]}, not {head[:9]}")
+                    return EXIT_NEEDS_YOU
+                if state.get("state") == "MERGED":
+                    print(f"#{number} landed ({(state.get('mergeCommit') or {}).get('oid', '')[:9]})")
+                    return EXIT_LANDED
+                if state.get("state") == "CLOSED":
+                    print(f"#{number} was closed without landing")
+                    return EXIT_CLOSED
+                print(f"#{number} isn't on the board (open, but quiet for days); waiting")
+        elif head and not entry.get("head", "").startswith(head):
+            if last != "head":
+                print(f"#{number}: the board still shows head {entry.get('head', '')[:9]}, waiting for {head[:9]}")
+            last = "head"
+        else:
+            reasons = needs_you(entry, board, labelled_at)
+            if reasons:
+                print(describe(entry, board, labelled_at))
+                return EXIT_NEEDS_YOU
+            summary = describe(entry, board, labelled_at)
+            if summary != last:
+                print(summary, flush=True)
+            last = summary
+        if time.monotonic() + FETCH_EVERY > end:
+            print(f"#{number}: still waiting at the deadline")
+            return EXIT_DEADLINE
+        time.sleep(FETCH_EVERY)
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="scripts/dev/agent/land", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=True)
+    parser.add_argument("pr", nargs="?", type=int)
+    parser.add_argument("--status", action="store_true")
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--board", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--head")
+    parser.add_argument("--deadline", type=float, default=540)
+    args = parser.parse_args(argv)
+    try:
+        if args.board:
+            board = checked_board()
+            picked = [entry for entry in board.get("prs", []) if needs_you(entry, board) or (entry.get("gate") == "success" and not entry.get("autoMerge"))]
+            if args.json:
+                print(json.dumps(picked, indent=1))
+            else:
+                for entry in picked:
+                    print(describe(entry, board))
+            return 0
+        if args.pr is None:
+            parser.error("name a pull request number")
+        if args.watch:
+            return watch(args.pr, args.head, args.deadline)
+        ok = True
+        labelled_at = None
+        if not args.status:
+            labelled, message = add_land_label(args.pr)
+            print(f"#{args.pr}: {message}")
+            if not labelled:
+                return EXIT_NEEDS_YOU
+            labelled_at = now()
+            ok, message = enable_auto_merge(args.pr)
+            print(f"#{args.pr}: {message}")
+        board = checked_board()
+        entry = find(board, args.pr)
+        if entry is None:
+            print(f"#{args.pr} isn't on the board yet (the shepherd writes it every 5 minutes)")
+            return 0 if ok else EXIT_NEEDS_YOU
+        if args.json:
+            print(json.dumps(entry, indent=1))
+        else:
+            print(describe(entry, board, labelled_at))
+        if needs_you(entry, board, labelled_at) or not ok:
+            return EXIT_NEEDS_YOU
+        return 0
+    except (BoardUnavailable, subprocess.TimeoutExpired) as error:
+        print(f"land: {error}", file=sys.stderr)
+        return EXIT_BOARD
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

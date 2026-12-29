@@ -1,0 +1,30 @@
+id: parked-total-in-test
+valid:
+  - "fn t() { let parked = app.parked_from_here(); act(); assert_eq!(parked.waiting(), 1); }"
+  - "fn t() { loop { if app.pump().rounds == 0 && app.poll_parked() == 0 { break; } } }"
+  - "fn t() { while 0 < app.poll_parked() { app.pump(); } }"
+  - "fn t() { app.poll_parked(); assert_eq!(app.queued_jobs(), 1); }"
+  - "fn t() { assert!(poll_until(|| { app.poll_parked(); done() }), \"never\"); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == 0), \"never\"); }"
+  - "fn t() { assert!(poll_until(|| world.app.poll_parked() == 0)); }"
+  - 'fn t() { assert!(poll_until(|| h.app().poll_parked() == 0), "the \"last\" one"); }'
+  - "fn t() { assert!(\n    poll_until(|| app.poll_parked() == 0),\n    \"it, too, ends\",\n); }"
+invalid:
+  - 'fn t() { assert!(poll_until(|| app.poll_parked() == 0), "a \"b\": {}", other.poll_parked() == expected); }'
+  - "fn t() { assert!(ready || app.poll_parked() == 0); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == 0) && other.poll_parked() == expected); }"
+  - "fn t() { assert!(other.poll_parked() == expected && poll_until(|| app.poll_parked() == 0)); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == 0), \"left: {}\", other.poll_parked() == expected); }"
+  - "fn t() { assert!(poll_until(|| ready || app.poll_parked() == 0)); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == 0) || app.poll_parked() == 1); }"
+  - "fn t() { assert_eq!(poll_until(|| app.poll_parked() == 0), other.poll_parked() == expected); }"
+  - "fn t() { assert!(poll_until(|| app.poll_parked() == others)); }"
+  - "fn t() { act(); assert!(app.poll_parked() == 0); }"
+  - "fn t() { let others = app.poll_parked(); act(); }"
+  - "fn t() { act(); assert_eq!(world.app.poll_parked(), 1); }"
+  - "fn t() { act(); assert!(app.poll_parked() <= others, \"nothing is left\"); }"
+  - "fn t() { while world.app.poll_parked() >= parked { world.pump(); } }"
+  - "fn t() { while parked <= world.app.poll_parked() { world.pump(); } }"
+  - "fn t() { while app.poll_parked() == 1 { app.pump(); } }"
+  - "fn t() { assert_eq!(app.poll_parked(), 1); let parked = app.parked_from_here(); }"
+  - "fn t() { let parked = app.parked_from_here(); act(); assert_eq!(other.poll_parked(), 1); }"

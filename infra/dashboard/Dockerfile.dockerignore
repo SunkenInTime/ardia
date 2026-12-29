@@ -1,7 +1,7 @@
 *
 !apps/dashboard
 !apps/site/src/data/telemetry.ts
-!packages/core/src/anonymousIdentity.ts
+!spec/data/anonymousIdentity.ts
 apps/dashboard/node_modules
 apps/dashboard/bundle
 apps/dashboard/dist

@@ -1,0 +1,37 @@
+id: outside-drop-without-an-answer
+valid:
+  - |
+    fn row(c: &Chrome) -> impl IntoElement {
+        div()
+            .on_dropped_links(drag::sidebar_link_drop(c))
+            .on_dropped_files(move |paths, window, cx| open(paths, window, cx))
+    }
+  - |
+    fn row(drops: DropContext) -> impl IntoElement {
+        div().on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
+    }
+  - |
+    fn bar() -> impl IntoElement {
+        div().on_drop::<BarDrag>(move |drag, _, cx| drop_bookmark(drag, cx))
+    }
+invalid:
+  - |
+    fn row(c: &Chrome) -> impl IntoElement {
+        div().on_drop(drag::sidebar_link_drop(c))
+    }
+  - |
+    fn row(c: &Chrome) -> impl IntoElement {
+        div().on_drop(drag::files_drop(c, || None))
+    }
+  - |
+    fn bar() -> impl IntoElement {
+        div().on_drop::<gpui::ExternalItems>(move |items, _, cx| drop_links(items, cx))
+    }
+  - |
+    fn step(emit: Emit) -> impl IntoElement {
+        div().on_drop(move |paths: &gpui::ExternalPaths, window, cx| emit.send(paths, window, cx))
+    }
+  - |
+    fn field(cx: &mut Context<Self>) -> impl IntoElement {
+        div().on_drop(cx.listener(Self::on_drop_items))
+    }
