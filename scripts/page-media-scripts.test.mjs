@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../packages/ardiacore/tests/headless-dom.mjs";
+import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../engine/tests/headless-dom.mjs";
 import { CHROMIUM, CHROMIUM_MISSING } from "./lib/test-chromium.mjs";
 
-const SCRIPTS = "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/";
-const ANDROID = "packages/phone/android/src/main/java/com/ardia/browser/";
+const SCRIPTS = "mobile/shared/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/";
+const ANDROID = "mobile/shared/android/src/main/java/com/ardia/browser/";
 const read = (path) => readFileSync(fileURLToPath(new URL(`../${path}`, import.meta.url)), "utf8");
 const constant = (path, name) =>
   new RegExp(`const val ${name} = (.+)`).exec(read(ANDROID + path))[1].split(" + ").map((part) => (/^[A-Z]/.test(part) ? constant(path, part) : part.replace(/^"|"$/g, ""))).join("");

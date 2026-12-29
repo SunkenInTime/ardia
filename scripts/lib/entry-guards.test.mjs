@@ -9,43 +9,40 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const GUARDED = [
-  "scripts/benchmarks/desktop/seed.mjs",
+  "scripts/perf/desktop/seed.mjs",
   "apps/android/scripts/android-version.ts",
-  "engine/ardiacore-linux/tests/sync_reference.mjs",
+  "engine/linux/tests/sync_reference.mjs",
   "scripts/lib/release-note.mjs",
-  "scripts/benchmarks/desktop/gate-verdict.mjs",
-  "scripts/benchmarks/desktop/bench-sweep.mjs",
-  "scripts/benchmarks/desktop/speedometer.mjs",
-  "scripts/benchmarks/desktop/pgo-train.mjs",
+  "scripts/perf/desktop/gate-verdict.mjs",
+  "scripts/perf/desktop/bench-sweep.mjs",
+  "scripts/perf/desktop/speedometer.mjs",
+  "scripts/perf/desktop/pgo-train.mjs",
   "scripts/release/preflight.mjs",
   "scripts/release/artifact-entry-fetch.mjs",
-  "scripts/lint-pipefail-readers.mjs",
-  "scripts/engine/upstream-pins.mjs",
-  "scripts/gpui-ux-invariants.mjs",
-  "scripts/linux/smoke.mjs",
-  "scripts/linux/smoke-gpui.mjs",
-  "scripts/ubo/seed.mjs",
-  "scripts/linux/sign-update.mjs",
-  "scripts/windows/sign-update.mjs",
-  "scripts/ci/windows-reuse.mjs",
-  "scripts/ci/linux-reuse.mjs",
-  "scripts/ci/rust-reuse.mjs",
+  "tools/checks/lint-pipefail-readers.mjs",
+  "engine/scripts/upstream-pins.mjs",
+  "tools/checks/ux-invariants.mjs",
+  "scripts/build/linux/smoke-webui.mjs",
+  "scripts/build/linux/smoke.mjs",
+  "scripts/build/ubo/seed.mjs",
+  "scripts/build/linux/sign-update.mjs",
+  "scripts/build/windows/sign-update.mjs",
+  "scripts/ci/plan.mjs",
   "scripts/ci/parity-tests.mjs",
   "scripts/ci/promises.mjs",
   "scripts/ci/cache-trust.mjs",
   "scripts/ci/prune-caches.mjs",
   "scripts/ci/linux-fixture-scope.mjs",
-  "scripts/ci/gpui-reuse.mjs",
   "scripts/ci/matrix-reuse.mjs",
   "scripts/lib/worktree-deps.mjs",
-  "scripts/linux/drm-check.mjs",
-  "scripts/verify-packaged-features.mjs",
+  "scripts/build/linux/drm-check.mjs",
+  "scripts/dev/verify-packaged-features.mjs",
 ];
 
 const ARGV1 = String.raw`process\.argv\s*\[\s*1\s*\]`;
 const EXISTS = new RegExp(String.raw`\bexistsSync\(\s*${ARGV1}\s*\)`);
 const RESOLVES = new RegExp(String.raw`\brealpathSync\(\s*${ARGV1}\s*\)`);
-const OPTIONAL_PACKAGES = new Set(["@ardia/core", "yaml"]);
+const OPTIONAL_PACKAGES = new Set(["yaml"]);
 
 function guardProblems(text) {
   const problems = [];
@@ -100,12 +97,12 @@ test("no script compares argv[1] with its own module without resolving symlinks,
 test("a script run through a symlinked path still runs its main", () => {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "entry-guards-"));
   try {
-    for (const file of ["scripts/benchmarks/desktop/gate-verdict.mjs", "scripts/benchmarks/desktop/bench-sweep.mjs"]) {
+    for (const file of ["scripts/perf/desktop/gate-verdict.mjs", "scripts/perf/desktop/bench-sweep.mjs"]) {
       const link = join(dir, basename(file));
       symlinkSync(join(root, file), link);
       const run = spawnSync(process.execPath, [link], { encoding: "utf8", input: "", timeout: 30_000 });
       assert.notEqual(run.status, 0, `${file} exited 0 through ${link}: its main never ran`);
-      assert.match(run.stdout + run.stderr, new RegExp(`node scripts/benchmarks/desktop/${basename(file).replace(".", "\\.")}`), file);
+      assert.match(run.stdout + run.stderr, new RegExp(`node scripts/perf/desktop/${basename(file).replace(".", "\\.")}`), file);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -17,7 +17,7 @@ Pull requests build only Linux x64, Windows x64 and macOS arm64 (`plan.py`'s `PR
 arm64 and macOS x64 build and publish on main.
 
 Each platform's **generation** is the Chromium version plus a digest of everything its seed reads that a build doesn't
-sync again (`scripts/engine/ci/plan.py --generation-only --only <platform>`): both `helium-pins.ini` files, step 1, step
+sync again (`engine/scripts/ci/plan.py --generation-only --only <platform>`): both `helium-pins.ini` files, step 1, step
 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any of
 them starts a new, cold tree for the platforms it touches: a pull request leaves those platforms out with a notice
 (build them locally), and main fails on them with "reseed it" until **Engine seed** has run for each. An unused
@@ -125,19 +125,19 @@ Releases never build an engine: they fetch the prebuilt the engine table pins fo
 (Engine CI's `main-tree` and `main-mac` in the `engine-publish` environment, or `scripts/publish-engine.sh` from
 `origin/main`), and only main adds table rows. Pull request engines live in the private `ardia-browser/engines` repo
 as `ci-pr-<n>-<run>` and never reach the tables. The release's "The engine is release-eligible" step
-(`scripts/engine/ci/release-eligible.sh`) refuses an adopted engine, a `ci-*` version, and an engine whose recorded
+(`engine/scripts/ci/release-eligible.sh`) refuses an adopted engine, a `ci-*` version, and an engine whose recorded
 release isn't its table row. The full design, including the weekly clean-rebuild comparison, is #5081.
 
 ## Contributors
 
 ```
 gh auth login                                        # once; accept the invitation to ardia-browser/engines
-scripts/engine/fetch-ci-engine.sh --pr 1234          # this machine's platform, into ~/.cache/ardia/ci-engines
-scripts/engine/fetch-ci-engine.sh --pr 1234 --install   # macOS, with the PR checked out: the next app build uses it
-scripts/engine/fetch-ci-engine.sh --run 50472769997  # a branch dispatch's engine-dev-<platform> artifact (3 days)
+engine/scripts/fetch-ci-engine.sh --pr 1234          # this machine's platform, into ~/.cache/ardia/ci-engines
+engine/scripts/fetch-ci-engine.sh --pr 1234 --install   # macOS, with the PR checked out: the next app build uses it
+engine/scripts/fetch-ci-engine.sh --run 50472769997  # a branch dispatch's engine-dev-<platform> artifact (3 days)
 ```
 
-No token goes anywhere but GitHub. `--install` calls `packages/ardiacore/scripts/fetch-engine.sh --adopt`, which
+No token goes anywhere but GitHub. `--install` calls `engine/scripts/fetch-engine.sh --adopt`, which
 records the engine as `match=exact` with `version=ci-pr-<n>-<run>` (`ci-run-<run>-<attempt>` for `--run`) under this
 checkout's macOS engine key.
 
@@ -149,17 +149,17 @@ checkout's macOS engine key.
   cache parts. Run it after a Chromium or Helium move or a change to another seed input, a tripwire failure (with `fresh` for Linux and Windows) or an
   interrupted main build.
 - **Main publishes.** For macOS and Linux, main publishes to the `engine-<key12>` prerelease as `scripts/publish-engine.sh`
-  and `scripts/linux/publish-engine.sh` do, and the `tables` job opens one pull request, with its issue, that adds the
+  and `scripts/build/linux/publish-engine.sh` do, and the `tables` job opens one pull request, with its issue, that adds the
   rows to `prebuilt-engines*.tsv`. Every macOS or Linux CPU of one key shares that release under asset names of its
   own, and each CPU has its own table: `prebuilt-engines.tsv` (`ArdiaCore-<key12>.tar.xz`, arm64),
   `prebuilt-engines-mac-x64.tsv` (`ArdiaCore-<key12>-mac-x64.tar.xz`), `prebuilt-engines-linux.tsv`
   (`ArdiaCore-<key12>-linux-x64.tar.xz`) and `prebuilt-engines-linux-arm64.tsv` (`ArdiaCore-<key12>-linux-arm64.tar.xz`).
   Windows x64 (`main-tree`) and arm64 (`main-mac`, on a Mac runner) both go to
   `windows-engine-<key12>`, and once that release holds both finished engines, `tables` rewrites
-  `scripts/windows/engine/prebuilt.json` to pin them (`windows_pin.py`).
+  `engine/windows/prebuilt.json` to pin them (`windows_pin.py`).
   - The CPUs of one key race to create their shared release. Whoever creates it tags the commit that built its engine
     (`--target`, never main's moving tip), and every publisher uploads only after checking the tag's commit has the same
-    engine key (`engine_tag_has_key` in `scripts/lib/releases.sh`, `check_tag` in `scripts/linux/publish_engine.py`).
+    engine key (`engine_tag_has_key` in `scripts/lib/releases.sh`, `check_tag` in `scripts/build/linux/publish_engine.py`).
   - The Linux publisher checks the CPU of every ELF file it packs, `chrome_sandbox` included, not only the ones it strips.
   - That PR is opened with `GITHUB_TOKEN`, so its checks don't start by themselves: close and reopen it, or push to it.
   - Main's builds and publishing run on their own when the repository variable `ENGINE_MAIN_PUBLISH` is `true`, without

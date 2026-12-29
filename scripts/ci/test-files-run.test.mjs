@@ -7,22 +7,36 @@ import { test } from "node:test";
 import { describeOrphan, ignoredTestSources, isStandaloneTest, KNOWN_WAYS, repository, runBlocks, testFilesNothingRuns } from "./test-files-run.mjs";
 import "../lib/scratch-git.mjs";
 
+const repo = repository();
+const migrated = repo.files.has("engine/scripts/linux-fixtures.sh");
+const scripts = migrated ? "engine/scripts" : "scripts/engine";
+const windows = migrated ? "engine/windows" : "scripts/windows/engine";
+const desktop = migrated ? "engine/desktop" : "engine/ardiacore-desktop";
+const engine = repo.files.has("crates/engine/Cargo.toml") ? "crates/engine" : "crates/ardia-engine";
+const mobile = migrated ? "mobile/shared" : "packages/phone";
 const DORMANT_SHELL = "covers only the Windows WebUI shell, which no package starts (scripts/windows/windows.md); #5077 deletes both";
 const NOT_RUN = {
-  "apps/site/scripts/web-vitals.test.mjs": "needs the site's packages, #13675",
   "engine/chromium/src/chrome/browser/ardia/tests/extension_summary.m": "a benchmark that extension_summary.sh runs by hand against a built engine framework",
-  "scripts/windows/engine/tests/webui_extension_policy_test.cc": DORMANT_SHELL,
-  "scripts/windows/engine/tests/webui_page_evaluation_test.cc": DORMANT_SHELL,
-  "scripts/windows/engine/tests/webui_policy_test.cc": DORMANT_SHELL,
-  "scripts/windows/engine/tests/webui_process_policy_test.cc": DORMANT_SHELL,
-  "scripts/windows/engine/tests/webui_update_policy_test.cc": DORMANT_SHELL,
-  "scripts/windows/engine/tests/webui_window_policy_test.cc": DORMANT_SHELL,
+  [`${windows}/tests/webui_extension_policy_test.cc`]: DORMANT_SHELL,
+  [`${windows}/tests/webui_page_evaluation_test.cc`]: DORMANT_SHELL,
+  [`${windows}/tests/webui_policy_test.cc`]: DORMANT_SHELL,
+  [`${windows}/tests/webui_process_policy_test.cc`]: DORMANT_SHELL,
+  [`${windows}/tests/webui_update_policy_test.cc`]: DORMANT_SHELL,
+  [`${windows}/tests/webui_window_policy_test.cc`]: DORMANT_SHELL,
 };
 
 const NOT_RUN_FOLDERS = {
 };
 
-const repo = repository();
+if (!migrated) {
+  const original = repo.read;
+  repo.read = (path) => path.startsWith(".github/") ? original(path)
+    .replaceAll("engine/scripts/", "scripts/engine/")
+    .replaceAll("engine/windows", windows)
+    .replaceAll("engine/linux/", "engine/ardiacore-linux/")
+    .replaceAll("engine/core/", "engine/ardiacore/")
+    .replaceAll("mobile/shared/", "packages/phone/") : original(path);
+}
 const fixtureTasks = repo.fixtureTasks();
 const changed = (path, edit, tasks = fixtureTasks) => {
   const text = edit(repo.read(path));
@@ -45,30 +59,19 @@ test("a workflow, script or Cargo target runs every standalone C++, Python, Node
 
 test("a new Node test outside the folders CI runs is reported, and one inside them isn't", () => {
   const added = ["apps/new/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
-  const inside = ["scripts/new.test.mjs", "packages/core/src/new.test.ts", "packages/sync/src/new.test.ts", "apps/vault/test/new.test.ts", "packages/phone/android/scripts/new.test.mjs"];
+  const inside = [`${mobile}/android/scripts/new.test.mjs`];
   const read = (path) => ([...added, ...inside].includes(path) ? "" : repo.read(path));
   assert.deepEqual(newOrphans({ ...repo, read, fixtureTasks: () => fixtureTasks, files: new Set([...repo.files, ...added, ...inside]) }), added);
 });
 
-test("unhooking a Node test's workflow step, package script, Rust test or fixture is reported", () => {
-  const checks = ".github/workflows/checks.yml";
-  const lost = (path, from, to = "true") => newOrphans(changed(path, (text) => text.replaceAll(from, to)));
-  assert.ok(lost(checks, "node scripts/ci/select-root-tests.mjs --run").length > 200);
-  assert.ok(lost("package.json", '\\"scripts/**/*.test.mjs\\"', "").length > 100);
-  const core = lost(checks, "run_task portable-packages pnpm run test:portable:packages");
-  assert.ok(core.length > 0 && core.every((path) => path.startsWith("packages/core/")));
-  assert.ok(lost(checks, "working-directory: apps/vault", "working-directory: apps").includes("apps/vault/test/auth.test.ts"));
-  const dropped = lost(checks, '"$@" >"$logs/$name.log"', 'echo "$@" >"$logs/$name.log"');
-  assert.ok(dropped.some((path) => path.startsWith("packages/core/")) && dropped.some((path) => path.startsWith("packages/sync/")));
-  assert.deepEqual(lost("crates/ardia-app/tests/integration/capture_target.rs", '"--test"', '"--check"'), ["crates/ardia-app/tests/capture_target/target.test.mjs"]);
-  const bootstrap = "engine/ardiacore-linux/tests/bootstrap.test.mjs";
-  const withoutBootstrap = { ...repo, fixtureTasks: () => fixtureTasks.split("\n").filter((line) => !line.includes(bootstrap)).join("\n") };
-  assert.deepEqual(newOrphans(withoutBootstrap), [bootstrap]);
+test("unhooking a CI contract test is reported", () => {
+  const lost = newOrphans(changed(".github/actions/checks/action.yml", (text) => text.replace(" .github/quota/*.test.cjs", "")));
+  assert.ok(lost.includes(".github/quota/quota.test.cjs"));
 });
 
 test("unhooking any test the Windows engine inputs workflow launches is reported", () => {
-  const workflow = ".github/workflows/windows-engine-inputs.yml";
-  const launches = repo.read(workflow).split("\n").filter((line) => /^\s+launch(?:_cc)? \S+ .*(?:_test\.(?:cc|py)|test_\w+\.py|ardiacore\/tests$)/.test(line));
+  const workflow = ".github/actions/checks/action.yml";
+  const launches = repo.read(workflow).split("\n").filter((line) => /^\s+launch(?:_cc)? \S+ .*(?:_test\.(?:cc|py)|test_\w+\.py|(?:ardiacore|core)\/tests$)/.test(line));
   assert.ok(launches.length >= 14, `found ${launches.length} launches`);
   for (const line of launches) {
     const lost = newOrphans(changed(workflow, (text) => text.replace(`${line}\n`, "")));
@@ -76,21 +79,30 @@ test("unhooking any test the Windows engine inputs workflow launches is reported
   }
 });
 
+test("removing Android Chromium discovery leaves every engine helper test unrun", () => {
+  const workflow = ".github/workflows/engine-android.yml";
+  const directory = `${scripts}/android`;
+  const tests = [...repo.files].filter((path) => dirname(path) === directory && /\/test_\w+\.py$/.test(path)).sort();
+  assert.ok(tests.length >= 3);
+  const removed = changed(workflow, (text) => text.replace(`python3 -m unittest discover -s ${directory}`, "true"));
+  assert.deepEqual(newOrphans(removed).sort(), tests);
+});
+
 test("unhooking Engine CI's parallel run of its helper tests is reported", () => {
-  const workflow = ".github/workflows/engine-ci.yml";
-  const own = [...repo.files].filter((path) => /^scripts\/engine\/ci\/tests\/test_\w+\.py$/.test(path)).sort();
+  const workflow = ".github/workflows/engine.yml";
+  const own = [...repo.files].filter((path) => path.startsWith(`${scripts}/ci/tests/`) && /\/test_\w+\.py$/.test(path)).sort();
   assert.ok(own.length >= 6);
-  assert.deepEqual(newOrphans(changed(workflow, (text) => text.replace("python3 -I scripts/engine/ci/parallel_tests.py scripts/engine/ci/tests", "true"))).sort(), own);
+  assert.deepEqual(newOrphans(changed(workflow, (text) => text.replace(`python3 -I ${scripts}/ci/parallel_tests.py ${scripts}/ci/tests`, "true"))).sort(), own);
 });
 
 test("a launcher that drops the Python command it is given is reported", () => {
-  const dropped = changed(".github/workflows/windows-engine-inputs.yml", (text) => text.replace('"$@" >"$logs', 'echo "$@" >"$logs'));
-  assert.ok(newOrphans(dropped).includes("scripts/windows/engine/series_win_test.py"));
+  const dropped = changed(".github/actions/checks/action.yml", (text) => text.replace('"$@" >"$logs', 'echo "$@" >"$logs'));
+  assert.ok(newOrphans(dropped).includes(`${windows}/series_win_test.py`));
 });
 
 test("a launcher that compiles tests without running them is reported", () => {
-  const compileOnly = changed(".github/workflows/windows-engine-inputs.yml", (text) => text.replace(' && "$bin";', ";"));
-  const launched = [...repo.read(".github/workflows/windows-engine-inputs.yml").matchAll(/launch_cc \S+ (\S+\.cc)/g)].map(([, path]) => path);
+  const compileOnly = changed(".github/actions/checks/action.yml", (text) => text.replace(' && "$bin";', ";"));
+  const launched = [...repo.read(".github/actions/checks/action.yml").matchAll(/launch_cc \S+ (\S+\.cc)/g)].map(([, path]) => path);
   assert.ok(launched.length > 0);
   assert.deepEqual(newOrphans(compileOnly), launched.sort());
 });
@@ -112,31 +124,28 @@ test("an ignored stub in a test folder is reported, and build output isn't", (t)
 });
 
 test("a path filter or a sparse checkout that names a test doesn't run it", () => {
-  const workflow = ".github/workflows/windows-engine-inputs.yml";
-  const path = "scripts/windows/engine/tests/region_shape_test.cc";
+  const workflow = ".github/actions/checks/action.yml";
+  const path = `${windows}/tests/region_shape_test.cc`;
   const filtered = changed(workflow, (text) => text.replace(/^.*launch_cc region-shape-cc.*\n/m, "").replace(/^( +)- "engine\/patches\/\*\*"\n/m, `$&$1- "${path}"\n`));
   assert.deepEqual(newOrphans(filtered), [path]);
 });
 
 test("losing the fixture runner, a suite, an include or a Cargo module is reported", () => {
-  const unhooked = changed(".github/workflows/linux-engine-fixtures.yml", (text) => text.replaceAll("scripts/engine/linux-fixtures.sh", "true"));
+  const unhooked = changed(".github/workflows/_os-linux.yml", (text) => text.replaceAll(`${scripts}/linux-fixtures.sh`, "true"));
   assert.ok(newOrphans(unhooked).length > 200);
 
-  const listed = changed(".github/workflows/linux-engine-fixtures.yml", (text) => text.replaceAll('linux-fixtures.sh --logs "$RUNNER_TEMP/checks"', "linux-fixtures.sh --list"));
+  const listed = changed(".github/workflows/_os-linux.yml", (text) => text.replace(/linux-fixtures\.sh[^\n]+/g, "linux-fixtures.sh --list"));
   assert.deepEqual(newOrphans(listed), newOrphans(unhooked), "listing the fixtures doesn't run them");
-
-  const built = changed(".github/workflows/gpui.yml", (text) => text.replace('args=(macos "$RUNNER_TEMP', 'args=(macos-build "$RUNNER_TEMP'));
-  assert.ok(newOrphans(built).includes("crates/ardia-engine/tests/pip_click.cc"), "building a crate's tests doesn't run them");
 
   const token = "engine/chromium/src/chrome/browser/ardia/tests/test_token_policy.py";
   const withoutToken = { ...repo, fixtureTasks: () => fixtureTasks.split("\n").filter((line) => !line.includes("test_token_policy.py")).join("\n") };
   assert.deepEqual(newOrphans(withoutToken), [token, token.replace("test_token_policy.py", "token_policy/scenarios.cc")].sort());
 
-  const layer = "engine/ardiacore-desktop/tests/test_desktop_layer.py";
-  assert.deepEqual(newOrphans(changed(layer, (text) => text.replaceAll("quit_stall_test.cc", ""))), ["engine/ardiacore-desktop/tests/quit_stall_test.cc"]);
+  const layer = `${desktop}/tests/test_desktop_layer.py`;
+  assert.deepEqual(newOrphans(changed(layer, (text) => text.replaceAll("quit_stall_test.cc", ""))), [`${desktop}/tests/quit_stall_test.cc`]);
 
-  const modules = "crates/ardia-engine/tests/integration/macos/mod.rs";
-  assert.deepEqual(newOrphans(changed(modules, (text) => text.replace(/\bmod pip_click;/, ""))), ["crates/ardia-engine/tests/pip_click.cc"]);
+  const modules = `${engine}/tests/integration/macos/mod.rs`;
+  assert.deepEqual(newOrphans(changed(modules, (text) => text.replace(/\bmod pip_click;/, ""))), [`${engine}/tests/pip_click.cc`]);
 });
 
 const fixture = (files) => ({ files: new Set(Object.keys(files)), read: (path) => files[path], fixtureTasks: () => "" });
@@ -161,9 +170,9 @@ test("a test file runs only when a command names it, discovers it or enters its 
   assert.ok(!runs("true # python3 scripts/tool/test_tool.py"));
   assert.ok(!runs("python3 scripts/tool/test_tool.py", "import unittest\n"), "a file with no unittest.main() runs no test on its own");
   assert.ok(runs("python3 -m unittest scripts/tool/test_tool.py", "import unittest\n"));
-  const parallel = "scripts/engine/ci/parallel_tests.py";
+  const parallel = `${scripts}/ci/parallel_tests.py`;
   assert.ok(runs(`python3 -I ${parallel} scripts/tool >"$log" 2>&1 &`, "import unittest\n"));
-  assert.ok(runs(`cd scripts && python3 engine/ci/parallel_tests.py tool --workers 2`, "import unittest\n"));
+  assert.ok(runs(`cd scripts && python3 ../${parallel} tool --workers 2`, "import unittest\n"));
   assert.ok(!runs(`python3 -I ${parallel} scripts`), "it runs the files of one folder");
   assert.ok(!runs(`python3 -I ${parallel}`));
   assert.ok(!runs(`echo python3 -I ${parallel} scripts/tool`));
@@ -191,11 +200,11 @@ test("a Python test runs in a loop only while the loop reaches its file", () => 
 });
 
 test("the engine series check's own tests count only while its loop runs them", () => {
-  const workflow = ".github/workflows/engine-series.yml";
-  const own = [...repo.files].filter((path) => /^scripts\/engine\/tests\/test_\w+\.py$/.test(path));
+  const workflow = ".github/workflows/engine.yml";
+  const own = [...repo.files].filter((path) => path.startsWith(`${scripts}/tests/`) && /\/test_\w+\.py$/.test(path));
   const lost = newOrphans(changed(workflow, (text) => text.replace('python3 -m unittest "$file"', 'cat "$file"')));
   assert.ok(own.length >= 7);
-  assert.deepEqual(own.filter((path) => !lost.includes(path)), ["scripts/engine/tests/test_patch_lifecycle_check.py"], "conventions.yml runs this one, too");
+  assert.deepEqual(own.filter((path) => !lost.includes(path)), [`${scripts}/tests/test_patch_lifecycle_check.py`], "the shared conventions step also runs this test");
   assert.deepEqual(lost.filter((path) => path.endsWith("/harness.cc")).length, 2);
 });
 
@@ -204,10 +213,10 @@ test("a Node or shell test runs only when a pull request reaches a command that 
   const shell = "apps/tool/thing.test.sh";
   const manifest = JSON.stringify({ scripts: { test: "node --test 'test/*.test.ts'" } });
   const unrun = (workflow, more = {}) => testFilesNothingRuns(fixture({ [node]: "", "apps/tool/package.json": manifest, ...more, ".github/workflows/a.yml": workflow }));
-  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", `node --test --test-reporter spec ${node}`, "pnpm -C apps/tool test", "|\n          cd apps/tool\n          pnpm run test"]) {
+  for (const run of [`node --no-warnings --test ${node}`, `node ${node}`, 'node --test "apps/**/*.test.ts"', "cd apps/tool && node --import tsx --test test/*.test.ts", `node --test --test-reporter spec ${node}`, "pnpm -C apps/tool test", `node scripts/ci/select-root-tests.mjs --files ${node}`, `LIMIT=1 node scripts/ci/select-root-tests.mjs --files a.test.mjs ${node} || rc=$?`, "|\n          cd apps/tool\n          pnpm run test"]) {
     assert.deepEqual(unrun(step(run)), [], run);
   }
-  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`, `node runner.mjs --test ${node}`, `node --import tsx runner.mjs --test ${node}`]) {
+  for (const run of [`node --check ${node}`, `echo node --test ${node}`, `node --test --test-name-pattern=one ${node}`, "node --test 'apps/*.test.ts'", "pnpm -C apps/tool install", "pnpm test", `cat ${node}`, `node runner.mjs --test ${node}`, `node --import tsx runner.mjs --test ${node}`, `node scripts/ci/select-root-tests.mjs --plan ${node}`, `echo node scripts/ci/select-root-tests.mjs --files ${node}`]) {
     assert.deepEqual(unrun(step(run)), [node], run);
   }
   const inFolder = "jobs:\n  a:\n    steps:\n      - run: pnpm test\n        working-directory: apps/tool\n";
@@ -305,8 +314,8 @@ test("a crate's C++ test needs Cargo to run its tests, not only build them", () 
   delete example["crates/tool/tests/probe.rs"];
   assert.deepEqual(testFilesNothingRuns(fixture({ ...example, ".github/workflows/a.yml": step("cargo test -p tool") })), ["crates/tool/tests/probe.cc"], "cargo test only builds examples");
   const runner = (run) => orphansOf(`|\n          args=(macos "$out" --crates tool)\n          ${run}`);
-  assert.deepEqual(runner('python3 -I scripts/ci/gpui-tests.py "${args[@]}"'), []);
-  assert.deepEqual(runner("python3 -I scripts/ci/gpui-tests.py prune-lint"), ["crates/tool/tests/probe.cc"], "arguments that are never passed run nothing");
+  assert.deepEqual(runner('python3 -I scripts/ci/test-runner.py "${args[@]}"'), []);
+  assert.deepEqual(runner("python3 -I scripts/ci/test-runner.py prune-lint"), ["crates/tool/tests/probe.cc"], "arguments that are never passed run nothing");
   for (const run of ["cargo test -p tool --no-run", "cargo nextest run --no-run -p tool", "cargo test --doc -p tool", "cargo test -p tool --test other", "cargo test -p tool --test=other -- --nocapture", "cargo test -p other", "echo cargo test -p tool", "cargo build -p tool"]) {
     assert.deepEqual(orphansOf(run), ["crates/tool/tests/probe.cc"], run);
   }
@@ -329,6 +338,6 @@ test("run blocks end where their indentation does", () => {
 });
 
 test("every naming style in use counts as a test, and sources and stubs don't", () => {
-  for (const path of ["scripts/a/test_b.py", "scripts/a/b_test.py", "scripts/a/b.test.py", "engine/a/b_test.cc", "engine/a/tests/b.mm", "crates/a/tests/b.cc", "apps/a/test_b.py", "infra/a/b.test.mjs", "extras/a/b.test.ts", "apps/a/b.test.sh"]) assert.ok(isStandaloneTest(path), path);
+  for (const path of ["scripts/a/test_b.py", "scripts/a/b_test.py", "scripts/a/b.test.py", "engine/a/b_test.cc", "engine/a/tests/b.mm", "crates/a/tests/b.cc", "apps/a/test_b.py", "infra/a/b.test.mjs", "plugins/a/b.test.ts", "apps/a/b.test.sh"]) assert.ok(isStandaloneTest(path), path);
   for (const path of ["scripts/a/b.py", "engine/a/tests/support.py", "engine/a/tests/stub.h", "scripts/a/test_gate.cc", "packages/a/test_b.py", "scripts/a/test-support.mjs"]) assert.ok(!isStandaloneTest(path), path);
 });

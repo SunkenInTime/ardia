@@ -1,5 +1,6 @@
 import pathlib
 import shutil
+import subprocess
 import unittest
 
 from sanitized_scenarios import build_and_run
@@ -45,6 +46,14 @@ class CliFastpathsTests(unittest.TestCase):
             ],
             "cli fastpaths scenarios passed",
         )
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required")
+class HitProbeScriptsTests(unittest.TestCase):
+    def test_a_hit_on_a_pseudo_element_counts_as_the_element_that_draws_it(self):
+        result = subprocess.run(["node", str(TESTS / "hit_probe_scripts.mjs")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hit probe scripts passed", result.stdout)
 
 
 if __name__ == "__main__":

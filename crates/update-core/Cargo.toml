@@ -1,0 +1,20 @@
+[package]
+name = "update-core"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["rustcrypto"]
+rustcrypto = ["crypto/rustcrypto"]
+
+[dependencies]
+crypto = { workspace = true, features = ["ed25519"] }
+
+[dev-dependencies]
+ed25519-dalek = { workspace = true }
+serde_json.workspace = true
+
+[lints]
+workspace = true

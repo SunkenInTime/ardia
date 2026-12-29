@@ -4,7 +4,7 @@ severity: error
 message: "A function that gives a page to a profile also checks for the profile's content blocker: the engine may have reopened the profile without uBlock Origin after its last page closed, and then the page loads its ads."
 note: "Call blocker_ready_for_page in the function that calls open_tab or restore_tab, before the page opens. Call bring_back_blocker in the function that calls adopt_offer, after the offer is adopted: asking about the profile first can make the engine forget it and discard the tab. This rule only sees that both calls are in one function, not their order (#15271). List a page that never shows a site with ads in allow.txt."
 files:
-  - crates/ardia-app/src/**/*.rs
+  - crates/app/src/**/*.rs
 ignores:
   - "**/tests/**"
   - "**/tests.rs"

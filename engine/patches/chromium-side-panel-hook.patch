@@ -13,7 +13,7 @@
  #include "content/public/browser/web_contents.h"
  #include "extensions/common/extension_id.h"
  
-+// Ardia: ArdiaCore (engine/ardiacore) shows extension side panels in its own
++// Ardia: ArdiaCore (engine/core) shows extension side panels in its own
 +// panel for the tabs it hosts.
 +bool (*g_ardia_extension_side_panel)(
 +    BrowserWindowInterface* browser_window,

@@ -1,0 +1,253 @@
+name: Mobile
+
+on:
+  workflow_call:
+    inputs:
+      ios:
+        type: boolean
+        default: true
+      android:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    env:
+      ARDIA_MOBILE_PROFILE: mobile-ci
+    if: inputs.android
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Android release checks
+        run: |
+          node --test apps/android/scripts/*.test.ts
+          python3 apps/android/scripts/check-release-apk.test.py
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+      - name: Start Android SDK check in background
+        run: |
+          set -euo pipefail
+          ndk="$(sed -n 's/^ndkVersion=//p' mobile/core/android/core.properties)"
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          cat > "$RUNNER_TEMP/sdk-install.sh" <<'SCRIPT'
+          set -euo pipefail
+          sdk="$1"; ndk="$2"; log="$3"; rc_file="$4"
+          rc=0
+          {
+            missing=()
+            for pkg in "platforms;android-36" "platforms;android-37.0" "build-tools;37.0.0" "ndk;$ndk"; do
+              dir="$sdk/${pkg//;//}"
+              [ -f "$dir/package.xml" ] || missing+=("$pkg")
+            done
+            if [ "${#missing[@]}" -gt 0 ]; then
+              { yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true; }
+              "$sdk/cmdline-tools/latest/bin/sdkmanager" "${missing[@]}" >/dev/null
+            fi
+          } >"$log" 2>&1 || rc=$?
+          printf "%s\n" "$rc" > "$rc_file.tmp"
+          mv "$rc_file.tmp" "$rc_file"
+          SCRIPT
+          nohup bash "$RUNNER_TEMP/sdk-install.sh" "$sdk" "$ndk" "$RUNNER_TEMP/sdk-install.log" "$RUNNER_TEMP/sdk-install.rc" </dev/null >/dev/null 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/sdk-install.pid"
+      - id: mobile-lock
+        run: echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/android-core
+        id: prebuilt
+        with:
+          lock_hash: ${{ steps.mobile-lock.outputs.hash }}
+      - name: Join Android SDK install
+        run: |
+          set -euo pipefail
+          pid="$(cat "$RUNNER_TEMP/sdk-install.pid")"
+          for _ in $(seq 1 300); do
+            [ -f "$RUNNER_TEMP/sdk-install.rc" ] && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          rc="$(cat "$RUNNER_TEMP/sdk-install.rc" 2>/dev/null || echo 1)"
+          if [ "$rc" != 0 ]; then
+            cat "$RUNNER_TEMP/sdk-install.log" 2>/dev/null || true
+            exit "$rc"
+          fi
+      - name: Build Android bindings and host library
+        if: steps.prebuilt.outputs.cache-hit != 'true'
+        env:
+          CORE_ABIS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'arm64-v8a,x86_64' || 'arm64-v8a' }}
+        run: scripts/mobile/build-android-core.sh --abi "$CORE_ABIS" --host --profile mobile-ci
+      - run: |
+          node --test mobile/shared/android/scripts/*.test.mjs
+          bash apps/android/scripts/release-plan.test.sh
+          bash apps/android/scripts/sign-release-apk.test.sh
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prebuilt.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+          path: mobile/core/android/core
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: ${{ steps.prebuilt.outputs.cache-primary-key }}
+          path: mobile/core/android/core
+          retention-days: 3
+      - env:
+          ARDIA_MOBILE_PREBUILT: '1'
+        run: |-
+          cd apps/android
+          ./gradlew -Pardia.core.abis=arm64-v8a -Pardia.core.prebuilt=true --no-daemon --parallel --build-cache :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest :design:testDebugUnitTest :engine:testDebugUnitTest
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  ios:
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      SCRATCH: ${{ github.workspace }}/.ci
+      ARDIA_MOBILE_SIM_ONLY: '1'
+      ARDIA_MOBILE_PROFILE: mobile-ci
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    if: inputs.ios
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+          target: aarch64-apple-ios-sim
+      - name: Pre-boot iOS Simulator
+        run: |
+          device="$(xcrun simctl list devices available -j | python3 -I -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")))')"
+          echo "SIM_DEVICE=$device" >> "$GITHUB_ENV"
+          nohup xcrun simctl boot "$device" >/dev/null 2>&1 </dev/null &
+      - run: |-
+          node --test apps/ios/scripts/*.test.mjs
+          scripts/mobile/build-core.sh --force --sim-only --profile mobile-ci
+          swift test --disable-index-store --package-path apps/ios/ArdiaUI
+      - name: Simulator tests and app build
+        run: |
+          set -euo pipefail
+          ncpu="$(sysctl -n hw.ncpu)"
+          half=$(( (ncpu + 1) / 2 ))
+          quarter=$(( (ncpu + 3) / 4 ))
+          timings="$RUNNER_TEMP/phase-timings.log"
+          : >"$timings"
+          SECONDS=0
+          timed() {
+            local name="$1" start="$SECONDS" rc=0
+            shift
+            "$@" || rc=$?
+            echo "$name: $((SECONDS - start))s, from ${start}s to ${SECONDS}s (exit $rc)" >>"$timings"
+            return "$rc"
+          }
+          mkdir -p "$SCRATCH/spm"
+          if [ "${SPM_CACHE_HIT:-0}" != 1 ] || [ ! -d "$SCRATCH/spm/checkouts" ]; then
+            timed "Package resolution" xcodebuild -resolvePackageDependencies -project apps/ios/Ardia.xcodeproj -scheme Ardia -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO -clonedSourcePackagesDirPath "$SCRATCH/spm"
+          fi
+          rm -rf "$RUNNER_TEMP/spm-runtime"
+          mkdir -p "$RUNNER_TEMP/spm-runtime"
+          cp -cR "$SCRATCH/spm/." "$RUNNER_TEMP/spm-runtime" 2>/dev/null || cp -R "$SCRATCH/spm/." "$RUNNER_TEMP/spm-runtime"
+          sim_log="$RUNNER_TEMP/sim-tests.log"
+          core_log="$RUNNER_TEMP/core-tests.log"
+          runtime_log="$RUNNER_TEMP/runtime-tests.log"
+          app_log="$RUNNER_TEMP/app-build.log"
+          (
+            set -euo pipefail
+            trap 'xcrun simctl shutdown "$SIM_DEVICE" >/dev/null 2>&1 || true' EXIT
+            cache=(COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES "COMPILATION_CACHE_CAS_PATH=$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G)
+            core=(-scheme ArdiaMobileCore -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" -jobs "$half" "${cache[@]}")
+            runtime=(-scheme ArdiaRuntime SWIFT_SUPPRESS_WARNINGS=NO -destination "id=$SIM_DEVICE" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-runtime" -derivedDataPath "$RUNNER_TEMP/runtime" -jobs "$ncpu" "${cache[@]}")
+            pid_core=""
+            if [ "${RUN_MOBILE_CORE_TESTS:-true}" = true ]; then
+              (
+                cd mobile/core
+                timed "ArdiaMobileCore build" xcodebuild build-for-testing "${core[@]}"
+                xcrun simctl bootstatus "$SIM_DEVICE" -b
+                timed "ArdiaMobileCore tests" xcodebuild test-without-building "${core[@]}"
+              ) >"$core_log" 2>&1 &
+              pid_core=$!
+            fi
+            rc_runtime=0
+            (cd apps/ios/ArdiaRuntime && timed "ArdiaRuntime build" xcodebuild build-for-testing "${runtime[@]}") || rc_runtime=$?
+            rc_core=0
+            if [ -n "$pid_core" ]; then
+              wait "$pid_core" || rc_core=$?
+              cat "$core_log"
+            fi
+            if [ "$rc_runtime" != 0 ] || [ "$rc_core" != 0 ]; then
+              exit 1
+            fi
+            xcrun simctl bootstatus "$SIM_DEVICE" -b
+            (
+              cd apps/ios/ArdiaRuntime
+              timed "ArdiaRuntime tests" xcodebuild test-without-building -xctestrun "$RUNNER_TEMP"/runtime/Build/Products/ArdiaRuntime*.xctestrun -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/runtime-tests"
+            ) 2>&1 | tee "$runtime_log"
+            declared="$(grep -rhoE --include='*.swift' '@Test\b' apps/ios/ArdiaRuntime/Tests | wc -l | tr -d ' ')"
+            ran="$(sed -nE 's/.*Test run with ([0-9]+) tests? in [0-9]+ suites? passed.*/\1/p' "$runtime_log")"
+            echo "ArdiaRuntime: ${ran:-0} of $declared tests passed"
+            if [ "$ran" != "$declared" ]; then
+              echo "::error::ArdiaRuntime declares $declared tests but ${ran:-0} passed"
+              exit 1
+            fi
+          ) >"$sim_log" 2>&1 &
+          pid_sim=$!
+          (
+            set -euo pipefail
+            ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" nice -n 10 xcodebuild build -project apps/ios/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$quarter" -quiet
+          ) >"$app_log" 2>&1 &
+          pid_app=$!
+          rc_sim=0
+          wait "$pid_sim" || rc_sim=$?
+          rc_app=0
+          wait "$pid_app" || rc_app=$?
+          echo "::group::Phase timings"
+          cat "$timings"
+          echo "::endgroup::"
+          echo "::group::Swift package tests on a simulator (exit $rc_sim)"
+          if [ "$rc_sim" = 0 ]; then
+            grep -E '(Suite .*|Test run with .*) passed after|tests passed$' "$sim_log"
+          else
+            grep -nE '✘|recorded an issue|: error: ' "$sim_log" || true
+            tail -200 "$sim_log"
+          fi
+          echo "::endgroup::"
+          echo "::group::iPhone app build (exit $rc_app)"
+          cat "$app_log"
+          echo "::endgroup::"
+          if [ "$rc_sim" != 0 ] || [ "$rc_app" != 0 ]; then
+            exit 1
+          fi
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}

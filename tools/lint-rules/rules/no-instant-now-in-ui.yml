@@ -4,9 +4,9 @@ severity: error
 message: "UI code reads the wall clock instead of the motion clock"
 note: "Read time through crate::sidebar::motion_clock so tests can step motion deterministically. A telemetry or timing site that measures real time gets one line in tools/lint-rules/allow.txt naming its function."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/sidebar/motion_clock.rs
+  - crates/ui/src/sidebar/motion_clock.rs
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

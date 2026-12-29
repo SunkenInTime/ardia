@@ -80,13 +80,14 @@ import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
 import com.ardia.design.LocalReduceMotion
 import com.ardia.mobile.Tab
+import com.ardia.mobile.cleanLinkTitle
 import com.ardia.mobile.cleanUrl
 import com.ardia.mobile.markdownLink
 import kotlinx.coroutines.launch
 
 fun cleanLink(url: String, clean: (String) -> String = ::cleanUrl): String = runCatching { clean(url) }.getOrDefault(url)
 
-fun cleanSharedTitle(title: String): String = if (title.trim().any(Char::isWhitespace)) title else cleanLink(title.trim())
+fun cleanSharedTitle(title: String, url: String = "", clean: (String, String) -> String = ::cleanLinkTitle): String = runCatching { clean(title, url) }.getOrDefault(title)
 
 fun cleanLinkAsMarkdown(url: String, title: String, format: (String, String) -> String = ::markdownLink): String = runCatching { format(title, url) }.getOrDefault(url)
 
@@ -105,7 +106,7 @@ fun shareLink(context: Context, url: String, title: String?) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, cleanLink(url))
-        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(title))
+        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(title, url))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

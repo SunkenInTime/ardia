@@ -4,10 +4,10 @@ severity: error
 message: "[ardia perf] only a commit may take the store's commit lock"
 note: "The main thread needs this lock for every state change. Read the published state instead: it carries its own revisions."
 files:
-  - crates/ardia-state/src/store.rs
-  - crates/ardia-state/src/store/**
+  - crates/state/src/store.rs
+  - crates/state/src/store/**
 ignores:
-  - crates/ardia-state/src/store/reader_tests.rs
+  - crates/state/src/store/reader_tests.rs
 rule:
   all:
     - any:

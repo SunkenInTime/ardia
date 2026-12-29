@@ -7,9 +7,9 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[4]
 SERIES = REPO / 'engine/patches/series'
 PATCHES = REPO / 'engine/patches'
-SERIES_WIN = REPO / 'scripts/windows/engine/series-win'
-SERIES_WIN_SCRIPT = REPO / 'scripts/windows/engine/series_win.py'
-WIN_PATCHES = REPO / 'scripts/windows/engine/patches'
+SERIES_WIN = REPO / 'engine/windows/series-win'
+SERIES_WIN_SCRIPT = REPO / 'engine/windows/series_win.py'
+WIN_PATCHES = REPO / 'engine/windows/patches'
 ENGINE_DOC = REPO / 'spec/engine/build.md'
 WINDOWS_DOC = REPO / 'spec/engine/build-windows.md'
 
@@ -85,7 +85,7 @@ def survey_problems(series_text, doc_text, where='spec/engine/build-windows.md')
 
 def windows_own_patches(series_win_text, problems):
     try:
-        return series_win.series_lines(series_win_text, 'scripts/windows/engine/series-win')
+        return series_win.series_lines(series_win_text, 'engine/windows/series-win')
     except series_win.InputError as error:
         problems.append(str(error))
         return []
@@ -233,9 +233,9 @@ def windows_problems(series_win_text, doc_text, win_patch_files, where='spec/eng
     problems += duplicates(rows, where)
     problems += empty_cells(rows, ('What it does', 'Removable when'), where)
     for name in sorted(win_patch_files - own):
-        problems.append(f'scripts/windows/engine/patches/{name} has no chromium line in series-win')
+        problems.append(f'engine/windows/patches/{name} has no chromium line in series-win')
     for name in sorted(own - win_patch_files):
-        problems.append(f'series-win names `{name}`, which is not in scripts/windows/engine/patches')
+        problems.append(f'series-win names `{name}`, which is not in engine/windows/patches')
     for name in sorted((own | win_patch_files) - documented):
         problems.append(f'{where}: `{name}` has no row')
     for name, _, line in rows:
@@ -431,13 +431,13 @@ class WindowsChecker(unittest.TestCase):
 
     def test_a_patch_file_without_a_line_or_row_fails(self):
         self.assertEqual(self.check(files=self.files | {'chromium-win-e.patch'}),
-                         ['scripts/windows/engine/patches/chromium-win-e.patch has no chromium line in series-win',
+                         ['engine/windows/patches/chromium-win-e.patch has no chromium line in series-win',
                           'doc: `chromium-win-e.patch` has no row'])
 
     def test_an_empty_series_win_fails_though_every_row_is_there(self):
         self.assertEqual(self.check(series_win=''),
-                         ['scripts/windows/engine/patches/chromium-win-b.patch has no chromium line in series-win',
-                          'scripts/windows/engine/patches/chromium-win-c.patch has no chromium line in series-win',
+                         ['engine/windows/patches/chromium-win-b.patch has no chromium line in series-win',
+                          'engine/windows/patches/chromium-win-c.patch has no chromium line in series-win',
                           'doc:3: `chromium-win-b.patch` is not a line of series-win',
                           'doc:4: `chromium-win-c.patch` is not a line of series-win'])
 
@@ -457,7 +457,7 @@ class WindowsChecker(unittest.TestCase):
 
     def test_a_windows_patch_missing_from_disk_fails(self):
         self.assertEqual(self.check(files={'chromium-win-b.patch'}),
-                         ['series-win names `chromium-win-c.patch`, which is not in scripts/windows/engine/patches'])
+                         ['series-win names `chromium-win-c.patch`, which is not in engine/windows/patches'])
 
     def test_prose_in_place_of_the_delimiter_row_fails(self):
         self.assertEqual(len(self.check(doc=WINDOWS_DOC_SAMPLE.replace('|---|---|---|', 'Prose.'))), 1)

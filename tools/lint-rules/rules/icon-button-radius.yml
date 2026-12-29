@@ -4,7 +4,7 @@ severity: error
 message: "An icon button uses a square, static badge or unbounded nested corner"
 note: "Use the control's size role or icon_button::nested_radius(outer, inset, side) for a nested action."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 rule:
   all:
     - pattern: $BUTTON.square($SIDE, $RADIUS)
