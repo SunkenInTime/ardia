@@ -3,6 +3,8 @@ valid:
   - 'fn picker() { profile_menu_rows(state).map(|row| row.choice(false, vec![])).collect() }'
   - 'fn list() { state.profile_order.iter().map(|id| state.profile(id)).collect() }'
   - 'fn pane() { if view.state.profile_order.len() > 1 { popup(items) } }'
+  - 'fn menu() { for id in &state.profile_order { items.push(Wrapper::<menu::MenuItem>::new(id, name)); } }'
+  - 'fn menu() { for id in &state.profile_order { items.push(<OtherItem>::new(id, name)); } }'
 invalid:
   - 'fn menu() { for id in &state.profile_order { items.push(MenuItem::new(id, name)); } }'
   - 'fn picker() { let ids = view.state.profile_order.iter(); ids.map(|id| PopUpChoice::raw(name, false, msgs)) }'
@@ -10,3 +12,6 @@ invalid:
   - 'fn settings() { let names = state.profile_order.iter().map(name); raw_choice_popup(view, row, names) }'
   - 'fn links() { routable_profiles(state).into_iter().map(|p| Choice::new(p.name, false, msg)) }'
   - 'fn menu() { state.profile_order.iter().map(|id| MenuEntry { title: name(id) }) }'
+  - 'fn menu() { for id in &state.profile_order { items.push(<MenuItem>::new(id, name)); } }'
+  - 'fn picker() { state.profile_order.iter().map(|id| <controls::PopUpChoice>::raw(name, false, msgs)) }'
+  - 'fn menu() { for id in &state.profile_order { items.push(<::menu::MenuItem>::new(id, name)); } }'

@@ -1,6 +1,9 @@
 package com.ardia.android.browse
 
+import com.ardia.browser.Page
 import com.ardia.browser.PressTarget
+import java.io.File
+import java.lang.reflect.Proxy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -71,5 +74,35 @@ class LinkPeekTest {
     @Test
     fun theDismissedPeekOutlivesItsExitAnimation() {
         assertTrue(LinkPeek.LINGER_MILLIS > com.ardia.android.ui.PeekMotion.EXIT_MILLIS)
+    }
+
+    @Test
+    fun aPeekIsHandedOverOnceItsPageBelongsToATab() {
+        var id = "${LinkPeek.ID_PREFIX}1"
+        val page = Proxy.newProxyInstance(Page::class.java.classLoader, arrayOf(Page::class.java)) { _, method, _ -> if (method.name == "getId") id else null } as Page
+        val peek = Peek(id, "tab-1", isPrivate = false, url = "https://example.com/a", page = page)
+        assertFalse(peek.isHandedOver)
+        id = "tab-2"
+        assertTrue(peek.isHandedOver)
+    }
+
+    @Test
+    fun aMovedPageRecordsOnlyAVisitToTheAddressItShows() {
+        assertTrue(LinkPeek.stillShows("https://example.com/a", "https://example.com/a"))
+        assertTrue(LinkPeek.stillShows("https://example.com/a", "https://example.com/a#part"))
+        assertFalse(LinkPeek.stillShows("https://example.com/a", "https://unreachable.example/"))
+        assertFalse(LinkPeek.stillShows(null, "https://example.com/a"))
+        val browser = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText()
+        assertTrue("LinkPeek.stillShows(carrying?.visited?.url, url)" in browser)
+        assertTrue("recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))" in browser)
+    }
+
+    @Test
+    fun openAsTabTriesTheLoadedPageBeforeItOpensAnotherOne() {
+        val browser = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText()
+        fun body(signature: String) = browser.substringAfter(signature, "").substringBefore("\n    }\n").also { assertTrue(signature, it.isNotEmpty()) }
+        assertTrue("carrying = peek" in body("    fun openPeekAsTab() {"))
+        val opens = body("    fun openTab(")
+        assertTrue(opens.indexOf("engine.adopt(it.id, opened.id)") in 0 until opens.indexOf("adopted ?: engine.open("))
     }
 }

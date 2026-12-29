@@ -12,7 +12,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
 ditto "$framework" "$app/Contents/Frameworks/Chromium Framework.framework"
 cp /Applications/Ardia.app/Contents/Info.plist "$app/Contents/"
 clang -fobjc-arc -framework AppKit \
-  -I "$repo/engine/ardiacore/src/ardia/core/public" -I "$here/../public" \
+  -I "$repo/engine/core/src/ardia/core/public" -I "$here/../public" \
   "$here/extension_summary.m" -o "$app/Contents/MacOS/Ardia"
 codesign --force --deep --sign - "$app"
 python3 - "$scratch" "${2:-3000}" <<'PY'

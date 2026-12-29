@@ -219,14 +219,26 @@ mod tests {
 
         let recovered = DirectXDevices::new()?;
         for renderer in &mut renderers {
+            renderer.note_presented();
             renderer.release_lost_device(&recovered)?;
             assert!(!can_draw(renderer));
+            assert!(!renderer.frame_drawn(), "the old query was discarded");
         }
         assert_eq!(references(&lost.device), unused);
 
         for renderer in &mut renderers {
             renderer.handle_device_lost(&recovered)?;
             assert!(can_draw(renderer));
+            assert!(!renderer.frame_drawn(), "no new frame has been presented");
+            renderer.note_presented();
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !renderer.frame_drawn() {
+                assert!(
+                    std::time::Instant::now() < limit,
+                    "new frame never finished"
+                );
+                std::thread::yield_now();
+            }
         }
         drop(renderers);
         for hwnd in windows {
@@ -241,11 +253,16 @@ mod tests {
         let unused = references(&lost.device);
         let hwnd = hidden_window()?;
         let mut renderer = DirectXRenderer::new(hwnd, &lost, true)?;
+        renderer.note_presented();
         unsafe { DestroyWindow(hwnd) }?;
 
         let recovered = DirectXDevices::new()?;
         assert!(renderer.handle_device_lost(&recovered).is_err());
         assert!(!can_draw(&renderer));
+        assert!(
+            !renderer.frame_drawn(),
+            "a failed rebuild cannot show a frame"
+        );
         assert_eq!(references(&lost.device), unused);
         Ok(())
     }

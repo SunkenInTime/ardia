@@ -7,10 +7,10 @@ files:
   - crates/**/*.rs
 ignores:
   - third_party/**
-  - crates/ardia-app/src/global_hotkey/macos.rs
-  - crates/ardia-app/src/global_hotkey/windows.rs
-  - crates/ardia-app/src/global_hotkey/linux/x11.rs
-  - crates/ardia-app/src/global_hotkey/linux/portal.rs
+  - crates/app/src/global_hotkey/macos.rs
+  - crates/app/src/global_hotkey/windows.rs
+  - crates/app/src/global_hotkey/linux/x11.rs
+  - crates/app/src/global_hotkey/linux/portal.rs
 rule:
   kind: call_expression
   has:

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const feedSh = join(root, ".claude/skills/release/scripts/feed.sh");
+const feedSh = join(root, "scripts/release/feed.sh");
 const onMac = { skip: process.platform !== "darwin" && "feed.sh reads the app's Info.plist with PlistBuddy, on macOS" };
 const upstream = "https://github.com/ardia-browser/ardia/releases/latest/download/appcast-x86_64.xml";
 const appcast = (version) =>

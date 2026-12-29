@@ -8,8 +8,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const publish = join(root, ".claude/skills/release/scripts/publish.sh");
-const deadline = join(root, "scripts/agent/deadline");
+const publish = join(root, "scripts/release/publish.sh");
+const deadline = join(root, "scripts/dev/agent/deadline");
 const releases = "https://github.com/ardia-browser/ardia/releases/download";
 const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 
@@ -239,7 +239,7 @@ test("an Intel publish reads its own dist and names, and refuses an Apple Silico
   rmSync(join(dist, `Ardia-${version}-x86_64.dmg`));
   const result = run(["--dry-run"]);
   assert.notEqual(result.status, 0);
-  assert.match(result.err, new RegExp(`no \\S+/Ardia-${version.replaceAll(".", "\\.")}-x86_64\\.dmg \\(ARDIA_ARCH=x86_64 scripts/release\\.sh`));
+  assert.match(result.err, new RegExp(`no \\S+/Ardia-${version.replaceAll(".", "\\.")}-x86_64\\.dmg \\(ARDIA_ARCH=x86_64 scripts/release/release\\.sh`));
   assert.equal(existsSync(join(dist, "appcast.xml")), false);
 });
 

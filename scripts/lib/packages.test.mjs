@@ -70,18 +70,18 @@ test("nothing loads from a cut-short link that can't be finished", () => {
   const { root, install } = checkout();
   install("tool");
   writeFileSync(join(root, "node_modules", ".ardia-linked-deps.json"), JSON.stringify({ state: "linking" }));
-  assert.throws(() => requirePackage("tool", { root, link: () => "no cached install" }), /are incomplete and couldn't be finished; run scripts\/agent\/worktree-setup .+\nno cached install/);
+  assert.throws(() => requirePackage("tool", { root, link: () => "no cached install" }), /are incomplete and couldn't be finished; run scripts\/dev\/agent\/worktree-setup .+\nno cached install/);
 });
 
 test("a package that can't be linked names the fix and why; an error inside a package comes through as it is", () => {
   const { root, install } = checkout();
-  assert.throws(() => requirePackage("tool", { root, link: () => "no cached install" }), /tool isn't installed in .+; run scripts\/agent\/worktree-setup .+\nno cached install/);
+  assert.throws(() => requirePackage("tool", { root, link: () => "no cached install" }), /tool isn't installed in .+; run scripts\/dev\/agent\/worktree-setup .+\nno cached install/);
   install("broken", "require('its-own-dependency');\n");
   assert.throws(() => requirePackage("broken", { root, link: () => assert.fail("linked") }), /Cannot find module 'its-own-dependency'/);
 });
 
 test("no root check or script it imports loads an npm package except through requirePackage", () => {
-  const tracked = execFileSync("git", ["-C", REPO, "ls-files", "-z", "scripts", "engine/*.mjs", "apps/docs/scripts", "apps/browser/src", ".github", "packages/ardiacore/tests"], { encoding: "utf8" }).split("\0");
+  const tracked = execFileSync("git", ["-C", REPO, "ls-files", "-z", "scripts", "engine/*.mjs", "apps/docs/scripts", "tools/checks", ".github", "engine/tests"], { encoding: "utf8" }).split("\0");
   const bare = /^\s*(?:import|export)\b[^"'\n]*\bfrom\s*["'](?![./]|node:|#)([^"']+)["']|^import\s*["'](?![./]|node:)([^"']+)["']|\brequire\(["'](yaml|typescript|playwright|esbuild)["']\)/gm;
   const { builtinModules } = process.getBuiltinModule("node:module");
   const offenders = [];

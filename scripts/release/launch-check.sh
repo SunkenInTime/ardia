@@ -15,7 +15,7 @@ import { join } from "node:path";
 const [, , verifier, data, dir] = process.argv;
 const { buildCheckClient, seedControlApproval, SOCKET_NAME } = await import(pathToFileURL(verifier).href);
 seedControlApproval(data, buildCheckClient(join(data, SOCKET_NAME), realpathSync(dir)));
-' prepare-client "$root/scripts/verify-packaged-features.mjs" "$1/data" "$1/client"
+' prepare-client "$root/scripts/dev/verify-packaged-features.mjs" "$1/data" "$1/client"
 }
 if [ "$app" = --prepare-client ]; then
   prepare_client "${2:?missing client directory}"
@@ -37,7 +37,7 @@ if [ -z "$prep" ]; then
 fi
 check_data="$prep/data"
 client_dir="$prep/client"
-node "$root/scripts/release/gpui-premain-dylibs.mjs" "$app" || die "the app's executable loads a library from outside the OS before main(), which stalls a cold launch (scripts/release/gpui-premain-dylibs.mjs)"
+node "$root/scripts/release/premain-dylibs.mjs" "$app" || die "the app's executable loads a library from outside the OS before main(), which stalls a cold launch (scripts/release/premain-dylibs.mjs)"
 host_arch="${LAUNCH_CHECK_HOST_ARCH:-$(uname -m)}"
 features_timeout=90
 launch_timeout=60
@@ -93,7 +93,7 @@ try {
   console.error(error);
   process.exitCode = 2;
 }
-' "$root/scripts/lib/instance.mjs" "$root/scripts/verify-packaged-features.mjs" "$app" "$check_data" "$arch" "$launch_timeout" "$features_out" "$features_timeout" "$client_dir" || result=$?
+' "$root/scripts/lib/instance.mjs" "$root/scripts/dev/verify-packaged-features.mjs" "$app" "$check_data" "$arch" "$launch_timeout" "$features_out" "$features_timeout" "$client_dir" || result=$?
 if [ "$result" != 0 ] && [ "$result" != 2 ]; then app_log_tail; die "the app didn't start within ${launch_timeout} s"; fi
 node --input-type=module -e '
 import { pathToFileURL } from "node:url";

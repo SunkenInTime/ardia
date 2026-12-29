@@ -6,7 +6,7 @@ note: "durable::flush waits until every queued save in the process has landed. O
 files:
   - crates/**/*.rs
 ignores:
-  - crates/ardia-fs/src/durable/**
+  - crates/fs/src/durable/**
 rule:
   all:
     - any:
@@ -14,8 +14,8 @@ rule:
             - kind: call_expression
             - has:
                 field: function
-                regex: ^(ardia_fs::)?durable::flush$
+                regex: ^(fs::)?durable::flush$
         - all:
             - kind: macro_invocation
-            - regex: (^|[^:\w])(ardia_fs::)?durable::flush\s*\(
+            - regex: (^|[^:\w])(fs::)?durable::flush\s*\(
     - matches: in-test-code

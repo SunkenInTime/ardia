@@ -26,7 +26,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 . "$root/scripts/lib/app-pid.sh"
 case "$app" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 case "$earlier" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
-read -r pinned file sha < <(python3 -I -c 'import json, sys; p = next(p for p in json.load(open(sys.argv[1]))["plugins"] if p["name"] == "cli"); a = p["artifacts"]["macos-arm64"]; print(p["version"], a["file"], a["sha256"])' "$root/apps/browser/official-plugins.json")
+read -r pinned file sha < <(python3 -I -c 'import json, sys; p = next(p for p in json.load(open(sys.argv[1]))["plugins"] if p["name"] == "cli"); a = p["artifacts"]["macos-arm64"]; print(p["version"], a["file"], a["sha256"])' "$root/spec/data/official-plugins.json")
 [ -f "$fixtures/$file" ] || { echo "error: $fixtures has no $file; run scripts/release/official-plugins.py fixtures $fixtures" >&2; exit 1; }
 [ "$(shasum -a 256 "$fixtures/$file" | cut -d' ' -f1)" = "$sha" ] || { echo "error: $fixtures/$file isn't the pinned $sha" >&2; exit 1; }
 made="$(mktemp -d "${AC_SCRATCH_TMP:-/tmp}/ac-cli.XXXXXX")" || exit 1

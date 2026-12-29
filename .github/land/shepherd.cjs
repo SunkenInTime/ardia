@@ -33,21 +33,18 @@ const LAND = "land";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
-const LAND_WORKFLOW = "land.yml";
+const LAND_WORKFLOW = "pr-gate.yml";
 const ACTIVE_RUN_STATUSES = ["in_progress", "queued", "pending"];
 const LAND_RUN_STALE_MS = 90 * 60 * 1000;
 const LAND_RUN_LIST_PER_PAGE = 100;
 const LAND_SINGLE_PR_EVENT = "pull_request_target";
 const CONTEXT_CONCURRENCY = 5;
 const MAX_WAKE_NUMBERS = 20;
-const CACHES_WORKFLOW = "caches.yml";
+const CACHES_WORKFLOW = "maintenance.yml";
 const CACHE_USAGE_ROUTE = "GET /repos/{owner}/{repo}/actions/cache/usage";
 const CACHE_DISPATCH_BYTES = 7.5e9;
 const CACHE_URGENT_BYTES = 8.5e9;
 const CACHE_PRUNE_COOLDOWN_MS = 30 * 60 * 1000;
-const WINDOWS_WORKFLOW = "windows.yml";
-const WINDOWS_APP_CACHE_MARKER = "windows-app-cache-saved";
-const WINDOWS_APP_CACHE_MAX_AGE_MS = 45 * 60 * 1000;
 const FLAKY_PATH = path.join(__dirname, "flaky.json");
 const OWNER_PATH = path.join(__dirname, "..", "OWNER.td");
 const RULES = ["gate.cjs", "ui-surface.cjs", "shepherd.cjs"].map((name) => fs.readFileSync(path.join(__dirname, name), "utf8")).join("\n");
@@ -143,7 +140,7 @@ function stalledReasons(pr, verdict, defaultBranch, jsonAttempt, { team = null, 
   if (pr.threads) reasons.push(`${pr.threads} unresolved review thread${pr.threads === 1 ? "" : "s"}`);
   if (verdict.state === "failure") reasons.push(...verdict.reasons);
   if (verdict.state === "pending") reasons.push(...verdict.reasons.map((reason) => `Still waiting: ${reason}`));
-  if (verdict.state === "success" && autoMergeAllowed && !pr.autoMerge && !reasons.length) reasons.push(`Green, but auto-merge is off: run \`scripts/agent/land ${pr.number}\``);
+  if (verdict.state === "success" && autoMergeAllowed && !pr.autoMerge && !reasons.length) reasons.push(`Green, but auto-merge is off: run \`scripts/dev/land ${pr.number}\``);
   return reasons;
 }
 
@@ -159,7 +156,7 @@ function stalledBody(pr, reasons, key, now) {
     "",
     ...reasons.map((reason) => `- ${reason}`),
     "",
-    `This note updates itself and goes away once nothing holds the PR. \`scripts/agent/land --watch ${pr.number}\` waits on it.`,
+    `This note updates itself and goes away once nothing holds the PR. \`scripts/dev/land --watch ${pr.number}\` waits on it.`,
   ].join("\n");
 }
 
@@ -646,7 +643,7 @@ async function guardCacheUsage(github, repo, defaultBranch, core, dryRun, now = 
     const bytes = Number(data && data.active_caches_size_in_bytes);
     if (!cachePruneDue(bytes, now, lastPruneAt)) return null;
     if (!dryRun) {
-      await github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: CACHES_WORKFLOW, ref: defaultBranch });
+      await github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: CACHES_WORKFLOW, ref: defaultBranch, inputs: { task: "caches" } });
     }
     core.info(`Actions cache at ${(bytes / 1e9).toFixed(2)} GB (> ${CACHE_DISPATCH_BYTES / 1e9} GB): ${dryRun ? "would dispatch" : "dispatched"} ${CACHES_WORKFLOW} on ${defaultBranch}`);
     return { action: dryRun ? "would-prune-caches" : "prune-caches", bytes };
@@ -656,43 +653,12 @@ async function guardCacheUsage(github, repo, defaultBranch, core, dryRun, now = 
   }
 }
 
-function withinWindowsAppCacheAge(stamp, now) {
-  const age = now - Date.parse(stamp || "");
-  return age >= 0 && age < WINDOWS_APP_CACHE_MAX_AGE_MS;
-}
-
-function windowsAppCacheDue(artifacts, defaultBranch, now, lastBuildAt) {
-  const saved = artifacts
-    .filter(({ workflow_run: from }) => from && from.head_branch === defaultBranch && from.head_repository_id === from.repository_id)
-    .map((artifact) => artifact.created_at);
-  return ![...saved, lastBuildAt].some((stamp) => withinWindowsAppCacheAge(stamp, now));
-}
-
-async function keepWindowsAppCache(github, repo, defaultBranch, core, dryRun, clock = Date.now, lastBuildAt = null) {
-  try {
-    const { data } = await github.rest.actions.listArtifactsForRepo({ owner: repo.owner, repo: repo.repo, name: WINDOWS_APP_CACHE_MARKER, per_page: 100 });
-    if (!windowsAppCacheDue(data.artifacts, defaultBranch, clock(), lastBuildAt)) return null;
-    const { data: history } = await github.rest.actions.listWorkflowRuns({ owner: repo.owner, repo: repo.repo, workflow_id: WINDOWS_WORKFLOW, branch: defaultBranch, event: "workflow_dispatch", per_page: 1 });
-    const observedAt = clock();
-    if (history.workflow_runs.some((build) => withinWindowsAppCacheAge(build.created_at, observedAt))) return null;
-    if (!dryRun) {
-      await github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: WINDOWS_WORKFLOW, ref: defaultBranch, inputs: { build: "x64-app" } });
-    }
-    core.info(`Nothing saved the Windows app cache in ${WINDOWS_APP_CACHE_MAX_AGE_MS / 60000} minutes: ${dryRun ? "would dispatch" : "dispatched"} ${WINDOWS_WORKFLOW} on ${defaultBranch}`);
-    return { action: dryRun ? "would-build-windows-app" : "build-windows-app" };
-  } catch (error) {
-    core.warning(`Windows app cache: ${error.message}`);
-    return null;
-  }
-}
-
 async function keepCaches(github, repo, defaultBranch, core, dryRun, now, clock, state) {
   const prune = await guardCacheUsage(github, repo, defaultBranch, core, dryRun, now, state.cachePruneAt);
-  const build = await keepWindowsAppCache(github, repo, defaultBranch, core, dryRun, clock, state.windowsAppBuildAt);
   const stamp = new Date(now).toISOString();
   return {
-    actions: [prune, build].filter(Boolean),
-    stamps: { cachePruneAt: prune ? stamp : state.cachePruneAt, windowsAppBuildAt: build ? stamp : state.windowsAppBuildAt },
+    actions: [prune].filter(Boolean),
+    stamps: { cachePruneAt: prune ? stamp : state.cachePruneAt },
   };
 }
 
@@ -752,7 +718,7 @@ async function wakeLand(github, repo, defaultBranch, target, core, dryRun, now =
         status,
         per_page: LAND_RUN_LIST_PER_PAGE,
       });
-      const active = ((data && data.workflow_runs) || []).find((run) => run && run.event !== LAND_SINGLE_PR_EVENT && isFreshActiveRun(run, now));
+      const active = ((data && data.workflow_runs) || []).find((run) => run && (!run.event || ["schedule", "workflow_dispatch"].includes(run.event)) && isFreshActiveRun(run, now));
       if (active) {
         core.info(`Land sweep ${active.id} (${active.status || status}) is already active: nothing to wake for ${target.head.slice(0, 9)}.`);
         return null;
@@ -991,10 +957,6 @@ module.exports = {
   CACHE_URGENT_BYTES,
   CACHE_PRUNE_COOLDOWN_MS,
   cachePruneDue,
-  WINDOWS_WORKFLOW,
-  WINDOWS_APP_CACHE_MARKER,
-  windowsAppCacheDue,
-  keepWindowsAppCache,
   guardCacheUsage,
   gateStateMatches,
   pickLandWakeTarget,

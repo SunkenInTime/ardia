@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/system_probe/browser.rs",
+  "stubs": {
+    "app_version": "desktop-only:macos-app-bundle"
+  }
+}

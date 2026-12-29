@@ -1,12 +1,12 @@
 #!/bin/bash
-# Builds the iPhone Rust core into packages/mobile-core/ArdiaMobileFFI.xcframework and regenerates the Swift bindings.
+# Builds the iPhone Rust core into mobile/core/ArdiaMobileFFI.xcframework and regenerates the Swift bindings.
 # Usage: scripts/mobile/build-core.sh [--force] [--device-only|--sim-only] [--profile <name>] [--check|--print-hash]
 # Honors CARGO_TARGET_DIR, ARDIA_MOBILE_PROFILE, ARDIA_MOBILE_SIM_ONLY and TMPDIR. Skips the build when no input changed since the last run.
 # --check builds nothing and fails when the XCFramework is missing or older than the Rust inputs.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-package="$root/packages/mobile-core"
+package="$root/mobile/core"
 force=0
 check=0
 print_hash=0
@@ -57,16 +57,16 @@ framework="$package/ArdiaMobileFFI.xcframework"
 generated="$package/Sources/ArdiaMobile/ArdiaMobile.swift"
 
 inputs_hash() {
-  local omnibox_inputs=(packages/core/src/tlds.ts packages/core/src/bangList.json) rustc_version
+  local omnibox_inputs=(spec/data/tlds.ts spec/data/bangList.json) rustc_version
   cd "$root"
   rustc_version=$(ardia_rustc_version) || return 1
   {
     printf '%s\n' "$profile" "${targets[@]}" "$rustc_version"
     git ls-files -s -- Cargo.toml Cargo.lock rust-toolchain.toml scripts/mobile/build-core.sh scripts/lib/cargo-path.sh \
-      crates/ardia-mobile crates/ardia-flight-recorder crates/ardia-mobile-store crates/ardia-mobile-sync crates/ardia-mobile-ux crates/ardia-browsing-core crates/ardia-omnibox crates/ardia-content-rules crates/ardia-theme \
-      crates/ardia-sync-merge crates/ardia-sync-protocol crates/ardia-uniffi-bindgen packages/core-rs "${omnibox_inputs[@]}"
-    git diff --no-ext-diff -- Cargo.toml Cargo.lock crates packages/core-rs scripts/mobile/build-core.sh scripts/lib/cargo-path.sh "${omnibox_inputs[@]}"
-    git ls-files --others --exclude-standard -- crates packages/core-rs | while read -r file; do
+      crates/mobile crates/flight-recorder crates/mobile-store crates/mobile-sync crates/mobile-ux crates/browsing crates/omnibox crates/content-rules crates/theme \
+      crates/sync-merge crates/sync-protocol crates/uniffi-bindgen crates/crypto crates/engine-ffi crates/sync-core crates/import-core crates/import-ffi "${omnibox_inputs[@]}"
+    git diff --no-ext-diff -- Cargo.toml Cargo.lock crates scripts/mobile/build-core.sh scripts/lib/cargo-path.sh "${omnibox_inputs[@]}"
+    git ls-files --others --exclude-standard -- crates | while read -r file; do
       shasum -a 256 "$file"
     done
   } | shasum -a 256 | cut -d' ' -f1
@@ -122,11 +122,11 @@ export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$root=/ardia --remap-path-p
 
 cd "$root"
 set -m
-cargo build --locked --config 'profile.dev.package."*".opt-level=0' -p ardia-uniffi-bindgen &
+cargo build --locked --config 'profile.dev.package."*".opt-level=0' -p uniffi-bindgen &
 bindgen_build=$!
 set +m
 for target in "${targets[@]}"; do
-  cargo build --locked --profile "$profile" --target "$target" -p ardia-mobile
+  cargo build --locked --profile "$profile" --target "$target" -p mobile
 done
 wait "$bindgen_build"
 bindgen_build=""
@@ -137,7 +137,7 @@ tmp_root="${tmp_root%/}"
 work="$(mktemp -d "$tmp_root/ardia-mobile-core.XXXXXX")"
 mkdir -p "$work/generated" "$work/headers/ArdiaMobileFFI"
 bindgen_lib="$target_dir/${targets[0]}/$profile_dir/libardia_mobile.a"
-"$bindgen" --swift-sources --headers -c crates/ardia-mobile/uniffi-roots.toml "$bindgen_lib" "$work/generated"
+"$bindgen" --swift-sources --headers -c crates/mobile/uniffi-roots.toml "$bindgen_lib" "$work/generated"
 cp "$work/generated/ardia_mobileFFI.h" "$work/headers/ArdiaMobileFFI/"
 printf 'module ArdiaMobileFFI {\n    header "ardia_mobileFFI.h"\n    export *\n}\n' > "$work/headers/ArdiaMobileFFI/module.modulemap"
 

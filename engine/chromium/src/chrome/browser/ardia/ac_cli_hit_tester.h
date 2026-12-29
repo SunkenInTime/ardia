@@ -31,7 +31,10 @@ class FrameHitTester {
 
   void Use(CdpSession* probe, const PageModel* model);
   void ForgetScroll();
-  void HitAt(gfx::PointF global, int target, HitDone done);
+  void HitAt(gfx::PointF global,
+             int target,
+             HitDone done,
+             bool confirm_unlisted = true);
 
  private:
   struct PendingHit {
@@ -39,6 +42,7 @@ class FrameHitTester {
     gfx::PointF global;
     int target;
     HitDone done;
+    bool confirm_unlisted;
     int frame = 0;
     int depth = 0;
     int x = 0;
@@ -52,6 +56,7 @@ class FrameHitTester {
   void GotMetrics(uint64_t generation, std::string session, CdpResult result);
   void Locate(PendingHit hit, gfx::Vector2dF scroll);
   void Located(PendingHit hit, CdpResult result);
+  void ConfirmTarget(PendingHit hit, int otherwise);
   void WorldCreated(PendingHit hit, CdpResult result);
   void TargetResolved(PendingHit hit, CdpResult result);
   void TargetChecked(PendingHit hit, CdpResult result);

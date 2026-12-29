@@ -53,7 +53,7 @@ test("a test file named by its bare name, outside a code span, inside other code
   assert.match(problems[2], /:4: .* names a Swift test class/);
   assert.match(check(ROOT, "| Row | `peek.test.mjs` |").problems[0], /not a file in the repo/);
   assert.match(check(ROOT, "| Row | `test_window_corners.py` |").problems[0], /not a file in the repo/);
-  assert.deepEqual(check(ROOT, "| Row | `engine/ardiacore-linux/tests/test_window_corners.py` |").problems, []);
+  assert.deepEqual(check(ROOT, "| Row | `engine/linux/tests/test_window_corners.py` |").problems, []);
   const outside = mkdtempSync(join(tmpdir(), "parity-outside-"));
   mkdirSync(join(outside, "checkout/apps"), { recursive: true });
   writeFileSync(join(outside, "escape.test.mjs"), "");

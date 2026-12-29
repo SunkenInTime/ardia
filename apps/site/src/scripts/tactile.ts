@@ -10,6 +10,7 @@ const ringStiffness = 180;
 const ringDamping = 24;
 const longestFrame = 1 / 30;
 const stepsPerFrame = 4;
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
 const spring = (at: number): Spring => ({ at, speed: 0, goal: at });
 const near = (distance: number, reach: number) => Math.exp(-((distance / reach) ** 2));
@@ -43,6 +44,17 @@ function handle(card: HTMLElement) {
   let last = 0;
   let pressed = false;
   let pointer: { x: number; y: number } | undefined;
+
+  const clear = () => {
+    if (!parts) return;
+    for (const bar of card.querySelectorAll<HTMLElement>(".pips i")) bar.style.scale = "";
+    for (const dot of card.querySelectorAll<HTMLElement>(".dots i")) dot.style.translate = "";
+    for (const ring of card.querySelectorAll<SVGElement>(".ring")) {
+      ring.style.rotate = "";
+      ring.style.scale = "";
+    }
+    parts = undefined;
+  };
 
   const aim = () => {
     if (!parts) return;
@@ -96,7 +108,7 @@ function handle(card: HTMLElement) {
   };
 
   const follow = (event: PointerEvent) => {
-    if (card.hasAttribute("data-waiting")) return;
+    if (reduced.matches || card.hasAttribute("data-waiting")) return;
     parts ??= measure(card);
     const origin = card.getBoundingClientRect();
     pointer = { x: event.clientX - origin.left, y: event.clientY - origin.top };
@@ -110,6 +122,7 @@ function handle(card: HTMLElement) {
 
   card.addEventListener("pointermove", follow);
   card.addEventListener("pointerdown", (event) => {
+    if (reduced.matches) return;
     pressed = true;
     follow(event);
   });
@@ -120,11 +133,17 @@ function handle(card: HTMLElement) {
   });
   card.addEventListener("pointerleave", release);
   card.addEventListener("pointercancel", release);
+  reduced.addEventListener("change", () => {
+    if (!reduced.matches) return;
+    cancelAnimationFrame(frame);
+    frame = 0;
+    pointer = undefined;
+    pressed = false;
+    clear();
+  });
   new ResizeObserver(() => {
-    if (!frame) parts = undefined;
+    if (!frame) clear();
   }).observe(card);
 }
 
-if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-  for (const card of document.querySelectorAll<HTMLElement>("[data-matchup]")) handle(card);
-}
+for (const card of document.querySelectorAll<HTMLElement>("[data-matchup]")) handle(card);

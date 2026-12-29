@@ -4,9 +4,9 @@ severity: error
 message: "A behavior-only shell must not carry a look"
 note: "PushButton::target, press_target, on_press, surface and choice and ListRow::surface carry behavior only. Add layout, a11y, tooltip, group, cursor and listeners after them; take the fill, corner, padding, type and state looks from a PushButton or IconButton variant, or build the feature component from tokens. A full-cover scrim (absolute, inset_0, occlude) may set its own fill and opacity."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
@@ -18,7 +18,7 @@ utils:
       - has:
           field: function
           kind: scoped_identifier
-          regex: '^(?:[a-z_]+::)*(PushButton::(target|press_target|on_press|surface|choice)|ListRow::surface)$'
+          regex: '^<?(?:[a-z_]+::)*(PushButton>?::(target|press_target|on_press|surface|choice)|ListRow>?::surface)$'
       - has:
           field: function
           kind: field_expression
