@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const updateTap = join(root, ".claude/skills/release/scripts/update-tap.sh");
+const updateTap = join(root, "scripts/release/update-tap.sh");
 const nightly = "0.2.51-nightly.4";
 const nextNightly = "0.2.51-nightly.5";
 const armSum = "da606bb6ede0dc03280dfd9d90248a98aebe06ca2332e1f4263082b97da5b6c8";
@@ -353,7 +353,7 @@ test("an Intel publish of a version older than the cask's leaves the tap alone i
 test("with RELEASE_DIST set, leftover DMGs in the checkout's dist/ are never compared", (t) => {
   const work = tapWith(t, { [casks.nightly.path]: armCask("nightly", nightly, armSum) });
   const checkout = join(work, "checkout");
-  const scripts = join(checkout, ".agents/skills/release/scripts");
+  const scripts = join(checkout, "scripts/release");
   mkdirSync(scripts, { recursive: true });
   mkdirSync(join(checkout, "scripts/lib"), { recursive: true });
   copyFileSync(updateTap, join(scripts, "update-tap.sh"));

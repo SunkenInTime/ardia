@@ -21,7 +21,7 @@ Blacksmith bills per started minute (`ceil(seconds / 60)`), with a 3,000 base-un
 | `blacksmith-32vcpu-ubuntu-2404-arm` | Paid Linux arm64 (32 vCPU) | `$0.040` | 10 | Available if ARM64 compile becomes CPU-bound |
 | `blacksmith-8vcpu-windows-2025` | Paid Windows x64 (8 vCPU) | `$0.032` | 8 | `agent-check` `windows` runs |
 | `blacksmith-16vcpu-windows-2025` | Paid Windows x64 (16 vCPU) | `$0.064` | 16 | `GPUI Windows (x64)` (build and tests), `Windows GPUI (x64 build)` & `(arm64 build)`; elsewhere only when Rust compile dominates >70% of job wall time |
-| `blacksmith-6vcpu-macos-27` | Paid macOS 27 (6 vCPU) | `$0.080` | 20 | `agent-check` macOS runs, `GPUI lint (macOS)`, `core-rs` macOS, `GPUI macOS (native)` & `bundle`, iOS release, `mobile-core.yml` `ardia-ui`, `release.yml` `intel-launch` & `macos-tests` |
+| `blacksmith-6vcpu-macos-27` | Paid macOS 27 (6 vCPU) | `$0.080` | 20 | `agent-check` macOS runs, `GPUI lint (macOS)`, `core-rs` macOS, `GPUI macOS (native)` & `bundle`, iOS release, `mobile-core.yml` `ui`, `release.yml` `intel-launch` & `macos-tests` |
 | `blacksmith-12vcpu-macos-27` | Paid macOS 27 (12 vCPU) | `$0.160` | 40 | Release builds, `mobile-core.yml` `xcframework`, Engine CI macOS (`engine-ci.yml` `pr-mac` & `main-mac`, `engine-pgo.yml`, `engine-seed-mac.yml`, `engine-series-base.yml`) |
 
 Blacksmith also supports `;scheduling=flex` (40% discount, up to 24h queue) for non-urgent background jobs only.
@@ -33,11 +33,11 @@ Whenever you modify a workflow or CI script, run and update the matching tests:
 | Area modified | Tests to run & keep aligned |
 | --- | --- |
 | Any runner label (`runs-on`) | `scripts/ci/runners.test.mjs`, `scripts/ci/workflow-paths.test.mjs`, `.agents/guides/ci-runners.md`, `.agents/guides/testing.md` |
-| `.github/workflows/gpui.yml`, `scripts/ci/gpui-plan.py`, `scripts/ci/gpui-tests.py` | `scripts/ci/gpui-tests.test.py`, `scripts/ci/workflow-paths.test.mjs` |
-| `.github/workflows/linux.yml`, `.github/workflows/windows.yml` | `scripts/ci/workflow-paths.test.mjs`, `scripts/ci/gpui-tests.test.py` |
+| `.github/workflows/gpui.yml`, `scripts/ci/plan.py`, `scripts/ci/test-runner.py` | `scripts/ci/test-runner.test.py`, `scripts/ci/workflow-paths.test.mjs` |
+| `.github/workflows/linux.yml`, `.github/workflows/windows.yml` | `scripts/ci/workflow-paths.test.mjs`, `scripts/ci/test-runner.test.py` |
 | `.github/workflows/mobile-core.yml`, `.github/workflows/checks.yml`, `.github/workflows/rust.yml` | `scripts/ci/workflow-paths.test.mjs`, `scripts/ci/runners.test.mjs` |
 | `.github/actions/rust-env/**`, `scripts/ci/metal-toolchain.sh` | `scripts/ci/metal-toolchain.test.mjs`, `scripts/ci/cache-trust.test.mjs` |
 | `.github/workflows/caches.yml` or any `actions/cache/save` | `scripts/ci/prune-caches.test.mjs`, `scripts/ci/cache-trust.test.mjs` |
 | `.github/workflows/deploy.yml`, `.github/workflows/deploy-site.yml`, `infra/{docs,dashboard}/**`, `infra/lib.sh` | `scripts/ci/infra-deploy.test.mjs`, `scripts/release/site-version.test.mjs`, `scripts/ci/workflow-paths.test.mjs` |
 | `.github/workflows/land.yml` or privileged workflows | `.github/land/gate.test.cjs` |
-| Any modified file | `apps/browser/src/conventions.test.mjs` |
+| Any modified file | `tools/checks/conventions/conventions.test.mjs` |

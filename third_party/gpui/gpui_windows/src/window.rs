@@ -1498,11 +1498,14 @@ struct WindowsDragDropHandler {
 }
 
 impl WindowsDragDropHandler {
-    fn handle_drag_drop(&self, event: FileDropEvent) {
-        if let Some(mut func) = self.window.state.callbacks.input.take() {
-            func(PlatformInput::FileDrop(event));
-            self.window.state.callbacks.input.set(Some(func));
-        }
+    #[must_use]
+    fn handle_drag_drop(&self, event: FileDropEvent) -> bool {
+        let Some(mut func) = self.window.state.callbacks.input.take() else {
+            return false;
+        };
+        let result = func(PlatformInput::FileDrop(event));
+        self.window.state.callbacks.input.set(Some(func));
+        !result.propagate
     }
 
     fn position(&self, mut cursor: POINT) -> Point<Pixels> {
@@ -1527,11 +1530,9 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let cursor = POINT { x: pt.x, y: pt.y };
         let entered = external_drop::entered(idata_obj, self.position(cursor));
         self.takes_drag.set(entered.is_some());
-        if let Some(event) = entered {
-            self.handle_drag_drop(event);
-        }
+        let taken = entered.is_some_and(|event| self.handle_drag_drop(event));
         unsafe {
-            *pdweffect = external_drop::effect(*pdweffect, self.takes_drag.get());
+            *pdweffect = external_drop::effect(*pdweffect, taken);
             crate::fast::drop_target_helper::drag_enter(
                 &self.window.drop_target_helper,
                 self.window.hwnd,
@@ -1550,17 +1551,16 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         let cursor = POINT { x: pt.x, y: pt.y };
+        let position = self.position(cursor);
+        let taken =
+            self.takes_drag.get() && self.handle_drag_drop(FileDropEvent::Pending { position });
         unsafe {
-            *pdweffect = external_drop::effect(*pdweffect, self.takes_drag.get());
+            *pdweffect = external_drop::effect(*pdweffect, taken);
             crate::fast::drop_target_helper::drag_over(
                 &self.window.drop_target_helper,
                 &cursor,
                 *pdweffect,
             );
-        }
-        if self.takes_drag.get() {
-            let position = self.position(cursor);
-            self.handle_drag_drop(FileDropEvent::Pending { position });
         }
         Ok(())
     }
@@ -1568,7 +1568,7 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
     fn DragLeave(&self) -> windows::core::Result<()> {
         crate::fast::drop_target_helper::drag_leave(&self.window.drop_target_helper);
         if self.takes_drag.take() {
-            self.handle_drag_drop(FileDropEvent::Exited);
+            let _ = self.handle_drag_drop(FileDropEvent::Exited);
         }
         Ok(())
     }
@@ -1583,18 +1583,16 @@ impl IDropTarget_Impl for WindowsDragDropHandler_Impl {
         let idata_obj = pdataobj.ok()?;
         let cursor = POINT { x: pt.x, y: pt.y };
         let takes_drag = self.takes_drag.take();
+        let position = self.position(cursor);
+        let taken = takes_drag && self.handle_drag_drop(FileDropEvent::Submit { position });
         unsafe {
-            *pdweffect = external_drop::effect(*pdweffect, takes_drag);
+            *pdweffect = external_drop::effect(*pdweffect, taken);
             crate::fast::drop_target_helper::drop(
                 &self.window.drop_target_helper,
                 idata_obj,
                 &cursor,
                 *pdweffect,
             );
-        }
-        if takes_drag {
-            let position = self.position(cursor);
-            self.handle_drag_drop(FileDropEvent::Submit { position });
         }
         Ok(())
     }

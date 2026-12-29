@@ -59,7 +59,7 @@ define_class!(
                     lock.synthetic_drag_counter += 1;
                     lock.last_left_mouse_down_event = None;
                 }
-                send_file_drop_event(window_state, FileDropEvent::Ended);
+                let _ = send_file_drop_event(window_state, FileDropEvent::Ended);
             }
             let finished = SOURCES_IN_FLIGHT.with_borrow_mut(|sources| {
                 sources

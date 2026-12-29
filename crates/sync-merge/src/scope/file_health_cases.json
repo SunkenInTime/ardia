@@ -1,0 +1,11 @@
+{
+  "a set-aside file stays given up while it fails, is read once it's whole, and a file read whole leaves nothing in flight": [
+    [0, "a", "damaged", null, 0, true, null],
+    [86400001, "a", "damaged", "bad", 0, false, null],
+    [86400002, "a", "damaged", "bad", 0, false, null],
+    [86400003, "a", "pending", "bad", 0, false, null],
+    [86400004, "a", "whole", "log", 0, false, "theirs"],
+    [86400005, "b", "pending", null, 1, false, null],
+    [86400006, "b", "whole", "log", 0, false, "late"]
+  ]
+}

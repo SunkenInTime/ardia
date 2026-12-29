@@ -11,23 +11,23 @@ const CLI = path.join(__dirname, "ui-surface.cjs");
 
 test("isDesktopUiSurfaceFile matches non-test desktop UI and theme Rust files only", () => {
   const included = [
-    "crates/ardia-ui/src/omnibox/view.rs",
-    "crates/ardia-ui/src/settings/rows.rs",
-    "crates/ardia-theme/src/profile_theme.rs",
-    "crates/ardia-theme/src/tokens.rs",
+    "crates/ui/src/omnibox/view.rs",
+    "crates/ui/src/settings/rows.rs",
+    "crates/theme/src/profile_theme.rs",
+    "crates/theme/src/tokens.rs",
   ];
   for (const file of included) assert.equal(uiSurface.isDesktopUiSurfaceFile(file), true, file);
 
   const excluded = [
-    "crates/ardia-ui/src/tests/command_bar_theme.rs",
-    "crates/ardia-ui/src/test/foo.rs",
-    "crates/ardia-ui/src/onboarding/tests.rs",
-    "crates/ardia-ui/src/sidebar/row_test.rs",
-    "crates/ardia-theme/src/command_bar_theme_tests.rs",
-    "crates/ardia-ui/src/i18n/mod.rs",
-    "crates/ardia-ui/src/i18n/zh_hans.json",
-    "crates/ardia-ui/src/settings/whats_sent.json",
-    "crates/ardia-state/src/tabs.rs",
+    "crates/ui/src/tests/command_bar_theme.rs",
+    "crates/ui/src/test/foo.rs",
+    "crates/ui/src/onboarding/tests.rs",
+    "crates/ui/src/sidebar/row_test.rs",
+    "crates/theme/src/command_bar_theme_tests.rs",
+    "crates/ui/src/i18n/mod.rs",
+    "crates/ui/src/i18n/zh_hans.json",
+    "crates/ui/src/settings/whats_sent.json",
+    "crates/state/src/tabs.rs",
     "apps/site/src/components/Hero.astro",
     null,
     "",
@@ -63,12 +63,12 @@ test("PR #9499 fixture: adding suggestion-selection vertical pill triggers new_e
     "+    let _ = div().rounded_full();",
   ].join("\n");
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/view.rs", patch: omniboxPatch, changes: 15, additions: 14, deletions: 1 },
-    { filename: "crates/ardia-theme/src/profile_theme.rs", patch: themePatch, changes: 2, additions: 1, deletions: 1 },
-    { filename: "crates/ardia-ui/src/tests/command_bar_theme.rs", patch: testPatch, changes: 1, additions: 1, deletions: 0 },
+    { filename: "crates/ui/src/omnibox/view.rs", patch: omniboxPatch, changes: 15, additions: 14, deletions: 1 },
+    { filename: "crates/theme/src/profile_theme.rs", patch: themePatch, changes: 2, additions: 1, deletions: 1 },
+    { filename: "crates/ui/src/tests/command_bar_theme.rs", patch: testPatch, changes: 1, additions: 1, deletions: 0 },
   ]);
   assert.equal(result.state, "needs_approval");
-  assert.deepEqual(result.files, ["crates/ardia-ui/src/omnibox/view.rs"]);
+  assert.deepEqual(result.files, ["crates/ui/src/omnibox/view.rs"]);
   assert.deepEqual(result.signals, ["new_element", "new_chrome_shape"]);
 });
 
@@ -81,10 +81,10 @@ test("PR #9913 fixture: adding a new Settings toggle triggers new_settings_contr
     "+        .keys(\"autoscroll middle click\")",
   ].join("\n");
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/settings/rows.rs", patch, changes: 3, additions: 3, deletions: 0 },
+    { filename: "crates/ui/src/settings/rows.rs", patch, changes: 3, additions: 3, deletions: 0 },
   ]);
   assert.equal(result.state, "needs_approval");
-  assert.deepEqual(result.files, ["crates/ardia-ui/src/settings/rows.rs"]);
+  assert.deepEqual(result.files, ["crates/ui/src/settings/rows.rs"]);
   assert.deepEqual(result.signals, ["new_settings_control", "settings_row_changed"]);
 });
 
@@ -98,28 +98,28 @@ test("PR #9819 fixture: moving Settings rows between panes triggers settings_row
     "-    row(\"appearance.afterClosingTab\", Appearance, \"Switching tabs\", \"After closing a tab\", Control::Custom(C::AfterClosing))",
   ].join("\n");
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/settings/rows.rs", patch, changes: 4, additions: 2, deletions: 2 },
+    { filename: "crates/ui/src/settings/rows.rs", patch, changes: 4, additions: 2, deletions: 2 },
   ]);
   assert.equal(result.state, "needs_approval");
-  assert.deepEqual(result.files, ["crates/ardia-ui/src/settings/rows.rs"]);
+  assert.deepEqual(result.files, ["crates/ui/src/settings/rows.rs"]);
   assert.deepEqual(result.signals, ["settings_row_changed"]);
 });
 
 test("adding an icon, shadow, border or explicit Control variant triggers its signal", () => {
   const icon = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/toolbar/view.rs", patch: "@@ -1,1 +1,2 @@\n+    icon(Icon::Sparkles)" },
+    { filename: "crates/ui/src/toolbar/view.rs", patch: "@@ -1,1 +1,2 @@\n+    icon(Icon::Sparkles)" },
   ]);
   assert.equal(icon.state, "needs_approval");
   assert.deepEqual(icon.signals, ["new_icon"]);
 
   const shadow = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/primitives/glass.rs", patch: "@@ -1,1 +1,2 @@\n+    el.shadow_outside_only().border_1()" },
+    { filename: "crates/ui/src/primitives/glass.rs", patch: "@@ -1,1 +1,2 @@\n+    el.shadow_outside_only().border_1()" },
   ]);
   assert.equal(shadow.state, "needs_approval");
   assert.deepEqual(shadow.signals, ["new_chrome_shape"]);
 
   const control = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/settings/view.rs", patch: "@@ -1,1 +1,2 @@\n+    let c = Control::Segmented(\"mode\", OPTIONS);" },
+    { filename: "crates/ui/src/settings/view.rs", patch: "@@ -1,1 +1,2 @@\n+    let c = Control::Segmented(\"mode\", OPTIONS);" },
   ]);
   assert.equal(control.state, "needs_approval");
   assert.deepEqual(control.signals, ["new_settings_control"]);
@@ -134,13 +134,13 @@ test("pure removals and reverts pass cleanly", () => {
     "-                    .bg(hsla(ink)),",
     "+                this.bg(selected_fill(c))",
   ].join("\n");
-  assert.equal(uiSurface.analyzeFiles([{ filename: "crates/ardia-ui/src/omnibox/view.rs", patch: revertPill }]).state, "clean");
+  assert.equal(uiSurface.analyzeFiles([{ filename: "crates/ui/src/omnibox/view.rs", patch: revertPill }]).state, "clean");
 
   const revertRow = [
     "@@ -1184,4 +1184,1 @@ pub const ROWS: &[Row] = &[",
     "-    row(\"shortcuts.middleClickAutoscroll\", Shortcuts, \"Clicks\", \"Middle-click autoscroll\", Toggle(\"middleClickAutoscroll\"))",
   ].join("\n");
-  assert.equal(uiSurface.analyzeFiles([{ filename: "crates/ardia-ui/src/settings/rows.rs", patch: revertRow }]).state, "clean");
+  assert.equal(uiSurface.analyzeFiles([{ filename: "crates/ui/src/settings/rows.rs", patch: revertRow }]).state, "clean");
 });
 
 test("moving helper div and chrome shape across two UI files is net zero and passes cleanly", () => {
@@ -155,8 +155,8 @@ test("moving helper div and chrome shape across two UI files is net zero and pas
     "+        .child(svg())",
   ].join("\n");
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/sidebar/row.rs", patch: fromPatch },
-    { filename: "crates/ardia-ui/src/sidebar/badge.rs", patch: toPatch },
+    { filename: "crates/ui/src/sidebar/row.rs", patch: fromPatch },
+    { filename: "crates/ui/src/sidebar/badge.rs", patch: toPatch },
   ]);
   assert.equal(result.state, "clean");
 });
@@ -181,69 +181,69 @@ test("pure color, math, layout and copy bug fixes pass cleanly", () => {
     "+        .child(div())",
   ].join("\n");
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/view.rs", patch: colorAndMath },
-    { filename: "crates/ardia-ui/src/settings/rows.rs", patch: copyFix },
-    { filename: "crates/ardia-ui/src/sidebar/row.rs", patch: wrapFix },
+    { filename: "crates/ui/src/omnibox/view.rs", patch: colorAndMath },
+    { filename: "crates/ui/src/settings/rows.rs", patch: copyFix },
+    { filename: "crates/ui/src/sidebar/row.rs", patch: wrapFix },
   ]);
   assert.equal(result.state, "clean");
 });
 
 test("test-only and non-desktop changes are unneeded", () => {
   const result = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/tests/a11y.rs", patch: "@@ -1,1 +1,2 @@\n+    div().rounded_full()" },
-    { filename: "crates/ardia-theme/src/tokens_tests.rs", patch: "@@ -1,1 +1,2 @@\n+    Icon::Gear" },
-    { filename: "crates/ardia-ui/src/i18n/mod.rs", patch: "@@ -1,1 +1,2 @@\n+    div()" },
-    { filename: "crates/ardia-state/src/tabs.rs", patch: "@@ -1,1 +1,2 @@\n+    div()" },
+    { filename: "crates/ui/src/tests/a11y.rs", patch: "@@ -1,1 +1,2 @@\n+    div().rounded_full()" },
+    { filename: "crates/theme/src/tokens_tests.rs", patch: "@@ -1,1 +1,2 @@\n+    Icon::Gear" },
+    { filename: "crates/ui/src/i18n/mod.rs", patch: "@@ -1,1 +1,2 @@\n+    div()" },
+    { filename: "crates/state/src/tabs.rs", patch: "@@ -1,1 +1,2 @@\n+    div()" },
   ]);
   assert.equal(result.state, "unneeded");
 });
 
 test("truncated or missing patches on modified qualifying UI files fail closed as unknown", () => {
   const truncated = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/view.rs", status: "modified", changes: 500, additions: 400, deletions: 100 },
+    { filename: "crates/ui/src/omnibox/view.rs", status: "modified", changes: 500, additions: 400, deletions: 100 },
   ]);
   assert.equal(truncated.state, "unknown");
-  assert.match(truncated.detail, /GitHub omitted the patch for crates\/ardia-ui\/src\/omnibox\/view\.rs/);
+  assert.match(truncated.detail, /GitHub omitted the patch for crates\/ui\/src\/omnibox\/view\.rs/);
 
   const noAdditions = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/old.rs", status: "removed", changes: 200, additions: 0, deletions: 200 },
+    { filename: "crates/ui/src/omnibox/old.rs", status: "removed", changes: 200, additions: 0, deletions: 200 },
   ]);
   assert.equal(noAdditions.state, "clean");
 
   const pureRename = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/renamed.rs", status: "renamed", changes: 0, additions: 0, deletions: 0 },
+    { filename: "crates/ui/src/omnibox/renamed.rs", status: "renamed", changes: 0, additions: 0, deletions: 0 },
   ]);
   assert.equal(pureRename.state, "clean");
 });
 
 test("adding an img(source), .rounded(...) or .border(...) triggers its signal while moves, radius edits and border_color stay clean", () => {
   const addedImg = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/content/toolbar.rs", patch: "@@ -1225,1 +1225,2 @@\n+        .child(img(image_source))" },
+    { filename: "crates/ui/src/content/toolbar.rs", patch: "@@ -1225,1 +1225,2 @@\n+        .child(img(image_source))" },
   ]);
   assert.equal(addedImg.state, "needs_approval");
   assert.deepEqual(addedImg.signals, ["new_element"]);
 
   const movedImg = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/content/toolbar.rs", patch: "@@ -1225,1 +1225,0 @@\n-        .child(img(image_source))" },
-    { filename: "crates/ardia-ui/src/content/header.rs", patch: "@@ -10,0 +10,1 @@\n+        .child(gpui::img(image_source))" },
+    { filename: "crates/ui/src/content/toolbar.rs", patch: "@@ -1225,1 +1225,0 @@\n-        .child(img(image_source))" },
+    { filename: "crates/ui/src/content/header.rs", patch: "@@ -10,0 +10,1 @@\n+        .child(ui::img(image_source))" },
   ]);
   assert.equal(movedImg.state, "clean");
 
   const addedRounded = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/alert.rs", patch: "@@ -220,1 +220,2 @@\n+        .rounded(px(8.))" },
+    { filename: "crates/ui/src/alert.rs", patch: "@@ -220,1 +220,2 @@\n+        .rounded(px(8.))" },
   ]);
   assert.equal(addedRounded.state, "needs_approval");
   assert.deepEqual(addedRounded.signals, ["new_chrome_shape"]);
 
   const addedBorder = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/alert.rs", patch: "@@ -220,1 +220,2 @@\n+        .border(px(1.))" },
+    { filename: "crates/ui/src/alert.rs", patch: "@@ -220,1 +220,2 @@\n+        .border(px(1.))" },
   ]);
   assert.equal(addedBorder.state, "needs_approval");
   assert.deepEqual(addedBorder.signals, ["new_chrome_shape"]);
 
   const adjusted = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/alert.rs",
+      filename: "crates/ui/src/alert.rs",
       patch: [
         "@@ -220,2 +220,3 @@",
         "-        .rounded(px(6.))",
@@ -260,7 +260,7 @@ test("adding an img(source), .rounded(...) or .border(...) triggers its signal w
 test("Settings row keys canonicalize whitespace and catch multi-line pane-only moves without flagging copy edits", () => {
   const wrapped = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/settings/rows.rs",
+      filename: "crates/ui/src/settings/rows.rs",
       patch: [
         "@@ -900,1 +900,3 @@ pub const ROWS: &[Row] = &[",
         "-    row(\"tabs.foo\", Tabs, \"General\", \"Label\", Toggle(\"foo\"))",
@@ -275,7 +275,7 @@ test("Settings row keys canonicalize whitespace and catch multi-line pane-only m
 
   const multilinePaneMove = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/settings/rows.rs",
+      filename: "crates/ui/src/settings/rows.rs",
       patch: [
         "@@ -716,6 +716,6 @@ pub const ROWS: &[Row] = &[",
         "     row(",
@@ -290,11 +290,11 @@ test("Settings row keys canonicalize whitespace and catch multi-line pane-only m
   ]);
   assert.equal(multilinePaneMove.state, "needs_approval");
   assert.deepEqual(multilinePaneMove.signals, ["settings_row_changed"]);
-  assert.deepEqual(multilinePaneMove.files, ["crates/ardia-ui/src/settings/rows.rs"]);
+  assert.deepEqual(multilinePaneMove.files, ["crates/ui/src/settings/rows.rs"]);
 
   const multilineCopyEdit = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/settings/rows.rs",
+      filename: "crates/ui/src/settings/rows.rs",
       patch: [
         "@@ -716,7 +716,7 @@ pub const ROWS: &[Row] = &[",
         "     row(",
@@ -319,13 +319,13 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
     " mod tests {",
     "     use super::*;",
     "+",
-    "+    #[gpui::test]",
+    "+    #[ui::test]",
     "+    fn fixture() {",
     "+        let _ = div().rounded_full().into_any_element();",
     "+    }",
   ].join("\n");
   assert.equal(
-    uiSurface.analyzeFiles([{ filename: "crates/ardia-ui/src/chrome_slot_conflicts.rs", patch: inlineTestPatch }]).state,
+    uiSurface.analyzeFiles([{ filename: "crates/ui/src/chrome_slot_conflicts.rs", patch: inlineTestPatch }]).state,
     "clean",
   );
 
@@ -336,7 +336,7 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
     "+    fn added() { let _ = div().border_1(); }",
   ].join("\n");
   assert.equal(
-    uiSurface.analyzeFiles([{ filename: "crates/ardia-ui/src/chrome_slot_conflicts.rs", patch: headerTestPatch }]).state,
+    uiSurface.analyzeFiles([{ filename: "crates/ui/src/chrome_slot_conflicts.rs", patch: headerTestPatch }]).state,
     "clean",
   );
 
@@ -367,7 +367,7 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
   ].join("\n");
   assert.equal(
     uiSurface.analyzeFiles([
-      { filename: "crates/ardia-ui/src/chrome_slot_conflicts.rs", patch: deepTestHunkWithContent, content: sourceWithTopCfgTestImport },
+      { filename: "crates/ui/src/chrome_slot_conflicts.rs", patch: deepTestHunkWithContent, content: sourceWithTopCfgTestImport },
     ]).state,
     "clean",
   );
@@ -382,7 +382,7 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
     " }",
   ].join("\n");
   const prodResult = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/chrome_slot_conflicts.rs", patch: prodAfterTopCfgTestImport, content: sourceWithTopCfgTestImport },
+    { filename: "crates/ui/src/chrome_slot_conflicts.rs", patch: prodAfterTopCfgTestImport, content: sourceWithTopCfgTestImport },
   ]);
   assert.equal(prodResult.state, "needs_approval");
   assert.deepEqual(prodResult.signals, ["new_element", "new_chrome_shape"]);
@@ -397,7 +397,7 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
     " }",
   ].join("\n");
   const mixResult = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/chrome_slot_conflicts.rs", patch: testDeleteCannotCancelProdAdd },
+    { filename: "crates/ui/src/chrome_slot_conflicts.rs", patch: testDeleteCannotCancelProdAdd },
   ]);
   assert.equal(mixResult.state, "needs_approval");
   assert.deepEqual(mixResult.signals, ["new_element"]);
@@ -452,14 +452,14 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
   ].join("\n");
 
   const patchOnlyGap = uiSurface.analyzeFiles([
-    { filename: "crates/ardia-ui/src/omnibox/view.rs", patch: testHunkThenProdHunk },
+    { filename: "crates/ui/src/omnibox/view.rs", patch: testHunkThenProdHunk },
   ]);
   assert.equal(patchOnlyGap.state, "needs_approval");
   assert.deepEqual(patchOnlyGap.signals, ["new_element", "new_chrome_shape"]);
 
   const withFullSourceGap = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/omnibox/view.rs",
+      filename: "crates/ui/src/omnibox/view.rs",
       patch: testHunkThenProdHunk,
       beforeContent: beforeTestThenProd,
       content: afterTestThenProd,
@@ -477,7 +477,7 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
   ].join("\n");
   const authoritativeSource = uiSurface.analyzeFiles([
     {
-      filename: "crates/ardia-ui/src/omnibox/view.rs",
+      filename: "crates/ui/src/omnibox/view.rs",
       patch: misleadingHeaderWithFullSource,
       beforeContent: beforeTestThenProd,
       content: afterTestThenProd,
@@ -517,14 +517,14 @@ test("inline #[cfg(test)] modules are excluded without hiding production additio
   ].join("\n");
   assert.equal(
     uiSurface.analyzeFiles([
-      { filename: "crates/ardia-ui/src/omnibox/view.rs", patch: genuineTestAdditionPatch },
+      { filename: "crates/ui/src/omnibox/view.rs", patch: genuineTestAdditionPatch },
     ]).state,
     "clean",
   );
   assert.equal(
     uiSurface.analyzeFiles([
       {
-        filename: "crates/ardia-ui/src/omnibox/view.rs",
+        filename: "crates/ui/src/omnibox/view.rs",
         patch: genuineTestAdditionPatch,
         beforeContent: beforeTestThenProd,
         content: genuineTestAdditionAfterSource,
@@ -543,7 +543,7 @@ test("CLI checks --diff ranges cleanly in a git repository, including custom dif
     git("config", "user.name", "Test");
     git("config", "diff.srcPrefix", "old/");
     git("config", "diff.dstPrefix", "new/");
-    const uiFile = path.join(dir, "crates/ardia-ui/src/omnibox/view.rs");
+    const uiFile = path.join(dir, "crates/ui/src/omnibox/view.rs");
     fs.mkdirSync(path.dirname(uiFile), { recursive: true });
     fs.writeFileSync(
       uiFile,
@@ -592,7 +592,7 @@ test("CLI checks --diff ranges cleanly in a git repository, including custom dif
     const parsed = JSON.parse(flagged.stdout);
     assert.equal(parsed.state, "needs_approval");
     assert.deepEqual(parsed.signals, ["new_element", "new_chrome_shape"]);
-    assert.deepEqual(parsed.files, ["crates/ardia-ui/src/omnibox/view.rs"]);
+    assert.deepEqual(parsed.files, ["crates/ui/src/omnibox/view.rs"]);
 
     const message = spawnSync(process.execPath, [CLI, "--diff", "HEAD~1..HEAD"], { cwd: dir, encoding: "utf8" });
     assert.equal(message.status, 1, message.stdout + message.stderr);

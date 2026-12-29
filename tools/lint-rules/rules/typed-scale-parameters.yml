@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: "Keep display and text scale factors distinct at the conversion boundary."
 files:
-  - crates/ardia-units/src/**/*.rs
+  - crates/units/src/**/*.rs
 rule:
   kind: parameter
   any:

@@ -111,7 +111,7 @@ chromium chromium-mac-mouse-move-cursor-check.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
 chromium chromium-embedder-discard-veto.patch
-chromium chromium-mac-discard-keeps-pagehide.patch mac
+chromium chromium-mac-discard-keeps-pagehide.patch
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch
 chromium chromium-closed-tabs-file-forgets.patch
@@ -213,6 +213,8 @@ chromium chromium-link-to-copy.patch linux,win
 chromium chromium-swipe-back-asks-app.patch linux,win
 chromium chromium-new-tab-user-gesture.patch linux,win
 chromium chromium-muted-tab-keeps-media-session.patch linux,win
+chromium chromium-media-volume-to-app.patch linux,win
+chromium chromium-share-picker-skips-hidden-windows.patch
 chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win
 chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
@@ -233,6 +235,6 @@ chromium chromium-mac-page-menu-without-spelling-wait.patch mac
 chromium chromium-restored-form-state-until-restored.patch
 
 layer engine/chromium
-layer engine/ardiacore mac
-layer engine/ardiacore-desktop linux,win
-layer engine/ardiacore-linux linux
+layer engine/core mac
+layer engine/desktop linux,win
+layer engine/linux linux

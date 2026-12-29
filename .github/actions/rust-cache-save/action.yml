@@ -20,7 +20,7 @@ inputs:
   xcode_build:
     default: ""
   times_file:
-    default: "target/gpui-source-times.json"
+    default: "target/source-times.json"
   crates:
     default: ""
 runs:
@@ -68,7 +68,7 @@ runs:
         python_cmd=python3
         if [ "${RUNNER_OS:-}" = Windows ]; then python_cmd=python; fi
         head_sha=$(git rev-parse HEAD 2>/dev/null || printf '%s' "${GITHUB_SHA:-}")
-        "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$head_sha" "$TIMES_FILE" --crates "${SCOPED_CRATES:-}" &
+        "$python_cmd" -I scripts/ci/cache-times.py record "$head_sha" "$TIMES_FILE" --crates "${SCOPED_CRATES:-}" &
         pids+=($!)
         failed=0
         for pid in "${pids[@]}"; do
@@ -87,9 +87,9 @@ runs:
       env:
         KEY_PREFIX: ${{ inputs.key_prefix }}
       run: |
-        bin="$RUNNER_TEMP/gpui-macos-zstd"
+        bin="$RUNNER_TEMP/desktop-macos-zstd"
         mkdir -p "$bin"
-        if [[ "$KEY_PREFIX" == gpui-macos-v4-* ]]; then
+        if [[ "$KEY_PREFIX" == desktop-macos-v4-* ]]; then
           printf '%s\n' '#!/bin/bash' 'exec zstd -T0 -1 --long=27 "$@"' > "$bin/zstdmt"
         else
           printf '%s\n' '#!/bin/bash' 'exec zstd -T0 -1 "$@"' > "$bin/zstdmt"
@@ -104,4 +104,4 @@ runs:
     - name: Restore default compression for subsequent caches
       if: always() && runner.os == 'macOS' && inputs.save == 'true'
       shell: bash
-      run: rm -f "$RUNNER_TEMP/gpui-macos-zstd/zstdmt"
+      run: rm -f "$RUNNER_TEMP/desktop-macos-zstd/zstdmt"

@@ -3,11 +3,11 @@ language: rust
 severity: error
 message: "A channel or list here is limited by count only, and one line can be 1 MiB. Send lines through control_events/outbox.rs, which also limits bytes and tells the program what it missed."
 files:
-  - crates/ardia-app/src/control_events.rs
-  - crates/ardia-app/src/control_events/**/*.rs
-  - crates/ardia-app/src/ipc/unix/connection.rs
-  - crates/ardia-app/src/ipc_pipe.rs
-  - crates/ardia-app/src/ipc_pipe_io.rs
+  - crates/app/src/control_events.rs
+  - crates/app/src/control_events/**/*.rs
+  - crates/app/src/ipc/unix/connection.rs
+  - crates/app/src/ipc_pipe.rs
+  - crates/app/src/ipc_pipe_io.rs
 rule:
   all:
     - any:

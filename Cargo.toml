@@ -1,39 +1,48 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/ardia-theme",
-  "crates/ardia-motion",
-  "crates/ardia-state",
-  "crates/ardia-engine",
-  "crates/ardia-engine-ipc",
-  "crates/ardia-import-readers",
-  "crates/ardia-fs",
-  "crates/ardia-platform",
-  "crates/ardia-units",
-  "crates/ardia-doctor",
-  "crates/ardia-sync",
-  "crates/ardia-webkit",
-  "crates/ardia-ui",
-  "crates/ardia-app",
-  "crates/ardia-app-host",
-  "crates/ardia-telemetry",
-  "crates/ardia-flight-recorder",
-  "crates/ardia-profile",
-  "crates/ardia-shell",
-  "crates/ardia-sync-merge",
-  "crates/ardia-browsing-core",
-  "crates/ardia-sync-protocol",
-  "crates/ardia-omnibox",
-  "crates/ardia-content-rules",
-  "crates/ardia-mobile-sync",
-  "crates/ardia-mobile-store",
-  "crates/ardia-storage",
-  "crates/ardia-mobile-ux",
-  "crates/ardia-mobile",
-  "crates/ardia-uniffi-bindgen",
-  "crates/ardia-hotpatch",
-  "crates/ardia-test-features",
-  "crates/ardia-dev-dylib",
+  "crates/theme",
+  "crates/motion",
+  "crates/state",
+  "crates/engine",
+  "crates/engine-ipc",
+  "crates/import-readers",
+  "crates/fs",
+  "crates/platform",
+  "crates/units",
+  "crates/doctor",
+  "crates/sync",
+  "crates/webkit",
+  "crates/ui",
+  "crates/app",
+  "crates/app-host",
+  "crates/telemetry",
+  "crates/flight-recorder",
+  "crates/profile",
+  "crates/shell",
+  "crates/sync-merge",
+  "crates/browsing",
+  "crates/sync-protocol",
+  "crates/omnibox",
+  "crates/content-rules",
+  "crates/mobile-sync",
+  "crates/mobile-store",
+  "crates/storage",
+  "crates/mobile-ux",
+  "crates/mobile",
+  "crates/uniffi-bindgen",
+  "crates/hotpatch",
+  "crates/test-features",
+  "crates/dev-dylib",
+  "crates/crypto",
+  "crates/engine-ffi",
+  "crates/import-core",
+  "crates/import-ffi",
+  "crates/shell-migration",
+  "crates/sync-core",
+  "crates/sync-vectors",
+  "crates/update-core",
+  "crates/update-verify",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
   "third_party/gpui/gpui_platform",
@@ -41,7 +50,6 @@ members = [
   "third_party/gpui/gpui_linux",
   "third_party/gpui/gpui_apple",
 ]
-exclude = ["packages/core-rs"]
 
 [workspace.package]
 version = "0.3.0"
@@ -81,39 +89,43 @@ empty_enum_variants_with_brackets = "deny"
 match_wildcard_for_single_variants = "deny"
 
 [workspace.dependencies]
-ardia-theme = { path = "crates/ardia-theme" }
-ardia-state = { path = "crates/ardia-state" }
-ardia-engine = { path = "crates/ardia-engine" }
-ardia-engine-ipc = { path = "crates/ardia-engine-ipc" }
-ardia-ui = { path = "crates/ardia-ui" }
-ardia-telemetry = { path = "crates/ardia-telemetry" }
-ardia-flight-recorder = { path = "crates/ardia-flight-recorder" }
-ardia-profile = { path = "crates/ardia-profile" }
-ardia-shell = { path = "crates/ardia-shell" }
-ardia-sync-merge = { path = "crates/ardia-sync-merge" }
-ardia-browsing-core = { path = "crates/ardia-browsing-core" }
-ardia-sync-protocol = { path = "crates/ardia-sync-protocol" }
-ardia-omnibox = { path = "crates/ardia-omnibox" }
-ardia-content-rules = { path = "crates/ardia-content-rules" }
-ardia-mobile-store = { path = "crates/ardia-mobile-store" }
-ardia-mobile-ux = { path = "crates/ardia-mobile-ux" }
-ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-features = false }
-ardia-import-readers = { path = "crates/ardia-import-readers" }
-ardia-fs = { path = "crates/ardia-fs" }
-ardia-platform = { path = "crates/ardia-platform" }
-ardia-units = { path = "crates/ardia-units" }
-ardia-sync = { path = "crates/ardia-sync" }
-ardia-webkit = { path = "crates/ardia-webkit" }
-ardia-dev-dylib = { path = "crates/ardia-dev-dylib" }
-ardia-import-core = { path = "packages/core-rs/crates/ardia-import-core" }
-ardia-crypto = { path = "packages/core-rs/crates/ardia-crypto", default-features = false }
-ardia-update-core = { path = "packages/core-rs/crates/ardia-update-core", default-features = false }
-ardia-shell-migration = { path = "packages/core-rs/crates/ardia-shell-migration" }
+theme = { path = "crates/theme" }
+state = { path = "crates/state" }
+engine = { path = "crates/engine" }
+engine-ipc = { path = "crates/engine-ipc" }
+ui = { path = "crates/ui" }
+telemetry = { path = "crates/telemetry" }
+flight-recorder = { path = "crates/flight-recorder" }
+profile = { path = "crates/profile" }
+shell = { path = "crates/shell" }
+sync-merge = { path = "crates/sync-merge" }
+browsing = { path = "crates/browsing" }
+sync-protocol = { path = "crates/sync-protocol" }
+omnibox = { path = "crates/omnibox" }
+content-rules = { path = "crates/content-rules" }
+mobile-store = { path = "crates/mobile-store" }
+mobile-ux = { path = "crates/mobile-ux" }
+sync-core = { path = "crates/sync-core", default-features = false }
+import-readers = { path = "crates/import-readers" }
+fs = { path = "crates/fs" }
+platform = { path = "crates/platform" }
+units = { path = "crates/units" }
+sync = { path = "crates/sync" }
+webkit = { path = "crates/webkit" }
+dev-dylib = { path = "crates/dev-dylib" }
+import-core = { path = "crates/import-core" }
+crypto = { path = "crates/crypto", default-features = false }
+update-core = { path = "crates/update-core", default-features = false }
+shell-migration = { path = "crates/shell-migration" }
 gpui = { path = "third_party/gpui/gpui" }
 gpui_macos = { path = "third_party/gpui/gpui_macos" }
 gpui_platform = { path = "third_party/gpui/gpui_platform" }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc", "zeroize"] }
 aes = { version = "0.8", features = ["zeroize"] }
+hkdf = "0.12"
+hmac = "0.12"
+ed25519-dalek = { version = "2", default-features = false }
+getrandom = "0.2"
 sha2 = { version = "0.10", default-features = false }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
@@ -148,13 +160,13 @@ panic = "unwind"
 debug = "line-tables-only"
 incremental = false
 
-[profile.mobile.package.ardia-omnibox]
+[profile.mobile.package.omnibox]
 opt-level = 3
 
-[profile.mobile.package.ardia-mobile-sync]
+[profile.mobile.package.mobile-sync]
 opt-level = 3
 
-[profile.mobile.package.ardia-sync-merge]
+[profile.mobile.package.sync-merge]
 opt-level = 3
 
 [profile.dev]
@@ -164,6 +176,9 @@ opt-level = 1
 opt-level = 2
 debug = 0
 
+[profile.dev.package.zeroize]
+opt-level = 0
+
 [profile.test]
 opt-level = 0
 debug = "line-tables-only"
@@ -171,16 +186,16 @@ debug = "line-tables-only"
 [profile.test.package.gpui]
 opt-level = 1
 
-[profile.test.package.ardia-state]
+[profile.test.package.state]
 opt-level = 2
 
-[profile.test.package.ardia-sync]
+[profile.test.package.sync]
 opt-level = 2
 
-[profile.test.package.ardia-sync-merge]
+[profile.test.package.sync-merge]
 opt-level = 2
 
-[profile.test.package.ardia-storage]
+[profile.test.package.storage]
 opt-level = 2
 
 [profile.dev-hot]
@@ -216,11 +231,11 @@ debug = 0
 opt-level = 2
 debug = 0
 
-[profile.dev-fast.package.ardia-state]
+[profile.dev-fast.package.state]
 opt-level = 2
 debug = 0
 
-[profile.dev-fast.package.ardia-engine]
+[profile.dev-fast.package.engine]
 opt-level = 2
 debug = 0
 
@@ -249,3 +264,10 @@ panic = "unwind"
 
 [profile.mobile-ci.package."*"]
 opt-level = 1
+
+[profile.release-fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 64
+panic = "abort"

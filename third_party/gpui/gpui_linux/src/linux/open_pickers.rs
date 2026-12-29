@@ -1,24 +1,31 @@
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Default)]
-pub(crate) struct OpenPickers(Rc<Cell<usize>>);
+pub(crate) struct OpenPickers(Rc<Cell<bool>>);
 
 impl OpenPickers {
     pub(crate) fn any(&self) -> bool {
-        self.0.get() > 0
+        self.0.get()
     }
 
-    pub(crate) fn opened(&self) -> OpenPicker {
-        self.0.update(|open| open + 1);
-        OpenPicker(self.0.clone())
+    pub(crate) fn open(&self) -> Result<OpenPicker, PickerIsOpen> {
+        if self.any() {
+            return Err(PickerIsOpen);
+        }
+        self.0.set(true);
+        Ok(OpenPicker(self.0.clone()))
     }
 }
 
-pub(crate) struct OpenPicker(Rc<Cell<usize>>);
+#[derive(Debug)]
+pub(crate) struct OpenPicker(Rc<Cell<bool>>);
+
+#[derive(Debug)]
+pub(crate) struct PickerIsOpen;
 
 impl Drop for OpenPicker {
     fn drop(&mut self) {
-        self.0.update(|open| open - 1);
+        self.0.set(false);
     }
 }
 
@@ -27,14 +34,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_has_a_picker_until_the_last_one_ends() {
+    fn a_window_has_one_picker_at_a_time() {
         let window = OpenPickers::default();
         assert!(!window.any());
-        let first = window.opened();
-        let second = window.clone().opened();
+        let first = window.open().expect("nothing is open yet");
+        assert!(window.clone().open().is_err(), "one is still open");
+        assert!(window.any(), "the refused one changes nothing");
+        assert!(OpenPickers::default().open().is_ok(), "another window's");
         drop(first);
-        assert!(window.any());
-        drop(second);
         assert!(!window.any());
+        assert!(window.open().is_ok());
     }
 }

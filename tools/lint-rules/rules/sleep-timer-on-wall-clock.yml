@@ -1,0 +1,40 @@
+id: sleep-timer-on-wall-clock
+language: rust
+severity: error
+message: "[ardia tabs] a sleep timer reads the wall clock, so a changed clock keeps tabs awake for hours or asks too early"
+note: "Pass tab_lifecycle::lifecycle_now(), which never jumps and matches the engine's own clock. Only times compared with a tab's saved last_active_at, toasts and busy-tab samples stay on now_ms()."
+files:
+  - crates/app/src/tab_lifecycle.rs
+  - crates/app/src/tab_lifecycle/**
+  - crates/app/src/idle_profiles.rs
+  - crates/app/src/reconcile.rs
+  - crates/app/src/coordinator/host_commands.rs
+ignores:
+  - crates/**/tests/**
+rule:
+  all:
+    - any:
+        - pattern: state::store::now_ms()
+        - pattern: store::now_ms()
+        - pattern: now_ms()
+    - any:
+        - inside:
+            stopBy: end
+            kind: function_item
+            has:
+              field: name
+              regex: '^(step|after_min_gap|lifecycle_tick_with|schedule_unused_sweep_continuation|retry_memory_saver|settle_menu_sleep|sleep_tabs_from_menu|unload_idle_profile)$'
+        - inside:
+            stopBy: end
+            kind: call_expression
+            has:
+              field: function
+              regex: '(note_shown_tabs|note_on_screen|note_off_screen|note_profiles_in_use|tend_profiles|sleep_unused_tabs\w*|lifecycle_tick_at|menu_sleeps\s*\.note|\.settle)$'
+    - not:
+        inside:
+          kind: let_declaration
+          has:
+            field: pattern
+            regex: '^busy_now$'
+    - not:
+        matches: in-test-code
