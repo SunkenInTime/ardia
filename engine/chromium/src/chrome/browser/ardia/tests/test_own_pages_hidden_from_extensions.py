@@ -8,8 +8,8 @@ import tempfile
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[7]
-LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc'
-WINDOWS = REPO / 'scripts/windows/engine/src/ardia/win/host.cc'
+LINUX = REPO / 'engine/linux/src/ardia/linux/ac_linux_app_host.cc'
+WINDOWS = REPO / 'engine/windows/src/ardia/win/host.cc'
 
 LISTED = r"""
 #undef NDEBUG
@@ -208,7 +208,7 @@ class OwnPagesHiddenFromExtensionsTests(unittest.TestCase):
                 self.assertGreater(host.count('g_ardia_hidden_from_extensions = nullptr;'), 0)
                 made = between(host, 'base::AutoReset<bool> creating(&creating_own_page_, IsOwnPageParent(parent));', 'CreateHostedBrowser(')
                 self.assertNotIn('}', made)
-        core = (REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_host_core.cc').read_text()
+        core = (REPO / 'engine/desktop/src/ardia/desktop/ac_desktop_host_core.cc').read_text()
         opened = core[core.index('content::WebContents* DesktopHostCore::OpenNewTab('):]
         self.assertLess(opened.index('creating(&creating_tab_, true);'), opened.index('Navigate(&params);'))
 

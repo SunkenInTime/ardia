@@ -3,8 +3,8 @@ language: rust
 severity: error
 message: "Build profile menus with profile_menu_rows or profile_popup so profile accents appear beside each name."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-app/src/menu_bridge/**
+  - crates/ui/src/**
+  - crates/app/src/menu_bridge/**
 rule:
   all:
     - any:

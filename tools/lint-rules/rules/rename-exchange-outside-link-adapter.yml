@@ -7,7 +7,7 @@ files:
   - crates/**/*.rs
 ignores:
   - third_party/**
-  - crates/ardia-app/src/plugins/os_fs/linux.rs
+  - crates/app/src/plugins/os_fs/linux.rs
 rule:
   any:
     - pattern: libc::RENAME_EXCHANGE

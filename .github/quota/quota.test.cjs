@@ -88,13 +88,10 @@ test("the jobs that wait have time for it", () => {
   const YAML = requirePackage("yaml");
   const jobs = (file) => YAML.parse(fs.readFileSync(path.join(__dirname, "../workflows", file), "utf8")).jobs;
   const patience = PATIENCE_MS / 60_000;
-  const { cla, "cla-comment": comment } = jobs("cla.yml");
-  for (const job of [cla, comment]) assert.ok(job["timeout-minutes"] >= patience + 5);
-  const { conventions } = jobs("conventions.yml");
-  const waiting = conventions.steps.find((step) => step.run?.includes("parity-open-issues.mjs"));
+  const { cla, "cla-comment": comment, evaluate, sweep } = jobs("pr-gate.yml");
+  for (const job of [cla, comment, evaluate, sweep]) assert.ok(job["timeout-minutes"] >= patience + 5);
+  const { gate } = jobs("ci.yml");
+  const waiting = gate.steps.find((step) => step.run?.includes("parity-open-issues.mjs"));
   assert.ok(waiting["timeout-minutes"] >= patience + 1);
-  const others = conventions.steps.filter((step) => step !== waiting && / --test |scripts\/ci\/select-root-tests\.mjs --files /.test(step.run ?? ""));
-  assert.equal(others.length, 2);
-  for (const step of others) assert.ok(step["timeout-minutes"] <= 5, "a hung test still ends as soon as before");
-  assert.ok(conventions["timeout-minutes"] >= waiting["timeout-minutes"] + 5);
+  assert.ok(gate["timeout-minutes"] >= waiting["timeout-minutes"] + 5);
 });

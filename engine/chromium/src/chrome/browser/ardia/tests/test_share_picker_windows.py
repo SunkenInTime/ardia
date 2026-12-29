@@ -10,8 +10,8 @@ import unittest
 REPO = pathlib.Path(__file__).resolve().parents[7]
 PATCH = 'chromium-share-picker-skips-hidden-windows.patch'
 HOOK = 'g_ardia_hidden_from_sharing'
-LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
-WINDOWS = REPO / 'scripts/windows/engine/src/ardia/win'
+LINUX = REPO / 'engine/linux/src/ardia/linux'
+WINDOWS = REPO / 'engine/windows/src/ardia/win'
 
 PROGRAM = r"""
 #undef NDEBUG
@@ -166,7 +166,7 @@ class SharePickerWindowTests(unittest.TestCase):
     }};''', start)
 
     def test_the_mac_hides_the_same_windows_as_from_extensions(self):
-        seams = (REPO / 'engine/ardiacore/src/ardia/core/ac_seams.mm').read_text()
+        seams = (REPO / 'engine/core/src/ardia/core/ac_seams.mm').read_text()
         self.assertIn(f'{HOOK} = &IsHiddenFromExtensions;', seams)
 
     def test_every_system_builds_the_patch(self):

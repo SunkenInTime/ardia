@@ -4,9 +4,9 @@ severity: error
 message: "a link into Settings › General that names no row opens the long General page at its top"
 note: "Open a SettingsDestination that reveals the row the link is about (SettingsDestination::whats_sent(), ::content_blocking(), ::engine_mode(), ::updates(), or a new one with reveal set) and send it with Msg::SettingsTo."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-app/src/**
-  - crates/ardia-shell/src/**
+  - crates/ui/src/**
+  - crates/app/src/**
+  - crates/shell/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

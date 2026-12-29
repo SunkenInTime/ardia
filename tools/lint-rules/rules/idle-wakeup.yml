@@ -4,17 +4,17 @@ severity: error
 message: "Unconditional fast polling or deferring work on every render keeps the browser awake"
 note: "Wait for an event or guard the work on pending demand. Document bounded exceptions by function in tools/lint-rules/allow.txt."
 files:
-  - crates/ardia-app/src/**/*.rs
-  - crates/ardia-engine/src/**/*.rs
-  - crates/ardia-ui/src/**/*.rs
+  - crates/app/src/**/*.rs
+  - crates/engine/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
   - crates/**/src/bin/**
-  - crates/ardia-app/src/plugins/test_processes.rs
-  - crates/ardia-app/src/control_events/regressions.rs
-  - crates/ardia-app/src/new_tab_links_routes.rs
+  - crates/app/src/plugins/test_processes.rs
+  - crates/app/src/control_events/regressions.rs
+  - crates/app/src/new_tab_links_routes.rs
 rule:
   all:
     - kind: call_expression

@@ -61,7 +61,7 @@ or narrower.
   `?nndevice=phone|mac|other` forces the visitor class.
 
 - **Launched** 2026-09-29 17:23 UTC, as PostHog experiment 98483 (flag 293364) until the 2026-09-30 switch.
-  Read it with the `download-band` query in `.claude/skills/stats/queries.md` (exposed Mac visitors per variant
+  Read it with the `download-band` query in `.agents/skills/stats/queries.md` (exposed Mac visitors per variant
   who clicked Download after exposure). Secondary: `download_clicked` with `location = office-band`.
 
 Result: _pending._
@@ -122,10 +122,10 @@ takes effect with the first release after 0.2.13):
 Where it's disclosed: Settings › General › "Check for updates automatically", the What's Sent sheet in
 Settings › Privacy & Security, and the site's Q&A ("What does it collect?").
 
-**Read the counts:** `node scripts/update-checks.mjs [days]` (reads ClickHouse with the credentials in
+**Read the counts:** `node tools/checks/update-checks.mjs [days]` (reads ClickHouse with the credentials in
 `~/.config/ardia/telemetry.env`, see Telemetry). It prints, per version, DMG downloads, first launches,
 first/DMG, update downloads and GitHub feed fetches, then checks and first launches per day and version.
-Without the env file it prints the GitHub columns. The same query with `node scripts/telemetry-sql.mjs`:
+Without the env file it prints the GitHub columns. The same query with `node scripts/dev/telemetry-sql.mjs`:
 
 ```sql
 SELECT toDate(timestamp) AS day, properties['version'] AS version,
@@ -152,7 +152,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
 
 - **Where it runs:** `infra/telemetry/hexclave.deploy.ts` (ClickHouse, OpenTelemetry Collector, SeaweedFS; all
   private, images pinned by digest) and the routes in `infra/site/nginx.conf`. The SeaweedFS there (`ph-objects`)
-  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/feedback/hexclave.deploy.ts`),
+  holds replays only; Report a Problem's files are on `ardia-feedback-objects` (`infra/site/hexclave.deploy.ts`),
   so a full replay disk can't refuse a report. Only nginx is public. It limits
   bodies (512 KB events, 2 MB replay chunks), rates per visitor (20/s events, 5/s replays), and only accepts
   OTLP logs (no traces or metrics).
@@ -181,17 +181,17 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
   `telemetry.logs` holds plain warnings/errors from the site and app (kept 90 days).
   `telemetry.replay_sessions` has one row per recorded session. Events are kept; replays 30 days.
 - **Reading it:** `~/.config/ardia/telemetry.env` (not in git, mode 600) has the read-only ClickHouse user
-  and the replay token. Use `node scripts/telemetry-sql.mjs "<SQL>"`, `node scripts/update-checks.mjs`, and
-  `node scripts/replay.mjs --list` / `<session-id>`. The stats skill's queries are in
-  `.claude/skills/stats/queries.md`. Secrets are Hexclave project secrets (`TELEMETRY_*`); a backup is in
+  and the replay token. Use `node scripts/dev/telemetry-sql.mjs "<SQL>"`, `node tools/checks/update-checks.mjs`, and
+  `node scripts/perf/replay.mjs --list` / `<session-id>`. The stats skill's queries are in
+  `.agents/skills/stats/queries.md`. Secrets are Hexclave project secrets (`TELEMETRY_*`); a backup is in
   `~/.config/ardia/telemetry-secrets.env`.
   hekuto reads the same tables as `reader` through a Composio ClickHouse connection (Basic auth, base URL
   `https://ardia.dev/_ch`); `/_ch/` takes `reader` only, as Basic auth or `X-ClickHouse-User`.
 - **Ingest keys (since 2026-11):** senders put a public key per surface in `X-Ardia-Key` (site beacons, which
-  can't set headers, use `?ardia_key=`); keys live in `packages/core/src/ingestKeys.ts` and the map in
+  can't set headers, use `?ardia_key=`); keys live in `spec/data/ingestKeys.ts` and the map in
   `infra/site/nginx.conf`. nginx refuses an unknown key with 403 and passes the surface to the collector, which
   stores it as `ingest_key` (`app`, `cli`, `site` or `missing`). Reports from Report a Problem go through
-  `/api/feedback` to `infra/feedback` (see `spec/feedback.md`), land in `telemetry.feedback`, and keep their
+  `/api/feedback` to `apps/site/server` (see `spec/feedback.md`), land in `telemetry.feedback`, and keep their
   files in SeaweedFS under `feedback/<id>/` with no expiry, on their own service (`ardia-feedback-objects`, 10 GB;
   reports from 11-09 to 11-11 are still on `ph-objects`).
 - **Crash and diagnostics fields (opt-in, since 0.2.45-nightly.3):** every field is a count, a size, a
@@ -318,14 +318,14 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     deleting a profile clear the pages (and the page the watcher last saw); a sample whose native reads were still
     pending then is dropped before it notes a page, so no page from while sharing was off, or from a deleted
     profile, comes back.
-    The GPUI app (#5121, `crates/ardia-app/src/webui_pages.rs`) keeps the same pages, samples and rules and sends
+    The GPUI app (#5121, `crates/app/src/webui_pages.rs`) keeps the same pages, samples and rules and sends
     `ctx_webui_pages` with native crashes; it saves them as `webuiPages` in telemetry.json. It doesn't send the
     other `ctx_*` fields yet. Settings is its own window there, not a tab page, so while the Settings window is the
     active window its pane counts as the page `settings/<pane>` (`general`, `profiles`, `tabs`, `appearance`,
     `automations`, `plugins`, `shortcuts`, `advanced`; #5381), and the front tab's page counts again once another
     window is active or Settings closes. Watch `settings/*` entries in `ctx_webui_pages` on native crashes.
   - Chromium Framework frames are named from the engine's own symbols, which the engine release publishes with
-    their UUIDs (#1054: `publish-engine.sh` uploads the build's dSYMs, `scripts/symbolicate-crash.sh` resolves a
+    their UUIDs (#1054: `publish-engine.sh` uploads the build's dSYMs, `scripts/dev/symbolicate-crash.sh` resolves a
     crash event's frames by the `crash_images` UUID). Nothing is sent from the app for this.
   - `crash_js_fatal` is data only, to find why the app's JS stops the app. Two crashes name no reason without it.
     A Hermes abort (0.2.45–0.2.46 `SIGABRT`s from `hermes + 0x19bea4`, #1980) is a Hades GC out-of-memory: resolved
@@ -383,7 +383,7 @@ The 2026-09-30 switch's checklist; the Before column is history.
 | Exceptions | `capture_exceptions` | `$exception` with `$exception_list`, `_types`, `_values`… (site and app) | thrown errors; app harness live |
 | Web vitals | `capture_performance` | `$web_vitals` (web-vitals 6.2.2, loaded after the page) | local run |
 | Console warnings/errors | PostHog Logs | `telemetry.logs` (site and app) | local run; app harness live |
-| Session replay | PostHog recordings, inputs masked | rrweb (@rrweb/record 2.1.6, loaded after the page): inputs and `.ac-private` text masked, no canvas, network or console; sessions over 4 s; kept 30 days | live session replayed with `scripts/replay.mjs` |
+| Session replay | PostHog recordings, inputs masked | rrweb (@rrweb/record 2.1.6, loaded after the page): inputs and `.ac-private` text masked, no canvas, network or console; sessions over 4 s; kept 30 days | live session replayed with `scripts/perf/replay.mjs` |
 | Custom events and `data-track*` props | posthog.capture | same names and props | local run |
 | Referrer, UTM, device, OS, browser | posthog-js | same props; UA parsed in the page (matches PostHog on 849 real UAs) | offline check |
 | Country | PostHog GeoIP | collector GeoIP (DB-IP City Lite since 2026-10-14), IP dropped | live |
@@ -393,7 +393,7 @@ The 2026-09-30 switch's checklist; the Before column is history.
 | App opt-in telemetry | PostHog `/batch/`, `/i/v1/logs` | OTLP to ardia.dev (netnyahoo.com before the rename) | Node harness against the live endpoint |
 | Update checks | nginx → PostHog | nginx → collector | live |
 | History (2026-09-29 → switch) | PostHog Cloud | `telemetry.posthog_events`: 76,700 events received by Cloud until 2026-09-30 14:31 UTC, equal to Cloud's count | totals, per-event counts and stats numbers vs Cloud |
-| Stats | PostHog MCP / HogQL | ClickHouse SQL (`.claude/skills/stats/queries.md`) | same numbers as Cloud for the migrated window |
+| Stats | PostHog MCP / HogQL | ClickHouse SQL (`.agents/skills/stats/queries.md`) | same numbers as Cloud for the migrated window |
 
 ## Log
 

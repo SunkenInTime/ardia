@@ -136,7 +136,7 @@ test("unregister-builds re-registers the installed app after unregistering agent
   const f = fixture();
   const build = f.app(join(f.dir, "target/gpui-app/Ardia.app"));
   writeFileSync(f.dump, f.record(build, "com.ardia.browser"));
-  const res = spawnSync(join(root, "scripts/agent/unregister-builds"), [], { encoding: "utf8", env: f.env });
+  const res = spawnSync(join(root, "scripts/dev/agent/unregister-builds"), [], { encoding: "utf8", env: f.env });
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(f.calls(), [`-u ${build}`, `-f ${f.installed}`]);
 });
@@ -172,7 +172,7 @@ test("unregister-builds never unregisters the installed app or an app the owner 
   const owned = f.app(join(f.dir, "home/Applications/Ardia Main.app"));
   const candidate = f.app(join(f.dir, "dist/v1-rc/export/Ardia.app"));
   writeFileSync(f.dump, [build, owned, f.installed, candidate].map((path) => f.record(path, "com.ardia.browser")).join("\n"));
-  const res = spawnSync(join(root, "scripts/agent/unregister-builds"), [], { encoding: "utf8", env: f.env });
+  const res = spawnSync(join(root, "scripts/dev/agent/unregister-builds"), [], { encoding: "utf8", env: f.env });
   assert.equal(res.status, 0, res.stderr);
   assert.deepEqual(f.calls(), [`-u ${build}`, `-f ${f.installed}`]);
 });
@@ -384,7 +384,7 @@ const DELETION = /\brm -rf "\$\{?(\w+)\}?"/g;
 const COPY_INTO = /^\s*(?:ditto(?: -x -k)?|cp -c?R)\s+\S+\s+"\$\{?(\w+)\}?[/"]/;
 
 function shellScripts() {
-  const dirs = [".agents/skills/release/scripts", "scripts/release", "scripts/test-lab"];
+  const dirs = ["scripts/release", "scripts/dev/test-lab"];
   return dirs.flatMap((dir) => readdirSync(join(root, dir)).filter((name) => name.endsWith(".sh")).map((name) => join(dir, name)));
 }
 

@@ -1,0 +1,806 @@
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::primitives::tokens::duration;
+use crate::sidebar::motion_clock;
+
+use crate::scale::px;
+use gpui::{
+    App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, ParentElement, RenderOnce,
+    SharedString, Styled, Transformation, Window, canvas, degrees, div, prelude::*, size, svg,
+};
+use state::WindowId;
+use state::actions::{Action, NewTab};
+use state::tabs::Tab;
+use theme::layout::toolbar;
+
+use crate::content::toolbar::{ToolbarInk, reload_enabled};
+use crate::host::UiHost;
+use crate::look::Palette;
+use crate::msg::{Emit, Msg};
+use crate::pages::links::{OpenMode, open_mode_for, open_url};
+use crate::primitives::controls::{IconButton, tooltip};
+use crate::primitives::icons::Icon;
+use crate::primitives::tokens::ease;
+use crate::window::layout::Rect;
+use crate::window::page_overlays::{HistoryDirection, PaneOverlayMsg, history_items};
+
+pub const STATE_IN: Duration = duration::BASE;
+pub const STATE_OUT: Duration = duration::SLOW;
+pub const BREATHE_PERIOD: Duration = Duration::from_millis(1420);
+pub const HIDDEN_SCALE: f32 = 0.72;
+pub const BREATHE_SCALE: (f32, f32) = (0.96, 1.06);
+pub const BREATHE_OPACITY: (f32, f32) = (0.86, 1.0);
+pub const RETURN_ROTATION: f32 = 28.0;
+pub const HANDOFF: Duration = duration::SLOWER;
+pub const HANDOFF_INCOMING_DELAY: f32 = 35.0;
+pub const HANDOFF_TRAVEL: f32 = 4.0;
+pub const LONG_PRESS_TIMEOUT: Duration = Duration::from_millis(450);
+
+mod history;
+pub use history::{History, back_closes_tab, back_msgs, history_of, history_with};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub opacity: f32,
+    pub scale: f32,
+    pub rotation: f32,
+    pub x: f32,
+}
+
+impl Pose {
+    const SHOWN: Pose = Pose {
+        opacity: 1.0,
+        scale: 1.0,
+        rotation: 0.0,
+        x: 0.0,
+    };
+}
+
+pub fn reload_poses(loading: bool, since: Option<Duration>) -> (Pose, Pose) {
+    let (state, back) = match (loading, since) {
+        (true, Some(t)) if t < STATE_IN => (
+            ease::out_cubic(t.as_secs_f32() / STATE_IN.as_secs_f32()),
+            0.0,
+        ),
+        (false, Some(t)) if t < STATE_OUT => {
+            let left = 1.0 - ease::out_cubic(t.as_secs_f32() / STATE_OUT.as_secs_f32());
+            (left, left)
+        }
+        (true, _) => (1.0, 0.0),
+        (false, _) => (0.0, 0.0),
+    };
+    let reload = Pose {
+        opacity: 1.0 - state,
+        scale: 1.0 + (HIDDEN_SCALE - 1.0) * state,
+        rotation: RETURN_ROTATION * back,
+        x: 0.0,
+    };
+    let stop = Pose {
+        opacity: state,
+        scale: HIDDEN_SCALE + (1.0 - HIDDEN_SCALE) * state,
+        rotation: 0.0,
+        x: 0.0,
+    };
+    (reload, stop)
+}
+
+pub fn handoff_poses(direction: i32, elapsed: Duration) -> (Pose, Pose) {
+    let total = HANDOFF.as_secs_f32() * 1000.0;
+    let v = total * ease::out_cubic(elapsed.as_secs_f32() * 1000.0 / total);
+    let d = direction as f32;
+    let outgoing = Pose {
+        opacity: 1.0 - v / total,
+        x: d * HANDOFF_TRAVEL * v / total,
+        ..Pose::SHOWN
+    };
+    let incoming = Pose {
+        opacity: ((v - HANDOFF_INCOMING_DELAY) / (total - HANDOFF_INCOMING_DELAY)).clamp(0.0, 1.0),
+        x: -d * HANDOFF_TRAVEL * (1.0 - v / total),
+        ..Pose::SHOWN
+    };
+    (outgoing, incoming)
+}
+
+fn glyph(icon: Icon, side: f32, color: Hsla, pose: Pose) -> gpui::Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(pose.x))
+        .right(px(-pose.x))
+        .flex()
+        .items_center()
+        .justify_center()
+        .scale(pose.scale)
+        .rotate(degrees(pose.rotation))
+        .opacity(pose.opacity)
+        .child(
+            crate::primitives::icons::icon(icon, side, color)
+                .weight(crate::icon_picker::symbols::SymbolWeight::Semibold),
+        )
+}
+
+fn stop_glyph(color: Hsla, morph: Pose, reduce_motion: bool) -> impl IntoElement {
+    let mark = svg()
+        .debug_selector(|| "nav-stop-glyph".into())
+        .data(Icon::XMark.svg().as_bytes())
+        .size(px(toolbar::STOP_GLYPH))
+        .flex_none()
+        .text_color(color.opacity(morph.opacity))
+        .when(!reduce_motion, |mark| {
+            let pose = |scale: f32, alpha| {
+                let side = morph.scale * scale;
+                Transformation::scale(size(side, side)).with_alpha(alpha)
+            };
+            mark.with_timed_transformation(
+                gpui::TimedTransformation::new(BREATHE_PERIOD)
+                    .from(pose(BREATHE_SCALE.0, BREATHE_OPACITY.0))
+                    .to(pose(BREATHE_SCALE.1, BREATHE_OPACITY.1))
+                    .with_easing(gpui::Easing::EaseInOut)
+                    .alternate(),
+            )
+        });
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
+}
+
+#[derive(Clone)]
+pub struct NavPlace {
+    pub left: f32,
+    pub top: f32,
+    pub button: f32,
+    pub radius: f32,
+    pub glyph: f32,
+}
+
+impl NavPlace {
+    pub fn centered(center: f32, row: &toolbar::ToolbarRow) -> NavPlace {
+        NavPlace {
+            left: center - row.button / 2.0,
+            top: row.center - row.button / 2.0,
+            button: row.button,
+            radius: row.button_radius,
+            glyph: toolbar::GLYPH,
+        }
+    }
+}
+
+fn frame(
+    id: impl Into<ElementId>,
+    place: &NavPlace,
+    ink: Option<&ToolbarInk>,
+    label: SharedString,
+    p: &Palette,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    IconButton::navigation_surface(
+        id,
+        label,
+        (place.button, place.radius),
+        ink.map(|ink| (ink.hover, ink.pressed)),
+        p.form_accent,
+        window,
+        cx,
+    )
+    .absolute()
+    .left(px(place.left))
+    .top(px(place.top))
+}
+
+fn inert_press(this: gpui::Stateful<gpui::Div>, target: &'static str) -> gpui::Stateful<gpui::Div> {
+    this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+        cx.stop_propagation();
+        if crate::sidebar::header::note_titlebar_press(target, event, window)
+            == crate::sidebar::header::TitlebarGesture::Zoom
+        {
+            window.titlebar_double_click();
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+}
+
+type PressHandler = Rc<dyn Fn(OpenMode, &mut Window, &mut App)>;
+type MenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Default)]
+struct HistoryButtonState {
+    handoff: Option<Instant>,
+    pressed: u64,
+    long_fired: bool,
+    bounds: Option<Rect>,
+}
+
+fn bounds_probe(state: gpui::Entity<HistoryButtonState>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let drawn = Some(Rect::new(
+                crate::scale::points(bounds.origin.x),
+                crate::scale::points(bounds.origin.y),
+                crate::scale::points(bounds.size.width),
+                crate::scale::points(bounds.size.height),
+            ));
+            if state.read(cx).bounds != drawn {
+                state.update(cx, |state, _| state.bounds = drawn);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+#[derive(IntoElement)]
+pub struct HistoryButton {
+    pub id: &'static str,
+    pub direction: HistoryDirection,
+    pub tab: Arc<Tab>,
+    pub history: History,
+    pub place: NavPlace,
+    pub ink: ToolbarInk,
+    pub hint: Option<String>,
+    pub p: Palette,
+    pub emit: Emit,
+    pub host: Arc<dyn UiHost>,
+    pub back: Vec<Msg>,
+    pub focus: Option<Msg>,
+}
+
+impl HistoryButton {
+    fn enabled(&self) -> bool {
+        match self.direction {
+            HistoryDirection::Back => self.history.back,
+            HistoryDirection::Forward => self.history.forward,
+        }
+    }
+
+    fn tip(&self) -> SharedString {
+        let title = match self.direction {
+            HistoryDirection::Forward => "Go Forward",
+            HistoryDirection::Back if self.history.back_closes => "Close Tab and Go Back",
+            HistoryDirection::Back => "Go Back",
+        };
+        crate::content::find_bar::with_shortcut(title, self.hint.clone())
+    }
+}
+
+fn open_history(
+    host: &Arc<dyn UiHost>,
+    tab: &Tab,
+    direction: HistoryDirection,
+    mode: OpenMode,
+) -> bool {
+    let steps = host.navigation_steps(&tab.id);
+    let Some(target) = history_items(&steps, direction, 1).into_iter().next() else {
+        return false;
+    };
+    if target.url.is_empty() {
+        return false;
+    }
+    open_url(host, &tab.window_id, &tab.id, &target.url, mode);
+    true
+}
+
+impl RenderOnce for HistoryButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = motion_clock::now_in(cx);
+        let enabled = self.enabled();
+        let tip = self.tip();
+        let state = window.use_keyed_state(
+            SharedString::from(format!("{}:{}", self.id, self.tab.window_id)),
+            cx,
+            |_, _| HistoryButtonState::default(),
+        );
+        let reduce = cx.reduce_motion();
+        let handoff = state
+            .read(cx)
+            .handoff
+            .filter(|start| !reduce && now.saturating_duration_since(*start) < HANDOFF);
+        if handoff.is_some() {
+            window.request_animation_frame();
+        }
+        let icon = match self.direction {
+            HistoryDirection::Back => Icon::ChevronLeft,
+            HistoryDirection::Forward => Icon::ChevronRight,
+        };
+        let color = if enabled {
+            self.ink.icon
+        } else {
+            self.ink.icon_disabled
+        };
+        let step = self.direction.step();
+        let face: Vec<gpui::AnyElement> = match handoff {
+            Some(start) => {
+                let (out, inn) = handoff_poses(step, now.saturating_duration_since(start));
+                vec![
+                    glyph(icon, self.place.glyph, color, out).into_any_element(),
+                    glyph(icon, self.place.glyph, color, inn)
+                        .debug_selector(|| "history-handoff-incoming".into())
+                        .into_any_element(),
+                ]
+            }
+            None => vec![glyph(icon, self.place.glyph, color, Pose::SHOWN).into_any_element()],
+        };
+        let direction = self.direction;
+        let gesture = HistoryGesture {
+            direction,
+            tab: Arc::clone(&self.tab),
+            emit: self.emit.clone(),
+            host: Arc::clone(&self.host),
+            back: self.back.clone(),
+            focus: self.focus.clone(),
+        };
+        let button = frame(
+            self.id,
+            &self.place,
+            enabled.then_some(&self.ink),
+            tip.clone(),
+            &self.p,
+            window,
+            cx,
+        );
+        button
+            .debug_selector(move || self.id.into())
+            .when(enabled, |this| gesture.attach(this, state.clone(), reduce))
+            .when(!enabled, |this| inert_press(this, self.id))
+            .tooltip(tooltip(tip, &self.p))
+            .child(bounds_probe(state))
+            .children(face)
+    }
+}
+
+struct HistoryGesture {
+    direction: HistoryDirection,
+    tab: Arc<Tab>,
+    emit: Emit,
+    host: Arc<dyn UiHost>,
+    back: Vec<Msg>,
+    focus: Option<Msg>,
+}
+
+impl HistoryGesture {
+    fn attach(
+        self,
+        this: gpui::Stateful<gpui::Div>,
+        state: gpui::Entity<HistoryButtonState>,
+        reduce: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        let direction = self.direction;
+        let menu: MenuHandler = {
+            let emit = self.emit.clone();
+            let tab = self.tab.id.clone();
+            let focus = self.focus.clone();
+            let drawn = state.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                if let Some(focus) = focus.clone() {
+                    emit.send(focus, window, cx);
+                }
+                let anchor = drawn.read(cx).bounds;
+                emit.send(
+                    Msg::PaneOverlay(PaneOverlayMsg::ToggleHistory {
+                        tab: tab.clone(),
+                        direction,
+                        anchor,
+                    }),
+                    window,
+                    cx,
+                );
+            })
+        };
+        let press: PressHandler = {
+            let emit = self.emit;
+            let tab = self.tab;
+            let host = self.host;
+            let back = self.back;
+            let focus = self.focus;
+            let state = state.clone();
+            Rc::new(move |mode, window, cx| {
+                if let Some(focus) = focus.clone() {
+                    emit.send(focus, window, cx);
+                }
+                if !reduce {
+                    let now = motion_clock::now_in(cx);
+                    state.update(cx, |state, cx| {
+                        state.handoff = Some(now);
+                        cx.notify();
+                    });
+                }
+                if matches!(mode, OpenMode::Current | OpenMode::Split) {
+                    let msgs = match direction {
+                        HistoryDirection::Back => back.clone(),
+                        HistoryDirection::Forward => vec![Msg::Forward(tab.id.clone())],
+                    };
+                    for msg in msgs {
+                        emit.send(msg, window, cx);
+                    }
+                } else {
+                    open_history(&host, &tab, direction, mode);
+                }
+                window.refresh();
+            })
+        };
+        let press_down = state.clone();
+        let long_menu = Rc::clone(&menu);
+        let click_state = state.clone();
+        let click = Rc::clone(&press);
+        let middle = Rc::clone(&press);
+        let right_menu = Rc::clone(&menu);
+        this.on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
+        .capture_any_mouse_down(move |event, window, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            let token = press_down.update(cx, |s, _| {
+                s.pressed += 1;
+                s.long_fired = false;
+                s.pressed
+            });
+            let watch = press_down.clone();
+            let fire = Rc::clone(&long_menu);
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(LONG_PRESS_TIMEOUT).await;
+                    let _ = cx.update(|window, cx| {
+                        let still = watch.read(cx).pressed == token;
+                        if still {
+                            watch.update(cx, |s, _| s.long_fired = true);
+                            fire(window, cx);
+                        }
+                    });
+                })
+                .detach();
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let up = state.clone();
+            move |_, _, cx| {
+                up.update(cx, |s, _| s.pressed += 1);
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let up = state;
+            move |_, _, cx| {
+                up.update(cx, |s, _| s.pressed += 1);
+            }
+        })
+        .on_click(move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let held = click_state.update(cx, |state, _| {
+                state.pressed += 1;
+                std::mem::take(&mut state.long_fired)
+            });
+            if held {
+                return;
+            }
+            let m = event.modifiers();
+            click(
+                open_mode_for(crate::keybindings::primary_held(&m), m.shift, m.alt, false),
+                window,
+                cx,
+            );
+        })
+        .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+            cx.stop_propagation();
+            let m = event.modifiers;
+            middle(
+                open_mode_for(crate::keybindings::primary_held(&m), m.shift, m.alt, true),
+                window,
+                cx,
+            );
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
+            right_menu(window, cx);
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ReloadState {
+    loading: bool,
+    changed: Option<Instant>,
+}
+
+#[derive(IntoElement)]
+pub struct ReloadButton {
+    pub id: &'static str,
+    pub tab: Option<Arc<Tab>>,
+    pub loading: bool,
+    pub place: NavPlace,
+    pub ink: ToolbarInk,
+    pub hint: Option<String>,
+    pub p: Palette,
+    pub emit: Emit,
+    pub window: WindowId,
+    pub focus: Option<Msg>,
+}
+
+pub fn reload_click(tab: &Tab, loading: bool, platform: bool, shift: bool) -> Msg {
+    if loading {
+        return Msg::Stop(tab.id.clone());
+    }
+    if platform {
+        return Msg::Store(Action::NewTab {
+            window: tab.window_id.clone(),
+            tab: NewTab {
+                url: Some(tab.url.clone()),
+                profile: Some(tab.profile_id.clone()),
+                opener: Some(tab.id.clone()),
+                background: true,
+                ..NewTab::default()
+            },
+        });
+    }
+    Msg::Reload {
+        tab: tab.id.clone(),
+        hard: shift,
+    }
+}
+
+pub fn reload_middle_click(tab: &Tab, platform: bool, shift: bool, alt: bool) -> Vec<Msg> {
+    if !reload_enabled(tab) {
+        return Vec::new();
+    }
+    let background = open_mode_for(platform, shift, alt, true) == OpenMode::Background;
+    vec![
+        Msg::Count("reload_middle_click_duplicates"),
+        Msg::Store(Action::DuplicateTab {
+            tab: tab.id.clone(),
+            background,
+        }),
+    ]
+}
+
+pub fn reload_tip(loading: bool, hint: Option<String>) -> SharedString {
+    if loading {
+        SharedString::new_static("Stop Loading This Page")
+    } else {
+        crate::content::find_bar::with_shortcut("Refresh", hint)
+    }
+}
+
+impl RenderOnce for ReloadButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = motion_clock::now_in(cx);
+        let reduce = cx.reduce_motion();
+        let loading = self.loading;
+        let state = window.use_keyed_state(
+            SharedString::from(format!("{}:{}", self.id, self.window)),
+            cx,
+            |_, _| ReloadState {
+                loading,
+                changed: None,
+            },
+        );
+        let since = state.update(cx, |s, _| {
+            if s.loading != loading {
+                s.loading = loading;
+                s.changed = Some(now);
+            }
+            if reduce {
+                s.changed = None;
+            }
+            s.changed.map(|at| now.saturating_duration_since(at))
+        });
+        if loading && !reduce {
+            let _ = window.use_keyed_state(
+                SharedString::from(format!("{}:breathing:{}", self.id, self.window)),
+                cx,
+                |_, _| crate::content::stop_breathing::Breathing::began(),
+            );
+        }
+        let window_motion = if loading { STATE_IN } else { STATE_OUT };
+        let morphing = since.is_some_and(|t| t < window_motion);
+        if morphing {
+            window.request_animation_frame();
+        }
+        let (reload, stop) = reload_poses(loading, since);
+        let enabled = self.tab.as_deref().is_some_and(reload_enabled);
+        let color = if enabled {
+            self.ink.icon
+        } else {
+            self.ink.icon_disabled
+        };
+        let tip = reload_tip(loading, self.hint.clone());
+        let button = frame(
+            self.id,
+            &self.place,
+            enabled.then_some(&self.ink),
+            tip.clone(),
+            &self.p,
+            window,
+            cx,
+        );
+        button
+            .debug_selector(move || self.id.into())
+            .when(enabled, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
+            .when(!enabled, |this| inert_press(this, self.id))
+            .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
+                let emit = self.emit.clone();
+                let focus = self.focus.clone();
+                let menu_emit = self.emit.clone();
+                let menu_focus = self.focus.clone();
+                let menu_tab = tab.id.clone();
+                let middle_emit = self.emit.clone();
+                let middle_focus = self.focus.clone();
+                let middle_tab = Arc::clone(&tab);
+                let web = crate::content::toolbar_menus::site_origin(&tab.url).is_some();
+                this.on_click(move |event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(focus) = focus.clone() {
+                        emit.send(focus, window, cx);
+                    }
+                    let m = event.modifiers();
+                    emit.send(
+                        reload_click(&tab, loading, crate::keybindings::primary_held(&m), m.shift),
+                        window,
+                        cx,
+                    );
+                })
+                .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(focus) = middle_focus.clone() {
+                        middle_emit.send(focus, window, cx);
+                    }
+                    let m = event.modifiers;
+                    for msg in reload_middle_click(
+                        &middle_tab,
+                        crate::keybindings::primary_held(&m),
+                        m.shift,
+                        m.alt,
+                    ) {
+                        middle_emit.send(msg, window, cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(focus) = menu_focus.clone() {
+                        menu_emit.send(focus, window, cx);
+                    }
+                    if web {
+                        menu_emit.send(
+                            Msg::Menu(Some((
+                                crate::msg::MenuTarget::Reload(menu_tab.clone()),
+                                event.position,
+                            ))),
+                            window,
+                            cx,
+                        );
+                    }
+                })
+            })
+            .tooltip(tooltip(tip, &self.p))
+            .when(reload.opacity > 0.0, |this| {
+                this.child(
+                    glyph(Icon::Reload, self.place.glyph, color, reload)
+                        .debug_selector(|| "nav-reload-glyph".into()),
+                )
+            })
+            .when(stop.opacity > 0.0, |this| {
+                this.child(stop_glyph(color, stop, reduce))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use state::{ProfileId, TabId};
+
+    fn tab(id: &str) -> Tab {
+        Tab::new(
+            TabId::new(id),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://a.test/",
+            0,
+        )
+    }
+
+    #[test]
+    fn stop_mark_fills_twelve_points_at_rest() {
+        let tree = usvg::Tree::from_str(Icon::XMark.svg(), &usvg::Options::default()).unwrap();
+        let side = (toolbar::STOP_GLYPH * 2.) as u32;
+        let mut image = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+        let scale = side as f32 / tree.size().width();
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut image.as_mut(),
+        );
+        let rows = image
+            .pixels()
+            .chunks_exact(side as usize)
+            .filter(|row| row.iter().any(|pixel| pixel.alpha() >= 128))
+            .count();
+        assert_eq!(rows, 24);
+    }
+
+    #[test]
+    fn the_reload_glyph_turns_into_a_stop_and_spins_back() {
+        let (reload, stop) = reload_poses(true, None);
+        assert_eq!((reload.opacity, stop.opacity, stop.scale), (0.0, 1.0, 1.0));
+        let (reload, stop) = reload_poses(true, Some(Duration::ZERO));
+        assert_eq!((reload.opacity, stop.opacity), (1.0, 0.0));
+        assert!((stop.scale - HIDDEN_SCALE).abs() < 1e-6);
+        let (reload, _) = reload_poses(false, Some(Duration::ZERO));
+        assert!((reload.rotation - RETURN_ROTATION).abs() < 1e-4);
+        assert!((reload.scale - HIDDEN_SCALE).abs() < 1e-4);
+        let (reload, stop) = reload_poses(false, Some(STATE_OUT));
+        assert_eq!(
+            (reload.opacity, reload.rotation, stop.opacity),
+            (1.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn history_handoff_slides_the_old_glyph_out_and_the_new_one_in() {
+        let (out, inn) = handoff_poses(-1, Duration::ZERO);
+        assert_eq!((out.opacity, out.x, inn.opacity), (1.0, 0.0, 0.0));
+        assert!((inn.x - HANDOFF_TRAVEL).abs() < 1e-6);
+        let (out, inn) = handoff_poses(-1, HANDOFF);
+        assert!((out.opacity).abs() < 1e-5 && (out.x + HANDOFF_TRAVEL).abs() < 1e-4);
+        assert!((inn.opacity - 1.0).abs() < 1e-5 && inn.x.abs() < 1e-4);
+    }
+
+    #[test]
+    fn leaving_the_new_tab_page_lets_back_return_to_it() {
+        let state = state::BrowserState::default();
+        let tab = tab("a");
+        let plain = history_with(&state, &tab, false, false);
+        assert!(!plain.back && !plain.forward);
+        let behind = history_with(&state, &tab, true, false);
+        assert!(behind.back && !behind.back_closes);
+        let shown = history_with(&state, &tab, true, true);
+        assert!(!shown.back && shown.forward);
+        assert_eq!(
+            back_msgs(&state, &tab, true),
+            vec![Msg::Back(tab.id.clone())]
+        );
+    }
+
+    #[test]
+    fn reload_modifiers_follow_the_legacy_rules() {
+        let tab = tab("a");
+        assert_eq!(
+            reload_click(&tab, true, true, true),
+            Msg::Stop(tab.id.clone())
+        );
+        assert_eq!(
+            reload_click(&tab, false, false, true),
+            Msg::Reload {
+                tab: tab.id.clone(),
+                hard: true
+            }
+        );
+        assert!(matches!(
+            reload_click(&tab, false, true, false),
+            Msg::Store(Action::NewTab {
+                tab: NewTab {
+                    background: true,
+                    ..
+                },
+                ..
+            })
+        ));
+        assert_eq!(
+            reload_tip(true, Some("⌘R".into())).as_ref(),
+            "Stop Loading This Page"
+        );
+        assert_eq!(
+            reload_tip(false, Some("⌘R".into())).as_ref(),
+            "Refresh (⌘R)"
+        );
+    }
+}

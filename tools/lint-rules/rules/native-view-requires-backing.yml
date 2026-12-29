@@ -6,9 +6,9 @@ note: "Attach native views through NativeViews::attach with an opaque page_backg
 ignores:
   - third_party/**
   - crates/**/tests/**
-  - crates/ardia-ui/src/window/native_views.rs
-  - crates/ardia-ui/src/onboarding/intro_window.rs
-  - crates/ardia-ui/src/report/sheet.rs
+  - crates/ui/src/window/native_views.rs
+  - crates/ui/src/onboarding/intro_window.rs
+  - crates/ui/src/report/sheet.rs
 rule:
   all:
     - any:

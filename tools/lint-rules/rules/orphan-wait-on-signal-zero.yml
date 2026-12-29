@@ -6,7 +6,7 @@ note: "Both calls succeed against an unreaped zombie, and an orphan is reaped by
 files:
   - crates/**/*.rs
 ignores:
-  - crates/ardia-app/src/plugins/test_processes.rs
+  - crates/app/src/plugins/test_processes.rs
   - third_party/**
 rule:
   all:

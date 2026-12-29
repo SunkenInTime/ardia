@@ -66,12 +66,12 @@ export const rust = (dir) => {
   }
   return list;
 };
-export const sync = "crates/ardia-sync/src";
-export const app = "crates/ardia-app/src";
-export const webkit = "crates/ardia-webkit/src";
-export const counted = "crates/ardia-telemetry/src/counted.rs";
-export const ui = "crates/ardia-ui/src";
-export const state = "crates/ardia-state/src";
+export const sync = "crates/sync/src";
+export const app = "crates/app/src";
+export const webkit = "crates/webkit/src";
+export const counted = "crates/telemetry/src/counted.rs";
+export const ui = "crates/ui/src";
+export const state = "crates/state/src";
 export const testModule = /^[ \t]*#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod \w+\s*\{/gm;
 const productionCache = new Map();
 export const production = (text) => {
@@ -97,8 +97,8 @@ export const production = (text) => {
   return result;
 };
 export const wallClock = /\bInstant\s*::\s*now\b|\.elapsed\s*\(\s*\)|\bSystemTime\s*::\s*now\b|\bthread\s*::\s*sleep\s*\(/;
-export const engine = "crates/ardia-engine/src";
-export const telemetry = "crates/ardia-telemetry/src";
+export const engine = "crates/engine/src";
+export const telemetry = "crates/telemetry/src";
 export function attributesBefore(text) {
   const attributes = [];
   let rest = text.trimEnd();

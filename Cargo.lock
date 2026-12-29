@@ -245,55 +245,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
-name = "ar_archive_writer"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
-dependencies = [
- "object 0.39.1",
-]
-
-[[package]]
-name = "arc-swap"
-version = "1.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
-name = "ardia-app"
+name = "app"
 version = "0.3.0"
 dependencies = [
  "anstream",
  "anyhow",
- "ardia-crypto",
- "ardia-dev-dylib",
- "ardia-engine",
- "ardia-engine-ipc",
- "ardia-fs",
- "ardia-import-core",
- "ardia-import-readers",
- "ardia-platform",
- "ardia-profile",
- "ardia-shell",
- "ardia-shell-migration",
- "ardia-state",
- "ardia-sync",
- "ardia-telemetry",
- "ardia-theme",
- "ardia-ui",
- "ardia-update-core",
- "ardia-webkit",
  "ashpd",
  "async-io",
  "base64 0.22.1",
  "block2 0.6.2",
+ "crypto",
+ "dev-dylib",
  "dispatch2",
  "ed25519-dalek",
+ "engine",
+ "engine-ipc",
  "env_logger",
  "flate2",
+ "fs",
  "futures",
  "futures-lite",
  "gpui",
@@ -301,6 +270,8 @@ dependencies = [
  "gpui_platform",
  "http_client",
  "image",
+ "import-core",
+ "import-readers",
  "inotify",
  "jiff",
  "libc",
@@ -322,7 +293,9 @@ dependencies = [
  "objc2-web-kit",
  "oo7",
  "parking_lot",
+ "platform",
  "png",
+ "profile",
  "proptest",
  "qrcodegen",
  "raw-window-handle",
@@ -334,11 +307,20 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shell",
+ "shell-migration",
+ "state",
+ "sync",
+ "telemetry",
  "tempfile",
+ "theme",
  "tokio",
  "tungstenite",
+ "ui",
+ "update-core",
  "url",
  "uuid",
+ "webkit",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-registry 0.6.1",
@@ -350,650 +332,41 @@ dependencies = [
 ]
 
 [[package]]
-name = "ardia-app-host"
+name = "app-host"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "ardia-app",
- "ardia-engine",
- "ardia-shell-migration",
+ "app",
  "embed-resource",
+ "engine",
  "gpui",
  "gpui_platform",
  "libc",
  "libloading",
  "log",
  "serde_json",
+ "shell-migration",
  "tempfile",
  "windows-sys 0.61.2",
  "x11rb",
 ]
 
 [[package]]
-name = "ardia-browsing-core"
-version = "0.3.0"
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
 dependencies = [
- "ardia-omnibox",
- "ardia-theme",
- "icu_properties",
- "serde_json",
- "url",
+ "object 0.39.1",
 ]
 
 [[package]]
-name = "ardia-content-rules"
-version = "0.3.0"
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
 dependencies = [
- "flate2",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "url",
-]
-
-[[package]]
-name = "ardia-crypto"
-version = "0.1.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "ed25519-dalek",
- "getrandom 0.2.17",
- "hkdf",
- "hmac",
- "sha2",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-dev-dylib"
-version = "0.3.0"
-dependencies = [
- "ardia-fs",
- "ardia-import-readers",
- "ardia-profile",
- "ardia-shell",
- "ardia-state",
- "ardia-telemetry",
- "ardia-theme",
- "gpui",
- "gpui_macos",
- "gpui_platform",
- "image",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "resvg",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "usvg",
- "zed-reqwest",
-]
-
-[[package]]
-name = "ardia-doctor"
-version = "0.3.0"
-dependencies = [
- "ardia-units",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ardia-engine"
-version = "0.3.0"
-dependencies = [
- "ardia-engine-ipc",
- "ardia-profile",
- "base64 0.22.1",
- "cc",
- "futures",
- "libc",
- "libloading",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "parking_lot",
- "proptest",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-engine-ipc"
-version = "0.3.0"
-dependencies = [
- "ardia-fs",
- "ardia-platform",
- "ardia-telemetry",
- "libc",
- "log",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-ffi"
-version = "0.1.0"
-dependencies = [
- "ardia-sync-core",
- "serde",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-flight-recorder"
-version = "0.3.0"
-
-[[package]]
-name = "ardia-fs"
-version = "0.3.0"
-dependencies = [
- "block2 0.6.2",
- "libc",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "parking_lot",
- "tempfile",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-hotpatch"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "blake3",
- "libc",
- "notify",
- "object 0.40.0",
- "proc-macro2",
- "quote",
- "rustc-demangle",
- "serde",
- "serde_json",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "ardia-import-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ardia-import-ffi"
-version = "0.1.0"
-dependencies = [
- "ardia-import-core",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-import-readers"
-version = "0.3.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "ardia-browsing-core",
- "ardia-fs",
- "ardia-import-core",
- "ardia-state",
- "ardia-theme",
- "base64 0.22.1",
- "cbc",
- "des",
- "flate2",
- "hkdf",
- "hmac",
- "libc",
- "libsqlite3-sys",
- "log",
- "md-5",
- "pbkdf2",
- "serde_json",
- "sha1",
- "sha2",
- "tempfile",
- "url",
- "uuid",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-mobile"
-version = "0.3.0"
-dependencies = [
- "ardia-browsing-core",
- "ardia-content-rules",
- "ardia-ffi",
- "ardia-flight-recorder",
- "ardia-import-ffi",
- "ardia-mobile-store",
- "ardia-mobile-sync",
- "ardia-mobile-ux",
- "ardia-omnibox",
- "ardia-sync-core",
- "ardia-theme",
- "parking_lot",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "uniffi",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-mobile-store"
-version = "0.3.0"
-dependencies = [
- "ardia-browsing-core",
- "ardia-omnibox",
- "base64 0.22.1",
- "libc",
- "parking_lot",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "uuid",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-mobile-sync"
-version = "0.3.0"
-dependencies = [
- "ardia-sync-core",
- "ardia-sync-merge",
- "ardia-sync-protocol",
- "indexmap",
- "parking_lot",
- "proptest",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-mobile-ux"
-version = "0.3.0"
-
-[[package]]
-name = "ardia-motion"
-version = "0.3.0"
-
-[[package]]
-name = "ardia-omnibox"
-version = "0.3.0"
-dependencies = [
- "icu_normalizer",
- "icu_properties",
- "idna",
- "indexmap",
- "memchr",
- "parking_lot",
- "percent-encoding",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 2.0.21",
- "unicode-script",
- "url",
-]
-
-[[package]]
-name = "ardia-platform"
-version = "0.3.0"
-dependencies = [
- "libc",
- "objc2 0.6.5",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-profile"
-version = "0.3.0"
-dependencies = [
- "ardia-flight-recorder",
- "ardia-fs",
- "ardia-platform",
- "libc",
- "log",
- "mach2",
- "parking_lot",
- "proptest",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-shell"
-version = "0.3.0"
-dependencies = [
- "ardia-theme",
- "futures",
- "gpui",
- "libc",
- "log",
- "oxc",
- "parking_lot",
- "rquickjs",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-shell-migration"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.2.17",
- "libc",
- "serde_json",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-state"
-version = "0.3.0"
-dependencies = [
- "arc-swap",
- "ardia-browsing-core",
- "ardia-fs",
- "ardia-import-core",
- "ardia-mobile-store",
- "ardia-omnibox",
- "ardia-platform",
- "ardia-profile",
- "ardia-shell-migration",
- "ardia-sync-core",
- "ardia-sync-merge",
- "ardia-theme",
- "ardia-update-core",
- "foldhash",
- "hashbrown 0.17.2",
- "indexmap",
- "libc",
- "memchr",
- "parking_lot",
- "percent-encoding",
- "proptest",
- "rayon",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "stateright",
- "tempfile",
- "thiserror 2.0.21",
- "unicode-segmentation",
- "url",
- "winapi-util",
-]
-
-[[package]]
-name = "ardia-storage"
-version = "0.3.0"
-dependencies = [
- "libc",
- "parking_lot",
- "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-sync"
-version = "0.3.0"
-dependencies = [
- "ardia-engine",
- "ardia-fs",
- "ardia-mobile-sync",
- "ardia-platform",
- "ardia-profile",
- "ardia-state",
- "ardia-sync-protocol",
- "ardia-telemetry",
- "ardia-theme",
- "base64 0.22.1",
- "block2 0.6.2",
- "jiff",
- "libc",
- "log",
- "md-5",
- "objc2 0.6.5",
- "objc2-foundation 0.3.2",
- "parking_lot",
- "rayon",
- "security-framework",
- "serde",
- "serde_json",
- "sha2",
- "stateright",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "uuid",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "windows-future 0.3.2",
- "windows-registry 0.6.1",
- "windows-sys 0.61.2",
- "zed-reqwest",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-sync-core"
-version = "0.1.0"
-dependencies = [
- "ardia-crypto",
- "base64 0.22.1",
- "zeroize",
-]
-
-[[package]]
-name = "ardia-sync-merge"
-version = "0.3.0"
-dependencies = [
- "ardia-sync-core",
- "indexmap",
- "libc",
- "parking_lot",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "vstd",
-]
-
-[[package]]
-name = "ardia-sync-protocol"
-version = "0.3.0"
-dependencies = [
- "url",
-]
-
-[[package]]
-name = "ardia-telemetry"
-version = "0.3.0"
-dependencies = [
- "ardia-fs",
- "ardia-platform",
- "futures",
- "libc",
- "log",
- "objc2 0.6.5",
- "parking_lot",
- "proptest",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "ardia-test-features"
-version = "0.3.0"
-dependencies = [
- "ardia-app",
- "ardia-fs",
- "ardia-import-readers",
- "ardia-mobile-store",
- "ardia-platform",
- "ardia-state",
- "ardia-sync",
- "ardia-telemetry",
- "ardia-theme",
- "ardia-webkit",
- "gpui",
- "gpui_platform",
- "gpui_windows",
- "image",
- "indexmap",
- "log",
- "memchr",
- "mio",
- "objc2-quartz-core 0.3.2",
- "object 0.40.0",
- "once_cell",
- "raw-window-handle",
- "scheduler",
- "serde",
- "serde_core",
- "stateright",
- "tokio",
- "util_macros",
- "windows 0.62.2",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ardia-theme"
-version = "0.3.0"
-dependencies = [
- "image",
- "proptest",
- "resvg",
- "serde",
- "serde_json",
- "usvg",
-]
-
-[[package]]
-name = "ardia-ui"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "ardia-browsing-core",
- "ardia-dev-dylib",
- "ardia-engine",
- "ardia-profile",
- "ardia-shell",
- "ardia-state",
- "ardia-telemetry",
- "ardia-theme",
- "base64 0.22.1",
- "chrono",
- "futures",
- "gpui",
- "gpui_macos",
- "gpui_platform",
- "image",
- "libc",
- "log",
- "objc2-core-foundation",
- "parking_lot",
- "proptest",
- "resvg",
- "serde",
- "serde_json",
- "smallvec",
- "sys-locale",
- "tempfile",
- "unicode-normalization",
- "unicode-segmentation",
- "usvg",
-]
-
-[[package]]
-name = "ardia-uniffi-bindgen"
-version = "0.3.0"
-dependencies = [
- "uniffi",
-]
-
-[[package]]
-name = "ardia-units"
-version = "0.3.0"
-
-[[package]]
-name = "ardia-update-core"
-version = "0.1.0"
-dependencies = [
- "ardia-crypto",
-]
-
-[[package]]
-name = "ardia-webkit"
-version = "0.3.0"
-dependencies = [
- "ardia-content-rules",
- "ardia-engine",
- "ardia-fs",
- "ardia-profile",
- "ardia-state",
- "ardia-telemetry",
- "base64 0.22.1",
- "block2 0.6.2",
- "flate2",
- "futures",
- "libc",
- "log",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-graphics",
- "objc2-foundation 0.3.2",
- "objc2-uniform-type-identifiers",
- "objc2-web-kit",
- "parking_lot",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "url",
- "uuid",
+ "rustversion",
 ]
 
 [[package]]
@@ -1516,6 +889,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "browsing"
+version = "0.3.0"
+dependencies = [
+ "icu_properties",
+ "omnibox",
+ "serde_json",
+ "theme",
+ "url",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1641,6 +1025,24 @@ dependencies = [
  "syn 2.0.119",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "cbindgen"
+version = "0.29.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ecb53484c9c167ba674026b656d8a27d7657a58e6066aa902bfb1a4aa00ae20"
+dependencies = [
+ "heck 0.5.0",
+ "indexmap",
+ "log",
+ "proc-macro2",
+ "quote",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -1921,6 +1323,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "content-rules"
+version = "0.3.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "url",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2144,6 +1558,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
+name = "crypto"
+version = "0.3.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "hkdf",
+ "hmac",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2262,6 +1690,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "dev-dylib"
+version = "0.3.0"
+dependencies = [
+ "fs",
+ "gpui",
+ "gpui_macos",
+ "gpui_platform",
+ "image",
+ "import-readers",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "profile",
+ "resvg",
+ "rustls",
+ "serde",
+ "serde_json",
+ "shell",
+ "state",
+ "telemetry",
+ "theme",
+ "tokio",
+ "usvg",
+ "zed-reqwest",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2335,7 +1790,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2367,6 +1822,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab8ecd87370524b461f8557c119c405552c396ed91fc0a8eec68679eab26f94a"
 dependencies = [
  "libloading",
+]
+
+[[package]]
+name = "doctor"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "units",
 ]
 
 [[package]]
@@ -2480,6 +1944,55 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "engine"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "cc",
+ "engine-ipc",
+ "futures",
+ "libc",
+ "libloading",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "parking_lot",
+ "profile",
+ "proptest",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "engine-ffi"
+version = "0.3.0"
+dependencies = [
+ "cbindgen 0.29.4",
+ "serde",
+ "serde_json",
+ "sync-core",
+ "zeroize",
+]
+
+[[package]]
+name = "engine-ipc"
+version = "0.3.0"
+dependencies = [
+ "fs",
+ "libc",
+ "log",
+ "platform",
+ "telemetry",
+ "uuid",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "enumflags2"
@@ -2671,6 +2184,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flight-recorder"
+version = "0.3.0"
+
+[[package]]
 name = "float-cmp"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2813,6 +2330,20 @@ dependencies = [
  "cc",
  "libc",
  "pkg-config",
+]
+
+[[package]]
+name = "fs"
+version = "0.3.0"
+dependencies = [
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "parking_lot",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3195,7 +2726,7 @@ dependencies = [
  "anyhow",
  "async-task",
  "block2 0.6.2",
- "cbindgen",
+ "cbindgen 0.28.0",
  "collections",
  "core-foundation",
  "core-foundation-sys",
@@ -3661,6 +3192,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
+name = "hotpatch"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "libc",
+ "notify",
+ "object 0.40.0",
+ "proc-macro2",
+ "quote",
+ "rustc-demangle",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4006,6 +3554,57 @@ name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
+
+[[package]]
+name = "import-core"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "import-ffi"
+version = "0.3.0"
+dependencies = [
+ "cbindgen 0.29.4",
+ "import-core",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
+name = "import-readers"
+version = "0.3.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64 0.22.1",
+ "browsing",
+ "cbc",
+ "des",
+ "flate2",
+ "fs",
+ "hkdf",
+ "hmac",
+ "import-core",
+ "libc",
+ "libsqlite3-sys",
+ "log",
+ "md-5",
+ "pbkdf2",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "state",
+ "tempfile",
+ "theme",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
 
 [[package]]
 name = "indexmap"
@@ -4573,6 +4172,75 @@ dependencies = [
  "wasi",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "mobile"
+version = "0.3.0"
+dependencies = [
+ "browsing",
+ "content-rules",
+ "engine-ffi",
+ "flight-recorder",
+ "import-ffi",
+ "mobile-store",
+ "mobile-sync",
+ "mobile-ux",
+ "omnibox",
+ "parking_lot",
+ "rusqlite",
+ "serde_json",
+ "sync-core",
+ "tempfile",
+ "theme",
+ "thiserror 2.0.21",
+ "tokio",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
+name = "mobile-store"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "browsing",
+ "libc",
+ "omnibox",
+ "parking_lot",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "mobile-sync"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "parking_lot",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sync-core",
+ "sync-merge",
+ "sync-protocol",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "mobile-ux"
+version = "0.3.0"
+
+[[package]]
+name = "motion"
+version = "0.3.0"
 
 [[package]]
 name = "moxcms"
@@ -5204,6 +4872,28 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "memchr",
+]
+
+[[package]]
+name = "omnibox"
+version = "0.3.0"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+ "idna",
+ "indexmap",
+ "memchr",
+ "parking_lot",
+ "percent-encoding",
+ "proptest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-script",
+ "url",
 ]
 
 [[package]]
@@ -5914,6 +5604,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "platform"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "objc2 0.6.5",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6091,6 +5790,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "profile"
+version = "0.3.0"
+dependencies = [
+ "flight-recorder",
+ "fs",
+ "libc",
+ "log",
+ "mach2",
+ "parking_lot",
+ "platform",
+ "proptest",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7073,6 +6789,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell"
+version = "0.3.0"
+dependencies = [
+ "futures",
+ "gpui",
+ "libc",
+ "log",
+ "oxc",
+ "parking_lot",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "theme",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "shell-migration"
+version = "0.3.0"
+dependencies = [
+ "getrandom 0.2.17",
+ "libc",
+ "serde_json",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7296,6 +7042,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "state"
+version = "0.3.0"
+dependencies = [
+ "arc-swap",
+ "browsing",
+ "foldhash",
+ "fs",
+ "hashbrown 0.17.2",
+ "import-core",
+ "indexmap",
+ "libc",
+ "memchr",
+ "mobile-store",
+ "omnibox",
+ "parking_lot",
+ "percent-encoding",
+ "platform",
+ "profile",
+ "proptest",
+ "rayon",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-migration",
+ "stateright",
+ "sync-core",
+ "sync-merge",
+ "tempfile",
+ "theme",
+ "thiserror 2.0.21",
+ "unicode-segmentation",
+ "update-core",
+ "url",
+ "winapi-util",
+]
+
+[[package]]
 name = "stateright"
 version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7320,6 +7104,19 @@ name = "static_assertions"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
+name = "storage"
+version = "0.3.0"
+dependencies = [
+ "libc",
+ "parking_lot",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "strict-num"
@@ -7452,6 +7249,89 @@ dependencies = [
 ]
 
 [[package]]
+name = "sync"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "engine",
+ "fs",
+ "jiff",
+ "libc",
+ "log",
+ "md-5",
+ "mobile-sync",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "parking_lot",
+ "platform",
+ "profile",
+ "rayon",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "sha2",
+ "state",
+ "stateright",
+ "sync-protocol",
+ "telemetry",
+ "tempfile",
+ "theme",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "uuid",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-future 0.3.2",
+ "windows-registry 0.6.1",
+ "windows-sys 0.61.2",
+ "zed-reqwest",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-core"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "crypto",
+ "zeroize",
+]
+
+[[package]]
+name = "sync-merge"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sync-core",
+ "thiserror 2.0.21",
+ "vstd",
+]
+
+[[package]]
+name = "sync-protocol"
+version = "0.3.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
+name = "sync-vectors"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "crypto",
+ "serde_json",
+ "sync-core",
+ "zeroize",
+]
+
+[[package]]
 name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7555,6 +7435,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "telemetry"
+version = "0.3.0"
+dependencies = [
+ "fs",
+ "futures",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "parking_lot",
+ "platform",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7577,6 +7476,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-features"
+version = "0.3.0"
+dependencies = [
+ "app",
+ "crypto",
+ "fs",
+ "gpui",
+ "gpui_platform",
+ "gpui_windows",
+ "image",
+ "import-readers",
+ "indexmap",
+ "log",
+ "memchr",
+ "mio",
+ "mobile-store",
+ "objc2-quartz-core 0.3.2",
+ "object 0.40.0",
+ "once_cell",
+ "platform",
+ "raw-window-handle",
+ "scheduler",
+ "serde",
+ "serde_core",
+ "state",
+ "stateright",
+ "sync",
+ "sync-core",
+ "telemetry",
+ "theme",
+ "tokio",
+ "update-core",
+ "util_macros",
+ "webkit",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "textwrap"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7585,6 +7523,18 @@ dependencies = [
  "icu_segmenter",
  "smawk",
  "unicode-width",
+]
+
+[[package]]
+name = "theme"
+version = "0.3.0"
+dependencies = [
+ "image",
+ "proptest",
+ "resvg",
+ "serde",
+ "serde_json",
+ "usvg",
 ]
 
 [[package]]
@@ -7810,6 +7760,21 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.9.12+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned 1.1.3",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
@@ -7830,6 +7795,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -7997,6 +7971,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "browsing",
+ "chrono",
+ "dev-dylib",
+ "engine",
+ "futures",
+ "gpui",
+ "gpui_macos",
+ "gpui_platform",
+ "image",
+ "libc",
+ "log",
+ "objc2-core-foundation",
+ "parking_lot",
+ "profile",
+ "proptest",
+ "resvg",
+ "serde",
+ "serde_json",
+ "shell",
+ "smallvec",
+ "state",
+ "sys-locale",
+ "telemetry",
+ "tempfile",
+ "theme",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "usvg",
+]
+
+[[package]]
 name = "unarray"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8084,6 +8094,13 @@ dependencies = [
  "uniffi_core",
  "uniffi_macros",
  "uniffi_pipeline",
+]
+
+[[package]]
+name = "uniffi-bindgen"
+version = "0.3.0"
+dependencies = [
+ "uniffi",
 ]
 
 [[package]]
@@ -8212,6 +8229,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "units"
+version = "0.3.0"
+
+[[package]]
 name = "universal-hash"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8226,6 +8247,28 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "update-core"
+version = "0.3.0"
+dependencies = [
+ "crypto",
+ "ed25519-dalek",
+ "serde_json",
+]
+
+[[package]]
+name = "update-verify"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "crypto",
+ "ed25519-dalek",
+ "libc",
+ "serde_json",
+ "sha2",
+ "update-core",
+]
 
 [[package]]
 name = "url"
@@ -8666,6 +8709,37 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webkit"
+version = "0.3.0"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "content-rules",
+ "engine",
+ "flate2",
+ "fs",
+ "futures",
+ "libc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
+ "objc2-web-kit",
+ "parking_lot",
+ "profile",
+ "serde",
+ "serde_json",
+ "sha2",
+ "state",
+ "telemetry",
+ "tempfile",
+ "url",
+ "uuid",
 ]
 
 [[package]]

@@ -3,14 +3,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../packages/ardiacore/tests/headless-dom.mjs";
+import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../engine/tests/headless-dom.mjs";
 import { CHROMIUM, CHROMIUM_MISSING } from "./lib/test-chromium.mjs";
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-const install = read("../crates/ardia-app/assets/reader/install.js");
-const readability = read("../crates/ardia-app/assets/reader/readability.js");
-const drag = read("../crates/ardia-app/assets/page-header-drag.js").replace("__X__", "0.5").replace("__Y__", "0.03").replace("__ANY_SITE__", "true");
-const capture = read("../crates/ardia-app/assets/capture/target.js");
+const install = read("../crates/app/assets/reader/install.js");
+const readability = read("../crates/app/assets/reader/readability.js");
+const drag = read("../crates/app/assets/page-header-drag.js").replace("__X__", "0.5").replace("__Y__", "0.03").replace("__ANY_SITE__", "true");
+const capture = read("../crates/app/assets/capture/target.js");
 
 const PARAGRAPH = `<p>${"A rather long sentence of an article, with a comma or two, and with something in it to read. ".repeat(12)}</p>`;
 const picture = (id, more = "") => `<p><img id="${id}" ${more} alt="A picture" src="https://pictures.invalid/a.png" width="300" height="200"></p>`;

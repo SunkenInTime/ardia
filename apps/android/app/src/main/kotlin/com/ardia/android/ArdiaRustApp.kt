@@ -26,6 +26,7 @@ import com.ardia.mobile.SettingKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,9 +94,10 @@ class ArdiaRustApp : EngineApplication(), SyncOwner {
             val browser = try {
                 val (store, pictures, blocking) = withContext(Dispatchers.IO) {
                     this.launch { SettingsFiles.load(this@ArdiaRustApp) }
+                    val picturesDeferred = async { TabPictures(this@ArdiaRustApp) }
                     val opened = CoreStore.open(this@ArdiaRustApp, scope)
                     opened.start()
-                    Triple(opened, TabPictures(this@ArdiaRustApp), AndroidBlocking(this@ArdiaRustApp, opened, scope))
+                    Triple(opened, picturesDeferred.await(), AndroidBlocking(this@ArdiaRustApp, opened, scope))
                 }
                 val engine = DevelopmentWebViewEngine(
                     this@ArdiaRustApp, AppLinkPreferences(store), bundled = bundledTabs, providerWarmUp = webViewWarmUp,

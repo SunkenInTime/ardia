@@ -10,17 +10,17 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 
 const LEFT = new Set([
   "apps/dashboard/pipeline/ch_sync.py",
-  "scripts/agent/film-gnome",
-  "scripts/ci/gpui-tests.py",
-  "scripts/engine/ci/artifact_store.py",
-  "scripts/engine/ci/mtime_rescue.py",
-  "scripts/engine/ci/snapshot_index.py",
-  "scripts/engine/ci/sync_tree_win.py",
-  "scripts/engine/ci/tripwire.py",
-  "scripts/engine/fetch_ranges.py",
-  "scripts/linux/interruptible.py",
-  "scripts/linux/linux_formats.py",
-  "scripts/linux/publish_engine.py",
+  "scripts/dev/agent/film-gnome",
+  "scripts/ci/test-runner.py",
+  "engine/scripts/ci/artifact_store.py",
+  "engine/scripts/ci/mtime_rescue.py",
+  "engine/scripts/ci/snapshot_index.py",
+  "engine/scripts/ci/sync_tree_win.py",
+  "engine/scripts/ci/tripwire.py",
+  "engine/scripts/fetch_ranges.py",
+  "scripts/build/linux/interruptible.py",
+  "scripts/build/linux/linux_formats.py",
+  "scripts/build/linux/publish_engine.py",
   "scripts/release/official-plugins.py",
   "scripts/release/swift-shims.py",
 ]);
@@ -48,6 +48,6 @@ test("no new Python script waits for a thread pool or a file lock that Ctrl-C ca
     const source = readFileSync(join(root, file), "utf8");
     return (file.endsWith(".py") || /^#!.*python/.test(source)) && missesInterrupts(source);
   });
-  assert.ok(scripts.includes("scripts/linux/package.py"));
-  assert.deepEqual(missing, [], "run jobs with at_once in scripts/linux/interruptible.py, and poll for a file lock with LOCK_NB");
+  assert.ok(scripts.includes("scripts/build/linux/package.py"));
+  assert.deepEqual(missing, [], "run jobs with at_once in scripts/build/linux/interruptible.py, and poll for a file lock with LOCK_NB");
 });

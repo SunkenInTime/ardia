@@ -2,7 +2,7 @@ id: os-gated-telemetry-event
 language: rust
 severity: error
 message: "a telemetry event is sent only on some operating systems, so macOS, Linux and Windows stop reporting the same schema"
-note: "Send the event from shared code on every OS and move only the OS difference into a thin adapter under a platform module (platform/, macos.rs, linux.rs, windows.rs) that returns the value. A field one OS truly can't fill is listed with its reason in crates/ardia-telemetry/os-gaps.json; an event only one OS can produce goes in crates/ardia-telemetry/port-fields.json not_applicable."
+note: "Send the event from shared code on every OS and move only the OS difference into a thin adapter under a platform module (platform/, macos.rs, linux.rs, windows.rs) that returns the value. A field one OS truly can't fill is listed with its reason in crates/telemetry/os-gaps.json; an event only one OS can produce goes in crates/telemetry/fields.json not_applicable."
 files:
   - crates/**/src/**/*.rs
 ignores:
@@ -36,7 +36,7 @@ utils:
       regex: '^(r#)?(target_os|windows|unix)$'
   sends-an-event:
     kind: call_expression
-    regex: '^(ardia_telemetry::)?(capture|capture_for)\s*\('
+    regex: '^(telemetry::)?(capture|capture_for)\s*\('
 rule:
   all:
     - has:

@@ -28,14 +28,14 @@ Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for 
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
 The engine and app share Kotlin sources, the design module (`ardia-design`), the launcher, system and shortcut
-resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
-The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
+resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `mobile/shared/android`.
+The seeded Material palettes come from `mobile/shared/src/materialSchemes.ts`. The build reads nothing from
 `apps/phone`.
 
 ## Shared tests
 
-Tests of Kotlin shared from `packages/phone/android` stay in `packages/phone/android/src/test`.
-`packages/phone/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
+Tests of Kotlin shared from `mobile/shared/android` stay in `mobile/shared/android/src/test`.
+`mobile/shared/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
 module compiles its subject. A test goes with the module that lists its subject. `engineSupport` names main sources only
 the engine's tests need. Run one class with `./gradlew :engine:testDebugUnitTest --tests '*LoginStoreTest'`.
 `scripts/ci/mobile-tests-run.test.mjs` fails when CI runs a Kotlin or Swift test file nowhere, and `boundaries.test.mjs`
@@ -46,7 +46,7 @@ fails when a boundary row cites a test CI doesn't run. Robolectric uses the Andr
 
 Use a disposable profile. Install an Expo development build as `com.ardia.browser.android.dev`, create
 tabs, history and settings, then build with `-PardiaUpgradeTarget=dev` and install the APK as an update.
-That build signs with the public Android debug key in `packages/phone/android/debug.keystore`, the same key
+That build signs with the public Android debug key in `mobile/shared/android/debug.keystore`, the same key
 as the Expo development build, so Android accepts the update. Default and store builds don't use it.
 Uninstalling first deletes the data under test.
 
@@ -92,7 +92,7 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
-- To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
+- To enable Talk to Me, run `scripts/mobile/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
   Its choices live in the Rust settings. The old `talk_to_me` copies stay until a later launch finds them there,
@@ -126,6 +126,8 @@ isn't heard (#13833).
 
 A tab's picture is a file in `files/pictures`. Pictures of Incognito tabs stay in memory (`PictureShelf`), and every
 start deletes picture files that no open or archived tab owns.
+The tab switcher never shows an Incognito tab's picture: its card draws the Incognito eyes, as on iPhone (#19265). The
+picture is for opening the switcher and swiping between tabs.
 
 ## Retrying a download
 
@@ -137,7 +139,7 @@ but keeps the last Incognito tab open: closing it ends Incognito, which deletes 
 ## Finding a download's file
 
 A Downloads row finds its file by name, then size, then the time it was made (`saved_file` in
-`crates/ardia-mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
+`crates/mobile-store/src/downloads.rs`, shared with the iPhone). The size counts only if every listed row with that
 name has the same number in `received_bytes` and `expected_bytes`. Two rare cases are accepted (#17898), since telling them
 apart would need a new saved field:
 
@@ -154,7 +156,7 @@ page (#15935).
 ## Deleting a site from History
 
 "Delete All Visits to This Site" deletes every page whose host is the one the row shows, in all Spaces: `www.`, http or
-https and the port make no difference, and other subdomains stay (`urls_of_site` in `crates/ardia-mobile-store`).
+https and the port make no difference, and other subdomains stay (`urls_of_site` in `crates/mobile-store`).
 `deleteUrls` takes exact addresses and is only for removals that come from sync (#16480).
 
 ## System entry points
@@ -217,7 +219,7 @@ when its `ardia_release_version` string is stamped and it isn't a debug build. A
 releases. Settings › About shows the update. Tapping Download hands the APK to DownloadManager. Before installing,
 Ardia checks the APK against the release's `.sha256` file and GitHub's digest, then asks Android's installer to
 confirm. The download, checksum and install code is the Expo app's `AppUpdateHandoff.kt` and
-`AppUpdateInstaller.kt`, shared from `packages/phone/android`. `REQUEST_INSTALL_PACKAGES` and the install receiver
+`AppUpdateInstaller.kt`, shared from `mobile/shared/android`. `REQUEST_INSTALL_PACKAGES` and the install receiver
 are declared only in `src/store/AndroidManifest.xml`, so default and dev builds can't install packages.
 
 With usage sharing on, the `app_update_*` daily counts are the same as the Expo app's.
