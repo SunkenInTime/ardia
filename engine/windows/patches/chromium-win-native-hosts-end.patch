@@ -28,7 +28,7 @@ Removable when Chromium itself ends the hosts that stay after a quit, also behin
  #include "chrome/app/chrome_exe_main_win.h"
  
  #include <tchar.h>
-@@ -355,6 +356,12 @@
+@@ -357,6 +358,12 @@
      return crashpad_status;
    } else if (process_type == crash_reporter::switches::kFallbackCrashHandler) {
      return RunFallbackCrashHandler(*command_line);

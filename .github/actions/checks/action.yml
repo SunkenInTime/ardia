@@ -142,6 +142,7 @@ runs:
         launch profile-path-test python3 -m unittest discover -s engine/windows/tests -p test_profile_path_normalization.py
         launch crash-folder-test python3 -m unittest discover -s engine/windows/tests -p test_crash_folder.py
         launch shell-choice-test python3 -m unittest discover -s engine/windows/tests -p test_shell_choice.py
+        launch data-dir-start-test python3 -m unittest discover -s engine/windows/tests -p test_data_dir_start.py
         launch extension-shortcuts-test python3 -m unittest discover -s engine/windows/tests -p test_extension_action_shortcuts.py
         launch native-hosts-test python3 -m unittest discover -s engine/windows/tests -p test_native_hosts.py
         launch_cc profile-op-policy-cc engine/windows/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"
