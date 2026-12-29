@@ -23,7 +23,7 @@ utils:
                 - kind: float_literal
                 - kind: integer_literal
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

@@ -2,11 +2,11 @@ id: no-hex-literal
 language: rust
 severity: error
 message: "a hex colour literal paints outside the shared palette"
-note: "Hash seeds, masks, ids and wrapping arithmetic are not colours and are skipped. Use a semantic role from Palette (p.text, p.panel, p.accent, ...) or a token in ardia_theme::tokens. A u32 const of a colour is no-raw-color-const's finding; a fixed brand or platform colour lives in ardia_theme::tokens beside MASTERCARD_*."
+note: "Hash seeds, masks, ids and wrapping arithmetic are not colours and are skipped. Use a semantic role from Palette (p.text, p.panel, p.accent, ...) or a token in theme::tokens. A u32 const of a colour is no-raw-color-const's finding; a fixed brand or platform colour lives in theme::tokens beside MASTERCARD_*."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

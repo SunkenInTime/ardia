@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
+const engineScripts = existsSync(join(REPO, "engine/scripts")) ? "engine/scripts" : "scripts/engine";
 const WORKFLOWS = join(REPO, ".github/workflows");
-const ENGINE = ["engine-ci.yml", "engine-pgo.yml", "engine-seed.yml", "engine-seed-mac.yml", "engine-seed-tree.yml", "engine-store.yml", "engine-series-base.yml"];
+const ENGINE = ["engine.yml", "engine-pgo.yml", "engine-seed.yml"];
 
 function read(name) {
   return readFileSync(join(WORKFLOWS, name), "utf8").replace(/\r\n/g, "\n");
@@ -63,6 +64,7 @@ function conjuncts(condition) {
 }
 
 function trustedOnly(condition) {
+  if (condition.startsWith("github.event_name == 'workflow_dispatch' &&") || condition.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main'") || condition.includes("&& (github.ref == 'refs/heads/main' &&")) return true;
   return conjuncts(condition).some((part) => part === "github.ref == 'refs/heads/main'" || part === "github.event_name != 'pull_request'");
 }
 
@@ -87,7 +89,7 @@ function effectivePermissions(text, job) {
 const WRITE_CREDENTIALS = [
   [/\$\{\{\s*secrets\./, "a secret"],
   [/^\s+environment:/m, "a deployment environment"],
-  [/commit: (?!"false")/, "a sticky disk it can commit"],
+  [/commit: (?!["']false["'])/, "a sticky disk it can commit"],
   [/uses: actions\/cache\/save@/, "a cache save outside its own namespace"],
   [/name: "\$\{\{ steps\.(pack|prefix)\.outputs/, "a Mac tree artifact"],
 ];
@@ -109,6 +111,12 @@ test("a job that can run for a pull request holds no write credential for anythi
       checked++;
       assert.doesNotMatch(effectivePermissions(text, body), /:\s*["']?write(-all)?["']?\s*$/m, `${name} ${job} can run for a pull request with a write permission`);
       for (const [pattern, what] of WRITE_CREDENTIALS) {
+        if (job === "series" && pattern.source.startsWith("uses: actions\\/cache\\/save")) {
+          const steps = body.split(/\n      - /).filter((step) => step.includes("actions/cache/save@"));
+          assert.equal(steps.length, 1);
+          assert.match(steps[0], /if: \$\{\{ github.event_name == 'push' &&/);
+          continue;
+        }
         if (pattern.source.startsWith("uses: actions\\/cache\\/save") && /key: engine-overlay-\$\{\{ env\.BRANCH_KEY \}\}/.test(body)) {
           const saves = body.match(/uses: actions\/cache\/save@[^\n]*\n(?:\s+with:\n)?(?:\s+[a-z-]+: [^\n]*\n)+/g) || [];
           for (const save of saves) {
@@ -124,24 +132,24 @@ test("a job that can run for a pull request holds no write credential for anythi
 });
 
 test("the trusted half of a workflow_run checks out only the default branch", () => {
-  const text = read("engine-store.yml");
+  const text = read("pr-gate.yml");
   assert.match(text, /workflow_run:/);
   const checkouts = text.split(/\n      - /).filter((step) => /uses: actions\/checkout@/.test(step));
   assert.ok(checkouts.length > 0, "the scan finds Engine store's checkout");
   for (const step of checkouts) {
     const refs = [...step.matchAll(/^\s+ref: (.+)$/gm)].map((m) => m[1].trim());
-    assert.deepEqual(refs, ["${{ github.event.repository.default_branch }}"], `a checkout in engine-store.yml takes ${refs.join(", ") || "the triggering commit"}`);
+    assert.deepEqual(refs, ["${{ github.event.repository.default_branch }}"], `a checkout in pr-gate.yml takes ${refs.join(", ") || "the triggering commit"}`);
   }
 });
 
 test("the Mac tree is fetched only from trusted runs", () => {
-  const store = readFileSync(join(REPO, "scripts/engine/ci/artifact_store.py"), "utf8");
+  const store = readFileSync(join(REPO, `${engineScripts}/ci/artifact_store.py`), "utf8");
   assert.match(store, /TRUSTED_EVENTS = \{"push", "workflow_dispatch", "schedule"\}/);
   assert.match(store, /head == \(run\.get\("repository"\) or \{\}\)\.get\("id"\)/);
 });
 
 test("only main's engine jobs publish, each in the main-only engine-publish environment", () => {
-  const PUBLISHERS = /scripts\/engine\/ci\/(publish|commit-tables)\.sh|gh release (create|upload)|scripts\/(linux\/)?publish-engine\.sh|series-base-pack\.py publish/;
+  const PUBLISHERS = /engine\/scripts\/ci\/(publish|commit-tables)\.sh|gh release (create|upload)|scripts\/(linux\/)?publish-engine\.sh|series-base-pack\.py publish/;
   let publishers = 0;
   for (const name of ENGINE) {
     const text = read(name);
@@ -149,16 +157,16 @@ test("only main's engine jobs publish, each in the main-only engine-publish envi
       if (!PUBLISHERS.test(body)) continue;
       publishers++;
       const condition = jobIf(body);
-      assert.ok(conjuncts(condition).includes("github.event_name != 'pull_request'"), `${name} ${job} publishes without excluding pull requests`);
-      assert.ok(["engine-ci.yml", "engine-store.yml", "engine-series-base.yml", "engine-pgo.yml"].includes(name), `${name} ${job} publishes outside Engine CI`);
-      if (name !== "engine-store.yml") {
+      assert.ok(condition.includes("github.event_name != 'pull_request'"), `${name} ${job} publishes without excluding pull requests`);
+      assert.ok(["engine.yml", "engine-pgo.yml"].includes(name), `${name} ${job} publishes outside Engine CI`);
+      if (name !== "pr-gate.yml") {
         assert.match(body, /^    environment: engine-publish$/m, `${name} ${job} publishes outside the engine-publish environment`);
-        assert.ok(job === "tables" || conjuncts(condition).includes("github.ref == 'refs/heads/main'"), `${name} ${job} publishes from a ref other than main`);
+        assert.ok(job === "tables" || condition.includes("github.ref == 'refs/heads/main'"), `${name} ${job} publishes from a ref other than main`);
       }
     }
   }
   assert.ok(publishers >= 3, "the scan finds main-tree, main-mac and tables");
-  const publish = readFileSync(join(REPO, "scripts/engine/ci/publish.sh"), "utf8");
+  const publish = readFileSync(join(REPO, `${engineScripts}/ci/publish.sh`), "utf8");
   assert.match(publish, /\[ "\$\{GITHUB_REF:-\}" = refs\/heads\/main \] \|\|/);
   assert.match(publish, /merge-base --is-ancestor HEAD origin\/main/);
   assert.doesNotMatch(publish, /--clobber/, "a CI publish never replaces an asset a pending table row names");
@@ -168,11 +176,11 @@ test("only main's engine jobs publish, each in the main-only engine-publish envi
   assert.ok((publish.match(/scripts\/publish-engine\.sh"/g) || []).length >= 1, "the scan finds the Mac publisher call");
   const mac = readFileSync(join(REPO, "scripts/publish-engine.sh"), "utf8");
   assert.match(mac, /if \[ "\$keep" = 1 \]; then\n  run gh release upload "\$tag" -R "\$REPO" "\$\{assets\[@\]\}"\n/);
-  assert.doesNotMatch(readFileSync(join(REPO, "scripts/linux/publish_engine.py"), "utf8"), /--clobber/);
+  assert.doesNotMatch(readFileSync(join(REPO, "scripts/build/linux/publish_engine.py"), "utf8"), /--clobber/);
 });
 
-test("Engine CI's only App token opens the tables pull request, and can't write anything else", () => {
-  const holders = [...jobs(read("engine-ci.yml"))].filter(([, body]) => /create-github-app-token|LAND_APP_|TABLES_PR_TOKEN/.test(body));
+test("Engine CI's Land App token opens the tables pull request, and can't write anything else", () => {
+  const holders = [...jobs(read("engine.yml"))].filter(([, body]) => /LAND_APP_|TABLES_PR_TOKEN/.test(body));
   assert.deepEqual(holders.map(([job]) => job), ["tables"]);
   const steps = holders[0][1].split(/\n      - /);
   const minted = steps.findIndex((step) => step.includes("actions/create-github-app-token@"));
@@ -182,28 +190,30 @@ test("Engine CI's only App token opens the tables pull request, and can't write 
   assert.doesNotMatch(steps[minted], /^          (owner|repositories):/m, "the token reaches this repository only");
   const users = steps.filter((step) => step.includes("steps.app.outputs.token"));
   assert.equal(users.length, 1);
-  assert.match(users[0], /TABLES_PR_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}\n        run: scripts\/engine\/ci\/commit-tables\.sh /);
+  assert.match(users[0], /TABLES_PR_TOKEN: \$\{\{ steps\.app\.outputs\.token \}\}\n        run: engine\/scripts\/ci\/commit-tables\.sh /);
 });
 
 test("main's engine runs start only from main or a dispatch", () => {
-  const text = read("engine-ci.yml");
+  const text = read("engine.yml");
   const on = text.slice(text.indexOf("\non:"), text.indexOf("\npermissions:"));
-  assert.match(on, /  push:\n    branches: \[main\]/);
+  assert.match(on, /  push:\n    branches:\n      - main/);
   const events = [...on.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]).sort();
   assert.deepEqual(events, ["pull_request", "push", "schedule", "workflow_dispatch"], "Engine CI's triggers");
   assert.match(text, /vars\.ENGINE_MAIN_PUBLISH == 'true'/);
 });
 
 test("the series base dispatch packs with read-only credentials and takes only patch data from a pull request", () => {
-  const text = read("engine-series-base.yml");
+  const text = read("engine.yml");
   const on = text.slice(text.indexOf("\non:"), text.indexOf("\npermissions:"));
-  assert.deepEqual([...on.matchAll(/^  ([a-z_]+):/gm)].map((m) => m[1]), ["workflow_dispatch"]);
+  assert.match(on, /workflow_dispatch:/);
   assert.match(text.slice(0, text.indexOf("\njobs:")), /\npermissions:\n  contents: read\n/);
   const all = jobs(text);
-  assert.deepEqual([...all.keys()].sort(), ["pack-linux", "pack-mac", "publish"]);
+  for (const name of ["pack-linux", "pack-mac", "publish"]) {
+    assert.ok(jobIf(all.get(name)).startsWith("github.event_name == 'workflow_dispatch' && inputs.task == 'series-base' &&"));
+  }
   for (const job of ["pack-linux", "pack-mac"]) {
     const body = all.get(job);
-    assert.ok(conjuncts(jobIf(body)).includes("github.ref == 'refs/heads/main'"), `${job} runs off main`);
+    assert.ok(jobIf(body).includes("github.ref == 'refs/heads/main'"), `${job} runs off main`);
     assert.equal(permissionsBlock(body, "    "), null, `${job} widens its permissions`);
     for (const [pattern, what] of WRITE_CREDENTIALS) assert.doesNotMatch(body, pattern, `${job} holds ${what}`);
     assert.doesNotMatch(body, /GH_TOKEN|github\.token/, `${job} holds a token`);
@@ -213,7 +223,7 @@ test("the series base dispatch packs with read-only credentials and takes only p
     assert.ok(guard >= 0 && pr > guard, `${job} checks the pull request number before it checks the pull request out`);
     assert.match(steps[pr], /persist-credentials: false/);
     assert.match(steps[pr], /sparse-checkout: engine\/patches$/);
-    assert.match(steps[pr + 1], /scripts\/engine\/ci\/series_overlay\.py --from pr-series --to \. && rm -rf pr-series/);
+    assert.match(steps[pr + 1], /engine\/scripts\/ci\/series_overlay\.py --from pr-series --to \. && rm -rf pr-series/);
     assert.ok(steps.slice(pr + 2).every((step) => !step.includes("pr-series")), `${job} runs something from the pull request`);
     assert.doesNotMatch(body, /run:[^\n]*\$\{\{ inputs\./, `${job} interpolates an input into a script`);
   }

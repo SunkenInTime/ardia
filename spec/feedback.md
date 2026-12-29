@@ -12,7 +12,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
 - **Session id**: a UUIDv7 made at each app launch, sent as `$session_id` on every app event and saved as
   `sessionId` in `telemetry.json` while the app runs. CLI events carry the app's `sessionId` when the app
   session is open, else a UUIDv7 per CLI process.
-- **Name and avatar**: `packages/core/src/anonymousIdentity.ts` turns an id into `{ name, avatar }`.
+- **Name and avatar**: `spec/data/anonymousIdentity.ts` turns an id into `{ name, avatar }`.
   Name: adjective + animal ("Brave Otter"). Avatar: three colours and an angle for a gradient blob. Pure and
   deterministic; never stored, never sent. The app, the feedback service and the dashboard all use it.
 - **Daily count** (`daily_active`) stays unlinkable: a fresh id per ping.
@@ -44,7 +44,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
   and the app says so once. Settings shows the end date and lets them stop early.
 - Reports from people who already share are watched for 14 days without asking.
 
-## Feedback service (`infra/feedback`, behind nginx at `/api/feedback`)
+## Feedback service (`apps/site/server`, behind nginx at `/api/feedback`)
 
 1. `POST /api/feedback` with `X-Ardia-Key`, JSON:
    `kind` (`bug` | `slow` | `idea` | `other`), `title` (1–67 characters, trimmed), `description`
@@ -55,7 +55,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
    Answers `201 { id: "FB-XXXX", name, upload_token, upload_urls, expires_at }`.
 2. `PUT /api/feedback/<id>/files/<name>` with `Authorization: Bearer <upload_token>` for each attachment,
    streamed to SeaweedFS at `feedback/<id>/<name>`, on `ardia-feedback-objects` (a service of its own, defined
-   in `infra/feedback/hexclave.deploy.ts`, that the replays never write to). Caps: recording 100 MB, trace
+   in `infra/site/hexclave.deploy.ts`, that the replays never write to). Caps: recording 100 MB, trace
    50 MB, other files 10 MB.
    Names: `recording.mp4`, `trace.json.gz`, `local-events.jsonl.gz`, `crash-<n>.ips`, `attachment-<n>.<ext>`.
 3. `POST /api/feedback/<id>/complete` (Bearer): writes a `feedback_submitted` event (all fields above, the
@@ -66,7 +66,7 @@ contract the app, the CLI, the feedback service and the dashboard build against.
   page address and diagnostics never go to GitHub. The form says so.
 - Issue labels follow the repo's rule: `feedback` on every report, plus `bug` for bug and slow,
   `enhancement` for idea, and nothing more for other.
-- Without `GITHUB_ISSUES_TOKEN` it skips the issue and still stores the report. Production runs that way for now. To turn issues on, create the Hexclave secret `FEEDBACK_GITHUB_ISSUES_TOKEN` (fine-grained, Issues read and write on `ardia-browser/ardia`), add `GITHUB_ISSUES_TOKEN: secret(SECRETS.feedbackGithubIssuesToken)` back to `infra/feedback/hexclave.deploy.ts`, create the `feedback` label, and redeploy with `infra/feedback/deploy.sh`.
+- Without `GITHUB_ISSUES_TOKEN` it skips the issue and still stores the report. Production runs that way for now. To turn issues on, create the Hexclave secret `FEEDBACK_GITHUB_ISSUES_TOKEN` (fine-grained, Issues read and write on `ardia-browser/ardia`), add `GITHUB_ISSUES_TOKEN: secret(SECRETS.feedbackGithubIssuesToken)` back to `infra/site/hexclave.deploy.ts`, create the `feedback` label, and redeploy the site.
 - Kept forever for now, like all telemetry.
 - Storage: `ardia-feedback-objects` has a 10 GB volume of 18 volumes of 512 MB (so the largest file, 100 MB, fits
   and the volumes can't outgrow the disk), and no expiry. Reports were first kept on `ph-objects`, the
@@ -74,12 +74,11 @@ contract the app, the CLI, the feedback service and the dashboard build against.
   `error_class` `storage`), none was sent. The replays, kept 30 days at a sample rate of 1, were about 19 GiB
   of its 20 GB by then. Reports saved before the move (11-09 to 11-11) stay on `ph-objects` under
   `buckets/feedback/`, and the dashboard still reads them there. A 502 `upstream:storage` in `report_failed`
-  or `failed (storage)` in the `ardia-feedback` log means the report store is refusing writes: look at the free
+  or `failed (storage)` in the site log means the report store is refusing writes: look at the free
   space of `ardia-feedback-objects`.
-- Deploying this is a manual step: `infra/feedback/deploy.sh` (CI has no job for it) creates the store and
-  points the server at it. Run it before the dashboard deploys (the dashboard points at the store's host), then
-  redeploy the dashboard so it reads from it.
-- `node infra/feedback/server.mjs --local <dir>` runs it with no ClickHouse, SeaweedFS or GitHub, writing
+- The site deployment runs nginx on port 8080 and Node on `127.0.0.1:4319` in one container.
+  The same deployment group owns the report store. The dashboard reads that store directly.
+- `node apps/site/server/server.mjs --local <dir>` runs it with no ClickHouse, SeaweedFS or GitHub, writing
   to `<dir>`, for tests. The app reads `ARDIA_FEEDBACK_URL`, the CLI `ARDIA_FEEDBACK_URL` too.
 
 ### Donations and sponsors
@@ -102,7 +101,7 @@ It is a Stripe restricted key that needs **Checkout Sessions: Write**, **Subscri
 ### Local mode
 
 ```
-node infra/feedback/server.mjs --local ~/ardia-scratch/feedback   # http://127.0.0.1:4319
+node apps/site/server/server.mjs --local ~/ardia-scratch/feedback   # http://127.0.0.1:4319
 ARDIA_FEEDBACK_URL=http://127.0.0.1:4319                          # in the app's or the CLI's env
 ```
 
@@ -112,7 +111,7 @@ ARDIA_FEEDBACK_URL=http://127.0.0.1:4319                          # in the app's
   in local mode). `FEEDBACK_UPLOAD_SECRET` is optional there; without it a secret is made once and kept in
   `<dir>/.upload-secret`, so tokens survive a restart. `--help` lists the production env.
 - It checks everything production checks, `X-Ardia-Key` included (the app key with `source: app`, the CLI key
-  with `source: cli`; keys in `packages/core/src/ingestKeys.ts`).
+  with `source: cli`; keys in `spec/data/ingestKeys.ts`).
 - `upload_urls` is an object, attachment name → absolute URL to PUT. Every PUT must send exactly the declared
   `bytes` (else 400 or 413). The token lasts 24 hours and only works for its own report.
 - Errors are `{ error, message }`: 400 `invalid` (the message names the field), 401 `token_*`, 403 `bad_key`,
@@ -129,7 +128,7 @@ ARDIA_FEEDBACK_URL=http://127.0.0.1:4319                          # in the app's
   `issue.md` (the would-be public issue, already scrubbed), `event.json` (the exact OTLP request the
   collector would get) and `complete.json`, plus every event appended to `events.jsonl`. `issue_url` is a
   `file://` link to `issue.md`.
-- Tests: `node --test` in `infra/feedback`.
+- Run `pnpm -C apps/site test:server` to test the server.
 
 ## Report a Problem (app)
 
@@ -151,7 +150,7 @@ Record Performance Issue; Copy Diagnostics stays.
   what every Windows report on the React Native shell hit and was shown as offline (#4419); then `storage`,
   `server`, `rate_limited`, `expired` and `rejected` from the server's answer.
 - Windows and Linux hosts without the native sender open the repo's bug form with the details filled instead of the
-  sheet (`scripts/linux/linux-port.md` › Report a Problem).
+  sheet (`scripts/build/linux/linux-port.md` › Report a Problem).
 
 ## CLI
 

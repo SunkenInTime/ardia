@@ -1,0 +1,295 @@
+#!/bin/bash
+# The engine's edit → build loop in one command: copy our code into the Chromium tree and build it, holding the
+# chromium lock throughout.
+#
+#   scripts/dev/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [--synced] [--write-args] [--dry-run]
+#                              [--out-dir NAME [--pgo-phase 1|2] [--pgo-data FILE]] [--print-args] [target…]
+#   scripts/dev/agent/engine-build -h | --help
+#
+# Steps, stopping at the first that fails (it names the step and exits with its status):
+#   1. take the chromium lock (scripts/dev/agent/locked chromium; with --as WHO, inside WHO's --take if there is one,
+#      as is AC_LOCKED_AS; a call nested in one that already holds chromium runs straight through);
+#   2. engine/scripts/ci/sync_tree.py brings the tree to the checkout's series from the series base (AC_SERIES_BASE,
+#      default ~/chromium-build/series-base, or series-base-mac-x64 for AC_TARGET_CPU=x64): the patches and the
+#      layers (our code and hooks), writing only the files whose bytes differ and backing up any overwritten file under
+#      <build_root>/sync-backup/<timestamp>/, so a tree built from an earlier series (a hook moved between apply.sh and
+#      a patch, a patch remade) moves to this one without losing hand edits and siso rebuilds only what changed; it ends
+#      with engine/patches/series.py check (the series reproduces the tree). With --no-series-check, while you're
+#      remaking a patch in the tree, only engine/chromium/apply.sh and engine/core/apply.sh run, so the tree's
+#      patched files stay as you left them;
+#   3. the offline page (crates/app/assets/offline-game-pipeline/inline.py into
+#      components/neterror/resources/game/game.html);
+#   4. engine/chromium/apply.sh --check and engine/core/apply.sh --check (the tree matches the repo);
+#   5. gn gen out/Release_GN_arm64 under the build's own environment (below), every time: gn sizes lld's
+#      --read-workers by cpu_count(), so a gn run without the worker cap writes different link flags, every tool
+#      relinks and everything the tools generate rebuilds (69,881 steps for an 89-step change, 2026-11-28);
+#      never run gn, autoninja or siso in the tree yourself;
+#   6. autoninja -C out/Release_GN_arm64 <target…> in $CHROMIUM_SRC, with
+#      engine/patches/build/env.sh's environment (depot_tools on PATH, DEPOT_TOOLS_UPDATE=0), at most one local job
+#      per 2.5 GB of RAM (and per CPU) and twice that many steps in flight, through -local_jobs and SISO_LIMITS:
+#      siso's defaults let ~150 mojom generators (~225 MB each) run at once, which panicked a 32 GB Mac twice.
+#      PYTHONPATH also loads scripts/dev/agent/python-worker-cap, so a Python step's multiprocessing pool (mojom_parser.py
+#      starts one worker per CPU in every step) gets 2 workers: 12 steps x 12 workers panicked it a third time.
+# --dry-run stops after step 5 and prints siso's planned step count instead of building. It undercounts: siso -n
+# leaves out steps whose command line changed, so it can't see a change of build flags.
+# Targets default to chrome_framework (ArdiaCore's framework; the app's next build stages it, so say so).
+# --wait is how long to wait for the lock (locked's default: 500 s). A real build can take far longer than the
+# Bash tool's 10 minutes: run this with run_in_background and act on the notification.
+# Incremental only: never gn clean, gclient sync or touch out/ by hand (AGENTS.md).
+# CHROMIUM_SRC moves the tree (default ~/chromium-build/chromium_git/chromium/src), as for apply.sh and series.py.
+#
+# A second out dir beside the release one (the PGO pipeline, scripts/perf/speedometer.md):
+#   --out-dir NAME     build out/NAME instead: one directory name (letters, digits, _ and -), never a path, never
+#                      "..". Before step 5 it writes out/NAME/args.gn from engine/patches/build/gn_defines.sh (only
+#                      when the args changed, so an unchanged rerun stays incremental), creating out/NAME when it is
+#                      missing and at least AC_ENGINE_BUILD_MIN_FREE_GB (default 60) GB are free. It marks the dirs
+#                      it creates (out/NAME/.ardia-engine-build) and never writes into an existing out dir without
+#                      that mark, nor into any Release_GN_* dir: naming this target's release out dir is the same as
+#                      leaving --out-dir out, and another target's (Release_GN_x64 on arm64, say) is refused.
+#   --pgo-phase 1      an instrumented build (chrome_pgo_phase=1, symbol_level=0,
+#                      enable_resource_allowlist_generation=false) for scripts/perf/desktop/pgo-train.mjs
+#   --pgo-phase 2      an optimized build with --pgo-data FILE: an indexed .profdata (llvm-profdata merge output),
+#                      checked to exist, be non-empty and carry the indexed-profile magic before gn or autoninja run
+#   Both phases need --out-dir and refuse every Release_GN_* name, so an instrumented or experimental build can
+#   never land in the release out dir.
+#   --synced           the caller just ran sync_tree.py, so skip apply.sh and apply.sh --check while still updating
+#                      the offline game resource, gn gen and autoninja
+#   --write-args       update the release out dir's args.gn from gn_defines.sh before gn gen (only when bytes differ)
+#   --print-args       print the args.gn this call would use and exit: no lock, no tree access, no build
+set -uo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
+repo=$(cd "$here/../../.." && pwd)
+
+help() {
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+  exit 0
+}
+usage() {
+  echo "usage: scripts/dev/agent/engine-build [--as WHO] [--wait SECS] [--no-series-check] [--synced] [--write-args] [--dry-run] [--out-dir NAME [--pgo-phase 1|2] [--pgo-data FILE]] [--print-args] [target…]  (--help for more)" >&2
+  exit 64
+}
+
+fail() {
+  echo "engine-build: $*" >&2
+  exit 64
+}
+
+as="" wait="" series_check=1 synced="" write_release_args="" dry_run="" out_dir="" pgo_phase="" pgo_data="" print_args="" targets=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h | --help) help ;;
+    --as | --wait)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "engine-build: $1 needs a value" >&2; usage; }
+      [[ $1 == --as ]] && as="$2" || wait="$2"
+      shift 2
+      ;;
+    --out-dir | --pgo-phase | --pgo-data)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "engine-build: $1 needs a value (spell a path that starts with - as ./-…)" >&2; usage; }
+      case "$1" in
+        --out-dir) out_dir="$2" ;;
+        --pgo-phase) pgo_phase="$2" ;;
+        --pgo-data) pgo_data="$2" ;;
+      esac
+      shift 2
+      ;;
+    --no-series-check) series_check=""; shift ;;
+    --synced) synced=1; shift ;;
+    --write-args) write_release_args=1; shift ;;
+    --dry-run) dry_run=1; shift ;;
+    --print-args) print_args=1; shift ;;
+    --) shift; targets+=("$@"); break ;;
+    -*) echo "engine-build: unknown option $1" >&2; usage ;;
+    *) targets+=("$1"); shift ;;
+  esac
+done
+[[ -z "$wait" || "$wait" =~ ^[0-9]+$ ]] || { echo "engine-build: --wait takes whole seconds" >&2; usage; }
+[[ ${#targets[@]} -gt 0 ]] || targets=(chrome_framework)
+
+. "$repo/scripts/lib/paths.sh"
+src=$chromium_src
+release_name=${chromium_out#out/}
+if [[ -n "$out_dir" ]]; then
+  name=${out_dir#out/}
+  case "$name" in
+    /* | *..* | */* | .*) fail "--out-dir names one directory under out/ (letters, digits, _ and -), never a path or '..': $out_dir" ;;
+  esac
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || fail "--out-dir names one directory under out/ (letters, digits, _ and -): $out_dir"
+else
+  name=$release_name
+fi
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+[[ "$(lower "$name")" == "$(lower "$release_name")" ]] && name=$release_name
+case "$(lower "$name")" in
+  "$(lower "$release_name")") ;;
+  release_gn_*) fail "--out-dir $name is another target's release out dir: its args.gn is 02-gn-args.sh's to write" ;;
+esac
+case "$pgo_phase" in
+  "" | 1 | 2) ;;
+  *) fail "--pgo-phase is 1 (instrumented) or 2 (optimized with --pgo-data), got $pgo_phase" ;;
+esac
+if [[ -n "$pgo_phase" ]]; then
+  [[ -n "$out_dir" ]] || fail "--pgo-phase $pgo_phase needs --out-dir: a PGO build never goes in out/$release_name"
+  case "$(lower "$name")" in
+    release_gn_*) fail "--pgo-phase $pgo_phase never builds in out/$name: Release_GN_* out dirs hold the shipping engine" ;;
+  esac
+fi
+[[ -z "$pgo_data" || "$pgo_phase" == 2 ]] || fail "--pgo-data goes with --pgo-phase 2"
+[[ "$pgo_phase" != 2 || -n "$pgo_data" ]] || fail "--pgo-phase 2 needs --pgo-data <file.profdata> (merge it with scripts/perf/desktop/pgo-train.mjs)"
+if [[ -n "$pgo_data" ]]; then
+  [[ "$pgo_data" == /* ]] || pgo_data="$PWD/$pgo_data"
+  pgo_folder=$(cd "$(dirname "$pgo_data")" 2>/dev/null && pwd -P) || fail "--pgo-data: no such file, or its folder can't be entered: $pgo_data"
+  pgo_data="$pgo_folder/$(basename "$pgo_data")"
+fi
+separate=""
+[[ "$name" == "$release_name" ]] || separate=1
+
+gn_args() {
+  (
+    if [[ -n "$separate" ]]; then export GN_OUT_CONFIGS="$name"; else unset GN_OUT_CONFIGS; fi
+    export AC_PGO_PHASE="$pgo_phase" AC_PGO_DATA="$pgo_data"
+    source "$repo/engine/patches/build/env.sh" || exit $?
+    source "$repo/engine/patches/build/gn_defines.sh" || exit $?
+    printf '%s\n' "${_gn_args[@]}" | LC_ALL=C sort
+  )
+}
+
+target="$src/out/$name"
+release="$src/out/$release_name"
+marker=.ardia-engine-build
+check_target() {
+  [[ ! -L "$src/out" && ! -L "$target" ]] || fail "$src/out or $target is a symlink: refusing to write through it"
+  [[ ! -e "$target" || -d "$target" ]] || fail "$target isn't a directory"
+  [[ ! -d "$target" || -f "$target/$marker" ]] || fail "$target already exists and engine-build --out-dir didn't make it (no $marker): pick another name"
+  if [[ -e "$target/args.gn" || -L "$target/args.gn" ]] && { [[ -L "$target/args.gn" ]] || [[ ! -f "$target/args.gn" ]]; }; then
+    fail "$target/args.gn isn't a regular file: refusing to write it"
+  fi
+  if [[ -d "$target" && -d "$release" && "$(cd "$target" && pwd -P)" == "$(cd "$release" && pwd -P)" ]]; then
+    fail "$target is the release out dir under another name"
+  fi
+  if [[ ! -d "$target" ]]; then
+    local free_kb min_free_gb=${AC_ENGINE_BUILD_MIN_FREE_GB-60}
+    [[ "$min_free_gb" =~ ^(0|[1-9][0-9]{0,5})$ ]] || fail "AC_ENGINE_BUILD_MIN_FREE_GB takes whole gigabytes from 0 to 999999, got '$min_free_gb'"
+    free_kb=$(df -Pk "$src/out" | awk 'NR == 2 { print $4 }')
+    (( free_kb / 1048576 >= min_free_gb )) || fail "$(( free_kb / 1048576 )) GB free under $src/out, a new out dir needs $min_free_gb (AC_ENGINE_BUILD_MIN_FREE_GB)"
+  fi
+}
+[[ -n "$separate" && -e "$src/out" ]] && check_target
+
+if [[ -n "$separate" || -n "$print_args" || -n "$write_release_args" ]]; then
+  planned_args=$(gn_args) || fail "the args for out/$name don't hold (above)"
+fi
+if [[ -n "$print_args" ]]; then
+  if [[ -n "$separate" ]]; then
+    echo "engine-build: args.gn for out/$name (written there before gn gen)" >&2
+  else
+    echo "engine-build: args.gn for out/$name as gn_defines.sh writes it (engine/patches/build/02-gn-args.sh); the build reads the file already there" >&2
+    if [[ -f "$release/args.gn" ]]; then
+      if [[ "$(cat "$release/args.gn")" == "$planned_args" ]]; then
+        echo "engine-build: matches out/$name/args.gn" >&2
+      else
+        echo "engine-build: out/$name/args.gn differs from these, and the build uses it as it is: rerun 02-gn-args.sh, or compare before trusting a benchmark" >&2
+      fi
+    fi
+  fi
+  printf '%s\n' "$planned_args"
+  exit 0
+fi
+
+if [[ -z "${AC_ENGINE_BUILD_LOCKED:-}" ]]; then
+  lock=(chromium)
+  [[ -n "$as" ]] && lock+=(--as "$as")
+  [[ -n "$wait" ]] && lock+=(--wait "$wait")
+  args=()
+  [[ -z "$series_check" ]] && args+=(--no-series-check)
+  [[ -n "$synced" ]] && args+=(--synced)
+  [[ -n "$write_release_args" ]] && args+=(--write-args)
+  [[ -n "$dry_run" ]] && args+=(--dry-run)
+  [[ -n "$separate" ]] && args+=(--out-dir "$name")
+  [[ -n "$pgo_phase" ]] && args+=(--pgo-phase "$pgo_phase")
+  [[ -n "$pgo_data" ]] && args+=(--pgo-data "$pgo_data")
+  echo "engine-build: taking the chromium lock" >&2
+  AC_ENGINE_BUILD_LOCKED=1 "$repo/scripts/dev/agent/locked" "${lock[@]}" -- "$0" ${args[@]+"${args[@]}"} -- "${targets[@]}"
+  status=$?
+  [[ $status -eq 0 ]] || echo "engine-build: failed (exit $status)" >&2
+  exit $status
+fi
+unset AC_ENGINE_BUILD_LOCKED
+
+out="out/$name"
+
+step() {
+  local what="$1"
+  shift
+  echo "engine-build: $what" >&2
+  "$@"
+  local status=$?
+  if [[ $status -ne 0 ]]; then
+    echo "engine-build: FAILED at \"$what\" (exit $status)" >&2
+    exit $status
+  fi
+}
+
+[[ -d "$release" ]] || { echo "engine-build: FAILED: no $release (this script only builds incrementally)" >&2; exit 1; }
+if [[ -z "$synced" ]]; then
+  if [[ -n "$series_check" ]]; then
+    cpu=${AC_TARGET_CPU:-arm64}
+    build_root=$(dirname "$(dirname "$(dirname "$src")")")
+    [[ $cpu == arm64 ]] && base=${AC_SERIES_BASE:-$build_root/series-base} || base=${AC_SERIES_BASE:-$build_root/series-base-mac-$cpu}
+    step "engine/scripts/ci/sync_tree.py" python3 -I "$repo/engine/scripts/ci/sync_tree.py" --src "$src" --base "$base" \
+      --platform mac --cpu "$cpu" --backup-dir "$build_root/sync-backup"
+  else
+    step "engine/chromium/apply.sh" "$repo/engine/chromium/apply.sh"
+    step "engine/core/apply.sh" "$repo/engine/core/apply.sh"
+  fi
+fi
+step "offline-game-pipeline/inline.py" python3 "$repo/crates/app/assets/offline-game-pipeline/inline.py" \
+  "$src/components/neterror/resources/game/game.html"
+if [[ -z "$synced" ]]; then
+  step "engine/chromium/apply.sh --check" "$repo/engine/chromium/apply.sh" --check
+  step "engine/core/apply.sh --check" "$repo/engine/core/apply.sh" --check
+fi
+step "source engine/patches/build/env.sh" source "$repo/engine/patches/build/env.sh"
+step "cd $src" cd "$src"
+memory_gb=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+cpus=$(sysctl -n hw.ncpu)
+local_jobs=$(( memory_gb * 10 / 25 ))
+(( local_jobs > cpus )) && local_jobs=$cpus
+(( local_jobs < 2 )) && local_jobs=2
+export SISO_LIMITS="step=$(( local_jobs * 2 )),local=$local_jobs,remote=$local_jobs,startlocal=$local_jobs,fastlocal=$local_jobs"
+export PYTHONPATH="$repo/scripts/dev/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}"
+write_args() {
+  if [[ -L "$src/out" || -L "$target" ]]; then
+    echo "engine-build: $src/out or $target is a symlink: refusing to write through it" >&2
+    return 1
+  fi
+  if [[ ! -d "$target" ]]; then
+    mkdir "$target" && : >"$target/$marker" || return 1
+  fi
+  if [[ -L "$target/args.gn" ]] || { [[ -e "$target/args.gn" ]] && [[ ! -f "$target/args.gn" ]]; } || { [[ -f "$target/args.gn" ]] && [[ "$(stat -f %l "$target/args.gn")" -gt 1 ]]; }; then
+    echo "engine-build: $target/args.gn is a link: refusing to write through it" >&2
+    return 1
+  fi
+  local tmp
+  tmp=$(mktemp "$target/.args.gn.XXXXXX") || return $?
+  printf '%s\n' "$planned_args" >"$tmp" || { rm -f "$tmp"; return 1; }
+  if cmp -s "$tmp" "$target/args.gn"; then
+    rm -f "$tmp"
+    echo "engine-build: $out/args.gn unchanged" >&2
+  else
+    chmod 644 "$tmp" && mv -f "$tmp" "$target/args.gn" || { rm -f "$tmp"; return 1; }
+    echo "engine-build: wrote $out/args.gn${pgo_phase:+ (chrome_pgo_phase=$pgo_phase)}" >&2
+  fi
+}
+[[ -n "$separate" || -n "$write_release_args" ]] && step "write $out/args.gn" write_args
+step "gn gen $out" "$src/buildtools/mac/gn" gen -q "$out"
+if [[ -n "$dry_run" ]]; then
+  planned=$(autoninja -C "$out" -n --quiet=false "${targets[@]}" 2>&1 | tr '\r' '\n' | grep -E 'Build Succeeded|FAILED|error' | tail -1)
+  echo "engine-build: dry run: ${planned:-no plan printed} (siso -n leaves out steps whose command line changed)" >&2
+  exit 0
+fi
+echo "engine-build: $local_jobs local jobs, $(( local_jobs * 2 )) steps in flight (SISO_LIMITS=$SISO_LIMITS)" >&2
+step "autoninja -C $out ${targets[*]}" autoninja -C "$out" -local_jobs="$local_jobs" "${targets[@]}"
+echo "engine-build: built ${targets[*]} in $src/$out" >&2
+[[ -n "$separate" ]] && echo "engine-build: framework: $src/$out/Chromium Framework.framework" >&2
+exit 0

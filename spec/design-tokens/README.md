@@ -1,6 +1,6 @@
 # Shared design tokens
 
-Edit [tokens.json](tokens.json), run `node scripts/generate-design-tokens.mjs` from the repo root, then run `node --test scripts/design-tokens-check.test.mjs`. Commit the outputs with the source. Conventions CI verifies every byte. For a read-only check, run `node scripts/design-tokens-check.mjs`.
+Edit [tokens.json](tokens.json), run `node scripts/build/generate-design-tokens.mjs` from the repo root, then run `node --test tools/checks/design-tokens-check.test.mjs`. Commit the outputs with the source. Conventions CI verifies every byte. For a read-only check, run `node tools/checks/design-tokens-check.mjs`.
 
 | Platform | Shared spacing | Light and dark sRGB colors |
 | --- | --- | --- |

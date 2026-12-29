@@ -8,9 +8,9 @@ files:
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
-  - crates/ardia-app/src/net.rs
-  - crates/ardia-app/src/plugins/official/fetch.rs
-  - crates/ardia-app/src/shell/images.rs
+  - crates/app/src/net.rs
+  - crates/app/src/plugins/official/fetch.rs
+  - crates/app/src/shell/images.rs
 rule:
   all:
     - any:

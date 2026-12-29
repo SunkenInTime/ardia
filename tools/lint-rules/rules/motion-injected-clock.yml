@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: "Pass VsyncNs to the motion engine. Keep clocks and timers in the host adapter."
 files:
-  - crates/ardia-motion/**
+  - crates/motion/**
 rule:
   any:
     - all:

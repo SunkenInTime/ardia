@@ -27,11 +27,13 @@ inline constexpr char kGroup[] = "ardia-signals";
 inline constexpr char kInside[] =
     "function(n){if((this.nodeType===9?this:this.ownerDocument)!==document)"
     "return \"other-frame\";"
+    "if(!(n instanceof Node))n=n.element;"
     "for(let i=0;n&&i<4096;i++){if(n===this)return true;"
     "n=n.assignedSlot||n.parentNode||(n instanceof "
     "ShadowRoot?n.host:null)}return false}";
 inline constexpr char kPath[] =
-    "function(){const a=[];let n=this;for(let i=0;n&&a.length<32&&i<4096;i++)"
+    "function(){const a=[];let n=this instanceof Node?this:this.element;"
+    "for(let i=0;n&&a.length<32&&i<4096;i++)"
     "{if(n.nodeType===1)a.push(n);"
     "n=n.assignedSlot||n.parentNode||(n instanceof "
     "ShadowRoot?n.host:null)}return a}";

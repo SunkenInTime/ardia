@@ -4,7 +4,7 @@ severity: error
 message: "primitives/ must not depend upward on feature modules"
 note: "Keep primitives self-contained so every feature can compose them without circular coupling; inject callbacks or move shared helpers down into primitives/."
 files:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

@@ -4,7 +4,7 @@ const uiSurface = require("./ui-surface.cjs");
 const GATE = "Land gate";
 const GATE_WORKFLOW = "Land";
 const ACTIONS_APP = "github-actions";
-const ANCHOR_WORKFLOW = "Conventions";
+const ANCHOR_WORKFLOW = "CI";
 const DRAFT_RUN = " (draft)";
 const ANCHOR_EVENT = "pull_request";
 const ANCHOR_VOUCH_JOB = "gate";
@@ -66,13 +66,10 @@ const FILE_PAGE = 100;
 const FILE_PAGES = 10;
 const NAMED_FILES = 3;
 const UI_AREAS = [
-  { prefix: "crates/ardia-ui/src/", kinds: /\.rs$/ },
-  { prefix: "crates/ardia-theme/src/", kinds: /\.rs$/ },
-  { prefix: "packages/phone/src/materialSchemes.ts", kinds: /\.ts$/ },
-  { prefix: "packages/phone/android/", kinds: /^packages\/phone\/android\/(?:ardia-design\/src\/main\/java\/.+\.kt|(?:ardia-design\/src\/main\/res|res-launcher|res-system)\/(?:layout|drawable|values|color|anim|menu|navigation|mipmap|font)[^/]*\/[^/]+\.xml)$/ },
-  { prefix: "packages/shaders/src/", kinds: /\.[cm]?[jt]sx?$/, skip: /^packages\/shaders\/src\/generated\// },
-  { prefix: "packages/shaders/assets/", kinds: /\.(?:html|png|jpe?g|webp|gif|avif|svg)$/ },
-  { prefix: "packages/shaders/windows/", kinds: /\.(?:[cm]?[jt]sx?|html|png|jpe?g|webp|gif|avif|svg)$/ },
+  { prefix: "crates/ui/src/", kinds: /\.rs$/ },
+  { prefix: "crates/theme/src/", kinds: /\.rs$/ },
+  { prefix: "mobile/shared/src/materialSchemes.ts", kinds: /\.ts$/ },
+  { prefix: "mobile/shared/android/", kinds: /^mobile\/shared\/android\/(?:design\/src\/main\/java\/.+\.kt|(?:design\/src\/main\/res|res-launcher|res-system)\/(?:layout|drawable|values|color|anim|menu|navigation|mipmap|font)[^/]*\/[^/]+\.xml)$/ },
   { prefix: "apps/site/src/", kinds: /\.(?:astro|[cm]?[jt]sx?|css|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf)$/, skip: /^apps\/site\/src\/(?:content\/release-notes\/|pages\/.*\.(?:txt|xml)\.ts$)/ },
 ];
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
@@ -292,7 +289,7 @@ function isGateRun(context) {
 }
 
 function isOwnWorkflow(context) {
-  return context.app === ACTIONS_APP && context.workflow === GATE_WORKFLOW;
+  return context.app === ACTIONS_APP && context.workflow === GATE_WORKFLOW && (!context.name || ["evaluate", "sweep", "labels", "nudge"].includes(context.name));
 }
 
 function isRetired(context) {
@@ -1164,7 +1161,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (uiSignOff.fail) failures.push(uiSignOff.fail);
   if (uiSignOff.wait) waits.push(uiSignOff.wait);
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
-  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/agent/land <pr>\`) once it's done`);
+  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/dev/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
   else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");
@@ -1215,7 +1212,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (failed.size) failures.push(`Failed: ${[...failed].sort().join(", ")}`);
   if (running.size) waits.push(`Running: ${[...running].sort().join(", ")}`);
 
-  const anchor = latest.filter((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT && context.name !== ANCHOR_VOUCH_JOB);
+  const anchor = latest.filter((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT && ["checks", "checks (draft)"].includes(context.name));
   if (!anchor.length) waits.push(`${ANCHOR_WORKFLOW} hasn't started on this head (a fork's workflows wait for a maintainer's approval)`);
   else if (anchor.every((context) => context.status === "COMPLETED") && !anchor.some((context) => context.conclusion === "SUCCESS")) failures.push(`${ANCHOR_WORKFLOW} didn't run on this head`);
 

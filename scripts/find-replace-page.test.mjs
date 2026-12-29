@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../packages/ardiacore/tests/headless-dom.mjs";
+import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../engine/tests/headless-dom.mjs";
 import { CHROMIUM, CHROMIUM_MISSING } from "./lib/test-chromium.mjs";
 
-const PAGE = readFileSync(new URL("../crates/ardia-app/src/find_replace/page.js", import.meta.url), "utf8").trim();
+const PAGE = readFileSync(new URL("../crates/app/src/find_replace/page.js", import.meta.url), "utf8").trim();
 const TEXT = "away one away";
 const HERE = "here one here";
 

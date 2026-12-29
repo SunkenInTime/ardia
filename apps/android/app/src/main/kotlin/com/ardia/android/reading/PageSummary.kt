@@ -138,7 +138,7 @@ class PageSummary(
             }.trim()
             line.takeIf { it.isNotEmpty() && it != "•" }
         }.joinToString("\n")
-        return listOfNotNull(cleanSharedTitle(title).takeIf { it.isNotBlank() }, cleaned.takeIf { it.isNotBlank() }, cleanLink(url).takeIf { it.isNotBlank() }).joinToString("\n\n")
+        return listOfNotNull(cleanSharedTitle(title, url).takeIf { it.isNotBlank() }, cleaned.takeIf { it.isNotBlank() }, cleanLink(url).takeIf { it.isNotBlank() }).joinToString("\n\n")
     }
 
     private suspend fun run() {

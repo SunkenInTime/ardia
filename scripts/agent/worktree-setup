@@ -1,3 +1,0 @@
-#!/bin/bash
-"$(dirname "$0")/guard-launch" --install || true
-exec node "$(dirname "$0")/../lib/worktree-deps.mjs" "$@"

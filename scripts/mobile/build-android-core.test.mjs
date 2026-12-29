@@ -9,7 +9,7 @@ import { endGroup } from "../lib/end-group.mjs";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const SCRIPT = "scripts/mobile/build-android-core.sh";
-const COPIED = [SCRIPT, "scripts/lib/cargo-path.sh", "scripts/ci/rustup.sh", "packages/mobile-core/android/core.properties", "packages/mobile-core/android/uniffi.toml"];
+const COPIED = [SCRIPT, "scripts/lib/cargo-path.sh", "scripts/ci/rustup.sh", "mobile/core/android/core.properties", "mobile/core/android/uniffi.toml"];
 const HOST_RUST_ENV = new Set(["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "RUSTC", "RUSTC_WRAPPER", "CARGO", "HOMEBREW_PREFIX"]);
 const onUnix = { skip: process.platform === "win32" && "the Android core builds only on macOS and Linux" };
 
@@ -23,7 +23,7 @@ if [[ "$HOLD_AT" == "$step" ]]; then
   done
 fi
 case "$step" in
-  tree) echo "ardia-mobile v0.1.0 ($PWD/crates/ardia-mobile)" ;;
+  tree) echo "mobile v0.1.0 ($PWD/crates/mobile)" ;;
   rustc)
     case "$(uname -s)" in Darwin) name=libardia_mobile.dylib ;; *) name=libardia_mobile.so ;; esac
     lib="$CARGO_TARGET_DIR/debug/$name"
@@ -74,7 +74,7 @@ function sandbox(t, { script, folder = "checkout", target, inputs = [] } = {}) {
   }
   if (script) writeFileSync(join(checkout, SCRIPT), script);
   chmodSync(join(checkout, SCRIPT), 0o755);
-  for (const file of ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/ardia-mobile/src/lib.rs"]) {
+  for (const file of ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/mobile/src/lib.rs"]) {
     mkdirSync(dirname(join(checkout, file)), { recursive: true });
     writeFileSync(join(checkout, file), "");
   }
@@ -87,7 +87,7 @@ function sandbox(t, { script, folder = "checkout", target, inputs = [] } = {}) {
   const home = join(work, "home");
   for (const dir of [markers, scratch, home]) mkdirSync(dir, { recursive: true });
   const hostEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !HOST_RUST_ENV.has(name)));
-  const module = join(checkout, "packages/mobile-core/android");
+  const module = join(checkout, "mobile/core/android");
   const builds = [];
   const box = {
     checkout,
@@ -260,7 +260,7 @@ test("a checkout path is plain text, so any change to a crate or another input s
     await finishes(box.build("a"));
     assert.equal(readFileSync(join(box.module, "core/stamps/inputs"), "utf8"), "out-d/words.txt\n", folder);
     assert.match((await finishes(box.build("b"))).stdout, /up to date/, folder);
-    for (const [label, file] of [["c", join(box.checkout, "crates/ardia-mobile/src/lib.rs")], ["d", words]]) {
+    for (const [label, file] of [["c", join(box.checkout, "crates/mobile/src/lib.rs")], ["d", words]]) {
       writeFileSync(file, `changed for ${label}`);
       assert.doesNotMatch((await finishes(box.build(label))).stdout, /up to date/, `${folder}: ${file} changed`);
       assert.match((await finishes(box.build(`${label}2`))).stdout, /up to date/, folder);
