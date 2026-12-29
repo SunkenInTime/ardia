@@ -1,0 +1,20 @@
+{
+  "name": "ardia-cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsrs --noEmit -p .",
+    "build": "sh scripts/build.sh",
+    "typecheck:harness": "tsrs --noEmit -p tests/m3",
+    "test": "bun scripts/test-runner.ts --root=./tests --exclude=tests/parity/** --exclude=tests/m3/replay-corpus.test.ts --exclude=tests/old-calls/**",
+    "test:replay": "bun test ./tests/m3/replay-corpus.test.ts",
+    "test:old-calls": "bun test ./tests/old-calls/old-calls.test.ts",
+    "test:parity": "bun scripts/test-runner.ts --root=./tests/parity --file-timeout=900000"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "@types/node": "24.19.2",
+    "tsrs": "7.1.0-beta.tsrs3",
+    "typescript": "5.9.3"
+  }
+}

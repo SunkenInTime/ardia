@@ -6,7 +6,7 @@ note: "Save the session through SessionFiles::write_session (or BrowserStore), w
 files:
   - crates/**/src/**/*.rs
 ignores:
-  - crates/ardia-state/src/persistence/session.rs
+  - crates/state/src/persistence/session.rs
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

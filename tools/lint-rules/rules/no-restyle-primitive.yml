@@ -4,9 +4,9 @@ severity: error
 message: "A call site restyles a shared primitive"
 note: "Call sites add layout only (size, flex, margin, position), after any constructor and in the base a toolbar surface is built on. Behavior-only shells (target, press_target, on_press, surface, choice, Dialog::layer) are judged by no-restyle-shell instead. Pick a variant or size; a generic look becomes a new variant in primitives; a look only one feature uses stays in that feature's own component."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
@@ -18,7 +18,7 @@ utils:
       - has:
           field: function
           kind: scoped_identifier
-          regex: '^(?:[a-z_]+::)*(PushButton|IconButton|CloseButton|PillButton|MenuRow|ListRow|Select|PopUp|Toggle|Segmented|Checkbox|Slider|Dialog)::[a-z][a-z0-9_]*$'
+          regex: '^<?(?:[a-z_]+::)*(PushButton|IconButton|CloseButton|PillButton|MenuRow|ListRow|Select|PopUp|Toggle|Segmented|Checkbox|Slider|Dialog)>?::[a-z][a-z0-9_]*$'
           not:
             regex: '::(target|press_target|on_press|surface|choice|layer)$'
       - has:
@@ -53,7 +53,7 @@ utils:
     all:
       - has:
           field: function
-          regex: '^(?:[a-z_]+::)*IconButton::toolbar_(surface|chip)_on$'
+          regex: '^<?(?:[a-z_]+::)*IconButton>?::toolbar_(surface|chip)_on$'
       - has:
           field: arguments
           has:

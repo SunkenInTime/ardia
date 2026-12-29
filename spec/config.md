@@ -15,15 +15,24 @@ when an absolute override is set. If the GPUI config omits `theme`, an installed
 the CLI theme choice and its sibling `themes/` folder. An explicit GPUI choice, including `null`, takes precedence.
 An explicit data directory keeps its own `config/` folder.
 
-[shared_table.json](../crates/ardia-app/src/plugins/folders/shared_table.json) is the one list of cases for this rule.
-The app's test beside it reads it. The `ardia` command tests against a copy of the file in ardia-browser/plugins
+[shared_table.json](../crates/app/src/plugins/folders/shared_table.json) is the one list of cases for this rule.
+The app's test beside it reads it. The `ardia` command tests against a copy of the file in `plugins/cli/ts/assets/config-folders.json`
 (#15845); released commands up to 0.12.1 still use the nested folder. Change the rule there first, then in both programs.
 
 `hooks.json` on Linux is the first one found in: `${XDG_CONFIG_HOME:-~/.config}/ardia/`, the nested `config/` folder
 above, `~/.config/ardia/`. The app logs when it leaves another one unused. No other file has this fallback: settings
-and plugins come only from the app's own folder. The app watches all three places, but in a `~/.config/ardia/` that
-isn't its own only `hooks.json` and the links on the way to it, so a link into a large folder tree doesn't use up the
-system's file watches.
+and plugins come only from the app's own folder. The app watches all three places.
+
+On Linux and Windows the app watches single files in these folders: `config.json`, `hooks.json` and the file of the
+chosen theme, with the links on the way to each. It never watches the folder with everything in it: on Linux
+`~/.config/ardia/` can also hold the browser profile of an earlier version, and a link can lead into a large folder
+tree (#19121).
+
+macOS can only watch whole folder trees (FSEvents), so there the app keeps watching the config folder. The browser
+profile isn't in it on macOS, but in `~/Library/Application Support/`. A link's target is watched as a single file there
+too, with one exception: `config.json`, the chosen theme or `hooks.json` can link to a file that doesn't exist yet, in a
+folder that also holds the config folder, such as `~` or `~/.config`. Creating or editing that file isn't noticed then.
+It is read at the next change in the config folder, such as saving `config.json` again, or at the next start.
 
 `hooks.json` can be a link on every system, as in a dotfiles setup. A change to the file behind it, or to a link on the
 way there, counts at once. The app watches that file and those links, not the folder they are in.
@@ -33,12 +42,26 @@ way there, counts at once. The app watches that file and those links, not the fo
   config.json          settings and the theme choice
   hooks.json           automation hooks (spec/automation.md)
   themes/<name>.json   colour overrides
-  plugins/<name>/      plugins (spec/plugins-v3.md)
+  plugins/<name>/      plugins (spec/plugins.md)
   config.schema.json   written by the app
   theme.schema.json    written by the app
 ```
 
-Ardia never creates the folder. `ardia config init` does, or the user does.
+Ardia never creates the folder, except on Windows when it copies files from an earlier version. `ardia config init`
+does, or the user does.
+
+### Files from earlier Windows versions
+
+0.2.47 and earlier read these files from `%APPDATA%\Ardia`. Updating to the web-based versions (0.2.49 to 0.2.50-nightly.1)
+copied them to `%LOCALAPPDATA%\Ardia WebUI\config`. The very first start of today's app copies `config.json`, `hooks.json`
+and `themes/*.json` from there (`crates/app/src/earlier_config.rs`, #19043):
+
+- A file that is already in today's folder is never replaced. If both old folders have one, the one changed last is
+  copied. The old folders stay as they are.
+- `hooks.json` is copied only if none of its hooks would start a program or command without asking (`spec/automation.md`,
+  Approvals). Otherwise the whole file stays where it is and the log says why, because a hooks runner that is already
+  running would start them at once. Copy it yourself to use it.
+- Later starts copy nothing, so an old `config.json` can't change the settings of an Ardia that is already in use.
 
 ## config.json
 
@@ -410,7 +433,7 @@ absolute `ARDIA_CONFIG_HOME`, else its own `config/`.
 They are generated from the accepted setting keys (`CONFIG_SETTING_KEYS`, each with its row in
 `setting_schemas.json` and its value in `Settings::default()`; `shortcuts` and `launchActions` list the command ids
 this platform accepts), the theme roles (each role's `default` is Ardia's dark or light value) and the look
-ranges, parts and defaults in `ardia-theme`.
+ranges, parts and defaults in `theme`.
 They help editors and the CLI; the app always validates with its own code. `plugin.schema.json` isn't written yet:
 there is no schema for manifest 3.
 

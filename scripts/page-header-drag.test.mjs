@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const source = readFileSync(fileURLToPath(new URL("../crates/ardia-app/assets/page-header-drag.js", import.meta.url)), "utf8");
+const source = readFileSync(fileURLToPath(new URL("../crates/app/assets/page-header-drag.js", import.meta.url)), "utf8");
 
 class FakeNode {
   static TEXT_NODE = 3;
@@ -89,7 +89,7 @@ test("controls, widgets, custom gestures, editable text and words keep the press
   assert.ok(!drags([["DIV", {}]], { scale: 2 }), "a pinch-zoomed page");
 });
 
-const listeners = readFileSync(fileURLToPath(new URL("../crates/ardia-engine/src/page_drag_listeners.js", import.meta.url)), "utf8");
+const listeners = readFileSync(fileURLToPath(new URL("../crates/engine/src/page_drag_listeners.js", import.meta.url)), "utf8");
 
 const lets = (path, { x = 500, y = 10, clientWidth = 1000, scrollHeight = 700, quirks = false } = {}) => {
   const root = { box: { left: 0, right: 1000 }, heard: {} };

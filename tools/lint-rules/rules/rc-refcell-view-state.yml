@@ -6,7 +6,7 @@ note: "Hold shared view state in an Entity<T> (cx.new) and read or update it thr
 metadata:
   source: gpui-entities SKILL.md (Shared State Entity, Entity as Global State)
 files:
-  - crates/ardia-ui/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

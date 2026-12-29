@@ -721,7 +721,7 @@ private fun GridTile(
             ) {
                 if (tab.isPrivate) {
                     Box(Modifier.size(16.dp).clip(CircleShape).background(scheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                        Symbol(ArdiaSymbols.eyes, size = 12.dp, tint = scheme.onSurface)
+                        IncognitoMark(12.dp, scheme.onSurface, glances = true)
                     }
                 } else {
                     Favicon(tab.faviconUrl, tab.url, 16.dp, isPrivate = tab.isPrivate)
@@ -768,11 +768,11 @@ private fun GridTile(
                         }
                     },
             ) {
-                val shown = picture
+                val shown = picture?.takeUnless { tab.isPrivate }
                 if (shown != null) {
                     Image(bitmap = shown, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                 } else {
-                    TabFace(tab, title, tone)
+                    TabFace(tab, title, tone, glances = true)
                 }
                 groupName?.let { GroupBadge(it, Modifier.align(Alignment.BottomStart)) }
                 TabGroupMenu(menu, { menu = false }, browser, tab, groups, onNewGroup)
@@ -904,11 +904,11 @@ private fun DeckCard(
                         )
                     },
             ) {
-                val shown = picture
+                val shown = picture?.takeUnless { tab.isPrivate }
                 if (shown != null) {
                     Image(bitmap = shown, contentDescription = null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
                 } else {
-                    TabFace(tab, title, tone)
+                    TabFace(tab, title, tone, glances = true)
                 }
                 groupName?.let { GroupBadge(it, Modifier.align(Alignment.BottomStart)) }
                 TabGroupMenu(menu, { menu = false }, browser, tab, groups, onNewGroup)
@@ -933,7 +933,7 @@ private fun DeckHeader(tab: Tab, title: String, visible: () -> Float, width: Dp,
         ) {
             if (tab.isPrivate) {
                 Box(Modifier.size(16.dp).clip(CircleShape).background(scheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                    IncognitoMark(12.dp, scheme.onSurface, closed = true)
+                    IncognitoMark(12.dp, scheme.onSurface, glances = true)
                 }
             } else {
                 Favicon(tab.faviconUrl, tab.url, 16.dp, isPrivate = tab.isPrivate)
@@ -966,16 +966,16 @@ private fun DeckHeader(tab: Tab, title: String, visible: () -> Float, width: Dp,
 }
 
 @Composable
-fun TabFace(tab: Tab, title: String, tone: Color?) {
+fun TabFace(tab: Tab, title: String, tone: Color?, glances: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     Box(
         Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(tone ?: scheme.surfaceContainerHigh, scheme.surfaceContainerLow))),
+            .background(Brush.verticalGradient(listOf(tone?.takeUnless { tab.isPrivate } ?: scheme.surfaceContainerHigh, scheme.surfaceContainerLow))),
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(16.dp)) {
-            Favicon(tab.faviconUrl, tab.url, 40.dp, isPrivate = tab.isPrivate)
+            if (tab.isPrivate) IncognitoMark(48.dp, scheme.onSurface, glances) else Favicon(tab.faviconUrl, tab.url, 40.dp)
             Text(title, style = MaterialType.titleSmall, color = scheme.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             Text(shownHost(tab.url), style = MaterialType.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1)
         }

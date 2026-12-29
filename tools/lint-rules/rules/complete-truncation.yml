@@ -4,7 +4,7 @@ severity: error
 message: "text_ellipsis() without overflow_hidden() lets overflowing text spill past its box"
 note: "Add .overflow_hidden() (or use .truncate() for single-line truncation) so GPUI clips text at the ellipsis."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

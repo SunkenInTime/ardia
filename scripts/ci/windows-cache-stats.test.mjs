@@ -85,19 +85,19 @@ test("the stats line splits the staged incremental state by crate and leaves it 
   const staged = "target/windows-incremental";
   const dir = fixture(t, {
     "packed.tar.zst": 1,
-    [`${staged}/ardia_ui-1a/s-h0-aa-svh0/query-cache.bin`]: 20,
-    [`${staged}/ardia_ui-2b/s-h1-bb-svh1/query-cache.bin`]: 10,
-    [`${staged}/ardia_ui-2b/s-h1-bb.lock`]: 0,
-    [`${staged}/ardia_app-1a/s-h2-cc-svh2/deps/one.o`]: 25,
-    [`${staged}/ardia_app-1a/s-h3-dd-working/one.o`]: 15,
-    [`${staged}/ardia_state-1a/s-h4-ee-svh4/one.o`]: 4,
+    [`${staged}/ui-1a/s-h0-aa-svh0/query-cache.bin`]: 20,
+    [`${staged}/ui-2b/s-h1-bb-svh1/query-cache.bin`]: 10,
+    [`${staged}/ui-2b/s-h1-bb.lock`]: 0,
+    [`${staged}/app-1a/s-h2-cc-svh2/deps/one.o`]: 25,
+    [`${staged}/app-1a/s-h3-dd-working/one.o`]: 15,
+    [`${staged}/state-1a/s-h4-ee-svh4/one.o`]: 4,
     [`${staged}/integration-1a/s-h5-ff-svh5/one.o`]: 3,
     [`${staged}/gpui-1a/s-h6-gg-svh6/one.o`]: 2,
     "target/debug/app.exe": 1,
   });
   const line = stats(dir);
   assert.match(line, /, target=80\.0MB, /);
-  assert.ok(line.includes(", incremental=79.0MB(7s: ardia_app=40MB, ardia_ui=30MB, ardia_state=4MB, integration=3MB), other=1.0MB, orphaned="), line);
+  assert.ok(line.includes(", incremental=79.0MB(7s: app=40MB, ui=30MB, state=4MB, integration=3MB), other=1.0MB, orphaned="), line);
 });
 
 test("the stats line names the three largest parts of other once it passes 50 MB", (t) => {

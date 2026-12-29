@@ -2,6 +2,7 @@ import gzip
 import os
 import pathlib
 import shutil
+import stat
 import sys
 import tarfile
 
@@ -18,25 +19,43 @@ class Room:
     def __init__(self, megabytes, files):
         self.megabytes, self.files = megabytes, files
         self.left, self.files_left = megabytes << 20, files
-        self.counted = None
 
     def take(self, size):
         self.left -= size
         if self.left < 0:
             raise Refused(f"the artifacts of one run unpack to more than {self.megabytes} MB")
 
-    def checked(self, member, into):
-        member = checked(member, into)
-        path = os.path.join(into, member.name.rstrip("/"))
-        if path == self.counted:
-            return member
-        self.counted = path
-        while not os.path.lexists(path):
-            self.files_left -= 1
-            if self.files_left < 0:
-                raise Refused(f"the artifacts of one run hold more than {self.files} files and folders")
-            path = os.path.dirname(path)
-        return member
+    def take_entry(self):
+        self.files_left -= 1
+        if self.files_left < 0:
+            raise Refused(f"the artifacts of one run hold more than {self.files} files and folders")
+
+    def reconcile(self, before, opened, packed):
+        left, files_left = before
+        folders = [packed.parent]
+        try:
+            opened.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            folders.append(opened)
+        seen = set()
+        while folders:
+            for path in folders.pop().iterdir():
+                if path == packed:
+                    continue
+                info = path.lstat()
+                files_left -= 1
+                if stat.S_ISDIR(info.st_mode):
+                    folders.append(path)
+                elif stat.S_ISREG(info.st_mode):
+                    if info.st_nlink > 1:
+                        key = info.st_dev, info.st_ino
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    left -= info.st_size
+        self.left, self.files_left = left, files_left
 
 
 class Unzipped(gzip.GzipFile):
@@ -65,7 +84,19 @@ class Archive(tarfile.TarFile):
             raise Refused("it sets something for every entry, which tar never does")
         return member
 
+    def _extract_one(self, tarinfo, path, *args, **kwargs):
+        destination = pathlib.Path(path, tarinfo.name)
+        target = destination
+        while not os.path.lexists(target):
+            self.room.take_entry()
+            target = target.parent
+        super()._extract_one(tarinfo, path, *args, **kwargs)
+        if (tarinfo.issym() or tarinfo.islnk()) and not os.path.lexists(destination):
+            self.room.files_left += 1
+
     def makefile(self, tarinfo, targetpath):
+        if os.path.islink(targetpath) and not os.path.exists(targetpath):
+            self.room.take_entry()
         self.room.take(tarinfo.size)
         super().makefile(tarinfo, targetpath)
 
@@ -122,7 +153,7 @@ def unpack(packed, name, room):
             unzipped.entries_left = room.files << 10
             with Archive(fileobj=unzipped) as archive:
                 archive.room = room
-                archive.extractall(opened, filter=room.checked)
+                archive.extractall(opened, filter=checked)
         drop_mac_metadata(opened)
         if os.path.lexists(opened / packed.name):
             undo()
@@ -134,7 +165,12 @@ def unpack(packed, name, room):
         try:
             undo()
         except (OSError, RecursionError) as left:
-            raise Refused(f"{problem}; some of its files couldn't be removed: {left}") from problem
+            message = f"{problem}; some of its files couldn't be removed: {left}"
+            try:
+                room.reconcile(before, opened, packed)
+            except (OSError, RecursionError) as error:
+                message += f"; couldn't count what remains: {error}"
+            raise Refused(message) from problem
         raise
     return f"{name} unpacked"
 

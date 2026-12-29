@@ -46,6 +46,14 @@ def rename(path, target):
 pathlib.Path.rename = rename`;
 const REMOVING_FAILS = `def rmtree(*_, **__): raise OSError("a file is in use")
 shutil.rmtree = rmtree`;
+const partialCleanup = (removed) => breaking(`${SECOND_MOVE_FAILS}
+remove_tree = shutil.rmtree
+def rmtree(path):
+    if path.name != ".agent-check-1":
+        return remove_tree(path)
+    (path / "${removed}").unlink()
+    raise OSError("cleanup interrupted")
+shutil.rmtree = rmtree`);
 function run(dir, { megabytes = limits.AGENT_UNPACK_LIMIT_MB, files = limits.AGENT_UNPACK_LIMIT_FILES, broken = "" } = {}) {
   const command = broken ? unpack.run.replace(" -I ", ' -I -c "$BROKEN" ') : unpack.run;
   const ran = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", command], {
@@ -238,6 +246,41 @@ test("where links can't be made, a copy is counted once", real, (t) => {
   assert.match(over.said, /unpack to more than 2 MB/);
 });
 
+test("two copies of a later file use exactly three entries when links can't be made", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "40/agent-check-copies", [["b", "SYMTYPE", "a"], ["c", "SYMTYPE", "a"], ["a", "REGTYPE", "data"]]);
+  const { status, said } = run(dir, { files: "3", broken: WITHOUT_LINKS });
+  assert.equal(status, 0, said);
+  for (const name of ["a", "b", "c"]) assert.equal(readFileSync(join(downloaded(dir, "40/agent-check-copies"), name), "utf8"), "data");
+});
+
+test("a skipped link releases its entry but keeps its implied folder charged", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "46/agent-check-first", [["first", "REGTYPE", ""]]);
+  craft(dir, "47/agent-check-fits", [["dir/a", "SYMTYPE", "missing"], ["dir/a", "REGTYPE", "data"], ["b", "REGTYPE", ""]]);
+  craft(dir, "48/agent-check-over", [["extra", "REGTYPE", ""]]);
+  const { status, said } = run(dir, { files: "4", broken: WITHOUT_LINKS });
+  assert.equal(status, 1, said);
+  assert.match(said, /47\/agent-check-fits unpacked/);
+  assert.equal(readFileSync(downloaded(dir, "47/agent-check-fits/dir/a"), "utf8"), "data");
+  assert.match(said, /48\/agent-check-over: the artifacts of one run hold more than 4 files and folders/);
+});
+
+test("writing through a dangling link counts the new file once, even on a repeated write", { skip: real.skip || (windows && "links need a privilege") }, (t) => {
+  const dir = runner(t);
+  const members = [["link", "SYMTYPE", "target"], ["link", "REGTYPE", "first"], ["extra/child", "REGTYPE", ""]];
+  craft(dir, "41/agent-check-over", [...members, ["another", "REGTYPE", ""]]);
+  craft(dir, "42/agent-check-fits", [...members, ["link", "REGTYPE", "last"]]);
+  const { status, said } = run(dir, { files: "4" });
+  assert.equal(status, 1, said);
+  assert.match(said, /41\/agent-check-over: the artifacts of one run hold more than 4 files and folders/);
+  assert.match(said, /42\/agent-check-fits unpacked/);
+  assert.deepEqual(readdirSync(downloaded(dir, "41/agent-check-over")), ["artifact.tgz"]);
+  const folder = downloaded(dir, "42/agent-check-fits");
+  assert.equal(readlinkSync(join(folder, "link")), "target");
+  assert.equal(readFileSync(join(folder, "target"), "utf8"), "last");
+});
+
 test("a hard link to a link is refused, since the copy would point somewhere else", { skip: real.skip || (windows && "links need a privilege") }, (t) => {
   const dir = runner(t);
   craft(dir, "25/agent-check-moved", [["target", "REGTYPE", "x"], ["deep/link", "SYMTYPE", "../target"], ["link", "LNKTYPE", "deep/link"]]);
@@ -302,6 +345,14 @@ test("folders that an archive only implies count too, each of them once", real, 
   assert.equal(kept.said.includes("::error::couldn't unpack 31/agent-check-5"), windows, "only Windows makes a folder of it");
 });
 
+test("a dot inside a path doesn't count the implied folder twice", real, (t) => {
+  const dir = runner(t);
+  craft(dir, "43/agent-check-dots", [["a/./b", "REGTYPE", "data"]]);
+  const { status, said } = run(dir, { files: "2" });
+  assert.equal(status, 0, said);
+  assert.equal(readFileSync(join(downloaded(dir, "43/agent-check-dots"), "a/b"), "utf8"), "data");
+});
+
 test("when the files can't be moved into place, the archive is still where it was and the next one has its room", real, (t) => {
   const dir = runner(t);
   const two = [["a", "REGTYPE", "0".repeat(1 << 20)], ["b/c", "REGTYPE", "0".repeat(1 << 20)]];
@@ -329,6 +380,40 @@ test("files that can't be removed again are reported and still take their room",
     assert.ok(said.includes(`::error::couldn't unpack 30/agent-check-2: the artifacts of one run ${refused}`), said);
     assert.ok(existsSync(join(downloaded(dir, "30/agent-check-1"), "artifact.tgz")));
   }
+});
+
+for (const [limit, refused] of [[{ megabytes: "3" }, "unpack to more than 3 MB"], [{ files: "3" }, "hold more than 3 files and folders"]]) {
+  test(`partial cleanup releases only the removed file when checking whether artifacts ${refused}`, real, (t) => {
+    const dir = runner(t);
+    const two = ["a", "b"].map((name) => [name, "REGTYPE", "0".repeat(1 << 20)]);
+    craft(dir, "44/agent-check-1", two);
+    craft(dir, "44/agent-check-2", two);
+    craft(dir, "44/agent-check-3", [["extra", "REGTYPE", "x"]]);
+    const { status, said } = run(dir, { ...limit, broken: partialCleanup("b") });
+    assert.equal(status, 1, said);
+    assert.match(said, /44\/agent-check-1: the disk said no; some of its files couldn't be removed: cleanup interrupted/);
+    assert.deepEqual(readdirSync(downloaded(dir, "44/agent-check-1")).toSorted(), ["a", "artifact.tgz"]);
+    assert.deepEqual(readdirSync(downloaded(dir, "44/agent-check-2")).toSorted(), ["a", "artifact.tgz", "b"], said);
+    assert.ok(said.includes(`44/agent-check-3: the artifacts of one run ${refused}`), said);
+  });
+}
+
+test("cleanup counts names in both folders but charges shared file contents once", { skip: real.skip || (windows && "links need a privilege") }, (t) => {
+  const dir = runner(t);
+  const file = ["a", "REGTYPE", "0".repeat(1 << 20)];
+  craft(dir, "45/agent-check-1", [file, ["b/hard", "LNKTYPE", "a"], ["b/link", "SYMTYPE", "../a"], ["b/drop", "REGTYPE", "x"]]);
+  craft(dir, "45/agent-check-2", [file]);
+  const { status, said } = run(dir, { files: "5", megabytes: "2", broken: partialCleanup("b/drop") });
+  assert.equal(status, 1, said);
+  assert.match(said, /45\/agent-check-1: the disk said no; some of its files couldn't be removed: cleanup interrupted/);
+  assert.deepEqual(readdirSync(downloaded(dir, "45/.agent-check-1/b")).toSorted(), ["hard", "link"]);
+  assert.match(said, /45\/agent-check-2 unpacked/);
+});
+
+test("--download help gives both limits on an archive's list of files", () => {
+  const help = execFileSync("bash", ["scripts/dev/agent/run", "--help"], { cwd: ROOT, encoding: "utf8" });
+  const download = help.slice(help.indexOf("--download RUN_ID/NAME  "), help.indexOf("--fail-on-revert PATH  "));
+  assert.match(download, /list of files.*1 KB per allowed file.*8 MB per entry/s);
 });
 
 test("names no file can have fail the step, and what was unpacked before them is removed", real, (t) => {

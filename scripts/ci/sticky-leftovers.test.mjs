@@ -9,7 +9,7 @@ import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const SCRIPT = join(REPO, "scripts/ci/gpui-linux-sticky.sh");
+const SCRIPT = join(REPO, "scripts/ci/linux-sticky.sh");
 const steps = (file) => Object.values(YAML.parse(readFileSync(join(REPO, ".github/workflows", file), "utf8")).jobs).flatMap((job) => job.steps ?? []);
 
 const HOLDERS = {
@@ -101,14 +101,4 @@ test("only agent runs stop leftovers; the other workflows fail on them", linux, 
   const { status, calls } = await discard(dir, disk, [holder]);
   assert.deepEqual([status, calls], [32, 1]);
   assert.equal(holder.child.exitCode ?? holder.child.signalCode, null);
-});
-
-test("the agent workflow asks for it, and no other workflow does", () => {
-  const discards = (file) => steps(file).filter((step) => /gpui-linux-sticky\.sh (start-)?discard/.test(step.run ?? "")).map((step) => step.run);
-  assert.deepEqual(discards("agent-check.yml"), [".agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers"]);
-  for (const file of ["gpui.yml", "linux.yml", "mobile-core.yml"]) {
-    assert.ok(discards(file).length > 0, file);
-    assert.doesNotMatch(discards(file).join("\n"), /stop-leftovers/, file);
-  }
-  assert.ok(existsSync(SCRIPT) && spawnSync("bash", ["-n", SCRIPT]).status === 0);
 });

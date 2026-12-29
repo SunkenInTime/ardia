@@ -1,8 +1,0 @@
-{
-  "release": "windows-engine-79ff691fe5aa",
-  "chromium": "159.0.8154.112",
-  "source": "3751274c31e34b496052cf7804473d4048198f89",
-  "key": "79ff691fe5aa95430b163e1e613a0fc8fba1dc8f",
-  "x64": { "asset": "ardia-chromium-win-x64.zip", "sha256": "eb368a0e386a3008f3775dee5fe9c536da6caeabee45b86f46624a2985fe1bf9" },
-  "arm64": { "asset": "ardia-chromium-win-arm64.zip", "sha256": "49d5879747bd954c5486af55dbb94530d46b838d9e2df0eea2296109bf7c8222" }
-}

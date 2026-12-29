@@ -112,7 +112,7 @@ export function overOnMain({ cwd = root, event, source = read } = {}) {
   if (!base || base === git("rev-parse", "HEAD")?.trim()) return () => false;
   const list = (...args) => git(...args, "--", "crates")?.split("\0").filter((path) => path.endsWith(".rs"));
   const show = (path) => git("show", `${base}:${path}`);
-  let counts;
+  let counts, baselines;
   const countsOnMain = () => {
     const changed = new Set(list("diff", "--name-only", "--no-renames", "-z", base) ?? []);
     const { structs, files } = structureCounts(list("ls-tree", "-r", "--name-only", "-z", base) ?? [], (path) => changed.has(path) ? show(path) ?? "" : source(path));
@@ -121,7 +121,8 @@ export function overOnMain({ cwd = root, event, source = read } = {}) {
   return (key, count, allowed) => {
     counts ??= countsOnMain();
     const [path, struct] = key.split("::");
-    const limits = JSON.parse(show(`${splitBaselines.STRUCTURE}/${path}.json`) ?? "{}");
+    baselines ??= JSON.parse(show(splitBaselines.STRUCTURE) ?? "{}");
+    const limits = baselines[path] ?? {};
     const limit = struct ? limits.structBools?.[struct] ?? BOOL_LIMIT : limits.productionLines ?? LINE_LIMIT;
     if (allowed < limit) return false;
     const enough = counts.filter(([name, before]) => name === key && before >= count).sort(([, a], [, b]) => a - b)[0];
@@ -142,9 +143,9 @@ export function checkRustStructure(paths, ceilings, source = read, wasOver = () 
   const { productionLines = {}, structBools = {} } = ceilings;
   for (const struct of structs) check(structBools, struct, BOOL_LIMIT);
   for (const file of files) check(productionLines, file, LINE_LIMIT);
-  assert.deepEqual(changes, [], "split growing files or structs so they stay within their file in scripts/gpui-invariants/structure-baselines");
+  assert.deepEqual(changes, [], `split growing files or structs so they stay within their limits in ${splitBaselines.STRUCTURE}`);
   const names = new Set(structs.map(([name]) => name));
   const gone = [...Object.keys(productionLines).filter((path) => !paths.includes(path)), ...Object.keys(structBools).filter((name) => !names.has(name))];
-  assert.deepEqual(gone, [], "delete the scripts/gpui-invariants/structure-baselines entries of files and structs that no longer exist");
+  assert.deepEqual(gone, [], `delete the ${splitBaselines.STRUCTURE} entries of files and structs that no longer exist`);
   return already;
 }

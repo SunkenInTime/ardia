@@ -2,11 +2,11 @@ id: no-raw-color-const
 language: rust
 severity: error
 message: "a u32 constant holds a raw hex colour that rgb()/rgba() turns into paint outside the shared palette"
-note: "Use a semantic role from Palette (p.text, p.panel, p.control, p.accent, ...) or a token in ardia_theme::tokens. A colour that must stay fixed (a platform caption button, a brand mark) gets one line in tools/lint-rules/allow.txt with its reason."
+note: "Use a semantic role from Palette (p.text, p.panel, p.control, p.accent, ...) or a token in theme::tokens. A colour that must stay fixed (a platform caption button, a brand mark) gets one line in tools/lint-rules/allow.txt with its reason."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

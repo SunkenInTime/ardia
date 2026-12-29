@@ -3,7 +3,6 @@ package com.ardia.android.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,13 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -126,7 +119,7 @@ fun StartMark(incognito: Boolean, ink: Color, reduceMotion: Boolean, enabled: Bo
             .startPress(pressed, StartLayout.LOGO_PRESSED_ALPHA),
         contentAlignment = Alignment.Center,
     ) {
-        if (incognito) IncognitoMark(StartLayout.logoSide, ink, closed = true) else StartAppIcon(StartLayout.logoSide)
+        if (incognito) IncognitoMark(StartLayout.logoSide, ink, glances = true) else StartAppIcon(StartLayout.logoSide)
     }
 }
 
@@ -143,40 +136,4 @@ private fun StartAppIcon(side: Dp) {
             .clip(shape)
             .background(StartLayout.logoFill),
     )
-}
-
-private object EyeShape {
-    const val VIEW = 96f
-    const val CENTER_Y = 48f
-    const val RADIUS_X = 11.25f
-    const val RADIUS_Y = 22.05f
-    const val STROKE = 6.3f
-    const val PUPIL_OFFSET = 6.6f
-    const val PUPIL_RADIUS = 7.2f
-    const val LID_TRAVEL = 34f
-    val centers = listOf(30.6f, 65.4f)
-}
-
-@Composable
-internal fun IncognitoMark(side: Dp, ink: Color, closed: Boolean = true) {
-    val lidProgress by animateFloatAsState(
-        targetValue = if (closed) 1f else 0f,
-        animationSpec = tween(220),
-        label = "incognitoLid",
-    )
-    Canvas(Modifier.size(side)) {
-        scale(size.minDimension / EyeShape.VIEW, size.minDimension / EyeShape.VIEW, pivot = Offset.Zero) {
-            val top = EyeShape.CENTER_Y - EyeShape.RADIUS_Y
-            val lidY = top - EyeShape.LID_TRAVEL + EyeShape.LID_TRAVEL * lidProgress
-            for (center in EyeShape.centers) {
-                val pupil = center - EyeShape.PUPIL_OFFSET
-                drawOval(ink, topLeft = Offset(pupil - EyeShape.PUPIL_RADIUS, EyeShape.CENTER_Y - EyeShape.PUPIL_RADIUS), size = Size(EyeShape.PUPIL_RADIUS * 2, EyeShape.PUPIL_RADIUS * 2))
-                val eye = Rect(center - EyeShape.RADIUS_X, top, center + EyeShape.RADIUS_X, EyeShape.CENTER_Y + EyeShape.RADIUS_Y)
-                clipPath(Path().apply { addOval(eye) }) {
-                    drawRect(ink, topLeft = Offset(eye.left, lidY), size = Size(eye.width, EyeShape.LID_TRAVEL))
-                }
-                drawOval(ink, topLeft = eye.topLeft, size = eye.size, style = Stroke(EyeShape.STROKE))
-            }
-        }
-    }
 }

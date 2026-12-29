@@ -3,8 +3,8 @@ language: Rust
 severity: error
 message: "Wait for bridge socket readiness and an explicit outgoing wake. Only pending authentication or writes may arm a deadline."
 files:
-  - crates/ardia-app/src/plugins/v3/bridge*.rs
-  - crates/ardia-app/src/plugins/v3/bridge/**/*.rs
+  - crates/app/src/plugins/v3/bridge*.rs
+  - crates/app/src/plugins/v3/bridge/**/*.rs
 ignores:
   - crates/**/*_tests.rs
 rule:

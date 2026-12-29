@@ -1,6 +1,7 @@
 A media element tells the browser how loud it is: when its player is made and on every change, 0 while muted. Chromium only
 reports whether it is muted, so the Linux and Windows apps never knew a page's volume. The hook is null until the shared
-desktop layer installs it.
+desktop layer installs it. The other way round, the app sets the volume and speed of one player through
+ArdiaControlMediaPlayer, also of one that isn't in the page. A script in the page can only guess which one is meant.
 --- a/content/browser/media/media_web_contents_observer.cc
 +++ b/content/browser/media/media_web_contents_observer.cc
 @@ -39,6 +39,10 @@
@@ -14,21 +15,46 @@ desktop layer installs it.
  namespace {
  
  AudibleMetrics* GetAudibleMetrics() {
-@@ -452,6 +456,14 @@
+@@ -455,6 +459,14 @@
+ }
  
-   player_info->set_muted(muted);
-   NotifyAudioStreamMonitorIfNeeded();
-+}
-+
-+void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
 +    OnArdiaVolumeChanged(double volume) {
 +  if (g_ardia_media_volume) {
 +    g_ardia_media_volume(media_web_contents_observer_->web_contents_impl(),
 +                         media_player_id_, volume);
 +  }
++}
++
++void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+     OnMediaMetadataChanged(bool has_audio,
+                            bool has_video,
+                            media::MediaContentType media_content_type) {
+@@ -705,6 +717,24 @@
+ mojo::AssociatedRemote<media::mojom::MediaPlayer>&
+ MediaWebContentsObserver::GetMediaPlayerRemote(const MediaPlayerId& player_id) {
+   return media_player_remotes_.at(player_id);
++}
++
++void ArdiaControlMediaPlayer(WebContents* contents,
++                             const MediaPlayerId& id,
++                             std::optional<double> volume,
++                             std::optional<double> rate) {
++  MediaWebContentsObserver* observer =
++      static_cast<WebContentsImpl*>(contents)->media_web_contents_observer();
++  if (!observer || !observer->IsMediaPlayerRemoteAvailable(id)) {
++    return;
++  }
++  auto& player = observer->GetMediaPlayerRemote(id);
++  if (volume) {
++    player->ArdiaSetVolume(*volume);
++  }
++  if (rate) {
++    player->ArdiaSetPlaybackRate(*rate);
++  }
  }
  
- void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+ void MediaWebContentsObserver::OnMediaPlayerObserverDisconnected(
 --- a/content/browser/media/media_web_contents_observer.h
 +++ b/content/browser/media/media_web_contents_observer.h
 @@ -258,6 +258,7 @@
@@ -41,7 +67,16 @@ desktop layer installs it.
          bool has_video,
 --- a/media/mojo/mojom/media_player.mojom
 +++ b/media/mojo/mojom/media_player.mojom
-@@ -94,6 +94,7 @@
+@@ -34,6 +34,8 @@
+ 
+   // Requests the media player to mute or unmute.
+   RequestMute(bool mute);
++  ArdiaSetVolume(double volume);
++  ArdiaSetPlaybackRate(double rate);
+ 
+   // Set the volume multiplier to control audio ducking.
+   // Output volume should be set to |player_volume| * |multiplier|. The range
+@@ -94,6 +96,7 @@
  
    // Notifies that the muted status of the media player has changed.
    OnMutedStatusChanged(bool muted);
@@ -75,19 +110,37 @@ desktop layer installs it.
  
    autoplay_policy_->StopAutoplayMutedWhenVisible();
  }
-@@ -5315,6 +5318,12 @@
- void HTMLMediaElement::DidPlayerMutedStatusChange(bool muted) {
-   for (auto& observer : media_player_observer_remote_set_->Value())
+@@ -5317,6 +5320,12 @@
      observer->OnMutedStatusChanged(muted);
-+}
-+
+ }
+ 
 +void HTMLMediaElement::ArdiaReportVolume() {
 +  for (auto& observer : media_player_observer_remote_set_->Value()) {
 +    observer->OnArdiaVolumeChanged(EffectiveMediaVolume());
 +  }
++}
++
+ void HTMLMediaElement::DidMediaMetadataChange(
+     bool has_audio,
+     bool has_video,
+@@ -5516,6 +5525,17 @@
+ 
+ void HTMLMediaElement::RequestMute(bool mute) {
+   setMuted(mute);
++}
++
++void HTMLMediaElement::ArdiaSetVolume(double volume) {
++  setVolume(volume, IGNORE_EXCEPTION);
++  if (volume > 0 && muted()) {
++    setMuted(false);
++  }
++}
++
++void HTMLMediaElement::ArdiaSetPlaybackRate(double rate) {
++  setPlaybackRate(rate, IGNORE_EXCEPTION);
  }
  
- void HTMLMediaElement::DidMediaMetadataChange(
+ void HTMLMediaElement::SetVolumeMultiplier(double multiplier) {
 --- a/third_party/blink/renderer/core/html/media/html_media_element.h
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.h
 @@ -641,6 +641,7 @@
@@ -98,3 +151,23 @@ desktop layer installs it.
    void DidMediaMetadataChange(bool has_audio,
                                bool has_video,
                                media::AudioCodec audio_codec,
+@@ -675,6 +676,8 @@
+   void RequestEnterPictureInPicture(
+       const std::optional<gfx::Size>& min_size) override {}
+   void RequestMute(bool mute) override;
++  void ArdiaSetVolume(double volume) override;
++  void ArdiaSetPlaybackRate(double rate) override;
+   void SetVolumeMultiplier(double multiplier) override;
+   void SetPersistentState(bool persistent) override {}
+   void SetPowerExperimentState(bool enabled) override;
+--- a/third_party/blink/renderer/modules/webaudio/audio_context.h
++++ b/third_party/blink/renderer/modules/webaudio/audio_context.h
+@@ -190,6 +190,8 @@
+   void RequestEnterPictureInPicture(
+       const std::optional<gfx::Size>& min_size) override {}
+   void RequestMute(bool mute) override {}
++  void ArdiaSetVolume(double volume) override {}
++  void ArdiaSetPlaybackRate(double rate) override {}
+   void SetVolumeMultiplier(double multiplier) override;
+   void SetPersistentState(bool persistent) override {}
+   void SetPowerExperimentState(bool enabled) override {}

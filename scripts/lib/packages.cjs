@@ -16,7 +16,7 @@ function requirePackage(name, { root = ROOT, link = linkDependencies, tell = con
     }
   }
   const said = link(root);
-  const because = `run scripts/agent/worktree-setup ${root}${said ? `\n${said}` : ""}`;
+  const because = `run scripts/dev/agent/worktree-setup ${root}${said ? `\n${said}` : ""}`;
   if (linkCutShort(root)) throw new Error(`the packages linked into ${root} are incomplete and couldn't be finished; ${because}`);
   try {
     const loaded = load(name);

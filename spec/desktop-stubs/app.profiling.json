@@ -1,0 +1,7 @@
+{
+  "source": "crates/app/src/profiling/platform.rs",
+  "stubs": {
+    "watch_app_active": "tracked:#13552",
+    "watch_input_waits": "tracked:#13552"
+  }
+}
