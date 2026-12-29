@@ -428,4 +428,21 @@ const [first] = shots;
       display: none;
     }
   }
+  @media (prefers-reduced-motion: reduce) {
+    :global(.js) .captions > li,
+    :global(.js) .captions > li[data-current],
+    .switch,
+    .switch[data-idle],
+    .switch::before,
+    .switch button,
+    .camera,
+    .props :global([data-when]),
+    .spot,
+    .rail button::before {
+      transition: none;
+    }
+    :global(.js) .captions > li {
+      transform: none;
+    }
+  }
 </style>

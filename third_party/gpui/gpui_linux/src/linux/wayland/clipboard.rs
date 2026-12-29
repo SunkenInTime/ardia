@@ -10,13 +10,9 @@ use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
+use crate::linux::external_drop::{DropReader, TEXT_MIME_TYPES};
 use crate::linux::platform::{PIPE_READ_TIMEOUT, clipboard_image, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
-
-/// Text mime types that we'll offer to other programs.
-pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
-    ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
-pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 /// Text mime types that we'll accept from other programs.
 pub(crate) const ALLOWED_TEXT_MIME_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "UTF8_STRING"];
@@ -70,6 +66,11 @@ impl<T: ReceiveData> DataOffer<T> {
 
     pub fn add_mime_type(&mut self, mime_type: String) {
         self.mime_types.push(mime_type)
+    }
+
+    pub fn drop_reader(&self) -> DropReader {
+        let offered: Vec<&str> = self.mime_types.iter().map(String::as_str).collect();
+        DropReader::new(&offered)
     }
 
     fn has_mime_type(&self, mime_type: &str) -> bool {

@@ -64,6 +64,7 @@ private fun homeRows(sync: AndroidSync?, canAskDefault: Boolean) = listOfNotNull
     RootEntry(SettingsPane.Tabs, SettingsBadgeTints.amber, ArdiaSymbols.squareFillOnSquareFill, "tab view grid stack archive inactive archived export open"),
     RootEntry(SettingsPane.Appearance, SettingsBadgeTints.peach, ArdiaSymbols.circleLefthalfFilled, "color light dark mode interface style classic glass material you wallpaper dynamic colors bar tint"),
     RootEntry(SettingsPane.Search, SettingsBadgeTints.sky, ArdiaSymbols.magnifyingglass, "engine suggestions switch to open tabs first auto open launch keyboard"),
+    RootEntry(SettingsPane.Incognito, SettingsBadgeTints.purple, ArdiaSymbols.eyes, "private browsing rock mode eyebrow eyes icon"),
     RootEntry(SettingsPane.AirTraffic, SettingsBadgeTints.blue, ArdiaSymbols.airplane, "links routing rules spaces incognito external apps"),
     RootEntry(SettingsPane.PictureInPicture, SettingsBadgeTints.pink, ArdiaSymbols.pipEnter, "PiP video keep playing in the background mini player skip length"),
     RootEntry(SettingsPane.SiteSettings, SettingsBadgeTints.teal, ArdiaSymbols.globe, "content blocking adblock ads trackers cookie banners trusted sites permissions camera microphone location swipe navigate collapse bottom bar"),

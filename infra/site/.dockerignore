@@ -1,5 +1,6 @@
 *
 !Dockerfile
 !nginx.conf
+!start.mjs
 !dist/
 !dist/**

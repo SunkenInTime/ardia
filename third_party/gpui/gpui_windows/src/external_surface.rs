@@ -84,10 +84,9 @@ unsafe impl PlatformExternalSurface for CompositionHost {
 
     unsafe fn show(&self, surface: &ExternalSurface) -> Result<()> {
         let ExternalSurfaceHandle::SharedComposition(shared_handle) = surface.handle else {
-            bail!(
-                "Windows shows a composition surface, not {:?}",
-                surface.handle
-            );
+            bail!(gpui::UnsupportedExternalSurface(
+                "Windows requires a shared composition surface"
+            ));
         };
         ensure!(shared_handle != 0, "a composition surface needs its handle");
         let handle = HANDLE(shared_handle as usize as *mut c_void);

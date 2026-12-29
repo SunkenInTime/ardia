@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/bundle_icon/platform.rs",
+  "stubs": {
+    "has_custom_icon_flag": "desktop-only:macos-app-bundle"
+  }
+}

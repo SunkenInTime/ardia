@@ -1,7 +1,7 @@
 id: raw-state-file-write
 valid:
-  - "fn save(p: &Path, b: &[u8]) { ardia_fs::durable::replace(p, b, ardia_fs::durable::Options::PLAIN).ok(); }"
-  - "fn later(p: PathBuf, b: Vec<u8>) { ardia_fs::durable::save_later(p, b, Options::PLAIN); }"
+  - "fn save(p: &Path, b: &[u8]) { fs::durable::replace(p, b, fs::durable::Options::PLAIN).ok(); }"
+  - "fn later(p: PathBuf, b: Vec<u8>) { fs::durable::save_later(p, b, Options::PLAIN); }"
   - |
     #[cfg(test)]
     mod tests {

@@ -4,20 +4,20 @@
 
 ## What already exists
 
-[Theme tokens](../../crates/ardia-theme/src/tokens.rs) define color roles, type sizes and line heights, spacing, radii, and shadows. [Layout](../../crates/ardia-theme/src/layout.rs) owns browser geometry. [Palette](../../crates/ardia-ui/src/look.rs) resolves theme roles for views. The control implementations own the details of each interaction.
+[Theme tokens](../../crates/theme/src/tokens.rs) define color roles, type sizes and line heights, spacing, radii, and shadows. [Layout](../../crates/theme/src/layout.rs) owns browser geometry. [Palette](../../crates/ui/src/look.rs) resolves theme roles for views. The control implementations own the details of each interaction.
 
 | Implementation | Decisions it owns |
 | --- | --- |
-| [Buttons](../../crates/ardia-ui/src/primitives/controls/buttons.rs) | Plain, primary, destructive and link push buttons. Pill, icon, close, stepper, text, badge and keycap treatments. |
-| [Forms](../../crates/ardia-ui/src/primitives/controls/forms.rs) | Toggles, sliders, segmented controls, checks, radio buttons, swatches and pop-ups. Form, native form and panel switches intentionally measure 32 × 18, 26 × 15 and 30 × 17 pt. |
-| [Menu rows](../../crates/ardia-ui/src/primitives/controls/menu.rs), [surfaces](../../crates/ardia-ui/src/primitives/controls/surfaces.rs) and [native tooltips](../../crates/ardia-ui/src/primitives/controls/native_tooltip.rs) | Menu content, hover treatments, panels, tooltips and popovers. |
-| [Theme tests](../../crates/ardia-theme/src/profile_theme.rs) and [GPUI shots](../../crates/ardia-ui/tests/shots/mod.rs) | High contrast, custom themes, ink selection and reproducible rendering of whole views. |
+| [Buttons](../../crates/ui/src/primitives/controls/buttons.rs) | Plain, primary, destructive and link push buttons. Pill, icon, close, stepper, text, badge and keycap treatments. |
+| [Forms](../../crates/ui/src/primitives/controls/forms.rs) | Toggles, sliders, segmented controls, checks, radio buttons, swatches and pop-ups. Form, native form and panel switches intentionally measure 32 × 18, 26 × 15 and 30 × 17 pt. |
+| [Menu rows](../../crates/ui/src/primitives/controls/menu.rs), [surfaces](../../crates/ui/src/primitives/controls/surfaces.rs) and [native tooltips](../../crates/ui/src/primitives/controls/native_tooltip.rs) | Menu content, hover treatments, panels, tooltips and popovers. |
+| [Theme tests](../../crates/theme/src/profile_theme.rs) and [GPUI shots](../../crates/ui/tests/shots/mod.rs) | High contrast, custom themes, ink selection and reproducible rendering of whole views. |
 
 One example worth preserving is `push_look`. Primary buttons keep their rest fill on hover and change to `form_accent_pressed` on press. A destructive button shares the plain control fills and changes its ink. A link has no plate. The existing `push_buttons_follow_the_old_kinds` test checks role choices in both appearances. A visual catalog should render those same constructors.
 
 ## Enforcement today
 
-At `0f011a9b10` (17 December 2026), `scripts/lint-patterns.sh --test` with the CI version of ast-grep (0.51.3) reports 0 errors across `crates/`. The design rules are errors, so any new finding fails the run.
+At `0f011a9b10` (17 December 2026), `tools/checks/lint-patterns.sh --test` with the CI version of ast-grep (0.51.3) reports 0 errors across `crates/`. The design rules are errors, so any new finding fails the run.
 
 | Rule | Level | Findings |
 | --- | --- | ---: |
@@ -28,7 +28,7 @@ At `0f011a9b10` (17 December 2026), `scripts/lint-patterns.sh --test` with the C
 
 `tools/lint-rules/allow.txt` excuses only named statics and consts, each with a reason, and an entry no finding matches is itself an error. `tools/lint-rules/design-system.cjs` fails color, radius, typography and local-control findings on lines a branch changes even when the file is held in `tools/lint-rules/pending.txt`. The remaining warnings come from non-design rules such as nested options and I/O unwraps.
 
-The original scan, at `e597190f6f` on 13 December 2026, found `no-raw-color-literal` (82 findings in 25 files) and `no-raw-rounded-literal` (55 in 26 files) as warnings. Those literals have since moved behind roles and tokens, and both rules were promoted to errors. The [white surface invariant](../../scripts/gpui-invariants.test.mjs) still records the owning function, reason and exact count of intentional exceptions.
+The original scan, at `e597190f6f` on 13 December 2026, found `no-raw-color-literal` (82 findings in 25 files) and `no-raw-rounded-literal` (55 in 26 files) as warnings. Those literals have since moved behind roles and tokens, and both rules were promoted to errors. The [white surface invariant](../../tools/checks/invariants.test.mjs) still records the owning function, reason and exact count of intentional exceptions.
 
 ## What other browsers enforce
 
@@ -50,12 +50,12 @@ Reviewed [Yab at 92d965a](https://github.com/yetanotherbrowser/yab/tree/92d965a1
 The most useful example is [Yab’s link routing dialog](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/Sources/Fast/LinkRouteSettings.swift#L430-L463). Remove, Cancel and Save use the same `CardFrame.button` size. They differ in emphasis, destructive intent and shortcut. The surrounding card owns the gap above that row. This keeps a developer adding an action from having to choose its measurements again.
 
 - [ButtonSize and YabButtonStyle](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/Sources/YabDesign/Buttons.swift#L16-L161) tie height, padding, type, shortcut insets and press feedback together. The implementation defines four heights (24, 28, 36 and 48 pt) and six kinds. The introductory comment still says three sizes and five kinds. Derive gallery rows and labels from the supported Rust variants and their metrics.
-- [Radius, CardFrame and MenuMetrics](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/Sources/YabDesign/Design.swift#L340-L412) encode relationships. A card’s 20 pt corner follows from its 12 pt inset plus its 8 pt control corner. Ardia already has [concentric](../../crates/ardia-theme/src/tokens.rs#L1023). Use it where the enclosing surface determines an inner corner.
+- [Radius, CardFrame and MenuMetrics](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/Sources/YabDesign/Design.swift#L340-L412) encode relationships. A card’s 20 pt corner follows from its 12 pt inset plus its 8 pt control corner. Ardia already has [concentric](../../crates/theme/src/tokens.rs#L1023). Use it where the enclosing surface determines an inner corner.
 - [Design check](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/design-check#L101-L153) runs on [staged changes](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/.githooks/pre-commit#L24) and [added lines in CI](https://github.com/yetanotherbrowser/yab/blob/92d965a18c05bf2ee3f4bb9bf9aa92922a539c1f/.github/workflows/ci.yml#L51-L78). Running `python3 design-check --all` reported 102 findings in 22 files. Confirming visual defects would require inspecting the rendered controls. Calling its `judge` function on a rounded rectangle with a 9 pt radius and 7 pt padding flagged both. A plain Save button with a 29 pt frame passed. The checker catches specific patterns and leaves button adoption to contributors.
 
 ### Proposed Ardia pilot
 
-Use the [container editor](../../crates/ardia-ui/src/settings/containers.rs#L279-L297) as the first working example in the gallery. Today [dialog_actions](../../crates/ardia-ui/src/primitives/sheets.rs#L425-L445) aligns arbitrary elements. Give ordinary action rows a typed path that accepts labels, roles, enabled state and actions. Let the surface pick metrics and the existing GPUI controls render the result. Keep the [22 pt default](../../crates/ardia-ui/src/primitives/controls/buttons.rs#L32), [24 pt reader control](../../crates/ardia-ui/src/popovers/site_controls.rs#L99-L101) and [28 pt alert](../../crates/ardia-ui/src/alert.rs#L21) visually unchanged during migration. Treat disabled as a state of each role.
+Use the [container editor](../../crates/ui/src/settings/containers.rs#L279-L297) as the first working example in the gallery. Today [dialog_actions](../../crates/ui/src/primitives/sheets.rs#L425-L445) aligns arbitrary elements. Give ordinary action rows a typed path that accepts labels, roles, enabled state and actions. Let the surface pick metrics and the existing GPUI controls render the result. Keep the [22 pt default](../../crates/ui/src/primitives/controls/buttons.rs#L32), [24 pt reader control](../../crates/ui/src/popovers/site_controls.rs#L99-L101) and [28 pt alert](../../crates/ui/src/alert.rs#L21) visually unchanged during migration. Treat disabled as a state of each role.
 
 Verify that changing one shared size updates the live dialog and its gallery example together. A feature requesting a new 29 pt height fails to compile through the typed API. Check for new uses of the legacy height override in migrated code with the existing Rust lint tooling. Record exceptions in the repository’s lint configuration to respect the no-comments rule.
 

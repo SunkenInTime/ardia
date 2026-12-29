@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs the app's offline game (apps/browser/assets/offline-game in $AC_REPO) into
+# Packs the app's offline game (crates/app/assets/offline-game in $AC_REPO) into
 # the single file chromium-neterror-game.patch's resource names,
 # components/neterror/resources/game/game.html (untracked in the Chromium tree).
 # apply-chromium-patches.sh and step 5 run it, so a build always ships the game as it is.
@@ -17,5 +17,5 @@ if ! python3 "$(dirname "$0")/pathguard.py" classify "$CHROMIUM_SRC" "$game_out"
   AC_CHROMIUM_BUILD="$(cd "$game_tree/../../.." && pwd -P)" source "$(dirname "$0")/step-guard.sh" --apply
 fi
 game_repo="$(cd "$(dirname "$0")/../../.." && pwd)"
-[[ -f "$game_repo/apps/browser/assets/offline-game-pipeline/inline.py" ]] || game_repo="$game_home/Documents/ardia"
-python3 "${AC_REPO:-$game_repo}/apps/browser/assets/offline-game-pipeline/inline.py" "$game_out"
+[[ -f "$game_repo/crates/app/assets/offline-game-pipeline/inline.py" ]] || game_repo="$game_home/Documents/ardia"
+python3 "${AC_REPO:-$game_repo}/crates/app/assets/offline-game-pipeline/inline.py" "$game_out"

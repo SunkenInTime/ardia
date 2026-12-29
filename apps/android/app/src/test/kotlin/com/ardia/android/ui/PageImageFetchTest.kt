@@ -194,7 +194,6 @@ class PageImageFetchTest {
         val redirects = listOf(
             "301 Moved Permanently",
             "301 Moved Permanently\r\nCache-Control: public, max-age=0, must-revalidate",
-            "301 Moved Permanently\r\nCache-Control: no-store",
             "302 Found",
             "302 Found\r\nCache-Control: no-cache",
             "302 Found\r\nCache-Control: max-age=600",
@@ -218,6 +217,64 @@ class PageImageFetchTest {
             } finally {
                 folder.deleteRecursively()
             }
+        }
+    }
+
+    @Test
+    fun noStoreRedirectsAndTheirTargetsStayOffDiskAcrossSweeps() = runBlocking {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 1L shl 20).use { cache ->
+                val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets, cache = cache)
+                val source = "icons.example/listed.png"
+                val target = "cdn.example/icon.png"
+                val url = "http://$source"
+                web.serve(target, icon)
+                for (code in listOf(300, 301, 302, 303, 307, 308)) {
+                    for (rules in listOf("no-store", "public, max-age=600, No-Store")) {
+                        val status = "$code Redirect\r\nCache-Control: $rules"
+                        web.redirect(source, "http://$target", status)
+                        repeat(2) {
+                            web.requested.clear()
+                            assertArrayEquals(status, icon, fetcher.fetch(url))
+                            assertEquals(status, 0, cache.writeSuccessCount())
+                            assertFalse(status, cache.urls().hasNext())
+                            fetcher.dropStored(setOf(url))
+                            assertEquals(status, listOf(source, target), web.requested.toList())
+                        }
+                    }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pruningStopsAtAnUncachedHopAndTheNextFetchFollowsItAgain() = runBlocking {
+        val folder = Files.createTempDirectory("icons").toFile()
+        try {
+            Cache(folder, 1L shl 20).use { cache ->
+                val fetcher = HttpFaviconFetcher(names = web.names, sockets = web.sockets, cache = cache)
+                val url = "http://icons.example/listed"
+                web.redirect("icons.example/listed", "/missing", "302 Found\r\nCache-Control: max-age=600")
+                web.redirect("icons.example/missing", "/next", "302 Found\r\nCache-Control: no-store")
+                web.redirect("icons.example/next", "//cdn.example/icon", "302 Found\r\nCache-Control: max-age=600")
+                web.serve("cdn.example/icon", icon)
+                assertArrayEquals(icon, fetcher.fetch(url))
+                assertEquals(setOf(url), cache.urls().asSequence().toSet())
+                assertArrayEquals(icon, fetcher.fetch("http://cdn.example/icon"))
+                assertEquals(setOf(url, "http://cdn.example/icon"), cache.urls().asSequence().toSet())
+                web.requested.clear()
+                fetcher.dropStored(setOf(url))
+                assertTrue(web.requested.isEmpty())
+                assertEquals(setOf(url), cache.urls().asSequence().toSet())
+                assertArrayEquals(icon, fetcher.fetch(url))
+                assertEquals(listOf("icons.example/missing", "icons.example/next", "cdn.example/icon"), web.requested.toList())
+                assertEquals(setOf(url), cache.urls().asSequence().toSet())
+            }
+        } finally {
+            folder.deleteRecursively()
         }
     }
 

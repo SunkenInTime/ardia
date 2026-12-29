@@ -10,7 +10,7 @@ import { testFolder } from "../lib/test-folder.mjs";
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const appcastPy = join(root, ".claude/skills/release/scripts/appcast.py");
+const appcastPy = join(root, "scripts/release/appcast.py");
 const appcastSh = join(root, "scripts/release/appcast.sh");
 const releases = "https://github.com/ardia-browser/ardia/releases/download";
 const feedCheck = join(root, "scripts/release/feed-check.mjs");

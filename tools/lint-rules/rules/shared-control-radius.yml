@@ -4,7 +4,7 @@ severity: error
 message: "A shared control uses a fixed corner for its surface, hover, press or keyboard focus"
 note: "Pass the same resolved design-system radius to each state, using capsule(height) for round controls."
 files:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
 rule:
   all:
     - any:

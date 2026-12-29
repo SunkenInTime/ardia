@@ -1,0 +1,42 @@
+#!/bin/bash
+# Print a GitHub token for agents from the ardia-agents GitHub App, so they stop spending the owner's 5,000 calls an hour.
+#
+#   scripts/dev/agent/gh-app-token            print a token (cached until 5 minutes before it expires)
+#   GH_TOKEN=$(scripts/dev/agent/gh-app-token) gh pr merge 123 --auto --squash
+#
+# Needs the App's ID in ~/.config/ardia/agents-app-id and its private key, base64-encoded, in the login keychain
+# (service ardia-agents-key, account ardia-agents); issue #5613 has the setup. Tokens last an hour, cover only
+# ardia-browser/ardia (LAND_REPO) with the App's permissions or LAND_APP_PERMISSIONS (contents=write,...), and are
+# cached per App, repository and permissions in ~/.cache/ardia-agents (mode 600). Exits 2 when the App isn't set up.
+set -euo pipefail
+case "${1:-}" in -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+here="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
+root=$(cd "$here/../../.." && pwd -P)
+id_file="${LAND_APP_ID_FILE:-$HOME/.config/ardia/agents-app-id}"
+cache_dir="${LAND_TOKEN_CACHE:-$HOME/.cache/ardia-agents}"
+if [ ! -s "$id_file" ]; then
+  echo "gh-app-token: the ardia-agents App isn't set up on this Mac (no $id_file); see issue #5613" >&2
+  exit 2
+fi
+app_id=$(tr -d '[:space:]' < "$id_file")
+repo="${LAND_REPO:-ardia-browser/ardia}"
+scope=$(printf '%s|%s|%s' "$app_id" "$repo" "${LAND_APP_PERMISSIONS:-}" | shasum -a 256 | cut -c1-16)
+cache="$cache_dir/token-$scope"
+if [ -s "$cache" ]; then
+  expires=$(head -n1 "$cache")
+  if [ "$expires" -gt "$(( $(date +%s) + 300 ))" ] 2>/dev/null; then
+    sed -n 2p "$cache"
+    exit 0
+  fi
+fi
+if ! key=$(security find-generic-password -a ardia-agents -s ardia-agents-key -w 2>/dev/null); then
+  echo "gh-app-token: no ardia-agents-key in the keychain; see issue #5613" >&2
+  exit 2
+fi
+token=$(LAND_APP_ID="$app_id" LAND_APP_PRIVATE_KEY=$(printf '%s' "$key" | base64 -d) LAND_REPO="$repo" node "$root/.github/land/app-token.cjs")
+mkdir -p "$cache_dir"
+chmod 700 "$cache_dir"
+umask 077
+printf '%s\n%s\n' "$(( $(date +%s) + 3300 ))" "$token" > "$cache.$$"
+mv "$cache.$$" "$cache"
+printf '%s\n' "$token"

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const gateScript = ".agents/skills/release/scripts/nightly-gate.sh";
+const gateScript = "scripts/release/nightly-gate.sh";
 const version = "0.9.1-nightly.2";
 const previous = "0.9.1-nightly.1";
 const controlBytes = "full control dmg ".repeat(64);

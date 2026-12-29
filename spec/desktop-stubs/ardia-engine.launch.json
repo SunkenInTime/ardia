@@ -1,6 +1,0 @@
-{
-  "source": "crates/ardia-engine/src/launch/platform.rs",
-  "stubs": {
-    "append_features": "desktop-only:only-windows-adds-a-launch-feature"
-  }
-}
