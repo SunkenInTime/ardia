@@ -239,10 +239,11 @@ function Start-DevArdia {
     [Environment]::SetEnvironmentVariable("ARDIA_DATA_DIR", $DataDir, "Process")
     [Environment]::SetEnvironmentVariable("ARDIA_BACKGROUND", $(if ($Background) { "1" } else { $null }), "Process")
     [Environment]::SetEnvironmentVariable("ARDIA_HOT_RELOAD", $(if ($NoHotTokens) { $null } else { "1" }), "Process")
-    $process = Start-Process -FilePath $launcher -WorkingDirectory $app -PassThru
+    $process = Start-Process -FilePath $launcher -ArgumentList "--no-first-run" -WorkingDirectory $app -PassThru
   } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $saved[$name], "Process") }
   }
+  if ($process.WaitForExit(1000)) { throw "Ardia closed right after it started, with exit code $($process.ExitCode)" }
   $tokens = if ($NoHotTokens) { "" } else { "; save $(Join-Path $DataDir 'dev-tokens.json') to restyle it live" }
   Say "Ardia is running (pid $($process.Id)) on $DataDir$tokens"
 }
