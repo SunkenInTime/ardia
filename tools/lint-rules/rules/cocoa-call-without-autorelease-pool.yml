@@ -2,10 +2,10 @@ id: cocoa-call-without-autorelease-pool
 language: rust
 severity: error
 message: "calls Cocoa on a thread that may have no autorelease pool, so every object it hands back stays in memory until the thread ends"
-note: "Sync and file coordination run on threads that live as long as the app. One iCloud status check left about 8 KB behind there, and sync ran the browser out of memory (#13720). Put each Cocoa call of a public function, trait method or endless loop inside objc2::rc::autoreleasepool, or ardia_platform::scheduling::drained in shared code. In an endless loop the pool goes inside the loop: one around it never drains."
+note: "Sync and file coordination run on threads that live as long as the app. One iCloud status check left about 8 KB behind there, and sync ran the browser out of memory (#13720). Put each Cocoa call of a public function, trait method or endless loop inside objc2::rc::autoreleasepool, or platform::scheduling::drained in shared code. In an endless loop the pool goes inside the loop: one around it never drains."
 files:
-  - crates/ardia-fs/src/**/*.rs
-  - crates/ardia-sync/src/**/*.rs
+  - crates/fs/src/**/*.rs
+  - crates/sync/src/**/*.rs
 utils:
   cocoa-call:
     any:

@@ -164,9 +164,9 @@ class ProfileDeletionTests(unittest.TestCase):
 class ProfileDeletionWiringTests(unittest.TestCase):
     def setUp(self):
         self.repo = ROOT.parents[5]
-        self.core = self.repo / "engine/ardiacore/src/ardia/core"
-        self.linux = self.repo / "engine/ardiacore-linux/src/ardia/linux"
-        self.windows = self.repo / "scripts/windows/engine/src/ardia/win"
+        self.core = self.repo / "engine/core/src/ardia/core"
+        self.linux = self.repo / "engine/linux/src/ardia/linux"
+        self.windows = self.repo / "engine/windows/src/ardia/win"
 
     def assert_in_order(self, text, *parts):
         at = 0
@@ -197,7 +197,7 @@ class ProfileDeletionWiringTests(unittest.TestCase):
 
     def test_every_host_loads_profiles_through_the_check(self):
         retired = self.linux / "ac_linux_profile_service.cc"
-        for folder in (self.core, self.windows, self.repo / "engine/ardiacore-desktop/src", self.linux, ROOT):
+        for folder in (self.core, self.windows, self.repo / "engine/desktop/src", self.linux, ROOT):
             for source in [*folder.rglob("*.cc"), *folder.rglob("*.mm")]:
                 if source not in (SOURCE, retired) and TESTS not in source.parents:
                     self.assertNotRegex(source.read_text(), r"CreateProfileAsync\(|MaybeScheduleProfileForDeletion\(", str(source))

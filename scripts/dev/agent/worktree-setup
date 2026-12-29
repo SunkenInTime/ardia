@@ -1,0 +1,7 @@
+#!/bin/bash
+here="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
+case "${1:-}" in
+  -h | --help) ;;
+  *) "$here/guard-launch" --install || true ;;
+esac
+exec node "$here/../../lib/worktree-deps.mjs" "$@"

@@ -1,0 +1,1 @@
+3 native: Unix and Windows file opening without following links

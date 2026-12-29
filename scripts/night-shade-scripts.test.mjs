@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
-const NATIVE_SOURCE = "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
-const ANDROID_SOURCE = "packages/phone/android/src/main/assets/ardia-browser/night-shade.js";
+const NATIVE_SOURCE = "apps/ios/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
+const ANDROID_SOURCE = "mobile/shared/android/src/main/assets/ardia-browser/night-shade.js";
 const STYLE_ID = "ardia-night-shade";
 const WHITE = "rgb(255, 255, 255)";
 const DARK = "rgb(17, 17, 17)";

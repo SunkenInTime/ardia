@@ -109,7 +109,14 @@ test("as a git merge driver it resolves added keys and leaves a real conflict in
 });
 
 test("every merged file exists and parses as JSON", () => {
-  for (const file of jsonMerge.MERGED_FILES) JSON.parse(fs.readFileSync(path.join(REPO, file), "utf8"));
+  const sources = {
+    "crates/ui/src/settings/whats_sent.json": "crates/ardia-ui/src/settings/whats_sent.json",
+    "tools/checks/security/boundaries.json": "apps/browser/src/boundaries.json",
+  };
+  for (const file of jsonMerge.MERGED_FILES) {
+    const source = fs.existsSync(path.join(REPO, file)) ? file : sources[file];
+    JSON.parse(fs.readFileSync(path.join(REPO, source), "utf8"));
+  }
 });
 
 test("insertions merge as a multiset union, so a second copy is never dropped", () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-core=packages/mobile-core/android/core
+core=mobile/core/android/core
 
 names_android() {
   local queue=("${AGENT_COMMAND:-}") seen=" " text word folder file

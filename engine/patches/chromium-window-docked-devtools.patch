@@ -16,7 +16,7 @@
  #include "chrome/browser/ui/views/frame/scrim_view.h"
  #include "ui/views/focus/external_focus_tracker.h"
  
-+// Ardia: ArdiaCore (engine/ardiacore) shows the docked DevTools of the tabs it
++// Ardia: ArdiaCore (engine/core) shows the docked DevTools of the tabs it
 +// hosts itself.
 +void (*g_ardia_devtools_dock_changed)(BrowserWindowInterface* browser,
 +                                          content::WebContents* inspected,

@@ -6,6 +6,7 @@
     "dev": "astro dev",
     "build": "astro build",
     "test": "node --test \"src/**/*.test.ts\" \"scripts/*.test.mjs\"",
+    "test:server": "node --test server/test/*.test.mjs",
     "preview": "astro preview",
     "check": "astro check",
     "deploy": "../../infra/site/deploy.sh",

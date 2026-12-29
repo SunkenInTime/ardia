@@ -1,4 +1,4 @@
-import { anonymousIdentity } from "../../../../packages/core/src/anonymousIdentity.ts";
+import { anonymousIdentity } from "../../../../spec/data/anonymousIdentity.ts";
 
 export type Identity = ReturnType<typeof anonymousIdentity>;
 

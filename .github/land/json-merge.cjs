@@ -3,8 +3,8 @@ const fs = require("node:fs");
 const { isDeepStrictEqual } = require("node:util");
 
 const MERGED_FILES = [
-  "crates/ardia-ui/src/settings/whats_sent.json",
-  "apps/browser/src/boundaries.json",
+  "crates/ui/src/settings/whats_sent.json",
+  "tools/checks/security/boundaries.json",
 ];
 
 class Conflict extends Error {}

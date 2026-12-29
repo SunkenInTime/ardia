@@ -1,0 +1,72 @@
+use state::TabId;
+use state::actions::{Action, PageUpdate};
+use state::model::PageEngine;
+use state::new_tab_home::NewTabHome;
+
+use crate::coordinator::AppCoordinator;
+use crate::new_tab_pages::home_after_document_commit;
+
+impl AppCoordinator {
+    pub(super) fn webkit_page_address(
+        &self,
+        listed: &state::tabs::Tab,
+        url: &str,
+        update: &mut PageUpdate,
+    ) {
+        update.url = Some(url.to_owned());
+        self.forget_icon_left_behind(&listed.id, url, update);
+        if listed.favicon.is_some() && update.favicon.is_none() {
+            self.move_webkit_icon_with_its_document(&listed.id, url);
+        }
+    }
+
+    pub(super) fn webkit_address_changed(&self, tab: &TabId, url: &str, previous: &str) {
+        self.note_site_visit(tab, PageEngine::Webkit, url);
+        self.note_webkit_site(tab, url);
+        self.follow_site_choice(tab, PageEngine::Webkit, url, previous);
+    }
+
+    pub(crate) fn apply_webkit_commit(&self, listed: &state::tabs::Tab, url: &str) {
+        self.bridge.lock().webkit.webkit_listed.remove(&listed.id);
+        self.clear_webkit_crash(&listed.id);
+        let home = home_after_document_commit(listed, url);
+        let discarded = crate::media::can_resume_discarded_page(listed);
+        let history_taken = listed.page.pending_restore().is_some();
+        if home.is_none() && !discarded && !history_taken {
+            return;
+        }
+        let mut update = PageUpdate {
+            new_tab_home: home,
+            discarded: discarded.then_some(false),
+            history_taken,
+            ..Default::default()
+        };
+        let opening = home == Some(Some(NewTabHome::Committed));
+        if opening {
+            self.webkit_page_address(listed, url, &mut update);
+        }
+        self.dispatch_quietly(Action::UpdatePage {
+            tab: listed.id.clone(),
+            update,
+        });
+        if opening && url != listed.url {
+            self.webkit_address_changed(&listed.id, url, &listed.url);
+        }
+    }
+
+    pub(super) fn apply_webkit_crash(&self, listed: &state::tabs::Tab) {
+        self.show_webkit_crash(&listed.id);
+        self.finish_webkit_load(&listed.id);
+        self.webkit_media_closed(&listed.id);
+        self.dispatch_quietly(Action::UpdatePage {
+            tab: listed.id.clone(),
+            update: PageUpdate {
+                loading: Some(false),
+                fullscreen: Some(false),
+                new_tab_home: (listed.live.new_tab_home == Some(NewTabHome::Opening))
+                    .then_some(Some(NewTabHome::Opening)),
+                ..PageUpdate::default()
+            },
+        });
+    }
+}
