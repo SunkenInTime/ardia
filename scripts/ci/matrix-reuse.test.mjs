@@ -16,7 +16,7 @@ const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
 const gate = require("../../.github/land/gate.cjs");
 const vouch = require("../../.github/vouch/vouch.cjs");
-const FILES = { kani: ["kani.yml", "plan", "prove", "jobs"], fixtures: ["linux-engine-fixtures.yml", "scope", "checks", "shards"] };
+const FILES = { kani: ["verify-formal.yml", "plan", "prove", "jobs"] };
 const docs = Object.fromEntries(Object.entries(FILES).map(([kind, [file]]) => [kind, YAML.parse(readFileSync(join(REPO, ".github/workflows", file), "utf8"))]));
 const NOW = Date.parse("2026-12-26T12:00:00Z");
 const SHA = "a".repeat(40);
@@ -25,8 +25,6 @@ const { suites } = readRegistry();
 const ALL = ciJobs(suites);
 const BLOCKING = ciJobs(suites.filter((suite) => PR_BLOCKING_SUITES.has(suite.name)));
 const KANI = { matrix: ALL, only: "" };
-const FULL = { matrix: [1, 2, 3, 4, 5], only: "" };
-const ONE = { matrix: [1], only: "engine/ardiacore-linux/tests/test_cast.py" };
 const WAITING = { matrix: [], only: "" };
 
 const checksOf = (kind, scope) => WORKFLOWS[kind].groups(scope).flatMap(({ checks }) => checks);
@@ -59,30 +57,17 @@ test("land runs only the Kani jobs that didn't already pass before it", () => {
   assert.deepEqual(left("kani", [], KANI), ALL);
 });
 
-test("land still starts every fixture shard the first time, and none that a full or scoped run on the commit already passed", () => {
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, WAITING)], FULL), FULL.matrix, "Tier 3 held the shards back, so land is their first run");
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, FULL)], FULL), [], "land after full-ci");
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, ONE)], ONE), [], "land after a scoped run");
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, ONE)], FULL), FULL.matrix, "full-ci widens a scoped run whose shard has the same name");
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, ONE)], { ...ONE, only: "engine/ardiacore-linux/tests/test_live.py" }), [1]);
-});
-
-test("a job that failed, was cancelled, was skipped or still runs is never reused, and one bad fixture shard reruns all five", () => {
+test("a job that failed, was cancelled, was skipped or still runs is never reused", () => {
   for (const conclusion of ["FAILURE", "CANCELLED", "TIMED_OUT", "SKIPPED", "NEUTRAL", "STARTUP_FAILURE", null]) {
     const [job] = ALL;
     assert.deepEqual(left("kani", [suite("kani", 10, KANI, { [`Kani (${job.name})`]: conclusion })], KANI), [job], String(conclusion));
-    assert.deepEqual(left("fixtures", [suite("fixtures", 10, FULL, { "Linux engine fixtures (3)": conclusion })], FULL), FULL.matrix, String(conclusion));
   }
-  const failed = { "Linux engine fixtures (1)": "FAILURE" };
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, FULL), suite("fixtures", 20, FULL, failed)], FULL), FULL.matrix, "the newest run decides");
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, FULL, failed), suite("fixtures", 20, FULL)], FULL), []);
-  assert.deepEqual(left("fixtures", [suite("fixtures", 10, FULL), suite("fixtures", 20, WAITING)], FULL), [], "a run that skipped the shards doesn't hide the green one");
 });
 
 test("a job reruns when its suites changed or its recorded scope can't be read", () => {
   const widened = ALL.map((job, at) => (at ? job : { ...job, suites: `${job.suites} new-suite` }));
   assert.deepEqual(left("kani", [suite("kani", 10, KANI)], { matrix: widened, only: "" }), [widened[0]]);
-  for (const [kind, scope] of [["kani", KANI], ["fixtures", FULL]]) {
+  for (const [kind, scope] of [["kani", KANI]]) {
     const note = noted(kind, scope)[1];
     for (const notes of [[], [note, note], [{ ...note, title: "Other" }], [{ ...note, message: "none" }]]) assert.deepEqual(left(kind, [suite(kind, 10, scope, {}, { notes })], scope), scope.matrix);
     assert.ok(record(kind, scope).length < 4096, "the runner cuts longer notices");
@@ -91,7 +76,7 @@ test("a job reruns when its suites changed or its recorded scope can't be read",
       ["over a day old", [suite(kind, 10, scope, {}, { age: MAX_AGE_MS + 1 })]],
       ["another event", [suite(kind, 10, scope, {}, { event: "push" })]],
       ["another workflow", [suite(kind, 10, scope, {}, { workflow: "GPUI" })]],
-      ["another file with this name", [suite(kind, 10, scope), suite(kind, 20, scope, {}, { file: { path: ".github/workflows/gpui.yml" } })]],
+      ["another file with this name", [suite(kind, 10, scope), suite(kind, 20, scope, {}, { file: { path: ".github/workflows/ci.yml" } })]],
       ["an unknown file", [suite(kind, 10, scope), suite(kind, 20, scope, {}, { file: null })]],
       ["this run", [suite(kind, 99, scope)]],
       ["a stacked base", [suite(kind, 10, scope)], { base: "stack/a" }],
@@ -100,7 +85,7 @@ test("a job reruns when its suites changed or its recorded scope can't be read",
   }
 });
 
-test("both workflows record every pull request run, look up only on a label's first attempt, and feed the result to the matrix", () => {
+test("formal verification records every pull request run, look up only on a label's first attempt, and feed the result to the matrix", () => {
   for (const [kind, [file, planner, runner, output]] of Object.entries(FILES)) {
     const { jobs, name } = docs[kind];
     const { workflow, scopeJob } = WORKFLOWS[kind];
@@ -131,11 +116,10 @@ test("both workflows record every pull request run, look up only on a label's fi
     assert.ok(queryFor(scopeJob).includes(`checkName: "${scopeJob}"`));
   }
   assert.equal(docs.kani.jobs.prove.name, "Kani (${{ matrix.job.name }})");
-  assert.equal(docs.fixtures.jobs.checks.name, "Linux engine fixtures");
 });
 
 test("the Land gate passes on a run that reused every job and fails on one whose new job failed", () => {
-  for (const [kind, scope] of [["kani", KANI], ["fixtures", FULL]]) {
+  for (const [kind, scope] of [["kani", KANI]]) {
     const { workflow, scopeJob } = WORKFLOWS[kind];
     const check = (id, suiteId, name, conclusion, from = workflow) => ({ kind: "check", id, suiteId, app: "github-actions", workflow: from, event: "pull_request", name, status: "COMPLETED", conclusion });
     const suiteOf = (id, conclusion, from = workflow) => ({ id, app: "github-actions", workflow: from, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion });
@@ -144,7 +128,7 @@ test("the Land gate passes on a run that reused every job and fails on one whose
       labels: ["vouch:trusted", gate.LAND], issue: { state: "linked", numbers: [1] }, visual: { state: "unneeded" }, uiSurface: { state: "unneeded" },
       codex: { head: "a", complete: true, review: { commit_sha: "a", status: "completed", has_any_findings: false } },
       contexts: [
-        check(1, 1, "conventions", "SUCCESS", gate.ANCHOR_WORKFLOW), ...names.map((one, at) => check(100 + at, 10, one, "SUCCESS")),
+        check(1, 1, "checks", "SUCCESS", gate.ANCHOR_WORKFLOW), ...names.map((one, at) => check(100 + at, 10, one, "SUCCESS")),
         check(200, 20, scopeJob, "SUCCESS"), check(201, 20, name, conclusion),
       ],
       suites: [suiteOf(1, "SUCCESS", gate.ANCHOR_WORKFLOW), suiteOf(10, "SUCCESS"), suiteOf(20, whole)],
@@ -194,17 +178,17 @@ test("the script asks GitHub once, records without asking, and runs everything w
     return { stdout: result.stdout, calls: readFileSync(join(dir, "calls"), "utf8"), output: readFileSync(join(dir, "output"), "utf8") };
   };
   const answer = (kind, scope, options) => JSON.stringify({ data: { repository: repositoryOf([{ ...suite(kind, 10, scope, {}, options), createdAt: new Date().toISOString() }]) } });
-  for (const [kind, scope] of [["kani", KANI], ["fixtures", FULL]]) {
+  for (const [kind, scope] of [["kani", KANI]]) {
     assert.deepEqual(run(kind, scope, "", { mode: ["--record"] }), { stdout: `${record(kind, scope)}\n`, calls: "", output: "" });
     const found = run(kind, scope, answer(kind, scope));
     assert.deepEqual([found.calls, found.output], ["api graphql\n", "matrix=[]\n"]);
     assert.equal(run(kind, scope, answer(kind, WAITING)).output, "");
-    assert.equal(run(kind, scope, answer(kind, scope, { file: { path: ".github/workflows/gpui.yml" } })).output, "", "the script checks the workflow file too");
+    assert.equal(run(kind, scope, answer(kind, scope, { file: { path: ".github/workflows/ci.yml" } })).output, "", "the script checks the workflow file too");
     for (const [body, status] of [["", 1], ["not json", 0], [JSON.stringify({ data: { repository: { pullRequest: null, object: null } } }), 0]]) {
       const failed = run(kind, scope, body, { status });
       assert.equal(failed.output, "");
       assert.match(failed.stdout, /^::warning::Could not record or look up job scopes/);
     }
   }
-  assert.equal(run("fixtures", WAITING, "").calls, "", "nothing planned, nothing to ask");
+  assert.equal(run("kani", WAITING, "").calls, "", "nothing planned, nothing to ask");
 });

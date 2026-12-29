@@ -1,0 +1,15 @@
+{
+  "source": "crates/app/src/app_icon_choice/platform.rs",
+  "stubs": {
+    "announce": "desktop-only:macos-dock-tile",
+    "apply": "desktop-only:done-by-apply-to-windows",
+    "bundle_icon_name": "desktop-only:macos-app-bundle",
+    "bundle_icon_png": "desktop-only:macos-app-bundle",
+    "clear_engine_dock_tile_view": "desktop-only:macos-dock-tile",
+    "icon_theme": "tracked:#13145",
+    "note_launch": "desktop-only:macos-dock-tile",
+    "on_bundle": "desktop-only:macos-app-bundle",
+    "show": "desktop-only:done-by-apply-to-windows",
+    "watch_icon_style": "desktop-only:macos-icon-styles"
+  }
+}

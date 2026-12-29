@@ -1,6 +1,6 @@
 id: hand-rolled-file-url
 valid:
-  - "fn f(p: &str) -> Option<String> { ardia_state::omnibox::local_file::directory_file_url_of_path(p) }"
+  - "fn f(p: &str) -> Option<String> { state::omnibox::local_file::directory_file_url_of_path(p) }"
   - "fn f(u: &str) -> bool { u.starts_with(\"file://\") }"
   - "fn f(u: &str) -> Option<&str> { u.strip_prefix(\"file://\") }"
   - "fn f(u: &str) -> bool { u.starts_with(r\"file://\") }"

@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/plugins/after_update/os/windows.rs",
+  "stubs": {
+    "STOP_IS_GRACEFUL": "desktop-only:windows-job-objects-stop-at-once"
+  }
+}

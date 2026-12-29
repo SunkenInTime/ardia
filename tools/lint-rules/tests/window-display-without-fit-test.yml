@@ -9,7 +9,7 @@ valid:
     }
   - |
     fn fitted(options: &mut WindowOptions, frame: Rect) {
-        let fitted = ardia_state::window_fit::fit_on_displays(frame, &shapes, None);
+        let fitted = state::window_fit::fit_on_displays(frame, &shapes, None);
         options.display_id = fitted.map(|(index, _)| ids[index]);
     }
   - |

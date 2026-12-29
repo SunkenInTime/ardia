@@ -12,7 +12,7 @@ import {
   WEB_LIB,
   type TelemetryEvent,
 } from "../../data/telemetry";
-import { INGEST_KEY_HEADER, SITE_INGEST_KEY } from "../../../../../packages/core/src/ingestKeys";
+import { INGEST_KEY_HEADER, SITE_INGEST_KEY } from "../../../../../spec/data/ingestKeys";
 import { KEYS, read, readJSON, write } from "../storage";
 import { parseUserAgent } from "./ua";
 

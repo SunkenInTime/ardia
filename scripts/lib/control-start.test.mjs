@@ -6,8 +6,8 @@ import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { connectControlSocket } from "../agent/film-flow-lib.mjs";
-import { waitStarted } from "../verify-packaged-features.mjs";
+import { connectControlSocket } from "../dev/agent/film-flow-lib.mjs";
+import { waitStarted } from "../dev/verify-packaged-features.mjs";
 import { START_LIMIT_MS, waitForStart } from "./control-start.mjs";
 
 const NOT_IN_TIME = Object.assign(new Error("control method hello failed: failed - Ardia didn't answer in time; the request may still run."), { code: "failed" });
@@ -99,7 +99,7 @@ test("the packaged feature checks wait for a busy app within the same limit", as
 
 test("no script asks a starting Ardia for hello only once", () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-  const waits = new Set(["benchmarks/desktop/gpui-driver.mjs", "lib/control-start.mjs", "linux/reauth-check.mjs", "linux/smoke-gpui.mjs", "verify-packaged-features.mjs", "windows/film-gpui.ps1", "windows/peek-clicks-gpui.ps1", "windows/smoke-gpui.ps1"]);
+  const waits = new Set(["perf/desktop/driver.mjs", "lib/control-start.mjs", "build/linux/reauth-check.mjs", "build/linux/smoke.mjs", "dev/verify-packaged-features.mjs", "dev/film-windows.ps1", "build/windows/peek-clicks.ps1", "build/windows/smoke.ps1"]);
   const asking = readdirSync(root, { recursive: true })
     .filter((path) => /\.(?:mjs|ps1)$/.test(path) && !/\.test\.mjs$|fixtures/.test(path))
     .filter((path) => /"hello",? *(?:@?\{)/.test(readFileSync(join(root, path), "utf8")))

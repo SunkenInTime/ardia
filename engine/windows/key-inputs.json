@@ -1,0 +1,62 @@
+{
+  "series": "engine/patches/series",
+  "series_win": "engine/windows/series-win",
+  "win_patches": "engine/windows/patches",
+  "series_tags": ["all", "win"],
+  "trees": [
+    "engine/chromium/src",
+    "engine/desktop/src",
+    "engine/patches/build",
+    "crates/app/assets/offline-game",
+    "crates/app/assets/offline-game-pipeline",
+    "engine/windows"
+  ],
+  "files": [
+    "engine/pgo-profiles.json",
+    "engine/patches/series.py",
+    "engine/windows/inputs/EngineApi.h",
+    "engine/core/src/ardia/core/ac_hooks.h",
+    "engine/core/src/ardia/core/ac_content_hooks.h",
+    "engine/core/src/ardia/core/ac_host_visibility.h",
+    "engine/core/src/ardia/core/ac_windowless_page.h",
+    "engine/core/src/ardia/core/ardia_page_snapshot.h",
+    "engine/core/src/ardia/core/ac_launch_switches.cc",
+    "engine/core/src/ardia/core/ac_launch_switches.h",
+    "engine/linux/src/ardia/linux/ac_linux_document_reducer.cc",
+    "engine/linux/src/ardia/linux/ac_linux_document_reducer.h",
+    "engine/linux/src/ardia/linux/ac_linux_document_schema.cc",
+    "engine/linux/src/ardia/linux/ac_linux_document_service.cc",
+    "engine/linux/src/ardia/linux/ac_linux_document_service.h",
+    "engine/linux/src/ardia/linux/ac_linux_documents.cc",
+    "engine/linux/src/ardia/linux/ac_linux_documents.h",
+    "engine/linux/src/ardia/linux/ac_linux_extension_service.h",
+    "engine/linux/src/ardia/linux/ac_linux_extension_views.cc",
+    "engine/linux/src/ardia/linux/ac_linux_extension_views.h",
+    "engine/linux/src/ardia/linux/ac_linux_extensions.cc",
+    "engine/linux/src/ardia/linux/ac_linux_extensions.h",
+    "engine/linux/src/ardia/linux/ac_linux_find.cc",
+    "engine/linux/src/ardia/linux/ac_linux_find.h",
+    "engine/linux/src/ardia/linux/ac_linux_page_evaluation.cc",
+    "engine/linux/src/ardia/linux/ac_linux_page_evaluation.h",
+    "engine/linux/src/ardia/linux/ac_linux_page_operations.h",
+    "engine/linux/src/ardia/linux/ac_linux_popup_geometry.h",
+    "engine/linux/src/ardia/linux/ac_linux_session.cc",
+    "engine/linux/src/ardia/linux/ac_linux_session.h",
+    "engine/linux/src/ardia/linux/bootstrap.js",
+    "engine/linux/src/ardia/linux/generate_bootstrap.py",
+    "engine/linux/src/ardia/linux/ac_linux_close_hooks.cc",
+    "engine/linux/src/ardia/linux/ac_linux_close_hooks.h",
+    "engine/linux/src/ardia/linux/ac_linux_content_hooks.h"
+  ],
+  "resource_lists": [
+    "engine/patches/build/ardia_resources.txt",
+    "engine/windows/ardia_resources_win.txt"
+  ],
+  "excluded": [
+    "engine/patches/build/tests",
+    "engine/windows/check_inputs.py",
+    "engine/windows/prebuilt.json",
+    "engine/windows/syntax_check.py"
+  ],
+  "excluded_patterns": ["engine/windows/*_test.py", "engine/windows/accepted-*.txt"]
+}

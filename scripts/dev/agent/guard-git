@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+import json, os, re, shlex, subprocess, sys, time
+
+MAIN_REF = "refs/heads/main"
+OWNER_OVERRIDE = "ARDIA_ALLOW_PUSH_TO_MAIN"
+OVERRIDE_LOG = "ardia-main-push-overrides.log"
+OPERATORS = "();&|\n"
+PREFIXES = {"!", "{", "command", "do", "else", "env", "exec", "if", "nohup", "sudo", "then", "time", "while"}
+
+
+def git(*args):
+    found = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def short_branch(ref):
+    return ref[len("refs/heads/") :] if ref and ref.startswith("refs/heads/") else None
+
+
+def described_source(ref, sha):
+    if ref == "(delete)":
+        return "a delete"
+    if ref == "HEAD":
+        return f"a detached HEAD at {sha[:10]}"
+    if short_branch(ref):
+        return f"branch {short_branch(ref)}"
+    return f"{ref} at {sha[:10]}" if ref != sha else f"commit {sha[:10]}"
+
+
+def refusal(remote, ref, sha):
+    current = short_branch(git("symbolic-ref", "-q", "HEAD"))
+    branch = short_branch(ref) or current
+    target = branch if branch and branch != "main" else "<branch>"
+    pushed = "HEAD" if target in ("<branch>", current) else target
+    tracked = branch and git("config", "--get", f"branch.{branch}.merge")
+    unset = f"git branch --unset-upstream{'' if pushed == 'HEAD' else f' {target}'} && " if tracked else ""
+    return (
+        f"Blocked: this push would update {remote}'s main from {described_source(ref, sha)}, not from a local main branch. "
+        "A branch made from origin/main tracks it, so a bare `git push` (with push.default=upstream) or `HEAD:main` lands "
+        f"on main without a PR. Push the branch under its own name: `{unset}git push -u origin {pushed}:{target}`, then "
+        "open a PR (scripts/dev/agent/worktree-setup makes new branches in a worktree push that way). Only the owner can push "
+        f"another branch to main, by starting the session with {OWNER_OVERRIDE}=1."
+    )
+
+
+def main_push(remote, lines):
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or fields[2] != MAIN_REF:
+            continue
+        ref, sha = fields[:2]
+        if ref == "HEAD":
+            ref = git("symbolic-ref", "-q", "HEAD") or "HEAD"
+        if ref != MAIN_REF:
+            return refusal(remote, ref, sha)
+    return None
+
+
+def log_override(remote):
+    try:
+        common = git("rev-parse", "--path-format=absolute", "--git-common-dir") or "."
+        with open(os.path.join(common, OVERRIDE_LOG), "a") as log:
+            log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')}\t{os.getcwd()}\tgit push {remote}\n")
+    except OSError:
+        pass
+
+
+def wipes(subcommand, args):
+    if subcommand == "checkout":
+        return "-f" in args or "--force" in args or ("-b" not in args and "-B" not in args)
+    if subcommand == "stash":
+        return args[:1] not in (["list"], ["show"])
+    if subcommand == "restore":
+        return "--staged" not in args or "--worktree" in args or "-W" in args
+    return subcommand in ("switch", "clean") or (subcommand == "reset" and "--hard" in args)
+
+
+def shell_tokens(command):
+    command = re.sub(r"(<<-?\s*(['\"]?)(\w+)\2[^\n]*)\n(?:.*?\n)??\s*\3(?=\s|$)", r"\1", command, flags=re.S).replace("\\\n", " ")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=OPERATORS)
+    lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return re.findall(rf"[{OPERATORS}]+|[^\s{OPERATORS}]+", command)
+
+
+def git_calls(command, directory):
+    words, outer, previous, stack = [], [], directory, []
+    for token in [*shell_tokens(command), "\n"]:
+        if set(token) - set(OPERATORS) or not token:
+            words.append(token)
+            continue
+        while words and (words[0] in PREFIXES or re.match(r"\w+=", words[0])):
+            words.pop(0)
+        if words[:1] in (["cd"], ["pushd"], ["popd"]):
+            word = next((word for word in words[1:] if word == "-" or word[:1] not in "->"), None)
+            swaps = words[0] == "popd" or (words[0] == "pushd" and word is None)
+            if swaps:
+                target = stack.pop() if stack else directory
+            else:
+                target = previous if word == "-" else os.path.join(directory, os.path.expanduser(word or "~"))
+            if swaps or os.path.isdir(target) or token.startswith("&&"):
+                if words[0] == "pushd":
+                    stack.append(directory)
+                directory, previous = target, directory
+        elif words and os.path.basename(words[0]) == "git":
+            where, rest = directory, words[1:]
+            while rest and rest[0].startswith("-"):
+                option = rest.pop(0)
+                if option in ("-C", "-c") and rest:
+                    value = rest.pop(0)
+                    where = os.path.join(where, value) if option == "-C" else where
+            if rest:
+                yield rest[0], rest[1:], where
+        words = []
+        for operator in token:
+            if operator == "(":
+                outer.append((directory, previous, [*stack]))
+            elif operator == ")" and outer:
+                directory, previous, stack = outer.pop()
+
+
+def cuts_history(subcommand, args):
+    return subcommand in ("fetch", "pull") and any(re.match(r"--(dep|dee|shallow-)", arg) for arg in args)
+
+
+def blocked_command(payload):
+    home = git("-C", os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not home or os.environ.get("ARDIA_AGENT_GUARDS") != "1":
+        return None
+    for subcommand, args, where in git_calls(payload["tool_input"]["command"], payload.get("cwd") or os.getcwd()):
+        if wipes(subcommand, args) and git("-C", where, "rev-parse", "--absolute-git-dir") == home:
+            return (
+                f"Blocked: `git {subcommand}` in the main checkout wipes work that others there haven't committed, and it can't be "
+                "recovered. Undo your own edits in the file, read an old version with `git show <rev>:<path>`, unstage with "
+                "`git restore --staged <path>`, and do branch work in a git worktree."
+            )
+        if cuts_history(subcommand, args) and git("-C", where, "rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository") == f"{home}\nfalse":
+            return (
+                f"Blocked: `git {subcommand}` with --depth, --deepen or --shallow-* cuts off the history of this whole clone, for "
+                "every worktree. Fetch the same ref without that option. For a small copy, make a separate one with "
+                "`git clone --depth 1`."
+            )
+    return None
+
+
+if sys.argv[1:2] != ["--pre-push"]:
+    try:
+        reason = blocked_command(json.load(sys.stdin))
+    except (KeyError, TypeError, ValueError):
+        reason = None
+    if reason:
+        print(reason, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(0)
+remote = sys.argv[2] if len(sys.argv) > 2 else "the remote"
+blocked = main_push(remote, sys.stdin)
+if blocked and os.environ.get(OWNER_OVERRIDE) == "1":
+    log_override(remote)
+elif blocked:
+    print(blocked, file=sys.stderr)
+    sys.exit(1)

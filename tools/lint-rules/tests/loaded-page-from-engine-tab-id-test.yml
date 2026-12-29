@@ -2,7 +2,7 @@ id: loaded-page-from-engine-tab-id
 valid:
   - |
     fn can_sleep(state: &BrowserState, tab: &Tab) -> bool {
-        ardia_state::engines::has_loaded_page(state, tab) && !tab.url.is_empty()
+        state::engines::has_loaded_page(state, tab) && !tab.url.is_empty()
     }
   - |
     fn report(id: String) -> PageUpdate {
