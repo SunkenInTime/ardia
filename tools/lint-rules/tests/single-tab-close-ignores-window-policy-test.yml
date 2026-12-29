@@ -41,7 +41,7 @@ invalid:
     }
   - |
     fn close_menu(tab: &Tab) -> Msg {
-        store(ardia_state::Action::CloseTabs {
+        store(state::Action::CloseTabs {
             tabs: vec![tab.id.clone()],
             last_closes_window: false,
         })

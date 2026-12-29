@@ -1,0 +1,9 @@
+{
+  "source": "crates/app/src/acted_full_screen/platform.rs",
+  "stubs": {
+    "act": "desktop-only:only-runs-where-the-app-hosts-native-windows",
+    "join_full_screen_spaces": "desktop-only:mission-control-spaces",
+    "move_to_display": "desktop-only:only-runs-where-the-app-hosts-native-windows",
+    "transitions": "desktop-only:read-only-by-macos-tests"
+  }
+}

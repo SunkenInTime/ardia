@@ -144,9 +144,9 @@ fn render_snapshot(
             .encode_scene_into(scene, &target)
             .context("the renderer failed to render the snapshot")?;
         let readback = encode_read_back(&device, &rendered, &target, mip_level)?;
-        rendered.commit();
         Ok((readback, rendered))
     })?;
+    rendered.commit();
     wait_for_gpu(|| rendered.status(), || rendered.error(), now)?;
 
     Ok(Snapshot {

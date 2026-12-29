@@ -39,7 +39,7 @@ curl -fLSs https://ardia.dev/arch/ardia.asc -o ardia.asc
 gpg --show-keys --fingerprint ardia.asc
 ```
 
-Check that there is exactly one primary key (`pub`) and its full fingerprint matches the one below. You can also check it in [Ardia's source repository](https://github.com/ardia-browser/ardia/blob/main/scripts/linux/linux-port.md#installing-on-linux).
+Check that there is exactly one primary key (`pub`) and its full fingerprint matches the one below. You can also check it in [Ardia's source repository](https://github.com/ardia-browser/ardia/blob/main/scripts/build/linux/linux-port.md#installing-on-linux).
 
 ```text
 A7B4 D285 1BB4 4561 DD10 C03B 4847 42F0 A39B 0332
@@ -217,10 +217,10 @@ We tested this on Ubuntu 24.04 with GNOME.
 On **x86-64** or **ARM64** NixOS or any Linux with Nix flakes enabled, Ardia's flake packages the official Linux tarball. Nothing is compiled from source. To try Stable without installing it, run
 
 ```bash
-nix run github:ardia-browser/ardia
+nix run "github:ardia-browser/ardia?dir=packaging/nix"
 ```
 
-For Nightly, quit Ardia first and run `nix run github:ardia-browser/ardia#nightly`. Both channels use the same profile.
+For Nightly, quit Ardia first and run `nix run "github:ardia-browser/ardia?dir=packaging/nix#nightly"`. Nightly also moves to a stable release when that is newer. Both channels use the same profile.
 
 ### Install with a flake
 
@@ -228,7 +228,7 @@ Add Ardia as an input next to your `nixpkgs` input.
 
 ```nix
 inputs.ardia = {
-  url = "github:ardia-browser/ardia";
+  url = "github:ardia-browser/ardia?dir=packaging/nix";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
@@ -265,7 +265,7 @@ nix flake update ardia
 
 Use your input's name if it isn't `ardia`, then rebuild your configuration and restart Ardia. To roll back, revert the change to `flake.lock` and rebuild.
 
-If you use `nix run`, quit Ardia and add `--refresh`, for example `nix run --refresh github:ardia-browser/ardia`.
+If you use `nix run`, quit Ardia and add `--refresh`, for example `nix run --refresh "github:ardia-browser/ardia?dir=packaging/nix"`.
 
 The flake can trail a new release by a short time, so an update notification may arrive before `nix flake update` picks it up. To switch channels, change `.default` or `.nightly` in your configuration and set **Settings › General › Updates › Update channel** in Ardia to match.
 

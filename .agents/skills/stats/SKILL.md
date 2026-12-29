@@ -8,8 +8,8 @@ description: Ardia's numbers in one short report — users and installs, site tr
 The owner wants the numbers fast: one command, then the reply. Don't read other files first.
 
 ```sh
-node scripts/stats.mjs                      # last 24 h
-node scripts/stats.mjs --since "8:30pm IST" # or 6h, 2d, 1w, "21:00 UTC", "2026-10-14 15:00"
+node scripts/dev/stats.mjs                      # last 24 h
+node scripts/dev/stats.mjs --since "8:30pm IST" # or 6h, 2d, 1w, "21:00 UTC", "2026-10-14 15:00"
 ```
 
 It takes about a second and prints the finished report: users and installs (daily, weekly and monthly active
@@ -22,9 +22,9 @@ script already drew, so don't build a page. Without a window in the question, us
 
 Only go further when the report doesn't answer the question:
 - an error listed under **Errors** that isn't noise: find the cause and fix it (AGENTS.md);
-- a number the report doesn't have: `node scripts/telemetry-sql.mjs "<query>; <query>"` (all in one call),
+- a number the report doesn't have: `node scripts/dev/telemetry-sql.mjs "<query>; <query>"` (all in one call),
   with the queries in [queries.md](queries.md) and the event meanings in `apps/site/growth.md` ("Telemetry");
-- installs per version and per day: `node scripts/update-checks.mjs`;
+- installs per version and per day: `node tools/checks/update-checks.mjs`;
 - DAU/WAU/MAU trends or splits by version, channel, macOS or chip: the `daily_active` queries in
   [queries.md](queries.md). WAU and MAU are calendar week (ISO, Monday) and calendar month, in UTC, not rolling.
 

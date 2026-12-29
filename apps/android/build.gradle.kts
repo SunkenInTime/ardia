@@ -13,6 +13,11 @@ tasks.register<Sync>("stageRobolectricImages") {
     into(layout.buildDirectory.dir("robolectric"))
 }
 
+tasks.register<Sync>("stageChromiumAsm") {
+    from(configurations.detachedConfiguration(dependencies.create("org.ow2.asm:asm-commons:9.10.1")))
+    into(layout.buildDirectory.dir("chromium-asm"))
+}
+
 providers.gradleProperty("ardiaBuildRoot").orNull?.let { root ->
     allprojects {
         layout.buildDirectory.set(file("$root/${path.trimStart(':').ifEmpty { "root" }.replace(':', '-')}"))

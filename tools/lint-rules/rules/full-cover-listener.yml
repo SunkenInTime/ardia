@@ -10,7 +10,7 @@ ignores:
   - crates/**/test_support.rs
   - crates/**/src/bin/**
   - third_party/**
-  - crates/ardia-ui/src/window/frozen_page.rs
+  - crates/ui/src/window/frozen_page.rs
 rule:
   all:
     - matches: chain-top

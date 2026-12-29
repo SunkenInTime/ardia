@@ -1,12 +1,12 @@
 id: storage-no-panic
 language: rust
 severity: error
-message: "ardia-storage must not panic: a panic on the storage writer thread drops every pending session delta"
+message: "storage must not panic: a panic on the storage writer thread drops every pending session delta"
 note: "Return a StorageError or handle the None instead of unwrap, expect, panic!, unreachable!, todo! or unimplemented!."
 files:
-  - crates/ardia-storage/src/**/*.rs
+  - crates/storage/src/**/*.rs
 ignores:
-  - crates/ardia-storage/src/proofs.rs
+  - crates/storage/src/proofs.rs
 rule:
   all:
     - any:

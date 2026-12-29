@@ -7,7 +7,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val phoneNative = projectDir.resolve("../../../packages/phone")
+val phoneNative = projectDir.resolve("../../../mobile/shared")
 val phoneMain = phoneNative.resolve("android/src/main")
 val phoneScriptlets = phoneNative.resolve("ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets")
 

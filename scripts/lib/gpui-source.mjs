@@ -15,16 +15,36 @@ export const read = (path) => {
 };
 export const matches = (text, pattern) => [...text.matchAll(pattern)].map((match) => match[1]);
 export const quoted = (text) => matches(text, /"([^"\n]+)"/g);
-const withoutCommentsCache = new Map();
-export const withoutComments = (text) => {
-  let clean = withoutCommentsCache.get(text);
+const nestedComments = new Map();
+const flatComments = new Map();
+export const withoutComments = (text, path = "") => {
+  const nested = !path || /\.(?:rs|swift)$/.test(path);
+  const cache = nested ? nestedComments : flatComments;
+  let clean = cache.get(text);
   if (clean === undefined) {
-    clean = text.replace(/\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-      (token) => token.startsWith("/") ? token.replace(/[^\n]/g, " ") : token);
-    withoutCommentsCache.set(text, clean);
+    const tokens = nested
+      ? /\bb?r(#*)"[\s\S]*?"\1|"(?:\\[\s\S]|[^"\\])*"|'(?:\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.)|[^'\\\n])'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/gu
+      : /"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|\/\/[^\n]*|\/\*/g;
+    const edges = nested ? /\/\*|\*\//g : /\*\//g;
+    clean = "";
+    let from = 0;
+    for (let token; (token = tokens.exec(text));) {
+      if (!token[0].startsWith("/")) continue;
+      if (token[0] === "/*") {
+        edges.lastIndex = tokens.lastIndex;
+        let depth = 1;
+        for (let edge; depth && (edge = edges.exec(text));) depth += edge[0] === "/*" ? 1 : -1;
+        tokens.lastIndex = depth ? text.length : edges.lastIndex;
+      }
+      clean += text.slice(from, token.index) + text.slice(token.index, tokens.lastIndex).replace(/[^\n]/g, " ");
+      from = tokens.lastIndex;
+    }
+    clean += text.slice(from);
+    cache.set(text, clean);
   }
   return clean;
 };
+export const readCode = (path) => withoutComments(read(path), path);
 export function files(dir, filter) {
   return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const path = `${dir}/${entry.name}`;
@@ -46,12 +66,12 @@ export const rust = (dir) => {
   }
   return list;
 };
-export const sync = "crates/ardia-sync/src";
-export const app = "crates/ardia-app/src";
-export const webkit = "crates/ardia-webkit/src";
-export const counted = "crates/ardia-telemetry/src/counted.rs";
-export const ui = "crates/ardia-ui/src";
-export const state = "crates/ardia-state/src";
+export const sync = "crates/sync/src";
+export const app = "crates/app/src";
+export const webkit = "crates/webkit/src";
+export const counted = "crates/telemetry/src/counted.rs";
+export const ui = "crates/ui/src";
+export const state = "crates/state/src";
 export const testModule = /^[ \t]*#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod \w+\s*\{/gm;
 const productionCache = new Map();
 export const production = (text) => {
@@ -77,8 +97,8 @@ export const production = (text) => {
   return result;
 };
 export const wallClock = /\bInstant\s*::\s*now\b|\.elapsed\s*\(\s*\)|\bSystemTime\s*::\s*now\b|\bthread\s*::\s*sleep\s*\(/;
-export const engine = "crates/ardia-engine/src";
-export const telemetry = "crates/ardia-telemetry/src";
+export const engine = "crates/engine/src";
+export const telemetry = "crates/telemetry/src";
 export function attributesBefore(text) {
   const attributes = [];
   let rest = text.trimEnd();

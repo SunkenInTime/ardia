@@ -1,0 +1,38 @@
+id: parked-total-in-test
+language: rust
+severity: error
+message: "poll_parked() also counts the app's own start-up work, which can end on its thread at any moment"
+note: "Take `let parked = app.parked_from_here();` before the work under test and compare parked.waiting(), which counts only what started since (#18771). A loop that waits for `poll_parked() == 0` is fine. The two ignored files wait for a steady count in a helper; use a helper, not a new loop."
+files:
+  - crates/app/src/**/*.rs
+  - crates/app/tests/**/*.rs
+ignores:
+  - crates/app/src/race_lab/mod.rs
+  - crates/app/tests/integration/chaos_support/mod.rs
+rule:
+  any:
+    - kind: macro_invocation
+      all:
+        - has:
+            field: macro
+            regex: (^|::)(debug_)?assert(_eq|_ne)?$
+        - regex: \bpoll_parked\s*\(\s*\)\s*[^;\s]
+        - not:
+            regex: ^assert!\(\s*poll_until\(\s*\|\|\s*(\w+(\(\))?\.)+poll_parked\(\)\s*==\s*0\s*\)\s*(,\s*"([^"\\]|\\.)*"\s*)?,?\s*\)$
+    - kind: let_declaration
+      has:
+        field: value
+        pattern: $APP.poll_parked()
+    - kind: binary_expression
+      all:
+        - any:
+            - has:
+                field: left
+                pattern: $APP.poll_parked()
+            - has:
+                field: right
+                pattern: $APP.poll_parked()
+        - not:
+            has:
+              kind: integer_literal
+              regex: ^0$

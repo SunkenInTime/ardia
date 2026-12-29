@@ -1,0 +1,8 @@
+id: random-device-file
+valid:
+  - "fn id() -> Option<String> { crate::random::hex::<16>() }"
+  - "fn null() { let _ = std::fs::File::open(\"/dev/null\"); }"
+invalid:
+  - "fn id(b: &mut [u8]) { std::fs::File::open(\"/dev/urandom\").unwrap().read_exact(b).unwrap(); }"
+  - "fn id(b: &mut [u8]) { std::fs::read(r\"/dev/random\").unwrap(); }"
+  - "fn id() { unsafe { libc::open(c\"/dev/urandom\".as_ptr(), 0) }; }"

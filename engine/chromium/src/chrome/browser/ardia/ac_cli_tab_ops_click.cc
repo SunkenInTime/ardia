@@ -251,7 +251,7 @@ void TabOp::Rechecked(int hit) {
       hit < 0 || (target_ >= 0 ? BlockerOf(*model_, hit, target_) >= 0
                                : !same_hit || modal_blocks);
   if (!moved && !HitFrameRefused(web_contents(), *model_, hit)) {
-    return Press("mousePressed");
+    return PressFirst(hit);
   }
   ++CliCounts().clicks_blocked;
   RefStore::CreateForWebContents(web_contents());
@@ -325,15 +325,13 @@ void TabOp::Pressed(std::string type, CdpResult result) {
     return Press("mouseReleased");
   }
   if (presses_ < args_.click_count) {
-    const bool frame_gone =
-        !first_hit_frame_.empty() &&
-        !FrameWithToken(web_contents(), first_hit_frame_);
-    if (frame_gone || CliAnyFrameRefused(web_contents())) {
-      return StopRepeat();
+    if (FirstFrameLeft() || CliAnyFrameRefused(web_contents())) {
+      return StopRepeat(true);
     }
+    repeating_ = true;
     hits_.ForgetScroll();
-    return HitAt(point_, -1, base::BindOnce(&TabOp::RepeatChecked,
-                                            weak_factory_.GetWeakPtr()));
+    return HitAt(point_, -1,
+                 base::BindOnce(&TabOp::RepeatHit, weak_factory_.GetWeakPtr()));
   }
   result_.Set("clicked", true);
   Finish(std::move(result_));
@@ -417,32 +415,92 @@ void TabOp::QuickRechecked() {
   if (same_hit && BlockerOf(*model_, hit, target_) < 0 &&
       !HitFrameRefused(web_contents(), *model_, hit)) {
     ++CliCounts().quick_rechecks;
-    return Press("mousePressed");
+    return PressFirst(hit);
   }
   ++CliCounts().quick_recheck_fallbacks;
   rechecking_ = true;
   TakeTree();
 }
 
+TabOp::Node TabOp::ControlAt(int item) const {
+  while (item >= 0 && !model_->items[item].interactive) {
+    item = model_->items[item].parent;
+  }
+  return NodeOf(item);
+}
+
+TabOp::Node TabOp::NodeOf(int item) const {
+  if (item < 0) {
+    return {};
+  }
+  const AxItem& at = model_->items[item];
+  return {model_->frames[at.frame].token, at.dom};
+}
+
+void TabOp::PressFirst(int hit) {
+  first_hit_frame_ = NodeOf(hit).first;
+  first_hit_dom_ = NodeOf(hit).second;
+  first_control_ = ControlAt(hit);
+  Press("mousePressed");
+}
+
+void TabOp::RepeatHit(int hit) {
+  if (args_.force || NodeOf(hit) == Node(first_hit_frame_, first_hit_dom_)) {
+    return PressAgain(hit);
+  }
+  TakeTree();
+}
+
+void TabOp::RepeatRead() {
+  if (target_ >= 0) {
+    const int frame = model_->FrameWithToken(recheck_frame_);
+    target_ = frame >= 0 ? model_->Find(frame, recheck_dom_) : -1;
+    if (target_ < 0) {
+      return StopRepeat();
+    }
+  }
+  hits_.HitAt(point_, target_,
+              base::BindOnce(&TabOp::RepeatChecked, weak_factory_.GetWeakPtr()),
+              !model_->items_truncated);
+}
+
 void TabOp::RepeatChecked(int hit) {
-  const bool other_frame =
-      hit < 0 ||
-      model_->frames[model_->items[hit].frame].token != first_hit_frame_;
-  const bool frame_gone = !first_hit_frame_.empty() &&
-                          !FrameWithToken(web_contents(), first_hit_frame_);
-  if (HitFrameRefused(web_contents(), *model_, hit) ||
-      (!args_.force && other_frame) || frame_gone) {
+  if (hit < 0 || NodeOf(hit).first != first_hit_frame_ ||
+      BlockerOf(*model_, hit, target_) >= 0 ||
+      ControlAt(hit) != first_control_) {
     return StopRepeat();
+  }
+  if (target_ < 0 && first_control_ == Node()) {
+    const int first = model_->Find(model_->items[hit].frame, first_hit_dom_);
+    if (first < 0 || (!model_->IsAncestor(hit, first) &&
+                      !model_->IsAncestor(first, hit))) {
+      return StopRepeat();
+    }
+  }
+  PressAgain(hit);
+}
+
+void TabOp::PressAgain(int hit) {
+  repeating_ = false;
+  if (HitFrameRefused(web_contents(), *model_, hit) || FirstFrameLeft()) {
+    return StopRepeat(true);
   }
   Press("mousePressed");
 }
 
-void TabOp::StopRepeat() {
+bool TabOp::FirstFrameLeft() {
+  return first_document_left_ ||
+         (!first_hit_frame_.empty() &&
+          !FrameWithToken(web_contents(), first_hit_frame_));
+}
+
+void TabOp::StopRepeat(bool refused) {
   ++CliCounts().clicks_blocked;
-  Fail(base::StringPrintf(
-      "stopped after %d of %d clicks: the clicked frame went away or can't "
-      "be used",
-      presses_, args_.click_count));
+  const char* why = refused || FirstFrameLeft()
+                        ? "the clicked frame went away or can't be used"
+                        : "something else is at that point now";
+  Fail(base::StringPrintf("stopped after %d of %d clicks: %s", presses_,
+                          args_.click_count, why));
 }
 
 }

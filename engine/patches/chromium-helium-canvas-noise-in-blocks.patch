@@ -31,7 +31,7 @@ Why every shortcut gives the same bytes:
 
 GetSharedRgbNoise repeats Helium's FNV step on 16 bits and kFnvPrimeLowBits is the low half of kFnvPrime in
 helium_noise_hash.cc. If Helium changes HeliumNoiseHash, this has to change with it.
-scripts/engine/tests/test_canvas_noise_limits.py compares this path with the old loop, byte for byte.
+engine/scripts/tests/test_canvas_noise_limits.py compares this path with the old loop, byte for byte.
 
 --- a/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
 +++ b/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc

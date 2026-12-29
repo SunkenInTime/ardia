@@ -261,7 +261,7 @@ test("signing by comment records the signature, flips the comment and re-runs th
   assert.deepEqual(github.named("actions.listWorkflowRuns")[0].params, {
     owner: "ardia-browser",
     repo: "ardia",
-    workflow_id: "cla.yml",
+    workflow_id: "pr-gate.yml",
     event: "pull_request_target",
     head_sha: "head1",
     branch: "feature",
@@ -399,7 +399,7 @@ test("a merged pull request is locked; a closed one is left alone; neither reads
 });
 
 test("the workflow runs the default branch's script with no pull request code and no credentials on disk", () => {
-  const text = fs.readFileSync(path.join(__dirname, "..", "workflows", "cla.yml"), "utf8");
+  const text = fs.readFileSync(path.join(__dirname, "..", "workflows", "pr-gate.yml"), "utf8").split("\n  cla:\n")[1].split("\n  stale:")[0];
   assert.ok(!/contributor-assistant/.test(text));
   assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(text, /persist-credentials: false/);

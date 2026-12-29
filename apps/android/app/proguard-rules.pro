@@ -29,3 +29,8 @@
 -keep class * extends androidx.room.RoomDatabase { <init>(); }
 -keep class * extends androidx.work.InputMerger { <init>(); }
 -keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
