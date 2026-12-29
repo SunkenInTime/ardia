@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.view.View
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.ardia.browser.ImageTrim
 import com.ardia.browser.Page
@@ -24,7 +25,8 @@ import java.util.concurrent.atomic.AtomicLong
 class TabPictures(context: Context) {
     private val shelf = PictureShelf(File(context.filesDir, "pictures").apply { mkdirs() })
     private val memory = object : LruCache<String, ImageBitmap>(MEMORY_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * BYTES_PER_PIXEL
+        override fun sizeOf(key: String, value: ImageBitmap) =
+            value.asAndroidBitmap().allocationByteCount.coerceAtLeast(1)
     }
     private val images = ImageTrim(memory::evictAll)
     internal val imageGeneration: Long get() = images.generation

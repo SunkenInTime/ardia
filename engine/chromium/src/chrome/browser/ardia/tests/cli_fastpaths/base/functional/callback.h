@@ -189,6 +189,7 @@ class ScopedClosureRunner {
     return *this;
   }
   ~ScopedClosureRunner() { RunAndReset(); }
+  explicit operator bool() const { return static_cast<bool>(closure_); }
   void RunAndReset() {
     if (closure_) std::move(closure_).Run();
   }
@@ -220,6 +221,11 @@ std::pair<OnceCallback<R(Args...)>, OnceCallback<R(Args...)>> SplitOnceCallback(
 struct DoNothing {
   operator OnceClosure() const { return OnceClosure([] {}); }
 };
+
+template <typename... Args>
+OnceClosure DoNothingWithBoundArgs(Args&&... args) {
+  return OnceClosure([held = std::make_tuple(std::forward<Args>(args)...)] {});
+}
 
 template <typename Sig>
 struct DoNothingAsImpl;

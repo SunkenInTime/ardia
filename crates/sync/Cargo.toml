@@ -1,0 +1,62 @@
+[package]
+name = "sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+platform.workspace = true
+fs.workspace = true
+sync-protocol.workspace = true
+theme.workspace = true
+state.workspace = true
+engine.workspace = true
+telemetry.workspace = true
+profile.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+jiff = { version = "1", default-features = false, features = ["std"] }
+uuid.workspace = true
+url.workspace = true
+base64 = { workspace = true, features = ["std"] }
+reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }
+sha2.workspace = true
+zeroize = "1"
+md-5 = "0.10"
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+security-framework = "3"
+block2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL", "NSValue"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }
+windows-core = "0.62"
+windows-future = "0.3"
+windows-registry = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+test-hooks = []
+
+[dev-dependencies]
+mobile-sync = { path = "../mobile-sync" }
+fs = { workspace = true, features = ["test-hooks"] }
+state = { workspace = true, features = ["test-hooks"] }
+telemetry = { workspace = true, features = ["test-hooks"] }
+rayon = "1.12"
+stateright = "0.31"
+tempfile = "3"
+
+[lints]
+workspace = true

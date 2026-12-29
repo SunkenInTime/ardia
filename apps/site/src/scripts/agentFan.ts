@@ -59,8 +59,10 @@ function wake() {
   if (calm.matches) {
     cancelAnimationFrame(frame);
     frame = 0;
+    const open = fan.hasAttribute("data-open");
     for (const { el, raise, part, press } of tiles) {
       el.style.removeProperty("transform");
+      if (!open) delete el.dataset.front;
       for (const spring of [raise, part, press]) {
         spring.value = spring.goal;
         spring.speed = 0;

@@ -2,10 +2,11 @@ id: debug-print
 language: rust
 severity: error
 message: "println!/eprintln!/dbg! left in app code; use log::{debug,info,warn} so it reaches the log file"
-note: "Allowed on purpose: the ardia-shell-migration and ardia-plugins command-line mains, the ardia-hotpatch dev tool (a terminal program run by scripts/dev-hot), boot.rs (--help/--version output) and instance.rs (the second-launch message for the terminal) print for a person at a shell; ardia-webkit/src/native_audit.rs is compiled for tests only (cfg(test) in ardia-webkit/src/lib.rs). Tests, build scripts (cargo directives) and benches are not flagged."
+note: "Allowed on purpose: the shell-migration and ardia-plugins command-line mains, the ardia-hotpatch dev tool (a terminal program run by scripts/build/dev-hot), boot.rs (--help/--version output) and instance.rs (the second-launch message for the terminal) print for a person at a shell; webkit/src/native_audit.rs is compiled for tests only (cfg(test) in webkit/src/lib.rs). Tests, build scripts (cargo directives) and benches are not flagged."
 files:
   - crates/**/src/**/*.rs
 ignores:
+  - crates/shell-migration/src/main.rs
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
@@ -13,10 +14,10 @@ ignores:
   - crates/**/src/bin/**
   - third_party/**
   - crates/**/build.rs
-  - crates/ardia-app/src/boot.rs
-  - crates/ardia-app/src/instance/**
-  - crates/ardia-webkit/src/native_audit.rs
-  - crates/ardia-hotpatch/**
+  - crates/app/src/boot.rs
+  - crates/app/src/instance/**
+  - crates/webkit/src/native_audit.rs
+  - crates/hotpatch/**
 rule:
   all:
     - any:

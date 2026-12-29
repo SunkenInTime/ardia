@@ -4,7 +4,7 @@ severity: warning
 message: "generic button/link copy like 'Click here', 'Learn more', or 'Read more' loses context out of line"
 note: "Name the destination or action directly (for example 'Privacy settings' or 'More options')."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

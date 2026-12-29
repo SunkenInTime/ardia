@@ -85,7 +85,7 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
      "auction_result.h",
 --- /dev/null
 +++ b/content/browser/renderer_host/ardia_live_connection.cc
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,30 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -97,27 +97,28 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
 +
 +namespace content {
 +
-+bool ArdiaFrameHasLiveConnection(RenderFrameHost* render_frame_host) {
++bool ArdiaFrameHasLiveConnection(RenderFrameHost* render_frame_host,
++                                 ArdiaWebRTC webrtc) {
 +  using Feature = blink::scheduler::WebSchedulerTrackedFeature;
 +  const auto features =
 +      static_cast<RenderFrameHostImpl*>(render_frame_host)
 +          ->GetBackForwardCacheDisablingFeatures();
 +  for (Feature feature :
 +       {Feature::kWebSocket, Feature::kWebSocketSticky, Feature::kWebTransport,
-+        Feature::kWebTransportSticky, Feature::kWebRTC,
-+        Feature::kWebRTCSticky,
++        Feature::kWebTransportSticky,
 +        Feature::kOutstandingNetworkRequestDirectSocket}) {
 +    if (features.Has(feature)) {
 +      return true;
 +    }
 +  }
-+  return false;
++  return webrtc == ArdiaWebRTC::kInclude &&
++         (features.Has(Feature::kWebRTC) || features.Has(Feature::kWebRTCSticky));
 +}
 +
 +}
 --- /dev/null
 +++ b/content/public/browser/ardia_live_connection.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,22 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -131,8 +132,11 @@ diff --git a/components/performance_manager/freezing/freezing_policy.cc b/compon
 +
 +class RenderFrameHost;
 +
++enum class ArdiaWebRTC { kInclude, kExclude };
++
 +CONTENT_EXPORT bool ArdiaFrameHasLiveConnection(
-+    RenderFrameHost* render_frame_host);
++    RenderFrameHost* render_frame_host,
++    ArdiaWebRTC webrtc = ArdiaWebRTC::kInclude);
 +
 +}
 +

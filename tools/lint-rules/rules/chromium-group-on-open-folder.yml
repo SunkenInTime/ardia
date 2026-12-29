@@ -6,10 +6,10 @@ note: "Only the tab strip sync and the browser import set GroupPatch::chromium_g
 files:
   - crates/**/src/**/*.rs
 ignores:
-  - crates/ardia-app/src/chromium_groups.rs
-  - crates/ardia-app/src/import_run/session_tabs.rs
-  - crates/ardia-state/src/actions/action/group_patch.rs
-  - crates/ardia-state/src/actions/tab_mirror/dedupe/folder_copies.rs
+  - crates/app/src/chromium_groups.rs
+  - crates/app/src/import_run/session_tabs.rs
+  - crates/state/src/actions/action/group_patch.rs
+  - crates/state/src/actions/tab_mirror/dedupe/folder_copies.rs
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

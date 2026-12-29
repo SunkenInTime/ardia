@@ -4,11 +4,11 @@ severity: error
 message: "modifiers.platform is Cmd on macOS but the Windows key elsewhere, so this click or key does nothing on Windows and Linux (#6895)"
 note: "Use keybindings::primary_held or keybindings::primary_modifier_on: Cmd on macOS, Ctrl on Windows and Linux. Reading platform next to control in the same expression is fine."
 files:
-  - crates/ardia-ui/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
-  - crates/ardia-ui/src/keybindings.rs
-  - crates/ardia-ui/src/keybindings/**
-  - crates/ardia-ui/src/tests/**
+  - crates/ui/src/keybindings.rs
+  - crates/ui/src/keybindings/**
+  - crates/ui/src/tests/**
 rule:
   kind: field_expression
   regex: '(?:\bmodifiers(?:\(\))?|^m)\.platform$'

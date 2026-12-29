@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const WORLD = readFileSync(new URL("../crates/ardia-webkit/assets/webkit/world.js", import.meta.url), "utf8");
+const WORLD = readFileSync(new URL("../crates/webkit/assets/webkit/world.js", import.meta.url), "utf8");
 const START = '  let hovered = "";\n';
 const END = '\n  let sentIcons = "";';
 

@@ -10,14 +10,15 @@ fail() { echo "::error::$*"; exit 1; }
 [[ "$FROM_RUN" =~ ^[0-9]+$ ]] || fail "from_run must be a numeric workflow run ID, got '$FROM_RUN'"
 
 run_info=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN" \
-  --jq '[.path, .event, .status, .conclusion, .head_sha, .head_repository.full_name, .display_title] | map(. // "" | tostring) | join("\u001f")' 2>&1) \
+  --jq '[.path, .event, .status, .conclusion, .head_sha, .head_repository.full_name, .head_branch, .display_title] | map(. // "" | tostring) | join("\u001f")' 2>&1) \
   || fail "couldn't read source run $FROM_RUN: $run_info"
-IFS=$'\x1f' read -r run_path run_event run_status run_conclusion run_sha run_repo run_title <<<"$run_info"
+IFS=$'\x1f' read -r run_path run_event run_status run_conclusion run_sha run_repo run_branch run_title <<<"$run_info"
 [ "$run_path" = ".github/workflows/release.yml" ] || fail "source run $FROM_RUN is $run_path, not .github/workflows/release.yml"
 [ "$run_event" = workflow_dispatch ] || fail "source run $FROM_RUN started from $run_event, not workflow_dispatch"
 [ "$run_status" = completed ] && [ "$run_conclusion" = success ] || fail "source run $FROM_RUN ended $run_status/$run_conclusion, not completed/success"
 [ "$run_repo" = "$GITHUB_REPOSITORY" ] || fail "source run $FROM_RUN ran in $run_repo, not $GITHUB_REPOSITORY"
-[ "$run_title" = "macOS release dry run" ] || fail "source run $FROM_RUN is '$run_title', not a dry run"
+[ "$run_branch" = main ] || fail "source run $FROM_RUN did not run on main"
+[ "$run_title" = "Release $VERSION (dry run)" ] || fail "source run $FROM_RUN is '$run_title', not a dry run"
 [[ "$run_sha" =~ ^[0-9a-f]{40}$ ]] || fail "source run $FROM_RUN has no commit SHA: '$run_sha'"
 
 if [ "$run_sha" != "$GITHUB_SHA" ]; then
@@ -38,60 +39,17 @@ jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN/jobs?p
   || fail "couldn't list jobs of source run $FROM_RUN: $jobs"
 has_artifact() { grep -Fxq "$1" <<<"$artifacts"; }
 job_passed() { grep -Fxq "$1"$'\t'success <<<"$jobs"; }
-flag() { if has_artifact "$1"; then echo true; else echo false; fi; }
-for required in release release-zip release-dmg; do
+job_skipped() { grep -Fxq "$1"$'\t'skipped <<<"$jobs"; }
+for required in macos-arm64 macos-x64 linux-x64 linux-arm64 windows; do
   has_artifact "$required" || fail "source run $FROM_RUN lacks an unexpired $required artifact"
 done
-job_passed publish || fail "source run $FROM_RUN's publish job didn't pass, so its dry-run publish never checked the candidate"
-source_has_intel=false
-if has_artifact intel-release; then
-  job_passed intel-launch || fail "source run $FROM_RUN has an intel-release artifact, but its intel-launch job didn't pass"
-  source_has_intel=true
-fi
-
-source_has_linux=false
-source_has_linux_rpm=false
-source_has_linux_arm64=false
-source_has_linux_arm64_flatpak=false
-if [ "${LINUX_REQUESTED:-false}" = true ]; then
-  for required in linux linux-update; do
-    has_artifact "$required" || fail "linux=true was requested, but source run $FROM_RUN lacks an unexpired $required artifact"
-  done
-  job_passed linux-sign || fail "linux=true was requested, but source run $FROM_RUN's linux-sign job didn't pass"
-  source_has_linux=true
-  source_has_linux_rpm=$(flag linux-rpm)
-  source_has_linux_arm64=$(flag linux-arm64-signed)
-  if [ "$source_has_linux_arm64" = true ]; then
-    if job_passed linux-arm64-flatpak; then
-      has_artifact linux-arm64-flatpak || fail "source run $FROM_RUN's linux-arm64-flatpak job passed, but it lacks an unexpired linux-arm64-flatpak artifact"
-      source_has_linux_arm64_flatpak=true
-    else
-      source_has_linux_arm64_flatpak=$(flag linux-arm64-flatpak)
-    fi
+job_passed publish || fail "source run $FROM_RUN's publish job didn't pass"
+if ! job_passed perf-gate; then
+  if [ "${SKIP_PERF:-false}" = true ] && job_skipped perf-gate; then
+    echo "Performance gate waived on source run $FROM_RUN (skip_perf=true)"
+  else
+    fail "source run $FROM_RUN's perf-gate job didn't pass"
   fi
 fi
-source_has_windows=false
-if [ "${WINDOWS_REQUESTED:-false}" = true ]; then
-  for required in windows-release-x64 windows-release-arm64 windows-release-source windows-update; do
-    has_artifact "$required" || fail "windows=true was requested, but source run $FROM_RUN lacks an unexpired $required artifact"
-  done
-  job_passed windows-sign || fail "windows=true was requested, but source run $FROM_RUN's windows-sign job didn't pass"
-  source_has_windows=true
-fi
-
-{
-  echo "promoted=true"
-  echo "source_run_id=$FROM_RUN"
-  echo "tag_sha=$run_sha"
-  echo "source_has_symbols=$(flag release-symbols)"
-  echo "source_has_intel=$source_has_intel"
-  echo "source_has_intel_zip=$(flag intel-release-zip)"
-  echo "source_has_intel_dmg=$(flag intel-release-dmg)"
-  echo "source_has_intel_symbols=$(flag intel-release-symbols)"
-  echo "source_has_linux=$source_has_linux"
-  echo "source_has_linux_rpm=$source_has_linux_rpm"
-  echo "source_has_linux_arm64=$source_has_linux_arm64"
-  echo "source_has_linux_arm64_flatpak=$source_has_linux_arm64_flatpak"
-  echo "source_has_windows=$source_has_windows"
-} > "$out"
+echo "tag_sha=$run_sha" > "$out"
 echo "Promoting dry run $FROM_RUN, built from $run_sha as $VERSION"

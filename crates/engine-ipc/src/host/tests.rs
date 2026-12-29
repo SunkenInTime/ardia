@@ -1,0 +1,133 @@
+use std::io;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use telemetry::{consent_now, counts, test_client};
+
+use super::{Driver, EngineHost, HostConfig, Shared};
+use crate::client::{EngineClient, connect};
+use crate::process::EngineProcess;
+use crate::supervisor::SupervisorConfig;
+use crate::teardown::tests::{REFUSED, idle_engine, really_kill};
+use crate::teardown::{PATIENCE, Teardown, TeardownError};
+
+type Killed = Arc<Mutex<Vec<u32>>>;
+
+fn driver(max_consecutive_restarts: u32, refusals: usize) -> (Driver, EngineClient, Killed) {
+    let config = HostConfig {
+        supervisor: SupervisorConfig {
+            startup_timeout_ms: 0,
+            shutdown_grace_ms: 0,
+            backoff_base_ms: 0,
+            max_consecutive_restarts,
+            ..SupervisorConfig::default()
+        },
+        ..HostConfig::default()
+    };
+    let (client, side) = connect(1, 1);
+    let mut driver = Driver::new(idle_engine(), config, side);
+    let killed = Killed::default();
+    let kills = Arc::clone(&killed);
+    driver.kill_tree = Box::new(move |process: &mut EngineProcess, _| {
+        let asked = kills.lock().map_or(usize::MAX, |mut kills| {
+            kills.push(process.id());
+            kills.len()
+        });
+        if asked <= refusals {
+            return Err(REFUSED);
+        }
+        process.kill_tree_within(PATIENCE)
+    });
+    (driver, client, killed)
+}
+
+fn pids(killed: &Killed) -> Vec<u32> {
+    killed.lock().map(|pids| pids.clone()).unwrap_or_default()
+}
+
+fn failures_counted() -> Option<u64> {
+    counts::take(consent_now().as_ref())
+        .into_iter()
+        .find(|(field, _)| field == "engine_process_teardown_failures")
+        .and_then(|(_, count)| count.as_u64())
+}
+
+pub(crate) fn silent_engine_that_outlives_its_host() -> io::Result<(EngineHost, EngineClient)> {
+    let (driver, client, _killed) = driver(0, usize::MAX);
+    EngineHost::supervise(driver).map(|host| (host, client))
+}
+
+fn shut_down_at_once(refusals: usize) -> Teardown {
+    let (driver, _client, _killed) = driver(0, refusals);
+    driver.shared.stop.store(true, Ordering::Release);
+    let host = EngineHost::supervise(driver);
+    assert!(host.is_ok(), "{:?}", host.as_ref().err());
+    host.map(EngineHost::shutdown).unwrap_or_default()
+}
+
+#[test]
+fn a_released_host_preserves_an_unfinished_teardown() {
+    let (sender, hosts) = std::sync::mpsc::sync_channel(1);
+    let Ok((host, _client)) = silent_engine_that_outlives_its_host() else {
+        unreachable!("the supervisor starts")
+    };
+    assert!(sender.try_send(host).is_ok());
+    drop(sender);
+    let teardown = EngineHost::shutdown_when_released(hosts);
+    assert_eq!(teardown.outcome(), Err(REFUSED));
+    assert_eq!(teardown.wait_until_gone(really_kill(), || true), Ok(()));
+}
+
+#[test]
+fn shutdown_returns_a_failed_teardown_and_counts_it_once() {
+    let _telemetry = test_client::start_isolated(true);
+    let teardown = shut_down_at_once(usize::MAX);
+    assert_eq!(teardown.outcome(), Err(REFUSED));
+    assert_eq!(failures_counted(), Some(1));
+    assert_eq!(teardown.wait_until_gone(really_kill(), || true), Ok(()));
+}
+
+#[test]
+fn shutdown_returns_a_finished_teardown_and_counts_nothing() {
+    let _telemetry = test_client::start_isolated(true);
+    assert_eq!(shut_down_at_once(0).outcome(), Ok(()));
+    assert_eq!(failures_counted(), None);
+}
+
+#[test]
+fn an_engine_that_failed_on_its_own_still_reports_its_failed_teardown() {
+    let (driver, _client, killed) = driver(1, usize::MAX);
+    let shared = Arc::clone(&driver.shared);
+    let teardown = driver.run();
+    assert_eq!(teardown.outcome(), Err(REFUSED));
+    assert_eq!(shared.restarts.load(Ordering::Acquire), 2);
+    let pids = pids(&killed);
+    assert!(
+        pids.iter().all(|pid| Some(pid) == pids.first()),
+        "a second engine started beside the first: {pids:?}"
+    );
+}
+
+#[test]
+fn no_engine_starts_until_the_one_before_it_is_gone() {
+    let (driver, _client, killed) = driver(2, 2);
+    assert_eq!(driver.run().outcome(), Ok(()));
+    let pids = pids(&killed);
+    assert_eq!(pids.len(), 4, "{pids:?}");
+    assert!(pids.iter().take(3).all(|pid| Some(pid) == pids.first()));
+}
+
+#[test]
+fn a_panicked_supervisor_is_not_a_finished_teardown() {
+    let host = EngineHost {
+        shared: Arc::new(Shared::default()),
+        driver: Some(thread::spawn(|| -> Teardown {
+            std::panic::resume_unwind(Box::new(()))
+        })),
+    };
+    assert_eq!(
+        host.shutdown().outcome(),
+        Err(TeardownError::SupervisorPanicked)
+    );
+}

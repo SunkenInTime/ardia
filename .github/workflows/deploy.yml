@@ -2,34 +2,40 @@ name: Deploy
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
-      - "infra/site/**"
-      - "apps/site/**"
-      - "packages/*/src/**"
-      - "packages/*/package.json"
-      - "apps/site/src/content/release-notes/**"
-      - "assets/brand/ardia/source/mark.png"
-      - "engine/patches/build/ardia-icons/**"
-      - "crates/ardia-app/resources/AppIcon.appiconset/**"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - "patches/**"
-      - "infra/docs/**"
-      - "apps/docs/**"
-      - "infra/dashboard/**"
-      - "apps/dashboard/**"
-      - "packages/core/src/anonymousIdentity.ts"
-      - "infra/telemetry/hexclave.deploy.ts"
-      - "infra/telemetry/clickhouse/**"
-      - "infra/telemetry/collector/**"
-      - ".github/workflows/deploy.yml"
+      - infra/site/**
+      - apps/site/**
+      - apps/site/src/content/release-notes/**
+      - tools/brand/ardia/source/mark.png
+      - engine/patches/build/ardia-icons/**
+      - crates/app/resources/AppIcon.appiconset/**
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - patches/**
+      - spec/data/**
+      - infra/docs/**
+      - apps/docs/**
+      - infra/dashboard/**
+      - apps/dashboard/**
+      - apps/site/src/data/telemetry.ts
+      - infra/telemetry/hexclave.deploy.ts
+      - infra/telemetry/clickhouse/**
+      - infra/telemetry/collector/**
+      - apps/bot/**
+      - infra/bot/**
   workflow_dispatch:
     inputs:
       service:
         description: Deploy this one now, changed or not
         type: choice
-        options: [site, docs, dashboard, telemetry]
+        options:
+          - site
+          - docs
+          - dashboard
+          - telemetry
+          - bot
 
 permissions:
   contents: read
@@ -47,6 +53,7 @@ jobs:
       telemetry-group: ${{ steps.filter.outputs.telemetry-group == 'true' || inputs.service == 'telemetry' }}
       clickhouse: ${{ steps.filter.outputs.clickhouse }}
       collector: ${{ steps.filter.outputs.collector }}
+      bot: ${{ steps.filter.outputs.bot == 'true' || inputs.service == 'bot' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: github.event_name == 'push'
@@ -59,46 +66,39 @@ jobs:
         with:
           filters: |
             site:
-              - "infra/site/**"
-              - "apps/site/**"
-              - "packages/*/src/**"
-              - "packages/*/package.json"
-              - "apps/site/src/content/release-notes/**"
-              - "assets/brand/ardia/source/mark.png"
-              - "engine/patches/build/ardia-icons/**"
-              - "crates/ardia-app/resources/AppIcon.appiconset/**"
-              - "pnpm-lock.yaml"
-              - "pnpm-workspace.yaml"
-              - "patches/**"
+            - infra/site/**
+            - apps/site/**
+            - apps/site/src/content/release-notes/**
+            - tools/brand/ardia/source/mark.png
+            - engine/patches/build/ardia-icons/**
+            - crates/app/resources/AppIcon.appiconset/**
+            - pnpm-lock.yaml
+            - pnpm-workspace.yaml
+            - patches/**
+            - spec/data/**
             docs:
-              - "infra/docs/**"
-              - "apps/docs/**"
+            - infra/docs/**
+            - apps/docs/**
             dashboard:
-              - "infra/dashboard/**"
-              - "apps/dashboard/**"
-              - "apps/site/src/data/telemetry.ts"
-              - "packages/core/src/anonymousIdentity.ts"
+            - infra/dashboard/**
+            - apps/dashboard/**
+            - apps/site/src/data/telemetry.ts
+            - spec/data/**
             telemetry-group:
-              - "infra/telemetry/hexclave.deploy.ts"
+            - infra/telemetry/hexclave.deploy.ts
             clickhouse:
-              - "infra/telemetry/clickhouse/**"
+            - infra/telemetry/clickhouse/**
             collector:
-              - "infra/telemetry/collector/**"
-
-  site:
-    needs: [changes, docs]
-    if: ${{ !cancelled() && needs.changes.outputs.site == 'true' && (needs.docs.result == 'success' || needs.docs.result == 'skipped') }}
-    concurrency:
-      group: deploy-site
-      cancel-in-progress: false
-    uses: ./.github/workflows/deploy-site.yml
-    secrets:
-      HEXCLAVE_SECRET_SERVER_KEY: ${{ secrets.HEXCLAVE_SECRET_SERVER_KEY }}
+            - infra/telemetry/collector/**
+            bot:
+            - apps/bot/**
+            - infra/bot/**
+    if: github.ref == 'refs/heads/main'
 
   docs:
     needs: changes
     if: needs.changes.outputs.docs == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     concurrency:
       group: deploy-docs
@@ -113,18 +113,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - id: hexclave-deps
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
-      - if: steps.hexclave-deps.outputs.cache-hit != 'true'
-        run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ github.event_name == 'push' && steps.hexclave-deps.outputs.cache-hit != 'true' }}
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
+      - run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
       - run: infra/docs/deploy.sh build
       - run: infra/docs/deploy.sh deploy
         env:
@@ -133,7 +122,7 @@ jobs:
   dashboard:
     needs: changes
     if: needs.changes.outputs.dashboard == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     concurrency:
       group: deploy-dashboard
@@ -142,26 +131,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            infra
-            apps/dashboard
-            apps/site/src/data
-            packages/core/src
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - id: hexclave-deps
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
-      - if: steps.hexclave-deps.outputs.cache-hit != 'true'
-        run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ github.event_name == 'push' && steps.hexclave-deps.outputs.cache-hit != 'true' }}
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
+      - run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
       - run: infra/dashboard/deploy.sh build
       - run: infra/dashboard/deploy.sh deploy
         env:
@@ -183,18 +156,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - id: hexclave-deps
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
-      - if: steps.hexclave-deps.outputs.cache-hit != 'true'
-        run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ github.event_name == 'push' && steps.hexclave-deps.outputs.cache-hit != 'true' }}
-        with:
-          path: infra/hexclave-cli/node_modules
-          key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}
+      - run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
       - name: Deploy
         working-directory: infra/telemetry
         env:
@@ -211,3 +173,25 @@ jobs:
           fi
           [ "$CLICKHOUSE" != true ] || deploy --service-id ph-clickhouse
           [ "$COLLECTOR" != true ] || deploy --service-id otel-collector
+
+  site:
+    needs:
+      - changes
+      - docs
+    if: ${{ !cancelled() && needs.changes.outputs.site == 'true' && (needs.docs.result == 'success' || needs.docs.result == 'skipped') }}
+    concurrency:
+      group: deploy-site
+      cancel-in-progress: false
+    uses: ./.github/workflows/_deploy-site.yml
+    secrets:
+      HEXCLAVE_SECRET_SERVER_KEY: ${{ secrets.HEXCLAVE_SECRET_SERVER_KEY }}
+
+  bot:
+    needs: changes
+    if: needs.changes.outputs.bot == 'true'
+    concurrency:
+      group: deploy-bot
+      cancel-in-progress: false
+    uses: ./.github/workflows/_deploy-bot.yml
+    secrets:
+      HEXCLAVE_SECRET_SERVER_KEY: ${{ secrets.HEXCLAVE_SECRET_SERVER_KEY }}

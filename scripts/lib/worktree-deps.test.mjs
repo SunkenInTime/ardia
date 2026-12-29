@@ -681,7 +681,7 @@ test("concurrent setups on one new key build it once under the pod lock, and exc
   });
   fs.mkdirSync(path.join(dir, "home"));
   const env = { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}${path.delimiter}${process.env.PATH}`, AC_LOCK_ROOT: path.join(dir, "locks") };
-  const cli = path.join(here, "..", "agent", "worktree-setup");
+  const cli = path.join(here, "..", "dev", "agent", "worktree-setup");
   const runs = worktrees.map(
     (worktree) =>
       new Promise((resolve) => {
@@ -729,7 +729,7 @@ test("worktree-setup gives a linked worktree same-name pushes and drops a main u
   git(linked, "checkout", "-q", "-B", "feat/test", "origin/main");
   assert.equal(git(linked, "config", "--get", "branch.feat/test.merge"), "refs/heads/main");
 
-  const cli = path.join(here, "..", "agent", "worktree-setup");
+  const cli = path.join(here, "..", "dev", "agent", "worktree-setup");
   const run = spawnSync(cli, [linked, "--cache", path.join(dir, "cache")], { encoding: "utf8", env });
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.match(run.stdout, /feat\/test tracked origin\/main, so a bare git push would land on main; unset its upstream/);
@@ -1034,13 +1034,13 @@ test("CR22: the pnpm guard is in place before the first dependency link appears"
   assert.equal(guarded, true);
 });
 
-test("CR23: --build-cache refuses to run outside scripts/agent/locked pod", () => {
+test("CR23: --build-cache refuses to run outside scripts/dev/agent/locked pod", () => {
   const worktree = makeWorktree();
   const env = { ...process.env, HOME: fresh("home") };
   delete env.AC_LOCKED_HELD;
   const run = spawnSync(process.execPath, [path.join(here, "worktree-deps.mjs"), "--build-cache", worktree, "--cache", fresh("cache")], { encoding: "utf8", env });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /--build-cache runs only under scripts\/agent\/locked pod/);
+  assert.match(run.stderr, /--build-cache runs only under scripts\/dev\/agent\/locked pod/);
 });
 
 test("CR24/CR25: workspace forms setup can't read fail loudly instead of matching nothing", () => {

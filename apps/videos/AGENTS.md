@@ -6,7 +6,7 @@ Read `apps/videos/DESIGN.md` before creating or editing any composition.
 
 1. **Zero eyebrows, kickers, pre-heads, or overlines.** Never place uppercase metadata, step counters, version chips, or category labels above a headline.
 2. **Use the design system tokens.** Import colors, typography, radii, shadows, and motion helpers from `src/design/`. Never hardcode ad-hoc fonts, old Archivo/Newsreader styles, or bright neon borders.
-3. **Keep recordings real.** Capture footage from real Ardia builds using `scripts/fixes/gpui-run.mjs` (or `scripts/demo-rec.swift`). Never fabricate UI mockups for browser behavior.
+3. **Keep recordings real.** Capture footage from real Ardia builds using `scripts/fixes/desktop-run.mjs` (or `scripts/demo-rec.swift`). Never fabricate UI mockups for browser behavior.
 4. **No comments in code.** Follow the root `AGENTS.md` zero-comments rule across all `.ts`, `.tsx`, `.mjs`, `.py`, `.sh`, and `.swift` files.
 5. **Inspect rendered frames.** Always run `pnpm -C apps/videos typecheck` and inspect rendered stills of intro, mid-action, and outro frames before delivering a video.
 

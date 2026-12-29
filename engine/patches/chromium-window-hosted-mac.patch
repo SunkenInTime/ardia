@@ -5,7 +5,7 @@
  @property(assign, nonatomic) BOOL deferInputContextActivation;
  
 +// Ardia: a view the embedder added as a subview of this one to show its
-+// own UI over the widget's views (ArdiaCore's windows, engine/ardiacore). Hit
++// own UI over the widget's views (ArdiaCore's windows, engine/core). Hit
 +// testing and accessibility ask it first, so
 +// the points it covers reach its views and assistive technologies see its
 +// tree rather than the widget's views underneath.

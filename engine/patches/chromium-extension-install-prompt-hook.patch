@@ -12,7 +12,7 @@
  #include "ui/gfx/image/image_skia.h"
  #include "ui/gfx/image/image_skia_rep.h"
  
-+// Ardia: ArdiaCore (engine/ardiacore) may ask with its own install prompt.
++// Ardia: ArdiaCore (engine/core) may ask with its own install prompt.
 +bool (*g_ardia_extension_install_prompt)(
 +    Profile* profile,
 +    content::WebContents* parent,
