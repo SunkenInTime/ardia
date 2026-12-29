@@ -1932,10 +1932,21 @@ impl AppCoordinator {
             return;
         }
         let state = self.shown_state();
-        let profile = primary_browser_window(&state)
-            .and_then(|window| state.window(window.as_str()).map(|w| w.profile_id.clone()))
-            .filter(|profile| !profile.is_incognito());
-        if let Some(profile) = profile {
+        let open = primary_browser_window(&state)
+            .and_then(|window| state.window(window.as_str()))
+            .map(|window| &window.profile_id);
+        let closed = state
+            .closed
+            .windows
+            .last()
+            .filter(|closed| closed.last_window)
+            .and_then(|closed| closed.window.profile_id.as_ref())
+            .filter(|profile| state.profiles.contains_key(*profile));
+        let profile = open
+            .or(closed)
+            .cloned()
+            .unwrap_or_else(|| state.new_window_profile());
+        if !profile.is_incognito() {
             self.resolve_profile(&profile);
         }
     }

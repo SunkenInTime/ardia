@@ -2133,32 +2133,44 @@ mod tests {
         use engine::mock::MockCall;
         use engine::{BrowserEngine, MockBrowserEngine};
 
-        let engine = Arc::new(MockBrowserEngine::started());
-        let store = Arc::new(crate::test_fixtures::fresh_store(
-            state::ids::IdGen::with_launch("early-blocker"),
-        ));
-        let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
-        app.set_content_blocker_extension(Some("blocker-fixture".into()));
-        app.dispatch_action(state::Action::OpenWindow {
-            kind: state::windows::WindowKind::Main,
-            profile: None,
-            url: Some("https://first.example/".into()),
-            frame: None,
-        })
-        .unwrap();
-        app.start_blocker_before_windows();
-        assert!(!app.is_started());
-        assert!(app.bridge.lock().gpui_requested.is_empty());
-        let default = engine.default_profile().unwrap();
-        assert!(
-            engine.calls().iter().any(|call| matches!(
-                call,
-                MockCall::Profile(id, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. })
-                    if *id == default
-            )),
-            "the blocker waits for the window: {:?}",
-            engine.calls()
-        );
+        for launch in ["window left open", "last window closed", "no window yet"] {
+            let engine = Arc::new(MockBrowserEngine::started());
+            let store = Arc::new(crate::test_fixtures::fresh_store(
+                state::ids::IdGen::with_launch("early-blocker"),
+            ));
+            let app =
+                AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+            app.set_content_blocker_extension(Some("blocker-fixture".into()));
+            if launch != "no window yet" {
+                let window = app
+                    .dispatch_action(state::Action::OpenWindow {
+                        kind: state::windows::WindowKind::Main,
+                        profile: None,
+                        url: Some("https://first.example/".into()),
+                        frame: None,
+                    })
+                    .unwrap()
+                    .window
+                    .unwrap();
+                if launch == "last window closed" {
+                    app.dispatch_quietly(state::Action::CloseWindow { window });
+                    assert!(crate::last_window::closed_window_waits(&app.shown_state()));
+                }
+            }
+            app.start_blocker_before_windows();
+            assert!(!app.is_started());
+            assert!(app.bridge.lock().gpui_requested.is_empty());
+            let default = engine.default_profile().unwrap();
+            assert!(
+                engine.calls().iter().any(|call| matches!(
+                    call,
+                    MockCall::Profile(id, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. })
+                        if *id == default
+                )),
+                "{launch}: the blocker waits for the window: {:?}",
+                engine.calls()
+            );
+        }
     }
 
     #[test]
