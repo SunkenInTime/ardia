@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/mouse_gestures/windows.rs",
+  "stubs": {
+    "install": "desktop-only:the-windows-pointer-hook-brings-the-events"
+  }
+}

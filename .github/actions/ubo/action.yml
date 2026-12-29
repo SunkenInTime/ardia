@@ -15,11 +15,11 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.out_dir }}
-        key: ${{ runner.os == 'Windows' && 'gpui-ubo-win-v2-' || 'gpui-ubo-v2-' }}${{ hashFiles('crates/ardia-app/resources/ubo.sh', 'scripts/ubo/seed.mjs') }}
+        key: ${{ runner.os == 'Windows' && 'desktop-ubo-win-v2-' || 'desktop-ubo-v2-' }}${{ hashFiles('crates/app/resources/ubo.sh', 'scripts/build/ubo/seed.mjs') }}
     - name: Prepare uBlock Origin
       shell: bash
       env:
         UBO_VENDOR_DIR: ${{ inputs.out_dir }}
         UBO_LOCKED: "1"
         PYTHONUTF8: "1"
-      run: bash crates/ardia-app/resources/ubo.sh
+      run: bash crates/app/resources/ubo.sh

@@ -34,7 +34,7 @@ const CONTROL_ROUNDS = 2;
 const SHARING_OFF = { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 };
 const LIMIT_LINE = "content scripts still not ready";
 const LET_GO_LINE = "profile gone";
-const PLUGINS = fileURLToPath(new URL("../../apps/browser/official-plugins.json", import.meta.url));
+const PLUGINS = fileURLToPath(new URL("../../spec/data/official-plugins.json", import.meta.url));
 const COMMAND_ARTIFACT = "macos-arm64-standalone";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));

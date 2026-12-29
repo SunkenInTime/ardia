@@ -2,7 +2,7 @@ id: padded-resizing-box
 language: rust
 severity: error
 message: "Vertical padding on a box whose height is computed can hold it taller than that height: a list that shrinks to 0pt stays as tall as its padding."
-note: "Fit the padding into the height with ardia_theme::fit::fit_inset(height, padding, edges), or leave the box out while its height is 0."
+note: "Fit the padding into the height with theme::fit::fit_inset(height, padding, edges), or leave the box out while its height is 0."
 ignores:
   - third_party/**
   - crates/**/tests/**

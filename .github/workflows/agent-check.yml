@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       sha:
-        description: The commit to run on, pushed under agent-check/<nonce> by scripts/agent/run
+        description: The commit to run on, pushed under agent-check/<nonce> by scripts/dev/agent/run
         required: true
         type: string
       nonce:
@@ -20,18 +20,27 @@ on:
         description: A repository-relative path packed and returned as the agent-check-<nonce> artifact
         required: false
         type: string
-        default: ""
+        default: ''
       runner:
         description: ubuntu (Blacksmith Ubuntu 24.04), ubuntu-24.04 (GitHub Ubuntu 24.04, for tests that require GitHub's runner), ubuntu-24.04-arm (GitHub Ubuntu 24.04, Arm64), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (Blacksmith Windows Server 2025, x64), windows-latest (GitHub's, x64, for commands that take over the desktop) or windows-arm (GitHub windows-11-arm, Arm64)
         required: false
         type: choice
-        options: [macos, macos-26, macos-15, ubuntu, ubuntu-24.04, ubuntu-24.04-arm, windows, windows-latest, windows-arm]
+        options:
+          - macos
+          - macos-26
+          - macos-15
+          - ubuntu
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - windows
+          - windows-latest
+          - windows-arm
         default: macos
       downloads:
         description: Artifacts of this repository's other runs, as RUN_ID/NAME separated by single spaces, put in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts
         required: false
         type: string
-        default: ""
+        default: ''
 
 permissions:
   contents: read
@@ -39,18 +48,14 @@ permissions:
 jobs:
   run:
     name: Command
-    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || inputs.runner == 'windows' && 'blacksmith-8vcpu-windows-2025' || inputs.runner == 'windows-latest' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
+    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || inputs.runner == 'windows' && 'blacksmith-16vcpu-windows-2025' || inputs.runner == 'windows-latest' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-12vcpu-macos-27' }}
     timeout-minutes: 120
     permissions:
       actions: read
       contents: read
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: ${{ (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && '1' || '0' }}
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
-      CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
-      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: ${{ inputs.runner == 'macos' && '-C link-arg=-Wl,-no_deduplicate' || '' }}
+      AGENT_RUNNER: ${{ inputs.runner }}
       AGENT_SHA: ${{ inputs.sha }}
       AGENT_NONCE: ${{ inputs.nonce }}
       AGENT_COMMAND: ${{ inputs.command }}
@@ -95,46 +100,75 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
-        env: &drop-stalled-transfers
-          GIT_CONFIG_COUNT: "2"
+        env:
+          GIT_CONFIG_COUNT: '2'
           GIT_CONFIG_KEY_0: http.lowSpeedLimit
-          GIT_CONFIG_VALUE_0: "1000"
+          GIT_CONFIG_VALUE_0: '1000'
           GIT_CONFIG_KEY_1: http.lowSpeedTime
-          GIT_CONFIG_VALUE_1: "30"
+          GIT_CONFIG_VALUE_1: '30'
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
       - name: The workflow's own CI scripts, from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
-        env: *drop-stalled-transfers
+        env:
+          GIT_CONFIG_COUNT: '2'
+          GIT_CONFIG_KEY_0: http.lowSpeedLimit
+          GIT_CONFIG_VALUE_0: '1000'
+          GIT_CONFIG_KEY_1: http.lowSpeedTime
+          GIT_CONFIG_VALUE_1: '30'
         with:
           ref: ${{ github.workflow_sha }}
           path: .agent-check-tools
           sparse-checkout: |
             /.github/actions/android-core/
             /scripts/ci/
-            /scripts/linux/apt-install.sh
+            /scripts/build/linux/apt-install.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - timeout-minutes: 5
         run: echo /.agent-check-tools/ >> .git/info/exclude
+      - id: layout
+        name: Detect repository layout
+        timeout-minutes: 5
+        run: |
+          if [ -d crates/ardia-app ]; then
+            echo "legacy=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "AGENT_LEGACY=true"
+              if [ "$AGENT_RUNNER" = ubuntu ] || [ "$AGENT_RUNNER" = macos ]; then
+                echo "CARGO_INCREMENTAL=1"
+              else
+                echo "CARGO_INCREMENTAL=0"
+              fi
+              echo "CARGO_PROFILE_TEST_DEBUG=0"
+              echo "CARGO_PROFILE_TEST_OPT_LEVEL=0"
+              echo "CARGO_PROFILE_TEST_CODEGEN_UNITS=128"
+              if [ "$AGENT_RUNNER" = macos ]; then
+                echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=-C link-arg=-Wl,-no_deduplicate"
+              fi
+            } >> "$GITHUB_ENV"
+          else
+            echo "legacy=false" >> "$GITHUB_OUTPUT"
+            echo "AGENT_LEGACY=false" >> "$GITHUB_ENV"
+          fi
       - id: sticky_reader
         name: Mount Linux build sticky disk (read-only)
-        if: inputs.runner == 'ubuntu'
+        if: inputs.runner == 'ubuntu' && steps.layout.outputs.legacy == 'true'
         uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         timeout-minutes: 5
         with:
           key: gpui-linux-build-v1
           path: /home/runner/.gpui-cache/linux
-          commit: "false"
+          commit: 'false'
       - name: Isolate Linux sticky disk writes
         if: inputs.runner == 'ubuntu' && steps.sticky_reader.outcome == 'success'
         timeout-minutes: 5
         run: |
           set -euo pipefail
           sticky=/home/runner/.gpui-cache/linux
-          .agent-check-tools/scripts/ci/gpui-linux-sticky.sh prepare "$sticky" "${{ steps.sticky_reader.outcome }}"
+          .agent-check-tools/scripts/ci/linux-sticky.sh prepare "$sticky" "${{ steps.sticky_reader.outcome }}"
           mkdir -p "$sticky/target" "$sticky/cargo/bin" "$sticky/rustup" "$sticky/gpui-apt"
           if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$sticky/rustup" 2>/dev/null)" ]; then
             cp -a "$HOME/.rustup/." "$sticky/rustup/"
@@ -151,6 +185,28 @@ jobs:
             echo "CARGO_PROFILE_DEV_OPT_LEVEL=0"
           } >> "$GITHUB_ENV"
           echo "$sticky/cargo/bin" >> "$GITHUB_PATH"
+      - id: linux-cargo-cache
+        if: inputs.runner == 'ubuntu' && steps.layout.outputs.legacy != 'true'
+        timeout-minutes: 5
+        env:
+          PREFIX: workspace-Linux-X64
+        run: |
+          channel=""
+          if [ -f rust-toolchain.toml ]; then channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml); fi
+          echo "main=$PREFIX-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: inputs.runner == 'ubuntu' && steps.layout.outputs.legacy != 'true'
+        timeout-minutes: 10
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.linux-cargo-cache.outputs.main }}-${{ hashFiles('Cargo.lock') }}-
+          restore-keys: |
+            ${{ steps.linux-cargo-cache.outputs.main }}-${{ hashFiles('Cargo.lock') }}-
+            ${{ steps.linux-cargo-cache.outputs.main }}-
       - id: xcode
         if: runner.os == 'macOS'
         timeout-minutes: 5
@@ -159,17 +215,20 @@ jobs:
         if: inputs.runner == 'macos'
         timeout-minutes: 5
         env:
-          PREFIX: gpui-macos-v4
+          PREFIX: workspace-macOS-ARM64
+          LEGACY_PREFIX: gpui-macos-v4
           XCODE: ${{ steps.xcode.outputs.build }}
         run: |
           channel=""
           if [ -f rust-toolchain.toml ]; then channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml); fi
           echo "main=$PREFIX-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
+          echo "legacy_main=$LEGACY_PREFIX-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
           if [ -n "${XCODE:-}" ]; then
-            echo "legacy_main=$PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
+            echo "previous_main=$PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
+            echo "legacy_xcode=$LEGACY_PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: inputs.runner == 'macos'
+        if: inputs.runner == 'macos' && steps.layout.outputs.legacy != 'true'
         timeout-minutes: 10
         with:
           path: |
@@ -177,12 +236,27 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ steps.cargo-cache.outputs.main }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          key: ${{ steps.cargo-cache.outputs.main }}-${{ hashFiles('Cargo.lock') }}-
           restore-keys: |
-            ${{ steps.cargo-cache.outputs.main }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
-            ${{ steps.cargo-cache.outputs.legacy_main && format('{0}-{1}-', steps.cargo-cache.outputs.legacy_main, hashFiles('rust-toolchain.toml', 'Cargo.lock')) || '' }}
+            ${{ steps.cargo-cache.outputs.main }}-${{ hashFiles('Cargo.lock') }}-
+            ${{ steps.cargo-cache.outputs.previous_main && format('{0}-{1}-', steps.cargo-cache.outputs.previous_main, hashFiles('Cargo.lock')) || '' }}
             ${{ steps.cargo-cache.outputs.main }}-
-            ${{ steps.cargo-cache.outputs.legacy_main && format('{0}-', steps.cargo-cache.outputs.legacy_main) || '' }}
+            ${{ steps.cargo-cache.outputs.previous_main && format('{0}-', steps.cargo-cache.outputs.previous_main) || '' }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: inputs.runner == 'macos' && steps.layout.outputs.legacy == 'true'
+        timeout-minutes: 10
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.cargo-cache.outputs.legacy_main }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+          restore-keys: |
+            ${{ steps.cargo-cache.outputs.legacy_main }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-
+            ${{ steps.cargo-cache.outputs.legacy_xcode && format('{0}-{1}-', steps.cargo-cache.outputs.legacy_xcode, hashFiles('rust-toolchain.toml', 'Cargo.lock')) || '' }}
+            ${{ steps.cargo-cache.outputs.legacy_main }}-
+            ${{ steps.cargo-cache.outputs.legacy_xcode && format('{0}-', steps.cargo-cache.outputs.legacy_xcode) || '' }}
       - name: Exclude Rust and the workspace from Windows Defender
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -200,9 +274,9 @@ jobs:
         timeout-minutes: 6
         run: |
           if [ -n "${AGENT_APT_CACHE:-}" ]; then
-            .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh "$AGENT_APT_CACHE"
+            .agent-check-tools/scripts/ci/linux-dev-packages.sh "$AGENT_APT_CACHE"
           fi
-          .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
+          .agent-check-tools/scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/desktop-apt"
       - name: Toolchain
         timeout-minutes: 15
         run: |
@@ -212,11 +286,11 @@ jobs:
           .agent-check-tools/scripts/ci/rustup.sh toolchain install
           .agent-check-tools/scripts/ci/rustup.sh component add clippy rustfmt
           if [ "$(uname -s)" = Darwin ]; then .agent-check-tools/scripts/ci/metal-toolchain.sh; fi
-          if [ "$CARGO_PROFILE_TEST_OPT_LEVEL" = 0 ]; then
+          if [ "${AGENT_LEGACY:-false}" = true ] && [ "${CARGO_PROFILE_TEST_OPT_LEVEL:-}" = 0 ]; then
             mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
             printf '[profile.test.package.%s]\nopt-level = %s\n' gpui 1 ardia-state 2 ardia-sync 2 ardia-sync-merge 2 >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           fi
-          if [ "$(uname -s)" = Linux ]; then
+          if [ "${AGENT_LEGACY:-false}" = true ] && [ "$(uname -s)" = Linux ]; then
             linker=""
             if command -v mold >/dev/null; then
               linker=mold
@@ -249,7 +323,17 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         timeout-minutes: 5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
+      - name: Unpack artifacts of other agent checks
+        if: inputs.downloads != ''
+        timeout-minutes: 10
+        env:
+          AGENT_UNPACK_LIMIT_MB: '10240'
+          AGENT_UNPACK_LIMIT_FILES: '500000'
+        run: |
+          python_cmd=python3
+          if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" -I .agent-check-tools/scripts/ci/unpack-agent-artifacts.py "$RUNNER_TEMP/agent-downloads"
       - name: Reuse Cargo artifacts for unchanged sources
         timeout-minutes: 5
         run: |
@@ -258,7 +342,11 @@ jobs:
           fi
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-          "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
+          times="${CARGO_TARGET_DIR:-target}/source-times.json"
+          if [ ! -f "$times" ] && [ -f "${CARGO_TARGET_DIR:-target}/gpui-source-times.json" ]; then
+            times="${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
+          fi
+          "$python_cmd" -I .agent-check-tools/scripts/ci/cache-times.py restore "$AGENT_SHA" "$times"
       - id: android
         name: Does the command need the Android Rust core
         if: runner.os == 'Linux' && runner.arch == 'X64'
@@ -271,7 +359,7 @@ jobs:
         timeout-minutes: 10
         with:
           lock_hash: ${{ steps.android.outputs.lock_hash }}
-          fallback_artifact: "true"
+          fallback_artifact: 'true'
       - name: Drop the Android core unless it matches the sources
         if: steps.android.outputs.needed == 'true'
         timeout-minutes: 5
@@ -312,7 +400,7 @@ jobs:
         if: ${{ !cancelled() && inputs.artifact != '' && steps.command.outcome != 'skipped' }}
         timeout-minutes: 10
         env:
-          AGENT_ARTIFACT_LIMIT_MB: "1024"
+          AGENT_ARTIFACT_LIMIT_MB: '1024'
         run: |
           [ -e "$AGENT_ARTIFACT" ] || { echo "::error::the command made no $AGENT_ARTIFACT"; exit 1; }
           packed="$RUNNER_TEMP/artifact.tgz"
@@ -369,7 +457,7 @@ jobs:
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
         timeout-minutes: 5
-        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers
+        run: .agent-check-tools/scripts/ci/linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers
 
   cleanup:
     name: Delete the scratch branch

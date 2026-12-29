@@ -10,7 +10,7 @@ out once at the tab's size as it starts.
 The GPUI port (d9a4275c29) carried over only the Windows and Linux zoom, so from 0.2.51 every Mac Peek grew and
 shrank as a plain zoom from the click (#12591). The Genie is back on the Mac with the same motion as before:
 
-- **Shared motion.** `crates/ardia-ui/src/content/peek_genie.rs` holds the Genie's math (36 rows, 4 columns, the rows'
+- **Shared motion.** `crates/ui/src/content/peek_genie.rs` holds the Genie's math (36 rows, 4 columns, the rows'
   staggered critically damped springs, the 12 % neck, rows held in order) and `peek_motion.rs` plays it: the entrance
   and every close (×, Esc, ⌘W, a click on the dim, a pinch-in) warp, a close during the entrance starts from the mesh
   on screen, and a pinch or Open as Tab during the entrance lands it at rest first. Each frame carries the card's mesh
@@ -144,7 +144,7 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
 
 Written before the first implementation. Each names how it breaks and what a check has to see. The check names are from
 the old app's hybrid Peek test, which is gone with it: nothing runs them by these names now. The current app's Peek
-tests are in `crates/ardia-ui/src/content/peek_motion.rs` and `crates/ardia-ui/src/tests/peek_*.rs`.
+tests are in `crates/ui/src/content/peek_motion.rs` and `crates/ui/src/tests/peek_*.rs`.
 
 | # | Failure | How it shows | Check |
 | --- | --- | --- | --- |

@@ -4,7 +4,7 @@ severity: error
 message: "This sends a WebKit request at once. Load only in FirstLoadTarget::load and move history or reload only in StepTarget::step, so begin_first_load, begin_navigation or begin_step waits for content_rules::when_ready and drops the request once the page closes, stops or a newer navigation wins."
 note: "A typed URL called start_loading straight from page::load while the content rules were still compiling, so its request and subresources went out unfiltered (#12135). Reloads, back and forward, error-page and interstitial loads, and the strict-blocker proceed in ardiaLoadUrl: inside define_class! did the same (#12188). Queue a URL with queue_navigation or queue_delegate_load and a reload or history move with queue_step or queue_delegate_step."
 files:
-  - crates/ardia-webkit/src/**/*.rs
+  - crates/webkit/src/**/*.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

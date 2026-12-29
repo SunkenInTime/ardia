@@ -7,7 +7,7 @@ const { execFileSync } = require("node:child_process");
 const mergeMain = require("./merge-main.cjs");
 require("../../scripts/lib/scratch-git.mjs");
 
-const FIELDS = "crates/ardia-ui/src/settings/whats_sent.json";
+const FIELDS = "crates/ui/src/settings/whats_sent.json";
 
 function git(cwd, ...args) {
   return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

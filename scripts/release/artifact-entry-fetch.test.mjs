@@ -480,7 +480,7 @@ function ghStub(dir, listed) {
 }
 
 test("candidate-dmg.sh takes the range path when it applies and falls back to gh run download when it doesn't", async () => {
-  for (const listed of ["release-dmg", "release"]) {
+  for (const listed of ["macos-arm64", "release-dmg", "release"]) {
     for (const [method, zip, expectGh] of [["stored", STORED, false], ["deflated", DEFLATED, true]]) {
       const label = `${listed} ${method}`;
       const dir = mkdtempSync(join(work, `candidate-${listed}-${method}-`));
@@ -494,12 +494,12 @@ test("candidate-dmg.sh takes the range path when it applies and falls back to gh
         assert.equal(run.status, 0, `${label}: ${run.stderr}`);
         assert.equal(run.stdout.trim(), join(dir, "artifact", DMG_NAME), label);
         const lookups = github.seen.filter((entry) => entry.url.includes("/runs/77/artifacts?")).map((entry) => new URL(entry.url, "http://x").searchParams.get("name"));
-        assert.equal(lookups[0], "release-dmg", label);
+        assert.equal(lookups[0], "macos-arm64", label);
         if (listed === "release") assert.match(run.stderr, /range fetch from run 77's release-dmg artifact didn't apply \(exit 3\)/, label);
         const calls = existsSync(join(dir, "gh-calls")) ? readFileSync(join(dir, "gh-calls"), "utf8") : "";
         if (expectGh) {
           const names = [...calls.matchAll(/^run download 77 -R o\/r -n (\S+) -D .*artifact\/whole\.\w+\/\1$/gm)].map((match) => match[1]);
-          assert.deepEqual(names, listed === "release" ? ["release-dmg", "release"] : ["release-dmg"], label);
+          assert.deepEqual(names, lookups.slice(0, lookups.indexOf(listed) + 1), label);
           assert.match(run.stderr, new RegExp(`range fetch from run 77's ${listed} artifact didn't apply \\(exit 3\\)`), label);
           assert.equal(readFileSync(run.stdout.trim(), "utf8"), "whole");
           assert.deepEqual(readdirSync(join(dir, "artifact")), [DMG_NAME]);

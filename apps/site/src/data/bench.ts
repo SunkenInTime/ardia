@@ -331,4 +331,4 @@ function build(source: RawBench | undefined, isSample: boolean): Bench | null {
 
 export const bench: Bench | null = real ? build(real, false) : build(sample, true);
 export const display = (f: Figure) => number(f.value, f.decimals);
-export const BENCH_METHOD = `${REPO}/blob/main/scripts/benchmarks/perf/vs-browsers.md`;
+export const BENCH_METHOD = `${REPO}/blob/main/scripts/perf/vs-browsers.md`;

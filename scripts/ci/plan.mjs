@@ -1,0 +1,49 @@
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+export function plan(files, { full = false, draft = false, main = false } = {}) {
+  const touches = (pattern) => files.some((path) => pattern.test(path));
+  const mobilePath = /^(apps\/(ios|android)\/|mobile\/|crates\/(mobile(?:-ux)?|uniffi-bindgen|import-ffi)\/)/;
+  const shared = full || touches(/^(Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo\/|\.config\/|\.github\/(actions\/|workflows\/(ci|release)\.yml)|scripts\/(build|ci|lib|release)\/|packaging\/cli\/|third_party\/|spec\/data\/|official-plugins\.json$|version\.env$)/);
+  const cli = full || touches(/^(plugins\/cli\/|scripts\/release\/cli-|\.github\/(actions\/cli\/|workflows\/release-plugins\.yml))/);
+  const desktop = shared || files.some((file) => !mobilePath.test(file) && !file.startsWith("plugins/cli/") && /^(crates|plugins|engine)\//.test(file) && !/^engine\/(ios|linux|windows|prebuilt)\//.test(file));
+  const ready = full || !draft;
+  const affected = (os) => ready && (desktop || touches(new RegExp(`^(packaging/${os}/|engine/(${os}/|prebuilt/${os}[-.])|\\.github/workflows/_os-${os}\\.yml$)`)));
+  const both = full || touches(/^(mobile\/|scripts\/mobile\/|\.github\/workflows\/_mobile\.yml$|Cargo\.(toml|lock)$|rust-toolchain\.toml$|spec\/data\/(bangList\.json|tlds\.ts)$|crates\/(mobile[^/]*|uniffi-bindgen|import-ffi|import-core|engine-ffi|omnibox|browsing|content-rules|crypto|flight-recorder|sync-core|sync-merge|sync-protocol|theme)\/)/);
+  const ios = both || touches(/^apps\/ios\//);
+  const android = both || touches(/^apps\/android\//);
+  return {
+    macos: affected("macos") || (ready && touches(/^(scripts\/(?:dev|perf)\/|scripts\/native-popover\.test\.mjs$|tools\/checks\/(?:invariants|ux-invariants))/)),
+    linux: affected("linux") || (ready && touches(/^packaging\/nix\//)),
+    windows: affected("windows"),
+    parity: touches(/^(spec\/(feature-matrix\.json$|desktop-stubs\/)|engine\/desktop-unsupported-ops\.json$)/),
+    arm64: full || main || touches(/arm64|aarch64/),
+    mobile: ready && (ios || android),
+    cli,
+    ios,
+    android,
+    web: full || touches(/^(apps\/(site|docs|dashboard|bot|vault)\/|scripts\/lib\/|infra\/|integrations\/|crates\/web-demo\/|spec\/data\/|pnpm-(lock|workspace)\.yaml$|package\.json$)/),
+    rust: desktop || touches(/^(crates|mobile|engine|packaging)\//),
+  };
+}
+
+export function changedFiles(event) {
+  const before = event.pull_request?.base.sha ?? event.before;
+  const head = event.pull_request?.head.sha ?? "HEAD";
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  if (!before || /^0+$/.test(before)) return git("ls-files", "-z").split("\0").filter(Boolean);
+  const range = event.pull_request ? `${before}...${head}` : `${before}..${head}`;
+  return git("diff", "--no-renames", "--name-only", "-z", range, "--").split("\0").filter(Boolean);
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  const labels = event.pull_request?.labels.map(({ name }) => name) ?? [];
+  const result = plan(changedFiles(event), {
+    full: labels.includes("full-ci"),
+    draft: event.pull_request?.draft && !labels.includes("land"),
+    main: !event.pull_request,
+  });
+  for (const [key, value] of Object.entries(result)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+}

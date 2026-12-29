@@ -1,8 +1,8 @@
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 
 val repository = rootDir.resolve("../..").canonicalFile
-val phonePackage = repository.resolve("packages/phone")
-val syncFixtures = repository.resolve("packages/sync/tests/fixtures")
+val phonePackage = repository.resolve("mobile/shared")
+val syncFixtures = repository.resolve("crates/sync-vectors/tests/fixtures")
 val stageRobolectricImages = rootProject.tasks.named<Sync>("stageRobolectricImages")
 
 dependencies {
@@ -25,13 +25,13 @@ tasks.withType<Test>().configureEach {
         phonePackage.resolve("research-addresses.json"),
         phonePackage.resolve("ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets"),
         phonePackage.resolve("ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia"),
-        repository.resolve("apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
-        repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaSearch/Model/SearchOutcome.swift"),
-        repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaWeb/Policy/NavigationPolicy.swift"),
-        repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaWeb/Summary/ReadableContent.swift"),
+        repository.resolve("apps/ios/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
+        repository.resolve("apps/ios/ArdiaUI/Sources/ArdiaSearch/Model/SearchOutcome.swift"),
+        repository.resolve("apps/ios/ArdiaUI/Sources/ArdiaWeb/Policy/NavigationPolicy.swift"),
+        repository.resolve("apps/ios/ArdiaUI/Sources/ArdiaWeb/Summary/ReadableContent.swift"),
         phonePackage.resolve("android/src/main"),
-        repository.resolve("packages/sync/src/companion"),
-        repository.resolve("scripts/security/hostile-inputs.mjs"),
+        repository.resolve("tools/checks/security/hostile-inputs.mjs"),
+        repository.resolve("crates/mobile-sync/tests/vectors/pure.json"),
     ).withPropertyName("sharedTestSources").withPathSensitivity(PathSensitivity.RELATIVE)
     doFirst { systemProperty("robolectric.dependency.dir", stageRobolectricImages.get().destinationDir.path) }
 }

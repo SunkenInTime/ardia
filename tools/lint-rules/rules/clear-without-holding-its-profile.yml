@@ -4,7 +4,7 @@ severity: error
 message: "this clear can be cut off when its profile is unloaded"
 note: "Take begin_clear_in(folder) first, in a named variable, and keep it until the engine has answered. An idle profile stays loaded that long (#17399)."
 files:
-  - crates/ardia-app/src/**/*.rs
+  - crates/app/src/**/*.rs
 ignores:
   - crates/**/tests.rs
   - crates/**/tests/**

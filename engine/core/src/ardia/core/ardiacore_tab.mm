@@ -1,0 +1,585 @@
+#import "ardia/core/public/ArdiaCore.h"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "base/functional/bind.h"
+#include "base/numerics/safe_conversions.h"
+#include "base/strings/sys_string_conversions.h"
+#include "chrome/browser/ardia/ac_load_signals.h"
+#include "chrome/browser/ardia/ac_tab_restore.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
+#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
+#include "chrome/browser/performance_manager/policies/page_discarding_helper.h"
+#include "chrome/browser/performance_manager/public/user_tuning/user_performance_tuning_manager.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/resource_coordinator/lifecycle_unit_state.mojom.h"
+#include "chrome/browser/resource_coordinator/tab_lifecycle_unit_external.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/recently_audible_helper.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_muted_utils.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/unload_controller.h"
+#include "components/favicon/content/content_favicon_driver.h"
+#include "components/find_in_page/find_tab_helper.h"
+#include "components/find_in_page/find_types.h"
+#include "components/performance_manager/public/graph/graph.h"
+#include "components/performance_manager/public/graph/page_node.h"
+#include "components/performance_manager/public/performance_manager.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/image/image.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+#include "url/scheme_host_port.h"
+#include "ardia/core/ac_autofill_prompt.h"
+#include "ardia/core/ac_autofill_trigger.h"
+#include "ardia/core/ac_browser.h"
+#include "ardia/core/ac_content_hooks.h"
+#include "ardia/core/ac_discard_veto.h"
+#include "ardia/core/ac_extension_view.h"
+#include "ardia/core/ac_page_channel.h"
+#include "ardia/core/ac_password_prompt.h"
+#include "ardia/core/ac_tab_info.h"
+#import "ardia/core/ardiacore_api_internal.h"
+#import "ardia/core/ardiacore_internal.h"
+#import "ardia/core/ardiacore_tab_internal.h"
+
+using ardiacore::NS;
+
+static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
+  using performance_manager::policies::CannotDiscardReason;
+  if (!kept.count) {
+    return NO;
+  }
+  for (NSNumber* code in kept) {
+    const int reason = code.intValue;
+    if (reason != static_cast<int>(CannotDiscardReason::kNotificationsEnabled) &&
+        reason != static_cast<int>(CannotDiscardReason::kPinnedTab) &&
+        reason != static_cast<int>(CannotDiscardReason::kBackgroundActivity)) {
+      return NO;
+    }
+  }
+  return YES;
+}
+
+@implementation ArdiaCoreTab
+
+@synthesize delegate = _delegate;
+
+- (instancetype)initWithContents:(content::WebContents*)contents {
+  if ((self = [super init])) {
+    static int lastBrowserId = 0;
+    _contents = contents;
+    _browserId = ++lastBrowserId;
+  }
+  return self;
+}
+
+- (int)browserId {
+  return _browserId;
+}
+
+- (BOOL)initialDocumentAccessed {
+  return _contents && content::ArdiaHasAccessedInitialMainDocument(_contents);
+}
+
+- (BOOL)committedInitial {
+  if (!_contents) {
+    return NO;
+  }
+  content::NavigationEntry* entry = _contents->GetController().GetLastCommittedEntry();
+  return !entry || entry->IsInitialEntry();
+}
+
+- (NSString*)committedOrigin {
+  if (!_contents) {
+    return nil;
+  }
+  content::NavigationEntry* entry = _contents->GetController().GetLastCommittedEntry();
+  if (!entry || entry->IsInitialEntry()) {
+    return nil;
+  }
+  const url::SchemeHostPort& tuple =
+      _contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque();
+  return tuple.IsValid() ? base::SysUTF8ToNSString(tuple.Serialize()) : @"";
+}
+
+- (NSString*)documentOrigin {
+  if (!_contents) {
+    return nil;
+  }
+  content::NavigationEntry* entry = _contents->GetController().GetLastCommittedEntry();
+  if (!entry || entry->IsInitialEntry()) {
+    return nil;
+  }
+  const url::Origin& origin = _contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+  return origin.opaque() ? @"" : base::SysUTF8ToNSString(origin.Serialize());
+}
+
+- (NSString*)faviconURL {
+  if (!_contents) {
+    return nil;
+  }
+  const GURL& url = ardiacore::TabBridge::GetOrCreate(_contents)->favicon_url();
+  return url.is_valid() ? NS(url.spec()) : nil;
+}
+
+- (NSString*)themeColor {
+  std::optional<SkColor> color = _contents ? _contents->GetThemeColor() : std::nullopt;
+  if (!color) {
+    return nil;
+  }
+  return [NSString stringWithFormat:@"#%02x%02x%02x", SkColorGetR(*color),
+                                    SkColorGetG(*color), SkColorGetB(*color)];
+}
+
+- (BOOL)audible {
+  if (!_contents) {
+    return NO;
+  }
+  if (auto* helper = RecentlyAudibleHelper::FromWebContents(_contents)) {
+    return helper->WasRecentlyAudible();
+  }
+  return _contents->IsCurrentlyAudible();
+}
+
+- (BOOL)muted {
+  return _contents && _contents->IsAudioMuted();
+}
+
+- (void)setMuted:(BOOL)muted {
+  if (_contents) {
+    SetTabAudioMuted(_contents, muted, TabMutedReason::kAudioIndicator,
+                     std::string());
+  }
+}
+
+- (NSDictionary*)securityInfo {
+  return ardiacore::SecurityInfoFor(_contents);
+}
+
+- (BOOL)discard {
+  if (!_contents) {
+    return NO;
+  }
+  ardiacore::TabBridge* asking = ardiacore::TabBridge::FromWebContents(_contents);
+  if (asking && asking->holds_leave_ask()) {
+    return NO;
+  }
+  auto* unit =
+      resource_coordinator::TabLifecycleUnitExternal::FromWebContents(_contents);
+  return unit && unit->DiscardTab(
+                     ::mojom::LifecycleUnitDiscardReason::EXTERNAL);
+}
+
+- (NSArray<NSNumber*>*)sleepIfHiddenFor:(NSTimeInterval)seconds {
+  namespace policies = performance_manager::policies;
+  using performance_manager::PerformanceManager;
+  NSArray<NSNumber*>* unavailable = @[ @-1 ];
+  if (!_contents) {
+    return unavailable;
+  }
+  if (_contents->WasDiscarded()) {
+    return @[];
+  }
+  if (!PerformanceManager::IsAvailable()) {
+    return unavailable;
+  }
+  base::WeakPtr<performance_manager::PageNode> page =
+      PerformanceManager::GetPrimaryPageNodeForWebContents(_contents);
+  if (!page) {
+    return unavailable;
+  }
+  NSMutableArray<NSNumber*>* vetoes = [NSMutableArray array];
+  for (ardiacore::DiscardVeto veto :
+       ardiacore::DiscardVetoesFor(_contents, page.get())) {
+    [vetoes addObject:@(static_cast<int>(veto))];
+  }
+  performance_manager::Graph* graph = page->GetGraph();
+  auto* eligibility = policies::DiscardEligibilityPolicy::GetFromGraph(graph);
+  auto* discarding = policies::PageDiscardingHelper::GetFromGraph(graph);
+  if (!eligibility || !discarding) {
+    return unavailable;
+  }
+  const auto reason =
+      policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE;
+  std::vector<policies::CannotDiscardReason> kept_by;
+  policies::CanDiscardResult eligible;
+  {
+    ardiacore::ScopedDiscardVetoBypass chrome_reasons_only;
+    eligible = eligibility->CanDiscardWithCustomRecentVisibilityWindow(
+        page.get(), reason, base::Seconds(seconds), &kept_by);
+  }
+  if (eligible != policies::CanDiscardResult::kEligible || vetoes.count) {
+    NSMutableArray<NSNumber*>* codes = vetoes;
+    for (policies::CannotDiscardReason kept : kept_by) {
+      [codes addObject:@(static_cast<int>(kept))];
+    }
+    return codes.count ? codes : unavailable;
+  }
+  if (!discarding->ImmediatelyDiscardMultiplePages({page.get()}, reason)) {
+    return unavailable;
+  }
+  return @[];
+}
+
+- (NSArray<NSNumber*>*)sleepIfUnusedFor:(NSTimeInterval)seconds {
+  NSArray<NSNumber*>* kept = [self sleepIfHiddenFor:seconds];
+  if (!OnlySoftDiscardKeeps(kept) || ![self discard] || !self.discarded) {
+    return kept;
+  }
+  return @[ @(ardiacore::kSleptPastSoftKeeps) ];
+}
+
+- (BOOL)discarded {
+  return _contents && _contents->WasDiscarded();
+}
+
+- (BOOL)unloadKeepingHistory {
+  if (!_contents || !_contents->WasDiscarded() || ardiacore::IsNotifyingAny() ||
+      browser_shutdown::IsTryingToQuit()) {
+    return NO;
+  }
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(_contents);
+  ardiacore::TabBridge* bridge = ardiacore::TabBridge::GetOrCreate(_contents);
+  if (!browser || !ardiacore::WindowHost::ForBrowser(browser) ||
+      bridge->closing_after_unload() ||
+      UnloadController::From(browser)->is_attempting_to_close_browser() ||
+      browser->GetTabStripModel()->GetIndexOfWebContents(_contents) ==
+          TabStripModel::kNoTab) {
+    return NO;
+  }
+  if (!ardia::KeepTabHistoryWhenClosed(_contents)) {
+    return NO;
+  }
+  bridge->set_closed_by_host();
+  ardiacore::DeleteTabClosedByHost(_contents, ardiacore::ClosedTabRecord::kNone);
+  return !_contents;
+}
+
+- (NSString*)discardReason {
+  if (!_contents || !_contents->WasDiscarded()) {
+    return nil;
+  }
+  auto* usage = performance_manager::user_tuning::UserPerformanceTuningManager::
+      PreDiscardResourceUsage::FromWebContents(_contents);
+  if (!usage) {
+    return nil;
+  }
+  switch (usage->discard_reason()) {
+    case ::mojom::LifecycleUnitDiscardReason::EXTERNAL:
+      return @"external";
+    case ::mojom::LifecycleUnitDiscardReason::URGENT:
+      return @"urgent";
+    case ::mojom::LifecycleUnitDiscardReason::PROACTIVE:
+      return @"proactive";
+    case ::mojom::LifecycleUnitDiscardReason::SUGGESTED:
+      return @"suggested";
+    case ::mojom::LifecycleUnitDiscardReason::FROZEN_WITH_GROWING_MEMORY:
+      return @"frozen";
+  }
+  return nil;
+}
+
+- (BOOL)frozen {
+  return _contents && ardiacore::TabBridge::GetOrCreate(_contents)->frozen();
+}
+
+- (void)setFrozen:(BOOL)frozen {
+  if (frozen && _contents &&
+      _contents->GetVisibility() == content::Visibility::VISIBLE) {
+    return;
+  }
+  if (_contents) {
+    ardiacore::TabBridge::GetOrCreate(_contents)->set_frozen(frozen);
+    _contents->SetPageFrozen(frozen);
+  }
+}
+
+- (void)resolveUnresponsive:(BOOL)terminate {
+  if (_contents) {
+    ardiacore::TabBridge::GetOrCreate(_contents)->ResolveUnresponsive(terminate);
+  }
+}
+
+- (NSSize)preferredSize {
+  const gfx::Size size =
+      _contents ? ardiacore::ExtensionPopupPreferredSize(_contents) : gfx::Size();
+  return NSMakeSize(size.width(), size.height());
+}
+
+- (void)setPopupMaxHeight:(NSInteger)height {
+  if (_contents) {
+    ardiacore::SetExtensionPopupMaxHeight(_contents, base::saturated_cast<int>(height));
+  }
+}
+
+- (NSDictionary<NSString*, NSNumber*>*)popupFeatures {
+  ardiacore::TabBridge* bridge =
+      _contents ? ardiacore::TabBridge::FromWebContents(_contents) : nullptr;
+  return bridge ? bridge->popup_features() : nil;
+}
+
+- (BOOL)showAutofillSuggestions:(BOOL)passwords {
+  return ardiacore::ShowAutofillSuggestions(_contents, passwords);
+}
+
+- (content::WebContents*)contents {
+  return _contents;
+}
+
+- (void)contentsDestroyed {
+  _contents = nullptr;
+}
+
+- (void)notify:(SEL)selector {
+  id<ArdiaCoreTabDelegate> delegate = _delegate;
+  if ([delegate respondsToSelector:selector]) {
+    [delegate performSelector:selector withObject:self];
+  }
+}
+
+- (BOOL)closed {
+  if (!_contents) {
+    return YES;
+  }
+  ardiacore::TabBridge* bridge = ardiacore::TabBridge::FromWebContents(_contents);
+  return bridge && bridge->closing_after_unload();
+}
+
+- (NSView*)view {
+  return _contents ? _contents->GetNativeView().GetNativeNSView() : nil;
+}
+
+- (ArdiaCoreProfile*)profile {
+  return _contents ? [ArdiaCoreProfile
+                         wrapperFor:Profile::FromBrowserContext(
+                                        _contents->GetBrowserContext())]
+                   : nil;
+}
+
+- (int)tabId {
+  return _contents ? sessions::SessionTabHelper::IdForTab(_contents).id() : -1;
+}
+
+- (NSString*)url {
+  return _contents ? NS(_contents->GetVisibleURL().spec()) : @"";
+}
+
+- (NSString*)title {
+  return _contents ? NS(_contents->GetTitle()) : @"";
+}
+
+- (BOOL)loading {
+  return _contents && _contents->ShouldShowLoadingUI();
+}
+
+- (double)progress {
+  return _contents ? ardia::LoadSignals::Sanitized(_contents->GetLoadProgress())
+                         .value_or(0)
+                   : 0;
+}
+
+- (NSImage*)favicon {
+  if (!_contents) {
+    return nil;
+  }
+  auto* driver = favicon::ContentFaviconDriver::FromWebContents(_contents);
+  if (!driver || !driver->FaviconIsValid()) {
+    return nil;
+  }
+  gfx::Image image = driver->GetFavicon();
+  return image.IsEmpty() ? nil : image.ToNSImage();
+}
+
+- (BOOL)canGoBack {
+  return _contents && _contents->GetController().CanGoBack();
+}
+
+- (BOOL)canGoForward {
+  return _contents && _contents->GetController().CanGoForward();
+}
+
+- (void)focus {
+  if (_contents) {
+    auto focusing = ardiacore::TabBridge::GetOrCreate(_contents)->HostFocuses();
+    _contents->Focus();
+  }
+}
+
+- (void)find:(NSString*)text forward:(BOOL)forward {
+  if (!_contents) {
+    return;
+  }
+  ardiacore::TabBridge::GetOrCreate(_contents)->EnsureFindObserved();
+  if (auto* helper = find_in_page::FindTabHelper::FromWebContents(_contents)) {
+    helper->StartFinding(base::SysNSStringToUTF16(text), forward,
+                         false, true);
+  }
+}
+
+- (void)stopFinding {
+  if (!_contents) {
+    return;
+  }
+  if (auto* helper = find_in_page::FindTabHelper::FromWebContents(_contents)) {
+    helper->StopFinding(find_in_page::SelectionAction::kKeep);
+  }
+}
+
+- (BOOL)temporary {
+  return _contents && ardiacore::TabBridge::GetOrCreate(_contents)->temporary();
+}
+
+- (void)setTemporary:(BOOL)temporary {
+  if (_contents) {
+    ardiacore::TabBridge::GetOrCreate(_contents)->SetTemporary(temporary);
+  }
+}
+
+- (void)deliverHeldPageMessages {
+  if (_contents) {
+    ardiacore::PageChannel::GetOrCreate(_contents)->DeliverHeld();
+  }
+}
+
+- (void)setTemporarySource:(ArdiaCoreTab*)source {
+  if (_contents) {
+    ardiacore::TabBridge::GetOrCreate(_contents)->SetTemporarySource(
+        source && source->_contents
+            ? sessions::SessionTabHelper::IdForTab(source->_contents).id()
+            : 0);
+  }
+}
+
+- (void)closeNow {
+  [self closeNowLeavingDocument:-1];
+}
+
+- (void)closeNowLeavingDocument:(int)agreedDocument {
+  if (ardiacore::DeferWhileAnyNotifies(^{
+        [self closeNowLeavingDocument:agreedDocument];
+      })) {
+    return;
+  }
+  if (!_contents || ardiacore::CloseExtensionView(_contents)) {
+    return;
+  }
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(_contents);
+  if (!browser) {
+    return;
+  }
+  ardiacore::TabBridge* bridge = ardiacore::TabBridge::GetOrCreate(_contents);
+  if (bridge->closing_after_unload() ||
+      browser->GetTabStripModel()->GetIndexOfWebContents(_contents) ==
+          TabStripModel::kNoTab) {
+    return;
+  }
+  if (bridge->asking_before_leaving() && !browser_shutdown::HasShutdownStarted()) {
+    bridge->CloseAfterLeaveAsk();
+    return;
+  }
+  bridge->set_closed_by_host();
+  if (!browser_shutdown::HasShutdownStarted() &&
+      _contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
+    bridge->CloseAfterUnloadHandlers(
+        agreedDocument == bridge->document_commits() ||
+        browser_shutdown::IsTryingToQuit() ||
+        UnloadController::From(browser)->is_attempting_to_close_browser());
+    return;
+  }
+  ardiacore::DeleteTabClosedByHost(_contents);
+}
+
+- (BOOL)asksBeforeLeaving {
+  if (!_contents) {
+    return NO;
+  }
+  ardiacore::TabBridge* bridge = ardiacore::TabBridge::FromWebContents(_contents);
+  if (bridge && bridge->asking_before_leaving()) {
+    return YES;
+  }
+  return !(bridge && bridge->closing_after_unload()) &&
+         _contents->NeedToFireBeforeUnload();
+}
+
+- (void)endSilentPageForDocument:(int)document {
+  if (_contents) {
+    if (auto* bridge = ardiacore::TabBridge::FromWebContents(_contents)) {
+      bridge->EndSilentPage(document);
+    }
+  }
+}
+
+- (void)askBeforeLeaving:(void (^)(BOOL leave))answer {
+  if (!self.asksBeforeLeaving) {
+    answer(YES);
+    return;
+  }
+  ardiacore::TabBridge::GetOrCreate(_contents)->AskBeforeLeaving(
+      base::BindOnce(^(bool leave) {
+        answer(leave);
+      }));
+}
+
+- (void)close {
+  if (ardiacore::DeferWhileAnyNotifies(^{
+        [self close];
+      })) {
+    return;
+  }
+  if (!_contents || ardiacore::CloseExtensionView(_contents)) {
+    return;
+  }
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(_contents);
+  if (!browser) {
+    return;
+  }
+  ardiacore::TabBridge* bridge = ardiacore::TabBridge::GetOrCreate(_contents);
+  if (bridge->asking_before_leaving() && !browser_shutdown::HasShutdownStarted()) {
+    bridge->CloseAfterLeaveAsk();
+    return;
+  }
+  bridge->set_closed_by_host();
+  TabStripModel* model = browser->GetTabStripModel();
+  int index = model->GetIndexOfWebContents(_contents);
+  if (index != TabStripModel::kNoTab) {
+    uint32_t close_types = TabCloseTypes::CLOSE_USER_GESTURE;
+    if (!ardiacore::OnlyShowedBlank(_contents)) {
+      close_types |= TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB;
+    }
+    model->CloseWebContentsAt(index, close_types);
+  }
+}
+
+- (NSDictionary<NSString*, id>*)passwordPrompt {
+  return ardiacore::PasswordPrompt(_contents);
+}
+
+- (void)resolvePasswordPrompt:(NSString*)action
+                     username:(NSString*)username
+                     password:(NSString*)password {
+  ardiacore::ResolvePasswordPrompt(_contents, action, username, password);
+}
+
+- (NSDictionary<NSString*, id>*)autofillPrompt {
+  return ardiacore::AutofillPrompt(_contents);
+}
+
+- (void)resolveAutofillPrompt:(NSInteger)promptId action:(NSString*)action {
+  ardiacore::ResolveAutofillPrompt(_contents, promptId, action);
+}
+
+@end
