@@ -177,14 +177,12 @@ fn sharp_icon(source: &[u16], index: i32, side: i32) -> Option<Icon> {
     (found == 1 && !icon.is_null()).then(|| Icon(icon))
 }
 
-fn shell_icon(path: &str, side: i32) -> Option<Icon> {
-    let exists = Path::new(path).exists();
+fn icon_of_its_kind(path: &str, side: i32) -> Option<Icon> {
     let attributes = if Path::new(path).is_dir() {
         FILE_ATTRIBUTE_DIRECTORY
     } else {
         FILE_ATTRIBUTE_NORMAL
     };
-    let by_name = if exists { 0 } else { SHGFI_USEFILEATTRIBUTES };
     let name = wide(path);
     let ask = |wanted| {
         let mut info = SHFILEINFOW::default();
@@ -194,7 +192,7 @@ fn shell_icon(path: &str, side: i32) -> Option<Icon> {
                 attributes,
                 &raw mut info,
                 size_of::<SHFILEINFOW>() as u32,
-                wanted | by_name,
+                wanted | SHGFI_USEFILEATTRIBUTES,
             )
         };
         (answered != 0).then_some(info)
@@ -232,7 +230,7 @@ pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
             return png_of(&icon);
         }
     }
-    png_of(&shell_icon(path, side)?)
+    png_of(&icon_of_its_kind(path, side)?)
 }
 
 fn program_of(pid: i32) -> Option<String> {
@@ -337,6 +335,24 @@ mod tests {
         let archive = file_icon_png(r"C:\not here\photos.zip", 16.0).unwrap();
         assert_ne!(text, archive);
         assert!(decoded(text).pixels().any(|pixel| pixel[3] != 0));
+    }
+
+    #[test]
+    fn a_downloaded_shortcut_never_picks_its_own_icon() {
+        let folder = tempfile::tempdir().unwrap();
+        let shortcut = folder.path().join("offer.url");
+        std::fs::write(
+            &shortcut,
+            format!(
+                "[InternetShortcut]\r\nURL=https://example.com/\r\nIconFile={}\r\nIconIndex=0\r\n",
+                system("notepad.exe")
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            file_icon_png(shortcut.to_str().unwrap(), 16.0).unwrap(),
+            file_icon_png(r"C:\not here\offer.url", 16.0).unwrap()
+        );
     }
 
     #[test]
