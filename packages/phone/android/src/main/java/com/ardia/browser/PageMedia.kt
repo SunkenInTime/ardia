@@ -5,7 +5,7 @@ import android.os.SystemClock
 import androidx.webkit.JavaScriptReplyProxy
 
 internal class PageMedia(
-    override val pageId: String,
+    pageId: String,
     override val isPrivate: Boolean,
     private val handler: Handler,
     heardBy: (pageId: String, heard: PageMediaIntake.Heard<*>) -> Unit,
@@ -34,6 +34,8 @@ internal class PageMedia(
         elapsed = SystemClock::elapsedRealtime,
     )
 
+    override val pageId: String get() = publisher.pageId
+
     val generation: Int get() = publisher.currentGeneration
 
     fun heard(data: String?, reply: JavaScriptReplyProxy, from: Int, fromTop: Boolean): Boolean = publisher.heard(data, reply, from, fromTop)
@@ -55,6 +57,8 @@ internal class PageMedia(
     fun systemCommand(name: String, playback: Int, frame: String, completed: (Boolean) -> Unit): Boolean = publisher.systemCommand(name, playback, frame, completed)
 
     fun refresh(): Boolean = publisher.refresh()
+
+    fun renamed(newId: String) = publisher.renamed(newId)
 
     fun ended() = publisher.ended()
 

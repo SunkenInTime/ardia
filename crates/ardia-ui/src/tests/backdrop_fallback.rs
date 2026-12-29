@@ -818,6 +818,53 @@ fn the_floating_sidebar_scales_its_fallback_corner_radius_with_interface_scale(
 }
 
 #[gpui::test]
+fn a_rounded_frameless_sidebar_paints_square_corners_at_the_window_edge(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| {
+        grainy_gradient_space(host, "light", 0.8);
+        host.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("pageFrame", 0)
+                .set("roundedCorners", true),
+            from_sync: false,
+        });
+    });
+    open_floating_sidebar(&browser, cx);
+    let scene = panel_scene(&browser, cx, "peek-sidebar");
+    assert_eq!(scene.panel.origin.x.0, 0.0, "flush with the window");
+    let raster = scene
+        .window_raster
+        .expect("the window paints its theme raster");
+    let gradient = browser.update(cx, |_, window, _| {
+        window
+            .rendered_scene()
+            .flatten_groups()
+            .polychrome_sprites
+            .iter()
+            .find(|sprite| {
+                sprite.tile.tile_id == raster.tile.tile_id && sprite.order > raster.order
+            })
+            .cloned()
+            .expect("the floating sidebar paints the theme gradient")
+    });
+    assert!(gradient.bounds.origin.x.0 <= 0.0);
+    assert!((gradient.bounds.right().0 - scene.panel.right().0).abs() < 0.5);
+    let corners = gradient.corner_radii;
+    let rounded = browser.view(cx, |view| {
+        view.chrome_layout().expect("laid out").frame.card_radius
+    }) * scene.scale;
+    assert!(rounded > 0.0);
+    assert_eq!(
+        (corners.top_left.0, corners.bottom_left.0),
+        (0.0, 0.0),
+        "a curve at the window's edge would show the page through it"
+    );
+    assert_eq!(
+        (corners.top_right.0, corners.bottom_right.0),
+        (rounded, rounded)
+    );
+}
+
+#[gpui::test]
 fn the_floating_sidebar_leaves_the_theme_to_native_materials(cx: &mut TestAppContext) {
     let browser = Browser::open_with(cx, |host| grainy_green_space(host, "dark", 0.8));
     browser.visual(cx).set_composites_visual_effects(true);

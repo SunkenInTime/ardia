@@ -753,8 +753,8 @@ fn external_left_rows(window: &str, win: &mut Window) {
 
 mod link_drop;
 pub use link_drop::{
-    folder_link_drop, items_drop, link_left_rows, row_items_drop, sidebar_link_drop,
-    strip_link_drop, tile_link_drop,
+    folder_link_drop, items_drop, link_left_rows, outside_drag_ended, row_items_drop,
+    sidebar_link_drop, strip_link_drop, tile_link_drop,
 };
 
 pub fn external_live(c: &Chrome) -> bool {
@@ -5526,6 +5526,7 @@ pub(super) mod tests {
                 "https:///nohost".into(),
             ],
             text: Some("ardia.dev".into()),
+            links_left_out: false,
         });
         assert_eq!(urls, vec!["https://example.com/a".to_owned()]);
         assert_eq!(
@@ -5533,6 +5534,7 @@ pub(super) mod tests {
                 paths: Vec::new(),
                 urls: vec!["https://example.com/a".into()],
                 text: Some("https://example.com/a".into()),
+                links_left_out: false
             }),
             vec!["https://example.com/a".to_owned()],
             "a page link carries its URL as text too and opens once"
@@ -5546,6 +5548,7 @@ pub(super) mod tests {
                     "https://example.com/b".into(),
                 ],
                 text: None,
+                links_left_out: false
             }),
             vec![
                 "https://example.com/a".to_owned(),
@@ -5556,6 +5559,7 @@ pub(super) mod tests {
             paths: Vec::new(),
             urls: Vec::new(),
             text: Some("ardia.dev".into()),
+            links_left_out: false,
         });
         assert_eq!(text_only.len(), 1);
         assert!(text_only[0].contains("ardia.dev"));
@@ -5595,7 +5599,8 @@ pub(super) mod tests {
             dropped_item_urls(&gpui::ExternalItems {
                 paths: Vec::new(),
                 urls: Vec::new(),
-                text: Some("two words".into())
+                text: Some("two words".into()),
+                links_left_out: false
             })
             .is_empty()
         );

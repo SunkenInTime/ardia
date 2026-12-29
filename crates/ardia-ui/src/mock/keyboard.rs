@@ -16,6 +16,14 @@ impl super::MockUiHost {
     pub(crate) fn give_keyboard_to(&self, holder: KeyboardHolder) {
         self.recorded.lock().keyboard = holder;
     }
+
+    pub(crate) fn page_focus_asks(&self) -> Vec<ardia_state::TabId> {
+        self.recorded.lock().page_focus_asks.clone()
+    }
+
+    pub(crate) fn toast_commands(&self) -> Vec<String> {
+        self.recorded.lock().toast_commands.clone()
+    }
 }
 
 #[derive(Default)]

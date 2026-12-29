@@ -13,12 +13,15 @@ use gpui::{
 use crate::host::UiHost;
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
-use crate::media::session::{
-    MediaAction, VOLUME_STEP, keyed_volume, shown_volume, volume_level, volume_step,
-};
-use crate::primitives::a11y::Accessible;
+use crate::media::session::{MediaAction, VOLUME_STEP, shown_volume, volume_level, volume_step};
+use crate::primitives::a11y::{Accessible, number_in};
 use crate::primitives::controls::{IconButton, Slider, focus_ring, keyboard_focus, tooltip};
 use crate::scale::px;
+
+mod held;
+mod keys;
+use held::Held;
+use keys::{KeyHandler, silent};
 
 const BAR: f32 = 6.0;
 const PILL_TRAIL: f32 = 0.4;
@@ -26,7 +29,7 @@ const PILL_TRAIL: f32 = 0.4;
 #[derive(Clone, Debug, Default)]
 struct VolumeState {
     bounds: Bounds<Pixels>,
-    drag: Option<f64>,
+    drag: Option<Held>,
     tab: Option<TabId>,
     restore: Option<f64>,
     focused: bool,
@@ -86,10 +89,8 @@ fn release_where(matches: impl Fn(&str) -> bool) {
     });
     for (key, held) in dropped {
         let host = DRAG_HOSTS.with(|hosts| hosts.borrow_mut().remove(&key));
-        if let (Some(host), Some(level), Some(tab)) = (host, held.drag, held.tab)
-            && level <= 0.0
-        {
-            set_volume(&host, &tab, level, true, held.restore);
+        if let (Some(host), Some(tab)) = (host, &held.tab) {
+            settle(&host, tab, &held, None);
         }
     }
 }
@@ -119,10 +120,20 @@ fn owned(key: &str, window: &str) -> bool {
     crate::media::mini_player::player_of(key, window)
 }
 
-fn level_at(bounds: Bounds<Pixels>, x: Pixels) -> f64 {
+fn level_at(bounds: Bounds<Pixels>, x: f32) -> f64 {
     let width = f64::from(f32::from(bounds.size.width)).max(1.0);
-    let raw = (f64::from(f32::from(x)) - f64::from(f32::from(bounds.origin.x))) / width;
+    let raw = (f64::from(x) - f64::from(f32::from(bounds.origin.x))) / width;
     (raw.clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
+fn settle(host: &Arc<dyn UiHost>, tab: &TabId, state: &VolumeState, x: Option<Pixels>) {
+    let level = state.drag.and_then(|held| {
+        let level_at = |x| level_at(state.bounds, x);
+        held.released(x.map(f32::from), level_at, silent(host, tab))
+    });
+    if let Some(level) = level {
+        set_volume(host, tab, level, true, state.restore);
+    }
 }
 
 pub fn set_volume(
@@ -148,20 +159,6 @@ pub fn set_volume(
         for action in ardia_state::mute::set_silenced(&state, listed, mute) {
             host.dispatch(action);
         }
-    }
-}
-
-fn raises(key: &str) -> bool {
-    matches!(key, "right" | "up" | "pageup")
-}
-
-fn unsilence(host: &Arc<dyn UiHost>, tab: &TabId) {
-    let state = host.store().snapshot();
-    let Some(listed) = state.tab(tab.as_str()) else {
-        return;
-    };
-    for action in ardia_state::mute::set_silenced(&state, listed, false) {
-        host.dispatch(action);
     }
 }
 
@@ -369,7 +366,7 @@ impl RenderOnce for VolumePill {
         }
         let reported = shown_volume(self.page_volume, self.silenced);
         let shown = if dragging_here {
-            state.drag.unwrap_or(reported)
+            state.drag.map_or(reported, Held::level)
         } else {
             reported
         };
@@ -388,6 +385,7 @@ impl RenderOnce for VolumePill {
         let slider_alpha = ((open - PILL_SLIDER_FROM) / (1.0 - PILL_SLIDER_FROM)).clamp(0.0, 1.0);
         let keys = KeyHandler {
             host: Arc::clone(host),
+            key: key.clone(),
             tab: self.tab.clone(),
         };
         let increment = keys.clone();
@@ -429,14 +427,14 @@ impl RenderOnce for VolumePill {
                                 return;
                             }
                             let state = state_of(&move_key);
-                            if state.drag.is_none() || state.tab.as_ref() != Some(&move_tab) {
+                            let Some(mut held) =
+                                state.drag.filter(|_| state.tab.as_ref() == Some(&move_tab))
+                            else {
                                 return;
-                            }
+                            };
                             if !event.dragging() {
                                 end_drag(&move_key);
-                                if let Some(level) = state.drag.filter(|level| *level <= 0.0) {
-                                    set_volume(&move_host, &move_tab, level, true, state.restore);
-                                }
+                                settle(&move_host, &move_tab, &state, None);
                                 ardia_telemetry::counts::count("sidebar_player_volume_changes");
                                 if let Some(release) = &move_released {
                                     release(window, cx);
@@ -444,9 +442,10 @@ impl RenderOnce for VolumePill {
                                 window.refresh();
                                 return;
                             }
-                            let level = level_at(state.bounds, event.position.x);
-                            if state.drag != Some(level) {
-                                update(&move_key, |s| s.drag = Some(level));
+                            let moved = held
+                                .moved(f32::from(event.position.x), |x| level_at(state.bounds, x));
+                            update(&move_key, |s| s.drag = Some(held));
+                            if let Some(level) = moved {
                                 set_volume(&move_host, &move_tab, level, false, state.restore);
                             }
                             window.refresh();
@@ -463,11 +462,8 @@ impl RenderOnce for VolumePill {
                             if state.drag.is_none() || state.tab.as_ref() != Some(&up_tab) {
                                 return;
                             }
-                            let level = level_at(state.bounds, event.position.x);
                             end_drag(&up_key);
-                            if level <= 0.0 || state.drag != Some(level) {
-                                set_volume(&up_host, &up_tab, level, true, state.restore);
-                            }
+                            settle(&up_host, &up_tab, &state, Some(event.position.x));
                             ardia_telemetry::counts::count("sidebar_player_volume_changes");
                             if let Some(release) = &up_released {
                                 release(window, cx);
@@ -495,11 +491,14 @@ impl RenderOnce for VolumePill {
                         .fill_selector(format!("{selector}-volume-fill")),
                     ),
             );
-        let slider = Slider::revealed_track(id, "Volume", format!("{percent}%"), slider_alpha)
+        let level = |percent: f64| format!("{percent}%");
+        let slider = Slider::revealed_track(id, "Volume", level(percent), slider_alpha)
             .debug_selector(move || format!("{selector}-volume"))
             .a11y_amount(
                 percent,
                 0.0..=100.0,
+                level,
+                |text: &str| number_in(text, "%"),
                 Some(move |percent: f64, window: &mut Window, _: &mut App| {
                     asked.set(percent.round() / 100.0);
                     window.refresh();
@@ -524,12 +523,12 @@ impl RenderOnce for VolumePill {
                 }
             })
             .on_a11y_action(gpui::AccessibleAction::Increment, move |_, window, _| {
-                if increment.press("right") {
+                if increment.step("right") {
                     window.refresh();
                 }
             })
             .on_a11y_action(gpui::AccessibleAction::Decrement, move |_, window, _| {
-                if decrement.press("left") {
+                if decrement.step("left") {
                     window.refresh();
                 }
             })
@@ -546,9 +545,10 @@ impl RenderOnce for VolumePill {
                     cx.stop_propagation();
                     window.prevent_default();
                     let bounds = state_of(&press_key).bounds;
-                    let level = level_at(bounds, event.position.x);
+                    let x = f32::from(event.position.x);
+                    let level = level_at(bounds, x);
                     update(&press_key, |s| {
-                        s.drag = Some(level);
+                        s.drag = Some(Held::at(x, level));
                         s.tab = Some(press_tab.clone());
                         s.restore = page_volume.and_then(volume_level);
                     });
@@ -659,42 +659,6 @@ impl RenderOnce for VolumePill {
             )
             .child(mute)
             .child(slider)
-    }
-}
-
-#[derive(Clone)]
-struct KeyHandler {
-    host: Arc<dyn UiHost>,
-    tab: TabId,
-}
-
-impl KeyHandler {
-    fn press(&self, key: &str) -> bool {
-        let silenced = {
-            let state = self.host.store().snapshot();
-            state
-                .tab(self.tab.as_str())
-                .is_some_and(|t| ardia_state::mute::silenced(&state, t))
-        };
-        if silenced && raises(key) {
-            unsilence(&self.host, &self.tab);
-            ardia_telemetry::counts::count("sidebar_player_volume_changes");
-            return true;
-        }
-        let page_volume = self
-            .host
-            .media_session(&self.tab)
-            .and_then(|session| session.now.volume);
-        let Some(level) = keyed_volume(shown_volume(page_volume, silenced), key) else {
-            return false;
-        };
-        self.set(level);
-        true
-    }
-
-    fn set(&self, level: f64) {
-        set_volume(&self.host, &self.tab, level, true, None);
-        ardia_telemetry::counts::count("sidebar_player_volume_changes");
     }
 }
 
@@ -811,10 +775,10 @@ mod tests {
             gpui::point(gpui::px(10.0), gpui::px(0.0)),
             gpui::size(gpui::px(200.0), gpui::px(20.0)),
         );
-        assert_eq!(level_at(bounds, gpui::px(0.0)), 0.0);
-        assert_eq!(level_at(bounds, gpui::px(10.0)), 0.0);
-        assert_eq!(level_at(bounds, gpui::px(110.0)), 0.5);
-        assert_eq!(level_at(bounds, gpui::px(161.3)), 0.76);
-        assert_eq!(level_at(bounds, gpui::px(400.0)), 1.0);
+        assert_eq!(level_at(bounds, 0.0), 0.0);
+        assert_eq!(level_at(bounds, 10.0), 0.0);
+        assert_eq!(level_at(bounds, 110.0), 0.5);
+        assert_eq!(level_at(bounds, 161.3), 0.76);
+        assert_eq!(level_at(bounds, 400.0), 1.0);
     }
 }

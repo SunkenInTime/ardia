@@ -181,11 +181,11 @@ fn reopened(engine: &SyncEngine) -> Result<(), String> {
     ))
 }
 
-fn session(m: &Mac) -> BrowserState {
+pub(super) fn session(m: &Mac) -> BrowserState {
     (*m.store.snapshot()).clone()
 }
 
-fn relaunch(m: &mut Mac, sess: BrowserState, launch: &str) {
+pub(super) fn relaunch(m: &mut Mac, sess: BrowserState, launch: &str) {
     shut_down(&m.engine, super::QUIT_WAIT).unwrap_or_else(|w| panic!("{}: {w}", m.name));
     m.store = store_of(sess, launch);
     m.engine = open_engine(m.data.path(), m.store.clone(), &m.name);

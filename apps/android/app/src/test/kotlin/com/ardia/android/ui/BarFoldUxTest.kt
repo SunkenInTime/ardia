@@ -71,6 +71,19 @@ class BarFoldUxTest {
     }
 
     @Test
+    fun aTappedPillStaysExpandedForAShortScrollUpAndFoldsOnTheNextScrollDown() {
+        val tracker = ScrollFoldTracker()
+        fun scrollTo(offsetDp: Double, engineDirection: MobileScrollDirection, nowMs: Long): BarPresentation =
+            present(direction = tracker.sample(offsetDp, atEnd = false, engineDirection = engineDirection, nowMs = nowMs, viewportHeightDp = 800.0))
+
+        assertEquals(BarPresentation.FOLDED, scrollTo(500.0, MobileScrollDirection.DOWN, nowMs = 1_000L))
+        tracker.snapTo(500.0)
+        assertEquals(BarPresentation.EXPANDED, scrollTo(485.0, MobileScrollDirection.UP, nowMs = 1_500L))
+        assertEquals(BarPresentation.EXPANDED, scrollTo(505.0, MobileScrollDirection.UP, nowMs = 2_000L))
+        assertEquals(BarPresentation.FOLDED, scrollTo(515.0, MobileScrollDirection.DOWN, nowMs = 2_500L))
+    }
+
+    @Test
     fun barGestureIntentArbitratesPagerAndDeckPull() {
         assertEquals(BarGestureKind.PAGER, barGestureIntent(24.0, -6.0, pullEnabled = true, pagerEnabled = true))
         assertEquals(BarGestureKind.DECK_PULL, barGestureIntent(6.0, -24.0, pullEnabled = true, pagerEnabled = true))

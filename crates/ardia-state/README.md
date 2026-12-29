@@ -49,7 +49,7 @@ The standalone command runs the thirty-sixth proof. It includes the production g
 
 `scripts/agent/run --ci --runner ubuntu --timeout 1500 --artifact target/state-hunt -- scripts/agent/state-hunt`
 
-`state-hunt` groups the failures by kind and prints the shortest inputs of each as Rust for a test. `main` still fails in known ways, so run it on `main` as well and compare the kinds. Don't loop `cargo test` for this: proptest saves the first failure and replays it first in every later run.
+`state-hunt` groups the failures by kind and prints the shortest inputs of each as Rust for a test. `main` still fails in known ways, so run it on `main` as well and compare the kinds. To see what a change fixes, replay the inputs that hunts saved, here and at the commit before it: `state-hunt --replay LIST --before COMMIT`. That is a surer answer than two hunts, which draw different sequences. Don't loop `cargo test` for this: proptest saves the first failure and replays it first in every later run.
 
 ## Desktop lifecycles
 

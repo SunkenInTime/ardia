@@ -2544,6 +2544,32 @@ fn every_settings_slider_track_is_the_same_width(cx: &mut TestAppContext) {
     assert_eq!(text_size.size.width, frame_track);
 }
 
+#[gpui::test]
+fn rounded_corners_appears_right_below_the_frame_slider_once_the_frame_is_zero(
+    cx: &mut TestAppContext,
+) {
+    let mut s = Win::settings_on(cx, "settings-pane:Appearance");
+    s.reveal("appearance.pageFrame");
+    assert!(!s.has("setting:appearance.roundedCorners"));
+    let slider = s.bounds("slider:pageFrame").expect("page frame slider");
+    s.click_at(point(slider.left() + px(8.), slider.center().y));
+    assert!(s.cfg().frameless() && !s.cfg().rounded_corners);
+    s.reveal("appearance.roundedCorners");
+    let [frame, rounded, corners] = [
+        "setting:appearance.pageFrame",
+        "setting:appearance.roundedCorners",
+        "setting:appearance.tabCornerRadius",
+    ]
+    .map(|row| s.bounds(row).unwrap_or_else(|| panic!("{row}")));
+    assert!(frame.bottom() <= rounded.top() && rounded.bottom() <= corners.top());
+    s.click("toggle:roundedCorners");
+    assert!(s.cfg().rounded_corners);
+    s.reveal("appearance.pageFrame");
+    let slider = s.bounds("slider:pageFrame").expect("page frame slider");
+    s.click_at(slider.center());
+    assert!(!s.cfg().frameless() && !s.has("setting:appearance.roundedCorners"));
+}
+
 fn onboarding_texture_menu(cx: &mut TestAppContext) -> Win<'_, OnboardingWindowView> {
     let mut o = Win::onboarding(cx, |_| {});
     o.update(|v, _, cx| {

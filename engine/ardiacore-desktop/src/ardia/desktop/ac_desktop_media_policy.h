@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -165,6 +166,85 @@ inline std::optional<std::string_view> MediaSessionActionName(
   return std::nullopt;
 }
 
+template <typename Id>
+class DesktopPlayerVolumes {
+ public:
+  void Note(const Id& id, double volume) {
+    if (std::isfinite(volume)) {
+      Player& player = players_[id];
+      player.volume = std::round(std::clamp(volume, 0.0, 1.0) * 100.0) / 100.0;
+      const bool silent = volume <= 0;
+      if (player.playing && player.silent != silent) {
+        player.order = ++steps_;
+      }
+      player.silent = silent;
+    }
+  }
+
+  void Start(const Id& id, bool has_audio) {
+    Player& player = players_[id];
+    player.playing = true;
+    player.has_audio = has_audio;
+    player.started = true;
+    player.order = ++steps_;
+  }
+
+  void SetHasAudio(const Id& id, bool has_audio) {
+    if (const auto it = players_.find(id); it != players_.end()) {
+      it->second.has_audio = has_audio;
+    }
+  }
+
+  void Stop(const Id& id) {
+    if (const auto it = players_.find(id); it != players_.end()) {
+      it->second.playing = false;
+    }
+  }
+
+  void Forget(const Id& id) { players_.erase(id); }
+
+  std::optional<double> Heard() const {
+    const auto heard = FindHeard();
+    return heard == players_.end() ? std::nullopt : heard->second.volume;
+  }
+
+  std::optional<Id> HeardPlayer() const {
+    const auto heard = FindHeard();
+    return heard == players_.end() ? std::nullopt
+                                   : std::optional<Id>(heard->first);
+  }
+
+ private:
+  struct Player {
+    std::optional<double> volume;
+    bool silent = true;
+    bool playing = false;
+    bool has_audio = false;
+    bool started = false;
+    uint64_t order = 0;
+  };
+
+  static auto Rank(const Player& player) {
+    return std::tuple(player.playing,
+                      player.playing && !player.silent, player.order);
+  }
+
+  auto FindHeard() const {
+    auto heard = players_.end();
+    for (auto it = players_.begin(); it != players_.end(); ++it) {
+      const Player& player = it->second;
+      if (player.volume && player.started && player.has_audio &&
+          (heard == players_.end() || Rank(player) > Rank(heard->second))) {
+        heard = it;
+      }
+    }
+    return heard;
+  }
+
+  std::map<Id, Player> players_;
+  uint64_t steps_ = 0;
+};
+
 struct DesktopMediaSessionSample {
   bool active = false;
   bool playing = false;
@@ -176,6 +256,7 @@ struct DesktopMediaSessionSample {
   std::optional<std::string> artwork;
   std::optional<double> position;
   std::optional<double> duration;
+  std::optional<double> volume;
   double playback_rate = 1.0;
   double now_ms = 0.0;
   std::vector<DesktopMediaSessionAction> actions;
@@ -189,6 +270,7 @@ struct DesktopNowPlaying {
   std::string playback_state;
   double position = 0.0;
   std::optional<double> duration;
+  std::optional<double> volume;
   double playback_rate = 1.0;
   double timestamp = 0.0;
   bool has_video = false;
@@ -223,6 +305,7 @@ inline std::optional<DesktopNowPlaying> BuildDesktopNowPlaying(
       std::isfinite(sample.playback_rate) ? sample.playback_rate : 1.0;
   state.timestamp = std::isfinite(sample.now_ms) ? sample.now_ms : 0.0;
   state.has_video = sample.has_video;
+  state.volume = sample.volume;
   for (const DesktopMediaSessionAction action : sample.actions) {
     if (state.actions.size() >= kMaxActions) {
       break;

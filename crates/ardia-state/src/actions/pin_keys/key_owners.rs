@@ -76,6 +76,12 @@ fn without_the_owner<T: Keyed>(holders: Vec<Holder<T>>, open_is_shared: bool) ->
     entries.into_iter().map(items).collect()
 }
 
+fn explicit_keys(s: &BrowserState) -> HashSet<(&ProfileId, &str)> {
+    let tabs = s.tabs.values();
+    tabs.filter_map(|t| Some((&t.profile_id, t.pin_key.as_deref()?)))
+        .collect()
+}
+
 fn free_key<T: Keyed>(
     copies: &[Arc<T>],
     profile: &ProfileId,
@@ -160,9 +166,15 @@ impl Tx<'_> {
             was.profile_id == now.profile_id && was.pin_key() == now.pin_key()
         };
         let was = |t: &Tab| prev.tabs.get(&t.id).filter(|was| is_same(was, t));
+        let keys_of_others = std::cell::OnceCell::new();
+        let is_key_of_another = |t: &Tab| {
+            keys_of_others
+                .get_or_init(|| explicit_keys(self.s))
+                .contains(&(&t.profile_id, t.id.as_str()))
+        };
         let takes_part = |t: &Tab| match was(t) {
             Some(was) => was.pin.is_some() != t.pin.is_some(),
-            None => t.pin_key.is_some() || prev.tabs.contains_key(&t.id),
+            None => t.pin_key.is_some() || prev.tabs.contains_key(&t.id) || is_key_of_another(t),
         };
         let mut ids = crate::state::changed_tab_ids(&self.s.tabs, &prev.tabs);
         ids.retain(|id| self.s.tabs.get(id).is_some_and(|t| takes_part(t)));

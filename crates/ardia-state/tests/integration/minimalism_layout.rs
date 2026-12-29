@@ -53,3 +53,33 @@ fn minimalism_puts_the_address_in_the_sidebar_and_drops_the_frame_but_not_in_lit
         plain.page_frame_inset_in("little", false)
     );
 }
+
+#[test]
+fn cards_round_only_in_a_window_whose_settings_leave_it_no_frame() {
+    let rounds = |edit: fn(&mut ardia_state::settings::Settings), window: &str| {
+        let mut state = with_windows(false);
+        let settings = Arc::make_mut(&mut state.settings);
+        settings.page_frame = 9.0;
+        settings.rounded_corners = true;
+        edit(settings);
+        let minimalism = state.minimalism_in(window);
+        state.settings.rounds_frameless_cards(minimalism)
+    };
+    for window in ["main", "little"] {
+        assert!(!rounds(|_| {}, window));
+        assert!(!rounds(|s| s.page_frame_zero_in_full_screen = true, window));
+        assert!(rounds(|s| s.page_frame = 0.0, window));
+        assert!(rounds(|s| s.borderless_mode = true, window));
+        assert_eq!(
+            rounds(|s| s.minimalism_mode = true, window),
+            window == "main"
+        );
+        assert!(!rounds(
+            |s| {
+                s.page_frame = 0.0;
+                s.rounded_corners = false;
+            },
+            window
+        ));
+    }
+}

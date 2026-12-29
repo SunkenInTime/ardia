@@ -648,8 +648,7 @@ jobs:
           pid_sim=$!
           (
             set -euo pipefail
-            renice -n 10 -p "$(sh -c 'echo "$PPID"')" >/dev/null
-            ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$quarter" -quiet
+            ARDIA_SKIP_CONTENT_RULES=1 timed "iPhone app build" nice -n 10 xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=3G -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$quarter" -quiet
           ) >"$app_log" 2>&1 &
           pid_app=$!
           rc_sim=0

@@ -6,6 +6,7 @@ mod drag_and_drop;
 mod edge_reveal;
 mod favicons;
 mod fixtures;
+mod frameless_cards;
 mod golden;
 mod handoff;
 mod input;
@@ -582,6 +583,26 @@ pub fn main() {
         (
             "classic-strip-peek",
             edge_reveal::film_the_classic_strip_peeking_from_the_top_edge,
+        ),
+        (
+            "frameless-sidebar",
+            frameless_cards::film_the_hidden_sidebar_sliding_out_of_a_frameless_window,
+        ),
+        (
+            "frameless-page",
+            frameless_cards::film_the_page_beside_the_docked_sidebar,
+        ),
+        (
+            "frameless-split",
+            frameless_cards::shoot_the_split_beside_the_docked_sidebar,
+        ),
+        (
+            "frameless-peek",
+            frameless_cards::shoot_peek_in_a_frameless_window,
+        ),
+        (
+            "settings-rounded-corners",
+            frameless_cards::shoot_the_rounded_corners_row_in_settings,
         ),
         ("overlay-top", overlay_stage::shoot_the_top_corner_overlays),
         ("overlay-centre", overlay_stage::shoot_the_centred_overlays),

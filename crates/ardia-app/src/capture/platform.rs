@@ -100,9 +100,9 @@ mod tests {
             let _started = crate::telemetry::test_client::start_isolated(true);
             let _ = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
             let world = World::new(1);
-            let others = world.app.poll_parked();
+            let parked = world.app.parked_from_here();
             let (window, mut shell) = capturing(&world, &png, PAGES.wants_bitmap(&world.app));
-            assert_eq!(world.app.poll_parked(), others + 1);
+            assert_eq!(parked.waiting(), 1);
             assert!(told(&world, &window).is_empty(), "it waits for the write");
             cx.simulate_clipboard_refusing_writes(refuses);
             for effect in world.app.take_effects() {
@@ -110,7 +110,7 @@ mod tests {
                     cx.update(|cx| shell.apply(effect, cx));
                 }
             }
-            assert_eq!(world.app.poll_parked(), others);
+            assert_eq!(parked.waiting(), 0);
             let (message, symbol, expected) = if refuses {
                 (
                     "Couldn't copy the capture",
@@ -161,7 +161,7 @@ mod tests {
         let _alone = crate::capture::tests::ONE_BITMAP.lock();
         let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         let world = World::new(1);
-        let others = world.app.poll_parked();
+        let parked = world.app.parked_from_here();
         let (window, mut shell) = capturing(&world, &crate::capture::tests::png_of(4, 3), true);
         let copied_since = gpui::ClipboardItem::new_string("copied since".to_owned());
         cx.write_to_clipboard(copied_since.clone());
@@ -177,7 +177,7 @@ mod tests {
             cx.update(|cx| shell.apply(effect, cx));
         }
         assert_eq!(cx.read_from_clipboard(), Some(copied_since));
-        assert_eq!(world.app.poll_parked(), others);
+        assert_eq!(parked.waiting(), 0);
         assert!(told(&world, &window).is_empty());
         assert!(!*crate::capture::full_page::TURN_TAKEN.lock());
     }
@@ -186,10 +186,10 @@ mod tests {
     fn a_capture_whose_copy_is_lost_ends(cx: &mut gpui::TestAppContext) {
         let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
         let world = World::new(1);
-        let others = world.app.poll_parked();
+        let parked = world.app.parked_from_here();
         let (window, _shell) = capturing(&world, &crate::capture::tests::png_of(4, 3), false);
         drop(world.app.take_effects());
-        assert_eq!(world.app.poll_parked(), others, "nothing waits forever");
+        assert_eq!(parked.waiting(), 0, "nothing waits forever");
         let pages = &world.app.bridge.lock().capture.pages;
         assert!(!pages.is_running(&world.front));
         assert_eq!(

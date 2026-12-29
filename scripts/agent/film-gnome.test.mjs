@@ -370,7 +370,7 @@ except film.Problem as problem:
 test("the before side is the newest kept main build at or before the branch's fork", (t) => {
   assert.deepEqual(github(t, [["later", "main", true], ["fork", "main", false], ["old", "main", true], ["change", "change", true]]), [3, 4]);
   assert.deepEqual(github(t, [["later", "main", true], ["old", "main", false], ["change", "change", true]]), [1, 3]);
-  assert.match(github(t, [["later", "main", true], ["change", "change", false]]), /kept for one day.*gh workflow run linux\.yml .* -f cpu=x64 -f build=app /);
+  assert.match(github(t, [["later", "main", true], ["change", "change", false]]), /kept for one day.*scripts\/agent\/start-workflow linux\.yml .* -f cpu=x64 -f build=app /);
   assert.match(github(t, [["fork", "main", false], ["change", "change", true]]), /no recent main build/);
 });
 

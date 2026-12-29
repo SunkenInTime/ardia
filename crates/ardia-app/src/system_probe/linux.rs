@@ -60,7 +60,7 @@ pub fn login_item() -> LoginItem {
     let Some(exe) = resolved_executable() else {
         return LoginItem::NotFound;
     };
-    linux_login_item_in(&dir, &exe)
+    linux_login_item_in(&dir, &exe, browser::starts_this_copy)
 }
 
 pub fn set_open_at_login(on: bool) -> bool {

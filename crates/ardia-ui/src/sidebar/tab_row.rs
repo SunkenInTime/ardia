@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use crate::sidebar::motion_clock;
-use crate::window::place_at::PlaceAt;
+use crate::window::{outside_drop::OutsideDrop as _, place_at::PlaceAt};
 use ardia_state::TabId;
 use ardia_state::splits::SplitView;
 use ardia_state::tabs::Tab;
@@ -917,7 +917,7 @@ fn keyed_row_wrapper(
         .when(room.moving, |this| this.child(frame_pump()))
         .on_drag_move::<TabDrag>(move |event, window, cx| target.moved(event, window, cx))
         .on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
-        .on_drop({
+        .on_dropped_files({
             let shown = c.state.windows.get(&c.window.id).cloned();
             let row = tab.id.clone();
             drag::files_drop(c, move || {
@@ -939,7 +939,7 @@ fn keyed_row_wrapper(
                 )
             }
         })
-        .on_drop({
+        .on_dropped_links({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             let store = c.host.store().clone();
@@ -1035,8 +1035,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let split_half = drag::split_half(c, &tab.id);
     let row = div()
         .id(row_id("tab", tab.id.as_str()))
-        .a11y_button(title.clone())
-        .aria_selected(active)
+        .a11y_tab(title.clone(), active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("tab-row:{}", id.as_str())
@@ -1665,36 +1664,14 @@ fn split_pane(
             .flex()
             .items_center()
             .self_stretch()
-            .child(
-                fade_label(name.clone(), ink, c.points(pane_title_size()))
-                    .weight(FontWeight::NORMAL),
-            )
+            .child(fade_label(name, ink, c.points(pane_title_size())).weight(FontWeight::NORMAL))
             .into_any_element()
     };
     let pressed = fill.pressed;
     let defer_pick =
         c.layout.peek.is_some() || crate::window::active_switch::picks_on_release(c, &tab.id);
-    let emit = c.emit.clone();
-    let id = tab.id.clone();
-    let button = TabControl::action(
-        row_id("pane", tab.id.as_str()),
-        name,
-        shape.height,
-        shape.corner,
-    );
-    let chip = button
-        .aria_selected(current)
-        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-            emit.send(
-                Msg::PickTab {
-                    tab: id.clone(),
-                    toggle: false,
-                    range: false,
-                },
-                window,
-                cx,
-            );
-        })
+    let button = TabControl::frame(row_id("pane", tab.id.as_str()), shape.height, shape.corner);
+    let chip = crate::sidebar::spoken_tab::spoken_tab(button, c, tab)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("split-pane:{}", id.as_str())
@@ -2141,14 +2118,14 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
             );
         })
         .on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
-        .on_drop(drag::files_drop(c, || None))
+        .on_dropped_files(drag::files_drop(c, || None))
         .on_drag_move::<gpui::ExternalItems>({
             let key = c.window.id.as_str().to_owned();
             move |event, window, _| {
                 drag::external_moved(&key, event.bounds, event.event.position, None, window)
             }
         })
-        .on_drop({
+        .on_dropped_links({
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             move |items: &gpui::ExternalItems, window, cx| {

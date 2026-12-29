@@ -18,6 +18,7 @@ use crate::primitives::favicon::{Favicon, FaviconInker, render_favicon, resolve_
 use crate::primitives::text_input::TextInput;
 use crate::sidebar::model::Sections;
 use crate::window::layout::ChromeLayout;
+pub use crate::window::outside_drop::OutsideDrop;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChromeUi {
@@ -136,7 +137,7 @@ pub struct Chrome<'a> {
     pub active: Option<&'a Arc<Tab>>,
     pub rename_input: &'a Entity<TextInput>,
     pub sections: &'a std::rc::Rc<Sections>,
-    pub toast_focus: Option<&'a [gpui::FocusHandle; 2]>,
+    pub toast_focus: Option<&'a crate::popovers::toast::ToastFocus>,
 }
 
 impl<'a> Chrome<'a> {

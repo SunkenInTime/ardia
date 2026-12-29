@@ -315,6 +315,10 @@ async function startBrowser({ executable, args, env }, { label, timeout = 60000 
   child.on("error", (error) => {
     exited = error.message;
   });
+  const letGo = () => {
+    child.stderr.destroy();
+    child.unref();
+  };
   const profile = args.find((arg) => arg.startsWith("--user-data-dir=")).slice("--user-data-dir=".length);
   const tail = () => (log.trim() ? `\n${log.trim().split("\n").slice(-12).join("\n")}` : "");
   const port = await until(async () => {
@@ -323,6 +327,7 @@ async function startBrowser({ executable, args, env }, { label, timeout = 60000 
     return value > 0 ? value : false;
   }, { timeout, interval: 100, label: `${label} to open its DevTools port`, abort: () => exited }).catch((error) => {
     child.kill("SIGKILL");
+    letGo();
     throw new Error(`${error.message}${tail()}`);
   });
   const base = `http://127.0.0.1:${port}`;
@@ -332,7 +337,7 @@ async function startBrowser({ executable, args, env }, { label, timeout = 60000 
     exitReason: () => exited,
     tail,
     async close() {
-      if (exited) return;
+      if (exited) return letGo();
       const version = await json("/json/version").catch(() => null);
       const session = version ? await cdpSession(version.webSocketDebuggerUrl).catch(() => null) : null;
       await session?.send("Browser.close", {}, 5000).catch(() => {});
@@ -343,6 +348,7 @@ async function startBrowser({ executable, args, env }, { label, timeout = 60000 
           else process.kill(-child.pid, "SIGKILL");
         } catch {}
       });
+      letGo();
     },
   };
 }
@@ -424,32 +430,35 @@ export function parse(argv) {
   return options;
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   let options;
   try {
     options = parse(process.argv.slice(2));
   } catch (error) {
     console.error(`${error.message}\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
-    process.exit(0);
+    return;
   }
   try {
     if (options.check) {
       const problems = await blockerSeedProblems(options.blocker);
       if (problems.length) {
         console.error(`ubo-seed: ${options.blocker} is not seeded for this build: ${problems.join("; ")}`);
-        process.exit(1);
+        process.exitCode = 1;
+        return;
       }
       console.log(join(options.blocker, SEED_PATH));
-      process.exit(0);
+      return;
     }
     console.log(await seed(options));
-    process.exit(0);
   } catch (error) {
     console.error(`ubo-seed: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

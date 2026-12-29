@@ -333,11 +333,12 @@ fn reply_seen(lab: &Lab, reply: u64) -> bool {
 }
 
 fn settle_start() -> (Lab, SettleRun) {
+    settle_start_in(Lab::sharing_without_a_client)
+}
+
+fn settle_start_in(start: impl FnOnce() -> Lab) -> (Lab, SettleRun) {
     crate::race_lab::forget_control_settles();
-    let lab = Lab::new(LabOptions {
-        telemetry: true,
-        ..LabOptions::default()
-    });
+    let lab = start();
     fail_first_start(&lab);
     lab.engine.gate().hold_services(&["ac_cli_control"]);
     person(&lab, true);
@@ -436,6 +437,21 @@ fn class6_a_reply_only_writes_while_its_request_is_still_the_latest() {
 }
 
 #[test]
+fn class6_each_ordering_counts_in_its_own_period_without_starting_a_client() {
+    let first = {
+        let (_lab, _run) = settle_start();
+        assert!(ardia_telemetry::client().is_none());
+        ardia_telemetry::counts::count("cli_control_self_stop_listen");
+        ardia_telemetry::consent_now()
+    };
+    assert!(first.is_some());
+    let (_lab, _run) = settle_start();
+    assert!(ardia_telemetry::consent_now().is_some());
+    assert_ne!(ardia_telemetry::consent_now(), first);
+    assert_eq!(self_stops(), 0, "no count crosses into the next ordering");
+}
+
+#[test]
 fn class6_a_worker_commit_between_settle_and_write_keeps_the_persons_on() {
     assert_holds(
         &settle_scenario(),
@@ -489,7 +505,12 @@ fn class6_an_older_cancellation_never_ends_a_newer_quit() {
 
 #[test]
 fn class6_a_repeated_broadcast_keeps_the_deferred_failures_consent() {
-    let (lab, run) = settle_start();
+    let (lab, run) = settle_start_in(|| {
+        Lab::new(LabOptions {
+            telemetry: true,
+            ..LabOptions::default()
+        })
+    });
     lab.engine.emit(EngineEvent::WillShutDown);
     lab.settle();
     lab.engine.gate().release(run.first_reply);

@@ -24,9 +24,31 @@ pub struct Node {
     pub label: String,
     pub presses: bool,
     pub disabled: bool,
+    pub adjusts: bool,
+}
+
+pub fn assert_windows_offers_every_press(tree: &TreeUpdate) {
+    let stuck: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.supports_action(A11yAction::Click) && node.toggled().is_none())
+        .filter(|(_, node)| node.is_selected().is_some())
+        .filter(|(_, node)| {
+            !matches!(
+                node.role(),
+                Role::Tab | Role::ListBoxOption | Role::ListItem | Role::TreeItem
+            )
+        })
+        .map(|(_, node)| (node.role(), node.label()))
+        .collect();
+    assert!(
+        stuck.is_empty(),
+        "Windows offers a press for a selected or unselected control only if it is a tab or list item: {stuck:?}"
+    );
 }
 
 pub fn assert_disabled_controls_offer_nothing(tree: &TreeUpdate) {
+    assert_windows_offers_every_press(tree);
     let offering: Vec<_> = tree
         .nodes
         .iter()
@@ -68,6 +90,10 @@ pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
             disabled: data.is_disabled(),
+            adjusts: data.numeric_value().is_some()
+                && data.supports_action(A11yAction::SetValue)
+                && data.supports_action(A11yAction::Increment)
+                && data.supports_action(A11yAction::Decrement),
         })
         .collect()
 }
@@ -401,7 +427,12 @@ pub fn shared_folder(cx: &mut TestAppContext) -> Vec<Node> {
 }
 
 pub fn hover_card(cx: &mut TestAppContext) -> Vec<Node> {
-    let _clock = SteppedClock::start();
+    let (_clock, browser, _) = open_hover_card(cx);
+    tree(cx, browser.handle.into())
+}
+
+pub fn open_hover_card(cx: &mut TestAppContext) -> (SteppedClock, Browser, TabId) {
+    let clock = SteppedClock::start();
     let browser = Browser::open(cx);
     let sleeper = browser.new_tab(cx, "https://sleep.example/");
     browser.new_tab(cx, "https://awake.example/");
@@ -426,7 +457,7 @@ pub fn hover_card(cx: &mut TestAppContext) -> Vec<Node> {
         }
     }
     frames(&browser, cx, 300);
-    tree(cx, browser.handle.into())
+    (clock, browser, sleeper)
 }
 
 pub fn now_playing(duration: Option<f64>) -> crate::media::session::NowPlaying {

@@ -260,6 +260,7 @@ impl HeldPageSpans {
 }
 
 pub(crate) struct AttachPane {
+    pub visible: Rect,
     pub vp: Rect,
     pub placed: PlacedSpan,
     pub clipped_height: Option<f32>,
@@ -298,6 +299,7 @@ pub(crate) fn held_attach_pane(
     let placed = place_held_pane(live.x, vis, held.x, vp, r);
     let (clipped_height, clipped) = (oh.then_some(vis.h.min(vp.h)), placed.clipped || oh);
     AttachPane {
+        visible: vis,
         vp,
         placed,
         clipped_height,

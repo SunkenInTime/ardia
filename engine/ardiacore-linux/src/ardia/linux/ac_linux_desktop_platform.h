@@ -8,8 +8,6 @@
 
 namespace ardia::linux_desktop_platform {
 
-inline constexpr std::string_view kDefaultBrowserCalls[] = {"ArdiaSystem.isDefaultBrowser",
-                                                            "ArdiaSystem.setAsDefaultBrowser"};
 inline constexpr std::string_view kLoginItemCalls[] = {"ArdiaSystem.launchAtLoginStatus", "ArdiaSystem.setLaunchAtLogin"};
 inline constexpr std::string_view kOpenExternalCalls[] = {"ArdiaApp.openExternalURL"};
 

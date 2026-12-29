@@ -137,7 +137,7 @@ jobs:
           launch check-inputs-test python3 scripts/windows/engine/check_inputs_test.py
           launch api-v2-test python3 scripts/windows/engine/api_v2_test.py
           launch desktop-parity-test python3 scripts/windows/engine/desktop_parity_test.py
-          launch launch-memory-test bash -c 'cd engine/ardiacore-linux/tests && python3 -m unittest test_launch_switches.LaunchSwitchTests.test_desktop_memory_policy_matches_across_browser_launchers'
+          launch launch-memory-test bash -c 'cd engine/ardiacore-linux/tests && python3 -m unittest test_launch_switches'
           launch prebuilt-test python3 scripts/windows/engine/prebuilt_test.py
           launch check-inputs python3 scripts/windows/engine/check_inputs.py
           launch series-win-test python3 scripts/windows/engine/series_win_test.py
@@ -145,6 +145,7 @@ jobs:
           launch launch-switches-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_launch_switches.py
           launch profile-path-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_profile_path_normalization.py
           launch crash-folder-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_crash_folder.py
+          launch shell-choice-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_shell_choice.py
           launch extension-shortcuts-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_extension_action_shortcuts.py
           launch native-hosts-test python3 -m unittest discover -s scripts/windows/engine/tests -p test_native_hosts.py
           launch_cc profile-op-policy-cc scripts/windows/engine/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"

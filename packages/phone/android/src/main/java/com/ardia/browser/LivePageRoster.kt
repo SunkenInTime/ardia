@@ -25,6 +25,14 @@ class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> Pa
         pages[id] = page
     }
 
+    fun rename(id: String, newId: String): Boolean {
+        if (newId in pages) return false
+        val page = pages.remove(id) ?: return false
+        pages[newId] = page
+        recency.replaceAll { if (it == id) newId else it }
+        return true
+    }
+
     fun activate(id: String) {
         val page = pages[id] ?: return
         recency.remove(id)

@@ -7,6 +7,7 @@ use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::msg::Msg;
 use crate::primitives::controls::{Badge, BadgeSize, BadgeTone, ButtonKind, PushButton};
 use crate::scale::px;
+use crate::window::outside_drop::OutsideDrop as _;
 
 use super::{ImportWindowView, title_block};
 
@@ -159,7 +160,7 @@ fn file_drop(view: &ImportWindowView) -> gpui::AnyElement {
         .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| {
             style.bg(selected).border_color(accent)
         })
-        .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+        .on_dropped_files(move |paths, window, cx| {
             if let Some(path) = paths.paths().first() {
                 emit.send(
                     Msg::Command(SharedString::from(format!(

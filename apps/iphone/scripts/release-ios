@@ -62,8 +62,8 @@ help() {
 contract() {
   node -e '
     const value = process.argv[2].split(".").reduce((node, key) => node?.[key], JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")));
-    if (value === undefined) { console.error(`no ${process.argv[2]} in ${process.argv[1]}`); process.exit(1); }
-    console.log(Array.isArray(value) ? value.map((entry) => typeof entry === "object" ? [entry.product, entry.bundleId, entry.point, entry.displayName ?? ""].join("\t") : entry).join("\n") : value);
+    if (value === undefined) { console.error(`no ${process.argv[2]} in ${process.argv[1]}`); process.exitCode = 1; }
+    else console.log(Array.isArray(value) ? value.map((entry) => typeof entry === "object" ? [entry.product, entry.bundleId, entry.point, entry.displayName ?? ""].join("\t") : entry).join("\n") : value);
   ' "$contractFile" "$1"
 }
 

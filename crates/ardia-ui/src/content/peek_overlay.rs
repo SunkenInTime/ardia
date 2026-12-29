@@ -231,8 +231,7 @@ pub fn resting_stage(c: &Chrome, page: Rect) -> PeekShown {
     let geometry = stage_geometry(stage_input(
         area,
         page,
-        c.layout.frame.inset,
-        c.layout.frame.radius,
+        c.layout.frame,
         c.state.settings.peek_buttons,
         None,
     ));
@@ -342,7 +341,7 @@ pub fn peek_overlay(
                 .left_0()
                 .top_0()
                 .w_full()
-                .map(|this| peek_warp::scrim_band(this, &f, &g, area.h, radius))
+                .map(|this| peek_warp::scrim_band(this, &f, &g, area.h, c.layout.card_corners()))
                 .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
                 .when(scrim_shown, |this| match over_pages {
@@ -530,7 +529,7 @@ pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::P
     } else {
         1.0
     };
-    let top = gpui::px(shown.top_radius / scale * inside);
+    let top = px(shown.top_radius / scale * inside);
     let bottom_radius = shown.bottom_radius / scale;
     let bottom = if filleted && bottom_radius > 0.0 {
         let floor = native_corner_inside_card(gap / scale, SMALL_WINDOW_RADIUS / scale);
@@ -541,8 +540,8 @@ pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::P
     gpui::Corners {
         top_left: top,
         top_right: top,
-        bottom_right: gpui::px(bottom),
-        bottom_left: gpui::px(bottom),
+        bottom_right: px(bottom),
+        bottom_left: px(bottom),
     }
 }
 
@@ -781,6 +780,25 @@ mod tests {
         );
         assert_eq!(f32::from(shown.bottom_left), SMALL_WINDOW_RADIUS);
         assert_eq!(f32::from(shown.top_left), 0.0);
+    }
+
+    #[test]
+    fn the_peek_page_and_its_hole_scale_once_with_the_interface() {
+        let frame = PeekFrame {
+            top_radius: SMALL_WINDOW_RADIUS,
+            bottom_radius: SMALL_WINDOW_RADIUS,
+            ..PeekFrame::default()
+        };
+        crate::scale::for_each_test_scale(|scale| {
+            let corners = peek_native_corners(&frame, 0.0);
+            let hole = peek_native_hole(&frame, 0.0);
+            let top = SMALL_WINDOW_RADIUS * NATIVE_CORNER_INSIDE_FILLET;
+            assert_eq!(f32::from(corners.top_left), top * scale);
+            assert_eq!(f32::from(corners.bottom_right), SMALL_WINDOW_RADIUS * scale);
+            assert_eq!(hole.bottom_right, corners.bottom_right);
+            assert_eq!(hole.top_left, gpui::px(0.0));
+            assert!((crate::scale::points(corners.top_left) - top).abs() < 0.001);
+        });
     }
 
     #[test]

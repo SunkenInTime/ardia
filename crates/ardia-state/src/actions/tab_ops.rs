@@ -793,13 +793,13 @@ impl Tx<'_> {
                 ..NewTab::restoring(snapshot)
             },
         )?;
-        let requested = tab.page.navigation().unwrap_or(&tab.url).to_owned();
+        let requested = page_holder.page.navigation().unwrap_or(&page_holder.url);
         if let Some(t) = self.tab_mut(&new) {
             t.page = if t.url.is_empty() {
                 TabPage::LOADED
             } else {
                 let mut copied = TabPage::ADOPTED;
-                copied.request(&requested);
+                copied.request(requested);
                 copied.made_by = page_holder.page.adopted_from();
                 copied
             };

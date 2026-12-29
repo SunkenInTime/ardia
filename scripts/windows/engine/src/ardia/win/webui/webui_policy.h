@@ -18,8 +18,8 @@ inline constexpr bool WebUIShellSelected(std::wstring_view process_type,
                                          std::wstring_view shell,
                                          bool headless,
                                          bool react_native_app_present) {
-  return process_type.empty() && shell != kReactNativeShell &&
-         (shell == kWebUIShell || (!headless && !react_native_app_present));
+  return process_type.empty() && !react_native_app_present &&
+         shell != kReactNativeShell && (shell == kWebUIShell || !headless);
 }
 
 inline constexpr char kMigrateFromRnwSwitch[] = "ardia-migrate-from-rnw";

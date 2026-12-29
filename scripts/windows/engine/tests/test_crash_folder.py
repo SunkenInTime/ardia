@@ -200,11 +200,17 @@ class WindowsCrashFolder(unittest.TestCase):
         self.assertEqual(self.crash_folder(switched=EVERYDAY, data_dir='\\'), '\\Chromium\\Crashpad')
 
     def test_launches_without_the_app_keep_chromiums_own_order(self):
-        for switches in ('--headless', '--type=renderer', '--ardia-shell=webui'):
+        for switches in ('--headless', '--type=renderer', '--headless --ardia-shell=webui'):
             with self.subTest(switches):
                 self.assertEqual(self.crash_folder(switches, switched=OTHER, data_dir=SCRATCH, breakpad=EVERYDAY), OTHER + '\\Crashpad')
                 self.assertEqual(self.crash_folder(switches, policy='empty', data_dir=SCRATCH), OWN + '\\Crashpad')
         self.assertEqual(self.crash_folder(switched=OTHER, data_dir=SCRATCH, breakpad=EVERYDAY, app=False), EVERYDAY)
+
+    def test_the_retired_shells_switch_leaves_the_app_and_its_crash_folder_alone(self):
+        for switches in ('', '--ardia-shell=webui'):
+            with self.subTest(switches):
+                for switched in ('', OTHER):
+                    self.assertEqual(self.crash_folder(switches, switched=switched, data_dir=SCRATCH, breakpad=EVERYDAY), OWN + '\\Crashpad')
 
     def test_the_engine_uses_the_choice_and_ends_the_launch_before_crashpad_starts(self):
         chosen = self.choice.index('ChooseProfile(user_data_dir, set_by_policy, data_dir, hosts_app);')

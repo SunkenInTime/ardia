@@ -7,10 +7,6 @@
       "issue": 12460,
       "reason": "Desktop capture source approval is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.askBeforeTerminating": {
-      "status": "macOS-only",
-      "reason": "macOS NSApplicationDelegate::applicationShouldTerminate hook; desktop hosts run quit confirmation via app.quit"
-    },
     "engine.closeCastDialog": {
       "status": "tracked",
       "issue": 13141,
@@ -185,6 +181,11 @@
       "issue": 5077,
       "reason": "Docked DevTools split layout query op is not wired in DispatchDesktopTabOp"
     },
+    "tab.endSilentPage": {
+      "status": "tracked",
+      "issue": 6739,
+      "reason": "The host cannot verify a pending askBeforeLeaving question until it supports that operation"
+    },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
       "issue": 13138,
@@ -290,8 +291,9 @@
       "reason": "Quit confirmation answer op is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.askBeforeTerminating": {
-      "status": "macOS-only",
-      "reason": "macOS NSApplicationDelegate::applicationShouldTerminate hook; desktop hosts run quit confirmation via app.quit"
+      "status": "tracked",
+      "issue": 18660,
+      "reason": "Asking the app before a quit that Chromium starts is not wired in Windows Host::DispatchEngineOp"
     },
     "engine.closeCastDialog": {
       "status": "tracked",
@@ -531,6 +533,11 @@
       "status": "tracked",
       "issue": 5077,
       "reason": "Docked DevTools split layout query op is not wired in DispatchDesktopTabOp"
+    },
+    "tab.endSilentPage": {
+      "status": "tracked",
+      "issue": 6739,
+      "reason": "The host cannot verify a pending askBeforeLeaving question until it supports that operation"
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",

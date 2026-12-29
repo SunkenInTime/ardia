@@ -40,10 +40,10 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
-    FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
-    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
-    TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    FileDropEvent, FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size,
+    Tiling, TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
@@ -179,7 +179,7 @@ pub struct WaylandWindowState {
     native_view_input: Option<Vec<NativeViewInputStep>>,
     staged_native_view_input: Option<Option<Vec<NativeViewInputStep>>>,
     page_input: PageInput,
-    held_frame: Option<HeldFrame>,
+    window_frame: WindowFrame,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -721,7 +721,7 @@ impl WaylandWindowState {
             native_view_input: None,
             staged_native_view_input: None,
             page_input: PageInput::default(),
-            held_frame: None,
+            window_frame: WindowFrame::Committed,
             accesskit_adapter: None,
         })
     }
@@ -925,6 +925,32 @@ enum FrameLoop {
 struct PageInput {
     keeps_pointer: bool,
     taken: bool,
+}
+
+enum WindowFrame {
+    Committed,
+    Pending(Option<HeldFrame>),
+}
+
+impl WindowFrame {
+    fn held(frame: HeldFrame) -> Self {
+        Self::Pending(Some(frame))
+    }
+
+    fn is_held(&self) -> bool {
+        matches!(self, Self::Pending(Some(_)))
+    }
+
+    fn take_held(&mut self) -> Option<HeldFrame> {
+        match self {
+            Self::Pending(frame) => frame.take(),
+            Self::Committed => None,
+        }
+    }
+
+    fn placements_shown(&self, pages_shown: bool) -> bool {
+        matches!(self, Self::Committed) && pages_shown
+    }
 }
 
 struct HeldFrame {
@@ -1727,8 +1753,8 @@ impl WaylandWindowStatePtr {
             let state = &mut *state;
             let callback_timeout = state.frame_timeout();
             let current = state
-                .held_frame
-                .take()
+                .window_frame
+                .take_held()
                 .filter(|held| self.native_views.hosts_every(&held.pages));
             let prepared = current.and_then(|held| {
                 let renderer = state.renderer.as_mut()?;
@@ -1756,7 +1782,7 @@ impl WaylandWindowStatePtr {
             );
             if let HeldFrameStep::Wait(until) = step {
                 renderer.keep_prepared(frame);
-                state.held_frame = Some(held);
+                state.window_frame = WindowFrame::held(held);
                 if let Some(until) = until
                     && let Some(delay) = self.frame_hold.timer_for(until, now)
                 {
@@ -1786,6 +1812,7 @@ impl WaylandWindowStatePtr {
                 self.frame_ping.ping();
                 return;
             }
+            state.window_frame = WindowFrame::Committed;
             state.presentation = PresentationState::Presented;
             held.resizes_a_page
         };
@@ -2396,7 +2423,7 @@ impl WaylandWindowStatePtr {
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(device_bounds.size);
             }
-            if state.held_frame.take().is_some() {
+            if state.window_frame.take_held().is_some() {
                 state.redraw_requested = true;
                 self.frame_loop.set(FrameLoop::Scheduled);
                 self.frame_ping.ping();
@@ -2474,13 +2501,26 @@ impl WaylandWindowStatePtr {
         }
         state.page_input.keeps_pointer = keep;
         state.apply_page_input(self.native_views.is_pointer_locked());
-        if state.held_frame.is_none() {
+        if !state.window_frame.is_held() {
             state.surface.commit();
         }
     }
 
     pub(crate) fn catches_page_click(&self, position: Point<Pixels>) -> bool {
         catches_page_click(self.state.borrow().native_view_input.as_deref(), position)
+    }
+
+    #[must_use]
+    pub(crate) fn takes_file_drop(&self, event: FileDropEvent) -> bool {
+        if self.is_blocked() {
+            return false;
+        }
+        let Some(mut callback) = self.callbacks.borrow_mut().input.take() else {
+            return false;
+        };
+        let result = callback(PlatformInput::FileDrop(event));
+        self.callbacks.borrow_mut().input = Some(callback);
+        !result.propagate
     }
 
     pub fn handle_input(&self, input: PlatformInput) {
@@ -2978,7 +3018,9 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn native_view_placements_shown(&self) -> bool {
-        self.0.native_views.placements_shown()
+        self.borrow()
+            .window_frame
+            .placements_shown(self.0.native_views.placements_shown())
     }
 
     fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(gpui::KeyDownEvent) -> bool>) {
@@ -3061,7 +3103,7 @@ impl PlatformWindow for WaylandWindow {
         native_views.set_window_area(window_area);
         native_views.set_window_shape(shape);
         native_views.set_synchronized(state.interactive_resize);
-        state.held_frame = None;
+        state.window_frame.take_held();
         let pages = native_views.page_placements(scene);
         let drawn_at = Instant::now();
         let resizes_a_page =
@@ -3084,7 +3126,7 @@ impl PlatformWindow for WaylandWindow {
             };
             renderer.keep_prepared(frame);
             state.redraw_requested = renderer.needs_redraw();
-            state.held_frame = Some(HeldFrame {
+            state.window_frame = WindowFrame::held(HeldFrame {
                 pages,
                 drawn_at,
                 resizes_a_page,
@@ -3135,6 +3177,7 @@ impl PlatformWindow for WaylandWindow {
             return false;
         }
         if drew {
+            state.window_frame = WindowFrame::Committed;
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
         } else {
@@ -3548,8 +3591,104 @@ mod input_region_tests {
 
 #[cfg(test)]
 mod held_frame_tests {
-    use super::{HeldFrameStep, Instant, held_frame_step};
+    use super::{FrameCallbacks, HeldFrame, HeldFrameStep, Instant, WindowFrame, held_frame_step};
     use std::time::Duration;
+
+    fn replacement(now: Instant, resizes_a_page: bool) -> WindowFrame {
+        WindowFrame::held(HeldFrame {
+            pages: Vec::new(),
+            drawn_at: now,
+            resizes_a_page,
+        })
+    }
+
+    #[test]
+    fn a_closed_pane_waits_for_the_resized_sibling_and_window_commit() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_millis(50);
+        let mut frame = replacement(now, true);
+        assert_eq!(
+            held_frame_step(Some(deadline), false, None, now),
+            HeldFrameStep::Wait(Some(deadline))
+        );
+        assert!(!frame.placements_shown(true));
+        assert_eq!(
+            held_frame_step(None, false, None, now),
+            HeldFrameStep::Present
+        );
+        assert!(frame.take_held().is_some());
+        assert!(!frame.placements_shown(true));
+        frame = WindowFrame::Committed;
+        assert!(!frame.placements_shown(false));
+        assert!(frame.placements_shown(true));
+    }
+
+    #[test]
+    fn a_closed_pane_waits_when_only_the_previous_compositor_callback_is_late() {
+        let now = Instant::now();
+        let mut callbacks = FrameCallbacks::default();
+        callbacks.present(1);
+        let mut frame = replacement(now, false);
+        assert_eq!(
+            held_frame_step(None, callbacks.is_waiting(), None, now),
+            HeldFrameStep::Wait(None)
+        );
+        assert!(!frame.placements_shown(true));
+        assert!(callbacks.done(&1));
+        assert_eq!(
+            held_frame_step(None, callbacks.is_waiting(), None, now),
+            HeldFrameStep::Present
+        );
+        assert!(frame.take_held().is_some());
+        assert!(!frame.placements_shown(true));
+        frame = WindowFrame::Committed;
+        assert!(frame.placements_shown(true));
+    }
+
+    #[test]
+    fn a_resize_discarding_the_replacement_cannot_release_the_closed_pane() {
+        let now = Instant::now();
+        let mut frame = replacement(now, true);
+        assert!(frame.take_held().is_some());
+        assert!(!frame.placements_shown(true));
+        assert!(frame.take_held().is_none());
+        assert!(!frame.placements_shown(true));
+        frame = replacement(now, false);
+        assert!(!frame.placements_shown(true));
+        frame = WindowFrame::Committed;
+        assert!(frame.placements_shown(true));
+    }
+
+    #[test]
+    fn only_a_commit_can_settle_a_pending_layout_across_all_frame_transitions() {
+        let now = Instant::now();
+        for (pending, held) in [(false, false), (true, true), (true, false)] {
+            for (prepare, commit) in [(false, false), (true, false), (false, true)] {
+                let mut frame = if held {
+                    replacement(now, true)
+                } else if pending {
+                    WindowFrame::Pending(None)
+                } else {
+                    WindowFrame::Committed
+                };
+                assert_eq!(frame.is_held(), held);
+                assert_eq!(frame.take_held().is_some(), held);
+                assert!(!frame.is_held());
+                assert_eq!(frame.placements_shown(true), !pending);
+                if prepare {
+                    frame = replacement(now, false);
+                } else if commit {
+                    frame = WindowFrame::Committed;
+                }
+                assert_eq!(frame.is_held(), prepare);
+                assert!(!frame.placements_shown(false));
+                assert_eq!(
+                    frame.placements_shown(true),
+                    commit || !(pending || prepare)
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_held_frame_presents_only_after_its_pages_and_the_last_frame_callback() {

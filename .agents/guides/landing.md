@@ -49,7 +49,7 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - When several open PRs share a head, they share the strictest verdict.
    - The gate never asks for an up-to-date branch (#16252): a green PR merges without another run on today's `main`.
      Two green PRs can still break `main` together; whoever merges fixes that forward. The `Merge check` workflow is now
-     manual, for a PR you suspect clashes: `gh workflow run merge-check.yml -f sha=<full head SHA>` merges that commit
+     manual, for a PR you suspect clashes: `scripts/agent/start-workflow merge-check.yml -f sha=<full head SHA>` merges that commit
      into the current `main` and runs the repository-wide rule tests either side changed. It runs the commit's code, so
      read it first. The gate ignores the runs it left on older PRs, whatever they say.
    - `Land` has two jobs that write verdicts. `evaluate` runs on each `pull_request_target` event and judges only that

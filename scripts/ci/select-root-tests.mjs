@@ -39,6 +39,7 @@ const RUN_BY_NO_JOB_YET = [
   /^needs cargo and this workspace's dependencies already fetched$/,
   /^pnpm isn't installed$/,
   /^needs lld-link$/,
+  /^the Expo app is gone$/,
   /with cargo and a filled registry cache$/,
 ];
 const FULL_RUN_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -175,6 +176,23 @@ const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts
 const ENTRY_GUARDS_SCAN_PATTERN = /\.(?:[cm]?js|m?ts)$/;
 const CONTROL_START_SCAN_PATTERN = /^scripts\/.*\.(?:mjs|ps1)$/s;
 const END_GROUP_SCAN_PATTERN = /^scripts\/(?:.*\.(?:mjs|js|py|sh)|(?:.*\/)?[^./]+)$/s;
+const SCANNED_PATHS = new Map([
+  ["scripts/lib/ci-status-watchers.test.mjs", /^scripts\/.*(?:\.test|-fixtures)\.mjs$/s],
+  ["scripts/lib/scratch-git.test.mjs", /\.test\.(?:[cm]?js|ts)$|test.*\.py$/s],
+  ["scripts/lib/packages.test.mjs", /^(?:scripts|apps\/docs\/scripts|apps\/browser\/src|\.github|packages\/ardiacore\/tests)\/.*\.[cm]?js$|^engine\/.*\.mjs$/s],
+  ["scripts/linux/reauth-check.test.mjs", /^scripts\/.*\.[cm]?js$/s],
+  ["scripts/release-notes-paths.test.mjs", /^(?:scripts|\.agents\/skills\/release\/scripts|\.github\/workflows)\/.*\.(?:sh|[cm]?js|py|ya?ml)$/s],
+  ["scripts/lib/git-fetch.test.mjs", /^scripts\/agent\/film-[a-z-]+$/],
+  ["scripts/symbols/build-versions.test.mjs", /^(?:scripts|apps\/dashboard\/src)\/(?!.*\.test\.\w+$).*\.(?:tsx?|mjs)$/s],
+  ["scripts/ci/app-types.test.mjs", /^apps\/(?:site|dashboard)\/(?:[^/]+\.(?:ts|mjs)|(?:src|scripts)\/.*\.(?:tsx?|m?js|astro))$/s],
+]);
+const SCANNED_TEXT = new Map([
+  ["scripts/agent/run.test.mjs", [/^(?:scripts|infra|engine|packages|\.agents\/skills)\//, /gh auth (?:status)/]],
+  ["scripts/agent/start-workflow.test.mjs", [/^(?:(?:\.agents|\.github|scripts)\/|.*\/README\.md$)/, /gh workflow (?:run)\b|\/(?:dispatches)\b/]],
+  ["scripts/ci/metal-toolchain.test.mjs", [/^(?:\.github|scripts)\//, /-downloadComponent (?:MetalToolchain)/]],
+  ["scripts/lib/cargo-path.test.mjs", [/^(?:scripts|(?:apps|packages)\/[^/]+\/scripts)\/(?!.*\.test\.(?:[cm]?[jt]s|ps1)$)/s, /\.cargo\}?[\\/]bin|rustup(?:\.sh)?"?\s+target\s+add\b/i]],
+  ["scripts/release/sparkle-key.test.mjs", [/^(?!docs\/|.*\.(?:md|mp4|wav|png|jpg)$)/s, /generate_(?:keys|appcast)|sign_(?:update)/, { skipsBinary: true }]],
+]);
 const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
 const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
@@ -204,7 +222,46 @@ export function globToRegExp(glob) {
 
 export const PYTHON_SCRIPT_PATTERN = /\.py$|(?:^|\/)[^./]+$/s;
 
-export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
+function textOnDisk(file) {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+const mayRunPython = (file) => !file.startsWith("third_party/") && PYTHON_SCRIPT_PATTERN.test(file);
+const runsPython = (file, textOf) => mayRunPython(file) && (file.endsWith(".py") || /^#!.*python/.test(textOf(file) ?? "#!python"));
+const pickedByText = (file) => (mayRunPython(file) && !file.endsWith(".py")) || [...SCANNED_TEXT.values()].some(([paths]) => paths.test(file));
+
+const isBinary = (text) => Buffer.from(text).subarray(0, 8000).includes(0);
+
+export function changedTexts(changedFiles) {
+  const texts = new Map((changedFiles ?? []).filter(pickedByText).map((file) => [file, textOnDisk(file)]));
+  const absent = [...texts.keys()].filter((file) => texts.get(file) === null);
+  if (absent.length) {
+    const git = (args, options = {}) => spawnSync("git", args, {
+      encoding: "utf8", maxBuffer: 1 << 28, ...options, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+    });
+    const tree = git(["ls-tree", "-r", "-z", "--full-tree", "HEAD"]);
+    const listed = new Map([...(tree.stdout ?? "").matchAll(/(\d+) blob ([0-9a-f]+)\t([^\0]+)\0/g)].map(([, mode, blob, file]) => [file, { mode, blob }]));
+    const inHead = absent.filter((file) => tree.status !== 0 || listed.has(file));
+    for (const file of inHead) texts.set(file, undefined);
+    const readable = inHead.filter((file) => listed.has(file) && listed.get(file).mode !== "120000").map((file) => [file, listed.get(file).blob]);
+    const known = git(["cat-file", "--batch-check"], { input: readable.map(([, blob]) => `${blob}\n`).join("") }).stdout ?? "";
+    const missing = [...known.matchAll(/^([0-9a-f]+) missing$/gm)].map(([, blob]) => blob);
+    if (missing.length) {
+      git(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-filter", "--stdin", "origin"], { input: `${missing.join("\n")}\n`, timeout: 45_000 });
+    }
+    for (const [file, blob] of readable) {
+      const { status, stdout } = git(["cat-file", "blob", blob]);
+      if (status === 0) texts.set(file, stdout);
+    }
+  }
+  return (file) => (texts.has(file) ? texts.get(file) : textOnDisk(file));
+}
+
+export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles, textOf = textOnDisk }) {
   if (eventName !== "pull_request" || fullCi === "true") {
     return { full: true, globs: allGlobs };
   }
@@ -228,6 +285,13 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (ENTRY_GUARDS_SCAN_PATTERN.test(file)) selected.add("scripts/lib/entry-guards.test.mjs");
     if (CONTROL_START_SCAN_PATTERN.test(file)) selected.add("scripts/lib/control-start.test.mjs");
     if (END_GROUP_SCAN_PATTERN.test(file)) selected.add("scripts/lib/end-group.test.mjs");
+    if (runsPython(file, textOf)) selected.add("scripts/engine/fetch-ci-engine.test.mjs");
+    for (const [testFile, paths] of SCANNED_PATHS) if (paths.test(file)) selected.add(testFile);
+    for (const [testFile, [paths, text, { skipsBinary = false } = {}]] of SCANNED_TEXT) {
+      if (!paths.test(file)) continue;
+      const found = textOf(file);
+      if (found === undefined || (text.test(found ?? "") && !(skipsBinary && isBinary(found)))) selected.add(testFile);
+    }
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -622,7 +686,7 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
     const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
-    const deadline = setTimeout(() => {
+    const giveUp = () => {
       timedOut = true;
       const family = processFamily(child.pid);
       const seen = existsSync(progress) ? readFileSync(progress, "utf8") : "";
@@ -630,8 +694,16 @@ export function runTestFile(unit, { cwd = process.cwd(), names = [] } = {}) {
       stop(child, family);
       child.stdout.destroy();
       child.stderr.destroy();
-    }, limit);
+    };
+    const startsWith = process.env.ROOT_TEST_FILE_TIMEOUT_STARTS_WITH;
+    let deadline = startsWith ? undefined : setTimeout(giveUp, limit);
+    const watch = startsWith && setInterval(() => {
+      if (!existsSync(startsWith)) return;
+      clearInterval(watch);
+      deadline = setTimeout(giveUp, limit);
+    }, 20);
     child.on("close", (code, signal) => {
+      clearInterval(watch);
       clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = timedOut ? [] : jsonLines(skipped);
@@ -701,6 +773,7 @@ function runPlan() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk })?.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file)) ?? null;
   const shards = chooseShards({ full, files, penalty: shardOnePenalty(process.env) });
@@ -724,7 +797,17 @@ async function runMacTests() {
   console.log(`${files.length - failed.length} of ${files.length} test files passed`);
   if (failed.length) {
     console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
-    process.exit(1);
+    process.exitCode = 1;
+  }
+}
+
+async function runNamedTests(files) {
+  if (!files.length) throw new Error("--files needs the test files to run");
+  const failed = (await runPool(files, availableParallelism())).filter((outcome) => outcome.code !== 0);
+  console.log(`${files.length - failed.length} of ${files.length} test files passed`);
+  if (failed.length) {
+    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    process.exitCode = 1;
   }
 }
 
@@ -736,6 +819,7 @@ async function runTests() {
     fullCi: process.env.FULL_CI ?? "",
     allGlobs,
     changedFiles,
+    textOf: changedTexts(changedFiles),
   });
   const selected = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
   const files = selected.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file));
@@ -762,7 +846,7 @@ async function runTests() {
   console.log(`Slowest: ${slowest.map((item) => `${item.name} (${(item.durationMs / 1000).toFixed(1)}s${longestTest(item.output)})`).join("\n  ")}`);
   if (failed.length) {
     console.error(`Failed files: ${failed.map((item) => item.name).join(", ")}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -774,12 +858,14 @@ if (isMain) {
     runPlan();
   } else if (process.argv.includes("--run")) {
     await runTests();
+  } else if (process.argv[2] === "--files") {
+    await runNamedTests(process.argv.slice(3));
   } else if (process.argv.includes("--plan-mac")) {
     runMacPlan();
   } else if (process.argv.includes("--run-mac")) {
     await runMacTests();
   } else {
-    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--plan-mac|--run-mac>");
-    process.exit(64);
+    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--files FILE…|--plan-mac|--run-mac>");
+    process.exitCode = 64;
   }
 }

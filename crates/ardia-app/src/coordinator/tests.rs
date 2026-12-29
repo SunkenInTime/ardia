@@ -210,6 +210,43 @@ fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
 }
 
 #[test]
+fn a_parked_counter_leaves_out_earlier_work_and_counts_all_that_started_since() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, _) = plain_app();
+    drop(app.parked_from_here());
+    let (earlier_ends, earlier) = futures::channel::oneshot::channel::<()>();
+    app.spawn_uncounted(async move {
+        let _ = earlier.await;
+    });
+    let mut parked = app.parked_from_here();
+    assert_eq!((parked.poll_earlier(), parked.waiting()), (1, 0));
+    let (mine_ends, mine) = futures::channel::oneshot::channel::<()>();
+    app.spawn_uncounted(async move {
+        let _ = mine.await;
+    });
+    assert_eq!(parked.waiting(), 1, "only what started since");
+    earlier_ends.send(()).expect("it still waits, set aside");
+    assert_eq!(parked.poll_earlier(), 0, "the earlier work ended");
+    assert_eq!(parked.waiting(), 1, "which changes nothing here");
+    mine_ends.send(()).expect("it still waits");
+    assert_eq!(parked.waiting(), 0);
+    let weak = app.weak();
+    let (next_ends, next) = futures::channel::oneshot::channel::<()>();
+    let (first_ends, first) = futures::channel::oneshot::channel::<()>();
+    app.spawn_uncounted(async move {
+        let _ = first.await;
+        let app = weak.upgrade().expect("the app is open");
+        app.spawn_uncounted(async move {
+            let _ = next.await;
+        });
+    });
+    first_ends.send(()).expect("it still waits");
+    assert_eq!(parked.waiting(), 1, "work that ending work started counts");
+    next_ends.send(()).expect("it still waits");
+    assert_eq!(parked.waiting(), 0);
+}
+
+#[test]
 fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
     use ardia_engine::mock_gate::HeldKind;
 
@@ -219,7 +256,7 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
     let host: &dyn UiHost = app.as_ref();
     let while_the_page_is_slow = |ask: &dyn Fn()| {
         mock.take_calls();
-        let others = app.poll_parked();
+        let parked = app.parked_from_here();
         mock.gate()
             .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
         ask();
@@ -232,7 +269,7 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
         assert!(!early, "nothing is searched before the page answers");
         mock.gate().stop_holding();
         mock.gate().release_all();
-        assert!(app.poll_parked() <= others, "nothing is left waiting");
+        assert_eq!(parked.waiting(), 0, "nothing is left waiting");
         let mut work = page_work(&mock);
         work.retain(|step| step != "remember()");
         work
@@ -529,7 +566,7 @@ fn background_tab(app: &AppCoordinator, window: &WindowId, url: &str) -> TabId {
     .unwrap()
 }
 
-fn setup_rejected_update(with_copy: bool) -> tempfile::TempDir {
+pub(super) fn setup_rejected_update(with_copy: bool) -> tempfile::TempDir {
     let caches = tempfile::tempdir().unwrap();
     if with_copy {
         let copy = caches.path().join("abc").join("Ardia.app");

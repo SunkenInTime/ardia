@@ -133,6 +133,7 @@ fn clone_tab(c: &AppCoordinator, connection: u64, params: &Value) -> Result<Valu
             "Tab {source} wasn't cloned: {STATE_NOT_COPIED}."
         )));
     }
+    let first_load = c.has_only_its_first_load(&state, &source);
     let copy = c
         .dispatch_action(Action::DuplicateTab {
             tab: source.clone(),
@@ -143,7 +144,7 @@ fn clone_tab(c: &AppCoordinator, connection: u64, params: &Value) -> Result<Valu
         .ok_or_else(|| failed(format!("Tab {source} wasn't cloned.")))?;
     let copied =
         c.bridge.lock().runtime(&copy).page_origin == crate::coordinator::PageOrigin::EngineCopy;
-    if preserve_state && !copied {
+    if preserve_state && !copied && !first_load {
         let Err(kept) = close_quietly(c, vec![copy.clone()]) else {
             return Err(refused(format!(
                 "Tab {source} wasn't cloned: {STATE_NOT_COPIED}."
@@ -261,7 +262,7 @@ pub fn close_clones_of(c: &AppCoordinator, connection: u64) {
 pub const METHODS: &[SocketMethod] = &[
     method! {
         "tabs.clone", true, Now(clone_tab), "{tabId, windowId, url, title, background, sourceTabId, preserved, session, untilDisconnect, tab}",
-        "Fork a tab into a background copy an agent can drive while the person keeps the original: same profile, container and cookies, with the page's back and forward history, session storage and scroll position copied by the engine. The person's active tab and focused window stay as they were. The copy belongs to the session that made it (and to this connection with untilDisconnect, closing when it ends); tabs.closeClone closes only such copies, never the tab they came from. A private tab, a Peek, or a tab outside a normal window or Little Ardia is refused. When the engine can't copy the page's state (an unloaded tab, a WebKit page, or Windows until #6646) the call is refused unless preserveState is false, which opens the same address fresh",
+        "Fork a tab into a background copy an agent can drive while the person keeps the original: same profile, container and cookies, with the page's back and forward history, session storage and scroll position copied by the engine. The person's active tab and focused window stay as they were. The copy belongs to the session that made it (and to this connection with untilDisconnect, closing when it ends); tabs.closeClone closes only such copies, never the tab they came from. A private tab, a Peek, or a tab outside a normal window or Little Ardia is refused. A tab still loading its first page has no state yet, so its copy opens the same address and answers preserved false. When the engine can't copy the page's state (an unloaded tab, a WebKit page, or Windows until #6646) the call is refused unless preserveState is false, which opens the same address fresh",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "The tab to copy, from windows or tabs.list (default: the focused window's active tab)" },
             "background": { "type": "boolean", "description": "false shows the copy (default true: the person's tab stays active)" },
@@ -357,6 +358,95 @@ mod tests {
         world.pump();
         assert_eq!(fresh["preserved"], false, "{fresh}");
         assert_eq!(tab_count(&world), before + 1);
+    }
+
+    #[test]
+    fn a_copy_of_a_tab_still_loading_its_first_page_loads_the_same_address() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        for blank in ["", ardia_state::tabs::BLANK_ADDRESS] {
+            for preserve in [true, false] {
+                let world = World::new(1);
+                let page = world.engine_tab(&world.front);
+                world.engine.start_over_unloaded(page, blank);
+                let made = clone_tab(
+                    &world.app,
+                    0,
+                    &json!({ "tab": world.front.as_str(), "preserveState": preserve }),
+                )
+                .expect("cloned");
+                world.pump();
+                assert_eq!(
+                    made["preserved"], false,
+                    "nothing was there to keep: {made}"
+                );
+                let copy = TabId::new(made["tabId"].as_str().expect("a clone"));
+                let copied = world.app.engine_tab(&copy).expect("the copy has a page");
+                assert_eq!(
+                    world.engine.tab_info(copied).unwrap().committed_url,
+                    "https://front.example/",
+                    "first load over {blank:?}, preserveState {preserve}"
+                );
+            }
+        }
+    }
+
+    fn duplicate(world: &World, tab: &TabId) -> (String, crate::coordinator::PageOrigin) {
+        let made = world.app.dispatch_action(Action::DuplicateTab {
+            tab: tab.clone(),
+            background: false,
+        });
+        world.pump();
+        let copy = made.expect("duplicated").tab.expect("a copy");
+        let page = world.app.engine_tab(&copy).expect("the copy has a page");
+        let origin = world.app.bridge.lock().runtime(&copy).page_origin;
+        (world.engine.tab_info(page).unwrap().committed_url, origin)
+    }
+
+    #[test]
+    fn duplicating_a_tab_still_loading_its_first_page_loads_the_address_it_was_last_sent_to() {
+        let world = World::new(1);
+        let page = world.engine_tab(&world.front);
+        world.engine.start_over_unloaded(page, "");
+        let (address, origin) = duplicate(&world, &world.front);
+        assert_eq!(address, "https://front.example/");
+        assert_eq!(origin, crate::coordinator::PageOrigin::OwnLoad);
+
+        world.app.dispatch_quietly(Action::Navigate {
+            tab: world.front.clone(),
+            input: "https://second.example/".into(),
+        });
+        world.engine.start_over_unloaded(page, "");
+        let state = world.app.store().snapshot();
+        assert_eq!(state.tabs[&world.front].url, "https://front.example/");
+        let (address, _) = duplicate(&world, &world.front);
+        assert_eq!(address, "https://second.example/", "not the first address");
+    }
+
+    #[test]
+    fn a_loaded_tab_and_a_blank_tab_are_copied_by_the_engine() {
+        let world = World::new(1);
+        let copied = crate::coordinator::PageOrigin::EngineCopy;
+        assert_eq!(
+            duplicate(&world, &world.hidden[0]),
+            ("https://hidden-0.example/".to_owned(), copied)
+        );
+        let blank = world
+            .app
+            .dispatch_action(Action::NewTab {
+                window: world.app.store().snapshot().window_order[0].clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some(ardia_state::tabs::BLANK_ADDRESS.into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .expect("opened")
+            .tab
+            .expect("a blank tab");
+        world.pump();
+        assert_eq!(
+            duplicate(&world, &blank),
+            (ardia_state::tabs::BLANK_ADDRESS.to_owned(), copied)
+        );
     }
 
     #[test]

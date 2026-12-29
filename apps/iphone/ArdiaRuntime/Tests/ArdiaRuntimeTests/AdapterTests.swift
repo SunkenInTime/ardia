@@ -727,6 +727,30 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("Regular downloads keep their failure reason through the store and show its localized detail")
+  func downloadFailureReasons() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(await runtime.openedClient())
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: nil)
+    for reason in DownloadFailureReason.allCases {
+      let item = DownloadCenter.Item(id: UUID(), name: "report.pdf", isPrivate: false, startedAt: 1, phase: .failed(reason))
+      let record = try #require(recorder.record(for: item))
+      let saved = try await client.downloads.put(record: record)
+      let row = try #require(LiveLibrarySource.items([saved], savedIn: nil).first)
+      if reason == .cancelled {
+        #expect(saved.state == .cancelled)
+        #expect(saved.failure == nil)
+        #expect(DownloadText.detail(row) == String(localized: "Cancelled"))
+      } else {
+        #expect(saved.failure == reason.rawValue)
+        #expect(DownloadText.detail(row) == reason.detail)
+      }
+    }
+    await runtime.close()
+  }
+
   @Test("Retry opens a failed download's address in a normal tab, and refuses one saved without an address")
   func retryNormalDownload() async throws {
     let scratch = try Scratch()

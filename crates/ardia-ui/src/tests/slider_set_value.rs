@@ -1,21 +1,28 @@
 use std::sync::Arc;
 
 use ardia_state::actions::ProfilePatch;
-use ardia_state::{Action, ProfileId};
+use ardia_state::{Action, ProfileId, TabId};
 use ardia_theme::profile_theme::stop_lightness;
 use ardia_theme::{RgbaColor, ThemeLook};
 use gpui::accesskit::{Action as A11yAction, ActionData, Node, NodeId, Role};
-use gpui::{Context, Render, TestAppContext, VisualTestContext, Window, prelude::*};
+use gpui::{
+    Bounds, Context, Modifiers, MouseButton, Pixels, Point, Render, TestAppContext,
+    VisualTestContext, Window, point, prelude::*,
+};
 
-use super::media_sessions::{playing_in_background, tab_muted, voiced, volumes_sent};
+use super::media_sessions::{
+    at_level, filled, hover, open_volume, playing_in_background, press, set_sidebar_width,
+    tab_muted, tab_to, voiced, volumes_sent,
+};
 use super::support::{Browser, settings_window};
 use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
 use crate::UiHost;
 use crate::media::mini_player::now_ms;
+use crate::primitives::a11y::Scale;
 use crate::primitives::controls::Slider;
 use crate::theme_editor::preset_starting_theme;
 
-fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
+pub(super) fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
     visual.update(|window, cx| {
         window.activate_a11y_for_tests();
         window.refresh();
@@ -31,7 +38,7 @@ fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
         .unwrap_or_else(|| panic!("the slider {label:?} is spoken"))
 }
 
-fn ask(visual: &mut VisualTestContext, slider: NodeId, data: Option<ActionData>) {
+pub(super) fn ask(visual: &mut VisualTestContext, slider: NodeId, data: Option<ActionData>) {
     visual.update(|window, cx| {
         window.perform_a11y_action_with_data_for_tests(slider, A11yAction::SetValue, data, cx);
     });
@@ -94,7 +101,7 @@ struct Fixed(crate::look::Palette);
 
 impl Render for Fixed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Slider::new("fixed", 0.5, &self.0).keyboard("Fixed", "50 %")
+        Slider::new("fixed", 0.5, &self.0).keyboard("Fixed", Scale::PERCENT)
     }
 }
 
@@ -108,7 +115,7 @@ fn a_slider_that_only_shows_a_value_never_offers_to_be_set(cx: &mut TestAppConte
     assert!(!node.supports_action(A11yAction::SetValue));
 }
 
-fn theme_pad(cx: &mut TestAppContext) -> (Browser, ProfileId, VisualTestContext) {
+pub(super) fn theme_pad(cx: &mut TestAppContext) -> (Browser, ProfileId, VisualTestContext) {
     let browser = Browser::open(cx);
     let profile = browser.state().profile_order[0].clone();
     let visual = open_settings_pad(&browser, cx);
@@ -211,4 +218,224 @@ fn the_volume_slider_takes_a_value_even_while_its_card_rests(cx: &mut TestAppCon
     set(&mut visual, "Volume", 60.);
     assert!(!tab_muted(&browser, &tab), "a level is heard again");
     assert_eq!(volumes_sent(&browser, &tab), vec![0.32, 1.0, 0.6]);
+}
+
+fn act(visual: &mut VisualTestContext, label: &str, action: A11yAction) {
+    let (slider, _) = spoken(visual, label);
+    visual.update(|window, cx| window.perform_a11y_action_for_tests(slider, action, cx));
+    visual.run_until_parked();
+}
+
+fn drag_to(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn let_go(visual: &mut VisualTestContext, at: Point<Pixels>) {
+    visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn volume_held_at(
+    cx: &mut TestAppContext,
+    level: f32,
+) -> (Browser, TabId, VisualTestContext, Bounds<Pixels>) {
+    crate::sidebar::motion_clock::step_by_hand();
+    let browser = Browser::open(cx);
+    let tab = playing_in_background(cx, &browser, 1, |_| None).remove(0);
+    browser
+        .host
+        .set_now_playing(&tab, Some(voiced(0.5)), now_ms());
+    browser.redraw(cx);
+    let rest = browser.drawn(cx, "sidebar-player");
+    hover(&browser, cx, rest.center());
+    open_volume(&browser, cx);
+    let track = browser.drawn(cx, "sidebar-player-volume-track");
+    let mut visual = browser.visual(cx);
+    let at = at_level(track, level);
+    visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    (browser, tab, visual, track)
+}
+
+#[gpui::test]
+fn silence_asked_for_during_a_volume_drag_is_kept_when_letting_go(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7]);
+    set(&mut visual, "Volume", 0.);
+    assert_eq!(value(&mut visual, "Volume"), 0., "the slider shows silence");
+    let_go(&mut visual, at_level(track, 0.7));
+    assert!(tab_muted(&browser, &tab));
+    assert_eq!(
+        volumes_sent(&browser, &tab),
+        vec![0.7, 0.5],
+        "silence keeps the level from before the drag to come back to"
+    );
+    browser.redraw(cx);
+    assert!(filled(&browser, cx) < 0.02);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_level_asked_for_during_a_silent_volume_drag_is_kept_when_letting_go(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.);
+    assert!(tab_muted(&browser, &tab));
+    set(&mut visual, "Volume", 60.);
+    assert_eq!(value(&mut visual, "Volume"), 60.);
+    let_go(&mut visual, at_level(track, 0.));
+    assert!(!tab_muted(&browser, &tab), "it is still heard");
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.6]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_volume_drag_that_moves_on_after_a_request_follows_the_pointer(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 0.);
+    drag_to(&mut visual, at_level(track, 0.3));
+    assert!(!tab_muted(&browser, &tab));
+    let_go(&mut visual, at_level(track, 0.3));
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.3]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_sidebar_that_resizes_after_a_request_never_passes_for_a_moved_pointer(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 20.);
+    set_sidebar_width(&browser, cx, 330.0);
+    browser.redraw(cx);
+    let resized = browser.drawn(cx, "sidebar-player-volume-track");
+    assert_ne!(track.size.width, resized.size.width);
+    let_go(&mut browser.visual(cx), at_level(track, 0.7));
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.2]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_pointer_that_moves_after_a_resize_takes_over_from_a_request(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, _) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 20.);
+    set_sidebar_width(&browser, cx, 330.0);
+    browser.redraw(cx);
+    let resized = browser.drawn(cx, "sidebar-player-volume-track");
+    let mut visual = browser.visual(cx);
+    drag_to(&mut visual, at_level(resized, 0.7));
+    let_go(&mut visual, at_level(resized, 0.7));
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 0.2, 0.7]);
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_tab_unmuted_after_silence_was_asked_for_stays_unmuted(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 0.);
+    assert!(tab_muted(&browser, &tab));
+    browser.act(
+        cx,
+        Action::SetMuted {
+            tab: tab.clone(),
+            muted: false,
+        },
+    );
+    let_go(&mut visual, at_level(track, 0.7));
+    assert!(!tab_muted(&browser, &tab));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_key_pressed_after_a_request_replaces_it(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.7);
+    set(&mut visual, "Volume", 0.);
+    assert!(tab_to(&browser, cx, "sidebar-player-volume"));
+    press(&browser, cx, "end");
+    press(&browser, cx, "home");
+    assert_eq!(volumes_sent(&browser, &tab), vec![0.7, 1.0]);
+    let_go(&mut browser.visual(cx), at_level(track, 0.7));
+    assert!(tab_muted(&browser, &tab));
+    assert_eq!(
+        volumes_sent(&browser, &tab),
+        vec![0.7, 1.0],
+        "the older request never settles over the keys"
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_step_from_assistive_technology_is_kept_when_letting_go(cx: &mut TestAppContext) {
+    let (browser, tab, mut visual, track) = volume_held_at(cx, 0.);
+    act(&mut visual, "Volume", A11yAction::Increment);
+    assert!(!tab_muted(&browser, &tab));
+    let_go(&mut visual, at_level(track, 0.));
+    assert!(!tab_muted(&browser, &tab), "it is still heard");
+    crate::sidebar::motion_clock::run_freely();
+}
+
+struct HeldColor {
+    before: ThemeLook,
+    at: Point<Pixels>,
+    hue: f64,
+}
+
+fn color_held(browser: &Browser, profile: &ProfileId, visual: &mut VisualTestContext) -> HeldColor {
+    let before = live_look(browser, profile);
+    let pad = visual.debug_bounds("theme-pad").expect("the color pad");
+    let on_pad = |x: f32, y: f32| pad.origin + point(pad.size.width * x, pad.size.height * y);
+    let dot = &before.stops[0];
+    visual.simulate_mouse_down(
+        on_pad(dot.x as f32, dot.y as f32),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    let at = on_pad(0.3, 0.6);
+    drag_to(visual, at);
+    let hue = value(visual, "Color 1");
+    assert!(
+        (hue - self::hue(&before, 0)).abs() > 5.,
+        "the drag shows another hue: {hue}"
+    );
+    assert_eq!(live_look(browser, profile), before, "nothing is saved yet");
+    HeldColor { before, at, hue }
+}
+
+#[gpui::test]
+fn a_request_that_changes_nothing_leaves_a_theme_drag_alone(cx: &mut TestAppContext) {
+    let (browser, profile, mut visual) = theme_pad(cx);
+    let held = color_held(&browser, &profile, &mut visual);
+
+    set(&mut visual, "Color 1", held.hue);
+    let intensity = value(&mut visual, "Intensity");
+    set(&mut visual, "Intensity", intensity);
+    assert_eq!(value(&mut visual, "Grain"), 0.);
+    act(&mut visual, "Grain", A11yAction::Decrement);
+    assert_eq!(live_look(&browser, &profile), held.before, "still unsaved");
+    assert_eq!(value(&mut visual, "Color 1"), held.hue, "still dragging");
+
+    let_go(&mut visual, held.at);
+    let saved = hue(&live_look(&browser, &profile), 0);
+    assert!((saved - held.hue).abs() < 1e-6, "the drag lands: {saved}");
+}
+
+#[gpui::test]
+fn a_request_that_changes_something_ends_a_theme_drag(cx: &mut TestAppContext) {
+    let (browser, profile, mut visual) = theme_pad(cx);
+    let held = color_held(&browser, &profile, &mut visual);
+    set(&mut visual, "Intensity", 20.);
+    let_go(&mut visual, held.at);
+    let after = live_look(&browser, &profile);
+    assert!((after.intensity - 0.2).abs() < 1e-9);
+    assert_eq!(after.stops, held.before.stops, "the drag is taken back");
+
+    let held = color_held(&browser, &profile, &mut visual);
+    let saved = hue(&held.before, 0);
+    set(&mut visual, "Color 1", saved);
+    assert!((value(&mut visual, "Color 1") - saved).abs() < 1e-6);
+    let_go(&mut visual, held.at);
+    assert_eq!(
+        live_look(&browser, &profile),
+        held.before,
+        "asking for the saved color takes the drag back"
+    );
 }

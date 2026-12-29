@@ -95,7 +95,7 @@ test("only a run that verifies packages looks up the engine history", () => {
 
 test("each filming command starts only the build whose binaries the recorder downloads", () => {
   for (const path of ["scripts/agent/film-gnome", ".agents/guides/verification.md"]) {
-    const commands = read(path).match(/gh workflow run linux\.yml(?: -R \{REPO\})? --ref \S+(?: -f \w+=\w+)+/g) ?? [];
+    const commands = read(path).match(/scripts\/agent\/start-workflow linux\.yml(?: -R \{REPO\})? --ref \S+(?: -f \w+=\w+)+/g) ?? [];
     assert.ok(commands.length, `${path} says how to start a build`);
     for (const command of commands) {
       const inputs = Object.fromEntries([...command.matchAll(/ -f (\w+)=(\w+)/g)].map(([, name, chosen]) => [name, chosen]));

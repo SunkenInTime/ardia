@@ -2,7 +2,7 @@ use ardia_app::sync_engine::ui_bridge;
 use ardia_ui::UiHost;
 use serde_json::json;
 
-use super::sync_init::{blocked_sync_doc, coordinator};
+use super::sync_init::{coordinator, held_sync_doc, wait_for_the_cold_start_to_read};
 use crate::common::pump_until;
 
 #[test]
@@ -27,14 +27,16 @@ fn a_cold_sync_start_begun_with_sharing_off_counts_nothing_after_sharing_turns_o
     });
     assert!(ardia_telemetry::consent_now().is_none());
     let dir = tempfile::tempdir().unwrap();
-    let (_, release) = blocked_sync_doc(dir.path());
+    let doc = held_sync_doc(dir.path());
     let app = coordinator(dir.path());
+    wait_for_the_cold_start_to_read(&app, &doc);
     app.sync_command(ardia_ui::host::SyncCommand::Refresh);
     app.pump();
+    doc.wait_for_readers(2);
     client.set_sharing(true, ardia_telemetry::SharingSource::Settings, None);
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some());
-    drop(release);
+    doc.let_go();
     pump_until(&app, |app| ui_bridge::running(app).is_some());
     let fields = ardia_telemetry::counts::take(on.as_ref());
     assert!(

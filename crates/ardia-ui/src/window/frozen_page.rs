@@ -60,7 +60,14 @@ pub fn bridge_layer(c: &Chrome, page: Rect, picture: Arc<Image>) -> AnyElement {
         .place_at(page)
         .overflow_hidden()
         .debug_selector(|| "frozen-bridge".into())
-        .children(still(Some(picture)))
-        .child(div().absolute().inset_0().bg(wash))
+        .child(crate::primitives::plugin_surface::rounded_clip_frame(
+            c.layout.corners_in_window(page),
+            div()
+                .size_full()
+                .relative()
+                .children(still(Some(picture)))
+                .child(div().absolute().inset_0().bg(wash))
+                .into_any_element(),
+        ))
         .into_any_element()
 }

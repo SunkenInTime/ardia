@@ -32,11 +32,8 @@ class DesktopCoreTests(unittest.TestCase):
     def test_desktop_entries_parse_strictly_and_exec_quoting_round_trips(self):
         self.run_case('entries')
 
-    def test_the_installed_entry_must_start_this_copy_and_handle_web_links(self):
-        self.run_case('installed')
-
-    def test_default_browser_asks_xdg_settings_only_for_an_installed_copy_and_reports_what_it_says(self):
-        self.run_case('default-browser')
+    def test_tools_come_from_absolute_path_folders_and_an_entry_must_start_this_copy(self):
+        self.run_case('tools')
 
     def test_launch_at_login_writes_reads_and_removes_the_autostart_entry_without_following_links(self):
         self.run_case('login')
@@ -49,8 +46,7 @@ class DesktopCoreTests(unittest.TestCase):
         self.assertIn('for (const char* capability : ardia::linux_desktop::kSystemCapabilities) capabilities.Append(capability);', host)
         self.assertIn('if (ardiacore::LinuxSystemInvokes(method)) {\n    return ardiacore::LinuxSystemInvoke(method, values, std::move(done));', host)
         core = (LINUX / 'ac_linux_desktop_core.h').read_text()
-        for name in ('ArdiaSystem.isDefaultBrowser', 'ArdiaSystem.setAsDefaultBrowser', 'ArdiaSystem.launchAtLoginStatus',
-                     'ArdiaSystem.setLaunchAtLogin', 'ArdiaApp.openExternalURL'):
+        for name in ('ArdiaSystem.launchAtLoginStatus', 'ArdiaSystem.setLaunchAtLogin', 'ArdiaApp.openExternalURL'):
             self.assertIn(f'"{name}"', core)
         build = (LINUX / 'BUILD.gn').read_text()
         for name in ('ac_linux_desktop_core.cc', 'ac_linux_desktop_core.h', 'ac_linux_system.cc', 'ac_linux_system.h'):
@@ -59,8 +55,6 @@ class DesktopCoreTests(unittest.TestCase):
     def test_background_instances_never_run_a_tool_write_the_entry_or_open_an_app(self):
         glue = (LINUX / 'ac_linux_system.cc').read_text()
         invoke = glue[glue.index('void LinuxSystemInvoke('):]
-        default_browser = invoke[invoke.index('"ArdiaSystem.isDefaultBrowser"'):invoke.index('"ArdiaSystem.launchAtLoginStatus"')]
-        self.assertLess(default_browser.index('BackgroundInstance()'), default_browser.index('Worker()'))
         login = invoke[invoke.index('"ArdiaSystem.setLaunchAtLogin"'):]
         self.assertLess(login.index('BackgroundInstance()'), login.index('Worker()'))
         external = glue[glue.index('void OpenExternalUrl('):glue.index('bool LinuxSystemInvokes(')]
@@ -71,14 +65,12 @@ class DesktopCoreTests(unittest.TestCase):
         self.assertNotIn('base/environment.h', glue)
         self.assertNotIn('getenv', (LINUX / 'ac_linux_desktop_core.cc').read_text())
 
-    def test_the_engine_and_the_gpui_app_agree_on_xdg_settings_desktops_and_link_routers(self):
-        core = (LINUX / 'ac_linux_desktop_core.h').read_text()
-        rust = (REPO / 'crates/ardia-app/src/system_setup/mod.rs').read_text()
-        for cpp_name, rust_name in (('kXdgSettingsDesktops', 'XDG_SETTINGS_DESKTOPS'), ('kLinkRouters', 'LINK_ROUTERS')):
-            cpp_list = re.search(cpp_name + r'\[\] = \{(.*?)\};', core, re.S).group(1)
-            rust_list = re.search(rust_name + r': \[[^=]*\] =\s*\[(.*?)\];', rust, re.S).group(1)
-            self.assertEqual(re.findall(r'"([^"]+)"', cpp_list), re.findall(r'"([^"]+)"', rust_list))
-            self.assertTrue(re.findall(r'"([^"]+)"', cpp_list))
+    def test_only_the_app_reads_or_changes_the_default_browser_on_linux(self):
+        sources = {str(path.relative_to(SOURCE)): path.read_text() for path in SOURCE.rglob('*') if path.suffix in ('.cc', '.h')}
+        self.assertTrue({'ardia/core/ac_launch_switches_linux.cc', 'ardia/linux/ac_linux_system.cc'} <= set(sources))
+        for word in ('xdg-settings', 'default-web-browser', 'isDefaultBrowser', 'setAsDefaultBrowser'):
+            self.assertEqual([name for name, text in sources.items() if word in text], [], word)
+        self.assertIn('xdg-settings', (REPO / 'crates/ardia-app/src/system_setup/linux.rs').read_text())
 
     def test_the_packaged_desktop_entry_is_the_one_the_engine_looks_for(self):
         desktop_id = re.search(r'kDesktopId\[\] = "([^"]+)"', (LINUX / 'ac_linux_desktop_core.h').read_text()).group(1)

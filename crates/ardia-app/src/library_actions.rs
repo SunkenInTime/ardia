@@ -514,4 +514,6 @@ fn note_download_flow(download: &Download, new_live: bool) {
 }
 
 #[cfg(test)]
+mod clear_range_tests;
+#[cfg(test)]
 mod tests;

@@ -147,6 +147,17 @@ const REVIEW_CONTACT = [
 const EDITABLE_APP_INFO_STATES = new Set(["PREPARE_FOR_SUBMISSION", "READY_FOR_REVIEW", "DEVELOPER_REJECTED", "REJECTED"]);
 const SCREENSHOT_POLL_MS = 5000;
 
+class Ended extends Error {
+  constructor(code) {
+    super(`ended with ${code}`);
+    this.code = code;
+  }
+}
+
+function end(code) {
+  throw new Ended(code);
+}
+
 function base64url(input) {
   return Buffer.from(input).toString("base64url");
 }
@@ -157,7 +168,7 @@ function token() {
   const issuer = process.env.ASC_ISSUER;
   if (!keyPath || !keyId || !issuer) {
     console.error("asc: set ASC_KEY, ASC_KEY_ID and ASC_ISSUER");
-    process.exit(64);
+    end(64);
   }
   const now = Math.floor(Date.now() / 1000);
   const head = base64url(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }));
@@ -204,10 +215,11 @@ async function read(url, deadline) {
     try {
       response = await fetch(url, { headers: { Authorization: authorization() } });
     } catch (error) {
-      if (last) throw error;
+      if (last || error instanceof Ended) throw error;
     }
     if (response && (last || (response.status < 500 && response.status !== 429))) return response;
     console.error(`asc: App Store Connect ${response ? `answered ${response.status}` : "didn't answer"}, asking again`);
+    await response?.body?.cancel().catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, RETRY_AFTER_MS[attempt]));
   }
 }
@@ -452,7 +464,7 @@ async function requireApp() {
   const app = await findApp();
   if (!app) {
     console.error(`asc: no app record for ${BUNDLE_PREFIX}`);
-    process.exit(1);
+    end(1);
   }
   return app;
 }
@@ -479,7 +491,7 @@ async function wait(args) {
   const build = option(args, "--build");
   if (!build) {
     console.error("asc: wait needs --build <number>");
-    process.exit(64);
+    end(64);
   }
   const deadline = Date.now() + Number(option(args, "--timeout") ?? 1500) * 1000;
   const app = await requireApp();
@@ -492,19 +504,19 @@ async function wait(args) {
       const refusal = await deliveryRefusal(app.id, build);
       if (refusal) {
         console.error(`asc: App Store Connect refused build ${build}:\n${refusal}`);
-        process.exit(1);
+        end(1);
       }
     }
     if (state !== last) console.log(`build ${build}: ${state}`);
     last = state;
     if (found && found.processing !== "PROCESSING" && !awaitsTesterState) {
       printBuilds([found]);
-      process.exit(found.processing === "VALID" ? 0 : 1);
+      end(found.processing === "VALID" ? 0 : 1);
     }
     await new Promise((resolve) => setTimeout(resolve, 30000));
   }
   console.error(`asc: build ${build} was still ${last} at the deadline`);
-  process.exit(124);
+  end(124);
 }
 
 async function uploadedBuildNumbers(appId) {
@@ -537,7 +549,7 @@ async function certificates(args) {
     const out = option(args, "--out");
     if (!out) {
       console.error("asc: certificates --create needs --out <file.cer>");
-      process.exit(64);
+      end(64);
     }
     await createCertificate(create, out);
     return;
@@ -552,13 +564,13 @@ async function certificates(args) {
   }
   if (!since) {
     console.error("asc: certificates needs --save, --new-since or --create");
-    process.exit(64);
+    end(64);
   }
   const before = new Set(JSON.parse(readFileSync(since, "utf8")));
   const made = rows.filter((row) => !before.has(row.id));
   for (const row of made) console.log(`new ${row.attributes.certificateType} certificate, expires ${day(row.attributes.expirationDate)}`);
   if (made.length === 0) console.log("no new certificates");
-  if (made.some((row) => DEVELOPMENT_CERTIFICATES.has(row.attributes.certificateType))) process.exit(1);
+  if (made.some((row) => DEVELOPMENT_CERTIFICATES.has(row.attributes.certificateType))) end(1);
 }
 
 async function onceListed(action) {
@@ -586,14 +598,14 @@ async function publicLink(args) {
   const number = option(args, "--build");
   if (!number) {
     console.error("asc: public-link needs --build <number>");
-    process.exit(64);
+    end(64);
   }
   const app = await requireApp();
   const { rows: found } = await get("/v1/builds", { "filter[app]": app.id, "filter[version]": number, "fields[builds]": "version,processingState" });
   const build = found[0];
   if (!build || build.attributes.processingState !== "VALID") {
     console.error(`asc: build ${number} is ${build ? build.attributes.processingState : "not on App Store Connect"}`);
-    process.exit(1);
+    end(1);
   }
 
   const policy = option(args, "--privacy-policy");
@@ -657,14 +669,14 @@ async function addTester(args) {
   const groupName = option(args, "--group") ?? PUBLIC_GROUP;
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     console.error("asc: add-tester needs --email <address>");
-    process.exit(64);
+    end(64);
   }
   const app = await requireApp();
   const { rows: groups } = await get(`/v1/apps/${app.id}/betaGroups`, { "fields[betaGroups]": "name,isInternalGroup" });
   const group = groups.find((row) => !row.attributes.isInternalGroup && row.attributes.name === groupName);
   if (!group) {
     console.error(`asc: no external group named ${groupName}; run public-link first`);
-    process.exit(1);
+    end(1);
   }
   const { rows: existing } = await get("/v1/betaTesters", { "filter[email]": email, "fields[betaTesters]": "state", limit: "10" });
   if (existing.length === 0) {
@@ -687,21 +699,21 @@ async function expire(args) {
   const number = option(args, "--build");
   if (!number) {
     console.error("asc: expire needs --build <number>");
-    process.exit(64);
+    end(64);
   }
   const app = await requireApp();
   const { rows } = await get("/v1/builds", { "filter[app]": app.id, "fields[builds]": "version,expired", limit: "200" });
   const build = rows.find((row) => row.attributes.version === number);
   if (!build) {
     console.error(`asc: build ${number} is not on App Store Connect`);
-    process.exit(1);
+    end(1);
   }
   const live = rows.filter((row) => !row.attributes.expired).map((row) => Number(row.attributes.version));
   if (build.attributes.expired) {
     console.log(`build ${number} was already expired`);
   } else if (Number(number) >= Math.max(...live)) {
     console.error(`asc: build ${number} is the newest one testers have; expire an older build`);
-    process.exit(1);
+    end(1);
   } else {
     await patch(`/v1/builds/${build.id}`, { data: { type: "builds", id: build.id, attributes: { expired: true } } });
     console.log(`build ${number} expired`);
@@ -711,7 +723,7 @@ async function expire(args) {
 
 function refuse(message) {
   console.error(`asc: ${message}`);
-  process.exit(1);
+  end(1);
 }
 
 async function listAppStoreVersions(appId) {
@@ -840,7 +852,7 @@ function appLayout(args) {
   const layout = APP_LAYOUTS[name];
   if (!layout) {
     console.error(`asc: --app is ${Object.keys(APP_LAYOUTS).join(" or ")}, not ${name}`);
-    process.exit(64);
+    end(64);
   }
   const dir = option(args, "--ios-dir");
   return { name, dir: dir ?? layout.dir, pins: dir ?? IPHONE_DIR, info: join(dir ?? layout.dir, layout.info), privacy: join(dir ?? layout.dir, layout.privacy) };
@@ -1142,16 +1154,16 @@ async function appStore(args) {
   const number = option(args, "--build");
   if (!number) {
     console.error("asc: app-store needs --build <number>");
-    process.exit(64);
+    end(64);
   }
   const timeout = Number(option(args, "--timeout") ?? 0);
   if (!Number.isFinite(timeout) || timeout < 0) {
     console.error("asc: --timeout takes seconds");
-    process.exit(64);
+    end(64);
   }
   if (!/^[1-9]\d*$/.test(number)) {
     console.error("asc: --build takes a build number");
-    process.exit(64);
+    end(64);
   }
   const { families, version: pinned, firstBuild } = requirePreflight(args);
   if (Number(number) < firstBuild) {
@@ -1320,6 +1332,7 @@ async function appStore(args) {
   try {
     reviewed = (await listAppStoreVersions(app.id)).find((row) => row.id === version.id);
   } catch (error) {
+    if (error instanceof Ended) throw error;
     refuse(
       `review submission ${submission.id} was sent with version ${versionString}, submitted build ${number}, but this run couldn't confirm the build ` +
         `App Store Connect holds (${error instanceof Error ? error.message : String(error)}); check it there and cancel it in App Store Connect if it's wrong`,
@@ -1639,6 +1652,7 @@ async function uploadScreenshot(setId, file) {
     if (!httpsUrl(operation.url)) refuse(`App Store Connect gave ${file.name} an upload address that isn't https`);
     const headers = Object.fromEntries((operation.requestHeaders ?? []).map((header) => [header.name, header.value]));
     const response = await fetch(operation.url, { method: operation.method ?? "PUT", headers, body: file.bytes.subarray(operation.offset, operation.offset + operation.length) });
+    await response.body?.cancel().catch(() => {});
     if (!response.ok) refuse(`uploading ${file.name} failed with ${response.status}; run listing again`);
   }
   await patch(`/v1/appScreenshots/${made.id}`, { data: { type: "appScreenshots", id: made.id, attributes: { uploaded: true, sourceFileChecksum: file.checksum } } });
@@ -1822,7 +1836,7 @@ async function listing(args) {
   const timeout = Number(option(args, "--timeout") ?? 600);
   if (!Number.isFinite(timeout) || timeout < 0) {
     console.error("asc: --timeout takes seconds");
-    process.exit(64);
+    end(64);
   }
   const store = readStore(storeDir);
   const contact = reviewContact(store.problems);
@@ -1993,7 +2007,7 @@ async function registerDevice(args) {
   const udid = option(args, "--udid");
   if (!udid) {
     console.error("asc: register-device needs --udid");
-    process.exit(64);
+    end(64);
   }
   const { rows } = await get("/v1/devices", { "filter[udid]": udid, "fields[devices]": "status,udid", limit: "200" });
   const known = rows.find((row) => row.attributes.udid === udid);
@@ -2021,20 +2035,23 @@ const commands = {
   preflight,
   version,
 };
-if (!command || command === "-h" || command === "--help" || !commands[command]) {
-  console.log(HELP);
-  process.exit(command && commands[command] === undefined && command !== "-h" && command !== "--help" ? 64 : 0);
-}
+const asksForHelp = !command || command === "-h" || command === "--help";
 try {
+  if (asksForHelp || !Object.hasOwn(commands, command)) {
+    console.log(HELP);
+    end(asksForHelp ? 0 : 64);
+  }
   await commands[command](args);
 } catch (error) {
-  if (!(error instanceof ApiError)) throw error;
-  console.error(`asc: App Store Connect answered ${error.message}`);
-  if (command === "app-store" && error.status === 403) {
-    console.error("asc: submitting for App Review needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
+  if (!(error instanceof ApiError || error instanceof Ended)) throw error;
+  process.exitCode = error instanceof Ended ? error.code : 1;
+  if (error instanceof ApiError) {
+    console.error(`asc: App Store Connect answered ${error.message}`);
+    if (command === "app-store" && error.status === 403) {
+      console.error("asc: submitting for App Review needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
+    }
+    if (command === "listing" && error.status === 403) {
+      console.error("asc: editing the App Store listing needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
+    }
   }
-  if (command === "listing" && error.status === 403) {
-    console.error("asc: editing the App Store listing needs a key with the App Manager role (apps/phone/ARCHITECTURE.md › The App Store)");
-  }
-  process.exit(1);
 }

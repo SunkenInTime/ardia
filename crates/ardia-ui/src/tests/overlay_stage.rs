@@ -321,6 +321,7 @@ fn the_agent_pill_centres_on_the_window_beside_an_open_sidebar(cx: &mut TestAppC
                     title: None,
                 }),
                 hidden: false,
+                off: false,
             });
         });
     });

@@ -64,6 +64,7 @@ pub enum MockCall {
     RefuseOffer(String),
     AppWindowClosed(u64),
     PagesPeekingOtherSites(Vec<EngineTabId>),
+    OfferPage(EngineWindowId, Option<(String, String)>),
     LinkKeys {
         peek: String,
         split: String,
@@ -147,6 +148,7 @@ struct MockState {
     extension_popups: BTreeMap<String, String>,
     side_panels_on_action_click: HashSet<String>,
     no_extension_views: bool,
+    ended_popup: Option<ExtensionViewKind>,
     tabs_without_side_panels: HashSet<EngineTabId>,
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
@@ -164,6 +166,7 @@ struct MockState {
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    page_offer_error: Option<EngineError>,
     idle_unload_error: Option<EngineError>,
     kept_data: Vec<BrowsingDataKind>,
     forgotten_downloads: Vec<String>,
@@ -657,10 +660,6 @@ impl MockBrowserEngine {
         };
     }
 
-    pub fn set_extension_views_unsupported(&self, unsupported: bool) {
-        self.state.lock().no_extension_views = unsupported;
-    }
-
     pub fn set_side_panel_on_action_click(&self, extension_id: &str, opens: bool) {
         let mut state = self.state.lock();
         if opens {
@@ -880,6 +879,10 @@ impl MockBrowserEngine {
 
     pub fn refuse_popup_windows(&self, refuse: bool) {
         self.state.lock().refuses_popup_windows = refuse;
+    }
+
+    pub fn set_page_offer_error(&self, error: Option<EngineError>) {
+        self.state.lock().page_offer_error = error;
     }
 
     pub fn refuse_prompt_answers(&self, refuse: bool) {
@@ -1209,6 +1212,13 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::NativeDisplayPicker => json!(state.native_display_picker),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
+    }
+
+    fn offer_page(&self, window: EngineWindowId, page: Option<(&str, &str)>) -> EngineResult<()> {
+        let page = page.map(|(url, title)| (url.to_owned(), title.to_owned()));
+        let mut state = self.state.lock();
+        state.calls.push(MockCall::OfferPage(window, page));
+        state.page_offer_error.clone().map_or(Ok(()), Err)
     }
 
     fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
@@ -1691,7 +1701,7 @@ impl BrowserEngine for MockBrowserEngine {
                 "host extension views: this engine has no popup surface",
             ));
         }
-        if !url.starts_with("chrome-extension://") {
+        if !url.starts_with("chrome-extension://") || self.state.lock().ended_popup == Some(kind) {
             return Ok(None);
         }
         let mut events = Vec::new();
@@ -1703,7 +1713,7 @@ impl BrowserEngine for MockBrowserEngine {
                 window,
                 url,
                 profile,
-                kind == ExtensionViewKind::Popup,
+                matches!(kind, ExtensionViewKind::Popup { .. }),
                 &mut events,
             );
             state.tab(tab)?.info.temporary = true;

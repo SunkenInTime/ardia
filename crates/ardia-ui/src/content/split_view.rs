@@ -24,7 +24,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pane_frame::{PaneFrame, pane_card_in_page};
 use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
-use crate::window::layout::Rect;
+use crate::window::layout::{Rect, RoundEach};
 use crate::window::page_overlays::{HudShape, NOTICE_HEIGHT, hud_plate};
 
 mod motion;
@@ -1193,10 +1193,7 @@ pub(super) fn drop_preview(
         .top(px(rect.y))
         .w(px(rect.w))
         .h(px(rect.h))
-        .rounded_tl(px(corners.top_left))
-        .rounded_tr(px(corners.top_right))
-        .rounded_bl(px(corners.bottom_left))
-        .rounded_br(px(corners.bottom_right))
+        .round_each(corners)
         .when(whole_pane, |this| this.continuous_corners())
         .bg(gpui::Rgba {
             r: 18.0 / 255.0,
@@ -1324,10 +1321,7 @@ fn focus_ring(c: &Chrome, frame: PaneFrame, area: Rect, pane: Rect) -> AnyElemen
         .top(px(ring_box.y))
         .w(px(ring_box.w))
         .h(px(ring_box.h))
-        .rounded_tl(px(corners.top_left))
-        .rounded_tr(px(corners.top_right))
-        .rounded_bl(px(corners.bottom_left))
-        .rounded_br(px(corners.bottom_right))
+        .round_each(corners)
         .continuous_corners()
         .border(px(ring_width))
         .border_color(ring)
@@ -1355,7 +1349,6 @@ pub fn card_fill(
     let Some(split) = split else {
         return card.continuous_corners().bg(fill);
     };
-    let radius = c.layout.page_corner_radius();
     let toolbar = c.layout.toolbar.max(0.0);
     let page_h = (rect.h - toolbar).max(0.0);
     let panes = card_panes(
@@ -1374,7 +1367,7 @@ pub fn card_fill(
             .top(px(pane.y))
             .w(px(pane.w))
             .h(px(pane.h))
-            .rounded(px(radius))
+            .round_each(c.layout.corners_in_card(pane))
             .continuous_corners()
             .bg(fill)
     }))
@@ -1514,7 +1507,6 @@ pub fn split_view(
     c: &Chrome,
     split: &SplitView,
     page: Rect,
-    radius: f32,
     panes: Vec<(TabId, Rect, AnyElement)>,
     dividers: Vec<Divider>,
     hovered: Option<&TabId>,
@@ -1545,8 +1537,11 @@ pub fn split_view(
                 .top(px(rect.y))
                 .w(px(rect.w))
                 .h(px(rect.h))
-                .rounded_b(px(radius))
-                .when(clip_top, |this| this.rounded_t(px(radius)))
+                .round_each(if clip_top {
+                    c.layout.corners_of_pane(rect)
+                } else {
+                    c.layout.corners_under_toolbar(rect)
+                })
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     emit.send(

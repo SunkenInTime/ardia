@@ -14,7 +14,7 @@ mod backend;
 
 pub(crate) use backend::remember_wide_failure;
 #[cfg(windows)]
-pub use backend::{ArdiaAppPreTranslateMessage, ArdiaAppStartFailure};
+pub use backend::{ArdiaAppBringBackProfile, ArdiaAppPreTranslateMessage, ArdiaAppStartFailure};
 
 type Engine = ardia_engine::desktop::DesktopEngine<ardia_engine::desktop::ApiTransport>;
 

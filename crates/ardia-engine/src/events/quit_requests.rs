@@ -1,7 +1,5 @@
 use super::{EngineEvent, EventBus, OpenPrompts, PromptKey};
 
-const REPLACED_QUITS_KEPT: usize = 64;
-
 impl OpenPrompts {
     pub(super) fn quit_attempt(&self) -> Option<Option<String>> {
         self.open
@@ -21,25 +19,22 @@ impl OpenPrompts {
         }
     }
 
-    pub(super) fn note_replaced_quit(&mut self) {
-        match self.quit_attempt() {
-            Some(replaced) => {
-                if self.quits_replaced.len() == REPLACED_QUITS_KEPT {
-                    self.quits_replaced.pop_front();
-                }
-                self.quits_replaced.push_back(replaced);
-            }
-            None => self.quits_replaced.clear(),
+    pub(super) fn number_quit(&mut self) {
+        if self.quit_attempt().is_none() {
+            self.quit_series += 1;
         }
     }
 }
 
 impl EventBus {
-    pub fn open_quit_repeating(&self, attempt: Option<&str>) -> Option<Option<String>> {
+    pub fn open_quit_series(&self) -> Option<(Option<String>, u64)> {
         let ledger = self.inner.ledger.lock();
-        let open = ledger.quit_attempt()?;
-        let repeats = |earlier: &Option<String>| earlier.as_deref() == attempt;
-        (repeats(&open) || ledger.quits_replaced.iter().any(repeats)).then_some(open)
+        Some((ledger.quit_attempt()?, ledger.quit_series))
+    }
+
+    pub fn open_quit_of_series(&self, series: u64) -> Option<Option<String>> {
+        let (newest, open) = self.open_quit_series()?;
+        (open == series).then_some(newest)
     }
 }
 
@@ -54,52 +49,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_request_repeats_only_the_ones_it_replaced_while_they_were_open() {
-        let bus = EventBus::new();
-        let ask = |attempt: &str| bus.publish(quit("terminateRequested", attempt));
-        let newest_for = |attempt: &str| bus.open_quit_repeating(Some(attempt)).flatten();
-        assert_eq!(newest_for("1"), None);
-        ask("1");
-        assert_eq!(newest_for("1").as_deref(), Some("1"));
-        ask("2");
-        ask("3");
-        for attempt in ["1", "2", "3"] {
-            assert_eq!(newest_for(attempt).as_deref(), Some("3"), "{attempt}");
-        }
-        assert_eq!(newest_for("4"), None);
-
-        let endings = [EngineEvent::QuitCancelled, quit("terminateUnanswered", "3")];
-        for (ending, next) in endings.into_iter().zip(["4", "5"]) {
-            let before = bus.open_quit_attempt().flatten().unwrap();
-            let ending = match ending {
-                EngineEvent::MenuCommand { .. } => quit("terminateUnanswered", &before),
-                cancelled => cancelled,
-            };
-            bus.publish(ending);
-            assert_eq!(newest_for(&before), None);
-            ask(next);
-            assert_eq!(newest_for(&before), None, "{next} is a quit of its own");
-            assert_eq!(newest_for(next).as_deref(), Some(next));
-        }
-        let (_, request) = bus.open_quit().unwrap();
-        assert!(bus.settle_quit(request), "the app answered it");
-        ask("6");
-        assert_eq!(newest_for("5"), None);
+    fn ask(bus: &EventBus, attempt: &str) -> u64 {
+        bus.publish(quit("terminateRequested", attempt));
+        let (newest, series) = bus.open_quit_series().expect("a quit is open");
+        assert_eq!(newest.as_deref(), Some(attempt));
+        series
     }
 
     #[test]
-    fn a_flood_of_requests_keeps_only_the_latest_it_replaced() {
+    fn requests_share_a_number_while_the_quit_they_replace_is_open() {
         let bus = EventBus::new();
-        let last = REPLACED_QUITS_KEPT + 5;
-        for attempt in 0..=last {
-            bus.publish(quit("terminateRequested", &attempt.to_string()));
+        assert_eq!(bus.open_quit_series(), None);
+        let first = ask(&bus, "1");
+        assert_eq!(ask(&bus, "2"), first);
+        assert_eq!(ask(&bus, "3"), first);
+        let newest_of = |series: u64| bus.open_quit_of_series(series).flatten();
+        assert_eq!(newest_of(first).as_deref(), Some("3"));
+        assert_eq!(newest_of(first + 1), None);
+
+        bus.publish(quit("terminateUnanswered", "2"));
+        assert_eq!(newest_of(first).as_deref(), Some("3"), "2 was replaced");
+        type Ending = fn(&EventBus);
+        let endings: [Ending; 4] = [
+            |bus| bus.publish(EngineEvent::QuitCancelled),
+            |bus| {
+                let newest = bus.open_quit_attempt().flatten().unwrap();
+                bus.publish(quit("terminateUnanswered", &newest));
+            },
+            |bus| {
+                let (_, request) = bus.open_quit().unwrap();
+                assert!(bus.settle_quit(request), "the app answered it");
+            },
+            |bus| drop(bus.settle_prompt(&PromptKey::Terminate).unwrap()),
+        ];
+        let mut before = first;
+        for ending in endings {
+            ending(&bus);
+            assert_eq!(bus.open_quit_series(), None);
+            assert_eq!(newest_of(before), None);
+            let next = ask(&bus, "3");
+            assert_ne!(next, before, "a quit of its own, even with the same id");
+            assert_eq!(newest_of(before), None);
+            assert_eq!(newest_of(next).as_deref(), Some("3"));
+            before = next;
         }
-        let repeats = |attempt: usize| {
-            bus.open_quit_repeating(Some(&attempt.to_string()))
-                .is_some()
-        };
-        assert!(!repeats(last - REPLACED_QUITS_KEPT - 1));
-        assert!((last - REPLACED_QUITS_KEPT..=last).all(repeats));
+    }
+
+    #[test]
+    fn a_quit_keeps_its_number_however_often_it_is_repeated() {
+        let bus = EventBus::new();
+        let series = ask(&bus, "0");
+        for attempt in 1..=10_000 {
+            assert_eq!(ask(&bus, &attempt.to_string()), series);
+        }
+        assert_eq!(
+            bus.open_quit_of_series(series).flatten().as_deref(),
+            Some("10000")
+        );
+        bus.publish(EngineEvent::QuitCancelled);
+        assert_ne!(ask(&bus, "10001"), series);
+        assert_eq!(bus.open_quit_of_series(series), None);
     }
 }

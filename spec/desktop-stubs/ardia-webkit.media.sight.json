@@ -1,6 +1,7 @@
 {
   "source": "crates/ardia-webkit/src/media/sight.rs",
   "stubs": {
+    "app_hidden": "desktop-only:webkit-engine-is-macos-only",
     "full_screen_changed": "desktop-only:webkit-engine-is-macos-only",
     "full_screen_state": "desktop-only:webkit-engine-is-macos-only",
     "held_in_full_screen": "desktop-only:webkit-engine-is-macos-only",

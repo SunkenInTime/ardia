@@ -71,8 +71,8 @@ fn untidying_agrees_on_both_paths_and_restores_every_order() {
                         window: window.clone(),
                         order: order.clone(),
                         moved: moved.clone(),
-                        homes: Vec::new(),
                         closed: Vec::new(),
+                        keepers: Vec::new(),
                         groups: 0,
                     };
                     let mut many = few.clone();

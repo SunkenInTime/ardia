@@ -364,4 +364,41 @@ class PageMediaPublisherTest {
         page.ended()
         assertEquals(listOf(0L to "playing", 210L to "none"), bench.emitted.map { it.first to it.second["state"] })
     }
+
+    @Test
+    fun aPlayingPageReportsItsMediaUnderItsNewName() {
+        val bench = Bench()
+        val page = bench.publisher("peek")
+        page.renamed("early")
+        assertTrue(bench.emitted.isEmpty())
+        page.heard(report("frame123"), "player", page.currentGeneration)
+        bench.runUntil(1_000)
+        assertEquals("early", bench.emitted.last().second["pageId"])
+        page.renamed("tab")
+        assertEquals("tab", bench.emitted.last().second["pageId"])
+        assertEquals("playing", bench.emitted.last().second["state"])
+        page.documentChanged()
+        assertEquals("tab", bench.emitted.last().second["pageId"])
+        assertEquals("none", bench.emitted.last().second["state"])
+    }
+
+    @Test
+    fun mediaWaitingToBeReportedFollowsThePageToItsNewName() {
+        val bench = Bench()
+        val page = bench.publisher("peek")
+        page.heard(report("frame123"), "player", page.currentGeneration)
+        bench.now = 200
+        page.heard(report("frame123", state = "none"), "player", page.currentGeneration)
+        assertEquals("none", bench.emitted.last().second["state"])
+        bench.now = 220
+        page.heard(report("frame123", position = 6), "player", page.currentGeneration)
+        assertEquals("none", bench.emitted.last().second["state"])
+        val before = bench.emitted.size
+        val claims = bench.claimed.size
+        page.renamed("tab")
+        bench.runUntil(1_000)
+        val after = bench.emitted.drop(before).map { it.second }
+        assertEquals(listOf("tab" to "playing"), after.map { it["pageId"] to it["state"] })
+        assertTrue(bench.claimed.drop(claims).any { it.publish && it.frame != null })
+    }
 }

@@ -5,12 +5,18 @@ use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::TabPin;
 use ardia_state::windows::WindowKind;
 use ardia_state::{ContainerId, ProfileId};
-use serde_json::json;
 
 use super::*;
 use crate::tab_lifecycle::tests::World;
 
-const PAGE_PROCESS: u32 = 4_000_001;
+fn requested(world: &World) -> Vec<EngineTabId> {
+    world
+        .engine
+        .silent_page_requests()
+        .into_iter()
+        .map(|(page, _)| page)
+        .collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -37,32 +43,10 @@ struct Closing {
 }
 
 impl Closing {
-    fn new(shares_with: Option<usize>) -> Self {
-        ENDED.with_borrow_mut(Vec::clear);
+    fn new() -> Self {
         let world = World::new(2);
         let tab = world.hidden[0].clone();
         let page = world.engine_tab(&tab);
-        let session = |tab: &TabId| {
-            let page = world.engine_tab(tab);
-            world.engine.tab_info(page).unwrap().tab_id
-        };
-        let own = session(&tab);
-        let mut in_its_process = vec![own];
-        in_its_process.extend(shares_with.map(|other| session(&world.hidden[other])));
-        let front = session(&world.front);
-        world
-            .engine
-            .set_service_handler("ac_tasks_list", move |_, _| {
-                let mut tasks = vec![
-                    json!({ "type": "browser", "pid": std::process::id(), "tabIds": [own] }),
-                    json!({ "type": "renderer", "pid": 7, "tabIds": [front] }),
-                    json!({ "type": "gpu", "pid": 9, "tabIds": [] }),
-                ];
-                tasks.extend(in_its_process.iter().map(
-                    |tab| json!({ "type": "renderer", "pid": PAGE_PROCESS, "tabIds": [tab] }),
-                ));
-                Ok(json!({ "tasks": tasks }))
-            });
         let passed = Arc::new(AtomicU64::new(0));
         let (start, reading) = (Instant::now(), Arc::clone(&passed));
         world
@@ -149,15 +133,15 @@ fn expected_after(before: Expected, step: Step) -> Option<Expected> {
 fn a_page_that_never_answers_closes_and_a_question_on_screen_is_never_taken_away() {
     let mut open = vec![(Vec::new(), Expected::Asking, false)];
     let mut walked = 0;
-    while let Some((steps, state, process_ended)) = open.pop() {
-        let closing = Closing::new(None);
+    while let Some((steps, state, shutdown_requested)) = open.pop() {
+        let closing = Closing::new();
         for step in &steps {
             closing.take(*step);
         }
         walked += 1;
         assert_eq!(closing.open(), state != Expected::Closed, "{steps:?}");
-        let processes = vec![PAGE_PROCESS; usize::from(process_ended)];
-        assert_eq!(ended(), processes, "{steps:?}");
+        let pages = vec![closing.page; usize::from(shutdown_requested)];
+        assert_eq!(requested(&closing.world), pages, "{steps:?}");
         if steps.len() == 5 {
             continue;
         }
@@ -166,7 +150,7 @@ fn a_page_that_never_answers_closes_and_a_question_on_screen_is_never_taken_away
                 let mut steps: Vec<Step> = steps.clone();
                 steps.push(step);
                 let silent = state == Expected::Asking && step == Step::TimePasses;
-                open.push((steps, next, process_ended || silent));
+                open.push((steps, next, shutdown_requested || silent));
             }
         }
     }
@@ -175,7 +159,7 @@ fn a_page_that_never_answers_closes_and_a_question_on_screen_is_never_taken_away
 
 #[test]
 fn a_question_that_shows_as_the_time_ends_still_counts() {
-    let closing = Closing::new(None);
+    let closing = Closing::new();
     let app = &closing.world.app;
     closing
         .passed
@@ -186,17 +170,17 @@ fn a_question_that_shows_as_the_time_ends_still_counts() {
     closing.settle();
     closing.take(Step::TimePasses);
     assert!(closing.open());
-    assert_eq!(ended(), Vec::<u32>::new());
+    assert_eq!(requested(&closing.world), Vec::<EngineTabId>::new());
     closing.take(Step::Leave);
     assert!(!closing.open());
 }
 
 #[test]
-fn a_process_another_open_tab_uses_is_kept_until_that_tab_closes_too() {
-    let mut closing = Closing::new(Some(1));
+fn only_the_silent_page_is_targeted_and_native_close_can_still_wait() {
+    let mut closing = Closing::new();
     closing.take(Step::TimePasses);
     assert!(!closing.open(), "the tab closes without a second wait");
-    assert_eq!(ended(), Vec::<u32>::new(), "the other tab keeps its page");
+    assert_eq!(requested(&closing.world), [closing.page]);
     let first = closing.page;
     closing.tab = closing.world.hidden[1].clone();
     closing.page = closing.world.engine_tab(&closing.tab);
@@ -204,7 +188,7 @@ fn a_process_another_open_tab_uses_is_kept_until_that_tab_closes_too() {
     engine.set_asks_before_leaving(closing.page, true).unwrap();
     closing.take(Step::CloseAgain);
     closing.take(Step::TimePasses);
-    assert_eq!(ended(), [PAGE_PROCESS]);
+    assert_eq!(requested(&closing.world), [first, closing.page]);
     for page in [first, closing.page] {
         let engine = &closing.world.engine;
         assert!(engine.live_tabs().contains(&page), "its close waits");
@@ -233,7 +217,6 @@ struct Sharing {
 
 impl Sharing {
     fn new() -> Self {
-        ENDED.with_borrow_mut(Vec::clear);
         let world = World::new(0);
         let app = &world.app;
         let state = app.store().snapshot();
@@ -263,16 +246,6 @@ impl Sharing {
         });
         tabs.sort();
         let pages = tabs.each_ref().map(|tab| world.engine_tab(tab));
-        let sessions = pages.map(|page| world.engine.tab_info(page).unwrap().tab_id);
-        world
-            .engine
-            .set_service_handler("ac_tasks_list", move |_, _| {
-                let tasks = [0, 1].map(|index| {
-                    let process = PAGE_PROCESS + index as u32;
-                    json!({ "type": "renderer", "pid": process, "tabIds": [sessions[index]] })
-                });
-                Ok(json!({ "tasks": tasks }))
-            });
         let passed = Arc::new(AtomicU64::new(0));
         let (start, reading) = (Instant::now(), Arc::clone(&passed));
         app.set_clock(move || start + Duration::from_secs(reading.load(Ordering::Acquire)));
@@ -297,15 +270,6 @@ impl Sharing {
             with: self.personal.clone(),
         });
         self.settle();
-    }
-
-    fn put_both_pages_in_one_process(&self) {
-        let engine = &self.world.engine;
-        let sessions = self.pages.map(|page| engine.tab_info(page).unwrap().tab_id);
-        engine.set_service_handler("ac_tasks_list", move |_, _| {
-            let page = json!({ "type": "renderer", "pid": PAGE_PROCESS, "tabIds": sessions });
-            Ok(json!({ "tasks": [page] }))
-        });
     }
 
     fn settle(&self) {
@@ -356,7 +320,11 @@ fn pages_that_close_together_lose_nothing_unless_all_of_them_leave() {
                 let engine = &sharing.world.engine;
                 assert_eq!(engine.leave_prompts(), [sharing.pages[0]], "{case}");
                 sharing.first_answer(0, first);
-                assert_eq!(ended(), Vec::<u32>::new(), "{case}: ended too early");
+                assert_eq!(
+                    requested(&sharing.world),
+                    Vec::<EngineTabId>::new(),
+                    "{case}: ended too early"
+                );
                 if first != Stays {
                     assert!(engine.leave_prompts().contains(&sharing.pages[1]), "{case}");
                     if another_tab {
@@ -383,7 +351,11 @@ fn pages_that_close_together_lose_nothing_unless_all_of_them_leave() {
                     sharing.first_answer(1, second);
                     if asks_late && second != Stays {
                         assert!(!sharing.shared(), "{case}: the question was skipped");
-                        assert_eq!(ended(), Vec::<u32>::new(), "{case}");
+                        assert_eq!(
+                            requested(&sharing.world),
+                            Vec::<EngineTabId>::new(),
+                            "{case}"
+                        );
                         sharing.answer(0, first == AsksLateAndLeaves);
                     }
                 }
@@ -392,10 +364,14 @@ fn pages_that_close_together_lose_nothing_unless_all_of_them_leave() {
                 assert_eq!(sharing.shared(), goes_ahead, "{case}");
                 let silent = [first, second]
                     .into_iter()
-                    .zip(PAGE_PROCESS..)
+                    .zip(sharing.pages)
                     .filter(|(page, _)| goes_ahead && *page == Silent)
-                    .map(|(_, process)| process);
-                assert_eq!(ended(), silent.collect::<Vec<_>>(), "{case}");
+                    .map(|(_, page)| page);
+                assert_eq!(
+                    requested(&sharing.world),
+                    silent.collect::<Vec<_>>(),
+                    "{case}"
+                );
                 let agreed: Vec<_> = engine.agreed_closes().into_iter().map(|(p, _)| p).collect();
                 for (page, how) in sharing.pages.iter().zip([first, second]) {
                     let said_yes = goes_ahead && matches!(how, Leaves | AsksLateAndLeaves);
@@ -413,9 +389,87 @@ fn pages_that_close_together_lose_nothing_unless_all_of_them_leave() {
     }
 }
 
+fn leave_errors() -> [ardia_engine::EngineError; 4] {
+    use ardia_engine::EngineError;
+    [
+        EngineError::Cancelled,
+        EngineError::failed("leave failed"),
+        EngineError::BadReply("missing leave".into()),
+        EngineError::Unsupported("ask before leaving"),
+    ]
+}
+
+#[test]
+fn leave_errors_keep_live_pages_open_and_allow_a_fresh_question() {
+    for error in leave_errors() {
+        for shown in [false, true] {
+            let closing = Closing::new();
+            if shown {
+                closing.take(Step::QuestionShows);
+                closing.take(Step::TimePasses);
+            }
+            let engine = &closing.world.engine;
+            engine.fail_leave_prompt(closing.page, error.clone());
+            closing.settle();
+            assert!(closing.open(), "{error}, shown={shown}");
+            assert!(engine.agreed_closes().is_empty());
+            assert!(engine.silent_page_requests().is_empty());
+            closing.take(Step::CloseAgain);
+            assert_eq!(engine.leave_prompts(), [closing.page]);
+            closing.take(Step::Leave);
+            assert!(!closing.open());
+            assert_eq!(engine.agreed_closes().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn late_leave_errors_cancel_the_whole_profile_change() {
+    for error in leave_errors() {
+        for shown in [false, true] {
+            let sharing = Sharing::new();
+            let engine = &sharing.world.engine;
+            let [first, _] = sharing.pages;
+            sharing.time_passes();
+            if shown {
+                engine.emit(EngineEvent::ActivationRequested {
+                    tab: first,
+                    reason: "page".into(),
+                    from_other_app: false,
+                });
+                sharing.settle();
+                sharing.answer(1, true);
+            }
+            engine.fail_leave_prompt(first, error.clone());
+            if !shown {
+                sharing.answer(1, true);
+            }
+            sharing.settle();
+            assert!(!sharing.shared(), "{error}, shown={shown}");
+            assert!(engine.agreed_closes().is_empty());
+            assert!(engine.silent_page_requests().is_empty());
+            assert!(sharing.pages.iter().all(|p| engine.tab_info(*p).is_ok()));
+        }
+    }
+}
+
+#[test]
+fn leave_errors_for_a_page_already_closed_never_approve_its_document() {
+    for error in leave_errors() {
+        let closing = Closing::new();
+        let engine = &closing.world.engine;
+        engine.remove_tab_losing_its_events(closing.page);
+        engine.fail_leave_prompt(closing.page, error);
+        closing.settle();
+        assert!(!closing.open());
+        assert!(engine.agreed_closes().is_empty());
+        assert!(engine.silent_page_requests().is_empty());
+    }
+}
+
 #[test]
 fn a_page_that_agreed_is_closed_for_the_document_it_was_asked_about() {
-    let closing = Closing::new(None);
+    let closing = Closing::new();
     let engine = &closing.world.engine;
     let asked_about = engine.tab_info(closing.page).unwrap();
     closing.take(Step::Leave);
@@ -426,7 +480,7 @@ fn a_page_that_agreed_is_closed_for_the_document_it_was_asked_about() {
 
 #[test]
 fn a_page_nobody_asked_is_never_closed_as_agreed() {
-    let closing = Closing::new(None);
+    let closing = Closing::new();
     closing.take(Step::TimePasses);
     assert!(!closing.open(), "it never answered");
     assert!(closing.world.engine.agreed_closes().is_empty());
@@ -471,8 +525,8 @@ fn a_silent_page_that_was_kept_closes_later_unless_its_question_shows() {
         assert!(open(), "{shows:?}");
         sharing.time_passes();
         assert_eq!(open(), shows.is_some(), "{shows:?}");
-        let silent = vec![PAGE_PROCESS; usize::from(shows.is_none())];
-        assert_eq!(ended(), silent, "{shows:?}");
+        let silent = vec![sharing.pages[0]; usize::from(shows.is_none())];
+        assert_eq!(requested(&sharing.world), silent, "{shows:?}");
         if shows.is_some() {
             sharing.answer(0, true);
             assert!(!open(), "{shows:?}");
@@ -481,26 +535,8 @@ fn a_silent_page_that_was_kept_closes_later_unless_its_question_shows() {
 }
 
 #[test]
-fn a_process_ends_when_all_its_pages_close_together() {
-    for [first, second] in [
-        [Page::Leaves, Page::Silent],
-        [Page::Silent, Page::Leaves],
-        [Page::Silent, Page::Silent],
-    ] {
-        let sharing = Sharing::new();
-        sharing.put_both_pages_in_one_process();
-        sharing.first_answer(0, first);
-        assert_eq!(ended(), Vec::<u32>::new(), "{first:?}, {second:?}");
-        sharing.first_answer(1, second);
-        assert!(sharing.shared(), "{first:?}, {second:?}");
-        assert_eq!(ended(), [PAGE_PROCESS], "{first:?}, {second:?}");
-    }
-}
-
-#[test]
-fn a_process_ends_when_its_other_page_closes_without_asking() {
+fn a_quiet_page_closing_alongside_a_silent_one_is_never_targeted() {
     let sharing = Sharing::new();
-    sharing.put_both_pages_in_one_process();
     sharing.answer(0, false);
     let engine = &sharing.world.engine;
     engine
@@ -509,9 +545,9 @@ fn a_process_ends_when_its_other_page_closes_without_asking() {
     sharing.share();
     sharing.time_passes();
     assert!(sharing.shared());
-    assert_eq!(ended(), [PAGE_PROCESS]);
+    assert_eq!(requested(&sharing.world), [sharing.pages[0]]);
 
-    let closing = Closing::new(Some(1));
+    let closing = Closing::new();
     closing.take(Step::Stay);
     let _ = closing.world.app.dispatch_action(Action::CloseTabs {
         tabs: vec![closing.tab.clone(), closing.world.hidden[1].clone()],
@@ -520,7 +556,7 @@ fn a_process_ends_when_its_other_page_closes_without_asking() {
     closing.settle();
     closing.take(Step::TimePasses);
     assert!(!closing.open());
-    assert_eq!(ended(), [PAGE_PROCESS]);
+    assert_eq!(requested(&closing.world), [closing.page]);
 }
 
 struct Together {
@@ -531,7 +567,6 @@ struct Together {
 
 impl Together {
     fn new(count: usize) -> Self {
-        ENDED.with_borrow_mut(Vec::clear);
         let world = World::new(count);
         let mut tabs = world.hidden.clone();
         tabs.sort();
@@ -587,24 +622,6 @@ impl Together {
             .unwrap();
     }
 
-    fn put_in_processes(&self, processes: &[&[usize]]) {
-        let session = |index: &usize| {
-            let page = self.page(*index);
-            self.world.engine.tab_info(page).unwrap().tab_id
-        };
-        let tasks: Vec<Value> = processes
-            .iter()
-            .zip(PAGE_PROCESS..)
-            .map(|(pages, process)| {
-                let sessions: Vec<_> = pages.iter().map(session).collect();
-                json!({ "type": "renderer", "pid": process, "tabIds": sessions })
-            })
-            .collect();
-        self.world
-            .engine
-            .set_service_handler("ac_tasks_list", move |_, _| Ok(json!({ "tasks": tasks })));
-    }
-
     fn close_all(&self) {
         self.act(Action::CloseTabs {
             tabs: self.tabs.clone(),
@@ -644,13 +661,17 @@ impl Together {
 fn a_silent_page_ends_once_the_pages_asked_after_it_have_answered() {
     for second in [Page::Leaves, Page::Stays, Page::Silent] {
         let together = Together::new(3);
-        together.put_in_processes(&[&[0, 2], &[1]]);
         together.asks(0);
         together.asks(1);
+        let first = together.page(0);
         let page = together.page(1);
         together.close_all();
         together.time_passes();
-        assert_eq!(ended(), Vec::<u32>::new(), "{second:?}: ended too early");
+        assert_eq!(
+            requested(&together.world),
+            Vec::<EngineTabId>::new(),
+            "{second:?}: ended too early"
+        );
         assert_eq!(together.listed(), [0, 1, 2], "{second:?}");
         match second {
             Page::Silent => together.time_passes(),
@@ -660,11 +681,11 @@ fn a_silent_page_ends_once_the_pages_asked_after_it_have_answered() {
                 together.settle();
             }
         }
-        let processes: &[u32] = match second {
-            Page::Silent => &[PAGE_PROCESS, PAGE_PROCESS + 1],
-            _ => &[PAGE_PROCESS],
+        let pages: &[EngineTabId] = match second {
+            Page::Silent => &[first, page],
+            _ => &[first],
         };
-        assert_eq!(ended(), processes, "{second:?}");
+        assert_eq!(requested(&together.world), pages, "{second:?}");
         let stays: &[usize] = if second == Page::Stays { &[1] } else { &[] };
         assert_eq!(together.listed(), stays, "{second:?}");
     }
@@ -680,38 +701,38 @@ fn closing_a_group_ends_its_silent_page_and_leaves_the_one_that_stays() {
     });
     let group = created.unwrap().group.unwrap();
     together.settle();
-    together.put_in_processes(&[&[0], &[1]]);
     together.asks(0);
     together.asks(1);
+    let first = together.page(0);
     let page = together.page(1);
     crate::close_warnings::without_warnings(|| together.act(Action::CloseGroup { group }));
     together.time_passes();
-    assert_eq!(ended(), Vec::<u32>::new());
+    assert_eq!(requested(&together.world), Vec::<EngineTabId>::new());
     assert!(together.world.engine.answer_leave_prompt(page, false));
     together.settle();
-    assert_eq!(ended(), [PAGE_PROCESS]);
+    assert_eq!(requested(&together.world), [first]);
     assert_eq!(together.listed(), [1]);
 }
 
 #[test]
-fn a_page_that_starts_asking_meanwhile_keeps_its_process() {
+fn a_page_that_starts_asking_meanwhile_is_never_targeted() {
     let together = Together::new(2);
-    together.put_in_processes(&[&[0, 1]]);
     together.asks(0);
+    let first = together.page(0);
     let page = together.page(1);
     together.close_all();
     together.asks(1);
     together.time_passes();
-    assert_eq!(ended(), Vec::<u32>::new());
+    assert_eq!(requested(&together.world), [first]);
     assert!(together.world.engine.answer_leave_prompt(page, false));
     together.settle();
     assert_eq!(together.listed(), [1]);
-    assert_eq!(ended(), Vec::<u32>::new());
+    assert_eq!(requested(&together.world), [first]);
 }
 
 #[test]
 fn a_silent_page_ends_when_its_tab_is_gone_by_then() {
-    let closing = Closing::new(None);
+    let closing = Closing::new();
     let _ = closing.world.app.store().dispatch(Action::CloseTabs {
         tabs: vec![closing.tab.clone()],
         last_closes_window: false,
@@ -719,7 +740,7 @@ fn a_silent_page_ends_when_its_tab_is_gone_by_then() {
     closing.settle();
     assert!(!closing.open());
     closing.take(Step::TimePasses);
-    assert_eq!(ended(), [PAGE_PROCESS]);
+    assert_eq!(requested(&closing.world), [closing.page]);
 }
 
 #[test]
@@ -728,7 +749,6 @@ fn deleting_a_container_ends_a_silent_page_only_if_every_page_leaves() {
     for tab in &together.tabs {
         together.move_to_container(tab);
     }
-    together.put_in_processes(&[&[0], &[1]]);
     together.asks(0);
     together.asks(1);
     let pages = [together.page(0), together.page(1)];
@@ -739,12 +759,16 @@ fn deleting_a_container_ends_a_silent_page_only_if_every_page_leaves() {
             container: container.clone(),
         });
         together.time_passes();
-        assert_eq!(ended(), Vec::<u32>::new(), "ended too early");
+        assert_eq!(
+            requested(&together.world),
+            Vec::<EngineTabId>::new(),
+            "ended too early"
+        );
         let engine = &together.world.engine;
         assert!(engine.answer_leave_prompt(pages[1], leaves));
         together.settle();
-        let processes = vec![PAGE_PROCESS; usize::from(leaves)];
-        assert_eq!(ended(), processes, "leaves: {leaves}");
+        let expected = vec![pages[0]; usize::from(leaves)];
+        assert_eq!(requested(&together.world), expected, "leaves: {leaves}");
         let kept = (!leaves).then(|| container.clone());
         assert_eq!(together.containers(), [kept.clone(), kept]);
         if !leaves {
@@ -761,7 +785,6 @@ fn moving_a_pin_to_a_container_ends_its_silent_page_only_if_it_moves() {
         tab: tab.clone(),
         pin: Some(TabPin::Row),
     });
-    together.put_in_processes(&[&[0]]);
     together.asks(0);
     let page = together.page(0);
     let copies = || {
@@ -777,8 +800,12 @@ fn moving_a_pin_to_a_container_ends_its_silent_page_only_if_it_moves() {
             assert_eq!(copies(), before + 1, "the new window lists the pin too");
         }
         together.time_passes();
-        let processes = vec![PAGE_PROCESS; usize::from(!another_window)];
-        assert_eq!(ended(), processes, "another window: {another_window}");
+        let expected = vec![page; usize::from(!another_window)];
+        assert_eq!(
+            requested(&together.world),
+            expected,
+            "another window: {another_window}"
+        );
         let moved = (!another_window).then(|| together.container().1);
         assert_eq!(together.containers(), [moved]);
         if another_window {
@@ -794,8 +821,8 @@ fn a_container_change_that_covers_other_pages_by_then_ends_nothing() {
         for tab in &together.tabs {
             together.move_to_container(tab);
         }
-        together.put_in_processes(&[&[0, 1]]);
         together.asks(0);
+        let page = together.page(0);
         let other = together.page(1);
         let (profile, container) = together.container();
         together.act(Action::DeleteContainer { profile, container });
@@ -803,41 +830,26 @@ fn a_container_change_that_covers_other_pages_by_then_ends_nothing() {
             together.move_to_container(&together.world.front);
         }
         together.time_passes();
-        let processes = vec![PAGE_PROCESS; usize::from(!changes)];
-        assert_eq!(ended(), processes, "changes: {changes}");
+        let expected = vec![page; usize::from(!changes)];
+        assert_eq!(requested(&together.world), expected, "changes: {changes}");
         let live = together.world.engine.live_tabs();
         assert_eq!(live.contains(&other), changes);
     }
 }
 
 #[test]
-fn a_process_with_a_page_ardia_doesnt_know_is_kept() {
-    let closing = Closing::new(None);
+fn the_request_identifies_the_original_document_after_a_navigation() {
+    let closing = Closing::new();
     let engine = &closing.world.engine;
-    let own = engine.tab_info(closing.page).unwrap().tab_id;
-    engine.set_service_handler("ac_tasks_list", move |_, _| {
-        let tasks = [own, own + 1_000]
-            .map(|tab| json!({ "type": "renderer", "pid": PAGE_PROCESS, "tabIds": [tab] }));
-        Ok(json!({ "tasks": tasks }))
-    });
+    let page = closing.page;
+    let asked = engine.tab_info(page).unwrap().committed_document_count;
+    engine
+        .load_url(page, "https://replacement.example/", true)
+        .unwrap();
+    assert_ne!(
+        engine.tab_info(page).unwrap().committed_document_count,
+        asked
+    );
     closing.take(Step::TimePasses);
-    assert!(!closing.open());
-    assert_eq!(ended(), Vec::<u32>::new());
-}
-
-#[test]
-fn a_process_is_really_ended() {
-    let (program, arguments) = if cfg!(windows) {
-        ("ping", ["-n", "60", "127.0.0.1"].as_slice())
-    } else {
-        ("sleep", ["60"].as_slice())
-    };
-    let mut child = crate::spawn::spawn(
-        std::process::Command::new(program)
-            .args(arguments)
-            .stdout(std::process::Stdio::null()),
-    )
-    .unwrap();
-    assert!(crate::platform::ending::end_child(child.id()));
-    assert!(!child.wait().unwrap().success());
+    assert_eq!(engine.silent_page_requests(), [(page, asked)]);
 }

@@ -209,8 +209,12 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
   page's slot as the window, sidebar or split changes (`hidden_pages/macos.rs`, #12388). Linux and Windows size a
   hosted page only when it's shown (#10841, #12393).
 
-  Background tabs the command attaches to keep drawing while its session is attached (`ac_cli_visible_tabs.cc`), and
-  every engine-side state of a connection (sessions, visible holds, running hit tests, pending `Ardia.*` replies)
+  Background tabs the command attaches to keep drawing while its session is attached (`ac_cli_visible_tabs.cc`). For that
+  time their renderer also leaves the lowest process priority, which macOS starves on a busy Mac: Chromium decides the
+  priority from whether the tab is shown, so the hold casts its own vote for Chromium's middle level
+  (`ac_cli_hold_priority.cc`, #19102) and withdraws it when it ends. Other background tabs keep the lowest, unless they
+  share a renderer process with a held tab.
+  Every engine-side state of a connection (sessions, visible holds, running hit tests, pending `Ardia.*` replies)
   goes the moment the connection closes, so a command that crashes or is killed leaves nothing behind. The control socket's
   `tabs.hold {untilDisconnect: true, live: true}` gives a tab the same lifetime from a control connection, owned by that
   connection, so another connection using the same session name can't replace or release it

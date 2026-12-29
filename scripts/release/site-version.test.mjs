@@ -65,7 +65,7 @@ test("each Linux processor gets its own tarball's digest, and ARM64 keeps its re
   }
 });
 
-test("nightly bumps only its own pin and compares build numbers numerically", (t) => {
+test("a nightly moves only its own pin and compares build numbers numerically", (t) => {
   const { run, pin, site } = checkout(t);
   const version = "0.2.10-nightly.10";
   const result = run(version, { digest });
@@ -77,8 +77,21 @@ test("nightly bumps only its own pin and compares build numbers numerically", (t
   assert.deepEqual(pin("nightly"), nightly);
   assert.equal(run("0.2.10-nightly.9", { digest }).status, 1);
   assert.equal(site().linux, version);
-  assert.equal(run("0.2.10", { digest }).status, 0);
   assert.deepEqual(pin("nightly"), nightly);
+});
+
+test("a stable moves the nightly pin too, unless that pin is already on a newer nightly", (t) => {
+  const { run, pin } = checkout(t);
+  const armDigest = `sha256:${"0".repeat(64)}`;
+  assert.equal(run("0.2.10", { digest }, {}, { digest: armDigest }).status, 0);
+  assert.equal(pin("stable").version, "0.2.10");
+  assert.deepEqual(pin("nightly"), pin("stable"));
+  assert.equal(run("0.2.12-nightly.1", { digest }).status, 0);
+  const newer = pin("nightly");
+  assert.equal(newer.version, "0.2.12-nightly.1");
+  assert.equal(run("0.2.11", { digest }).status, 0);
+  assert.equal(pin("stable").version, "0.2.11");
+  assert.deepEqual(pin("nightly"), newer);
 });
 
 test("releases without a Linux tarball leave both pins alone", (t) => {

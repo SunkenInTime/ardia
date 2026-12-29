@@ -28,6 +28,7 @@ const FIXTURE_RUNNER = new RegExp(`${PREFIX}(?:${SHELL})?${FIXTURES.replace(".",
 const CARGO_TEST = new RegExp(`${PREFIX}cargo\\s+(?:test|nextest\\s+run)\\s`);
 const NODE = new RegExp(`${PREFIX}node\\s+(.*)$`);
 const ROOT_TESTS = new RegExp(`${PREFIX}node\\s+scripts/ci/select-root-tests\\.mjs\\s+--run\\s*$`);
+const NAMED_TESTS = new RegExp(`${PREFIX}node\\s+scripts/ci/select-root-tests\\.mjs\\s+--files\\s+(.*)$`);
 const PACKAGE_SCRIPT = new RegExp(`${PREFIX}pnpm\\s+(?:(?:-C|--dir)\\s+(\\S+)\\s+)?(?:run\\s+)?(test[\\w:-]*)(?=\\s|$)`);
 const TURBO = /^\s*turbo\s+run\s+(\S+)((?:\s+--filter=!\S+)*)\s*$/;
 export const KNOWN_WAYS = [
@@ -304,6 +305,8 @@ function nodeFiles(args) {
 }
 
 function nodeTestsRunBy(entry, tests) {
+  const handed = entry.command.match(NAMED_TESTS)?.[1].trim().split(/\s+/).map((word) => word.replace(/["']/g, ""));
+  if (handed) return dropsItsCommand(entry) ? [] : tests.filter((path) => handed.some((word) => posix.join(entry.dir, word) === path));
   const args = entry.command.match(NODE)?.[1].trim().split(/\s+/).map((word) => word.replace(/["']/g, ""));
   if (!args || dropsItsCommand(entry) || args.some((arg) => /^--test-(?:name-pattern|skip-pattern|only)\b/.test(arg))) return [];
   const globs = nodeFiles(args).map((word) => globToRegExp(posix.join(entry.dir, word)));

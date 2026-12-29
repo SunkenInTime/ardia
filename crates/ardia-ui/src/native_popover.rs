@@ -225,7 +225,7 @@ pub fn site_wanted(c: &Chrome, spec: &PanelSpec, anchor: Rect) -> Wanted {
                 id: action.id.to_owned(),
                 symbol: action.symbol,
                 title: action.title,
-                on: action.on,
+                on: action.on == Some(true),
             }
         })
         .collect();

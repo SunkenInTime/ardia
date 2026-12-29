@@ -313,10 +313,7 @@ impl Tx<'_> {
         profile: &ProfileId,
         edit: impl FnOnce(&mut crate::omnibox::typed_redirects::TypedRedirects, &str) -> bool,
     ) {
-        let engine = self.s.engine_profile(profile);
-        let mut next = (*self.s.typed_redirects).clone();
-        if edit(&mut next, &engine) {
-            self.s.typed_redirects = Arc::new(next);
+        if self.s.edit_typed_redirects(profile, edit) {
             self.out.changes.note(Topics::TYPED_REDIRECTS, false);
         }
     }

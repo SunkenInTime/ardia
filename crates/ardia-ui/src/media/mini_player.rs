@@ -17,9 +17,10 @@ use crate::host::{HostCommand, UiHost};
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::look::Palette;
 use crate::media::marquee::marquee;
+use crate::media::seeker::Seeker;
 use crate::media::session::{MediaAction, Session, format_time, transport_icons};
 use crate::media::volume::{PillLook, VolumePill, pill_openness, prune_pills};
-use crate::primitives::controls::{ArtworkButton, ArtworkTile, IconButton, Slider, progress_bar};
+use crate::primitives::controls::{ArtworkButton, ArtworkTile, IconButton, progress_bar};
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 
@@ -297,12 +298,8 @@ fn seek_bar(
     let drag_key = key.clone();
     let commit_host = Arc::clone(host);
     let commit_tab = tab.clone();
-    let slider = Slider::custom_track(
-        gpui::SharedString::from(format!("seek:{key}")),
-        "Playback position",
-        format_time(position),
-    );
-    slider
+    Seeker::new(host, tab, duration)
+        .bar(&key, position)
         .flex_1()
         .h(px(height))
         .child(

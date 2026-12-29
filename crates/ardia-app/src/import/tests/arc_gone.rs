@@ -1,6 +1,10 @@
 use super::*;
+use crate::import_readers::arc_extras::{ARCHIVE_FILE, MAXIMUM_ARCHIVED, ROUTING_FILE};
 use crate::import_run::cases::{apply, coordinator};
 use crate::import_run::{ARC_SIDEBAR_UNREAD, ReadProfile, read_plan};
+use ardia_state::air_traffic::{LinkCondition, MAX_RULES, OpenAs, Rule, Target};
+use ardia_state::closed::MAX_CLEANED;
+use ardia_state::{Action, RuleId};
 use ardia_ui::host_data::StageState;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -349,4 +353,193 @@ fn a_file_named_user_data_never_hides_another_windows_package() {
     std::fs::create_dir_all(&first).unwrap();
     std::fs::write(first.join("User Data"), "not a folder").unwrap();
     assert_eq!(space_ids(&left.arc().unwrap()).len(), 3);
+}
+
+fn left_behind(what: &str, space: &str) -> (&'static str, String) {
+    let to = json!({ "space": { "_0": { "space": { "_0": space } } } });
+    let url = json!({ "urlMatch": { "_0": { "contains": {} }, "_1": "a.example" } });
+    let tab = |space: &str, at: usize| {
+        json!({
+            "archivedAt": at,
+            "source": { "space": { "_0": space } },
+            "sidebarItem": { "data": { "tab": { "savedURL": "https://a.example/" } } }
+        })
+    };
+    let rule = |id, parts| json!({ "id": id, "destination": to, "sourceComponents": parts });
+    let matches = json!([{ "componentType": url }]);
+    let (file, text) = match what {
+        "rule" | "rule when Ardia's list is full" => {
+            (ROUTING_FILE, json!({ "rules": [rule("R", matches)] }))
+        }
+        "rule with an odd id" => (ROUTING_FILE, json!({ "rules": [rule("R 1", matches)] })),
+        "unreadable rule" => (ROUTING_FILE, json!({ "rules": [rule("R", json!([]))] })),
+        "links from apps" | "links from apps, already chosen" => (
+            ROUTING_FILE,
+            json!({ "rules": [], "defaultDestination": to }),
+        ),
+        "archived tab" => (ARCHIVE_FILE, json!({ "items": [tab(space, 1)] })),
+        "more archived tabs than Ardia keeps" => {
+            let items: Vec<_> = (0..=MAX_CLEANED).map(|at| tab(space, at)).collect();
+            (ARCHIVE_FILE, json!({ "items": items }))
+        }
+        _ => {
+            let mut items = vec![tab("S-PERSONAL", 2); MAXIMUM_ARCHIVED];
+            items.push(tab(space, 1));
+            (ARCHIVE_FILE, json!({ "items": items }))
+        }
+    };
+    (file, text.to_string())
+}
+
+#[test]
+fn notes_name_only_what_was_picked_and_did_not_come_over() {
+    let everything = &["spaces", "tabs", "linkRules", "archive"][..];
+    let no_tabs = &everything[2..];
+    let personal = &["S-PERSONAL"][..];
+    let both = &["S-PERSONAL", "S-WORK"][..];
+    let imports = [
+        (everything, personal, false),
+        (everything, both, false),
+        (no_tabs, personal, false),
+        (no_tabs, both, false),
+        (everything, personal, true),
+        (no_tabs, personal, true),
+    ];
+    let expected = [
+        ("rule", "S-WORK", "......"),
+        ("rule", "S-PERSONAL", "......"),
+        ("rule", "S-GONE", "NNNNNN"),
+        ("rule when Ardia's list is full", "S-WORK", ".N.N.."),
+        ("rule when Ardia's list is full", "S-PERSONAL", "NNNNNN"),
+        ("rule when Ardia's list is full", "S-GONE", "NNNNNN"),
+        ("rule with an odd id", "S-WORK", ".N.N.."),
+        ("rule with an odd id", "S-PERSONAL", "NNNNNN"),
+        ("rule with an odd id", "S-GONE", "NNNNNN"),
+        ("unreadable rule", "S-WORK", ".N.N.."),
+        ("unreadable rule", "S-PERSONAL", "NNNNNN"),
+        ("unreadable rule", "S-GONE", "NNNNNN"),
+        ("links from apps", "S-WORK", "......"),
+        ("links from apps", "S-PERSONAL", "......"),
+        ("links from apps", "S-GONE", "NNNNNN"),
+        ("links from apps, already chosen", "S-WORK", ".N.N.."),
+        ("links from apps, already chosen", "S-PERSONAL", "NNNNNN"),
+        ("links from apps, already chosen", "S-GONE", "NNNNNN"),
+        ("archived tab", "S-WORK", "......"),
+        ("archived tab", "S-PERSONAL", "......"),
+        ("archived tab", "S-GONE", "......"),
+        ("more archived tabs than Ardia keeps", "S-WORK", ".N.N.."),
+        (
+            "more archived tabs than Ardia keeps",
+            "S-PERSONAL",
+            "NNNNNN",
+        ),
+        ("more archived tabs than Ardia keeps", "S-GONE", "NNNNNN"),
+        ("archived tab over the limit", "S-WORK", ".N.N.."),
+        ("archived tab over the limit", "S-PERSONAL", "NNNNNN"),
+        ("archived tab over the limit", "S-GONE", "NNNNNN"),
+    ];
+    let noted = expected.map(|(what, space, _)| {
+        let marks = imports.map(|(kinds, picked, has_work)| {
+            let [left, _] = Left::everywhere();
+            for extra in [ROUTING_FILE, ARCHIVE_FILE] {
+                std::fs::remove_file(left.folder.join(extra)).unwrap();
+            }
+            let (file, text) = left_behind(what, space);
+            std::fs::write(left.folder.join(file), text).unwrap();
+            let mut plan = left.plan(kinds);
+            plan.spaces = picked.iter().map(|id| (*id).to_owned()).collect();
+            assert!(plan.spaces_chosen);
+            plan.profiles
+                .retain(|p| p.id == "Default" || picked.len() == 2);
+            let app = lands();
+            if has_work {
+                app.dispatch_action(Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                })
+                .unwrap();
+            }
+            if what.ends_with("already chosen") {
+                let mut config = (*app.store().snapshot().air_traffic).clone();
+                config.fallback_chosen = true;
+                app.dispatch_action(Action::SetAirTraffic { config })
+                    .unwrap();
+            }
+            if what.ends_with("list is full") {
+                let mut config = (*app.store().snapshot().air_traffic).clone();
+                let target = Target {
+                    profile_id: None,
+                    open: OpenAs::Tab,
+                    group_key: None,
+                };
+                config.rules = (0..MAX_RULES)
+                    .map(|at| Rule {
+                        id: RuleId::new(format!("r{at}")),
+                        enabled: true,
+                        from: None,
+                        when: LinkCondition::Any,
+                        target: target.clone(),
+                    })
+                    .collect();
+                app.dispatch_action(Action::SetAirTraffic { config })
+                    .unwrap();
+            }
+            left.import(&app, &plan);
+            let quiet = app.import_progress().unwrap().notes.is_empty();
+            if quiet { '.' } else { 'N' }
+        });
+        (what, space, String::from_iter(marks))
+    });
+    let lines = |rows: &[(&str, &str, String)]| {
+        let line = |(what, space, marks): &(&str, &str, String)| format!("{marks} {space} {what}");
+        rows.iter().map(line).collect::<Vec<_>>()
+    };
+    let expected = expected.map(|(what, space, marks)| (what, space, marks.to_owned()));
+    assert_eq!(lines(&noted), lines(&expected));
+}
+
+#[test]
+fn a_tab_two_spaces_share_over_the_limit_is_noted_when_either_was_picked() {
+    let tab = |space: &str, at: usize| {
+        json!({
+            "archivedAt": at,
+            "source": { "space": { "_0": space } },
+            "sidebarItem": { "data": { "tab": { "savedURL": "https://a.example/" } } }
+        })
+    };
+    for (spaces, stayed) in [
+        (&["S-WORK", "S-PERSONAL"][..], Some(1)),
+        (&["S-PERSONAL", "S-WORK"], Some(1)),
+        (&["S-WORK"], None),
+    ] {
+        let [left, _] = Left::everywhere();
+        let mut items: Vec<_> = (1..=MAX_CLEANED).map(|at| tab("S-PERSONAL", at)).collect();
+        items.extend(spaces.iter().map(|space| tab(space, 0)));
+        let archive = json!({ "items": items }).to_string();
+        std::fs::write(left.folder.join(ARCHIVE_FILE), archive).unwrap();
+        let app = lands();
+        let work = Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        };
+        let mut plan = left.plan(&["spaces", "tabs", "archive"]);
+        plan.spaces = vec!["S-PERSONAL".into()];
+        plan.profiles.retain(|p| p.id == "Default");
+        plan.target = app.dispatch_action(work).unwrap().profile;
+        let expected: Vec<_> = stayed
+            .map(|n: usize| {
+                format!("{n} archived tab stayed in Arc: Recently Cleaned keeps the newest {MAX_CLEANED} for a week.")
+            })
+            .into_iter()
+            .collect();
+        for round in ["first", "again"] {
+            left.import(&app, &plan);
+            let notes = app.import_progress().unwrap().notes;
+            assert_eq!(notes, expected, "{round} {spaces:?}");
+            let state = app.store().snapshot();
+            assert_eq!(state.closed.cleaned_tabs.len(), MAX_CLEANED);
+        }
+    }
 }

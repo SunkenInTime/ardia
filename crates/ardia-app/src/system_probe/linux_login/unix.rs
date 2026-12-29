@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_fs::fs_modes::is_runnable_file;
 
-use super::{linux_escape_exec, linux_parse_exec_executable};
+use super::{linux_escape_exec, linux_parse_exec_command};
 use crate::system_probe::LoginItem;
 
 static LINUX_AUTOSTART_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -22,6 +22,9 @@ fn linux_autostart_entry(exe: &Path) -> Option<String> {
 }
 
 fn linux_paths_match(actual: &Path, expected: &Path) -> bool {
+    if !actual.is_absolute() {
+        return false;
+    }
     let (Ok(left), Ok(right)) = (
         std::fs::canonicalize(actual),
         std::fs::canonicalize(expected),
@@ -31,7 +34,11 @@ fn linux_paths_match(actual: &Path, expected: &Path) -> bool {
     left == right && is_runnable_file(&left)
 }
 
-fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
+fn linux_autostart_enabled(
+    text: &str,
+    expected_exe: &Path,
+    starts_this_copy: impl Fn(&str) -> bool,
+) -> bool {
     if text.len() as u64 > MAX_DESKTOP_ENTRY_BYTES || text.contains('\0') {
         return false;
     }
@@ -76,7 +83,7 @@ fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
         let value = raw_value.trim_matches([' ', '\t']);
         match key {
             "Type" => is_application = value == "Application",
-            "Exec" => exec = linux_parse_exec_executable(value),
+            "Exec" => exec = linux_parse_exec_command(value),
             "Hidden" => hidden = value.eq_ignore_ascii_case("true"),
             "X-GNOME-Autostart-enabled" => {
                 gnome_disabled = value.eq_ignore_ascii_case("false");
@@ -88,9 +95,9 @@ fn linux_autostart_enabled(text: &str, expected_exe: &Path) -> bool {
         && is_application
         && !hidden
         && !gnome_disabled
-        && exec
-            .as_deref()
-            .is_some_and(|path| linux_paths_match(Path::new(path), expected_exe))
+        && exec.as_deref().is_some_and(|command| {
+            linux_paths_match(Path::new(command), expected_exe) || starts_this_copy(command)
+        })
 }
 
 pub(crate) fn read_desktop_entry(path: &Path) -> Option<String> {
@@ -111,13 +118,19 @@ pub(crate) fn read_desktop_entry(path: &Path) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-pub(crate) fn linux_login_item_in(autostart_dir: &Path, expected_exe: &Path) -> LoginItem {
+pub(crate) fn linux_login_item_in(
+    autostart_dir: &Path,
+    expected_exe: &Path,
+    starts_this_copy: impl Fn(&str) -> bool,
+) -> LoginItem {
     if expected_exe.to_str().and_then(linux_escape_exec).is_none() {
         return LoginItem::NotFound;
     }
     let path = autostart_dir.join(LINUX_AUTOSTART_FILE);
     match read_desktop_entry(&path) {
-        Some(text) if linux_autostart_enabled(&text, expected_exe) => LoginItem::Enabled,
+        Some(text) if linux_autostart_enabled(&text, expected_exe, starts_this_copy) => {
+            LoginItem::Enabled
+        }
         _ => LoginItem::NotRegistered,
     }
 }

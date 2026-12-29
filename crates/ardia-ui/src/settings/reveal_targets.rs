@@ -37,6 +37,7 @@ pub fn enabler(when: When, settings: &Settings, system: &System) -> Option<&'sta
         When::ToolbarAddress if !minimalism => "appearance.addressBar",
         When::CentredCommandBar if !minimalism => "appearance.commandBarPlacement",
         When::Framed if !minimalism => "appearance.pageFrame",
+        When::Frameless => "appearance.pageFrame",
         When::NewTabPage if settings.new_tab_opens != NewTabOpens::Page => "tabs.newTabOpens",
         When::NewTabCommandBar if settings.new_tab_opens() != NewTabOpens::CommandBar => {
             "appearance.newTabOpens"
@@ -98,6 +99,10 @@ mod tests {
         settings.minimalism_mode = false;
         assert_eq!(
             enabler(When::Framed, &settings, &system),
+            Some("appearance.pageFrame")
+        );
+        assert_eq!(
+            target("appearance.roundedCorners", &settings, &system).map(|row| row.id),
             Some("appearance.pageFrame")
         );
         assert_eq!(

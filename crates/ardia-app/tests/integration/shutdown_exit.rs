@@ -406,11 +406,15 @@ fn a_healthy_quit_with_the_watchdog_armed_saves_and_is_never_cut_short() {
 
 #[test]
 fn usage_counts_stuck_on_their_way_to_the_disk_neither_hold_up_nor_fail_a_quit() {
-    for scenario in ["counts-held-quit", "counts-held-session-end"] {
-        let dir = tempfile::tempdir().unwrap();
-        let (code, _) = run_child(scenario, dir.path());
-        assert_eq!(code, Some(0), "{scenario} ended with {code:?}");
-    }
+    std::thread::scope(|scope| {
+        for scenario in ["counts-held-quit", "counts-held-session-end"] {
+            scope.spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let (code, _) = run_child(scenario, dir.path());
+                assert_eq!(code, Some(0), "{scenario} ended with {code:?}");
+            });
+        }
+    });
 }
 
 #[test]

@@ -23,6 +23,8 @@ mod macos {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
 
+    use crate::common::window_server::once_stacked;
+
     const NORMAL_LEVEL: isize = 0;
     const FLOATING_LEVEL: isize = 3;
     const PROHIBITED: isize = 2;
@@ -100,24 +102,6 @@ mod macos {
     fn set_level(window: &AnyObject, level: isize) {
         unsafe {
             let _: () = msg_send![window, setLevel: level];
-        }
-    }
-
-    fn front_to_back_position(window: &AnyObject) -> Option<usize> {
-        unsafe {
-            let ordered: *mut AnyObject = msg_send![native_app(), orderedWindows];
-            let count: usize = msg_send![ordered, count];
-            (0..count).find(|index| {
-                let other: *mut AnyObject = msg_send![ordered, objectAtIndex: *index];
-                std::ptr::eq(other, window)
-            })
-        }
-    }
-
-    fn in_front_of(front: &AnyObject, back: &AnyObject) -> bool {
-        match (front_to_back_position(front), front_to_back_position(back)) {
-            (Some(front), Some(back)) => front < back,
-            _ => false,
         }
     }
 
@@ -357,9 +341,13 @@ mod macos {
                 "Settings opened while Little Ardia floats rises to the floating level",
                 level(settings) == FLOATING_LEVEL,
             );
+            let order = once_stacked(&[settings, little]);
+            if let Err(problem) = &order {
+                eprintln!("{problem}");
+            }
             run.check(
                 "Settings opened while Little Ardia floats stands in front of it",
-                in_front_of(settings, little),
+                order.is_ok(),
             );
             run.check(
                 "Settings opened over Little Ardia keeps its normal hiding behavior",

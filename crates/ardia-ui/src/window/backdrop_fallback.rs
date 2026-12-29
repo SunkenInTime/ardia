@@ -349,10 +349,11 @@ pub fn panel_element(fallback: PanelFallback, radius: f32) -> impl IntoElement {
             let raster = fallback.image.size(0);
             let interior = [raster.width.0, raster.height.0]
                 .map(|side| (side.max(0) as u32).saturating_sub(2 * RASTER_BORDER));
+            let image = image_bounds(viewport, interior);
             if let Err(error) = window.paint_image(
                 frame,
-                image_bounds(viewport, interior),
-                Corners::all(radius),
+                image,
+                tile_corners(frame, image, radius),
                 Arc::clone(&fallback.image),
                 0,
                 false,

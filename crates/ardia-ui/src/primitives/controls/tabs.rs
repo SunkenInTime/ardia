@@ -24,6 +24,16 @@ impl TabControl {
         Self::frame(id, height, corner).a11y_button(label)
     }
 
+    pub(crate) fn tab(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        selected: bool,
+        height: f32,
+        corner: f32,
+    ) -> Stateful<Div> {
+        Self::frame(id, height, corner).a11y_tab(title, selected)
+    }
+
     pub(crate) fn press_fill(corner: f32, p: &Palette) -> Stateful<Div> {
         let (hover, pressed) = (p.toolbar_hover, p.toolbar_pressed);
         div()

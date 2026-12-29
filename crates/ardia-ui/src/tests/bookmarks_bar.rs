@@ -1554,8 +1554,11 @@ fn closing_the_new_folder_prompt_gives_the_keyboard_back_to_the_open_editor(
     }
 }
 
-#[gpui::test]
-fn links_dropped_on_the_bar_become_bookmarks_at_the_spot(cx: &mut TestAppContext) {
+fn dropped_between_alpha_and_beta(
+    cx: &mut TestAppContext,
+    urls: &[&str],
+    links_left_out: bool,
+) -> Vec<String> {
     let browser = Browser::open(cx);
     show_bar(&browser, cx);
     seed(&browser);
@@ -1587,17 +1590,47 @@ fn links_dropped_on_the_bar_become_bookmarks_at_the_spot(cx: &mut TestAppContext
         );
         let items = gpui::ExternalItems {
             paths: Vec::new(),
-            urls: vec![
-                "https://dropped.example/a".to_owned(),
-                "javascript:alert(1)".to_owned(),
-            ],
+            urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             text: Some("Dropped Page".to_owned()),
+            links_left_out,
         };
         crate::bookmarks_bar::drop_links(&ctx, &items, cx);
     });
+    let titles = bar_titles(&browser);
+    assert_eq!(titles.first().map(String::as_str), Some("Alpha"));
+    assert_eq!(titles[titles.len() - 2..], ["Beta", "Work"]);
+    titles[1..titles.len() - 2].to_vec()
+}
+
+#[gpui::test]
+fn links_dropped_on_the_bar_become_bookmarks_at_the_spot(cx: &mut TestAppContext) {
+    let page = "https://dropped.example/a";
     assert_eq!(
-        bar_titles(&browser),
-        ["Alpha", "Dropped Page", "Beta", "Work"]
+        dropped_between_alpha_and_beta(cx, &[page], false),
+        ["Dropped Page"]
+    );
+    assert_eq!(
+        dropped_between_alpha_and_beta(cx, &[page, "https://other.example/"], false),
+        ["dropped.example", "other.example"]
+    );
+}
+
+#[gpui::test]
+fn a_bookmark_never_takes_the_name_of_a_link_that_was_left_out(cx: &mut TestAppContext) {
+    let page = "https://dropped.example/a";
+    for other in ["mailto:someone@dropped.example", "javascript:alert(1)"] {
+        for urls in [[page, other], [other, page]] {
+            assert_eq!(
+                dropped_between_alpha_and_beta(cx, &urls, false),
+                ["dropped.example"],
+                "{urls:?}"
+            );
+        }
+    }
+    assert_eq!(
+        dropped_between_alpha_and_beta(cx, &[page], true),
+        ["dropped.example"],
+        "one was too big, or couldn't be read"
     );
 }
 

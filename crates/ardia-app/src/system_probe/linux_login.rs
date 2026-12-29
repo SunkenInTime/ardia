@@ -116,12 +116,11 @@ fn unescape_exec_field_codes(token: &str) -> Option<String> {
     Some(out)
 }
 
-pub(crate) fn linux_parse_exec_executable(raw: &str) -> Option<String> {
+pub(crate) fn linux_parse_exec_command(raw: &str) -> Option<String> {
     parse_exec(raw, |tail| {
         tail.split([' ', '\t'])
             .all(|arg| arg.is_empty() || matches!(arg, "%u" | "%U" | "%f" | "%F"))
     })
-    .filter(|exe| exe.starts_with('/'))
 }
 
 pub(crate) fn parse_exec(raw: &str, accepts: impl FnOnce(&str) -> bool) -> Option<String> {

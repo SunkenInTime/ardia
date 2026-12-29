@@ -90,14 +90,14 @@ fun PeekLayer(browser: Browser, browsing: Boolean) {
             return@LaunchedEffect
         }
         val leaving = shown ?: return@LaunchedEffect
-        val lingers = browsing && leaving.page.view.value != null
+        val lingers = browsing && !leaving.isHandedOver && leaving.page.view.value != null
         if (lingers && !reduceMotion) appear.animateTo(0f, tween(PeekMotion.EXIT_MILLIS, easing = EmphasizedAccelerate))
         shown = null
         appear.snapTo(0f)
         drag.snapTo(0f)
         back = 0f
     }
-    val current = shown ?: return
+    val current = shown?.takeUnless { it.isHandedOver } ?: return
     val fullscreen = current.page.fullscreen.collectAsState().value
     PredictiveBackHandler(enabled = peek != null && fullscreen == null) { progress ->
         try {

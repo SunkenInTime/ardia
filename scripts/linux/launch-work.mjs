@@ -136,7 +136,8 @@ async function main() {
   if (values.help) return console.log(USAGE);
   if (Boolean(values.app) === Boolean(values.package) || !values.out || !Number.isSafeInteger(launches) || launches < 1) {
     console.error(USAGE);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   const out = resolve(values.out);
   mkdirSync(out, { recursive: true });

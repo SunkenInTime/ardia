@@ -362,6 +362,20 @@ test("a stable that isn't above the latest stable in the feed fails, as publish.
   assert.deepEqual(nightly.fails, []);
 });
 
+test("an answer whose body isn't read is let go, so an open connection can't keep preflight waiting (#19086)", async () => {
+  const root = fixture();
+  for (const [status, headers, options, attempts] of [[404, {}, { allowNoFeed: true }, 1], [404, {}, {}, 1], [500, {}, { fetchAttempts: 3 }, 3], [200, { "content-length": "9000000" }, {}, 1]]) {
+    let asked = 0;
+    let letGo = 0;
+    const fetchImpl = async () => {
+      asked++;
+      return new Response(new ReadableStream({ cancel: () => void letGo++ }), { status, headers });
+    };
+    await preflight({ version: "1.2.3", root, feed: FEED_URL, fetchImpl, retryDelayMs: 0, ...options });
+    assert.deepEqual([asked, letGo], [attempts, attempts], `${status} ${JSON.stringify(headers)}`);
+  }
+});
+
 test("the 8 MB cap counts UTF-8 bytes while the body streams, and applies to a feed file too", async () => {
   const root = fixture();
   const body = LIVE.replace("<title>Ardia</title>", `<title>${"é".repeat(4_500_000)}</title>`);

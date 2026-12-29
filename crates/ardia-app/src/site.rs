@@ -1176,6 +1176,7 @@ mod tests {
             world.pump();
         }
         world.engine.gate().hold_services(&["ac_site_settings_set"]);
+        let parked = world.app.parked_from_here();
         world
             .app
             .site_answer_for(tab.clone(), SiteAnswer::AutoPipOffOnlyHere);
@@ -1215,19 +1216,16 @@ mod tests {
         }
         let held = world.engine.gate().held();
         assert_eq!(held.len(), 1, "one site write waits on the engine");
-        let parked = world.app.poll_parked();
+        assert!(parked.waiting() > 0, "the save waits for its reply");
         let reloads_before = reloads.load(Ordering::SeqCst);
         assert!(world.engine.gate().release(held[0].id));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while world.app.poll_parked() >= parked && std::time::Instant::now() < deadline {
+        while parked.waiting() > 0 && std::time::Instant::now() < deadline {
             world.pump();
             std::thread::yield_now();
         }
         world.pump();
-        assert!(
-            world.app.poll_parked() < parked,
-            "the save reply was consumed"
-        );
+        assert_eq!(parked.waiting(), 0, "the save reply was consumed");
         assert!(world.engine.gate().held().is_empty());
         if meanwhile != WhilePending::CloseItsWindow {
             assert!(

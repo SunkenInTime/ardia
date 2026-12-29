@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -266,4 +267,16 @@ test("Windows seeds through a marked, hard-linked copy of the engine and never m
   assert.ok(existsSync(join(staged, "chrome.exe")));
   const linux = await testEngine(join(staged, "chrome.exe"), "linux");
   assert.equal(linux.chrome, join(staged, "chrome.exe"));
+});
+
+test("seeding ends when the engine quits, though a helper it started still holds its output (#19083)", { skip: process.platform === "win32" && "needs Linux or a Mac: the engine here is a shell script" }, (t) => {
+  const blocker = blockerDir(t, { seed: null });
+  const engine = join(dirname(blocker), "engine");
+  const helper = join(dirname(blocker), "helper");
+  writeFileSync(engine, `#!/bin/sh\nsleep 600 &\necho $! >"${helper}"\necho "no display" >&2\nexit 3\n`, { mode: 0o755 });
+  const { status, signal, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("./seed.mjs", import.meta.url)), "--chrome", engine, "--blocker", blocker], { encoding: "utf8", timeout: 60_000 });
+  process.kill(Number(readFileSync(helper, "utf8")), "SIGKILL");
+  assert.deepEqual([status, signal, stdout], [1, null, ""], stderr);
+  assert.match(stderr, /^ubo-seed: the engine to open its DevTools port: exited with 3$/m);
+  assert.match(stderr, /^no display$/m);
 });

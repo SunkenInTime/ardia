@@ -36,6 +36,27 @@ pub(super) fn installed() -> Option<PathBuf> {
     xdg_settings(&path)
 }
 
+pub(super) fn starts_this_copy(command: &str) -> bool {
+    let Some(exe) = crate::control_peer::remembered_executable() else {
+        return false;
+    };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    crate::platform::relaunch::program(exe)
+        .is_some_and(|launch| starts_copy(command, &path, exe, &launch))
+}
+
+fn starts_copy(command: &str, path: &OsStr, exe: &Path, launch: &Path) -> bool {
+    program(command, path).is_some_and(|file| launches_copy(&file, exe, launch, nix_prefix(exe)))
+}
+
+fn nix_prefix(exe: &Path) -> Option<&Path> {
+    exe.ancestors().nth(3).filter(|prefix| {
+        prefix.join("lib/ardia/ardia") == exe
+            && read_desktop_entry(&exe.with_file_name(MARKER_NAME))
+                .is_some_and(|marker| read_marker(Some(marker.as_bytes())) == PackageManager::Nix)
+    })
+}
+
 fn xdg_settings(path: &OsStr) -> Option<PathBuf> {
     let tool = std::env::split_paths(path)
         .map(|dir| dir.join("xdg-settings"))
@@ -128,11 +149,7 @@ fn matches_installation(
     let id = crate::system_setup::desktop_id(None);
     let mut remaining = 8192;
     let mut earlier = std::collections::HashSet::new();
-    let nix = exe.ancestors().nth(3).filter(|prefix| {
-        prefix.join("lib/ardia/ardia") == exe
-            && read_desktop_entry(&exe.with_file_name(MARKER_NAME))
-                .is_some_and(|marker| read_marker(Some(marker.as_bytes())) == PackageManager::Nix)
-    });
+    let nix = nix_prefix(exe);
     let private_share = nix.map(|prefix| prefix.join("share"));
     let shared = dirs.filter(|dir| Some(dir) != private_share.as_ref());
     for dir in home.map(Path::to_owned).into_iter().chain(shared) {
@@ -324,6 +341,119 @@ mod tests {
                 Some("/data".into())
             );
         }
+    }
+
+    #[test]
+    fn open_at_login_is_on_exactly_when_the_saved_entry_starts_this_copy() {
+        use crate::platform::linux_login::{
+            LINUX_AUTOSTART_FILE, linux_login_executable, linux_login_item_in,
+            linux_set_open_at_login_in,
+        };
+        use crate::system_probe::LoginItem;
+
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let copy = |name: &str, stub: &str| {
+            let prefix = base.join(name);
+            let launch = crate::platform::ardia_launcher::fixtures::runtime(&prefix);
+            let browser = launch.with_file_name("ardia");
+            executable(&browser, &format!("#!/bin/sh\necho {name}\n"));
+            executable(
+                &launch,
+                "#!/bin/sh\nexec \"$(dirname -- \"$(readlink -f -- \"$0\")\")/ardia\"\n",
+            );
+            fs::create_dir(prefix.join("bin")).unwrap();
+            executable(&prefix.join("bin/ardia"), stub);
+            (browser, launch, prefix.join("bin"))
+        };
+        let autostart = base.join("autostart");
+        fs::create_dir(&autostart).unwrap();
+        let file = autostart.join(LINUX_AUTOSTART_FILE);
+        let (mut on, mut off) = (0, 0);
+        for (name, stub) in [
+            ("installed", installed_stub(&base.join("installed"))),
+            ("packaged", packaged_stub().to_owned()),
+        ] {
+            let (exe, launcher, bin) = copy(name, &stub);
+            let (other, other_launcher, other_bin) =
+                copy(&format!("other-{name}"), packaged_stub());
+            let links = base.join(format!("links-{name}"));
+            fs::create_dir(&links).unwrap();
+            for (link, target) in [
+                ("ardia", bin.join("ardia")),
+                ("browser", exe.clone()),
+                ("launcher", launcher.clone()),
+            ] {
+                symlink(target, links.join(link)).unwrap();
+            }
+            let files = [
+                exe.clone(),
+                launcher.clone(),
+                bin.join("ardia"),
+                links.join("ardia"),
+                links.join("browser"),
+                links.join("launcher"),
+                other,
+                other_launcher,
+                other_bin.join("ardia"),
+                base.join("missing/ardia"),
+            ];
+            let commands: Vec<String> = files
+                .iter()
+                .map(|file| file.to_str().unwrap().to_owned())
+                .chain(["ardia", "missing", "bin/ardia"].map(str::to_owned))
+                .collect();
+            for mode in [0o755, 0o644, 0o755] {
+                fs::set_permissions(&launcher, fs::Permissions::from_mode(mode)).unwrap();
+                let saved = linux_login_executable(None, Some(&exe)).unwrap();
+                let launch =
+                    crate::platform::relaunch::package_launcher(launcher.parent().unwrap())
+                        .unwrap_or_else(|| exe.clone());
+                for first in [&bin, &other_bin] {
+                    let path = std::env::join_paths([
+                        first.as_path(),
+                        bin.as_path(),
+                        Path::new("/usr/bin"),
+                        Path::new("/bin"),
+                    ])
+                    .unwrap();
+                    for command in &commands {
+                        let mut login = std::process::Command::new(command);
+                        login
+                            .current_dir(bin.parent().unwrap())
+                            .env("PATH", &path)
+                            .stdout(std::process::Stdio::piped())
+                            .stderr(std::process::Stdio::null());
+                        let starts = !command.starts_with("bin/")
+                            && crate::spawn::spawn(&mut login).is_ok_and(|child| {
+                                child.wait_with_output().unwrap().stdout
+                                    == format!("{name}\n").as_bytes()
+                            });
+                        fs::write(&file, entry(&linux_escape_exec_or_name(command))).unwrap();
+                        let item = || {
+                            linux_login_item_in(&autostart, &saved, |command| {
+                                starts_copy(command, &path, &exe, &launch)
+                            })
+                        };
+                        let case = format!("{command} with {mode:o} launcher and {first:?} first");
+                        assert_eq!(item() == LoginItem::Enabled, starts, "{case}");
+                        if starts {
+                            on += 1;
+                            assert!(linux_set_open_at_login_in(&autostart, &saved, false));
+                            assert!(!file.exists(), "{case}");
+                            assert_eq!(item(), LoginItem::NotRegistered, "{case}");
+                        } else {
+                            off += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(on > 40 && off > 40, "{on} on, {off} off");
+    }
+
+    fn linux_escape_exec_or_name(command: &str) -> String {
+        linux_escape_exec(command).unwrap_or_else(|| command.to_owned())
     }
 
     #[test]

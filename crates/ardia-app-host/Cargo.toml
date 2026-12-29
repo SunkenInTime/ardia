@@ -24,6 +24,9 @@ log.workspace = true
 gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+ardia-shell-migration.workspace = true
+
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
 

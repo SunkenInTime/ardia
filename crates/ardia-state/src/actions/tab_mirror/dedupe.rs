@@ -26,6 +26,7 @@ impl Deduplicated {
             let (window, x) = &sections[*i];
             !self.received.contains(&(profile.clone(), window.clone()))
                 && !takes_in(prev, profile, window, x)
+                && !files_a_pinned_page(prev, x)
         });
         order
     }
@@ -60,6 +61,17 @@ pub(super) fn takes_in(
         .map(|i| i.tab.pin_key().to_owned())
         .collect();
     arrivals.iter().any(|i| !listed.contains(i.tab.pin_key()))
+}
+
+fn files_a_pinned_page(prev: &BrowserState, x: &Section) -> bool {
+    let was_pinned = |g: &GroupSpec| {
+        let was = prev.groups.get(&g.group.id);
+        was.is_some_and(|was| was.pinned)
+    };
+    x.items.iter().any(|i| {
+        let folder = i.group.as_ref().and_then(|key| x.groups.get(key));
+        folder.is_some_and(|g| !was_pinned(g)) && prev.in_pinned_container(i.tab.id.as_str())
+    })
 }
 
 fn keep_arrivals(mut x: Section, prev: &BrowserState, window: &WindowId) -> (Section, bool) {

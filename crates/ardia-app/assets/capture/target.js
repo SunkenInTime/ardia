@@ -1,4 +1,12 @@
 (pointX, pointY, backing) => {
+  const method = (type, name) => Function.prototype.call.bind(type.prototype[name]);
+  const getter = (type, name) => Function.prototype.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get);
+  const boxOf = method(Element, "getBoundingClientRect");
+  const rootOf = method(Node, "getRootNode");
+  const tagOf = getter(Element, "tagName");
+  const shadowOf = getter(Element, "shadowRoot");
+  const parentElementOf = getter(Node, "parentElement");
+  const documentOf = getter(Node, "ownerDocument");
   const MEDIA = new Set(["IMG", "PICTURE", "VIDEO", "CANVAS", "SVG", "svg", "OBJECT", "EMBED"]);
   const REPLACED = new Set([...MEDIA, "IFRAME", "INPUT", "TEXTAREA", "SELECT", "BUTTON"]);
   const SMALLEST = 24;
@@ -18,14 +26,15 @@
   const stackAt = (root, x, y, offsetX, offsetY, depth, clip) => {
     const found = [];
     for (const element of root.elementsFromPoint(x, y)) {
-      const inThisRoot = !element.getRootNode || element.getRootNode() === root;
-      if (depth < 4 && inThisRoot && element.shadowRoot) {
-        for (const inner of stackAt(element.shadowRoot, x, y, offsetX, offsetY, depth + 1, clip)) {
-          const own = inner.nested || (inner.element.getRootNode && inner.element.getRootNode() === element.shadowRoot);
+      const inThisRoot = rootOf(element) === root;
+      const shadow = shadowOf(element);
+      if (depth < 4 && inThisRoot && shadow) {
+        for (const inner of stackAt(shadow, x, y, offsetX, offsetY, depth + 1, clip)) {
+          const own = inner.nested || rootOf(inner.element) === shadow;
           if (inner.element !== element && own) found.push({ ...inner, nested: true });
         }
       }
-      if (depth < 4 && inThisRoot && element.tagName === "IFRAME") {
+      if (depth < 4 && inThisRoot && tagOf(element) === "IFRAME") {
         try {
           const inside = element.contentDocument;
           const frame = element.getBoundingClientRect();
@@ -47,8 +56,9 @@
   };
 
   const parentOf = (node) => {
-    if (node.parentElement) return node.parentElement;
-    const root = node.getRootNode ? node.getRootNode() : null;
+    const parent = parentElementOf(node);
+    if (parent) return parent;
+    const root = rootOf(node);
     return root && root.host ? root.host : null;
   };
 
@@ -56,7 +66,7 @@
     a ? { left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) } : b;
 
   const overflowClip = (element) => {
-    const page = element.ownerDocument;
+    const page = documentOf(element);
     let position = getComputedStyle(element).position || "static";
     let box = null;
     for (let node = parentOf(element); node && position !== "fixed"; node = parentOf(node)) {
@@ -67,7 +77,7 @@
       const clipsX = (style.overflowX || "visible") !== "visible";
       const clipsY = (style.overflowY || "visible") !== "visible";
       if (clipsX || clipsY) {
-        const edge = node.getBoundingClientRect();
+        const edge = boxOf(node);
         box = meet(box, {
           left: clipsX ? edge.left : -Infinity,
           right: clipsX ? edge.right : Infinity,
@@ -92,7 +102,7 @@
   const score = (element, rect, shown) => {
     const style = getComputedStyle(element);
     if (style.visibility === "hidden" || style.opacity === "0") return null;
-    if (style.display === "inline" && !REPLACED.has(element.tagName)) return null;
+    if (style.display === "inline" && !REPLACED.has(tagOf(element))) return null;
     if (shown.width < SMALLEST || shown.height < SMALLEST) return null;
     if (shown.width >= viewWidth - 1 && shown.height >= viewHeight - 1) return null;
     let points = 0;
@@ -100,7 +110,7 @@
     if (rect.width >= shownWidth) points -= 5;
     if (rect.height >= shownHeight) points -= 5;
     if (rect.width * rect.height > shownWidth * shownHeight * 0.7) points -= 5;
-    if (MEDIA.has(element.tagName) || (style.backgroundImage && style.backgroundImage.startsWith("url("))) points += 5;
+    if (MEDIA.has(tagOf(element)) || (style.backgroundImage && style.backgroundImage.startsWith("url("))) points += 5;
     points += (rect.width + rect.height) / 2 / 500;
     return points;
   };
@@ -110,7 +120,7 @@
   let bestPoints = 0;
   for (const { element, offsetX, offsetY, clip } of stackAt(document, clientX, clientY, 0, 0, 0, null)) {
     if (candidates.length >= MOST) break;
-    const rect = element.getBoundingClientRect();
+    const rect = boxOf(element);
     const hidden = overflowClip(element);
     const bounds = hidden
       ? meet(clip, { left: hidden.left + offsetX, top: hidden.top + offsetY, right: hidden.right + offsetX, bottom: hidden.bottom + offsetY })

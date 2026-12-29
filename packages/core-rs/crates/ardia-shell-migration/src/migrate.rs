@@ -56,6 +56,18 @@ impl Layout {
         }
     }
 
+    pub fn back_to_app(local_app_data: &Path, test_instance: bool) -> Layout {
+        let source = local_app_data.join(WEBUI_FOLDER);
+        Layout {
+            rnw_config: source.clone(),
+            rnw_chromium: source.join(names::CHROMIUM_FOLDER),
+            rnw_data: source,
+            webui_data: local_app_data.join(RNW_FOLDER),
+            credential_prefix: names::credential_prefix(None),
+            test_instance,
+        }
+    }
+
     pub fn custom(rnw_data: &str, webui_data: &Path, test_instance: bool) -> Layout {
         let rnw = PathBuf::from(rnw_data);
         Layout {

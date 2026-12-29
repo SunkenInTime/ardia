@@ -27,6 +27,7 @@ import com.ardia.browser.PopupRequest
 import com.ardia.browser.PressTarget
 import com.ardia.browser.VisitKind
 import com.ardia.browser.WebsiteDataKind
+import com.ardia.browser.adopt
 import com.ardia.mobile.AutoArchiveInterval
 import com.ardia.mobile.CoreException
 import com.ardia.mobile.DownloadRecord
@@ -493,7 +494,7 @@ class Browser(
         after: String? = store.snapshot.value.selectedId,
         spaceId: String? = null,
         title: String? = null,
-        savedState: ByteArray? = null,
+        carrying: Peek? = null,
     ): String? {
         if (!incognitoGate.admits(isPrivate)) return null
         val request = newTabRequest(url, title, origin, isPrivate, select, after, spaceId, store.snapshot.value)
@@ -501,14 +502,17 @@ class Browser(
         val opened = change.opened ?: return null
         NativeTelemetry.countPublic(Counted.TabsOpened, opened.isPrivate)
         val kind = if (origin == TabOrigin.LINK) VisitKind.Link else VisitKind.Typed
+        val adopted = carrying?.let { engine.adopt(it.id, opened.id) }
+        val savedState = if (adopted == null) carrying?.page?.saveState() else null
         val setup = if (savedState == null) {
             PageSetup.fresh(url, kind, isPrivate = opened.isPrivate)
         } else {
             PageSetup(url = url, title = title.orEmpty(), isPrivate = opened.isPrivate, savedState = savedState, firstVisit = kind)
         }
-        val page = engine.open(opened.id, setup, primed = !select)
+        val page = adopted ?: engine.open(opened.id, setup, primed = !select)
         watch(page)
-        if (savedState != null) recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))
+        val carriesVisit = if (adopted == null) savedState != null else LinkPeek.stillShows(carrying?.visited?.url, url)
+        if (carriesVisit) recordCarriedVisit(opened.id, page, url, title.orEmpty(), transitionOf(kind))
         if (select) showTab(opened.id)
         return opened.id
     }
@@ -1041,10 +1045,9 @@ class Browser(
         val peek = peekState.value ?: return
         val state = peek.page.state.value
         val promotion = LinkPeek.promotion(peek.url, peek.sourceTabId, peek.isPrivate, state.url, state.title)
-        val saved = peek.page.saveState()
         peekState.value = null
         val id = runCatching {
-            openTab(promotion.url, TabOrigin.LINK, promotion.isPrivate, select = true, after = promotion.after, title = promotion.title, savedState = saved)
+            openTab(promotion.url, TabOrigin.LINK, promotion.isPrivate, select = true, after = promotion.after, title = promotion.title, carrying = peek)
         }.getOrNull()
         forgetPage(peek.id)
         if (id == null) {
@@ -1087,7 +1090,7 @@ class Browser(
 
     private fun handlePeek(page: Page, event: PageEvent) {
         when (event) {
-            is PageEvent.Visited -> Unit
+            is PageEvent.Visited -> peekState.value?.takeIf { it.id == page.id }?.visited = event
             is PageEvent.OpenWindow -> openPopup(page, event.popup)
             is PageEvent.Download -> downloads.ask(event.download)
             is PageEvent.LongPress -> linkMenuState.value = LinkMenu(page.id, event.target, page.isPrivate, inPeek = true)

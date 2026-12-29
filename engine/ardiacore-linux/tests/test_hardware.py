@@ -96,7 +96,7 @@ class HardwareTests(unittest.TestCase):
     def test_thin_scroll_bars_take_one_boolean_and_go_through_the_native_theme(self):
         glue = (LINUX / 'ac_linux_system.cc').read_text()
         call = glue[glue.index('if (method == hardware::kThinScrollBarsCall) {'):]
-        call = call[:call.index('const bool changing')]
+        call = call[:call.index('  if (method == ', 1)]
         self.assertIn('if (args.size() != 1 || !args[0].is_bool()) {', call)
         self.assertIn('ui::NativeTheme::SetArdiaLinuxThinScrollBars(args[0].GetBool());', call)
         self.assertIn('return std::move(done).Run(true, base::Value());', call)

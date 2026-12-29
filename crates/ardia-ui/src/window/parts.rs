@@ -269,6 +269,12 @@ pub(crate) fn sidebar_part(
     .into_any_element()
 }
 
+#[derive(Clone, Copy)]
+struct Placement {
+    size: Size<Pixels>,
+    around: EntityId,
+}
+
 pub struct Part {
     props: Option<Rc<ChromeProps>>,
     deps: u64,
@@ -276,6 +282,7 @@ pub struct Part {
     renders: u64,
     size: Option<Size<Pixels>>,
     content: Rc<Cell<Option<Size<Pixels>>>>,
+    placed: Rc<Cell<Option<Placement>>>,
     hooks: Vec<ReuseHook>,
     live: bool,
 }
@@ -288,7 +295,8 @@ impl Part {
             build: None,
             renders: 0,
             size: None,
-            content: Rc::new(Cell::new(None)),
+            content: Rc::default(),
+            placed: Rc::default(),
             hooks: Vec::new(),
             live: false,
         }
@@ -302,6 +310,7 @@ impl Render for Part {
             return div().into_any_element();
         };
         let content = Rc::clone(&self.content);
+        let placed = Rc::clone(&self.placed);
         div()
             .w_full()
             .flex()
@@ -312,7 +321,14 @@ impl Render for Part {
             }))
             .child(
                 canvas(
-                    move |bounds, _, _| content.set(Some(bounds.size)),
+                    move |bounds, window, _| {
+                        content.set(Some(bounds.size));
+                        if let Some(Placement { size, around }) = placed.get()
+                            && size != bounds.size
+                        {
+                            window.on_next_frame(move |_, cx| cx.notify(around));
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -417,6 +433,7 @@ impl Element for PartElement {
         let (deps, live) = (self.deps, self.live);
         let build = self.build.take();
         let part_id = entity.entity_id();
+        let around = crate::window::panes::drawing_pane().unwrap_or(part_id);
         let (cached_size, renders) = entity.update(cx, |part, _| {
             let reshaped = part
                 .props
@@ -427,7 +444,10 @@ impl Element for PartElement {
             part.deps = deps;
             part.build = build;
             let was_live = std::mem::replace(&mut part.live, live);
-            let cached_size = reuse_size(part_id, part.size, reshaped, live, was_live);
+            let size = part.size.and(part.content.get()).or(part.size);
+            let cached_size = reuse_size(part_id, size, reshaped, live, was_live);
+            part.placed
+                .set(cached_size.map(|size| Placement { size, around }));
             (cached_size, part.renders)
         });
         let mut element = match cached_size {
@@ -483,21 +503,15 @@ impl Element for PartElement {
             }
         });
         let (before, cached) = (placed.renders, placed.cached);
-        let (replay, outgrown) = placed.entity.update(cx, |part, _| {
+        let replay = placed.entity.update(cx, |part, _| {
             if part.renders == before {
-                return (Some(part.hooks.clone()), false);
+                return Some(part.hooks.clone());
             }
             part.hooks = collected;
-            let content = part.content.get().unwrap_or(bounds.size);
-            let outgrown = cached && content != bounds.size;
-            part.size = Some(if cached { content } else { bounds.size });
-            (None, outgrown)
+            let content = part.content.get().filter(|_| cached);
+            part.size = Some(content.unwrap_or(bounds.size));
+            None
         });
-        if outgrown {
-            let target =
-                crate::window::panes::drawing_pane().unwrap_or_else(|| placed.entity.entity_id());
-            window.on_next_frame(move |_, cx| cx.notify(target));
-        }
         if let Some(hooks) = replay {
             for hook in &hooks {
                 hook(window, cx);

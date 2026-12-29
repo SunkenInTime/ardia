@@ -37,6 +37,7 @@ if page:
     pause()
 state = json.load(open(data + "/telemetry.json"))
 broken = bug == "breaks-after-a-quit" and glob.glob(dumps + "/*-quit.dmp")
+gone = "--type=gone" in sys.argv
 def send(event, **more):
     if state["sharing"] or bug == "sends-when-off" or event == "daily_active":
         attributes = [{"key": k, "value": {"stringValue": v}} for k, v in {"event": event, "uuid": str(uuid.uuid4()), **more}.items() if v]
@@ -48,6 +49,9 @@ def announce():
     os.makedirs(data + "/Telemetry/local", exist_ok=True)
     with open(data + "/Telemetry/local/today.jsonl", "a") as log:
         log.write(json.dumps({"at": 1, "sent": state["sharing"], "event": "app_launched"}, separators=(",", ":")) + "\n")
+if gone:
+    announce()
+    os._exit(1)
 pages = []
 def devtools(server):
     while True:
@@ -108,8 +112,7 @@ try:
 except OSError:
     pass
 if broken:
-    announce()
-    os._exit(1)
+    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), "--type=gone"])
 folders = [dumps] if bug != "reads-other-folders" else glob.glob(os.environ["HOME"] + "/*/Chromium/Ardia Crash Reports")
 cursor = state["crashCursor"]
 for dump in [d for folder in folders for d in sorted(glob.glob(folder + "/*.dmp"))]:
@@ -183,6 +186,14 @@ test("the off case watches for a while after the daily count, and the fake app s
   assert.ok(at('named("daily_active"), options.patience') > 0 && at('named("daily_active"), options.patience') < at("lab.expect(0,"), "a request right after a late daily count would be missed");
   assert.match(FAKE, /\nannounce\(\)\npause\(\)\n$/, "a start the script has heard of means that everything it sends has arrived");
   assert.equal(FAKE.match(/send\("app_launched"\)/g).length, 1);
+});
+
+test("an app that breaks after a quit is no longer a browser process when it says it started", () => {
+  const body = readFileSync(script, "utf8");
+  assert.match(body, /and "--type=" not in line:\n\s+return pid/, "the script never takes a process with a type for the browser");
+  const broken = FAKE.slice(FAKE.indexOf("\nif broken:"));
+  assert.match(broken, /^\nif broken:\n    os\.execv\(sys\.executable, \[sys\.executable, os\.path\.abspath\(__file__\), "--type=gone"\]\)\n/);
+  assert.match(FAKE, /\nif gone:\n    announce\(\)\n    os\._exit\(1\)\n/);
 });
 
 test("interrupting the fake app during a cursor save leaves readable settings", { skip: process.platform !== "linux" }, (t) => {

@@ -15,6 +15,7 @@
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_launch_links.h"
+#include "ardia/desktop/ac_desktop_launch_policy.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
 #include "ardia/linux/ac_linux_close_hooks.h"
@@ -377,6 +378,7 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   std::wstring data_dir = Environment(L"ARDIA_DATA_DIR");
   while (!data_dir.empty() &&
@@ -658,16 +660,37 @@ void ClaimGuardUntilOwned(int attempts_left) {
       base::Milliseconds(kClaimRetryMs));
 }
 
-bool StartApp() {
-  App& app = TheApp();
-  const std::wstring path = install_static::ReactNativeAppLibraryPath();
+HMODULE LoadApp(const std::wstring& path) {
   const DWORD load_flags =
       path.starts_with(L"\\\\?\\")
           ? LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS
           : LOAD_WITH_ALTERED_SEARCH_PATH;
-  app.module = path.empty()
-                   ? nullptr
-                   : ::LoadLibraryExW(path.c_str(), nullptr, load_flags);
+  return path.empty() ? nullptr
+                      : ::LoadLibraryExW(path.c_str(), nullptr, load_flags);
+}
+
+void BringBackWebUIProfile() {
+  const std::wstring local = Environment(L"LOCALAPPDATA");
+  const auto exists = [&local](const wchar_t* path) {
+    return ::GetFileAttributesW((local + path).c_str()) !=
+           INVALID_FILE_ATTRIBUTES;
+  };
+  if (local.empty() || !exists(L"\\Ardia WebUI\\Chromium\\Local State") ||
+      exists(L"\\Ardia\\webui-return.json")) {
+    return;
+  }
+  const HMODULE module = LoadApp(install_static::ReactNativeAppLibraryPath());
+  const auto bring_back = reinterpret_cast<int32_t (*)()>(
+      module ? ::GetProcAddress(module, "ArdiaAppBringBackProfile") : nullptr);
+  if (bring_back && bring_back() != 0) {
+    WriteLaunchLog("the earlier app's profile couldn't be brought back");
+  }
+}
+
+bool StartApp() {
+  App& app = TheApp();
+  const std::wstring path = install_static::ReactNativeAppLibraryPath();
+  app.module = LoadApp(path);
   if (!app.module) {
     const DWORD error = path.empty() ? ERROR_MOD_NOT_FOUND : ::GetLastError();
     FailStart(start_failure::Kind::kLibrary, error,
@@ -999,6 +1022,7 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
                             ardia_win::launch_features::kCanvas2dDeferredFlush);
   AddDefaultEnabledFeatures(command_line,
                             ardia_win::launch_features::kRustParsers);
+  ardia::desktop_launch::Apply(command_line, AddDefaultDisabledFeatures);
   ardia::desktop_memory::Apply(command_line, AddDefaultDisabledFeatures);
   if (IsBackgroundLaunch()) {
     command_line->AppendSwitch(ardiacore::kBackgroundSwitch);
@@ -1098,6 +1122,9 @@ void BeforeChromeMain() {
   GuardBrowserLaunch(
       data_dir.empty() ? ChromiumUserDataDir() : data_dir + L"\\Chromium",
       command_line);
+  if (data_dir.empty() && !command_line->HasSwitch(switches::kUserDataDir)) {
+    BringBackWebUIProfile();
+  }
   AddLaunchSwitches(command_line);
   ardia_win::AskBeforeDiscards();
   g_ardia_win_hosts_normal_windows = true;

@@ -558,7 +558,12 @@ internal fun BrowsingBar(
                                 modifier = modifier,
                             )
                         },
-                        onExpand = { pillTapped = true },
+                        onExpand = {
+                            page?.expandBar()
+                            webView?.let { scrollTracker.snapTo(it.scrollY.toDouble() / density.toDouble()) }
+                            trackedDirection = MobileScrollDirection.UP
+                            pillTapped = true
+                        },
                         onMenu = browser::openPageMenu,
                         beside = { MiniPlayerBeside(browser, miniPlayer, visible = collapsed) },
                         onStep = browser::step,

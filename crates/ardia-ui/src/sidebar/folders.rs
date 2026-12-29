@@ -349,14 +349,14 @@ fn member_row(c: &Chrome, tab: &Arc<Tab>) -> AnyElement {
     let menu_emit = c.emit.clone();
     let id = tab.id.clone();
     let menu_id = tab.id.clone();
-    let member = TabControl::action(
+    let member = TabControl::tab(
         row_id("folder-member", tab.id.as_str()),
         crate::sidebar::tab_row::shown_title(c, tab),
+        active,
         sidebar::row_height(),
         member_radius(),
     );
     member
-        .aria_selected(active)
         .debug_selector({
             let id = tab.id.clone();
             move || format!("folder-member:{}", id.as_str())
