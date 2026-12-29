@@ -1,0 +1,440 @@
+name: Maintenance
+run-name: ${{ inputs.task || github.event.schedule || github.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit to merge into the current main for the rule tests
+        type: string
+      task:
+        type: choice
+        options:
+          - shepherd
+          - caches
+          - symbolicate
+          - upstream
+          - expiry
+          - merge
+        default: shepherd
+      dry_run:
+        type: boolean
+        default: false
+      days:
+        type: number
+        default: 14
+  schedule:
+    - cron: 0 13 * * *
+    - cron: 2-59/5 * * * *
+    - cron: '*/15 * * * *'
+    - cron: 23 * * * *
+    - cron: 41 6 * * *
+    - cron: 23 7 * * 1
+  push:
+    branches:
+      - film-windows/**
+
+permissions:
+  contents: read
+
+jobs:
+  shepherd:
+    name: shepherd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/land/
+            /.github/quota/
+            /.github/OWNER.td
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: ardia-agents App token, for pushes that start CI
+        id: app
+        if: ${{ vars.LAND_APP_ID != '' && !inputs.dry_run }}
+        continue-on-error: true
+        env:
+          LAND_APP_ID: ${{ vars.LAND_APP_ID }}
+          LAND_APP_PRIVATE_KEY: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          LAND_REPO: ${{ github.repository }}
+          LAND_APP_PERMISSIONS: contents=write,workflows=write
+        run: |
+          token=$(node .github/land/app-token.cjs)
+          echo "::add-mask::$token"
+          echo "token=$token" >> "$GITHUB_OUTPUT"
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          LAND_APP_TOKEN: ${{ steps.app.outputs.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          retries: 3
+          script: |
+            const shepherd = require(`${process.env.GITHUB_WORKSPACE}/.github/land/shepherd.cjs`);
+            await shepherd.run({ github, context, core, dryRun: process.env.DRY_RUN === "true" });
+      - name: Revoke the App token
+        if: ${{ always() && steps.app.outputs.token != '' }}
+        continue-on-error: true
+        env:
+          LAND_APP_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          curl -fsS --retry 3 --retry-all-errors --max-time 30 -X DELETE -H "Authorization: Bearer $LAND_APP_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/installation/token
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      checks: read
+      statuses: read
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'shepherd') || github.event.schedule == '2-59/5 * * * *')
+    concurrency:
+      group: pr-shepherd
+      cancel-in-progress: false
+
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Fetch the pruner from the default branch
+        env:
+          REVISION: ${{ github.event_name == 'workflow_dispatch' && format('refs/heads/{0}', github.event.repository.default_branch) || github.sha }}
+        run: |
+          curl --fail --silent --show-error --retry 3 --retry-all-errors --max-time 60 \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$REVISION/scripts/ci/prune-caches.mjs" -o prune-caches.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        shell: bash
+        run: node prune-caches.mjs ${DRY_RUN:+"$DRY_RUN"} --max-total-gb 7.5 --reserve-largest --prefer-main workspace-
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'caches') || github.event.schedule == '*/15 * * * *')
+    concurrency:
+      group: caches
+      cancel-in-progress: false
+
+  name-frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CLICKHOUSE_URL: ${{ secrets.TELEMETRY_CLICKHOUSE_URL }}
+      CLICKHOUSE_USER: reader
+      CLICKHOUSE_PASSWORD: ${{ secrets.TELEMETRY_CLICKHOUSE_READER_PASSWORD }}
+      TRIAGE_CLICKHOUSE_USER: sandbox
+      TRIAGE_CLICKHOUSE_PASSWORD: ${{ secrets.TELEMETRY_CLICKHOUSE_SANDBOX_PASSWORD }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Secrets
+        id: secrets
+        run: |
+          missing=""
+          [ -n "$CLICKHOUSE_URL" ] || missing="$missing TELEMETRY_CLICKHOUSE_URL"
+          [ -n "$CLICKHOUSE_PASSWORD" ] || missing="$missing TELEMETRY_CLICKHOUSE_READER_PASSWORD"
+          [ -n "$TRIAGE_CLICKHOUSE_PASSWORD" ] || missing="$missing TELEMETRY_CLICKHOUSE_SANDBOX_PASSWORD"
+          if [ -n "$missing" ]; then
+            why="Skipped: no crash or freeze frames were named, because these repository secrets aren't set:$missing (.agents/guides/symbolication.md)"
+            echo "::warning title=No frames named::$why"
+            printf '### No frames named\n\n%s\n' "$why" >>"$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >>"$GITHUB_OUTPUT"
+          fi
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: scripts
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: dist/frame-symbols/maps
+          key: frame-symbols-restore
+          restore-keys: frame-symbols-
+      - if: steps.secrets.outputs.ready == 'true'
+        name: Name the frames
+        env:
+          DAYS: ${{ inputs.days || 14 }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: |
+          command -v swift-demangle >/dev/null || echo "::notice::no swift-demangle on this runner: Swift names stay mangled"
+          node scripts/dev/symbolicate-frames.mjs --days "$DAYS" ${DRY_RUN:+"$DRY_RUN"}
+      - if: always() && steps.secrets.outputs.ready == 'true' && hashFiles('dist/frame-symbols/maps/*') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: dist/frame-symbols/maps
+          key: frame-symbols-${{ hashFiles('dist/frame-symbols/maps/*') }}
+    permissions:
+      contents: read
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'symbolicate') || github.event.schedule == '23 * * * *')
+    concurrency:
+      group: symbolicate-frames
+      cancel-in-progress: false
+
+  compare:
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-4vcpu-ubuntu-2404;scheduling=flex' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            engine/scripts
+            engine/patches/build
+            engine/windows
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Compare the pins with upstream and sync the tracking issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: node engine/scripts/upstream-pins.mjs --issue
+    permissions:
+      contents: read
+      issues: write
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'upstream') || github.event.schedule == '41 6 * * *')
+    concurrency:
+      group: upstream-pins
+      cancel-in-progress: false
+
+  expiry:
+    name: skips past their date, as warnings in the summary
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-4vcpu-ubuntu-2404;scheduling=flex' || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Skips, todos, quarantines and accepted risks still in date
+        run: node tools/checks/conventions/conventions.test.mjs --expired --summary "$GITHUB_STEP_SUMMARY"
+    permissions:
+      contents: read
+    if: ((github.event_name == 'workflow_dispatch' && inputs.task == 'expiry') || github.event.schedule == '23 7 * * 1')
+    concurrency:
+      group: expiring-skips
+      cancel-in-progress: true
+
+  film:
+    name: Film ${{ matrix.side }}
+    runs-on: windows-latest
+    timeout-minutes: ${{ startsWith(github.ref_name, 'film-windows/long/') && 215 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side:
+          - before
+          - after
+    env:
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /film-windows/
+            /version.env
+            /scripts/ci/clear-windows-desktop.ps1
+            /scripts/build/windows/*.ps1
+            /scripts/dev/film-windows.ps1
+            /scripts/ci/windows-script.ps1
+            /engine/windows/prebuilt.json
+            /engine/windows/inputs/Ardia.ico
+      - name: How long it may take
+        id: limit
+        shell: pwsh
+        run: |
+          $minutes = (Get-Content -Raw film-windows/plan.json | ConvertFrom-Json).minutes
+          $long = $env:GITHUB_REF_NAME.StartsWith("film-windows/long/")
+          if ($long -ne ($null -ne $minutes)) { throw "a film with minutes in its plan goes on a film-windows/long/ branch, and no other film does" }
+          if ($long -and ($minutes -isnot [long] -or $minutes -lt 4 -or $minutes -gt 180)) { throw "a long film takes 4 to 180 minutes, not $minutes" }
+          "film=$(if ($long) { $minutes + 12 } else { 25 })", "long=$($long.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+      - name: Tools
+        timeout-minutes: 10
+        shell: bash
+        env:
+          FFMPEG: '9.1'
+          FFMPEG_SHA256: 835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c
+        run: |
+          chocolatey=/c/ProgramData/chocolatey/bin
+          echo "$chocolatey" >> "$GITHUB_PATH"
+          cd "$RUNNER_TEMP"
+          if curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o ffmpeg.7z "https://github.com/GyanD/codexffmpeg/releases/download/$FFMPEG/ffmpeg-$FFMPEG-essentials_build.7z"; then
+            echo "$FFMPEG_SHA256  ffmpeg.7z" | sha256sum -c
+            7z e -y -bso0 -otools ffmpeg.7z '*/bin/ffmpeg.exe'
+            cygpath -w "$PWD/tools" >> "$GITHUB_PATH"
+            installed=tools/ffmpeg.exe
+          else
+            echo "::warning::ffmpeg $FFMPEG didn't download, so Chocolatey installs it"
+            choco install -y ffmpeg --version "$FFMPEG.0" --allow-downgrade --no-progress --limit-output
+            installed="$chocolatey/ffmpeg.exe"
+          fi
+          "$installed" -version | grep -F "ffmpeg version $FFMPEG-"
+      - name: Ardia and its engine
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $plan = Get-Content -Raw film-windows/plan.json | ConvertFrom-Json
+          $build = $plan.$env:SIDE
+          gh run download $build.run --name unsigned-windows-x64 --dir "$env:RUNNER_TEMP/bins"
+          if ($LASTEXITCODE -ne 0) { throw "run $($build.run) has no unsigned-windows-x64" }
+          $tar = Join-Path $env:SystemRoot "System32\tar.exe"
+          $engine = "$env:RUNNER_TEMP/engine"
+          if ($build.engine) {
+            $run = gh api "repos/$env:GH_REPO/actions/runs/$($build.engine.run)" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw "couldn't read run $($build.engine.run)" }
+            if ($run.path -ne ".github/workflows/engine.yml" -or $run.event -ne "workflow_dispatch" -or $run.head_repository.full_name -ne $env:GH_REPO) { throw "run $($build.engine.run) isn't an Engine CI run someone started by hand here" }
+            if ($run.head_sha -ne $build.engine.sha) { throw "run $($build.engine.run) built $($run.head_sha), not $($build.engine.sha)" }
+            gh run download $build.engine.run --name engine-dev-win-x64 --dir "$env:RUNNER_TEMP/engine-artifact"
+            if ($LASTEXITCODE -ne 0) { throw "run $($build.engine.run) has no engine-dev-win-x64" }
+            $zip = @(Get-ChildItem "$env:RUNNER_TEMP/engine-artifact" -Recurse -Filter *.zip)
+            if ($zip.Count -ne 1) { throw "expected one engine zip, found $($zip.Count)" }
+            New-Item -ItemType Directory "$env:RUNNER_TEMP/engine-unpacked" | Out-Null
+            & $tar -xf $zip[0].FullName -C "$env:RUNNER_TEMP/engine-unpacked"
+            if ($LASTEXITCODE -ne 0) { throw "the engine of run $($build.engine.run) didn't unpack" }
+            $chrome = @(Get-ChildItem "$env:RUNNER_TEMP/engine-unpacked" -Recurse -Filter chrome.exe)
+            if ($chrome.Count -ne 1) { throw "expected one chrome.exe, found $($chrome.Count)" }
+            $engine = $chrome[0].DirectoryName
+          } else {
+            $pin = gh api "repos/$env:GH_REPO/contents/engine/windows/prebuilt.json?ref=$($build.sha)" -H "Accept: application/vnd.github.raw+json"
+            if ($LASTEXITCODE -ne 0) { throw "couldn't read the engine that $($build.sha) pins" }
+            $pin | Set-Content engine/windows/prebuilt.json
+            scripts/build/windows/fetch-engine.ps1 -Cpu x64 -Out "$env:RUNNER_TEMP/engine"
+          }
+          & (scripts/ci/windows-script.ps1 assemble) -Engine $engine -AppDll "$env:RUNNER_TEMP/bins/ardia_app_host.dll" -LauncherName Ardia.exe -TestBuild -Out "$env:RUNNER_TEMP/app"
+          "ENGINE_HASH=$((Get-FileHash -LiteralPath "$engine/chrome.dll" -Algorithm SHA256).Hash)" >> $env:GITHUB_ENV
+          if (Test-Path film-windows/extension.tar.gz) {
+            New-Item -ItemType Directory "$env:RUNNER_TEMP/extension" | Out-Null
+            & $tar -xf film-windows/extension.tar.gz -C "$env:RUNNER_TEMP/extension"
+            if ($LASTEXITCODE -ne 0) { throw "the extension didn't unpack" }
+            "EXTENSION=$env:RUNNER_TEMP\extension" >> $env:GITHUB_ENV
+          }
+      - name: Film
+        timeout-minutes: ${{ fromJSON(steps.limit.outputs.film) }}
+        shell: pwsh
+        env:
+          LONG: ${{ steps.limit.outputs.long }}
+        run: |
+          & (scripts/ci/windows-script.ps1 film) -App "$env:RUNNER_TEMP/app" -Plan film-windows/plan.json -Scenario film-windows/scenario.txt -Side $env:SIDE -Out "$env:RUNNER_TEMP/film" -EngineHash $env:ENGINE_HASH -Extension "$env:EXTENSION" -Session $(if (Test-Path film-windows/session.json) { "film-windows/session.json" } else { "" }) -CutLongWaits:($env:LONG -eq "true")
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: film-${{ matrix.side }}
+          path: ${{ runner.temp }}/film
+          retention-days: 3
+    permissions:
+      contents: read
+      actions: read
+    if: github.event_name == 'push'
+
+  merged:
+    name: rule tests on today's main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+      - name: Merge into the current main
+        env:
+          HEAD_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The sha input isn't a full commit id"; exit 1; }
+          git fetch --quiet --no-tags --unshallow --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$HEAD_SHA"
+          git checkout --quiet --detach refs/remotes/origin/main
+          git -c user.name=merge-check -c user.email=merge-check@localhost merge --no-stat --no-edit "$HEAD_SHA"
+      - id: root-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: node_modules
+          key: checks-root-nm-${{ runner.os }}-node24-${{ hashFiles('pnpm-lock.yaml', 'package.json') }}
+      - if: steps.root-deps.outputs.cache-hit != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - if: steps.root-deps.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter .
+      - name: Rule tests either side changed, on the current main
+        env:
+          HEAD_SHA: ${{ inputs.sha }}
+        run: node scripts/dev/agent/merge-check.mjs "$HEAD_SHA" --main refs/remotes/origin/main --jobs 4
+    permissions:
+      contents: read
+    if: github.event_name == 'workflow_dispatch' && inputs.task == 'merge'
+    concurrency:
+      group: merge-check-${{ inputs.sha }}
+      cancel-in-progress: true
+
+  update-cua-driver:
+    if: github.event.schedule == '0 13 * * *'
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cli
+        with:
+          setup-only: 'true'
+      - name: Verify signed driver, helpers and skill files
+        id: update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun plugins/cli/ts/scripts/update-cua-driver.ts --summary-out "$RUNNER_TEMP/driver.md" > "$RUNNER_TEMP/result.json"
+          echo "updated=$(jq -r .updated "$RUNNER_TEMP/result.json")" >> "$GITHUB_OUTPUT"
+      - name: Check types and command parity
+        if: steps.update.outputs.updated == 'true'
+        working-directory: plugins/cli/ts
+        run: |
+          bun run typecheck
+          bun run build
+          bun run test
+          bun run test:parity
+      - name: Open an update pull request
+        if: steps.update.outputs.updated == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er .nextVersion "$RUNNER_TEMP/result.json")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          branch="automation/cua-driver-$version"
+          if [[ $(gh pr list --head "$branch" --json number --jq 'length') != 0 ]]; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -u -- plugins/cli/ts/src plugins/cli/ts/tests/parity
+          git commit -m "Refresh cua-driver to $version"
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base main --head "$branch" --title "Refresh cua-driver to $version" --body-file "$RUNNER_TEMP/driver.md"

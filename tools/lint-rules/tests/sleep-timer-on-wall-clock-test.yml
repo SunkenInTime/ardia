@@ -1,0 +1,26 @@
+id: sleep-timer-on-wall-clock
+valid:
+  - |
+    fn step(&mut self) {
+        let now = lifecycle_now();
+        let busy_now = state::store::now_ms();
+        coordinator.note_seen_since_wake(wake, &state, now);
+    }
+  - |
+    fn wake_restored_tab(&self) {
+        eligible_for_reload(&state, listed, state::store::now_ms());
+    }
+invalid:
+  - |
+    fn step(&mut self) {
+        let now = state::store::now_ms();
+        coordinator.note_seen_since_wake(wake, &state, now);
+    }
+  - |
+    fn show_every_window(&self) {
+        self.note_shown_tabs(&state, state::store::now_ms());
+    }
+  - |
+    fn sleep_tabs_from_menu(&self, tabs: Vec<TabId>) {
+        self.bridge.lock().lifecycle.menu_sleeps.note(&tabs, state::store::now_ms(), None);
+    }

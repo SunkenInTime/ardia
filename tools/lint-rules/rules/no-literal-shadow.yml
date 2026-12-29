@@ -4,9 +4,9 @@ severity: error
 message: "a shadow with a hand-picked offset or blur bypasses the shadow levels"
 note: "Use shadows(&shadow::LEVEL, dark), level_shadow(..), glass_shadow(..) or contact_shadows(p) from crate::primitives, or add a named level to primitives::tokens::shadow."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

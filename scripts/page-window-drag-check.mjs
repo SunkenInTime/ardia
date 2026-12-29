@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { devtools, launch, sleep } from "./lib/instance.mjs";
 
 const usage = `Checks which presses at the top of a page the window drag would take, as the page's renderer decides it (#1145, #6830).

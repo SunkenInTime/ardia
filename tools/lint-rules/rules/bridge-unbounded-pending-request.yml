@@ -3,7 +3,7 @@ language: JavaScript
 severity: error
 message: "Bound bridge requests before registration, including when connected."
 files:
-  - crates/ardia-app/src/plugins/v3/bridge*.js
+  - crates/app/src/plugins/v3/bridge*.js
 rule:
   pattern: pending.set($$$ARGS)
   not:

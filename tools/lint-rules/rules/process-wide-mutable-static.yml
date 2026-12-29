@@ -4,15 +4,15 @@ severity: error
 message: "process-wide mutable state is shared by every test in the binary, so parallel tests see each other's writes"
 note: "Keep per-coordinator state in coordinator::Bridge and per-test control or input state in control_scope::PerScope (it keys by the test's ControlScope; outside tests everything shares the process scope). A static that truly is process-wide goes in tools/lint-rules/pending.txt with its reason."
 files:
-  - crates/ardia-app/src/**/*.rs
-  - crates/ardia-webkit/src/**/*.rs
-  - crates/ardia-telemetry/src/counted.rs
+  - crates/app/src/**/*.rs
+  - crates/webkit/src/**/*.rs
+  - crates/telemetry/src/counted.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
   - crates/**/*_test.rs
-  - crates/ardia-app/src/race_lab/**
+  - crates/app/src/race_lab/**
 rule:
   all:
     - kind: static_item

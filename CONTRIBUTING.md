@@ -52,18 +52,18 @@ open or claim its issue, and update its row in the same PR.
 
 ### Preview a Rust desktop view
 
-Run `scripts/ui-preview.mjs --watch` from the checkout with Node 24 and the pinned Rust toolchain.
+Run `scripts/dev/ui-preview.mjs --watch` from the checkout with Node 24 and the pinned Rust toolchain.
 It opens the real GPUI onboarding view on an in-memory host. It needs the usual native GPUI build
 dependencies (Xcode or Command Line Tools on macOS, X11 and Vulkan on Linux). It skips Chromium,
 the app bundle and browser profiles.
 
 ```sh
-scripts/ui-preview.mjs --watch layout fresh
-scripts/ui-preview.mjs --watch browser
-scripts/ui-preview.mjs --watch components
-scripts/ui-preview.mjs settings
-scripts/ui-preview.mjs --watch popovers
-scripts/ui-preview.mjs --watch ntp ask
+scripts/dev/ui-preview.mjs --watch layout fresh
+scripts/dev/ui-preview.mjs --watch browser
+scripts/dev/ui-preview.mjs --watch components
+scripts/dev/ui-preview.mjs settings
+scripts/dev/ui-preview.mjs --watch popovers
+scripts/dev/ui-preview.mjs --watch ntp ask
 ```
 
 `ntp` opens the New Tab page with one of its cards showing: `ask` (Help fix Ardia?), `check-in`
@@ -97,7 +97,7 @@ Onboarding. Patterns compose the same production renderers with local example da
 `#sidebar` to review the selected-tab pill and hover cards, `#toolbar` for floating navigation
 and `#site` for the interactive site popover. Expand individual controls there for edge cases.
 
-On macOS, `scripts/ui-preview.mjs popovers` builds only the Swift panel sources and opens Site Controls and Downloads side by side with sample data. Toggle Liquid Glass to compare the system material with the solid fill. The Camera, Pause, Clear and Reset controls change preview data only. Use the browser for end-to-end action and anchor checks.
+On macOS, `scripts/dev/ui-preview.mjs popovers` builds only the Swift panel sources and opens Site Controls and Downloads side by side with sample data. Toggle Liquid Glass to compare the system material with the solid fill. The Camera, Pause, Clear and Reset controls change preview data only. Use the browser for end-to-end action and anchor checks.
 
 Keep actions, settings, form rows, onboarding choices and selection tiles on stable surfaces.
 Use glass for floating navigation, popovers and transient overlays. Group related navigation
@@ -114,7 +114,7 @@ Shape uses five fixed radii (4, 8, 10, 12 and 16 pt), square edges and height-de
 Choose a component role such as `radius::field()` or `radius::tile()` when styling a control.
 Derive nested corners with `concentric(outer, inset)` and use `capsule(height)` for a full pill.
 Colors starts with 12 semantic swatches and contrast examples. Expand Show all roles to
-inspect the complete inventory. The light and dark neutral scales in `ardia-theme` supply
+inspect the complete inventory. The light and dark neutral scales in `theme` supply
 shared default values. Preserve role names that themes or contrast settings override separately.
 
 Use `.loading(true)` on `PushButton`, `PillButton` and `IconButton` while a request is
@@ -129,8 +129,8 @@ Use `progress_bar` for determinate progress and `spinner` for indeterminate work
    The invariant suite scans public `RenderOnce` primitives, control functions returning
    elements, named variants and theme roles. It also checks indirect examples and excludes
    the nonvisual sheet focus wrapper. Review app-specific compositions in their own context.
-2. Run `scripts/lint-patterns.sh --test crates/ardia-ui/src` and
-   `node --test scripts/gpui-invariants.test.mjs`. Pattern lint rejects new raw colors,
+2. Run `tools/checks/lint-patterns.sh --test crates/ui/src` and
+   `node --test tools/checks/invariants.test.mjs`. Pattern lint rejects new raw colors,
    corner radii, arbitrary type measurements and styled clickable div chains in feature code.
    Existing findings remain warnings until migrated. Local comparisons use the merge base
    with `origin/main` (or `HEAD` when the remote is absent) and include untracked files.
@@ -145,7 +145,7 @@ glass experiments are developer diagnostics at `ardia://design-system#glass-play
 High contrast and systems without native glass use Classic. Normal release builds exclude the page.
 
 When adding a new control or visual variant, add a live example in
-`crates/ardia-ui/src/pages/components/`. Use the production renderer and its own metrics.
+`crates/ui/src/pages/components/`. Use the production renderer and its own metrics.
 The GPUI invariants check references to control variants and color roles. The browser interaction
 test exercises each section and checks that the examples leave the real tab and settings alone.
 
@@ -153,7 +153,7 @@ Use `--help` for onboarding steps. An optional source such as `arc` applies the 
 can skip questions. Use `fresh` to see the full set. Omit `--watch` for one launch.
 
 The first build prepares the cache. Keep the same checkout, `CARGO_TARGET_DIR` and compiler flags.
-With `--watch`, saving a Rust file in `crates/ardia-ui` or `crates/ardia-theme` starts an incremental
+With `--watch`, saving a Rust file in `crates/ui` or `crates/theme` starts an incremental
 build. A successful build restarts the preview at the requested step and source. In-window edits
 reset on restart. A failed build leaves the previous window running. Ctrl-C stops the watcher.
 
@@ -166,12 +166,12 @@ You need a Mac on macOS 14 or later, Xcode 26+ and the Rust toolchain pinned in 
 installs it on the first build). Node 24 and pnpm 12 run the scripts.
 
 ```sh
-scripts/build-gpui-macos.sh --out build
+scripts/build/macos.sh --out build
 open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-dev build/Ardia.app
 ```
 
 You don't need to build Chromium. The app's build downloads the prebuilt engine that matches your checkout's macOS
-engine key (`engine/engine-key.sh --platform macos`) from `packages/ardiacore/prebuilt-engines*.tsv`. To change the
+engine key (`engine/engine-key.sh --platform macos`) from `engine/prebuilt/*.tsv`. To change the
 engine, change `engine/` in your branch and let Engine CI build it (`.agents/guides/engine.md`).
 
 Every test instance gets a throwaway `ARDIA_DATA_DIR`, so it never touches the Ardia you browse with, and
@@ -182,10 +182,11 @@ Where things live:
 | Path | What |
 | --- | --- |
 | `crates/` | The GPUI desktop app |
-| `apps/browser` | Repo conventions, security boundary table, and official plugins pin |
-| `packages/ardiacore` | Prebuilt engine index, fetch/strip scripts, and engine fixtures |
-| `packages/core` | Omnibox parsing and suggestions, pure TypeScript with tests |
-| `packages/core-rs`, `packages/sync` | Shared Rust cores, iCloud sync |
+| `tools/checks` | Repo conventions, invariants and security boundary table |
+| `spec/data` | Official plugin pins and release history |
+| `engine` | Prebuilt engine index, fetch/strip scripts, and engine fixtures |
+| `spec/data` | Omnibox parsing and suggestions, pure TypeScript with tests |
+| `crates/sync-core`, `crates/import-core`, `crates/update-core` | Shared Rust cores, iCloud sync |
 | `engine/` | Our patches to Chromium and our Chrome-side code |
 | `apps/site` | ardia.dev (Astro) |
 | `infra/<service>` | Deploy setups, one folder per service |
@@ -234,7 +235,7 @@ layer, not adding a guard. Prefer the change that removes code. Reject complexit
 ### It's fast, and stays fast
 
 Performance is judged against the previous stable release: same or better, measured interleaved on a quiet machine
-(`scripts/benchmarks/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
+(`scripts/perf/README.md`). Every cache, prefetch or cut request ships with a staleness test. Create something, reload,
 and it's there. Delete it, and it's gone. Fewer requests isn't a goal by itself, and a metric that hasn't been shown
 to follow real wall-clock time doesn't count as proof.
 
@@ -245,7 +246,7 @@ to follow real wall-clock time doesn't count as proof.
   stay.
 - Read the surrounding code first and match its naming and idioms. New features go in new files where that makes
   sense.
-- Repo skills live only in `.agents/skills` (linked as `.claude/skills`) and hold only Ardia-specific maintainer
+- Repo skills live only in `.agents/skills` and hold only Ardia-specific maintainer
   workflows (`release`, `stats`). Personal workflow skills and generic design or language skills belong in your own
   agent's user directory, so the repo never overrides them. Deploy setups live only in `infra/<service>`.
 
@@ -277,7 +278,7 @@ a PR use neutral pages, never someone's feed or personal data.
 
 Chromium builds are incremental. Never run `gn clean` or `gclient sync` on a tree you care about, and don't delete
 `out/`: a full rebuild costs about five hours. Patches go in `engine/patches/` in the order `engine/patches/series`
-gives, and our Chrome-side code lives in `engine/chromium` and `engine/ardiacore`. `spec/engine/build.md` covers
+gives, and our Chrome-side code lives in `engine/chromium` and `engine/core`. `spec/engine/build.md` covers
 both. A PR that changes `engine/` means the next release publishes a new prebuilt engine, so say so in the
 description.
 
@@ -386,8 +387,8 @@ come first: if you tell it to skip local builds, it pushes and lets CI check the
 local app build or the full toolchain to open a PR. If you want a second opinion on risky logic (races, object
 lifetimes, security, migrations, sync), ask for one with the provider and model of your choice, and reproduce each
 finding before acting on it; an agent doesn't start another provider's model unless you ask. The local
-multi-agent guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you
-turn them on with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
+multi-agent guards (`scripts/dev/agent/guard-git`, `scripts/dev/agent/guard-kill` and a pre-push hook) are off unless you
+turn them on with `scripts/dev/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
 answering for it. End the PR description with the model and harness that did the work.
 
 ## License

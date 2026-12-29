@@ -150,6 +150,20 @@ pub fn a_link_whose_drawables_never_come_back_draws_again() {
         layer,
         "the old picture stays until the new layer has one"
     );
+    for visible in [false, false, true, true, true, false, true] {
+        set_host_visible(&host, visible);
+        assert_eq!(window.recover_frame_source(), visible);
+        assert_eq!(layer_of(view), layer, "recovery while visible={visible}");
+        for page in &pages {
+            let child = layer_of(Retained::as_ptr(page).cast_mut());
+            let parent: *mut AnyObject = unsafe { msg_send![child, superlayer] };
+            assert_eq!(parent, layer, "pages stay with the last picture");
+        }
+    }
+    assert!(run_main_queue_until(|| {
+        window.debug_state()["renderer"]["drawable_acquisition_pending"] == true
+    }));
+    assert_eq!(layer_of(view), layer, "still waiting after restoration");
     let gpu = gpui_macos::stall_gpu_queue(&*window).expect("hold the GPU");
     drop(hold);
     assert!(

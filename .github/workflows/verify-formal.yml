@@ -1,0 +1,385 @@
+name: Formal verification
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+    paths:
+      - crates/**
+      - third_party/**
+      - Cargo.toml
+      - Cargo.lock
+      - scripts/ci/kani*
+      - .github/pdd-kit/**
+      - .github/workflows/verify-formal.yml
+  schedule:
+    - cron: 37 5 * * *
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - crates/sync-merge/**
+      - .github/pdd-kit/**
+      - .github/workflows/verify-formal.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kani-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  KANI_VERSION: 0.68.0
+  PDD_KIT_VERSION: 0.0.15
+  VERUS_RUST_TOOLCHAIN: 1.100.0
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.vouch.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: .github
+      - id: vouch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          retries: 3
+          script: |
+            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
+            await vouch.gate({ github, context, core });
+
+  plan:
+    name: which proofs run
+    needs: gate
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      jobs: ${{ steps.reuse.outputs.matrix || steps.plan.outputs.jobs }}
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
+      - if: github.event_name != 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - name: Every proof belongs to a suite
+        run: node scripts/ci/kani.mjs check
+      - id: plan
+        name: Suites this change can affect
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--all' }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          read -ra scope <<<"$BASE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in
+              *'"land"'* | *'"full-ci"'*) ;;
+              *) scope+=(--pr-blocking) ;;
+            esac
+          fi
+          jobs="$(node scripts/ci/kani.mjs plan "${scope[@]}")"
+          echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
+      - name: Get the reuse scripts from the default branch
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/matrix-reuse.mjs
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          MATRIX: ${{ steps.plan.outputs.jobs }}
+        run: node default-branch/scripts/ci/matrix-reuse.mjs kani --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MATRIX: ${{ steps.plan.outputs.jobs }}
+        run: node default-branch/scripts/ci/matrix-reuse.mjs kani
+
+  prove:
+    name: Kani (${{ matrix.job.name }})
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-4vcpu-ubuntu-2404;scheduling=flex' || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - id: toolchain
+        run: |
+          channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - id: rustup-cache
+        if: steps.toolchain.outputs.channel != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.rustup/toolchains/${{ steps.toolchain.outputs.channel }}-*
+          key: rust-toolchain-v2-Linux-X64-host-${{ steps.toolchain.outputs.channel }}-${{ hashFiles('rust-toolchain.toml') }}
+      - id: kani-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.rustup/toolchains/nightly-*
+          key: kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: kani-cargo-v2-Linux-X64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: kani-cargo-v2-Linux-X64-
+      - id: target-cache
+        if: matrix.job.target_cache != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/${{ matrix.job.target_cache }}
+          key: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-
+      - name: Install Kani
+        if: steps.kani-cache.outputs.cache-hit != 'true'
+        run: |
+          cargo install --locked --version "$KANI_VERSION" kani-verifier
+          cargo kani setup
+      - name: Prove
+        env:
+          CARGO_INCREMENTAL: '0'
+          SUITES: ${{ matrix.job.suites }}
+        run: |
+          read -ra suites <<<"$SUITES"
+          node scripts/ci/kani.mjs run "${suites[@]}" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Prune transient Kani target artifacts
+        if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.save_target_cache && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          TARGET_CACHE_DIR: target/kani/${{ matrix.job.target_cache }}
+        run: |
+          if [ -d "$TARGET_CACHE_DIR" ]; then
+            find "$TARGET_CACHE_DIR" -type d -name incremental -exec rm -rf {} +
+            find "$TARGET_CACHE_DIR" -type f \( -name '*.goto' -o -name '*.out' -o -name '*.smt2' -o -name '*.symtab.json' \) -delete
+          fi
+      - if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.save_target_cache && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/${{ matrix.job.target_cache }}
+          key: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - if: ${{ success() && steps.kani-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+            ~/.rustup/toolchains/nightly-*
+          key: kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}
+      - name: Fetch every crate either workspace locks
+        if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: |+
+          cargo fetch --locked
+
+      - if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: kani-cargo-v2-Linux-X64-${{ hashFiles('Cargo.lock') }}
+
+  trust-gate:
+    name: Verus trust gate
+    needs: gate
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-4vcpu-ubuntu-2404;scheduling=flex' || 'blacksmith-4vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    steps:
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          filter: blob:none
+      - id: node
+        name: Probe preinstalled Node 24
+        run: bash scripts/ci/linux-node24.sh
+      - if: steps.node.outputs.ready != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: pdd-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.local/bin/pdd-kit
+            ~/.pdd-kit/app
+            ~/.pdd-kit/tools
+          key: pdd-kit-verus-v2-Linux-X64-${{ env.PDD_KIT_VERSION }}
+      - id: rustup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.rustup/toolchains/${{ env.VERUS_RUST_TOOLCHAIN }}-*
+          key: rust-toolchain-v2-Linux-X64-verus-${{ env.VERUS_RUST_TOOLCHAIN }}
+      - id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: verus-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: verus-cargo-v1-Linux-X64-
+      - id: verus-target-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.pdd-kit/verus/targets
+          key: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-
+      - name: Install PDD Kit and its pinned Verus
+        run: |
+          set -euo pipefail
+          rustup_log="$RUNNER_TEMP/verus-rustup.log"
+          rustup_pid=""
+          trap 'if [ -n "$rustup_pid" ]; then kill "$rustup_pid" 2>/dev/null || true; wait "$rustup_pid" 2>/dev/null || true; fi' EXIT
+          installed_components="$(RUSTUP_AUTO_INSTALL=0 rustup component list --installed --toolchain "$VERUS_RUST_TOOLCHAIN" 2>/dev/null || true)"
+          if ! grep -Fx "rust-src" >/dev/null <<<"$installed_components"; then
+            scripts/ci/rustup.sh toolchain install "$VERUS_RUST_TOOLCHAIN" --profile minimal --component rust-src >"$rustup_log" 2>&1 &
+            rustup_pid=$!
+          fi
+          if ! "$HOME/.local/bin/pdd-kit" --version >/dev/null 2>&1; then
+            curl -fsSL --retry 3 "https://raw.githubusercontent.com/githubnext/pdd-kit/$PDD_KIT_VERSION/scripts/install.sh" | bash -s -- --version "$PDD_KIT_VERSION" --minimal
+          fi
+          if ! "$HOME/.local/bin/pdd-kit" tool verus ready >/dev/null 2>&1; then
+            "$HOME/.local/bin/pdd-kit" tool verus install
+          fi
+          if [ -n "$rustup_pid" ]; then
+            rustup_rc=0
+            wait "$rustup_pid" || rustup_rc=$?
+            rustup_pid=""
+            [ ! -s "$rustup_log" ] || cat "$rustup_log"
+            [ "$rustup_rc" = 0 ] || exit "$rustup_rc"
+          fi
+      - name: Check the committed trust gate matches the pinned PDD Kit
+        run: |
+          "$HOME/.local/bin/pdd-kit" tool verus trust-gate --check --dir .github/pdd-kit
+      - name: Verify every Verus crate and require a justified trust account
+        run: |
+          env_lines="$("$HOME/.local/bin/pdd-kit" tool env)"
+          [ -n "$env_lines" ]
+          eval "$env_lines"
+          found=0
+          manifests="$(git grep --cached -l '^\[package\.metadata\.verus\]' -- 'Cargo.toml' '*/Cargo.toml')"
+          while IFS= read -r manifest; do
+            [ -n "$manifest" ] || continue
+            if [ ! -f "$manifest" ]; then
+              echo "::error::$manifest declares [package.metadata.verus] but is not in verify-formal.yml sparse-checkout"
+              exit 1
+            fi
+            found=1
+            crate="$(dirname "$manifest")"
+            echo "== $crate"
+            (cd "$crate" && node "$GITHUB_WORKSPACE/.github/pdd-kit/trust-gate.mjs" verus --crate .)
+          done <<<"$manifests"
+          [ "$found" = 1 ]
+      - if: ${{ success() && steps.pdd-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.local/bin/pdd-kit
+            ~/.pdd-kit/app
+            ~/.pdd-kit/tools
+          key: pdd-kit-verus-v2-Linux-X64-${{ env.PDD_KIT_VERSION }}
+      - if: ${{ success() && steps.rustup-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.rustup/toolchains/${{ env.VERUS_RUST_TOOLCHAIN }}-*
+          key: rust-toolchain-v2-Linux-X64-verus-${{ env.VERUS_RUST_TOOLCHAIN }}
+      - if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: verus-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock') }}
+      - name: Prune incremental Verus target state
+        if: ${{ success() && steps.verus-target-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          [ ! -d "$HOME/.pdd-kit/verus/targets" ] || find "$HOME/.pdd-kit/verus/targets" -type d -name incremental -prune -exec rm -rf {} +
+      - if: ${{ success() && steps.verus-target-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.pdd-kit/verus/targets
+          key: verus-target-v1-Linux-X64-${{ env.PDD_KIT_VERSION }}-${{ env.VERUS_RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}

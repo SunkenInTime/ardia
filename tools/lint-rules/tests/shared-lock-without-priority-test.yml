@@ -1,7 +1,7 @@
 id: shared-lock-without-priority
 valid:
-  - "struct AppCoordinator { pub(crate) bridge: ardia_profile::strict::Mutex<Bridge>, jobs: Mutex<Jobs> }"
-  - "struct Shared { committing: ardia_profile::strict::Mutex<()> }"
+  - "struct AppCoordinator { pub(crate) bridge: profile::strict::Mutex<Bridge>, jobs: Mutex<Jobs> }"
+  - "struct Shared { committing: profile::strict::Mutex<()> }"
 invalid:
   - "struct AppCoordinator { pub(crate) bridge: Mutex<Bridge> }"
   - "struct AppCoordinator { pub(crate) bridge: parking_lot::Mutex<Bridge> }"

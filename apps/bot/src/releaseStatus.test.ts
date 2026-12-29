@@ -183,7 +183,15 @@ test("loadConfig defaults release status channel and createReleaseStatusTracker 
   assert.equal(custom.githubToken, "ghp_test");
 });
 
-test("macOS release edits one message through queued, stages, 60% bar, and Release live", async () => {
+const completed = (...names: string[]) => names.map((name) => ({ name, status: "completed", conclusion: "success" }));
+const platforms = (job: string) => ["macos", "linux", "windows"].flatMap((os) =>
+  ["arm64", "x64"].flatMap((cpu) => os === "windows" && job === "test"
+    ? ["1,6,7", "2", "5", "3,4"].map((shard) => `windows / test (${cpu}, ${shard})`)
+    : [`${os} / ${job} (${cpu})`]));
+const built = completed("generalized-tests", ...platforms("build"));
+const signed = completed("macos / sign (arm64)", "macos / sign (x64)", "linux / package (arm64)", "linux / package (x64)", "linux / sign (arm64)", "linux / sign (x64)", "windows / package", "windows / sign");
+
+test("Desktop release edits one message through queued, stages, 60% bar, and Release live", async () => {
   let clock = Date.parse("2026-12-02T10:00:00Z");
   const channel = new FakeChannel();
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
@@ -191,7 +199,7 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
       "release.yml": [
         {
           id: 101,
-          display_title: "Publish macOS release 0.2.51",
+          display_title: "Release 0.2.51",
           status: "queued",
           conclusion: null,
           created_at: "2026-12-02T10:00:00Z",
@@ -199,7 +207,7 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
         },
         {
           id: 100,
-          display_title: "macOS release dry run",
+          display_title: "Release 0.2.52 (dry run)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T09:50:00Z",
@@ -207,7 +215,7 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
         },
         {
           id: 99,
-          display_title: "Publish macOS release 0.2.50",
+          display_title: "Release 0.2.50",
           status: "completed",
           conclusion: "success",
           created_at: "2026-12-01T10:00:00Z",
@@ -229,7 +237,7 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
   const posted = channel.messages[0]!;
   assert.deepEqual(posted.sendOptions?.allowedMentions, { parse: [] });
   assert.equal(posted.sendOptions?.enforceNonce, true);
-  assert.equal(posted.embeds[0]?.title, "macOS Release v0.2.51 · Queued");
+  assert.equal(posted.embeds[0]?.title, "Desktop Release v0.2.51 · Queued");
   assert.ok(posted.embeds[0]?.description?.startsWith("▱▱▱▱▱▱▱▱▱▱ 0%\n"));
 
   clock += 30_000;
@@ -239,29 +247,23 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
     updated_at: "2026-12-02T10:00:30Z",
   };
   state.jobs[101] = [
-    { name: "preflight", status: "completed", conclusion: "success" },
-    { name: "checks", status: "completed", conclusion: "success" },
-    { name: "checks-macos", status: "completed", conclusion: "success" },
-    { name: "build", status: "completed", conclusion: "success" },
-    { name: "sign-package", status: "completed", conclusion: "success" },
-    { name: "gpui-invariants", status: "completed", conclusion: "success" },
-    { name: "gpui-smoke", status: "completed", conclusion: "success" },
-    { name: "gpui-update-smoke", status: "in_progress", conclusion: null },
+    ...built, ...signed, ...completed(...platforms("test")),
+    { name: "perf-gate", status: "in_progress", conclusion: null },
     { name: "publish", status: "queued", conclusion: null },
   ];
 
   await tracker.poll();
   assert.equal(channel.messages.length, 1);
   assert.equal(posted.edits.length, 1);
-  assert.equal(posted.embeds[0]?.title, "macOS Release v0.2.51 · In Progress");
+  assert.equal(posted.embeds[0]?.title, "Desktop Release v0.2.51 · In Progress");
   assert.equal(
     posted.embeds[0]?.description,
     [
       "▰▰▰▰▰▰▱▱▱▱ 60%",
       "",
-      "✅ Preflight",
-      "✅ Build & Checks",
-      "✅ Sign & Notarize",
+      "✅ Checks",
+      "✅ Build",
+      "✅ Sign & Package",
       "🔄 Verification",
       "◻️ Publish",
     ].join("\n"),
@@ -271,25 +273,13 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
   assert.equal(posted.edits.length, 1);
 
   clock += 60_000;
-  state.jobs[101] = [
-    { name: "preflight", status: "completed", conclusion: "success" },
-    { name: "checks", status: "completed", conclusion: "success" },
-    { name: "checks-macos", status: "completed", conclusion: "success" },
-    { name: "build", status: "completed", conclusion: "success" },
-    { name: "sign-package", status: "completed", conclusion: "success" },
-    { name: "gpui-invariants", status: "completed", conclusion: "success" },
-    { name: "gpui-smoke", status: "completed", conclusion: "success" },
-    { name: "publish", status: "completed", conclusion: "success" },
-    { name: "gpui-update-smoke", status: "completed", conclusion: "success" },
-    { name: "intel-publish", status: "in_progress", conclusion: null },
-    { name: "iphone / release", status: "in_progress", conclusion: null },
-  ];
+  state.jobs[101] = [...built, ...signed, ...completed(...platforms("test"), "perf-gate", "publish")];
 
   const publishedDelay = await tracker.poll();
   assert.equal(publishedDelay, 60_000);
   assert.equal(channel.messages.length, 1);
   assert.equal(posted.edits.length, 2);
-  assert.equal(posted.embeds[0]?.title, "macOS Release v0.2.51 · Release live");
+  assert.equal(posted.embeds[0]?.title, "Desktop Release v0.2.51 · Release live");
   assert.equal(
     posted.embeds[0]?.description,
     "▰▰▰▰▰▰▰▰▰▰ 100%\n\n✅ Release live\n[Release notes](https://ardia.dev/release-notes)",
@@ -303,7 +293,7 @@ test("macOS release edits one message through queued, stages, 60% bar, and Relea
   };
   await tracker.poll();
   assert.equal(posted.edits.length, 2);
-  assert.equal(posted.embeds[0]?.title, "macOS Release v0.2.51 · Release live");
+  assert.equal(posted.embeds[0]?.title, "Desktop Release v0.2.51 · Release live");
   tracker.stop();
 });
 
@@ -312,10 +302,10 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
   const channel = new FakeChannel();
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
     runs: {
-      "android-release.yml": [
+      "release-mobile.yml": [
         {
           id: 201,
-          display_title: "Prepare Android GitHub APK draft 0.2.51-nightly.2",
+          display_title: "Mobile beta release (android)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T12:00:00Z",
@@ -323,17 +313,15 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
         },
         {
           id: 202,
-          display_title: "Android APK dry run (native)",
+          display_title: "Mobile beta release (android, dry run)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T12:00:00Z",
           updated_at: "2026-12-02T12:01:00Z",
         },
-      ],
-      "ios-release.yml": [
         {
           id: 301,
-          display_title: "Upload iOS TestFlight build",
+          display_title: "Mobile beta release (ios)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T12:00:10Z",
@@ -341,7 +329,7 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
         },
         {
           id: 302,
-          display_title: "Submit iOS App Store release 0.2.51",
+          display_title: "iOS app-store",
           status: "completed",
           conclusion: "success",
           created_at: "2026-12-02T12:00:20Z",
@@ -349,7 +337,7 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
         },
         {
           id: 303,
-          display_title: "iOS release maintenance",
+          display_title: "iOS status",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T12:00:30Z",
@@ -360,12 +348,12 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
     jobs: {
       201: [
         {
-          name: "release",
+          name: "android",
           status: "in_progress",
           conclusion: null,
           steps: [
             { name: "Commit, version and tag (above every published android-v tag)", status: "completed", conclusion: "success" },
-            { name: "The Android SDK parts the build pins", status: "in_progress", conclusion: null },
+            { name: "Join Android SDK install", status: "in_progress", conclusion: null },
             { name: "Build the native release artifact (unsigned)", status: "queued", conclusion: null },
           ],
         },
@@ -376,7 +364,7 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
           status: "in_progress",
           conclusion: null,
           steps: [
-            { name: "The Expo app's dependencies and Pods", status: "in_progress", conclusion: null },
+            { name: "Use the pinned iPhone version", status: "in_progress", conclusion: null },
             { name: "Build number and certificate snapshot", status: "queued", conclusion: null },
           ],
         },
@@ -398,11 +386,11 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
   const tracker = new ReleaseStatusTracker(async () => channel, undefined, fetcher, () => clock);
 
   const activeAnonDelay = await tracker.poll();
-  assert.equal(activeAnonDelay, 375_000);
+  assert.equal(activeAnonDelay, 300_000);
   assert.equal(channel.messages.length, 3);
 
   const androidMsg = channel.messages.find((m) => m.embeds[0]?.title?.startsWith("Android Release"))!;
-  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.51-nightly.2 · In Progress");
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release · In Progress");
   assert.ok(androidMsg.embeds[0]?.description?.includes("✅ Preflight\n🔄 Build\n◻️ Signing"));
 
   const tfMsg = channel.messages.find((m) => m.embeds[0]?.title?.startsWith("iOS TestFlight Release"))!;
@@ -410,19 +398,19 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
   assert.ok(tfMsg.embeds[0]?.description?.includes("🔄 Preflight\n◻️ Build, Sign & Upload\n◻️ Verification"));
 
   const appStoreMsg = channel.messages.find((m) => m.embeds[0]?.title?.startsWith("iOS App Store Release"))!;
-  assert.equal(appStoreMsg.embeds[0]?.title, "iOS App Store Release v0.2.51 · Submitted for review");
+  assert.equal(appStoreMsg.embeds[0]?.title, "iOS App Store Release · Submitted for review");
   assert.equal(appStoreMsg.embeds[0]?.description, "▰▰▰▰▰▰▰▰▰▰ 100%\n\n✅ Submitted for review");
   assert.equal(appStoreMsg.embeds[0]?.description?.includes("release-notes"), false);
 
   clock += 120_000;
-  state.runs["android-release.yml"]![0] = {
-    ...state.runs["android-release.yml"]![0]!,
+  state.runs["release-mobile.yml"]![0] = {
+    ...state.runs["release-mobile.yml"]![0]!,
     status: "completed",
     conclusion: "success",
     updated_at: "2026-12-02T12:02:00Z",
   };
-  state.runs["ios-release.yml"]![0] = {
-    ...state.runs["ios-release.yml"]![0]!,
+  state.runs["release-mobile.yml"]![2] = {
+    ...state.runs["release-mobile.yml"]![2]!,
     status: "completed",
     conclusion: "success",
     updated_at: "2026-12-02T12:02:00Z",
@@ -430,7 +418,7 @@ test("Android and iOS platforms show allowlisted stages and exact terminal label
 
   const idleAnonDelay = await tracker.poll();
   assert.equal(idleAnonDelay, 300_000);
-  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.51-nightly.2 · Draft ready");
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release · Draft ready");
   assert.equal(androidMsg.embeds[0]?.description, "▰▰▰▰▰▰▰▰▰▰ 100%\n\n✅ Draft ready");
   assert.equal(tfMsg.embeds[0]?.title, "iOS TestFlight Release · TestFlight build ready");
   assert.equal(tfMsg.embeds[0]?.description, "▰▰▰▰▰▰▰▰▰▰ 100%\n\n✅ TestFlight build ready");
@@ -445,7 +433,7 @@ test("failure and cancellation show Release paused without details, and reruns e
       "release.yml": [
         {
           id: 401,
-          display_title: "Publish macOS release 0.2.52",
+          display_title: "Release 0.2.52",
           status: "completed",
           conclusion: "failure",
           created_at: "2026-12-02T14:00:00Z",
@@ -453,7 +441,7 @@ test("failure and cancellation show Release paused without details, and reruns e
         },
         {
           id: 402,
-          display_title: "Publish macOS release 0.2.53",
+          display_title: "Release 0.2.53",
           status: "completed",
           conclusion: "cancelled",
           created_at: "2026-12-02T14:00:05Z",
@@ -463,11 +451,11 @@ test("failure and cancellation show Release paused without details, and reruns e
     },
     jobs: {
       401: [
-        { name: "preflight", status: "completed", conclusion: "success" },
-        { name: "sign-package", status: "completed", conclusion: "failure" },
+        { name: "generalized-tests", status: "completed", conclusion: "success" },
+        { name: "macos / sign (arm64)", status: "completed", conclusion: "failure" },
       ],
       402: [
-        { name: "preflight", status: "completed", conclusion: "cancelled" },
+        { name: "generalized-tests", status: "completed", conclusion: "cancelled" },
       ],
     },
   };
@@ -478,12 +466,12 @@ test("failure and cancellation show Release paused without details, and reruns e
   assert.equal(channel.messages.length, 2);
 
   const failedMsg = channel.messages.find((m) => m.embeds[0]?.title?.includes("0.2.52"))!;
-  assert.equal(failedMsg.embeds[0]?.title, "macOS Release v0.2.52 · Release paused");
+  assert.equal(failedMsg.embeds[0]?.title, "Desktop Release v0.2.52 · Release paused");
   assert.equal(failedMsg.embeds[0]?.description, "▰▰▱▱▱▱▱▱▱▱ 20%\n\n⚠️ Release paused");
   assert.equal(failedMsg.embeds[0]?.color, 0xd89424);
 
   const cancelledMsg = channel.messages.find((m) => m.embeds[0]?.title?.includes("0.2.53"))!;
-  assert.equal(cancelledMsg.embeds[0]?.title, "macOS Release v0.2.53 · Release paused");
+  assert.equal(cancelledMsg.embeds[0]?.title, "Desktop Release v0.2.53 · Release paused");
   assert.equal(cancelledMsg.embeds[0]?.description, "▱▱▱▱▱▱▱▱▱▱ 0%\n\n⚠️ Release paused");
 
   clock += 60_000;
@@ -494,17 +482,14 @@ test("failure and cancellation show Release paused without details, and reruns e
     updated_at: "2026-12-02T14:02:00Z",
   };
   state.jobs[401] = [
-    { name: "preflight", status: "completed", conclusion: "success" },
-    { name: "checks", status: "completed", conclusion: "success" },
-    { name: "checks-macos", status: "completed", conclusion: "success" },
-    { name: "build", status: "completed", conclusion: "success" },
-    { name: "sign-package", status: "in_progress", conclusion: null },
+    ...built,
+    { name: "macos / sign (arm64)", status: "in_progress", conclusion: null },
   ];
 
   await tracker.poll();
   assert.equal(channel.messages.length, 2);
   assert.equal(failedMsg.edits.length, 1);
-  assert.equal(failedMsg.embeds[0]?.title, "macOS Release v0.2.52 · In Progress");
+  assert.equal(failedMsg.embeds[0]?.title, "Desktop Release v0.2.52 · In Progress");
   assert.ok(failedMsg.embeds[0]?.description?.includes("▰▰▰▰▱▱▱▱▱▱ 40%"));
   tracker.stop();
 });
@@ -516,13 +501,13 @@ test("restart recovery edits the bot's existing status message instead of duplic
   const channel = new FakeChannel();
 
   channel.seed("other-user-99", {
-    title: "macOS Release v0.2.54 · In Progress",
+    title: "Desktop Release v0.2.54 · In Progress",
     description: "spoofed",
     fields: [{ name: "Started", value: startedField, inline: true }],
   });
   const existing = channel.seed(channel.botId, {
-    title: "macOS Release v0.2.54 · In Progress",
-    description: "▰▰▱▱▱▱▱▱▱▱ 20%\n\n✅ Preflight\n🔄 Build & Checks",
+    title: "Desktop Release v0.2.54 · In Progress",
+    description: "▰▰▱▱▱▱▱▱▱▱ 20%\n\n✅ Checks\n🔄 Build",
     fields: [{ name: "Started", value: startedField, inline: true }],
   });
 
@@ -531,7 +516,7 @@ test("restart recovery edits the bot's existing status message instead of duplic
       "release.yml": [
         {
           id: 501,
-          display_title: "Publish macOS release 0.2.54",
+          display_title: "Release 0.2.54",
           status: "completed",
           conclusion: "success",
           created_at: createdAt,
@@ -549,7 +534,7 @@ test("restart recovery edits the bot's existing status message instead of duplic
 
   assert.equal(channel.messages.length, 2);
   assert.equal(existing.edits.length, 1);
-  assert.equal(existing.embeds[0]?.title, "macOS Release v0.2.54 · Release live");
+  assert.equal(existing.embeds[0]?.title, "Desktop Release v0.2.54 · Release live");
   tracker.stop();
 });
 
@@ -565,7 +550,7 @@ test("ETag 304 caching, rate-limit backoff, and clean timer shutdown", async () 
       "release.yml": [
         {
           id: 601,
-          display_title: "Publish macOS release 0.2.55",
+          display_title: "Release 0.2.55",
           status: "queued",
           conclusion: null,
           created_at: "2026-12-02T16:00:00Z",
@@ -636,7 +621,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
     "ERROR:",
     "@everyone",
     "0.2.50-evil",
-    "gpui-smoke",
+    "macos / test (arm64)",
     "Archive, sign, export",
     "Attach to a draft prerelease",
     "fix secret token leak",
@@ -648,7 +633,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
         {
           id: 987654321,
           event: "workflow_dispatch",
-          display_title: "Publish macOS release 0.2.50-evil @everyone https://github.com/ardia-browser/ardia/actions/runs/987654321 deadbeef",
+          display_title: "Release 0.2.50-evil @everyone https://github.com/ardia-browser/ardia/actions/runs/987654321 deadbeef",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T17:00:00Z",
@@ -662,11 +647,11 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
           head_commit: { message: "fix secret token leak in signing key" },
         },
       ],
-      "android-release.yml": [
+      "release-mobile.yml": [
         {
           id: 987654322,
           event: "workflow_dispatch",
-          display_title: "Prepare Android GitHub APK draft https://github.com/ardia-browser/ardia/actions/runs/987654321",
+          display_title: "Mobile beta release (android)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T17:00:00Z",
@@ -678,7 +663,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
     jobs: {
       987654321: [
         {
-          name: "preflight",
+          name: "generalized-tests",
           status: "completed",
           conclusion: "success",
           runner_name: "blacksmith-12vcpu-macos-27-internal-42",
@@ -695,7 +680,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
           runner_name: "blacksmith-12vcpu-macos-27-internal-42",
         },
         {
-          name: "gpui-smoke",
+          name: "macos / test (arm64)",
           status: "in_progress",
           conclusion: null,
           steps: [
@@ -705,7 +690,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
       ],
       987654322: [
         {
-          name: "release",
+          name: "android",
           status: "in_progress",
           conclusion: null,
           runner_name: "blacksmith-12vcpu-macos-27-internal-42",
@@ -738,7 +723,7 @@ test("zero-leak invariant strips all sensitive GitHub fields, URLs, SHAs, runner
 
   await tracker.poll();
   assert.equal(channel.messages.length, 2);
-  assert.equal(channel.messages.some((m) => m.embeds[0]?.title === "macOS Release · In Progress"), true);
+  assert.equal(channel.messages.some((m) => m.embeds[0]?.title === "Desktop Release · In Progress"), true);
   assert.equal(channel.messages.some((m) => m.embeds[0]?.title === "Android Release · In Progress"), true);
   assertNoLeaks(false);
 
@@ -775,7 +760,7 @@ test("anonymous polling budgets interval across all workflow and job requests an
       "release.yml": [
         {
           id: 701,
-          display_title: "Publish macOS release 0.2.60",
+          display_title: "Release 0.2.60",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T18:00:00Z",
@@ -784,12 +769,12 @@ test("anonymous polling budgets interval across all workflow and job requests an
       ],
     },
     jobs: {
-      701: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      701: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
     },
     overrides: {
       "/repos/ardia-browser/ardia/actions/runs/701/jobs": () =>
         Response.json(
-          { jobs: [{ name: "preflight", status: "in_progress", conclusion: null }] },
+          { jobs: [{ name: "generalized-tests", status: "in_progress", conclusion: null }] },
           { headers: { "X-RateLimit-Remaining": "8", "X-RateLimit-Reset": String(resetSeconds) } },
         ),
     },
@@ -797,8 +782,8 @@ test("anonymous polling budgets interval across all workflow and job requests an
 
   const tracker = new ReleaseStatusTracker(async () => channel, undefined, fetcher, () => clock);
   const delay = await tracker.poll();
-  assert.ok(delay >= 900_000, `expected paced delay >= 900000ms, got ${delay}`);
-  assert.ok((4 * 3_600_000) / delay <= 60, "anonymous request rate must stay within 60/hour");
+  assert.ok(delay >= 675_000, `expected paced delay >= 675000ms, got ${delay}`);
+  assert.ok((3 * 3_600_000) / delay <= 60, "anonymous request rate must stay within 60/hour");
   tracker.stop();
 });
 
@@ -816,7 +801,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
         "release.yml": [
           {
             id: 802,
-            display_title: "Publish macOS release 0.2.61",
+            display_title: "Release 0.2.61",
             status: "queued",
             conclusion: null,
             created_at: createdAt,
@@ -842,7 +827,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
         "release.yml": [
           {
             id: 802,
-            display_title: "Publish macOS release 0.2.61",
+            display_title: "Release 0.2.61",
             status: "completed",
             conclusion: "success",
             created_at: createdAt,
@@ -850,7 +835,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
           },
           {
             id: 801,
-            display_title: "Publish macOS release 0.2.61",
+            display_title: "Release 0.2.61",
             status: "in_progress",
             conclusion: null,
             created_at: createdAt,
@@ -859,7 +844,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
         ],
       },
       jobs: {
-        801: [{ name: "preflight", status: "in_progress", conclusion: null }],
+        801: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
       },
     }).fetcher,
     () => clock,
@@ -868,13 +853,13 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
   restarted.stop();
 
   assert.equal(channel.messages.length, 2);
-  assert.equal(newerMessage.embeds[0]?.title, "macOS Release v0.2.61 · Release live");
+  assert.equal(newerMessage.embeds[0]?.title, "Desktop Release v0.2.61 · Release live");
   assert.equal(newerMessage.edits.length, 1);
 
   const legacyChannel = new FakeChannel();
   const legacyMsg = legacyChannel.seed(legacyChannel.botId, {
-    title: "macOS Release v0.2.62 · In Progress",
-    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Preflight",
+    title: "Desktop Release v0.2.62 · In Progress",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Checks",
     fields: [{ name: "Started", value: startedField, inline: true }],
   });
   const ambiguous = new ReleaseStatusTracker(
@@ -885,7 +870,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
         "release.yml": [
           {
             id: 804,
-            display_title: "Publish macOS release 0.2.62",
+            display_title: "Release 0.2.62",
             status: "in_progress",
             conclusion: null,
             created_at: createdAt,
@@ -893,7 +878,7 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
           },
           {
             id: 803,
-            display_title: "Publish macOS release 0.2.62",
+            display_title: "Release 0.2.62",
             status: "in_progress",
             conclusion: null,
             created_at: createdAt,
@@ -902,8 +887,8 @@ test("restart recovery matches same-second dispatches by opaque run marker and d
         ],
       },
       jobs: {
-        803: [{ name: "preflight", status: "in_progress", conclusion: null }],
-        804: [{ name: "preflight", status: "in_progress", conclusion: null }],
+        803: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+        804: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
       },
     }).fetcher,
     () => clock,
@@ -950,7 +935,7 @@ test("active runs pushed off page 1 keep polling by run ID until terminal", asyn
   const channel = new FakeChannel();
   const activeRun: MockRun = {
     id: 901,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "in_progress",
     conclusion: null,
     created_at: "2026-12-02T21:00:00Z",
@@ -958,7 +943,7 @@ test("active runs pushed off page 1 keep polling by run ID until terminal", asyn
   };
   let byIdRun: MockRun = activeRun;
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
-    runs: { "ios-release.yml": [activeRun] },
+    runs: { "release-mobile.yml": [activeRun] },
     jobs: { 901: [{ name: "release", status: "in_progress", conclusion: null, steps: [] }] },
   };
   const { fetcher } = makeGitHubMock({
@@ -975,9 +960,9 @@ test("active runs pushed off page 1 keep polling by run ID until terminal", asyn
   assert.equal(channel.messages[0]?.embeds[0]?.title, "iOS TestFlight Release · In Progress");
 
   clock += 60_000;
-  state.runs["ios-release.yml"] = Array.from({ length: 30 }, (_, index) => ({
+  state.runs["release-mobile.yml"] = Array.from({ length: 30 }, (_, index) => ({
     id: 1000 + index,
-    display_title: "iOS release maintenance",
+    display_title: "iOS status",
     status: "completed",
     conclusion: "success",
     created_at: "2026-12-02T21:01:00Z",
@@ -1001,10 +986,10 @@ test("completed success run renders terminal status even when jobs API returns 5
   const channel = new FakeChannel();
   const { fetcher, calls } = makeGitHubMock({
     runs: {
-      "android-release.yml": [
+      "release-mobile.yml": [
         {
           id: 951,
-          display_title: "Prepare Android GitHub APK draft 0.2.70",
+          display_title: "Mobile beta release (android)",
           status: "completed",
           conclusion: "success",
           created_at: "2026-12-02T21:55:00Z",
@@ -1021,7 +1006,7 @@ test("completed success run renders terminal status even when jobs API returns 5
   const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
   await tracker.poll();
   assert.equal(channel.messages.length, 1);
-  assert.equal(channel.messages[0]?.embeds[0]?.title, "Android Release v0.2.70 · Draft ready");
+  assert.equal(channel.messages[0]?.embeds[0]?.title, "Android Release · Draft ready");
   assert.equal(channel.messages[0]?.embeds[0]?.description, "▰▰▰▰▰▰▰▰▰▰ 100%\n\n✅ Draft ready");
   assert.equal(calls.some((call) => call.url.includes("/runs/951/jobs")), false);
   tracker.stop();
@@ -1032,7 +1017,7 @@ test("nonce deduplication returning an older embed reconciles immediately", asyn
   const staleRecord: FakeMessageRecord = {
     id: "msg-dedup",
     authorId: "bot-user-1",
-    embeds: [{ title: "Android Release v0.2.71 · Queued", description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n◻️ Preflight" }],
+    embeds: [{ title: "Android Release · Queued", description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n◻️ Preflight" }],
     edits: [],
   };
   const dedupChannel: ReleaseChannel = {
@@ -1053,10 +1038,10 @@ test("nonce deduplication returning an older embed reconciles immediately", asyn
 
   const { fetcher } = makeGitHubMock({
     runs: {
-      "android-release.yml": [
+      "release-mobile.yml": [
         {
           id: 961,
-          display_title: "Prepare Android GitHub APK draft 0.2.71",
+          display_title: "Mobile beta release (android)",
           status: "in_progress",
           conclusion: null,
           created_at: "2026-12-02T23:00:00Z",
@@ -1065,14 +1050,14 @@ test("nonce deduplication returning an older embed reconciles immediately", asyn
       ],
     },
     jobs: {
-      961: [{ name: "release", status: "in_progress", conclusion: null, steps: [] }],
+      961: [{ name: "android", status: "in_progress", conclusion: null, steps: [] }],
     },
   });
 
   const tracker = new ReleaseStatusTracker(async () => dedupChannel, "tok", fetcher, () => clock);
   await tracker.poll();
   assert.equal(staleRecord.edits.length, 1);
-  assert.equal(staleRecord.embeds[0]?.title, "Android Release v0.2.71 · In Progress");
+  assert.equal(staleRecord.embeds[0]?.title, "Android Release · In Progress");
   tracker.stop();
 });
 
@@ -1091,7 +1076,7 @@ test("createReleaseStatusTracker paginates beyond 25 messages during restart rec
     author: { id: "bot-1" },
     embeds: [
       {
-        title: "macOS Release v0.2.72 · In Progress",
+        title: "Desktop Release v0.2.72 · In Progress",
         description: "▰▰▱▱▱▱▱▱▱▱ 20%\n\n✅ Preflight",
         fields: [{ name: "Started", value: `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`, inline: true }],
       },
@@ -1132,7 +1117,7 @@ test("createReleaseStatusTracker paginates beyond 25 messages during restart rec
       "release.yml": [
         {
           id: 971,
-          display_title: "Publish macOS release 0.2.72",
+          display_title: "Release 0.2.72",
           status: "completed",
           conclusion: "success",
           created_at: createdAt,
@@ -1160,7 +1145,7 @@ test("createReleaseStatusTracker paginates beyond 25 messages during restart rec
   assert.equal(fetchCalls[0]?.limit, 100);
   assert.equal(fetchCalls[1]?.before, "noise-1");
   assert.equal(targetEdits.length, 1);
-  assert.equal(targetEdits[0]?.title, "macOS Release v0.2.72 · Release live");
+  assert.equal(targetEdits[0]?.title, "Desktop Release v0.2.72 · Release live");
 });
 
 test("restart recovery finds an active run by its start second however far back it sits, and retries a failed lookup", async () => {
@@ -1173,10 +1158,10 @@ test("restart recovery finds an active run by its start second however far back 
     "tok",
     makeGitHubMock({
       runs: {
-        "ios-release.yml": [
+        "release-mobile.yml": [
           {
             id: 980,
-            display_title: "Upload iOS TestFlight build",
+            display_title: "Mobile beta release (ios)",
             status: "in_progress",
             conclusion: null,
             created_at: createdAt,
@@ -1206,11 +1191,11 @@ test("restart recovery finds an active run by its start second however far back 
   }));
   const { fetcher } = makeGitHubMock({
     runs: {
-      "ios-release.yml": [
+      "release-mobile.yml": [
         ...newerDispatches,
         {
           id: 980,
-          display_title: "Upload iOS TestFlight build",
+          display_title: "Mobile beta release (ios)",
           status: "completed",
           conclusion: "success",
           created_at: createdAt,
@@ -1249,7 +1234,7 @@ test("restart recovery resumes a paused release whose run was retried off page 1
   const channel = new FakeChannel();
   const failed: MockRun = {
     id: 975,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "completed",
     conclusion: "failure",
     created_at: createdAt,
@@ -1260,7 +1245,7 @@ test("restart recovery resumes a paused release whose run was retried off page 1
     async () => channel,
     "tok",
     makeGitHubMock({
-      runs: { "ios-release.yml": [failed] },
+      runs: { "release-mobile.yml": [failed] },
       jobs: { 975: [{ name: "release", status: "completed", conclusion: "failure", run_attempt: 1, steps: [] }] },
     }).fetcher,
     () => Date.parse("2026-12-02T22:05:00Z"),
@@ -1283,7 +1268,7 @@ test("restart recovery resumes a paused release whose run was retried off page 1
     "tok",
     makeGitHubMock({
       runs: {
-        "ios-release.yml": [
+        "release-mobile.yml": [
           ...newerDispatches,
           { ...failed, status: "in_progress", conclusion: null, run_attempt: 2, updated_at: "2026-12-03T00:25:00Z" },
         ],
@@ -1304,7 +1289,7 @@ test("a paused release pushed off page 1 resumes when its run is retried in the 
   const channel = new FakeChannel();
   const failed: MockRun = {
     id: 940,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "completed",
     conclusion: "failure",
     created_at: "2026-12-04T09:50:00Z",
@@ -1312,7 +1297,7 @@ test("a paused release pushed off page 1 resumes when its run is retried in the 
     run_attempt: 1,
   };
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
-    runs: { "ios-release.yml": [failed] },
+    runs: { "release-mobile.yml": [failed] },
     jobs: { 940: [{ name: "release", status: "completed", conclusion: "failure", run_attempt: 1, steps: [] }] },
   };
   const { fetcher, calls } = makeGitHubMock(state);
@@ -1330,12 +1315,12 @@ test("a paused release pushed off page 1 resumes when its run is retried in the 
     created_at: new Date(Date.parse("2026-12-04T10:00:59Z") - index * 1_000).toISOString(),
     updated_at: "2026-12-04T10:01:00Z",
   }));
-  state.runs["ios-release.yml"] = [...newer, failed];
+  state.runs["release-mobile.yml"] = [...newer, failed];
   await tracker.poll();
   assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · Release paused");
 
   clock += 60_000;
-  state.runs["ios-release.yml"] = [
+  state.runs["release-mobile.yml"] = [
     ...newer,
     { ...failed, status: "in_progress", conclusion: null, run_attempt: 2, updated_at: "2026-12-04T10:02:00Z" },
   ];
@@ -1344,7 +1329,7 @@ test("a paused release pushed off page 1 resumes when its run is retried in the 
   assert.equal(message.embeds[0]?.title, "iOS TestFlight Release · In Progress");
 
   clock += 60_000;
-  state.runs["ios-release.yml"] = [
+  state.runs["release-mobile.yml"] = [
     ...newer,
     { ...failed, status: "completed", conclusion: "success", run_attempt: 2, updated_at: "2026-12-04T10:03:00Z" },
   ];
@@ -1360,21 +1345,21 @@ test("a paused release outside the retry window is not watched for retries", asy
   const channel = new FakeChannel();
   const failed: MockRun = {
     id: 941,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "completed",
     conclusion: "failure",
     created_at: "2026-12-04T10:55:00Z",
     updated_at: "2026-12-04T11:00:30Z",
   };
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
-    runs: { "ios-release.yml": [failed] },
+    runs: { "release-mobile.yml": [failed] },
     jobs: { 941: [{ name: "release", status: "completed", conclusion: "failure", steps: [] }] },
   };
   const { fetcher, calls } = makeGitHubMock(state);
   const tracker = new ReleaseStatusTracker(async () => channel, "tok", fetcher, () => clock);
   await tracker.poll();
   clock += 31 * 24 * 60 * 60 * 1_000;
-  state.runs["ios-release.yml"] = Array.from({ length: 30 }, (_, index) => ({
+  state.runs["release-mobile.yml"] = Array.from({ length: 30 }, (_, index) => ({
     id: 7000 + index,
     display_title: "Dry run iOS build",
     status: "completed",
@@ -1394,13 +1379,13 @@ test("a legacy embed is claimed only when its whole start second holds one match
   const createdAt = "2026-12-03T00:35:00Z";
   const startedField = `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`;
   const legacyEmbed = {
-    title: "macOS Release v0.2.80 · In Progress",
-    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Preflight",
+    title: "Desktop Release v0.2.80 · In Progress",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Checks",
     fields: [{ name: "Started", value: startedField, inline: true }],
   };
   const newer = Array.from({ length: 29 }, (_, index) => ({
     id: 4000 + index,
-    display_title: "macOS release maintenance",
+    display_title: "SignPath Windows main (test-signing)",
     status: "completed",
     conclusion: "success",
     created_at: new Date(Date.parse("2026-12-03T00:39:00Z") - index * 1_000).toISOString(),
@@ -1408,15 +1393,15 @@ test("a legacy embed is claimed only when its whole start second holds one match
   }));
   const runAt = (id: number): MockRun => ({
     id,
-    display_title: "Publish macOS release 0.2.80",
+    display_title: "Release 0.2.80",
     status: "in_progress",
     conclusion: null,
     created_at: createdAt,
     updated_at: "2026-12-03T00:36:00Z",
   });
   const jobs = {
-    4101: [{ name: "preflight", status: "in_progress", conclusion: null }],
-    4102: [{ name: "preflight", status: "in_progress", conclusion: null }],
+    4101: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+    4102: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
   };
 
   const splitChannel = new FakeChannel();
@@ -1452,7 +1437,7 @@ test("an off-page run whose Discord message was deleted gets a replacement messa
   const channel = new FakeChannel();
   const run: MockRun = {
     id: 960,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "in_progress",
     conclusion: null,
     created_at: createdAt,
@@ -1462,7 +1447,7 @@ test("an off-page run whose Discord message was deleted gets a replacement messa
     async () => channel,
     "tok",
     makeGitHubMock({
-      runs: { "ios-release.yml": [run] },
+      runs: { "release-mobile.yml": [run] },
       jobs: { 960: [{ name: "release", status: "in_progress", conclusion: null, steps: [] }] },
     }).fetcher,
     () => clock,
@@ -1504,7 +1489,7 @@ test("an off-page run whose Discord message was deleted gets a replacement messa
     async () => deletingChannel,
     "tok",
     makeGitHubMock({
-      runs: { "ios-release.yml": [...newerDispatches, { ...run, updated_at: "2026-12-03T00:49:00Z" }] },
+      runs: { "release-mobile.yml": [...newerDispatches, { ...run, updated_at: "2026-12-03T00:49:00Z" }] },
       jobs: {
         960: [{
           name: "release",
@@ -1531,7 +1516,7 @@ test("a failed release keeps its last measured progress when jobs are unavailabl
   const channel = new FakeChannel();
   const android: MockRun = {
     id: 950,
-    display_title: "Prepare Android GitHub APK draft 0.2.81",
+    display_title: "Mobile beta release (android)",
     status: "in_progress",
     conclusion: null,
     created_at: "2026-12-03T01:20:00Z",
@@ -1539,10 +1524,10 @@ test("a failed release keeps its last measured progress when jobs are unavailabl
     run_attempt: 1,
   };
   const state: { runs: Record<string, MockRun[]>; jobs: Record<number, MockJob[]> } = {
-    runs: { "android-release.yml": [android] },
+    runs: { "release-mobile.yml": [android] },
     jobs: {
       950: [{
-        name: "release",
+        name: "android",
         status: "in_progress",
         conclusion: null,
         run_attempt: 1,
@@ -1571,10 +1556,10 @@ test("a failed release keeps its last measured progress when jobs are unavailabl
 
   clock += 60_000;
   jobsDown = true;
-  state.runs["android-release.yml"] = [{ ...android, status: "completed", conclusion: "failure", updated_at: "2026-12-03T01:31:00Z" }];
-  state.runs["ios-release.yml"] = [{
+  state.runs["release-mobile.yml"] = [{ ...android, status: "completed", conclusion: "failure", updated_at: "2026-12-03T01:31:00Z" }];
+  state.runs["release-mobile.yml"] = [...state.runs["release-mobile.yml"]!, {
     id: 951,
-    display_title: "Upload iOS TestFlight build",
+    display_title: "Mobile beta release (ios)",
     status: "completed",
     conclusion: "failure",
     created_at: "2026-12-03T01:29:00Z",
@@ -1584,7 +1569,7 @@ test("a failed release keeps its last measured progress when jobs are unavailabl
   await tracker.poll();
   tracker.stop();
 
-  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.81 · Release paused");
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release · Release paused");
   assert.match(androidMsg.embeds[0]?.description ?? "", /^▰{8}▱{2} 80%/);
   const iosMsg = channel.messages.find((msg) => msg.embeds[0]?.title?.startsWith("iOS TestFlight Release"));
   assert.equal(iosMsg?.embeds[0]?.title, "iOS TestFlight Release · Release paused");
@@ -1598,8 +1583,8 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
   const startedField = `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`;
   const channel = new FakeChannel();
   const legacyMsg = channel.seed(channel.botId, {
-    title: "macOS Release v0.2.73 · In Progress",
-    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Preflight",
+    title: "Desktop Release v0.2.73 · In Progress",
+    description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n🔄 Checks",
     fields: [{ name: "Started", value: startedField, inline: true }],
   });
 
@@ -1609,7 +1594,7 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
       "release.yml": [
         {
           id: 982,
-          display_title: "Publish macOS release 0.2.73",
+          display_title: "Release 0.2.73",
           status: "in_progress",
           conclusion: null,
           created_at: createdAt,
@@ -1617,7 +1602,7 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
         },
         {
           id: 981,
-          display_title: "Publish macOS release 0.2.73",
+          display_title: "Release 0.2.73",
           status: "in_progress",
           conclusion: null,
           created_at: createdAt,
@@ -1626,8 +1611,8 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
       ],
     },
     jobs: {
-      981: [{ name: "preflight", status: "in_progress", conclusion: null }],
-      982: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      981: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+      982: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
     },
     overrides: {
       "/repos/ardia-browser/ardia/actions/runs/982/jobs": () => {
@@ -1635,7 +1620,7 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
           runBFails = false;
           return new Response("unavailable", { status: 503 });
         }
-        return Response.json({ jobs: [{ name: "preflight", status: "in_progress", conclusion: null }] });
+        return Response.json({ jobs: [{ name: "generalized-tests", status: "in_progress", conclusion: null }] });
       },
     },
   });
@@ -1649,16 +1634,16 @@ test("ambiguous legacy embed stays unclaimed after one same-second run becomes t
   assert.equal(channel.messages.length, 3);
 });
 
-test("failed Android and iOS runs render Release paused when jobs return 503 and refine on retry", async () => {
+test("failed Android and desktop runs render Release paused when jobs return 503 and refine on retry", async () => {
   const clock = Date.parse("2026-12-03T02:00:00Z");
   const channel = new FakeChannel();
   let failJobs = true;
   const { fetcher } = makeGitHubMock({
     runs: {
-      "android-release.yml": [
+      "release-mobile.yml": [
         {
           id: 985,
-          display_title: "Prepare Android GitHub APK draft 0.2.74",
+          display_title: "Mobile beta release (android)",
           status: "completed",
           conclusion: "failure",
           created_at: "2026-12-03T01:55:00Z",
@@ -1668,7 +1653,7 @@ test("failed Android and iOS runs render Release paused when jobs return 503 and
       "release.yml": [
         {
           id: 986,
-          display_title: "Publish macOS release 0.2.74",
+          display_title: "Release 0.2.74",
           status: "completed",
           conclusion: "failure",
           created_at: "2026-12-03T01:55:00Z",
@@ -1683,7 +1668,7 @@ test("failed Android and iOS runs render Release paused when jobs return 503 and
         return Response.json({
           jobs: [
             {
-              name: "release",
+              name: "android",
               status: "completed",
               conclusion: "failure",
               steps: [
@@ -1707,7 +1692,7 @@ test("failed Android and iOS runs render Release paused when jobs return 503 and
   await tracker.poll();
   assert.equal(channel.messages.length, 1);
   const androidMsg = channel.messages[0]!;
-  assert.equal(androidMsg.embeds[0]?.title, "Android Release v0.2.74 · Release paused");
+  assert.equal(androidMsg.embeds[0]?.title, "Android Release · Release paused");
   assert.match(androidMsg.embeds[0]?.description ?? "", /^Progress unavailable$/m);
 
   failJobs = false;
@@ -1717,7 +1702,7 @@ test("failed Android and iOS runs render Release paused when jobs return 503 and
   assert.equal(channel.messages.length, 2);
   assert.match(androidMsg.embeds[0]?.description ?? "", /^▰{4}▱{6} 40%/);
   const macMsg = channel.messages.find((msg) => msg !== androidMsg);
-  assert.equal(macMsg?.embeds[0]?.title, "macOS Release v0.2.74 · Release live");
+  assert.equal(macMsg?.embeds[0]?.title, "Desktop Release v0.2.74 · Release live");
 });
 
 test("all workflow lists are fetched before job details consume remaining anonymous quota", async () => {
@@ -1728,20 +1713,20 @@ test("all workflow lists are fetched before job details consume remaining anonym
   const { fetcher } = makeGitHubMock({
     runs: {
       "release.yml": [
-        { id: 991, display_title: "Publish macOS release 0.2.75", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
-        { id: 992, display_title: "Publish macOS release 0.2.76", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:56:00Z", updated_at: "2026-12-03T03:00:00Z" },
-        { id: 993, display_title: "Publish macOS release 0.2.77", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:57:00Z", updated_at: "2026-12-03T03:00:00Z" },
-        { id: 994, display_title: "Publish macOS release 0.2.78", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:58:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 991, display_title: "Release 0.2.75", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 992, display_title: "Release 0.2.76", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:56:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 993, display_title: "Release 0.2.77", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:57:00Z", updated_at: "2026-12-03T03:00:00Z" },
+        { id: 994, display_title: "Release 0.2.78", status: "in_progress", conclusion: null, created_at: "2026-12-03T02:58:00Z", updated_at: "2026-12-03T03:00:00Z" },
       ],
-      "android-release.yml": [
-        { id: 995, display_title: "Prepare Android GitHub APK draft 0.2.75", status: "completed", conclusion: "success", created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
+      "release-mobile.yml": [
+        { id: 995, display_title: "Mobile beta release (android)", status: "completed", conclusion: "success", created_at: "2026-12-03T02:55:00Z", updated_at: "2026-12-03T03:00:00Z" },
       ],
     },
     jobs: {
-      991: [{ name: "preflight", status: "in_progress", conclusion: null }],
-      992: [{ name: "preflight", status: "in_progress", conclusion: null }],
-      993: [{ name: "preflight", status: "in_progress", conclusion: null }],
-      994: [{ name: "preflight", status: "in_progress", conclusion: null }],
+      991: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+      992: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+      993: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
+      994: [{ name: "generalized-tests", status: "in_progress", conclusion: null }],
     },
   });
 
@@ -1759,8 +1744,8 @@ test("all workflow lists are fetched before job details consume remaining anonym
   tracker.stop();
 
   assert.ok(
-    channel.messages.some((msg) => msg.embeds[0]?.title === "Android Release v0.2.75 · Draft ready"),
-    "Android workflow list must still be polled before macOS job reads exhaust quota",
+    channel.messages.some((msg) => msg.embeds[0]?.title === "Android Release · Draft ready"),
+    "Mobile workflow list must still be polled before desktop job reads exhaust quota",
   );
 });
 
@@ -1768,7 +1753,7 @@ test("stop during nonce-deduplicated send skips reconciliation edit, and edit fa
   const clock = Date.parse("2026-12-03T04:00:00Z");
   const createdAt = "2026-12-03T03:55:00Z";
   const staleEmbed: APIEmbed = {
-    title: "macOS Release v0.2.79 · Queued",
+    title: "Desktop Release v0.2.79 · Queued",
     description: "▱▱▱▱▱▱▱▱▱▱ 0%\n\n◻️ Preflight",
     fields: [{ name: "Started", value: `<t:${Math.floor(Date.parse(createdAt) / 1000)}:R>`, inline: true }],
   };
@@ -1803,7 +1788,7 @@ test("stop during nonce-deduplicated send skips reconciliation edit, and edit fa
       "release.yml": [
         {
           id: 997,
-          display_title: "Publish macOS release 0.2.79",
+          display_title: "Release 0.2.79",
           status: "completed",
           conclusion: "success",
           created_at: createdAt,
@@ -1842,7 +1827,7 @@ test("stop during nonce-deduplicated send skips reconciliation edit, and edit fa
       "release.yml": [
         {
           id: 998,
-          display_title: "Publish macOS release 0.2.79",
+          display_title: "Release 0.2.79",
           status: "completed",
           conclusion: "success",
           created_at: createdAt,
@@ -1859,5 +1844,5 @@ test("stop during nonce-deduplicated send skips reconciliation edit, and edit fa
   await retryTracker.poll();
   retryTracker.stop();
   assert.equal(editAttempts, 2);
-  assert.equal(reconciledEmbed?.title, "macOS Release v0.2.79 · Release live");
+  assert.equal(reconciledEmbed?.title, "Desktop Release v0.2.79 · Release live");
 });

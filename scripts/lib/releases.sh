@@ -3,7 +3,7 @@ REPO_URL="https://github.com/$REPO"
 LATEST_DOWNLOAD_URL="$REPO_URL/releases/latest/download"
 NIGHTLY_DMG_URL="$REPO_URL/releases/download/nightly/Ardia-Nightly.dmg"
 RELEASE_NOTES_URL="https://ardia.dev/release-notes"
-APPCAST_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.claude/skills/release/scripts/appcast.py"
+APPCAST_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/release/appcast.py"
 
 channel_of() {
   if [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+$ ]]; then
@@ -65,7 +65,7 @@ mac_rust_target() {
   esac
 }
 mac_engine_cpu() { case "$(mac_arch "${1:-}")" in x86_64) echo x64 ;; *) echo arm64 ;; esac; }
-mac_engine_table() { case "$(mac_arch "${1:-}")" in x86_64) echo "prebuilt-engines-mac-x64.tsv" ;; *) echo "prebuilt-engines.tsv" ;; esac; }
+mac_engine_table() { case "$(mac_arch "${1:-}")" in x86_64) echo "macos-x64.tsv" ;; *) echo "macos-arm64.tsv" ;; esac; }
 mac_engine_asset() { echo "ArdiaCore-${1:0:12}$(engine_cpu_suffix "$(mac_engine_cpu "${2:-}")")${3:-}.tar.xz"; }
 
 extract_mac_engine() {

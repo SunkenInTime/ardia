@@ -1,0 +1,25 @@
+[package]
+name = "theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+
+[features]
+test-hooks = []
+
+[dev-dependencies]
+proptest = "1"
+usvg = { version = "0.50", default-features = false }
+resvg = { version = "0.50", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+
+[lints]
+workspace = true

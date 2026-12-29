@@ -4,7 +4,7 @@ severity: error
 message: "hardcoding glass = true leaks Liquid Glass when the user disabled it"
 note: "Pass p.glass or look.glass into glass_panel() and popover() so Glass OFF and Reduce Transparency are always respected."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

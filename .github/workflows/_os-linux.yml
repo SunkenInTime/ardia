@@ -1,0 +1,250 @@
+name: Linux
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      version:
+        type: string
+        default: ''
+      arm64:
+        type: boolean
+        default: false
+      engine_floor:
+        type: string
+        default: ''
+    secrets:
+      LINUX_UPDATE_ED_PRIVATE_KEY:
+        required: false
+      LINUX_RPM_GPG_PRIVATE_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  RELEASE_ENGINE_FLOOR: ${{ inputs.engine_floor }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+    env:
+      CPU: ${{ matrix.cpu }}
+    runs-on: ${{ matrix.cpu == 'arm64' && 'blacksmith-16vcpu-ubuntu-2404-arm' || 'blacksmith-16vcpu-ubuntu-2404' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/linux-dev-packages.sh "$RUNNER_TEMP/apt"
+      - uses: ./.github/actions/rust-env
+        id: rust
+        with:
+          cache_prefix: workspace-${{ runner.os }}-${{ runner.arch }}-package
+          lock_hash: ${{ hashFiles('Cargo.lock') }}
+          components: clippy rustfmt
+      - name: Build the app and static update verifier
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |-
+          mkdir bins
+          args=()
+          if [[ "$MODE" = ci ]]; then
+            args+=(--native)
+            version="${VERSION:-$(sed -n 's/^ARDIA_VERSION=//p' version.env)}"
+            export ARDIA_RELEASE_VERSION="$version"
+          else
+            export ARDIA_RELEASE_VERSION="$VERSION"
+          fi
+          lib=$(scripts/ci/desktop.sh linux-build app-lib --cpu "$CPU" "${args[@]+"${args[@]}"}")
+          cp "$lib" "$lib.debug" bins/
+          cp "$(scripts/build/linux/update-verify.sh --cpu "$CPU")" bins/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-linux-${{ matrix.cpu }}
+          path: bins
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - uses: ./.github/actions/rust-cache-save
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          key_prefix: ${{ steps.rust.outputs.key_prefix }}
+          lock: ${{ steps.rust.outputs.lock }}
+          save: ${{ steps.rust.outputs.save }}
+          main_scope: ${{ steps.rust.outputs.main_scope }}
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+    env:
+      CPU: ${{ matrix.cpu }}
+    needs: build
+    if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/linux-setup
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-linux-${{ matrix.cpu }}
+          path: bins
+      - id: ubo
+        uses: ./.github/actions/ubo
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+      - id: engine
+        env:
+          ENGINE_ARCH: ${{ matrix.cpu == 'arm64' && 'linux-arm64' || 'linux-x86_64' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(engine/scripts/fetch-engine.sh --arch "$ENGINE_ARCH")
+          [ -n "$dir" ]
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/ubo-seed
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+          chrome: ${{ steps.engine.outputs.dir }}/chrome
+          save: ${{ matrix.cpu == 'x64' && steps.ubo.outputs.cache_hit != 'true' }}
+      - name: Package deb, rpm, Flatpak, AppImage and archive
+        env:
+          ENGINE: ${{ steps.engine.outputs.dir }}
+          UBO: ${{ steps.ubo.outputs.ext_dir }}
+        run: |-
+          scripts/build/linux/apt-install.sh rpm createrepo-c gnupg flatpak flatpak-builder ostree elfutils shared-mime-info hicolor-icon-theme gtk-update-icon-cache squashfs-tools zsync xvfb xauth
+          node scripts/build/ubo/seed.mjs --check --blocker "$UBO"
+          chmod +x bins/ardia-update-verify
+          scripts/build/linux/release.sh "$VERSION" --cpu "$CPU" --engine "$ENGINE" --ubo-dir "$UBO" --app-lib "$PWD/bins/libardia_app_host.so" --update-verify "$PWD/bins/ardia-update-verify" --out "$RUNNER_TEMP/linux" --skip-smoke
+          for ext in deb rpm flatpak AppImage tar.xz; do test -s "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-$CPU.$ext"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-linux-packages-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/linux
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  sign:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+    env:
+      CPU: ${{ matrix.cpu }}
+    needs: package
+    if: inputs.mode == 'release' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'mantrakp04' && github.triggering_actor == 'mantrakp04'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-linux-packages-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/linux
+      - name: Sign RPM repository and update manifest
+        env:
+          RPM_KEY: ${{ secrets.LINUX_RPM_GPG_PRIVATE_KEY }}
+          UPDATE_KEY: ${{ secrets.LINUX_UPDATE_ED_PRIVATE_KEY }}
+        run: |-
+          scripts/build/linux/apt-install.sh rpm createrepo-c gnupg
+          umask 077
+          key="$RUNNER_TEMP/signing.asc"
+          trap 'rm -f "$key"' EXIT
+          printf "%s" "$RPM_KEY" > "$key"
+          packaging/linux/rpm/sign-release.sh --dir "$RUNNER_TEMP/linux" --cpu "$CPU" --key "$key"
+          printf "%s" "$UPDATE_KEY" > "$key"
+          node scripts/build/linux/sign-update.mjs --dir "$RUNNER_TEMP/linux" --version "$VERSION" --cpu "$CPU" --key "$key"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ matrix.cpu }}
+          path: ${{ runner.temp }}/linux
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        cpu: ${{ fromJSON((inputs.mode == 'release' || inputs.arm64) && '["x64", "arm64"]' || '["x64"]') }}
+    env:
+      CPU: ${{ matrix.cpu }}
+    needs:
+      - build
+      - sign
+    if: '!cancelled() && needs.build.result == ''success'' && (inputs.mode == ''ci'' || needs.sign.result == ''success'')'
+    runs-on: ${{ matrix.cpu == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: ./.github/actions/linux-setup
+      - if: inputs.mode == 'ci'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-linux-${{ matrix.cpu }}
+          path: bins
+      - name: Linux scripts and engine fixtures
+        if: inputs.mode == 'ci'
+        run: |-
+          readelf -h bins/libardia_app_host.so
+          chmod +x bins/ardia-update-verify
+          node --test "scripts/build/linux/*.test.mjs"
+          python3 -m unittest discover -s scripts/build/linux -p "test_*.py"
+      - name: Run Linux engine fixtures
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        run: engine/scripts/linux-fixtures.sh --logs "$RUNNER_TEMP/fixtures" --jobs 2
+      - id: ubo
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        uses: ./.github/actions/ubo
+        with:
+          out_dir: ${{ runner.temp }}/ubo
+      - name: Verify Linux launch work
+        if: inputs.mode == 'ci' && matrix.cpu == 'x64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_MODE: 'false'
+          UBO: ${{ steps.ubo.outputs.ext_dir }}
+        run: |-
+          scripts/build/linux/apt-install.sh strace gcc xvfb xauth x11-utils libxtst6 libxcb-xinput0 libxcb-xkb1 libxkbcommon-x11-0 libgtk-3-0t64 libsecret-1-0 libasound2t64 libgbm1 libvulkan1 mesa-vulkan-drivers bubblewrap
+          engine=$(scripts/build/linux/fetch-engine.sh --cpu "$CPU" --nearest --deepen)
+          test -n "$engine"
+          version=$(sed -n 's/^ARDIA_VERSION=//p' version.env)
+          python3 scripts/build/linux/package.py --out "$engine" --cpu "$CPU" --version "$version" --app-lib bins/libardia_app_host.so --allow-host-glibc --update-verify bins/ardia-update-verify --content-blocker "$UBO" --stage-only "$RUNNER_TEMP/ardia"
+          scripts/ci/desktop.sh linux-smoke --app "$RUNNER_TEMP/ardia" --out "$RUNNER_TEMP/smoke" --require-ubo
+      - if: inputs.mode == 'release'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-${{ matrix.cpu }}
+          path: linux
+      - name: Verify packages, install and smoke test
+        env:
+          RELEASE_MODE: 'true'
+        if: inputs.mode == 'release'
+        run: |-
+          scripts/build/linux/release-assets.sh "$PWD/linux" "$VERSION" --cpu "$CPU"
+          base="$PWD/linux/Ardia-$VERSION-linux-$CPU"
+          scripts/build/linux/deb-install-test.sh "$base.deb"
+          scripts/build/linux/rpm-install-test.sh --cpu "$CPU" "$base.rpm"
+          scripts/build/linux/flatpak-install-test.sh --cpu "$CPU" "$base.flatpak"
+          scripts/ci/desktop.sh linux-smoke --package "$base.AppImage" --out "$RUNNER_TEMP/smoke" --expected-version "$VERSION" --require-ubo

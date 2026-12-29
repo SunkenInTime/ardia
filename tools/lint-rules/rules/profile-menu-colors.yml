@@ -3,8 +3,8 @@ language: rust
 severity: error
 message: "Build profile menus with profile_menu_rows or profile_popup so profile accents appear beside each name."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-app/src/menu_bridge/**
+  - crates/ui/src/**
+  - crates/app/src/menu_bridge/**
 rule:
   all:
     - any:
@@ -29,7 +29,7 @@ rule:
             - kind: call_expression
               has:
                 field: function
-                regex: '(^|::)((PopUpChoice|Choice|MenuRow|MenuItem)::(new|raw)|raw_choice_popup|choice_popup|popup|popup_sized)$'
+                regex: '(^|::)((PopUpChoice|Choice|MenuRow|MenuItem)::(new|raw)|raw_choice_popup|choice_popup|popup|popup_sized)$|^<(\w*::)*(PopUpChoice|Choice|MenuRow|MenuItem)>::(new|raw)$'
             - kind: struct_expression
               has:
                 field: name

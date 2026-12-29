@@ -8,18 +8,46 @@ files:
 ignores:
   - third_party/**
 rule:
-  kind: use_as_clause
   any:
-    - has:
-        field: path
+    - kind: type_item
+      has:
+        field: type
+        kind: scoped_type_identifier
         regex: '(^|::)process::Command$'
-    - all:
+    - kind: type_item
+      has:
+        field: type
+        regex: '^Command$'
+      inside:
+        kind: source_file
+        stopBy: end
+        has:
+          stopBy: end
+          any:
+            - kind: use_declaration
+              regex: '\bprocess::Command\b'
+            - kind: scoped_use_list
+              all:
+                - has:
+                    field: path
+                    regex: '(^|::)process$'
+                - has:
+                    field: list
+                    has:
+                      kind: identifier
+                      regex: '^Command$'
+    - kind: use_as_clause
+      any:
         - has:
             field: path
-            regex: '^Command$'
-        - inside:
-            kind: scoped_use_list
-            stopBy: end
-            has:
-              field: path
-              regex: '(^|::)process$'
+            regex: '(^|::)process::Command$'
+        - all:
+            - has:
+                field: path
+                regex: '^Command$'
+            - inside:
+                kind: scoped_use_list
+                stopBy: end
+                has:
+                  field: path
+                  regex: '(^|::)process$'

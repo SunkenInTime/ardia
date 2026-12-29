@@ -63,6 +63,6 @@ test("no script runs a Sparkle tool that can reach the login keychain", () => {
     if (/\/generate_appcast("\s|\s+-)/.test(line) && !/--ed-key-file\s|(^|\s)-f\s/.test(line)) problems.push(`${at} runs generate_appcast without --ed-key-file: ${line.trim()}`);
   }
   assert.deepEqual(problems, []);
-  const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
+  const release = readFileSync(join(root, "scripts/release/release.sh"), "utf8");
   assert.match(release, /sparkle_key_file_ok "\$sparkle_key_file"/, "release.sh checks its key file before it signs");
 });
