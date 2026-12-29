@@ -31,6 +31,7 @@ pub(crate) struct DraggedContents {
     pub file_urls: Vec<PathBuf>,
     pub web_urls: Vec<String>,
     pub text: Option<String>,
+    pub links_left_out: bool,
 }
 
 /// What GPUI makes the active drag for a drag from outside the window.
@@ -48,6 +49,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
         file_urls,
         web_urls,
         text,
+        links_left_out,
     } = contents;
     let paths = if filenames.is_empty() {
         file_urls
@@ -59,7 +61,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
             paths.into_iter().collect(),
         )));
     }
-    ExternalItems::from_drag(web_urls, text).map(DroppedPayload::Items)
+    ExternalItems::from_drag(web_urls, text, links_left_out).map(DroppedPayload::Items)
 }
 
 pub(super) fn dragged_types() -> Retained<NSArray<NSString>> {
@@ -143,6 +145,7 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
                 let is_url = kind == unsafe { NSPasteboardTypeURL };
                 let already = if is_url { address_bytes } else { 0 };
                 let Some(string) = string_that_fits(item, kind, already) else {
+                    contents.links_left_out |= is_url && offers(item, kind);
                     continue;
                 };
                 match file_path_of_url(&string) {
@@ -160,6 +163,11 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
     let text = string_that_fits(pasteboard, unsafe { NSPasteboardTypeString }, 0);
     contents.text = text.map(|text| text.to_string());
     contents
+}
+
+fn offers(item: &AnyObject, kind: &NSPasteboardType) -> bool {
+    let data: Option<Retained<NSData>> = unsafe { msg_send![item, dataForType: kind] };
+    data.is_some()
 }
 
 fn string_that_fits(
@@ -475,6 +483,7 @@ mod tests {
             paths: Vec::new(),
             urls: urls.iter().map(|url| url.to_string()).collect(),
             text: text.map(str::to_owned),
+            links_left_out: false,
         }))
     }
 
@@ -485,6 +494,7 @@ mod tests {
             file_urls: vec!["/tmp/a.txt".into()],
             web_urls: vec!["https://example.com/".into()],
             text: Some("hello".into()),
+            links_left_out: false,
         });
         assert_eq!(payload, paths(&["/tmp/a.txt", "/tmp/b"]));
     }
@@ -744,6 +754,16 @@ mod tests {
         assert_eq!(read(&[image("public.png")]), None);
     }
 
+    fn a_link_is_missing(payload: Option<DroppedPayload>) -> Option<DroppedPayload> {
+        match payload {
+            Some(DroppedPayload::Items(items)) => Some(DroppedPayload::Items(ExternalItems {
+                links_left_out: true,
+                ..items
+            })),
+            other => other,
+        }
+    }
+
     #[test]
     fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
         let page = "https://example.com/";
@@ -766,12 +786,13 @@ mod tests {
             ),
             (
                 "long addresses together",
-                read(&[url(&half), url(&half), url(page)]) == items(&[&half, page], None),
+                read(&[url(&half), url(&half), url(page)])
+                    == a_link_is_missing(items(&[&half, page], None)),
             ),
             (
                 "text beside long addresses",
                 read(&[url(&half), url(&half), string("Example")])
-                    == items(&[&half], Some("Example")),
+                    == a_link_is_missing(items(&[&half], Some("Example"))),
             ),
             (
                 "a file beside long addresses",

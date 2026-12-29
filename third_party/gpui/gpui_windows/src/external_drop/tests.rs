@@ -113,6 +113,7 @@ fn items(url: Option<&str>, text: Option<&str>) -> Option<(Vec<PathBuf>, Externa
         paths: Vec::new(),
         urls: url.map(str::to_owned).into_iter().collect(),
         text: text.map(str::to_owned),
+        links_left_out: false,
     };
     Some((Vec::new(), items))
 }
@@ -196,7 +197,16 @@ fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
     let older = (*ANSI_URL, page.as_bytes().to_vec());
     let both = [(*WIDE_URL, long.clone()), older, short.clone()];
     let beside_short = |format| dropped(&[(format, long.clone()), short.clone()]);
-    let only_short = items(None, Some("An example"));
+    let only_short = items(None, Some("An example")).map(|(paths, items)| {
+        let links_left_out = true;
+        (
+            paths,
+            ExternalItems {
+                links_left_out,
+                ..items
+            },
+        )
+    });
     for (case, as_expected) in [
         (
             "the most that fits",

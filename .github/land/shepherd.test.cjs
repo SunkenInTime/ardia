@@ -42,16 +42,16 @@ test("a green PR with auto-merge on and nothing open isn't stalled", () => {
 });
 
 test("each thing that holds a PR is named", () => {
-  const reasons = shepherd.stalledReasons(pr({ base: "stack/a", mergeable: "CONFLICTING", threads: 2 }), { state: "failure", reasons: ["Failed: GPUI / GPUI crates"] }, "main", { outcome: "refused", detail: "$.a: both sides set different values" }, { team });
+  const reasons = shepherd.stalledReasons(pr({ base: "stack/a", mergeable: "CONFLICTING", threads: 2 }), { state: "failure", reasons: ["Failed: Desktop / Desktop crates"] }, "main", { outcome: "refused", detail: "$.a: both sides set different values" }, { team });
   assert.equal(reasons.length, 4);
   assert.match(reasons[0], /Based on `stack\/a`/);
   assert.match(reasons[1], /Conflicts with .*the JSON merge stopped: \$\.a/);
   assert.match(reasons[2], /2 unresolved review threads/);
-  assert.match(reasons[3], /GPUI crates/);
+  assert.match(reasons[3], /Desktop crates/);
 });
 
 test("green without auto-merge is a reason only once the repository allows auto-merge", () => {
-  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/agent\/land 7/);
+  assert.match(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team })[0], /scripts\/dev\/land 7/);
   assert.deepEqual(shepherd.stalledReasons(pr({ autoMerge: false }), ok, "main", null, { team, autoMergeAllowed: false }), []);
 });
 
@@ -84,7 +84,7 @@ test("a flagged PR is cleared as soon as nothing holds it, quiet or not", () => 
   assert.equal(shepherd.stalledPlan(pr(), [], null, NOW).action, "none");
 });
 
-const flake = (overrides = {}) => ({ issue: 5384, workflow: "GPUI", job: "GPUI crates", pattern: "FSEvents watcher timed out", added: "2026-11-25", expires: "2026-12-05", ...overrides });
+const flake = (overrides = {}) => ({ issue: 5384, workflow: "Desktop", job: "Desktop crates", pattern: "FSEvents watcher timed out", added: "2026-11-25", expires: "2026-12-05", ...overrides });
 
 test("flaky entries need an issue, a workflow, a real pattern and a date at most 14 days out", () => {
   assert.equal(shepherd.validateFlaky([flake()], NOW).active.length, 1);
@@ -102,14 +102,14 @@ test("the committed flaky list is valid", () => {
 test("a flake matches only its own workflow and job", () => {
   const entries = [flake()];
   const log = "2026 test\nerror: FSEvents watcher timed out after 30s\n";
-  assert.equal(shepherd.matchFlake(entries, "GPUI", "GPUI crates", log).issue, 5384);
-  assert.equal(shepherd.matchFlake(entries, "Mac", "GPUI crates", log), null);
-  assert.equal(shepherd.matchFlake(entries, "GPUI", "GPUI attached", log), null);
-  assert.equal(shepherd.matchFlake(entries, "GPUI", "GPUI crates", "assertion failed"), null);
-  assert.equal(shepherd.matchFlake([flake({ job: undefined })], "GPUI", "anything", log).issue, 5384);
+  assert.equal(shepherd.matchFlake(entries, "Desktop", "Desktop crates", log).issue, 5384);
+  assert.equal(shepherd.matchFlake(entries, "Mac", "Desktop crates", log), null);
+  assert.equal(shepherd.matchFlake(entries, "Desktop", "Desktop attached", log), null);
+  assert.equal(shepherd.matchFlake(entries, "Desktop", "Desktop crates", "assertion failed"), null);
+  assert.equal(shepherd.matchFlake([flake({ job: undefined })], "Desktop", "anything", log).issue, 5384);
 });
 
-const check = (overrides) => ({ kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow: "GPUI", event: "pull_request", runId: 99, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", title: "", ...overrides });
+const check = (overrides) => ({ kind: "check", id: 1, suiteId: 1, app: "github-actions", workflow: "Desktop", event: "pull_request", runId: 99, name: "Desktop crates", status: "COMPLETED", conclusion: "FAILURE", title: "", ...overrides });
 
 test("only failed pull request runs not seen before are examined for flakes, once each", () => {
   const prs = [
@@ -130,16 +130,16 @@ test("JSON merges are tried on trusted same-repository branches into main with c
     nodes: paths.map((file) => (file === null ? null : { path: file })),
   });
   const prs = [
-    conflicted({ number: 1, files: fileConn(["crates/ardia-ui/src/settings/whats_sent.json"]) }),
+    conflicted({ number: 1, files: fileConn(["crates/ui/src/settings/whats_sent.json"]) }),
     conflicted({ number: 2, crossRepo: true }),
     conflicted({ number: 3, labels: [] }),
     conflicted({ number: 4, labels: ["vouch:trusted", "hold"] }),
     pr({ number: 5 }),
-    conflicted({ number: 6, head: "b".repeat(40), files: fileConn(["apps/browser/src/boundaries.json"]) }),
+    conflicted({ number: 6, head: "b".repeat(40), files: fileConn(["tools/checks/security/boundaries.json"]) }),
     conflicted({ number: 7, base: "release" }),
-    conflicted({ number: 8, files: fileConn(["crates/ardia-app/src/main.rs"]) }),
-    conflicted({ number: 9, files: fileConn(["crates/ardia-app/src/main.rs"], { hasNextPage: true, totalCount: 150 }) }),
-    conflicted({ number: 10, files: fileConn(["crates/ardia-app/src/main.rs", null], { totalCount: 2 }) }),
+    conflicted({ number: 8, files: fileConn(["crates/app/src/main.rs"]) }),
+    conflicted({ number: 9, files: fileConn(["crates/app/src/main.rs"], { hasNextPage: true, totalCount: 150 }) }),
+    conflicted({ number: 10, files: fileConn(["crates/app/src/main.rs", null], { totalCount: 2 }) }),
   ];
   const tried = { 6: { key: `${"b".repeat(40)}:main1` } };
   assert.deepEqual(shepherd.jsonCandidates(prs, tried, "main1", "main").map((candidate) => candidate.number), [1, 9, 10]);
@@ -180,9 +180,9 @@ test("review threads past the first page count as unresolved", () => {
   assert.equal(described.threads, 148);
 });
 
-const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "Conventions" } } } };
+const conventionsNode = { __typename: "CheckRun", databaseId: 1, name: "checks", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 10, app: { slug: "github-actions" }, workflowRun: { databaseId: 5, event: "pull_request", workflow: { name: "CI" } } } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
-const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "GPUI" } } } };
+const failedNode = { __typename: "CheckRun", databaseId: 3, name: "Desktop crates", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 77, event: "pull_request", workflow: { name: "Desktop" } } } };
 const gateNode = (status = "COMPLETED", conclusion = "SUCCESS", databaseId = 9) => ({ __typename: "CheckRun", databaseId, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 const passing = [conventionsNode, greptileNode, gateNode()];
 const codexSummary = (head) => ({ author: { __typename: "Bot", login: "chatgpt-codex-connector" }, body: `<!-- codex-review-state:v1 {"code_review":{"commit_sha":"${head}","has_any_findings":false,"has_unresolved_findings":false,"status":"completed"}} -->` });
@@ -217,9 +217,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
   };
 }
 
-const windowsMarker = (minutes, branch = "main", head = 1) => ({ created_at: new Date(NOW - minutes * 60000).toISOString(), workflow_run: { head_branch: branch, repository_id: 1, head_repository_id: head } });
-
-function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {}, contextPages = {}, filePages = {}, prFiles = {}, revisions = {}, cacheUsage = 0, cacheUsageError = null, dispatchError = null, labelMissing = false, landRuns = [], landRunsError = null, createCommentError = null, updateCommentError = null, windowsCacheSaved = [windowsMarker(0)], artifactsError, windowsRuns = [], windowsRunsError, budget = () => null, unreadable = [] }) {
+function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(state), stalledSearch = [], singles = {}, comments = {}, pulls = {}, runs = {}, jobs = {}, logs = {}, refs = {}, siblings = {}, contextPages = {}, filePages = {}, prFiles = {}, revisions = {}, cacheUsage = 0, cacheUsageError = null, dispatchError = null, labelMissing = false, landRuns = [], landRunsError = null, createCommentError = null, updateCommentError = null, budget = () => null, unreadable = [] }) {
   const queries = [];
   const refShas = { "pr-board": boardBranch ? "board1" : null, ...Object.fromEntries(Object.keys(landed).map((name) => [name, "tip"])), ...refs };
   const calls = [];
@@ -269,21 +267,11 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
       downloadJobLogsForWorkflowRun: async ({ job_id }) => ({ data: logs[job_id] || "" }),
       reRunWorkflowFailedJobs: async (params) => (calls.push({ kind: "rerun", params }), { data: {} }),
       listWorkflowRuns: async (params) => {
-        if (params.workflow_id === "windows.yml") {
-          if (windowsRunsError) throw windowsRunsError;
-          assert.deepEqual(params, { owner: "o", repo: "r", workflow_id: "windows.yml", branch: "main", event: "workflow_dispatch", per_page: 1 });
-          return { data: { workflow_runs: windowsRuns } };
-        }
         if (landRunsError) throw landRunsError;
         calls.push({ kind: "listWorkflowRuns", params });
         const matched = params.status ? landRuns.filter((run) => run.status === params.status) : landRuns;
         const page = params.per_page ? matched.slice(0, params.per_page) : matched;
         return { data: { total_count: matched.length, workflow_runs: page } };
-      },
-      listArtifactsForRepo: async (params) => {
-        if (artifactsError) throw artifactsError;
-        assert.deepEqual(params, { owner: "o", repo: "r", name: "windows-app-cache-saved", per_page: 100 });
-        return { data: { artifacts: windowsCacheSaved } };
       },
       createWorkflowDispatch: async (params) => {
         if (dispatchError) throw dispatchError;
@@ -445,7 +433,7 @@ test("a dry run reads and plans but writes nothing", async () => {
 });
 
 test("conflicting trusted branches go to the JSON merge with the App token and a fresh eligibility check, and the result is noted", async () => {
-  const jsonFiles = ["crates/ardia-ui/src/settings/whats_sent.json"];
+  const jsonFiles = ["crates/ui/src/settings/whats_sent.json"];
   const github = fakeGithub({
     pages: [[node({ number: 1, mergeable: "CONFLICTING", files: jsonFiles }), node({ number: 2, mergeable: "CONFLICTING", files: jsonFiles })]],
     pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }] }, 2: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "2".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }, { name: "hold" }] } },
@@ -456,7 +444,7 @@ test("conflicting trusted branches go to the JSON merge with the App token and a
     for (const candidate of candidates) confirmed.push(await confirm(candidate));
     seen.push({ numbers: candidates.map((candidate) => candidate.number), token, defaultBranch, confirmed });
     return [
-      { number: 1, head: candidates[0].head, outcome: "merged", mainSha: "newmain", files: ["crates/ardia-ui/src/settings/whats_sent.json"] },
+      { number: 1, head: candidates[0].head, outcome: "merged", mainSha: "newmain", files: ["crates/ui/src/settings/whats_sent.json"] },
       { number: 2, head: candidates[1].head, outcome: "refused", mainSha: "mainsha", files: ["a.json"], detail: "$.x: both sides set different values" },
     ];
   };
@@ -469,20 +457,20 @@ test("conflicting trusted branches go to the JSON merge with the App token and a
 });
 
 test("a JSON merge that failed for a passing reason is tried again next run", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]] });
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ui/src/settings/whats_sent.json"] })]] });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates }) => [{ number: 1, head: candidates[0].head, outcome: "error", detail: "fetch failed" }] }).catch((error) => error);
   assert.match(String(board.message), /JSON merge #1: fetch failed/);
 });
 
 test("without the App token no branch is touched", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]] });
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ui/src/settings/whats_sent.json"] })]] });
   let called = false;
   await shepherd.run({ github, context, core, now: NOW, appToken: "", mergeCandidates: async () => ((called = true), []) });
   assert.equal(called, false);
 });
 
 test("a dry run still checks JSON merges, without a token or a push", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]] });
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ui/src/settings/whats_sent.json"] })]] });
   let options = null;
   await shepherd.run({ github, context, core, now: NOW, appToken: "secret", dryRun: true, mergeCandidates: async (given) => ((options = given), []) });
   assert.equal(options.dryRun, true);
@@ -493,12 +481,12 @@ test("a known flake on a pull request run is re-run once, and anything else is l
   const today = new Date(NOW).toISOString().slice(0, 10);
   const flakyPath = path.join(__dirname, "flaky.json");
   const saved = fs.readFileSync(flakyPath, "utf8");
-  fs.writeFileSync(flakyPath, JSON.stringify([{ issue: 1, workflow: "GPUI", job: "GPUI crates", pattern: "watcher timed out", added: today, expires: today }]));
+  fs.writeFileSync(flakyPath, JSON.stringify([{ issue: 1, workflow: "Desktop", job: "Desktop crates", pattern: "watcher timed out", added: today, expires: today }]));
   try {
     const head = "1".repeat(40);
     const pages = [[node({ number: 1, contexts: [...passing, failedNode] })]];
-    const runs = { 77: { event: "pull_request", head_sha: head, run_attempt: 1, status: "completed", name: "GPUI" } };
-    const jobs = { 77: [{ id: 700, name: "GPUI crates", conclusion: "failure" }] };
+    const runs = { 77: { event: "pull_request", head_sha: head, run_attempt: 1, status: "completed", name: "Desktop" } };
+    const jobs = { 77: [{ id: 700, name: "Desktop crates", conclusion: "failure" }] };
     const flaky = fakeGithub({ pages, runs, jobs, logs: { 700: "x\nwatcher timed out\n" } });
     const board = await shepherd.run({ github: flaky, context, core, now: NOW, appToken: "" });
     assert.deepEqual(flaky.calls.filter((call) => call.kind === "rerun").map((call) => call.params.run_id), [77]);
@@ -569,9 +557,10 @@ test("an installation token is asked for this repository only, with the permissi
 });
 
 test("the shepherd runs only on a schedule or by hand, from the default branch, and masks its App token", () => {
-  const text = fs.readFileSync(path.join(WORKFLOWS, "pr-shepherd.yml"), "utf8");
-  const triggers = /^on:\n([\s\S]*?)\n\S/m.exec(text)[1];
-  assert.deepEqual([...triggers.matchAll(/^ {2}([a-z_]+):/gm)].map(([, name]) => name), ["schedule", "workflow_dispatch"]);
+  const workflow = fs.readFileSync(path.join(WORKFLOWS, "maintenance.yml"), "utf8");
+  const text = workflow.split("\n  shepherd:\n")[1].split("\n  prune:")[0];
+  assert.match(text, /github.event_name == 'workflow_dispatch' && inputs.task == 'shepherd'/);
+  assert.match(text, /github.event.schedule == '2-59\/5 \* \* \* \*'/);
   assert.match(text, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(text, /persist-credentials: false/);
   assert.match(text, /::add-mask::\$token/);
@@ -603,8 +592,8 @@ test("the board shows the verdict GitHub will see for a head shared with a held 
 });
 
 test("a PR the shepherd just merged main into shows its new head and isn't flagged for the conflict it fixed", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", updatedAt: ago(90), files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
-  const mergeCandidates = async ({ candidates }) => [{ number: 1, head: "f".repeat(40), outcome: "merged", mainSha: "mainsha", files: ["crates/ardia-ui/src/settings/whats_sent.json"] }];
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", updatedAt: ago(90), files: ["crates/ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
+  const mergeCandidates = async ({ candidates }) => [{ number: 1, head: "f".repeat(40), outcome: "merged", mainSha: "mainsha", files: ["crates/ui/src/settings/whats_sent.json"] }];
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates });
   const entry = board.prs.find((item) => item.number === 1);
   assert.equal(entry.head, "f".repeat(40));
@@ -639,7 +628,7 @@ test("the board judges the closing issue as the gate does: a PR that closes none
 });
 
 test("the board judges visual proof as the gate does: a UI PR without screenshots or a video is red, even with a visual-proof-waived label, also beside a green head outside the read", async () => {
-  const ui = ["crates/ardia-ui/src/sidebar/row.rs"];
+  const ui = ["crates/ui/src/sidebar/row.rs"];
   const pages = [[node({ number: 1, files: ui }), node({ number: 2, files: ui, bodyHTML: "<p>Closes #12</p><p><a href=\"https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f\">video</a></p>" }), node({ number: 4, files: ui, labels: ["vouch:trusted", "land", "visual-proof-waived"] })]];
   const board = await shepherd.run({ github: fakeGithub({ pages }), context, core, now: NOW, appToken: "", dryRun: true });
   const entry = (number) => board.prs.find((item) => item.number === number);
@@ -655,7 +644,7 @@ test("the board judges visual proof as the gate does: a UI PR without screenshot
 });
 
 test("a PR whose checks span pages has its changed files paged once per read, and a visual-proof-waived label never skips the paging", async () => {
-  const ui = ["crates/ardia-ui/src/sidebar/row.rs"];
+  const ui = ["crates/ui/src/sidebar/row.rs"];
   const first = node({ number: 1, hasNextPage: true, files: ["scripts/a.sh"], moreFiles: true });
   const rest = node({ number: 1, files: ["scripts/a.sh"], moreFiles: true });
   const filePage = { headRefOid: first.headRefOid, baseRefOid: first.baseRefOid, files: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: ui.map((path) => ({ path })) } };
@@ -701,7 +690,7 @@ test("PRs sharing a head get one answer: the newest Land gate check any of them 
 
 test("a JSON merge is refused at the last moment when trust was revoked, even with vouch:trusted still on", async () => {
   for (const veto of ["vouch:unvouched", "vouch:denounced"]) {
-    const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }, { name: veto }] } } });
+    const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }, { name: "land" }, { name: veto }] } } });
     const confirmed = [];
     await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates, confirm }) => (confirmed.push(await confirm(candidates[0])), []) });
     assert.deepEqual(confirmed, [false], veto);
@@ -727,7 +716,7 @@ test("a PR without the land label is the author's to finish: no stall note, no J
 });
 
 test("the last check before a JSON merge push needs the land label still on", async () => {
-  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ardia-ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
+  const github = fakeGithub({ pages: [[node({ number: 1, mergeable: "CONFLICTING", files: ["crates/ui/src/settings/whats_sent.json"] })]], pulls: { 1: { state: "open", draft: false, base: { ref: "main" }, head: { sha: "1".repeat(40) }, labels: [{ name: "vouch:trusted" }] } } });
   const confirmed = [];
   await shepherd.run({ github, context, core, now: NOW, appToken: "t", mergeCandidates: async ({ candidates, confirm }) => (confirmed.push(await confirm(candidates[0])), []) });
   assert.deepEqual(confirmed, [false]);
@@ -857,7 +846,7 @@ test("a green head whose sibling read GitHub nulled stays pending on the board i
 });
 
 test("the board judges UI surface sign-off as the gate does, caches it per head+base, and clears once ui-approved is added", async () => {
-  const ui = ["crates/ardia-ui/src/omnibox/view.rs"];
+  const ui = ["crates/ui/src/omnibox/view.rs"];
   const video = "<p>Closes #12</p><p><a href=\"https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f\">video</a></p>";
   const pill = [{ filename: ui[0], patch: "@@ -1,1 +1,2 @@\n+div().rounded_full()", changes: 1, additions: 1, deletions: 0 }];
   const pull1 = node({ number: 1, files: ui, bodyHTML: video });
@@ -937,7 +926,7 @@ test("ensureLabel runs lazily only when at least one PR needs the stalled label 
   assert.deepEqual(flaggingTwo.labelCalls.map((call) => call.kind), ["getLabel", "createLabel"]);
 });
 
-test("the cache-usage guard dispatches caches.yml above 7.5 GB, respects dryRun, and never breaks the shepherd on error", async () => {
+test("the cache-usage guard dispatches maintenance.yml above 7.5 GB, respects dryRun, and never breaks the shepherd on error", async () => {
   const expectedRequest = [{ route: "GET /repos/{owner}/{repo}/actions/cache/usage", params: { owner: "o", repo: "r" } }];
 
   const under = fakeGithub({ pages: [[node({ number: 1 })]], cacheUsage: 7.5e9 });
@@ -951,7 +940,7 @@ test("the cache-usage guard dispatches caches.yml above 7.5 GB, respects dryRun,
   assert.deepEqual(over.requests, expectedRequest);
   assert.deepEqual(
     over.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "caches.yml", ref: "main" }],
+    [{ owner: "o", repo: "r", workflow_id: "maintenance.yml", ref: "main", inputs: { task: "caches" } }],
   );
   assert.deepEqual(overBoard.actions, [{ action: "prune-caches", bytes: 10.83e9 }]);
 
@@ -992,60 +981,6 @@ test("a cache prune holds off the next one for 30 minutes unless usage passes 8.
   for (const bytes of [NaN, 0, shepherd.CACHE_DISPATCH_BYTES]) assert.equal(shepherd.cachePruneDue(bytes, NOW, null), false, String(bytes));
 });
 
-test("the shepherd rebuilds main's Windows app cache once neither a save nor a build is under 45 minutes old", async () => {
-  const shepherded = async (windowsCacheSaved, windowsAppBuildAt, options = {}, dryRun = false) => {
-    const github = fakeGithub({ pages: [[node({ number: 1 })]], windowsCacheSaved, state: { version: shepherd.BOARD_VERSION, state: { windowsAppBuildAt } }, ...options });
-    const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun });
-    return { dispatched: github.calls.filter((call) => call.kind === "dispatch").map((call) => call.params), actions: board.actions, at: board.state.windowsAppBuildAt };
-  };
-  const build = [{ owner: "o", repo: "r", workflow_id: "windows.yml", ref: "main", inputs: { build: "x64-app" } }];
-  const kept = (at) => ({ dispatched: [], actions: [], at });
-  const rebuilt = { dispatched: build, actions: [{ action: "build-windows-app" }], at: ago(0) };
-  assert.deepEqual(await shepherded([windowsMarker(44)]), kept(undefined));
-  assert.deepEqual(await shepherded([windowsMarker(45)]), rebuilt);
-  assert.deepEqual(await shepherded([windowsMarker(300), windowsMarker(5)]), kept(undefined));
-  assert.deepEqual(await shepherded([]), rebuilt);
-  assert.deepEqual(await shepherded([windowsMarker(5, "topic"), windowsMarker(5, "main", 2)]), rebuilt, "only main's own runs count");
-  assert.deepEqual(await shepherded([windowsMarker(300)], ago(44)), kept(ago(44)), "a running or failing build isn't started again at once");
-  assert.deepEqual(await shepherded([windowsMarker(300)], ago(45)), rebuilt);
-  for (const unusable of ["garbage", ago(-10)]) assert.deepEqual(await shepherded([], unusable), rebuilt, unusable);
-  assert.deepEqual(await shepherded([], undefined, {}, true), { dispatched: [], actions: [{ action: "would-build-windows-app" }], at: ago(0) });
-  assert.deepEqual(await shepherded([], ago(60), { artifactsError: new Error("502") }), kept(ago(60)), "an unreadable age never starts a paid build");
-  assert.deepEqual(await shepherded([], ago(60), { dispatchError: new Error("502") }), kept(ago(60)));
-  assert.deepEqual(await shepherded([], ago(60), { windowsRuns: [{ created_at: ago(45), status: "completed" }] }), rebuilt);
-  for (const run of [{ status: "queued" }, { status: "in_progress" }, { status: "completed", conclusion: "failure" }, { status: "completed", conclusion: "cancelled" }, { status: "completed", conclusion: "success" }]) {
-    assert.deepEqual(await shepherded([], ago(60), { windowsRuns: [{ ...run, created_at: ago(44) }] }), kept(ago(60)), JSON.stringify(run));
-  }
-  assert.deepEqual(await shepherded([], undefined, { windowsRunsError: new Error("502") }), kept(undefined), "an unreadable history never starts a paid build");
-});
-
-test("a Windows app cache saved while the shepherd sweeps counts as fresh", async () => {
-  let time = NOW;
-  const github = fakeGithub({ pages: [[node({ number: 1 })]], windowsCacheSaved: [windowsMarker(-1)] });
-  const list = github.rest.actions.listArtifactsForRepo;
-  github.rest.actions.listArtifactsForRepo = async (params) => {
-    const answer = await list(params);
-    time = NOW + 2 * 60000;
-    return answer;
-  };
-  const board = await shepherd.run({ github, context, core, clock: () => time, appToken: "" });
-  assert.equal(board.generatedAt, ago(0));
-  assert.deepEqual(board.actions, []);
-  assert.deepEqual(github.calls.filter((call) => call.kind === "dispatch"), []);
-});
-
-test("a Windows build whose board write failed isn't started again by the next sweep", async () => {
-  const sweep = (windowsRuns) => fakeGithub({ pages: [[node({ number: 1 })]], windowsCacheSaved: [], windowsRuns, state: { version: shepherd.BOARD_VERSION, state: {} } });
-  const dispatches = (github) => github.calls.filter((call) => call.kind === "dispatch").length;
-  const first = sweep([]);
-  for (const write of ["createTree", "createCommit", "updateRef"]) first.rest.git[write] = async () => { throw new Error("write 502"); };
-  await assert.rejects(shepherd.run({ github: first, context, core, now: NOW, appToken: "" }), /write 502/);
-  assert.equal(dispatches(first), 1);
-  const second = sweep([{ created_at: ago(0), status: "in_progress" }]);
-  await shepherd.run({ github: second, context, core, now: NOW + 5 * 60000, appToken: "" });
-  assert.equal(dispatches(second), 0);
-});
-
 test("the cache-usage guard uses the real REST route, falls back to getActionsCacheUsage, and warns when unavailable", async () => {
   const source = fs.readFileSync(path.join(__dirname, "shepherd.cjs"), "utf8");
   assert.ok(source.includes("GET /repos/{owner}/{repo}/actions/cache/usage"));
@@ -1077,7 +1012,7 @@ test("the cache-usage guard uses the real REST route, falls back to getActionsCa
   assert.deepEqual(fallbackResult, { action: "prune-caches", bytes: 8.4e9 });
   assert.deepEqual(fallbackCalls, [
     { kind: "usage", params: { owner: "o", repo: "r" } },
-    { kind: "dispatch", params: { owner: "o", repo: "r", workflow_id: "caches.yml", ref: "main" } },
+    { kind: "dispatch", params: { owner: "o", repo: "r", workflow_id: "maintenance.yml", ref: "main", inputs: { task: "caches" } } },
   ]);
 
   const warnings = [];
@@ -1098,7 +1033,7 @@ test("the shepherd wakes Land when a PR verdict drifted or waits with no active 
   const driftedBoard = await shepherd.run({ github: drifted, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     drifted.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: driftedPr.headRefOid, numbers: "7" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: driftedPr.headRefOid, numbers: "7" } }],
   );
   assert.deepEqual(driftedBoard.actions, [{ action: "wake-land", head: driftedPr.headRefOid, numbers: [7], reason: "drifted" }]);
 
@@ -1139,7 +1074,7 @@ test("the shepherd wakes Land for a fork PR whose approved checks finished after
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     github.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: forkPr.headRefOid, numbers: "42" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: forkPr.headRefOid, numbers: "42" } }],
   );
   assert.deepEqual(board.actions, [{ action: "wake-land", head: forkPr.headRefOid, numbers: [42], reason: "drifted" }]);
 });
@@ -1151,7 +1086,7 @@ test("the shepherd wakes Land when a failed job is re-run (running or passed) or
   const passedBoard = await shepherd.run({ github: passedGh, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     passedGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: passedPr.headRefOid, numbers: "51" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: passedPr.headRefOid, numbers: "51" } }],
   );
   assert.deepEqual(passedBoard.actions, [{ action: "wake-land", head: passedPr.headRefOid, numbers: [51], reason: "drifted" }]);
 
@@ -1161,7 +1096,7 @@ test("the shepherd wakes Land when a failed job is re-run (running or passed) or
   await shepherd.run({ github: runningGh, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     runningGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: runningPr.headRefOid, numbers: "52" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: runningPr.headRefOid, numbers: "52" } }],
   );
 
   const codexResolved = node({ number: 53, updatedAt: ago(5), contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "FAILURE")] });
@@ -1173,7 +1108,7 @@ test("the shepherd wakes Land when a failed job is re-run (running or passed) or
   await shepherd.run({ github: codexGh, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     codexGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: codexResolved.headRefOid, numbers: "53" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: codexResolved.headRefOid, numbers: "53" } }],
   );
 });
 
@@ -1196,7 +1131,7 @@ test("wakeLand ignores zombie in_progress runs older than 90 minutes, omits crea
   }
   assert.deepEqual(
     zombieOnly.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: driftedPr.headRefOid, numbers: "7" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: driftedPr.headRefOid, numbers: "7" } }],
   );
   assert.deepEqual(wokenBoard.actions, [{ action: "wake-land", head: driftedPr.headRefOid, numbers: [7], reason: "drifted" }]);
 
@@ -1359,7 +1294,7 @@ test("shepherd wakes Land when CodeRabbit passes cleanly without Codex, and flag
   await shepherd.run({ github: crGh, context, core, now: NOW, appToken: "" });
   assert.deepEqual(
     crGh.calls.filter((call) => call.kind === "dispatch").map((call) => call.params),
-    [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: crPassed.headRefOid, numbers: "61" } }],
+    [{ owner: "o", repo: "r", workflow_id: "pr-gate.yml", ref: "main", inputs: { sha: crPassed.headRefOid, numbers: "61" } }],
   );
 
   const crThread = node({ number: 62, updatedAt: ago(45), contexts: [conventionsNode, coderabbitNode, gateNode("COMPLETED", "FAILURE")] });
@@ -1482,18 +1417,18 @@ test("under the budget reserve the shepherd stops reading at once, keeps the boa
   const limited = Object.assign(new Error("API rate limit exceeded"), { status: 403, response: { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW / 1000 + 600) } } });
   const lowAfter = (count) => ({ budget: (asked) => ({ remaining: asked > count ? gate.BUDGET_RESERVE - 1 : gate.BUDGET_RESERVE, resetAt: ago(-10) }) });
   for (const [options, asked] of [[lowAfter(0), 1], [lowAfter(1), 2], [lowAfter(2), 3], [{ budget: () => { throw limited; } }, 1]]) {
-    const run = await shepherdOnce(nodes, last, { ...options, windowsCacheSaved: [], cacheUsage: 8e9 });
+    const run = await shepherdOnce(nodes, last, { ...options, cacheUsage: 8e9 });
     assert.equal(run.github.queries.length, asked);
-    assert.deepEqual(run.github.calls.map((call) => (call.kind === "dispatch" ? call.params.workflow_id : call.kind)), ["caches.yml", "windows.yml", "tree", "commit", "updateRef"]);
+    assert.deepEqual(run.github.calls.map((call) => (call.kind === "dispatch" ? call.params.workflow_id : call.kind)), ["maintenance.yml", "tree", "commit", "updateRef"]);
     const written = JSON.parse(run.github.calls.find((call) => call.kind === "tree").params.tree[0].content);
-    assert.deepEqual(written, JSON.parse(JSON.stringify({ ...last, state: { ...last.state, cachePruneAt: ago(0), windowsAppBuildAt: ago(0) } })));
+    assert.deepEqual(written, JSON.parse(JSON.stringify({ ...last, state: { ...last.state, cachePruneAt: ago(0) } })));
     const quiet = await shepherdOnce(nodes, last, options);
     assert.deepEqual(quiet.github.calls, []);
   }
   const enough = await shepherdOnce(nodes, last, lowAfter(99));
   assert.deepEqual(enough.read, [1, 2]);
-  const fresh = await shepherdOnce(nodes, null, { ...lowAfter(0), windowsCacheSaved: [] });
-  assert.deepEqual(fresh.github.calls.map((call) => call.kind), ["dispatch"]);
+  const fresh = await shepherdOnce(nodes, null, { ...lowAfter(0) });
+  assert.deepEqual(fresh.github.calls.map((call) => call.kind), []);
 });
 
 const coderabbitPassed = { __typename: "CheckRun", databaseId: 5, name: "CodeRabbit", status: "COMPLETED", conclusion: "SUCCESS", title: "Finished", checkSuite: { databaseId: 25, app: { slug: "coderabbitai" }, workflowRun: null } };
@@ -1504,7 +1439,7 @@ const isThreadRead = (query) => query.includes("headRefOid reviewThreads(first:"
 test("a query GitHub refuses while a fact is resolved keeps the last board, while any other failure there only leaves that fact unknown", async () => {
   const last = (await shepherdOnce([unqueued(5)])).board;
   const shown = node({ number: 1 });
-  const uiFile = "crates/ardia-ui/src/omnibox/view.rs";
+  const uiFile = "crates/ui/src/omnibox/view.rs";
   const refusals = [
     { status: 403, response: { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW / 1000 + 600) } } },
     { errors: [{ type: "RATE_LIMIT" }], headers: { "x-ratelimit-reset": String(NOW / 1000 + 600) } },
@@ -1539,7 +1474,7 @@ test("a UI diff GitHub refuses over REST keeps the last board too", async () => 
   const last = (await shepherdOnce([unqueued(5)])).board;
   const limited = Object.assign(new Error("API rate limit exceeded"), { status: 403, response: { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(NOW / 1000 + 600) } } });
   const prFiles = { get 1() { throw limited; } };
-  const { board, github } = await shepherdOnce([node({ number: 1, files: ["crates/ardia-ui/src/omnibox/view.rs"] })], last, { prFiles });
+  const { board, github } = await shepherdOnce([node({ number: 1, files: ["crates/ui/src/omnibox/view.rs"] })], last, { prFiles });
   assert.deepEqual(github.calls.map(({ kind }) => kind), ["listFiles"]);
   assert.deepEqual(board, JSON.parse(JSON.stringify(last)));
 });

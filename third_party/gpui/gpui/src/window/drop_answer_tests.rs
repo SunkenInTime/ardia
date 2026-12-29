@@ -137,7 +137,7 @@ fn a_view_is_asked_only_for_what_it_takes(cx: &mut TestAppContext) {
         behind: Rc::default(),
     });
     cx.update(|window, cx| {
-        let words = ExternalItems::from_drag([], Some("some words".into())).expect("text");
+        let words = ExternalItems::from_drag([], Some("some words".into()), false).expect("text");
         for event in [
             FileDropEvent::ItemsEntered {
                 position: TAKES,
@@ -161,7 +161,7 @@ fn a_drag_of_the_app_itself_is_always_taken(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| {
         for position in PLACES {
-            let drag = ExternalItems::from_drag([], Some("own".into())).expect("text");
+            let drag = ExternalItems::from_drag([], Some("own".into()), false).expect("text");
             let mut drag = drag.into_drag(position, cx);
             drag.value = std::sync::Arc::new(());
             cx.active_drag = Some(drag);

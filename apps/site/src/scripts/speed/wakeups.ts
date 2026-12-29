@@ -1,5 +1,5 @@
-import { loadColor } from "../../data/loadColor";
-import { calm, whileVisible } from "../features/spring";
+import { loadColor } from "../../data/loadColor.ts";
+import { reduced, whileMoving } from "./motion.ts";
 
 const glow = 1000;
 const frameGap = 1000 / 32;
@@ -50,16 +50,24 @@ export function wakeups(cells: number, draw: Draw) {
 }
 
 export function liveDies(root: ParentNode) {
-  if (calm()) return;
   for (const die of root.querySelectorAll<HTMLElement>("[data-die]")) {
     const cells = [...die.querySelectorAll<HTMLElement>("i")];
+    const initial = cells.map((cell) => cell.style.cssText);
     const life = wakeups(cells.length, (cell, on, color) => {
       cells[cell].style.setProperty("--on", on.toFixed(3));
       cells[cell].style.setProperty("--load", color);
     });
     let started = false;
-    whileVisible(die, (visible) => {
-      if (!visible) return life.stop();
+    whileMoving(die, (running) => {
+      if (!running) {
+        life.stop();
+        if (started && reduced.matches) {
+          life.clear();
+          cells.forEach((cell, index) => (cell.style.cssText = initial[index]));
+          started = false;
+        }
+        return;
+      }
       if (!started) for (const cell of cells) cell.style.setProperty("--on", "0");
       started = true;
       life.run(Number(die.dataset.rate));

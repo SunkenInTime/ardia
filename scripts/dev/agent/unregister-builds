@@ -1,0 +1,14 @@
+#!/bin/bash
+here="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
+. "$here/../../lib/launchservices.sh"
+lsr="$(ardia_ls_tool)"
+[ -x "$lsr" ] || exit 0
+"$lsr" -dump 2>/dev/null | sed -n 's/^path: *\(.*\/Ardia[^/]*\.app\) (0x.*/\1/p' | grep -v '/Contents/' | sort -u |
+  while IFS= read -r app; do
+    ardia_ls_protected "$app" && continue
+    case "$app" in
+      /Applications/Ardia.app | */dist/*-rc/export/Ardia.app) ;;
+      *) "$lsr" -u "$app" 2>/dev/null ;;
+    esac
+  done
+ardia_ls_reclaim

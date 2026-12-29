@@ -6,12 +6,14 @@ use fast_frame::EncoderState;
 
 mod frame_failures;
 mod frame_tap;
+mod frames_at_exit;
 mod pipeline_archive;
 #[allow(unexpected_cfgs)]
 mod transaction_wait;
 mod uber;
 
 pub use frame_failures::gpu_frame_failures;
+use frames_at_exit::submit;
 use transaction_wait::HandoffState;
 pub use transaction_wait::{DrawableLease, DrawablesInUse, is_standard_refresh_interval};
 
@@ -1134,7 +1136,7 @@ impl Drop for MetalRenderer {
                 || self.sprite_atlas.gpu_reads_ref().event_completed() < self.last_event_seq)
             && let Some(fence) = self.command_queue.commandBuffer()
         {
-            fence.commit();
+            submit(&fence);
             fence.waitUntilCompleted();
         }
     }
@@ -1724,7 +1726,7 @@ impl MetalRenderer {
         unsafe {
             fence.addCompletedHandler(RcBlock::as_ptr(&release));
         }
-        fence.commit();
+        submit(&fence);
     }
 
     fn release_idle_instance_ring(&mut self) {
@@ -1754,7 +1756,7 @@ impl MetalRenderer {
         unsafe {
             fence.addCompletedHandler(RcBlock::as_ptr(&release));
         }
-        fence.commit();
+        submit(&fence);
     }
 
     fn restore_non_volatile(&mut self) {
@@ -1909,7 +1911,7 @@ impl MetalRenderer {
             for drawable in &composited {
                 command_buffer.presentDrawable(ProtocolObject::from_ref(&**drawable));
             }
-            command_buffer.commit();
+            submit(&command_buffer);
         }
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -2013,7 +2015,7 @@ impl MetalRenderer {
                 command_buffer.addScheduledHandler(RcBlock::as_ptr(&on_ready));
             }
         }
-        command_buffer.commit();
+        submit(command_buffer);
         if !defer_chrome && handoff.wait_for_ready(wait) {
             set_layer_opacity(&layer, layer_opaque);
             self.chrome_surfaces.present_frame(frame);
@@ -2529,7 +2531,7 @@ impl MetalRenderer {
         let blocker_object: &objc2::runtime::AnyObject = blocker.as_ref();
         let _: () =
             unsafe { objc2::msg_send![blocker_object, encodeWaitForEvent: &*event, value: 1u64] };
-        blocker.commit();
+        submit(&blocker);
         Ok(GpuQueueStall(event))
     }
 
@@ -2585,7 +2587,7 @@ impl MetalRenderer {
             blit.endEncoding();
         }
 
-        command_buffer.commit();
+        submit(&command_buffer);
         wait_until_rendered(&command_buffer).context("rendering the offscreen frame")?;
 
         Ok(target_texture)
@@ -2638,7 +2640,7 @@ impl MetalRenderer {
             let target = unsafe { &*target_ptr };
             let command_buffer =
                 self.render_frame_inner(scene, target, size, size, format, true, true, &[])?;
-            command_buffer.commit();
+            submit(&command_buffer);
             Ok(())
         })
     }

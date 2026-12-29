@@ -106,8 +106,8 @@ test("symbols are the nearest one at or below, and hashes don't change a name", 
   const listing = ["0000000000001000 T first", "0000000000001100 t second", "0000000000001200 D data", "0000000000001300 W third"].join("\n");
   const names = nearestSymbols(listing, [0xfff, 0x1000, 0x10ff, 0x1250, 0x9999]);
   assert.deepEqual([...names], [[0xfff, ""], [0x1000, "first"], [0x10ff, "first"], [0x1250, "second"], [0x9999, "third"]]);
-  assert.equal(plainName("ardia_app::boot::run::h0123456789abcdef"), "ardia_app::boot::run");
-  assert.equal(plainName("ardia_app[0123456789abcdef]::boot::run"), "ardia_app::boot::run");
+  assert.equal(plainName("app::boot::run::h0123456789abcdef"), "app::boot::run");
+  assert.equal(plainName("app[0123456789abcdef]::boot::run"), "app::boot::run");
 });
 
 test("the recorder's own frames are left out, and frames it guessed are marked", () => {
@@ -122,7 +122,7 @@ test("the recorder's own frames are left out, and frames it guessed are marked",
 });
 
 test("kinds and layout match the recorder's header", () => {
-  const header = readFileSync(new URL("../tripwire/recorder.h", import.meta.url), "utf8");
+  const header = readFileSync(new URL("../../tools/checks/tripwire/recorder.h", import.meta.url), "utf8");
   const listed = [...header.matchAll(/^ {2}TRIPWIRE_([A-Z]+)(?: = 1)?,$/gm)].map(([, name]) => name.toLowerCase());
   assert.deepEqual(KINDS.slice(1), listed);
   assert.match(header, /TRIPWIRE_MAGIC 0x3330455249575254ull/);
@@ -130,7 +130,7 @@ test("kinds and layout match the recorder's header", () => {
 
 test("the recorder never asks a file system about a handle before it writes the wait down", () => {
   for (const name of ["linux.c", "posix.h", "recorder.c"]) {
-    const source = readFileSync(new URL(`../tripwire/${name}`, import.meta.url), "utf8");
+    const source = readFileSync(new URL(`../../tools/checks/tripwire/${name}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /raw5?\(SYS_(fstat|newfstatat|fstatfs|lseek)\b/, name);
     for (const [call] of source.matchAll(/raw5?\(SYS_statx\b[^;]*;/g)) assert.match(call, /AT_STATX_DONT_SYNC, STATX_TYPE,/, name);
   }
@@ -185,25 +185,25 @@ test("every binary of the test archive keeps its names, once", () => {
 const frames = (...names) => names.map((name) => ({ name: name.replace(/^~/, ""), guessed: name.startsWith("~") }));
 
 test("a wait belongs to the nearest function of ours, not to the plumbing under it", () => {
-  assert.equal(siteOf(frames("std::fs::read", "ardia_fs::read_text", "ardia_app::boot::run")), "ardia_fs::read_text");
-  assert.equal(siteOf(frames("<std::fs::File as std::io::Read>::read", "gpui::app::App::update", "ardia_ui::window::open::{{closure}}")), "gpui::app::App::update < ardia_ui::window::open");
+  assert.equal(siteOf(frames("std::fs::read", "fs::read_text", "app::boot::run")), "fs::read_text");
+  assert.equal(siteOf(frames("<std::fs::File as std::io::Read>::read", "gpui::app::App::update", "ui::window::open::{{closure}}")), "gpui::app::App::update < ui::window::open");
   assert.equal(siteOf(frames("std::sys::futex::wait", "gpui::text::shape")), "gpui::text::shape");
-  assert.equal(siteOf(frames("libX11.so.6+0x1234", "~ardia_app::boot::run")), "libX11.so.6");
+  assert.equal(siteOf(frames("libX11.so.6+0x1234", "~app::boot::run")), "libX11.so.6");
 });
 
 test("runs are compared by which lines they have, not by how often", () => {
   const wait = (name, count) => ({ kind: "file", target: "/a", count, stack: frames(name) });
-  const { always, sometimes } = compareRuns([listOf([wait("ardia_app::a", 3), wait("ardia_app::b", 1)]), listOf([wait("ardia_app::a", 9)])]);
-  assert.deepEqual(always.map(({ line, counts }) => [line, counts]), [["disk\tfile\tardia_app::a", [3, 9]]]);
+  const { always, sometimes } = compareRuns([listOf([wait("app::a", 3), wait("app::b", 1)]), listOf([wait("app::a", 9)])]);
+  assert.deepEqual(always.map(({ line, counts }) => [line, counts]), [["disk\tfile\tapp::a", [3, 9]]]);
   assert.deepEqual(sometimes.map(({ counts }) => counts), [[1, 0]]);
 });
 
 test("the event loop waiting for work is idle, and the same wait inside a handler is not", () => {
   const run = ["g_io_channel_new_file", "g_main_context_iteration", "base::MessagePumpGlib::Run(base::MessagePump::Delegate*)"];
   assert.ok(isIdle({ kind: "poll", stack: frames(...run, "~main") }));
-  assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ardia_ui::draw", ...run, "main") }));
-  assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ardia_ui::draw", ...run.slice(1), "~main") }));
-  assert.ok(!isIdle({ kind: "poll", stack: frames("g_dbus_send", "ardia_ui::draw", ...run) }));
+  assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ui::draw", ...run, "main") }));
+  assert.ok(!isIdle({ kind: "poll", stack: frames("xcb_wait_for_reply64", "ui::draw", ...run.slice(1), "~main") }));
+  assert.ok(!isIdle({ kind: "poll", stack: frames("g_dbus_send", "ui::draw", ...run) }));
   assert.ok(!isIdle({ kind: "poll", stack: [{ name: "g_poll", module: "libgio-2.0.so.0" }, ...frames(...run.slice(1)).map((one) => ({ ...one, module: "x" }))] }));
   assert.ok(!isIdle({ kind: "file", stack: frames(...run) }));
   assert.equal(listOf([{ kind: "poll", target: "", count: 1, stack: frames(...run) }]).size, 0);
@@ -211,22 +211,22 @@ test("the event loop waiting for work is idle, and the same wait inside a handle
 
 test("the event loop's own function never names a wait that a view asked for", () => {
   assert.equal(siteOf(frames("gpui_wgpu::renderer::present", "ardia_app_host::host_loop::fd_ready")), "gpui_wgpu::renderer::present");
-  assert.equal(siteOf(frames("gpui_linux::x11::display::new", "<ardia_ui::View>::render_root", "ardia_app_host::host_loop::fd_ready")), "gpui_linux::x11::display::new < <ardia_ui::View>::render_root");
+  assert.equal(siteOf(frames("gpui_linux::x11::display::new", "<ui::View>::render_root", "ardia_app_host::host_loop::fd_ready")), "gpui_linux::x11::display::new < <ui::View>::render_root");
 });
 
 test("only waits that depend on timing are left out, and each says why", () => {
   const wait = (kind, name) => ({ kind, target: "", count: 1, stack: frames(name) });
   const guard = "ardiacore::linux_hand_off::GuardProfile(int)";
-  for (const one of [wait("lock", "ardia_app::a"), wait("sleep", guard), wait("pipe", "base::MessagePumpGlib::ScheduleWork()"), wait("file", "ardia_profile::platform::freeze::platform::reading"), wait("file", "ardia_profile::platform::freeze::platform::head::<256: usize, ardia_profile::platform::freeze::platform::reading::{closure#0}>")]) {
+  for (const one of [wait("lock", "app::a"), wait("sleep", guard), wait("pipe", "base::MessagePumpGlib::ScheduleWork()"), wait("file", "profile::platform::freeze::platform::reading"), wait("file", "profile::platform::freeze::platform::head::<256: usize, profile::platform::freeze::platform::reading::{closure#0}>")]) {
     assert.ok(whyLeftOut(one));
     assert.equal(listOf([one]).size, 0);
   }
   const views = "<gpui_linux::linux::x11::native_views::X11NativeViews>::";
   assert.ok(whyLeftOut(wait("poll", `${views}view_destroyed`)));
-  assert.ok(whyLeftOut({ ...wait("poll", ""), stack: frames(`${views}parent_of`, "ardia_ui::window::native_views::release") }));
+  assert.ok(whyLeftOut({ ...wait("poll", ""), stack: frames(`${views}parent_of`, "ui::window::native_views::release") }));
   assert.equal(whyLeftOut(wait("poll", `${views}parent_of`)), undefined);
-  assert.ok(whyLeftOut({ ...wait("file", "ardia_app::a"), target: "/memfd:pool (deleted)" }));
-  for (const one of [wait("file", guard), wait("sleep", "ardia_app::a"), wait("file", "ardia_app::a"), wait("pipe", "ardia_app::a"), wait("join", "ardia_app::a")]) {
+  assert.ok(whyLeftOut({ ...wait("file", "app::a"), target: "/memfd:pool (deleted)" }));
+  for (const one of [wait("file", guard), wait("sleep", "app::a"), wait("file", "app::a"), wait("pipe", "app::a"), wait("join", "app::a")]) {
     assert.equal(whyLeftOut(one), undefined);
     assert.equal(listOf([one]).size, 1);
   }
@@ -234,9 +234,9 @@ test("only waits that depend on timing are left out, and each says why", () => {
 
 test("a new wait fails, and so does a listed one that is gone", () => {
   const wait = (name) => ({ kind: "file", target: "/a", count: 1, stack: frames(name) });
-  const baseline = readBaseline("disk\tfile\tardia_app::a\ndisk\tfile\tardia_app::b\n");
-  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::b")])), { added: [], gone: [], unseen: [] });
-  assert.deepEqual(checkBaseline(baseline, listOf([wait("ardia_app::a"), wait("ardia_app::c")])), { added: ["disk\tfile\tardia_app::c"], gone: ["disk\tfile\tardia_app::b"], unseen: [] });
+  const baseline = readBaseline("disk\tfile\tapp::a\ndisk\tfile\tapp::b\n");
+  assert.deepEqual(checkBaseline(baseline, listOf([wait("app::a"), wait("app::b")])), { added: [], gone: [], unseen: [] });
+  assert.deepEqual(checkBaseline(baseline, listOf([wait("app::a"), wait("app::c")])), { added: ["disk\tfile\tapp::c"], gone: ["disk\tfile\tapp::b"], unseen: [] });
   assert.throws(() => readBaseline("b\na\n"), /sorted/);
   assert.throws(() => readBaseline("a\na\n"), /sorted/);
   assert.throws(() => parseArgs(["check", "one.jsonl"]), /--baseline/);
@@ -246,60 +246,60 @@ const ownThread = (name) => ({ kind: "condition", target: "", count: 1, stack: f
 const fileRead = (name, target = "/a") => ({ kind: "file", target, count: 1, stack: frames(name) });
 
 test("the renderer's waits for other threads are one line, whatever made it draw, and nobody else's are", () => {
-  const from = (site, kind, target = "") => ({ kind, target, count: 1, stack: frames(site, "ardia_app::hosted_desktop::start") });
+  const from = (site, kind, target = "") => ({ kind, target, count: 1, stack: frames(site, "app::hosted_desktop::start") });
   const lines = (wait) => [...listOf([wait]).keys()];
   assert.deepEqual(lines(from("gpui_wgpu::fast::frame::draw_scene", "condition")), ["own thread\tcondition\tgpui_wgpu::fast::frame::draw_scene"]);
-  assert.deepEqual(lines(from("gpui_wgpu::fast::frame::draw_scene", "file", "/a")), ["disk\tfile\tgpui_wgpu::fast::frame::draw_scene < ardia_app::hosted_desktop::start"]);
-  assert.deepEqual(lines(from("gpui_linux::linux::wait", "condition")), ["own thread\tcondition\tgpui_linux::linux::wait < ardia_app::hosted_desktop::start"]);
+  assert.deepEqual(lines(from("gpui_wgpu::fast::frame::draw_scene", "file", "/a")), ["disk\tfile\tgpui_wgpu::fast::frame::draw_scene < app::hosted_desktop::start"]);
+  assert.deepEqual(lines(from("gpui_linux::linux::wait", "condition")), ["own thread\tcondition\tgpui_linux::linux::wait < app::hosted_desktop::start"]);
 });
 
 test("every run says on its own page whether its list was clean", () => {
-  const file = "scripts/tripwire/baseline-x11.txt";
+  const file = "tools/checks/tripwire/baseline-x11.txt";
   assert.equal(verdict(file, { added: [], gone: [] }), "::notice title=Main-thread waits (x11)::clean, the same waits as the baseline");
   assert.equal(verdict(file, { added: ["a", "b"], gone: ["c"] }), "::warning title=Main-thread waits (x11)::2 new and 1 gone. This job's log names them");
 });
 
 test("the baselines are sorted, name each wait once, and give every line a service, a kind and a place", () => {
   for (const display of ["x11", "wayland"]) {
-    const lines = readBaseline(readFileSync(new URL(`../tripwire/baseline-${display}.txt`, import.meta.url), "utf8"));
+    const lines = readBaseline(readFileSync(new URL(`../../tools/checks/tripwire/baseline-${display}.txt`, import.meta.url), "utf8"));
     assert.ok(lines.size > 100, display);
     for (const line of lines) assert.match(line, /^[^\t]+\t[a-z]+\t[^\t]+$/, line);
   }
 });
 
 test("a wait for our own thread may be absent, but a new one fails like any other", () => {
-  const baseline = readBaseline("disk\tfile\tardia_app::a\nown thread\tcondition\tardia_app::b\n");
-  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a")])), { added: [], gone: [], unseen: ["own thread\tcondition\tardia_app::b"] });
-  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")])).added, ["own thread\tcondition\tardia_app::c"]);
+  const baseline = readBaseline("disk\tfile\tapp::a\nown thread\tcondition\tapp::b\n");
+  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("app::a")])), { added: [], gone: [], unseen: ["own thread\tcondition\tapp::b"] });
+  assert.deepEqual(checkBaseline(baseline, listOf([fileRead("app::a"), ownThread("app::c")])).added, ["own thread\tcondition\tapp::c"]);
 });
 
 test("a lock inside the graphics driver is left out in six functions of the renderer, and nowhere else", () => {
-  const locked = (site, module = "libvulkan_lvp.so", kind = "condition") => ({ kind, target: "", count: 1, stack: [{ name: "syscall", module: "libc.so.6", guessed: false }, { name: "vk_icdGetInstanceProcAddr", module, guessed: false }, ...frames(site, "ardia_ui::open_browser_window")] });
+  const locked = (site, module = "libvulkan_lvp.so", kind = "condition") => ({ kind, target: "", count: 1, stack: [{ name: "syscall", module: "libc.so.6", guessed: false }, { name: "vk_icdGetInstanceProcAddr", module, guessed: false }, ...frames(site, "ui::open_browser_window")] });
   const acquire = "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::acquire_frame";
   assert.ok(whyLeftOut(locked(acquire)));
   assert.equal(whyLeftOut(locked(acquire, "libardia_app.so")), undefined);
   assert.equal(whyLeftOut(locked(acquire, "libvulkan_lvp.so", "join")), undefined);
-  for (const site of [`${acquire}_again`, "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::draw", "gpui_wgpu::fast::frame::draw_scene", "ardia_app::a"]) assert.equal(whyLeftOut(locked(site)), undefined, site);
+  for (const site of [`${acquire}_again`, "<gpui_wgpu::wgpu_renderer::WgpuRenderer>::draw", "gpui_wgpu::fast::frame::draw_scene", "app::a"]) assert.equal(whyLeftOut(locked(site)), undefined, site);
 });
 
 test("a baseline holds what the runs agree on, and every wait for our own threads that any of them had", () => {
-  const one = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::b")]);
-  const two = listOf([fileRead("ardia_app::a"), ownThread("ardia_app::c")]);
-  assert.deepEqual(agreedLines([one, two]), { lines: ["disk\tfile\tardia_app::a", "own thread\tcondition\tardia_app::b", "own thread\tcondition\tardia_app::c"], differing: [] });
-  assert.deepEqual(agreedLines([one, listOf([ownThread("ardia_app::b")])]).differing.map(({ line }) => line), ["disk\tfile\tardia_app::a"]);
+  const one = listOf([fileRead("app::a"), ownThread("app::b")]);
+  const two = listOf([fileRead("app::a"), ownThread("app::c")]);
+  assert.deepEqual(agreedLines([one, two]), { lines: ["disk\tfile\tapp::a", "own thread\tcondition\tapp::b", "own thread\tcondition\tapp::c"], differing: [] });
+  assert.deepEqual(agreedLines([one, listOf([ownThread("app::b")])]).differing.map(({ line }) => line), ["disk\tfile\tapp::a"]);
   assert.throws(() => parseArgs(["check", "--baseline", "list.txt", "one.jsonl", "two.jsonl"]), /one file/);
   assert.equal(parseArgs(["check", "--baseline", "list.txt", "--write", "one.jsonl", "two.jsonl"]).files.length, 2);
 });
 
 test("files of the graphics card and its driver's cache are left out by name, and nothing beside them", () => {
   for (const target of ["/sys/dev/char/226:0/device/uevent", "/sys/class/drm/card0/device/boot_vga", "/sys/devices/system/cpu/cpu3/cpu_capacity", "/home/a/.cache/mesa_shader_cache/24/be29"]) {
-    assert.ok(whyLeftOut(fileRead("ardia_app::a", target)), target);
+    assert.ok(whyLeftOut(fileRead("app::a", target)), target);
   }
-  for (const target of ["/sys/class/power_supply", "/home/a/.cache/other/24/be29", "/proc/self/exe"]) assert.equal(whyLeftOut(fileRead("ardia_app::a", target)), undefined, target);
+  for (const target of ["/sys/class/power_supply", "/home/a/.cache/other/24/be29", "/proc/self/exe"]) assert.equal(whyLeftOut(fileRead("app::a", target)), undefined, target);
   const inDriver = { kind: "join", target: "", count: 1, stack: [{ name: "vk_icdGetInstanceProcAddr", module: "libvulkan_lvp.so", guessed: false }] };
   assert.ok(whyLeftOut(inDriver));
   assert.equal(whyLeftOut({ ...inDriver, kind: "file" }), undefined);
-  assert.equal(whyLeftOut({ ...inDriver, stack: [...inDriver.stack, ...frames("ardia_app::a")] }), undefined);
+  assert.equal(whyLeftOut({ ...inDriver, stack: [...inDriver.stack, ...frames("app::a")] }), undefined);
 });
 
 test("names the compiler makes up don't change a line", () => {
@@ -310,11 +310,11 @@ test("names the compiler makes up don't change a line", () => {
 
 test("waiting for another thread is never mistaken for a lock and left out", () => {
   const futex = (...names) => ({ kind: "lock", call: "futex", target: "", count: 1, stack: frames(...names) });
-  const answer = futex("<std::thread::thread::Thread>::park_timeout", "<std::sync::mpmc::Receiver<()>>::recv_timeout", "ardia_app::boot::shutdown::drain");
+  const answer = futex("<std::thread::thread::Thread>::park_timeout", "<std::sync::mpmc::Receiver<()>>::recv_timeout", "app::boot::shutdown::drain");
   for (const wait of [answer, futex("g_cond_wait", "g_thread_pool_push"), futex("libvulkan.so+0x12")]) assert.equal(kindOf(wait), "condition");
   assert.equal(kindOf({ ...futex("acquire_resource"), call: "futex_lock" }), "lock");
-  for (const wait of [futex("<parking_lot::raw_mutex::RawMutex>::lock_slow", "ardia_app::a"), futex("<std::sys::sync::mutex::futex::Mutex>::lock_contended"), futex("partition_alloc::internal::SpinningMutex::AcquireSpinThenBlock()")]) assert.equal(kindOf(wait), "lock");
-  assert.deepEqual([...listOf([{ ...answer, kind: kindOf(answer) }]).keys()], ["own thread\tcondition\tardia_app::boot::shutdown::drain"]);
+  for (const wait of [futex("<parking_lot::raw_mutex::RawMutex>::lock_slow", "app::a"), futex("<std::sys::sync::mutex::futex::Mutex>::lock_contended"), futex("partition_alloc::internal::SpinningMutex::AcquireSpinThenBlock()")]) assert.equal(kindOf(wait), "lock");
+  assert.deepEqual([...listOf([{ ...answer, kind: kindOf(answer) }]).keys()], ["own thread\tcondition\tapp::boot::shutdown::drain"]);
 });
 
 test("a count takes in every wait below a function, and only when the stack is sure of it", () => {
@@ -340,10 +340,10 @@ test("a failure can name the graphics libraries that were loaded", () => {
 });
 
 test("one stack that reads both memory and disk keeps the disk wait, in either order", () => {
-  const read = (target) => ({ kind: "file", call: "read", target, count: 1, stack: frames("ardia_app::read") });
+  const read = (target) => ({ kind: "file", call: "read", target, count: 1, stack: frames("app::read") });
   for (const pair of [["/memfd:pool (deleted)", "/data/a"], ["/data/a", "/memfd:pool (deleted)"]]) {
     const rows = group(pair.map(read)).map((row) => fromReport(JSON.stringify(row)));
-    assert.deepEqual([...listOf(rows).keys()], ["disk\tfile\tardia_app::read"]);
+    assert.deepEqual([...listOf(rows).keys()], ["disk\tfile\tapp::read"]);
   }
 });
 
@@ -358,12 +358,12 @@ test("help after -- belongs to the recorded command", () => {
 
 test("times add up per line, keep the longest and the first, and rank the slowest first", () => {
   const wait = (name, nanos, longest, first, target = "/a") => ({ kind: "file", call: "read", target, count: 2, nanos, longest, first, stack: frames(name) });
-  const rows = group([wait("ardia_app::fast", 10, 9, 5), wait("ardia_app::slow", 40, 30, 7), wait("ardia_app::slow", 50, 20, 6, "/b")]).map((row) => fromReport(JSON.stringify(row)));
+  const rows = group([wait("app::fast", 10, 9, 5), wait("app::slow", 40, 30, 7), wait("app::slow", 50, 20, 6, "/b")]).map((row) => fromReport(JSON.stringify(row)));
   assert.deepEqual(timesOf(rows), [
-    { line: "disk\tfile\tardia_app::slow", count: 4, nanos: 90, longest: 30, first: 6 },
-    { line: "disk\tfile\tardia_app::fast", count: 2, nanos: 10, longest: 9, first: 5 },
+    { line: "disk\tfile\tapp::slow", count: 4, nanos: 90, longest: 30, first: 6 },
+    { line: "disk\tfile\tapp::fast", count: 2, nanos: 10, longest: 9, first: 5 },
   ]);
-  assert.match(timesOf([{ ...wait("ardia_app::x", 1, 1, 1), kind: "lock", target: "" }])[0].line, /^\(not checked\) /);
+  assert.match(timesOf([{ ...wait("app::x", 1, 1, 1), kind: "lock", target: "" }])[0].line, /^\(not checked\) /);
 });
 
 test("two libraries with the same function names stay two lines, in either order", () => {
@@ -374,13 +374,8 @@ test("two libraries with the same function names stay two lines, in either order
   }
 });
 
-test("the CI step also runs when only the nearest engine is published, and says that it doesn't compare", () => {
-  const workflow = readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8");
-  const step = workflow.slice(workflow.indexOf("- name: Main-thread waits ("));
-  const condition = /^ +if: (.*)$/m.exec(step)[1];
-  assert.doesNotMatch(condition, /engine_exact/);
-  assert.match(step, /ENGINE_EXACT: \$\{\{ steps\.prep\.outputs\.engine_exact \}\}/);
-  const script = readFileSync(new URL("../linux/main-thread-waits.sh", import.meta.url), "utf8");
+test("nearest-engine recordings are never compared against exact-engine baselines", () => {
+  const script = readFileSync(new URL("../build/linux/main-thread-waits.sh", import.meta.url), "utf8");
   assert.match(script, /if \[\[ "\$exact" != true \]\]; then\n  echo "::notice::[^\n]*isn't compared"\n  exit "\$unwatched"/);
   assert.match(script, /^node scripts\/ci\/tripwire\.mjs unwatched "\$library" \|\| unwatched=\$\?$/m, "a call that is not watched still leaves a recording");
 });

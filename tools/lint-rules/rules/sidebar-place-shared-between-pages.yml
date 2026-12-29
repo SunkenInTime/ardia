@@ -4,7 +4,7 @@ severity: error
 message: "a sidebar place named for the window's current space, or by one fixed id, is shared by every page a space swipe draws"
 note: "A swipe draws two spaces' pages and the second overwrites the first's place, so a row animates from the other page. Take the page's space with drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id), pass it to list_motion, and put it in a row id that isn't a tab's."
 files:
-  - crates/ardia-ui/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

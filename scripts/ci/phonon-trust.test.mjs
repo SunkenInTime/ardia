@@ -23,7 +23,7 @@ test("only trusted runs save the Phonon cache main and release builds restore", 
 });
 
 test("a workflow that builds an older commit skips the engine step when that commit has no action", () => {
-  for (const name of ["android-release.yml"]) {
+  for (const name of ["release-mobile.yml"]) {
     assert.match(readFileSync(join(WORKFLOWS, name), "utf8"), /\n        if: \$\{\{ hashFiles\('\.github\/actions\/phonon-android\/action\.yml'\) != '' \}\}\n        uses: \.\/\.github\/actions\/phonon-android\n/, name);
   }
 });

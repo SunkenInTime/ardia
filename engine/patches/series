@@ -235,6 +235,6 @@ chromium chromium-mac-page-menu-without-spelling-wait.patch mac
 chromium chromium-restored-form-state-until-restored.patch
 
 layer engine/chromium
-layer engine/ardiacore mac
-layer engine/ardiacore-desktop linux,win
-layer engine/ardiacore-linux linux
+layer engine/core mac
+layer engine/desktop linux,win
+layer engine/linux linux

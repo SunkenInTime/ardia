@@ -816,6 +816,7 @@ pub struct ExternalItems {
     pub urls: Vec<String>,
     /// The drag's plain text, if it has any.
     pub text: Option<String>,
+    pub links_left_out: bool,
 }
 
 impl ExternalItems {
@@ -825,7 +826,11 @@ impl ExternalItems {
         bytes <= Self::MAX_BYTES
     }
 
-    pub fn from_drag(urls: impl IntoIterator<Item = String>, text: Option<String>) -> Option<Self> {
+    pub fn from_drag(
+        urls: impl IntoIterator<Item = String>,
+        text: Option<String>,
+        links_left_out: bool,
+    ) -> Option<Self> {
         let items = Self {
             paths: Vec::new(),
             urls: urls
@@ -834,6 +839,7 @@ impl ExternalItems {
                 .filter(|url| !url.is_empty())
                 .collect(),
             text: text.filter(|text| !text.is_empty()),
+            links_left_out,
         };
         (!items.is_empty()).then_some(items)
     }

@@ -1,0 +1,194 @@
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import fs from "node:fs";
+import path from "node:path";
+import { Cancelled } from "../../src/browse/cdp/cancel.ts";
+import { BadConfig, parseConfig } from "../../src/browse/daemon/config.ts";
+import { FifoLock } from "../../src/browse/daemon/lock.ts";
+import { cap, capNotice, encodeAnswer, joinedBatch, MAX_RESPONSE, render, Result, SPILL_KEEP, spillFolder } from "../../src/browse/daemon/render.ts";
+import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
+import { browseDir, closeFd, sessionKey, takeLock } from "../../src/browse/paths.ts";
+import { Registry } from "../../src/browse/state/registry.ts";
+import { seedTokens, tokenHex } from "../../src/browse/tokens.ts";
+import { oracle } from "../oracle-fixtures.ts";
+import { type Scratch, scratch } from "./daemon-helpers.ts";
+
+setDefaultTimeout(60_000);
+const made: Scratch[] = [];
+
+afterAll(() => {
+  for (const found of made.splice(0)) found.done();
+});
+
+type CapCase = { text: string; options: Record<string, unknown>; name: string };
+type RenderCase = { error?: unknown[]; result?: unknown[]; options: Record<string, unknown>; name: string };
+const FROZEN = oracle<{
+  tmp_mark: string;
+  uid_mark: string;
+  cap: [CapCase, [string, string]][];
+  render: [RenderCase, [number, string, string]][];
+  session_key: [[string, string, string], string][];
+  tokens: { seed: number; sizes: number[]; hex: string[] };
+}>("daemon-units");
+
+describe("render", () => {
+  test("cap, its notice and the spill match Python's", () => {
+    const found = scratch();
+    made.push(found);
+    const tmp = path.join(fs.realpathSync(found.root), "tmp");
+    fs.mkdirSync(tmp);
+    const previous = process.env["TMPDIR"];
+    process.env["TMPDIR"] = tmp;
+    try {
+      const folder = path.join(tmp, `ardia-browse-output-${process.getuid?.()}`);
+      const mask = (text: string) => text.replace(/output-[a-z0-9_]{8}\.txt/gu, "output-X.txt").replaceAll(folder, `${FROZEN.tmp_mark}/ardia-browse-output-${FROZEN.uid_mark}`);
+      expect(FROZEN.cap.length).toBe(80);
+      let spilled = 0;
+      for (const [one, [text, notice]] of FROZEN.cap) {
+        const got = cap(one.text, one.options, one.name);
+        expect(mask(got)).toBe(text);
+        expect(mask(capNotice(got))).toBe(notice);
+        if (text.includes(FROZEN.tmp_mark)) spilled += 1;
+      }
+      expect(spillFolder()).toBe(folder);
+      const saved = fs.readdirSync(spillFolder());
+      expect(spilled).toBeGreaterThan(0);
+      expect(saved.length).toBe(Math.min(spilled, SPILL_KEEP));
+      expect(fs.statSync(spillFolder()).mode & 0o777).toBe(0o700);
+    } finally {
+      if (previous === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = previous;
+    }
+  });
+
+  test("errors and results render as Python's do", () => {
+    expect(FROZEN.render.length).toBe(8);
+    for (const [one, want] of FROZEN.render) {
+      let got;
+      if (one.error) {
+        const [message, data, code, kind] = one.error as [string, Record<string, unknown> | null, string | null, string];
+        got = render(one.options, null, kind === "lost" ? new ConnectionLost() : new BrowseError(message, data, code), one.name);
+      } else {
+        const [data, text, page] = one.result as [unknown, string | null, boolean];
+        got = render(one.options, new Result(data, text, page), null, one.name);
+      }
+      expect(got).toEqual(want);
+    }
+  });
+
+  test("an answer over the limit becomes the too-large error, and the real limit is 256 MB", () => {
+    expect(MAX_RESPONSE).toBe(256 * 1024 * 1024);
+    const small = encodeAnswer(0, "x".repeat(500), "", [["daemon", "ts/1.2.3"]], 200);
+    const parsed = JSON.parse(small.toString("utf8"));
+    expect(parsed).toEqual({ exit: 1, out: "", err: expect.stringMatching(/^✗ The answer was too large \(5[0-9]{2} bytes, the limit is 200\); narrow it/u), code: "command_failed", daemon: "ts/1.2.3" });
+    expect(encodeAnswer(0, "é", "", [], 200).toString("utf8")).toBe('{"exit": 0, "out": "é", "err": ""}\n');
+  });
+
+  test("a closing batch is joined as Python joins it", () => {
+    expect(joinedBatch("a\n", "✓ closed\n", {})).toBe("a\n\n✓ closed\n");
+    expect(joinedBatch("  \n", "✓ closed\n", {})).toBe("✓ closed\n");
+    expect(joinedBatch('[{"command":["x"],"success":true}]\n', '{"success":true,"data":{"closed":true},"error":null}\n', { json: true })).toBe(
+      '[{"command":["x"],"success":true},{"command":["close"],"success":true,"result":{"closed":true},"error":null}]\n',
+    );
+  });
+});
+
+describe("the command lock", () => {
+  test("is first come, first served, and a timed-out waiter leaves the queue", async () => {
+    const lock = new FifoLock();
+    const order: string[] = [];
+    expect(await lock.acquire()).toBe(true);
+    const first = lock.acquire(5).then((got) => order.push(`a:${got}`));
+    const quitter = lock.acquire(0.05).then((got) => order.push(`q:${got}`));
+    const second = lock.acquire(5).then((got) => order.push(`b:${got}`));
+    await quitter;
+    lock.release();
+    await first;
+    lock.release();
+    await second;
+    lock.release();
+    expect(order).toEqual(["q:false", "a:true", "b:true"]);
+    expect(lock.locked).toBe(false);
+  });
+
+  test("a cancelled waiter leaves the queue and never holds the lock", async () => {
+    const lock = new FifoLock();
+    await lock.acquire();
+    const stop = new AbortController();
+    const waiting = lock.acquire(null, stop.signal).catch((error: unknown) => error);
+    stop.abort();
+    expect(await waiting).toBeInstanceOf(Cancelled);
+    lock.release();
+    expect(lock.locked).toBe(false);
+  });
+});
+
+describe("files shared with Python", () => {
+  test("session keys match", () => {
+    expect(FROZEN.session_key.length).toBe(3);
+    expect(FROZEN.session_key.map(([[a, b, c]]) => sessionKey(a, b, c))).toEqual(FROZEN.session_key.map(([, want]) => want));
+  });
+
+  test("seeded tokens match the harness's Python tokens", () => {
+    const { seed, sizes, hex } = FROZEN.tokens;
+    seedTokens(seed);
+    const ours = sizes.map((size) => tokenHex(size));
+    seedTokens(null);
+    expect(ours).toEqual(hex);
+  });
+
+  test("two registries share one file, each seeing the other's tabs", () => {
+    const found = scratch();
+    made.push(found);
+    const dir = browseDir(found.data);
+    try {
+      const registry = new Registry(dir, "a".repeat(24), "ts-side");
+      const lock = fs.openSync(path.join(found.browse, `${"a".repeat(24)}.lock`), "w", 0o600);
+      fs.closeSync(lock);
+      const numbers = registry.numbers("inst", ["T1", "T2"]);
+      registry.noteOpened("inst", "T1");
+      registry.noteUsing("inst", "T2");
+      expect([...numbers]).toEqual([["T1", "t1"], ["T2", "t2"]]);
+      const held = takeLock(`${"a".repeat(24)}.lock`, dir);
+      expect(held).not.toBeNull();
+      const other = new Registry(dir, "b".repeat(24), "py-side");
+      const otherNumbers = other.numbers("inst", ["T2", "T3"]);
+      const [opened, using] = other.others("inst");
+      closeFd(held as number);
+      expect({ numbers: Object.fromEntries(otherNumbers), opened: Object.fromEntries(opened), using: Object.fromEntries(using) }).toEqual({
+        numbers: { T2: "t2", T3: "t3" },
+        opened: { T1: "ts-side" },
+        using: { T2: ["ts-side"] },
+      });
+      const file = fs.readdirSync(found.browse).find((name) => name.startsWith("tabs-")) as string;
+      expect(file).toBe(Registry.fileFor("inst"));
+      const text = fs.readFileSync(path.join(found.browse, file), "utf8");
+      const parsed = JSON.parse(text);
+      expect(Object.keys(parsed)).toEqual(["version", "instance", "next", "ids", "opened", "using", "closing"]);
+      expect(parsed.next).toBe(4);
+      expect(registry.numbers("inst", ["T3"]).get("T3")).toBe("t3");
+    } finally {
+      closeFd(dir);
+    }
+  });
+});
+
+describe("the spawn config", () => {
+  const base = { session: "s", key: "0".repeat(24), data_root: "/tmp/x" };
+
+  test("takes the fields Python's client writes", () => {
+    const parsed = parseConfig(
+      JSON.stringify({ ...base, namespace: "", ws: null, port: 9222, data_dir: null, endpoint_label: "--port 9222", idle_timeout_ms: 1500.5, debug: true, no_auto_dialog: false, pin_tab: null }),
+    );
+    expect(parsed).toMatchObject({ session: "s", port: 9222, idleTimeoutMs: 1500.5, debug: true, pinTab: false, harnessSeed: null });
+  });
+
+  test.each([
+    [{ ...base, key: "../../etc" }, "key must be 24 lowercase hex digits"],
+    [{ ...base, data_root: "relative" }, "data_root must be an absolute path"],
+    [{ ...base, session: "a/b" }, "session must be 1 to 64 letters, digits, '.', '_' or '-'"],
+    [{ ...base, port: 70000 }, "port must be a whole number from 1 to 65535"],
+    [{ ...base, debug: "yes" }, "debug must be true or false"],
+  ])("refuses %j", (config, message) => {
+    expect(() => parseConfig(JSON.stringify(config))).toThrow(new BadConfig(message));
+  });
+});

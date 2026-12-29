@@ -105,7 +105,8 @@ fn items(data: &IDataObject) -> Option<ExternalItems> {
     };
     let text = Medium::text(data, CF_UNICODETEXT.0, wide_text);
     let text = text.ok().flatten().map(|text| text.replace("\r\n", "\n"));
-    ExternalItems::from_drag(url.ok().flatten(), text)
+    let too_big = url.is_err();
+    ExternalItems::from_drag(url.ok().flatten(), text, too_big)
 }
 
 pub(crate) fn entered(data: &IDataObject, position: Point<Pixels>) -> Option<FileDropEvent> {
