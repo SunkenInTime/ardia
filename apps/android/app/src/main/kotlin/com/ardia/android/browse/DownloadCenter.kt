@@ -1,9 +1,6 @@
 package com.ardia.android.browse
 
-import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
-import android.provider.MediaStore
 import com.ardia.android.core.CoreStore
 import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
@@ -16,6 +13,7 @@ import com.ardia.browser.SystemDownloads
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,40 +23,50 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class DownloadCenter(
-    private val context: Context,
-    private val store: CoreStore,
-    engine: () -> PageEngine?,
-    private val scope: CoroutineScope,
+class DownloadCenter internal constructor(
+    scope: CoroutineScope,
+    private val system: SystemDownloads,
+    private val remove: suspend (String) -> Unit = {},
+    private val save: suspend (DownloadRecord) -> Unit,
 ) {
-    private val system = SystemDownloads(context, engine)
+    constructor(context: Context, store: CoreStore, engine: () -> PageEngine?, scope: CoroutineScope) :
+        this(scope, SystemDownloads(context, engine), { store.downloads.remove(listOf(it)) }, { store.downloads.put(it) })
+
+    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val records = ConcurrentHashMap<Long, DownloadRecord>()
+    private val replacing = ConcurrentHashMap<String, String>()
     private val countWindows = ConcurrentHashMap<Long, Long>()
     private val finishedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val finished = finishedFlow.asSharedFlow()
 
     val active: StateFlow<List<DownloadProgress>> = system.active
 
-    private val asking = PendingDownloads()
-    val pending: StateFlow<PageDownload?> = asking.head
+    internal val prompts = PendingDownloads()
+    val pending: StateFlow<PageDownload?> = prompts.head
 
-    fun ask(download: PageDownload): Boolean = asking.offer(download)
+    fun ask(download: PageDownload): Boolean = prompts.offer(download)
 
-    fun confirm(download: PageDownload): Boolean = asking.takeIfHead(download)?.let(::start) ?: false
+    fun confirm(download: PageDownload): Boolean = prompts.takeIfHead(download)?.let(::start) ?: false
 
-    fun decline(download: PageDownload): Boolean = asking.takeIfHead(download) != null
-
-    fun forgetPrivate() {
-        asking.dropWhere { it.isPrivate }
-    }
+    fun decline(download: PageDownload): Boolean = prompts.decline(download)
 
     init {
+        scope.launch {
+            for (write in writes) runCatching { write() }
+        }
+        scope.launch {
+            system.cancellations.collect { cancelled ->
+                val record = records.remove(cancelled.id) ?: return@collect
+                if (!cancelled.isPrivate) put(record.copy(state = DownloadState.CANCELLED, finishedMs = System.currentTimeMillis()))
+                NativeTelemetry.countIn(Counted.DownloadsCancelled, countWindows.remove(cancelled.id))
+            }
+        }
         scope.launch {
             system.identifiedOutcomes.collect { identified ->
                 val record = records.remove(identified.id) ?: return@collect
                 val outcome = identified.outcome
                 val done = when (outcome) {
-                    is DownloadOutcome.Finished -> record.copy(fileName = outcome.fileName, state = DownloadState.FINISHED, finishedMs = System.currentTimeMillis(), receivedBytes = maxOf(record.receivedBytes, record.expectedBytes ?: 0L))
+                    is DownloadOutcome.Finished -> record.copy(fileName = outcome.fileName, state = DownloadState.FINISHED, finishedMs = System.currentTimeMillis(), receivedBytes = outcome.bytes ?: maxOf(record.receivedBytes, record.expectedBytes ?: 0L), expectedBytes = outcome.bytes ?: record.expectedBytes)
                     is DownloadOutcome.Failed -> record.copy(state = DownloadState.FAILED, failure = outcome.reason.name, finishedMs = System.currentTimeMillis())
                 }
                 if (!outcome.isPrivate) put(done)
@@ -94,31 +102,21 @@ class DownloadCenter(
         )
         records[started.id] = record
         if (!download.isPrivate) NativeTelemetry.window()?.let { countWindows[started.id] = it }
+        download.retryOf?.let { replacing[record.id] = it }
         if (!download.isPrivate) put(record)
         return true
     }
 
-    fun cancel(id: Long) {
-        val opened = countWindows.remove(id)
-        system.cancel(id)
-        NativeTelemetry.countIn(Counted.DownloadsCancelled, opened)
-    }
+    fun cancel(id: Long) = system.cancel(id)
+
+    internal fun isTracking(id: Long): Boolean = records.containsKey(id)
 
     private fun put(record: DownloadRecord) {
-        scope.launch { runCatching { store.downloads.put(record) } }
-    }
-
-    fun locate(fileName: String): Uri? {
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        return runCatching {
-            context.contentResolver.query(
-                collection,
-                arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-                arrayOf(fileName),
-                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-            )?.use { cursor -> if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null }
-        }.getOrNull()
+        writes.trySend {
+            save(record)
+            replacing[record.id]?.let { remove(it) }
+            replacing.remove(record.id)
+        }
     }
 }
 
@@ -129,12 +127,17 @@ class PendingDownloads(private val most: Int = MOST_WAITING) {
 
     val size: Int @Synchronized get() = waiting.size
 
-    @Synchronized
     fun offer(download: PageDownload): Boolean {
-        if (waiting.size >= most || waiting.any { it.url == download.url && it.isPrivate == download.isPrivate }) return false
-        waiting.addLast(download)
-        headState.value = waiting.first()
-        return true
+        val accepted = synchronized(this) {
+            val fits = waiting.size < most && waiting.none { it.url == download.url && it.isPrivate == download.isPrivate }
+            if (fits) {
+                waiting.addLast(download)
+                headState.value = waiting.first()
+            }
+            fits
+        }
+        if (!accepted) download.source?.release()
+        return accepted
     }
 
     @Synchronized
@@ -150,10 +153,21 @@ class PendingDownloads(private val most: Int = MOST_WAITING) {
         return take()
     }
 
-    @Synchronized
+    fun decline(download: PageDownload): Boolean {
+        val declined = takeIfHead(download) ?: return false
+        declined.source?.release()
+        return true
+    }
+
     fun dropWhere(drop: (PageDownload) -> Boolean) {
-        waiting.removeAll(drop)
-        headState.value = waiting.firstOrNull()
+        val dropped = synchronized(this) {
+            val (gone, staying) = waiting.partition(drop)
+            waiting.clear()
+            waiting.addAll(staying)
+            headState.value = waiting.firstOrNull()
+            gone
+        }
+        dropped.forEach { it.source?.release() }
     }
 
     companion object {

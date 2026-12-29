@@ -1,7 +1,8 @@
 inheritance: true
 reviews:
   auto_review:
-    enabled: false
+    enabled: true
+    drafts: false
     labels:
       - "vouch:trusted"
       - "run-ci"

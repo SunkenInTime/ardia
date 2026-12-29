@@ -9,18 +9,12 @@ import { fileURLToPath } from "node:url";
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path) => readFileSync(join(REPO, path), "utf8").replace(/\r\n/g, "\n");
 const agentCheck = read(".github/workflows/agent-check.yml");
-const gpui = read(".github/workflows/gpui.yml");
+const ciWorkflow = read(".github/workflows/ci.yml");
+const macosWorkflow = read(".github/workflows/_os-macos.yml");
+const linuxWorkflow = read(".github/workflows/_os-linux.yml");
 const rustEnv = read(".github/actions/rust-env/action.yml");
-const gpuiTests = read("scripts/ci/gpui-tests.py");
-const GPUI_JOB = { ubuntu: "linux", macos: "macos" };
 const LOCK = "0123abcd";
 const SHA = "f".repeat(40);
-
-function job(text, name) {
-  const found = text.match(new RegExp(`\\n  ${name}:\\n((?:(?:    .*)?\\n)+?)(?=  [a-z-]+:\\n|$)`));
-  assert.ok(found, `gpui.yml has a ${name} job`);
-  return found[1];
-}
 
 function runBlock(text, id, indent) {
   const found = text.match(new RegExp(`- id: ${id}\\n[\\s\\S]*?run: \\|\\n((?:${" ".repeat(indent)}.*\\n)+)`));
@@ -29,19 +23,9 @@ function runBlock(text, id, indent) {
 }
 
 function stepEnv(text, id) {
-  const found = text.match(new RegExp(`- id: ${id}\\n {8}env:\\n((?: {10}.*\\n)+)`));
+  const found = text.match(new RegExp(`- id: ${id}\\n(?: {8}if: .*\\n)?(?: {8}timeout-minutes: \\d+\\n)? {8}env:\\n((?: {10}.*\\n)+)`));
   assert.ok(found, `step ${id} has an env block`);
   return Object.fromEntries([...found[1].matchAll(/^ {10}([A-Z_]+): (.+)$/gm)].map(([, key, value]) => [key, value]));
-}
-
-function forRunner(value, runner) {
-  const chosen = value.match(/^\$\{\{ inputs\.runner == '(\w+)' && '([^']*)' \|\| '([^']*)' \}\}$/);
-  if (chosen) return runner === chosen[1] ? chosen[2] : chosen[3];
-  return value.replace(/^"(.*)"$/, "$1");
-}
-
-function profileEnv(block, runner, profile) {
-  return Object.fromEntries([...block.matchAll(new RegExp(`^ {6}(CARGO_PROFILE_${profile}_[A-Z_]+): (.+)$`, "gm"))].map(([, key, value]) => [key, forRunner(value, runner)]));
 }
 
 function cachePaths(block) {
@@ -53,56 +37,98 @@ function outputs(script, env) {
   try {
     writeFileSync(join(dir, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.100.0"\n');
     const out = join(dir, "out");
+    const ghEnv = join(dir, "env");
     writeFileSync(out, "");
-    const run = spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, GITHUB_SHA: SHA, ...env } });
+    writeFileSync(ghEnv, "");
+    const run = spawnSync("bash", ["-eo", "pipefail", "-c", script], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, GITHUB_ENV: ghEnv, GITHUB_SHA: SHA, ...env },
+    });
     assert.equal(run.status, 0, run.stderr);
-    return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+    return {
+      out: Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").filter(Boolean).map((line) => line.split(/=(.*)/s).slice(0, 2))),
+      env: Object.fromEntries(readFileSync(ghEnv, "utf8").trim().split("\n").filter(Boolean).map((line) => line.split(/=(.*)/s).slice(0, 2))),
+    };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
-const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)? {8}with:\n((?: {10}.*\n)+)/)?.[1];
-
-test("the Agent check run restores the cache key the GPUI job saves on main for its runner", () => {
-  assert.ok(restore, "agent-check.yml restores the Cargo cache right after the cargo-cache step");
-  const restoreKeys = [...restore.matchAll(/^ {12}\$\{\{ steps\.cargo-cache\.outputs\.main \}\}-(.*)$/gm)].map(([, rest]) => rest);
-  assert.deepEqual(restoreKeys, ["${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-", ""], "restore-keys are main's lockfile prefix, then any main key");
-  assert.match(gpui, /lock_hash: \$\{\{ hashFiles\('rust-toolchain\.toml', 'Cargo\.lock'\) \}\}/, "gpui.yml hashes the same files into its key");
-  const agentKey = runBlock(agentCheck, "cargo-cache", 10);
-  const prefixes = stepEnv(agentCheck, "cargo-cache");
+test("agent-check restores workspace Cargo caches for macOS and Ubuntu, plus legacy caches and sticky disk", () => {
+  assert.match(agentCheck, /inputs\.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404'/);
   const saveKey = runBlock(rustEnv, "key", 8);
-  for (const [runner, jobName] of Object.entries(GPUI_JOB)) {
-    const prefix = job(gpui, jobName).match(/cache_prefix: (\S+)/)?.[1];
-    assert.ok(prefix, `gpui.yml's ${jobName} job names a cache prefix`);
-    const xcode = runner === "macos" ? "17A400" : "";
-    for (const environment of ["self-hosted", "github-hosted"]) {
-      const saved = outputs(saveKey, { PREFIX: prefix, XCODE: xcode, LOCK, TOOLCHAIN: "", RUNNER_ENVIRONMENT: environment });
-      const savedKey = `${saved.base}-${saved.main_scope}`;
-      const main = outputs(agentKey, { PREFIX: forRunner(prefixes.PREFIX, runner), XCODE: xcode }).main;
-      assert.ok(savedKey.startsWith(`${main}-${LOCK}-`), `${runner} on ${environment}: ${savedKey} starts with the restore prefix ${main}-${LOCK}-`);
-    }
+  const macKey = runBlock(agentCheck, "cargo-cache", 10);
+  const macEnv = stepEnv(agentCheck, "cargo-cache");
+  const linuxKey = runBlock(agentCheck, "linux-cargo-cache", 10);
+  const linuxEnv = stepEnv(agentCheck, "linux-cargo-cache");
+
+  const ciPrefix = ciWorkflow.match(/^\s+cache_prefix:\s*(.+)$/m)?.[1].trim();
+  const macosPrefix = macosWorkflow.match(/^\s+cache_prefix:\s*(.+)$/m)?.[1].trim();
+  const linuxPrefix = linuxWorkflow.match(/^\s+cache_prefix:\s*(.+)$/m)?.[1].trim();
+  assert.equal(ciPrefix, "workspace-${{ runner.os }}-${{ runner.arch }}");
+  assert.equal(macosPrefix, "workspace-${{ runner.os }}-${{ runner.arch }}");
+  assert.equal(linuxPrefix, "workspace-${{ runner.os }}-${{ runner.arch }}-package");
+  assert.notEqual(linuxPrefix, ciPrefix, "Linux packaging uses its own cache namespace so it never overwrites the workspace test cache");
+
+  for (const environment of ["self-hosted", "github-hosted"]) {
+    const macSaved = outputs(saveKey, { PREFIX: "workspace-macOS-ARM64", XCODE: "17A400", LOCK, TOOLCHAIN: "", RUNNER_ENVIRONMENT: environment }).out;
+    const macSavedKey = `${macSaved.base}-${macSaved.main_scope}`;
+    const macMain = outputs(macKey, { PREFIX: macEnv.PREFIX, LEGACY_PREFIX: macEnv.LEGACY_PREFIX, XCODE: "17A400" }).out.main;
+    assert.ok(macSavedKey.startsWith(`${macMain}-${LOCK}-`), `macOS on ${environment}: ${macSavedKey} starts with ${macMain}-${LOCK}-`);
+
+    const linuxSaved = outputs(saveKey, { PREFIX: "workspace-Linux-X64", XCODE: "", LOCK, TOOLCHAIN: "", RUNNER_ENVIRONMENT: environment }).out;
+    const linuxSavedKey = `${linuxSaved.base}-${linuxSaved.main_scope}`;
+    const linuxMain = outputs(linuxKey, { PREFIX: linuxEnv.PREFIX }).out.main;
+    assert.ok(linuxSavedKey.startsWith(`${linuxMain}-${LOCK}-`), `Linux on ${environment}: ${linuxSavedKey} starts with ${linuxMain}-${LOCK}-`);
+    assert.ok(!linuxSavedKey.startsWith("workspace-Linux-X64-package-"), "agent checks restore the workspace test cache, not the packaging cache");
   }
+
+  assert.match(
+    agentCheck,
+    /useblacksmith\/stickydisk@\S+\n(?:\s+timeout-minutes: \d+\n)?\s+with:\n\s+key: gpui-linux-build-v1\n\s+path: \/home\/runner\/\.gpui-cache\/linux\n\s+commit: 'false'/,
+    "legacy Linux branches mount the read-only sticky disk"
+  );
+  assert.match(agentCheck, /\.agent-check-tools\/scripts\/ci\/linux-sticky\.sh prepare "\$sticky"/);
+  assert.match(agentCheck, /\.agent-check-tools\/scripts\/ci\/linux-sticky\.sh discard \/home\/runner\/\.gpui-cache\/linux stop-leftovers/);
+  assert.match(agentCheck, /mv target\/macos-incremental target\/debug\/incremental/);
+  assert.match(agentCheck, /\.agent-check-tools\/scripts\/ci\/cache-times\.py restore "\$AGENT_SHA" "\$times"/);
 });
 
-test("the Agent check run restores the same paths the GPUI jobs save", () => {
+test("agent-check restores the exact Cargo paths rust-env saves", () => {
   const defaults = rustEnv.match(/ {2}cache_path:\n {4}default: \|\n((?: {6}.*\n)+)/)?.[1];
-  assert.deepEqual(cachePaths(restore), cachePaths(defaults), "macOS saves rust-env's default paths");
-  assert.deepEqual(cachePaths(restore), cachePaths(job(gpui, "linux").match(/cache_path: \|\n((?: {12}.*\n)+)/)?.[1] ?? ""), "Linux saves its own list");
+  const restores = [...agentCheck.matchAll(/- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)?(?: {8}timeout-minutes: \d+\n)? {8}with:\n((?: {10}.*\n)+)/g)];
+  assert.equal(restores.length, 3, "Linux workspace, macOS workspace, and macOS legacy restores");
+  for (const [, block] of restores) {
+    assert.deepEqual(cachePaths(block), cachePaths(defaults));
+  }
 });
 
-test("the Agent check run builds tests with the Cargo profile the GPUI job cached, so restored artifacts stay fresh", () => {
-  const agentEnv = agentCheck.match(/\n {4}env:\n((?: {6}.*\n)+)/)[1];
-  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-arm": "windows-build" })) {
-    const cached = profileEnv(job(gpui, jobName), "unused", "TEST");
-    assert.ok(Object.keys(cached).length, `gpui.yml's ${jobName} job sets its test profile`);
-    assert.deepEqual(profileEnv(agentEnv, runner, "TEST"), cached, `${runner} matches gpui.yml's ${jobName} job`);
+test("agent-check matches workspace compiler fingerprints and keeps legacy overrides gated to legacy branches", () => {
+  const jobEnv = agentCheck.match(/\n {4}env:\n((?: {6}.*\n)+)/)[1];
+  for (const key of ["CARGO_INCREMENTAL", "CARGO_PROFILE_TEST_DEBUG", "CARGO_PROFILE_TEST_OPT_LEVEL", "CARGO_PROFILE_TEST_CODEGEN_UNITS", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS"]) {
+    assert.doesNotMatch(jobEnv, new RegExp(`^ {6}${key}:`, "m"), `workspace runs inherit ci.yml/_os-macos.yml defaults instead of setting ${key} globally`);
   }
-  assert.deepEqual(profileEnv(agentEnv, "macos", "DEV"), {}, "debug builds a run sends back, such as scripts/build-gpui-macos.sh's, keep their debug info");
-  const overrides = [...gpuiTests.matchAll(/profile\.test\.package\.([\w-]+)\.opt-level=(\d+)/g)].flatMap(([, name, level]) => [name, level]);
-  assert.ok(overrides.length, "gpui-tests.py raises some packages' test opt-level");
-  assert.match(gpuiTests, /CARGO_PROFILE_TEST_OPT_LEVEL"\) == "0"/, "gpui-tests.py raises them only at test opt-level 0");
-  const written = agentCheck.match(/if \[ "\$CARGO_PROFILE_TEST_OPT_LEVEL" = 0 \]; then\n.*\n\s+printf '\[profile\.test\.package\.%s\]\\nopt-level = %s\\n' ([\w -]+) >>/);
-  assert.ok(written, "agent-check.yml writes the same package overrides at test opt-level 0");
-  assert.deepEqual(written[1].trim().split(/\s+/), overrides);
+  const layoutScript = runBlock(agentCheck, "layout", 10);
+  const workspaceResult = outputs(layoutScript, { AGENT_RUNNER: "ubuntu" });
+  assert.equal(workspaceResult.out.legacy, "false");
+  assert.deepEqual(workspaceResult.env, { AGENT_LEGACY: "false" });
+  const linuxWorkspaceCache = outputs(runBlock(agentCheck, "linux-cargo-cache", 10), { PREFIX: "workspace-Linux-X64" });
+  assert.deepEqual(linuxWorkspaceCache.env, {}, "workspace Linux runs leave dev profile defaults matching ci.yml");
+
+  const legacyScript = `mkdir -p crates/ardia-app\n${layoutScript}`;
+  const legacyMac = outputs(legacyScript, { AGENT_RUNNER: "macos" });
+  assert.equal(legacyMac.out.legacy, "true");
+  assert.equal(legacyMac.env.CARGO_INCREMENTAL, "1");
+  assert.equal(legacyMac.env.CARGO_PROFILE_TEST_OPT_LEVEL, "0");
+  assert.equal(legacyMac.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, "-C link-arg=-Wl,-no_deduplicate");
+
+  const legacyLinux = outputs(legacyScript, { AGENT_RUNNER: "ubuntu" });
+  assert.equal(legacyLinux.out.legacy, "true");
+  assert.equal(legacyLinux.env.CARGO_INCREMENTAL, "1");
+  assert.equal(legacyLinux.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS, undefined);
+
+  assert.match(agentCheck, /if \[ "\$\{AGENT_LEGACY:-false\}" = true \] && \[ "\$\{CARGO_PROFILE_TEST_OPT_LEVEL:-\}" = 0 \]; then/);
+  assert.match(agentCheck, /if \[ "\$\{AGENT_LEGACY:-false\}" = true \] && \[ "\$\(uname -s\)" = Linux \]; then/);
+  assert.match(agentCheck, /printf '\[profile\.test\.package\.%s\]\\nopt-level = %s\\n' gpui 1 ardia-state 2 ardia-sync 2 ardia-sync-merge 2 >>/);
 });

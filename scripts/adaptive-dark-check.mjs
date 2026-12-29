@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { freePort, launch } from "./lib/instance.mjs";
 import { decodePng, toRgba } from "./lib/png.mjs";
 
@@ -68,7 +68,7 @@ let instance, control, page;
 try {
   writeGpuiAccess(data);
   const session = gpuiSeedSession(url, { appearance: "dark", adaptiveDarkMode: false, warnBeforeQuitting: false });
-  instance = await launch(app, { data, port: await freePort(), js: "none", ready: false, onboarded: true, session });
+  instance = await launch(app, { data, port: await freePort(), onboarded: true, session });
   control = await GpuiControl.open(data, { timeoutMs: 60000 });
   page = await instance.page(t => t.url === url && t.title === "Chat reactions", { timeout: 30000 });
   const bounds = await page.eval(`(async () => {

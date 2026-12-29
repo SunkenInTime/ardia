@@ -1,0 +1,17 @@
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -1120,6 +1120,14 @@
+       params->user_gesture == false) {
+     params->window_action = NavigateParams::WindowAction::kShowWindowInactive;
+   }
++  if (params->window_action == NavigateParams::WindowAction::kShowWindow &&
++      params->disposition ==
++          ui::mojom::WindowOpenDisposition::kNewForegroundTab &&
++      source_browser && source_browser != params->browser &&
++      source_browser->GetType() == BrowserWindowInterface::TYPE_APP &&
++      (!params->user_gesture || !params->original_user_gesture)) {
++    params->window_action = NavigateParams::WindowAction::kShowWindowInactive;
++  }
+ 
+   // Determine if the navigation was user initiated. If it was, we need to
+   // inform the target WebContents, and we may need to update the UI.

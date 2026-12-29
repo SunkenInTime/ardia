@@ -172,6 +172,9 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
             },
             &moved,
         );
+        if !places {
+            stale_room |= host.popup_room(at) != Some(popup_room);
+        }
         moved.clear();
         popups.scene = moved;
         popups.shown.0.insert(
@@ -454,6 +457,7 @@ mod tests {
         let shape = Shape {
             bounds: bounds(100., 100., 200., 200.),
             radii: Corners::default(),
+            force_with_effects: false,
         };
         let mut source = Scene::default();
         source.push_layer(layer);

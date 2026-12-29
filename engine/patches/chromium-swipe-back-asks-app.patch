@@ -1,0 +1,45 @@
+Swiping back on a page without history asks the Linux and Windows hosts, so the app can do what its Back button does
+there: close a tab that a link opened, or show the New Tab page behind. It asks when the swipe starts, to decide whether
+the arrow shows, and again with `go` when the swipe is complete. The hook is null until a host installs it.
+--- a/content/browser/web_contents/aura/gesture_nav_simple.cc
++++ b/content/browser/web_contents/aura/gesture_nav_simple.cc
+@@ -34,6 +34,8 @@
+ #include "ui/gfx/shadow_value.h"
+ #include "ui/gfx/skia_paint_util.h"
+ 
++bool (*g_ardia_swipe_back)(content::WebContents* contents, bool go) = nullptr;
++
+ namespace content {
+ 
+ namespace {
+@@ -92,6 +94,11 @@
+ bool ShouldNavigateBack(NavigationController* controller, OverscrollMode mode) {
+   return mode == (base::i18n::IsRTL() ? OVERSCROLL_WEST : OVERSCROLL_EAST) &&
+          controller->CanGoBack();
++}
++
++bool ArdiaGoesBack(WebContents* contents, OverscrollMode mode, bool go) {
++  return mode == (base::i18n::IsRTL() ? OVERSCROLL_WEST : OVERSCROLL_EAST) &&
++         g_ardia_swipe_back && g_ardia_swipe_back(contents, go);
+ }
+ 
+ // Records user action for the cancelled overscroll.
+@@ -455,6 +462,8 @@
+     RecordAction(base::UserMetricsAction("Overscroll_Navigated.Forward"));
+   } else if (ShouldNavigateBack(&controller, overscroll_mode)) {
+     controller.GoBack();
++    RecordAction(base::UserMetricsAction("Overscroll_Navigated.Back"));
++  } else if (ArdiaGoesBack(web_contents_, overscroll_mode, true)) {
+     RecordAction(base::UserMetricsAction("Overscroll_Navigated.Back"));
+   } else {
+     RecordGestureOverscrollCancelled(overscroll_mode);
+@@ -492,7 +501,8 @@
+ 
+   NavigationControllerImpl& controller = web_contents_->GetController();
+   if (!ShouldNavigateForward(&controller, mode_) &&
+-      !ShouldNavigateBack(&controller, mode_)) {
++      !ShouldNavigateBack(&controller, mode_) &&
++      !ArdiaGoesBack(web_contents_, mode_, false)) {
+     // If there is an overscroll in progress - record its cancellation.
+     if (affordance_ && !affordance_->IsFinishing()) {
+       RecordGestureOverscrollCancelled(old_mode);

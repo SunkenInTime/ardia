@@ -202,7 +202,7 @@ internal fun FilterListsPane(blocking: AndroidBlocking, openList: (String) -> Un
     state.lists.groupBy { it.group }.forEach { (group, items) ->
         SettingsGroup(header = group.title) {
             items.forEach { list ->
-                custom {
+                item {
                     FilterListRow(list, now, open = { openList(list.id) }) { on -> blocking.lists.setEnabled(list.id, on) }
                 }
             }
@@ -227,18 +227,18 @@ internal fun FilterListsPane(blocking: AndroidBlocking, openList: (String) -> Un
 private fun FilterListRow(list: FilterListInfo, now: Long, open: () -> Unit, toggle: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val facts = FilterListWords.facts(list, now, relativeTime)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = SettingsLayout.rowInset, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f).clickable(role = Role.Button, onClick = open), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(list.title, style = MaterialType.bodyLarge, color = scheme.onSurface, maxLines = 2)
-            Text(facts.text, style = MaterialType.bodyMedium, color = if (facts.isWarning) scheme.error else scheme.onSurfaceVariant)
-        }
-        if (FilterListWords.isBusy(list)) CircularProgressIndicator(Modifier.size(18.dp), color = scheme.onSurfaceVariant, strokeWidth = 2.dp)
-        Box(Modifier.toggleable(list.isEnabled, role = Role.Switch, onValueChange = toggle)) { SettingsSwitch(list.isEnabled, enabled = true) }
-    }
+    SettingsSegmentedRow(
+        title = list.title,
+        onClick = open,
+        supporting = facts.text,
+        supportingColor = if (facts.isWarning) scheme.error else null,
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (FilterListWords.isBusy(list)) CircularProgressIndicator(Modifier.size(18.dp), color = scheme.onSurfaceVariant, strokeWidth = 2.dp)
+                Box(Modifier.toggleable(list.isEnabled, role = Role.Switch, onValueChange = toggle)) { SettingsSwitch(list.isEnabled, enabled = true) }
+            }
+        },
+    )
 }
 
 @Composable

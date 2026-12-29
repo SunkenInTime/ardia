@@ -1,5 +1,22 @@
-export const SUNRISE_HOLD_MS = 300;
 export const DAY_MOVE_MS = 2850;
+
+export const DEFAULT_TIMING = {
+  revealMs: 900,
+  sunriseHoldMs: 300,
+  sunriseMs: DAY_MOVE_MS,
+  cycleRate: 1,
+  windRate: 1,
+  wildlifeRate: 1,
+};
+
+export const HERO_TIMING = {
+  revealMs: 1350,
+  sunriseHoldMs: 1500,
+  sunriseMs: 7200,
+  cycleRate: 0.48,
+  windRate: 0.52,
+  wildlifeRate: 0.6,
+};
 
 let startedAt: number | null = null;
 
@@ -22,6 +39,6 @@ export function easeInOutSine(t: number) {
   return (1 - Math.cos(Math.PI * x)) / 2;
 }
 
-export function sunriseProgress(elapsed: number) {
-  return easeInOutSine((elapsed - SUNRISE_HOLD_MS) / DAY_MOVE_MS);
+export function sunriseProgress(elapsed: number, timing = DEFAULT_TIMING) {
+  return easeInOutSine((elapsed - timing.sunriseHoldMs) / timing.sunriseMs);
 }

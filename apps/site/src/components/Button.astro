@@ -1,0 +1,83 @@
+---
+import type { HTMLAttributes } from "astro/types";
+
+type Props = { variant: "ghost" | "download" } & (
+  | (Omit<HTMLAttributes<"a">, "type"> & { href: string })
+  | (HTMLAttributes<"button"> & { href?: never })
+);
+const { variant, class: className, ...attrs } = Astro.props;
+const Tag = attrs.href === undefined ? "button" : "a";
+---
+
+<Tag
+  type={Tag === "button" ? "button" : undefined}
+  {...attrs}
+  class:list={["site-button", className]}
+  data-variant={variant}
+  data-build-cta={variant === "download" ? "" : undefined}
+>
+  <slot />
+</Tag>
+
+<style>
+  .site-button {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: var(--button-gap);
+    min-height: var(--control-height);
+    min-width: var(--control-height);
+    padding: 0;
+    border: 0;
+    border-radius: var(--button-radius, var(--radius-control));
+    color: var(--ink);
+    background: transparent;
+    font: 600 var(--button-font-size, var(--t-small))/1 var(--sans);
+    letter-spacing: -.01em;
+    text-decoration: none;
+    white-space: nowrap;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  .site-button:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
+  }
+  [data-variant="download"] {
+    --download-radius: var(--button-radius, var(--radius-control));
+    color: var(--download-ink);
+    font-weight: 620;
+  }
+  [data-variant="ghost"] {
+    padding-inline: var(--button-padding);
+    isolation: isolate;
+  }
+  [data-variant="ghost"]::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: var(--button-inset) 0;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: var(--ghost-opacity, 0);
+    transition: opacity var(--control-motion);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    [data-variant="ghost"]:hover::before {
+      opacity: var(--ghost-hover);
+    }
+  }
+  [data-variant="ghost"]:active::before {
+    opacity: var(--ghost-pressed);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-variant="ghost"] {
+      transition: transform var(--control-motion);
+    }
+    [data-variant="ghost"]:active {
+      transform: scale(.97);
+    }
+  }
+</style>

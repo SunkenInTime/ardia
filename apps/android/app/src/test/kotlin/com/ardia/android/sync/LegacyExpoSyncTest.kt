@@ -68,8 +68,8 @@ class LegacyExpoSyncTest {
     fun theKeyBoxIsReadOnlyForAValidDeviceId() {
         val noBackup = expo("""{"deviceId":"d","enabled":true}""")
         File(noBackup, "Sync/Keys/sync-key-d").apply { parentFile.mkdirs() }.writeBytes(ByteArray(60))
-        assertEquals(60, LegacyExpoSync.keyBox(noBackup, "d")?.size)
-        assertEquals(null, LegacyExpoSync.keyBox(noBackup, "../d"))
+        assertEquals(60, LegacyExpoSync.keyBox(noBackup, "d").bytes?.size)
+        assertEquals(FileRead.Missing, LegacyExpoSync.keyBox(noBackup, "../d"))
     }
 
     @Test

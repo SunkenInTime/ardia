@@ -14,12 +14,8 @@ ignores:
 rule:
   all:
     - any:
-        - pattern: File::open($P).and_then(|$F| $F.sync_all())
-        - pattern: fs::File::open($P).and_then(|$F| $F.sync_all())
-        - pattern: std::fs::File::open($P).and_then(|$F| $F.sync_all())
-        - pattern: File::open($P)?.sync_all()
-        - pattern: fs::File::open($P)?.sync_all()
-        - pattern: std::fs::File::open($P)?.sync_all()
+        - pattern: $OPEN($P).and_then(|$F| $F.sync_all())
+        - pattern: $OPEN($P)?.sync_all()
     - not:
         inside:
           stopBy: end
@@ -32,3 +28,6 @@ rule:
             regex: '^#\[cfg\(unix\)\]'
     - not:
         matches: in-test-code
+constraints:
+  OPEN:
+    regex: '^<?((std::)?fs::)?File>?::open$'

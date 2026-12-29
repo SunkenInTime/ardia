@@ -9,6 +9,7 @@ import android.os.OperationCanceledException
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.util.Log
 import com.ardia.mobile.FolderEntry
 import com.ardia.mobile.SyncFolderException
 import java.io.FileNotFoundException
@@ -25,15 +26,18 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 class DocumentSyncFolder(
     private val resolver: ContentResolver,
     val place: SyncFolderPlace,
     private val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     private val now: () -> Long = System::currentTimeMillis,
+    private val pause: (Long) -> Unit = Thread::sleep,
 ) : SyncTransport {
     private val treeUri: Uri = Uri.parse(place.treeUri)
     private val treeRootId: String = DocumentsContract.getTreeDocumentId(treeUri)
+    private val storesAtOnce: Boolean = treeUri.authority == DEVICE_STORAGE
     private val directories = HashMap<String, String>()
     private val listings = HashMap<String, Map<String, Item>>()
     private val running = ConcurrentHashMap<CancellationSignal, Future<*>>()
@@ -88,6 +92,11 @@ class DocumentSyncFolder(
         val parent = directoryId(parentPath) ?: throw FileNotFoundException(parentPath)
         val existing = children(parentPath, parent)[wanted]
         if (existing?.directory == true) throw AlreadyThere()
+        if (!storesAtOnce) {
+            if (existing != null) throw AlreadyThere()
+            writeInPlace(parent, parentPath, wanted, bytes)
+            return@guarded
+        }
         val staging = create(parent, ".$wanted.${UUID.randomUUID().toString().replace("-", "").take(12)}$STAGING_SUFFIX", directory = false)
         listings.remove(parentPath)
         var placed: Item? = null
@@ -104,7 +113,7 @@ class DocumentSyncFolder(
                 }
             }
         } finally {
-            if (placed == null) runCatching { deleteDocument(staging.id) }
+            if (placed == null) discard(document(staging.id))
             listings.remove(parentPath)
         }
         val landed = placed
@@ -119,7 +128,7 @@ class DocumentSyncFolder(
             proven = true
         } finally {
             if (!proven) {
-                runCatching { deleteDocument(landed.id) }
+                discard(document(landed.id))
                 listings.remove(parentPath)
             }
         }
@@ -132,8 +141,7 @@ class DocumentSyncFolder(
         val wanted = nameOf(path)
         val parent = directoryId(parentPath) ?: throw FileNotFoundException(parentPath)
         if (children(parentPath, parent)[wanted] != null) throw AlreadyThere()
-        val made = create(parent, wanted, directory = true)
-        listings.remove(parentPath)
+        val made = createListed(parent, parentPath, wanted, directory = true)
         if (made.name != wanted || !made.directory) {
             runCatching { deleteDocument(made.id) }
             if (children(parentPath, parent)[wanted] != null) throw AlreadyThere()
@@ -153,32 +161,61 @@ class DocumentSyncFolder(
     override fun startDownload(path: String) {}
 
     private fun writeInPlace(parent: String, parentPath: String, wanted: String, bytes: ByteArray) {
-        val target = children(parentPath, parent)[wanted] ?: create(parent, wanted, directory = false).also { listings.remove(parentPath) }
+        val target = children(parentPath, parent)[wanted] ?: createListed(parent, parentPath, wanted, directory = false)
         if (target.name != wanted || target.directory) {
-            runCatching { deleteDocument(target.id) }
+            discard(document(target.id))
             listings.remove(parentPath)
             throw IOException("the folder named the file differently")
         }
-        writeDocument(target.id, bytes)
-        prove(target.id, bytes)
-        listings.remove(parentPath)
+        val handover = AtomicReference(Handover.Writing)
+        try {
+            writeDocument(target.id, bytes) { handover.compareAndSet(Handover.Writing, Handover.Kept) }
+            awaitTaken(target.id, bytes.size.toLong())
+            prove(target.id, bytes)
+        } catch (broken: Altered) {
+            handover.set(Handover.Writing)
+            throw broken
+        } finally {
+            if (handover.compareAndSet(Handover.Writing, Handover.Discarded)) discard(document(target.id))
+            listings.remove(parentPath)
+        }
+    }
+
+    private fun awaitTaken(id: String, size: Long) {
+        for (wait in PROOF_WAITS_MS + listOf(-1L)) {
+            val item = timed { signal -> query(document(id), signal) }
+            if (item != null && (!item.sizeKnown || item.size == size)) return
+            if (wait < 0) {
+                if (item == null || item.size == 0L) throw NotProven()
+                return
+            }
+            if (cancelled) throw Stopped()
+            pause(wait)
+        }
     }
 
     private fun prove(id: String, bytes: ByteArray) {
+        var altered = false
         for (wait in PROOF_WAITS_MS + listOf(-1L)) {
             val stored = try {
                 readLimited(id, bytes.size.toLong())
             } catch (late: Late) {
                 throw late
+            } catch (stopped: Stopped) {
+                throw stopped
+            } catch (large: TooLarge) {
+                altered = true
+                null
             } catch (unreadable: IOException) {
                 null
             }
             if (stored != null && stored.contentEquals(bytes)) return
+            if (stored != null) altered = true
             if (wait < 0) break
             if (cancelled) throw Stopped()
-            Thread.sleep(wait)
+            pause(wait)
         }
-        throw IOException("the folder couldn't read back what it was given")
+        throw if (altered) Altered() else NotProven()
     }
 
     private fun directoryId(path: String): String? {
@@ -262,14 +299,53 @@ class DocumentSyncFolder(
         }
     }
 
-    private fun create(parent: String, name: String, directory: Boolean): Item = timed { signal ->
+    private fun createListed(parent: String, parentPath: String, name: String, directory: Boolean): Item = try {
+        create(parent, name, directory)
+    } finally {
+        listings.remove(parentPath)
+    }
+
+    private fun create(parent: String, name: String, directory: Boolean): Item {
         val mime = if (directory) Document.MIME_TYPE_DIR else SEALED_MIME
-        val made = DocumentsContract.createDocument(resolver, document(parent), mime, name) ?: throw IOException("the folder refused a new item")
-        query(made, signal) ?: throw IOException("the folder lost a new item")
+        val handed = AtomicReference<Uri?>()
+        try {
+            return timed { signal ->
+                val made = inThisFolder(DocumentsContract.createDocument(resolver, document(parent), mime, name) ?: throw IOException("the folder refused a new item"))
+                if (!handed.compareAndSet(null, made)) {
+                    if (!directory) DocumentsContract.deleteDocument(resolver, made)
+                    throw Stopped()
+                }
+                query(made, signal) ?: throw IOException("the folder lost a new item")
+            }
+        } catch (failed: IOException) {
+            val made = handed.getAndSet(Uri.EMPTY)
+            if (made != null && !directory) discard(made)
+            throw failed
+        }
+    }
+
+    private fun inThisFolder(uri: Uri): Uri {
+        val same = uri.scheme == treeUri.scheme && uri.authority == treeUri.authority &&
+            DocumentsContract.isTreeUri(uri) && DocumentsContract.getTreeDocumentId(uri) == treeRootId
+        if (!same) throw OutsideFolder()
+        return uri
+    }
+
+    private fun discard(uri: Uri) {
+        val removal = workers.submit(Callable { DocumentsContract.deleteDocument(resolver, uri) })
+        try {
+            removal.get(minOf(timeoutMs, CLEANUP_TIMEOUT_MS), TimeUnit.MILLISECONDS)
+        } catch (failed: ExecutionException) {
+            Log.w(TAG, "sync.folder.discard ${failed.cause?.javaClass?.simpleName.orEmpty()}")
+        } catch (late: TimeoutException) {
+            Log.w(TAG, "sync.folder.discard late")
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     private fun rename(id: String, name: String): Item = timed { signal ->
-        val renamed = DocumentsContract.renameDocument(resolver, document(id), name) ?: document(id)
+        val renamed = inThisFolder(DocumentsContract.renameDocument(resolver, document(id), name) ?: document(id))
         query(renamed, signal) ?: throw IOException("the folder lost a renamed item")
     }
 
@@ -282,15 +358,17 @@ class DocumentSyncFolder(
         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { readUpTo(it, limit) }
     }
 
-    private fun writeDocument(id: String, bytes: ByteArray) {
-        timed<Unit> { signal ->
+    private fun writeDocument(id: String, bytes: ByteArray, handOver: () -> Boolean = { true }) {
+        timed<Unit>(stoppable = false) { signal ->
             val descriptor = resolver.openFileDescriptor(document(id), "wt", signal) ?: throw FileNotFoundException(id)
             descriptor.use {
-                FileOutputStream(it.fileDescriptor).let { out ->
-                    out.write(bytes)
-                    out.flush()
-                    runCatching { it.fileDescriptor.sync() }
+                try {
+                    FileOutputStream(it.fileDescriptor).write(bytes)
+                } catch (failed: IOException) {
+                    it.closeWithError(UNFINISHED)
+                    throw failed
                 }
+                if (handOver()) runCatching { it.fileDescriptor.sync() } else it.closeWithError(UNFINISHED)
             }
         }
     }
@@ -307,6 +385,7 @@ class DocumentSyncFolder(
             name = cursor.getString(NAME) ?: "",
             directory = cursor.getString(MIME) == Document.MIME_TYPE_DIR,
             size = if (cursor.isNull(SIZE)) 0L else maxOf(0L, cursor.getLong(SIZE)),
+            sizeKnown = !cursor.isNull(SIZE),
             modifiedMs = if (cursor.isNull(MODIFIED)) null else cursor.getLong(MODIFIED).takeIf { it > 0 },
             canRename = flags and Document.FLAG_SUPPORTS_RENAME != 0,
             pending = flags and (Document.FLAG_PARTIAL or Document.FLAG_VIRTUAL_DOCUMENT) != 0,
@@ -355,19 +434,24 @@ class DocumentSyncFolder(
             lostAccess = true
             throw SyncFolderException.Unavailable()
         } catch (failed: IOException) {
-            throw SyncFolderException.Unavailable()
+            throw unavailable(failed)
         } catch (failed: RuntimeException) {
-            throw SyncFolderException.Unavailable()
+            throw unavailable(failed)
         }
     }
 
-    private fun <T> timed(block: (CancellationSignal) -> T): T {
+    private fun unavailable(failed: Exception): SyncFolderException {
+        Log.w(TAG, "sync.folder.access ${failed.javaClass.simpleName} ${failed.cause?.javaClass?.simpleName.orEmpty()}")
+        return SyncFolderException.Unavailable()
+    }
+
+    private fun <T> timed(stoppable: Boolean = true, block: (CancellationSignal) -> T): T {
         if (cancelled) throw Stopped()
         val signal = CancellationSignal()
         val future = workers.submit(Callable { block(signal) })
-        running[signal] = future
+        if (stoppable) running[signal] = future
         try {
-            if (cancelled) {
+            if (stoppable && cancelled) {
                 signal.cancel()
                 future.cancel(true)
                 throw Stopped()
@@ -403,13 +487,19 @@ class DocumentSyncFolder(
         val name: String,
         val directory: Boolean,
         val size: Long,
+        val sizeKnown: Boolean,
         val modifiedMs: Long?,
         val canRename: Boolean,
         val pending: Boolean,
     )
 
+    private enum class Handover { Writing, Kept, Discarded }
+
     private class Late : IOException("the sync folder didn't answer in time")
     private class Stopped : IOException("the sync was stopped")
+    private class NotProven : IOException("the folder couldn't read back what it was given")
+    private class Altered : IOException("the folder gave back something else than it was given")
+    private class OutsideFolder : IOException("the folder answered with an item outside it")
     private class AlreadyThere : IOException("that item is already in the sync folder")
     private class TooLarge : IOException("that file is larger than sync reads")
     private class NotDownloaded : IOException("that file isn't on this phone yet")
@@ -417,7 +507,11 @@ class DocumentSyncFolder(
     private class AccessLost(cause: Throwable) : IOException("Ardia can't open the sync folder any more", cause)
 
     companion object {
+        const val DEVICE_STORAGE = "com.android.externalstorage.documents"
+        private const val TAG = "ArdiaSync"
         const val DEFAULT_TIMEOUT_MS = 20_000L
+        private const val UNFINISHED = "unfinished"
+        private const val CLEANUP_TIMEOUT_MS = 5_000L
         const val STAGING_SUFFIX = ".ardia-partial"
         const val SEALED_MIME = "application/octet-stream"
         private const val STALE_STAGING_MS = 15L * 60_000

@@ -9,6 +9,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
+  artifactResolver,
   contentRange,
   EXIT_FALLBACK,
   FallbackError,
@@ -392,6 +393,14 @@ async function fakeGitHub(zipServer, { failFirst = 0, zipFailures = [], listed =
   return { api: `http://127.0.0.1:${server.address().port}`, seen, close: () => new Promise((done) => { server.closeAllConnections(); server.close(done); }) };
 }
 
+test("the signed artifact ID goes directly to the authenticated redirect", async (t) => {
+  const github = await fakeGitHub({ url: () => "https://example.org/zip" });
+  t.after(github.close);
+  const resolve = artifactResolver({ repo: "o/r", run: "77", artifact: "release", id: "5", env: { GITHUB_API_URL: github.api, GH_TOKEN: "test-token" } });
+  assert.equal(await resolve(), "https://example.org/zip");
+  assert.deepEqual(github.seen, [{ url: "/repos/o/r/actions/artifacts/5/zip", auth: "Bearer test-token" }]);
+});
+
 test("the CLI resolves the live artifact's signed redirect through the API, past a GitHub blip, and fetches only the DMG", async () => {
   const zipServer = await serve(STORED);
   const github = await fakeGitHub(zipServer, { failFirst: 1 });
@@ -471,7 +480,7 @@ function ghStub(dir, listed) {
 }
 
 test("candidate-dmg.sh takes the range path when it applies and falls back to gh run download when it doesn't", async () => {
-  for (const listed of ["release-dmg", "release"]) {
+  for (const listed of ["macos-arm64", "release-dmg", "release"]) {
     for (const [method, zip, expectGh] of [["stored", STORED, false], ["deflated", DEFLATED, true]]) {
       const label = `${listed} ${method}`;
       const dir = mkdtempSync(join(work, `candidate-${listed}-${method}-`));
@@ -485,12 +494,12 @@ test("candidate-dmg.sh takes the range path when it applies and falls back to gh
         assert.equal(run.status, 0, `${label}: ${run.stderr}`);
         assert.equal(run.stdout.trim(), join(dir, "artifact", DMG_NAME), label);
         const lookups = github.seen.filter((entry) => entry.url.includes("/runs/77/artifacts?")).map((entry) => new URL(entry.url, "http://x").searchParams.get("name"));
-        assert.equal(lookups[0], "release-dmg", label);
+        assert.equal(lookups[0], "macos-arm64", label);
         if (listed === "release") assert.match(run.stderr, /range fetch from run 77's release-dmg artifact didn't apply \(exit 3\)/, label);
         const calls = existsSync(join(dir, "gh-calls")) ? readFileSync(join(dir, "gh-calls"), "utf8") : "";
         if (expectGh) {
           const names = [...calls.matchAll(/^run download 77 -R o\/r -n (\S+) -D .*artifact\/whole\.\w+\/\1$/gm)].map((match) => match[1]);
-          assert.deepEqual(names, listed === "release" ? ["release-dmg", "release"] : ["release-dmg"], label);
+          assert.deepEqual(names, lookups.slice(0, lookups.indexOf(listed) + 1), label);
           assert.match(run.stderr, new RegExp(`range fetch from run 77's ${listed} artifact didn't apply \\(exit 3\\)`), label);
           assert.equal(readFileSync(run.stdout.trim(), "utf8"), "whole");
           assert.deepEqual(readdirSync(join(dir, "artifact")), [DMG_NAME]);

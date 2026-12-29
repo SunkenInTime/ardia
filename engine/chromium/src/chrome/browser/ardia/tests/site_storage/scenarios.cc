@@ -15,13 +15,10 @@ bool container_clears_succeed = true;
 }
 
 namespace ardia {
-void ClearContainerPartitions(Profile*, uint64_t, base::Time,
-                              const std::string& domain, base::OnceClosure done) {
-  swept_container_sites.push_back(domain);
-  std::move(done).Run();
-}
-void ClearContainerPartitionsWithOutcome(Profile*, uint64_t, base::Time, const std::string&,
+void ClearContainerPartitionsWithOutcome(Profile*, uint64_t, base::Time,
+                                         const std::string& domain,
                                          base::OnceCallback<void(bool)> done) {
+  if (!domain.empty()) swept_container_sites.push_back(domain);
   std::move(done).Run(container_clears_succeed);
 }
 }
@@ -358,6 +355,22 @@ void ASiteClearSweepsContainersOnlyWhenAsked() {
   Expect(everywhere.ok, scenario, "a profile-wide site clear answers");
   Expect(swept_container_sites == std::vector<std::string>{"example.com"}, scenario,
          "a profile-wide site clear sweeps the site's registrable domain in every container");
+  Expect(everywhere.result.FindBool("storage") == true, scenario, "it says every container cleared");
+  for (const bool containers : {true, false}) {
+    container_clears_succeed = false;
+    profile.partition.cookie_manager.cookies = {
+        {"own", "example.com", ""}, {"embed", "other.net", "https://example.com"}, {"other", "other.net", ""}};
+    ardia::Outcome kept;
+    ardia::Call again(&profile,
+                      base::DictValue().Set("origin", std::string("https://example.com")).Set("containers", containers),
+                      &kept);
+    ac_site_data_clear(again);
+    test::RunAll();
+    container_clears_succeed = true;
+    Expect(kept.replies == 1 && kept.result.FindBool("storage") == !containers, scenario,
+           "it says when a container kept the site, and only when containers were asked for");
+    Expect(kept.result.FindInt("cookies") == 2, scenario, "it still counts the cookies it deleted");
+  }
 }
 
 int main() {

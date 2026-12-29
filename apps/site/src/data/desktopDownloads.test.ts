@@ -37,13 +37,13 @@ test("Mac visitors without a processor hint can choose either installer before d
   assert.match(readFileSync(new URL("../pages/downloads.astro", import.meta.url), "utf8"), /id="macos"/);
 });
 
-test("the top bar and See all always navigate to Downloads without starting or intercepting a download", () => {
+test("the top bar navigates to Downloads and the hero falls back to the downloads page", () => {
   const component = (file: string) => readFileSync(new URL("../components/" + file + ".astro", import.meta.url), "utf8");
   const actions = component("Header").split('<div class="actions">')[1].split('id="site-bar-end"')[0];
   assert.match(actions, /class="bar-cta" href=\{pagePath\("downloads"\)\}/);
   assert.doesNotMatch(actions, /data-download|download_clicked|data-send-label/);
   const picker = component("DownloadPicker");
   assert.match(picker, /const downloads = pagePath\("downloads"\)/);
-  assert.match(picker, /href=\{downloads\} aria-label="See all downloads"/);
+  assert.match(picker, /href=\{downloads\} data-primary/);
   assert.doesNotMatch(picker, /data-frost|backdrop-filter/);
 });

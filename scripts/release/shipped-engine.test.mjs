@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const portOf = (server) =>
   new Promise((resolve, reject) => {
     let stderr = "";
     server.stderr.on("data", (d) => (stderr += d));
     server.stdout.once("data", (d) => resolve(String(d).trim()));
-    server.once("exit", (code) => reject(new Error(`the test server exited (${code}) before it listened: ${stderr}`)));
+    server.once("close", (code) => reject(new Error(`the test server exited (${code}) before it listened: ${stderr}`)));
   });
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "shipped-engine.py");
-const dir = mkdtempSync(join(tmpdir(), "shipped-engine-"));
+const dir = testFolder("shipped-engine-");
 const plist = (version) =>
   `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>`;
 const FRAMEWORK = "Ardia.app/Contents/Frameworks/Chromium Framework.framework/Versions/C/Resources/Info.plist";

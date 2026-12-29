@@ -1,0 +1,23 @@
+id: webkit-close-before-fullscreen-controller
+language: rust
+severity: error
+message: "_close lets a WKWebView go while its full screen controller can still be entering or leaving, and WebKit crashes when the controller outlives the view. Call outlive_fullscreen_controllers(web) with the same view before _close, as end_page does."
+ignores:
+  - third_party/**
+rule:
+  kind: macro_invocation
+  regex: '^msg_send!\s*[\[(][\s\S]*,\s*_close\s*[\])]$'
+  not:
+    all:
+      - pattern: msg_send![$WEB, _close]
+      - inside:
+          stopBy: end
+          any:
+            - kind: expression_statement
+            - kind: let_declaration
+            - kind: block
+          follows:
+            stopBy: end
+            kind: expression_statement
+            has:
+              pattern: outlive_fullscreen_controllers($WEB)

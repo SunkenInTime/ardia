@@ -940,7 +940,7 @@ impl AppleTextSystem {
                 };
                 glyphs.push(ShapedGlyph {
                     id: GlyphId(glyph_id as u32),
-                    position: point(position.x as f32, position.y as f32).map(px),
+                    position: point(position.x as f32, -(position.y as f32)).map(px),
                     index,
                     is_emoji,
                 });
@@ -2112,6 +2112,32 @@ mod tests {
             );
             assert_eq!(f32::from(layout.width), width, "{size} px after a BOM run");
         }
+    }
+
+    #[test]
+    fn raised_marks_are_positioned_above_the_baseline() {
+        let fonts = AppleTextSystem::new();
+        fonts
+            .add_fonts(vec![
+                include_bytes!("../../gpui/resources/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf")
+                    .as_slice()
+                    .into(),
+            ])
+            .unwrap();
+        let text = "X\u{0301}";
+        let runs = [FontRun {
+            font_id: fonts.font_id(&font("IBM Plex Sans")).unwrap(),
+            len: text.len(),
+        }];
+        let layout = fonts.layout_line(text, px(16.), &runs);
+        let glyphs = layout
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .collect::<Vec<_>>();
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(glyphs[0].position.y, px(0.));
+        assert!(glyphs[1].position.y < px(0.), "{glyphs:?}");
     }
 
     #[test]

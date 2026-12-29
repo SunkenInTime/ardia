@@ -396,9 +396,15 @@ impl ListState {
         let new_items = state
             .items
             .iter()
-            .map(|item| ListItem::Unmeasured {
-                size_hint: Some(item.size_hint().unwrap_or(size_hint)),
-                focus_handle: item.focus_handle(),
+            .map(|item| match item {
+                ListItem::Unmeasured {
+                    size_hint: None,
+                    focus_handle,
+                } => ListItem::Unmeasured {
+                    size_hint: Some(size_hint),
+                    focus_handle: focus_handle.clone(),
+                },
+                item => item.clone(),
             })
             .collect::<Vec<_>>();
         let mut tree = SumTree::default();
@@ -890,10 +896,11 @@ impl ListState {
 impl StateInner {
     fn max_scroll_offset(&self) -> Pixels {
         let bounds = self.last_layout_bounds.unwrap_or_default();
+        let padding = self.last_padding.unwrap_or_default();
         let height = self
             .scrollbar_drag_start_height
             .unwrap_or_else(|| self.items.summary().height);
-        (height - bounds.size.height).max(px(0.))
+        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
     }
 
     fn visible_range(
@@ -1509,18 +1516,11 @@ impl StateInner {
     // Scrollbar support
 
     fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
-        let Some(bounds) = self.last_layout_bounds else {
+        if self.last_layout_bounds.is_none() {
             return;
-        };
-        let height = bounds.size.height;
+        }
 
-        let padding = self.last_padding.unwrap_or_default();
-        // Scrollbar drag positions are computed from the content height
-        // captured at drag start, so map them back using the same height.
-        let content_height = self
-            .scrollbar_drag_start_height
-            .unwrap_or_else(|| self.items.summary().height);
-        let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
+        let scroll_max = self.max_scroll_offset();
         let new_scroll_top = (-point.y).max(px(0.)).min(scroll_max);
 
         // If content grew during the drag, the frozen bottom is below the
@@ -1615,11 +1615,7 @@ impl Element for List {
                         // we might just use the overdraw value as the available height to layout enough items.
                         state.overdraw
                     };
-                    let padding = content_insets(
-                        &style,
-                        state.last_layout_bounds.unwrap_or_default().size,
-                        window.current_rem_size(),
-                    );
+                    let padding = state.last_padding.unwrap_or_default();
 
                     let layout_response = state.layout_items(
                         None,
@@ -1682,12 +1678,9 @@ impl Element for List {
         state.reset = false;
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut padding = Edges::<crate::DefiniteLength>::zero();
-        padding.refine(&self.style.padding);
         let mut border = Edges::<crate::AbsoluteLength>::zero();
         border.refine(&self.style.border_widths);
-        let rem_size = window.current_rem_size();
-        let padding = padding.to_pixels(bounds.size.into(), rem_size) + border.to_pixels(rem_size);
+        let padding = window.element_padding() + border.to_pixels(window.current_rem_size());
 
         // If the width of the list or the list content insets have changed,
         // invalidate all cached item heights
@@ -1810,13 +1803,6 @@ impl Element for List {
     }
 }
 
-fn content_insets(style: &Style, size: Size<Pixels>, rem_size: Pixels) -> Edges<Pixels> {
-    let padding = style.padding.to_pixels(size.into(), rem_size);
-    let border = style.border_widths.to_pixels(rem_size);
-
-    padding + border
-}
-
 impl Styled for List {
     fn style(&mut self) -> &mut StyleRefinement {
         &mut self.style
@@ -1917,6 +1903,26 @@ mod test {
         Pixels, Render, Styled, TestAppContext, VisualTestContext, Window, canvas, div, list,
         point, px, size,
     };
+
+    #[gpui::test]
+    fn test_uniform_height_hint_preserves_measured_bounds(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+
+        let state = ListState::new(20, crate::ListAlignment::Top, px(0.));
+        let view = cx.update(|_, cx| {
+            cx.new(|_| TestView {
+                state: state.clone(),
+                render_item: Rc::new(|_: usize| div().h(px(50.)).w_full().into_any()),
+            })
+        });
+        cx.draw(point(px(0.), px(0.)), size(px(100.), px(200.)), |_, _| {
+            view.clone().into_any_element()
+        });
+
+        let bounds = state.bounds_for_item(0).unwrap();
+        let state = state.with_uniform_item_height(px(40.));
+        assert_eq!(state.bounds_for_item(0), Some(bounds));
+    }
 
     #[gpui::test]
     fn test_autoscroll_above_item_top_renders_items_above(cx: &mut TestAppContext) {

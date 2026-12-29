@@ -108,7 +108,7 @@ function GitHubBody({ data }: { data: SectionData<"github"> }) {
         </Panel>
       </div>
 
-      <Panel source="github" title="Releases" description="Every published release with its assets. Click a row for the per-asset counts.">
+      <Panel source="github" title="Releases" description="Every published app release with its assets. Click a row for the per-asset counts.">
         <DataTable
           dense
           rows={data.releases}

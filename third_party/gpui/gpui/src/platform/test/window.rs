@@ -22,6 +22,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) unconfirmed_bounds: Option<WindowBounds>,
     pub(crate) deep_color: bool,
     pub(crate) kind: crate::WindowKind,
     pub(crate) handle: AnyWindowHandle,
@@ -40,12 +41,16 @@ pub(crate) struct TestWindowState {
     hit_test_window_control_callback: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
+    leaves_keys_to_pointer: bool,
+    keys_elsewhere: bool,
     revealed_native_views: Vec<NativeViewId>,
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
     refuses_native_view_wakes: bool,
+    loses_draws: bool,
     native_view_placements_shown: Option<bool>,
     shades_foreign_windows: bool,
+    frame_on_screen: Option<bool>,
     hit_test_native_view_callback: Option<Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>>,
     native_view_focused_callback: Option<Box<dyn FnMut(NativeViewId)>>,
     key_down_before_native_view_callback: Option<Box<dyn FnMut(KeyDownEvent) -> bool>>,
@@ -65,6 +70,7 @@ pub(crate) struct TestWindowState {
     window_menu: Option<Point<Pixels>>,
     window_controls: crate::WindowControls,
     resize_edges: Vec<ResizeEdge>,
+    window_moves: Vec<crate::WindowMoveRequest>,
     maximized: bool,
     virtual_keyboard_dismissals: usize,
     moved_callback: Option<Box<dyn FnMut()>>,
@@ -76,6 +82,8 @@ pub(crate) struct TestWindowState {
     commit_draw_requests: usize,
     presents: usize,
     frame_scheduled: bool,
+    frame_source_recoveries: usize,
+    swallows_frame_requests: bool,
     frame_callback_pending: bool,
     input_handler: Option<PlatformInputHandler>,
     text_input_configurations: Vec<TextInputConfiguration>,
@@ -143,6 +151,7 @@ impl TestWindow {
         let deep_color = false;
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            unconfirmed_bounds: None,
             deep_color,
             kind: params.kind.clone(),
             display,
@@ -174,6 +183,7 @@ impl TestWindow {
             window_menu: None,
             window_controls: crate::WindowControls::default(),
             resize_edges: Vec::new(),
+            window_moves: Vec::new(),
             maximized: false,
             virtual_keyboard_dismissals: 0,
             moved_callback: None,
@@ -181,12 +191,16 @@ impl TestWindow {
             appearance_change_callback: None,
             attached_native_views: Rc::new(Cell::new(0)),
             focused_native_view: None,
+            leaves_keys_to_pointer: false,
+            keys_elsewhere: false,
             revealed_native_views: Vec::new(),
             reveals_native_views: false,
             woken_native_views: Vec::new(),
             refuses_native_view_wakes: false,
+            loses_draws: false,
             native_view_placements_shown: None,
             shades_foreign_windows: true,
+            frame_on_screen: None,
             hit_test_native_view_callback: None,
             native_view_focused_callback: None,
             key_down_before_native_view_callback: None,
@@ -196,6 +210,8 @@ impl TestWindow {
             commit_draw_requests: 0,
             presents: 0,
             frame_scheduled: false,
+            frame_source_recoveries: 0,
+            swallows_frame_requests: false,
             frame_callback_pending: false,
             input_handler: None,
             text_input_configurations: Vec::new(),
@@ -268,6 +284,15 @@ impl TestWindow {
     }
 
     #[allow(missing_docs)]
+    pub fn set_loses_draws(&self, loses: bool) {
+        self.0.lock().loses_draws = loses;
+    }
+
+    pub(crate) fn loses_draws(&self) -> bool {
+        self.0.lock().loses_draws
+    }
+
+    #[allow(missing_docs)]
     pub fn set_refuses_native_view_wakes(&self, refuses: bool) {
         self.0.lock().refuses_native_view_wakes = refuses;
     }
@@ -275,6 +300,10 @@ impl TestWindow {
     #[allow(missing_docs)]
     pub fn set_native_view_placements_shown(&self, shown: bool) {
         self.0.lock().native_view_placements_shown = Some(shown);
+    }
+
+    pub fn set_frame_on_screen(&self, shown: Option<bool>) {
+        self.0.lock().frame_on_screen = shown;
     }
 
     pub fn set_shades_foreign_windows(&self, shades: bool) {
@@ -287,6 +316,23 @@ impl TestWindow {
 
     pub fn frame_scheduled(&self) -> bool {
         self.0.lock().frame_scheduled
+    }
+
+    #[allow(missing_docs)]
+    pub fn frame_source_recoveries(&self) -> usize {
+        self.0.lock().frame_source_recoveries
+    }
+
+    #[allow(missing_docs)]
+    pub fn lose_frame_request(&self) -> bool {
+        std::mem::take(&mut self.0.lock().frame_scheduled)
+    }
+
+    #[allow(missing_docs)]
+    pub fn swallow_frame_requests(&self) {
+        let mut state = self.0.lock();
+        state.swallows_frame_requests = true;
+        state.frame_scheduled = false;
     }
 
     pub fn simulate_visibility_change(&self, visibility: WindowVisibility) {
@@ -369,6 +415,10 @@ impl TestWindow {
         std::mem::take(&mut self.0.lock().resize_edges)
     }
 
+    pub fn take_window_moves(&self) -> Vec<crate::WindowMoveRequest> {
+        std::mem::take(&mut self.0.lock().window_moves)
+    }
+
     pub fn virtual_keyboard_dismissals(&self) -> usize {
         self.0.lock().virtual_keyboard_dismissals
     }
@@ -408,6 +458,15 @@ impl TestWindow {
     /// How many native views are attached to the window.
     pub fn attached_native_view_count(&self) -> usize {
         self.0.lock().attached_native_views.get()
+    }
+
+    pub(crate) fn set_keys_elsewhere(&self, elsewhere: bool) {
+        self.0.lock().keys_elsewhere = elsewhere;
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(&self) -> bool {
+        self.0.lock().leaves_keys_to_pointer
     }
 
     /// The native view the window last gave keyboard input to.
@@ -645,7 +704,14 @@ impl PlatformWindow for TestWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        WindowBounds::Windowed(self.bounds())
+        let state = self.0.lock();
+        state
+            .unconfirmed_bounds
+            .unwrap_or(WindowBounds::Windowed(state.bounds))
+    }
+
+    fn confirm_window_bounds(&self) {
+        self.0.lock().unconfirmed_bounds = None;
     }
 
     fn is_maximized(&self) -> bool {
@@ -708,14 +774,17 @@ impl PlatformWindow for TestWindow {
         detail: Option<&str>,
         answers: &[PromptButton],
     ) -> Option<futures::channel::oneshot::Receiver<usize>> {
-        Some(
-            self.0
-                .lock()
-                .platform
-                .upgrade()
-                .expect("platform dropped")
-                .prompt(msg, detail, answers),
-        )
+        let state = self.0.lock();
+        let platform = state.platform.upgrade().expect("platform dropped");
+        Some(platform.prompt(state.handle, msg, detail, answers))
+    }
+
+    fn has_native_dialog(&self) -> bool {
+        let state = self.0.lock();
+        state
+            .platform
+            .upgrade()
+            .is_some_and(|platform| platform.has_prompt_in(state.handle))
     }
 
     fn activate(&self) {
@@ -774,6 +843,10 @@ impl PlatformWindow for TestWindow {
         self.0.lock().composites_opacity_groups
     }
 
+    fn blurs_painted_frame(&self) -> bool {
+        !self.composites_opacity_groups()
+    }
+
     fn knocks_out_shadows(&self) -> bool {
         true
     }
@@ -792,6 +865,10 @@ impl PlatformWindow for TestWindow {
 
     fn native_view_placements_shown(&self) -> bool {
         self.0.lock().native_view_placements_shown.unwrap_or(true)
+    }
+
+    fn frame_on_screen(&self) -> Option<bool> {
+        self.0.lock().frame_on_screen
     }
 
     fn shades_foreign_windows(&self) -> bool {
@@ -881,8 +958,23 @@ impl PlatformWindow for TestWindow {
         self.0.lock().input_latency_callback = callback;
     }
 
+    fn recover_frame_source(&self) -> bool {
+        let mut state = self.0.lock();
+        if state.visibility != WindowVisibility::Visible {
+            return false;
+        }
+        state.frame_source_recoveries += 1;
+        state.swallows_frame_requests = false;
+        state.skips_draws = false;
+        state.frame_scheduled = true;
+        true
+    }
+
     fn schedule_frame(&self) {
         let mut state = self.0.lock();
+        if state.swallows_frame_requests {
+            return;
+        }
         if !state.frame_callback_pending {
             state.frame_scheduled = true;
         }
@@ -890,6 +982,9 @@ impl PlatformWindow for TestWindow {
 
     fn draw_with_next_commit(&self) {
         let mut state = self.0.lock();
+        if state.swallows_frame_requests {
+            return;
+        }
         state.commit_draw_requests += 1;
         state.frame_scheduled = true;
     }
@@ -952,6 +1047,14 @@ impl PlatformWindow for TestWindow {
         let attached_native_views = self.0.lock().attached_native_views.clone();
         attached_native_views.set(attached_native_views.get() + 1);
         Some(Box::new(Attachment(attached_native_views)))
+    }
+
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.lock().leaves_keys_to_pointer = leaves;
+    }
+
+    fn keys_are_elsewhere(&self) -> bool {
+        self.0.lock().keys_elsewhere
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {
@@ -1105,7 +1208,19 @@ impl PlatformWindow for TestWindow {
         self.0.lock().window_controls
     }
 
-    fn start_window_move(&self) {}
+    fn start_window_move(&self) {
+        self.0
+            .lock()
+            .window_moves
+            .push(crate::WindowMoveRequest::OnPress);
+    }
+
+    fn start_held_window_move(&self) {
+        self.0
+            .lock()
+            .window_moves
+            .push(crate::WindowMoveRequest::Held);
+    }
 
     fn start_window_resize(&self, edge: ResizeEdge) {
         self.0.lock().resize_edges.push(edge);

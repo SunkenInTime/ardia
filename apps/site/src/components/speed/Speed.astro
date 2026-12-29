@@ -1,0 +1,284 @@
+---
+import { browsers, cpu, leastDrain, memory, power, screen, times } from "../../data/speed";
+import BrowserName from "./BrowserName.astro";
+import Die from "./Die.astro";
+import Display from "./Display.astro";
+import Drain from "./Drain.astro";
+import Method from "./Method.astro";
+import Stick from "./Stick.astro";
+
+const own = {
+  screen: (value: number) => `${(value / 1000).toFixed(2)} s`,
+  cpu: (value: number) => value.toFixed(value < 10 ? 1 : 0),
+  memory: (value: number) => (value >= 1000 ? `${(value / 1024).toFixed(1)} GB` : `${Math.round(value)} MB`),
+};
+---
+
+<section id="speed" aria-labelledby="speed-title" data-shot="bench" data-speed>
+  <div class="wrap">
+  <h2 class="poster" id="speed-title">Ardia’s up. Dia’s still stretching.</h2>
+  <p class="lede">From a cold start to the first window on screen.</p>
+  <div class="grid">
+    <article class="race">
+      <div class="lanes">
+        {browsers.map(({ id }) => (
+          <div class:list={["lane", id]}>
+            <Display browser={id} />
+            <p><BrowserName browser={id} /><b>{own.screen(screen.readings[id].value)}</b></p>
+          </div>
+        ))}
+      </div>
+      <button class="visually-hidden" type="button">Replay the launch</button>
+    </article>
+    {memory.holds && (
+      <article class="memory">
+        <h3>Dia takes {times(memory.readings.dia.ratio)} the memory.</h3>
+        <p>Twenty tabs. Each chip is 64 MB.</p>
+        <ul role="list">
+          {browsers.map(({ id }) => <li><BrowserName browser={id} mark /><Stick browser={id} /><b>{own.memory(memory.readings[id].value)}</b></li>)}
+        </ul>
+      </article>
+    )}
+    {cpu.holds && (
+      <article class="cpu">
+        <h3>Helium wakes your CPU {times(cpu.readings.helium.ratio)} as often.</h3>
+        <p>Twenty idle tabs. Each light is one wakeup, at the measured rate.</p>
+        <ul role="list">
+          {browsers.map(({ id }) => <li><Die browser={id} /><span><BrowserName browser={id} mark /><b>{own.cpu(cpu.readings[id].value)}<small> a second</small></b></span></li>)}
+        </ul>
+      </article>
+    )}
+    <article class="power">
+      <h3>The same video costs Dia at least {leastDrain}× the power.</h3>
+      <p>Eleven tabs open, one playing. Every spark is the same little bit of battery.</p>
+      <ul role="list">
+        {browsers.map(({ id, name }) => <li><Drain browser={id} /><p><span class="visually-hidden">{name}</span><b>{Math.round(power.readings[id].value)}<small> mW</small></b></p></li>)}
+      </ul>
+    </article>
+  </div>
+  <Method />
+  </div>
+</section>
+
+<script>
+  import { drains } from "../../scripts/speed/drain";
+  import { launches } from "../../scripts/speed/launch";
+  import { liveDies } from "../../scripts/speed/wakeups";
+
+  const root = document.querySelector<HTMLElement>("[data-speed]");
+  if (root) {
+    const { replay } = launches(root);
+    liveDies(root);
+    drains(root);
+    root.querySelector(".race")?.addEventListener("click", replay);
+  }
+</script>
+
+<style>
+  h2 {
+    font-size: var(--t-h2);
+  }
+  .lede {
+    margin-top: var(--section-stack);
+    color: var(--ink-2);
+    font-size: 1.04rem;
+    line-height: 1.5;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px;
+    margin-top: var(--section-head);
+  }
+  article {
+    position: relative;
+    padding: clamp(18px, 2vw, 28px);
+    border-radius: var(--radius-panel);
+    background: var(--surface-card);
+    box-shadow: var(--surface-ring);
+  }
+  b {
+    white-space: nowrap;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+  }
+  .race {
+    grid-column: 1 / -1;
+    cursor: pointer;
+  }
+  .lanes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+  }
+  .lane {
+    width: 100%;
+    max-width: 330px;
+    margin-inline: auto;
+  }
+  .lane p {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 14px 2px 0;
+  }
+  :is(.lane, .power) b {
+    font-size: 1.75rem;
+    line-height: 1;
+  }
+  :is(.lane.ardia, .power li:first-child) b {
+    color: var(--brand);
+  }
+  .race:has(button:focus-visible) {
+    outline: var(--control-focus);
+    outline-offset: var(--focus-gap);
+  }
+  h3 {
+    margin: 0;
+    color: var(--ink);
+    font-size: 1.5rem;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+  h3 + p {
+    margin: 6px 0 0;
+    color: var(--ink-2);
+    font-size: 1rem;
+    line-height: 1.4;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .memory ul {
+    --chip-height: 20px;
+    display: grid;
+    gap: 10px;
+    margin-top: 18px;
+  }
+  .memory li {
+    display: grid;
+    grid-template-columns: 1.9rem minmax(0, 1fr) 4.6rem;
+    align-items: center;
+    gap: 10px;
+  }
+  .memory b {
+    font-size: 1.125rem;
+    text-align: right;
+  }
+  .cpu ul {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+    margin-top: 18px;
+  }
+  .cpu li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 14px;
+  }
+  .cpu li :global(.die) {
+    width: min(128px, 100%);
+  }
+  .cpu li > span {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .cpu b {
+    font-size: 1.375rem;
+    line-height: 1;
+  }
+  small {
+    font-size: 0.875rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--ink-2);
+  }
+  .power {
+    grid-column: 1 / -1;
+  }
+  .power ul {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px 32px;
+    margin-top: 18px;
+  }
+  .power li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 5.9rem;
+    align-items: center;
+    gap: 14px;
+  }
+  .power li p {
+    margin: 0;
+  }
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .lane:hover :global(.window) {
+      translate: 0 -3%;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button {
+      display: none;
+    }
+    .race {
+      cursor: auto;
+    }
+  }
+  @media (max-width: 1040px) {
+    .grid,
+    .power ul {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
+    .lanes {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 14px;
+    }
+    .lane {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      align-items: center;
+      gap: 16px;
+    }
+    .lane {
+      max-width: none;
+    }
+    .lane p {
+      display: grid;
+      justify-content: start;
+      gap: 6px;
+      margin: 0;
+    }
+    .power li {
+      grid-template-columns: minmax(0, 1fr) 4.6rem;
+    }
+    .power b {
+      font-size: 1.375rem;
+    }
+    .cpu ul {
+      gap: 14px;
+    }
+    .cpu li > span {
+      flex-wrap: wrap;
+    }
+    .cpu small {
+      display: block;
+      margin-top: 4px;
+      font-size: 0.8125rem;
+    }
+    .memory li {
+      grid-template-columns: 1.7rem minmax(0, 1fr) 4.2rem;
+      gap: 8px;
+    }
+    .memory :global(.chips) {
+      gap: 2px;
+    }
+  }
+</style>

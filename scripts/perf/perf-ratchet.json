@@ -1,0 +1,20 @@
+{
+  "revision": 1,
+  "ceilings": {
+    "speedometer31": 0,
+    "coldLaunchMs": 0,
+    "tabSwitchMs": 0,
+    "browserRssMb": 0,
+    "idleWakeupsPerSec": 0,
+    "frameDrop120HzPct": 0,
+    "newTabFcpMs": 0,
+    "linkClickFcpMs": 0,
+    "slowestTabSwitchMs": 0,
+    "idleCpuPct": 0,
+    "twentyTabsMiB": 0,
+    "afterCloseMiB": 0,
+    "worstGapMs": 0,
+    "powerMw": 0
+  },
+  "justifications": {}
+}

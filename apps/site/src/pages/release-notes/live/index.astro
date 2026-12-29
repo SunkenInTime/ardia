@@ -1,0 +1,19 @@
+---
+import { base } from "../../../data/site";
+import { highlights } from "../../../data/live/highlights";
+import LivePage from "../../../components/live/LivePage.astro";
+
+const stops = highlights.map((scene) => ({ scene, label: scene.version ?? "", title: scene.title ?? "", html: scene.text ?? "", list: [], count: 1 }));
+---
+
+<LivePage
+  title="Ardia changelog, live in the browser"
+  description="Scroll through what changed in Ardia and watch the real browser go from before to after."
+  heading="Scroll to update Ardia."
+  stops={stops}
+>
+  That’s the real browser down there. Scroll and it changes from before to after. Click around in it any time, or <a
+    class="link"
+    href={`${base}/release-notes/`}>read the full notes</a
+  >.
+</LivePage>

@@ -1,0 +1,109 @@
+---
+import painting from "../../assets/winter/ink-dawn-phone.webp";
+
+const line = { fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round" } as const;
+---
+
+<article class="feature phone" aria-labelledby="phone-title">
+  <div class="words">
+    <h3 id="phone-title">On your phone</h3>
+    <p>iPhone and Android. It’s an early beta, so expect rough edges.</p>
+  </div>
+  <div class="stage" aria-hidden="true">
+    <div class="case">
+      <div class="screen">
+        <img src={painting.src} width={painting.width} height={painting.height} alt="" loading="lazy" />
+        <b>Room to<br />browse.</b>
+        <div class="bar">
+          <span class="glass round"><svg viewBox="0 0 10 16" width="10" height="16" {...line}><path d="M8 1.6 1.8 8 8 14.4" /></svg></span>
+          <span class="glass address"><svg viewBox="0 0 16 16" width="17" height="17" {...line}><circle cx="6.8" cy="6.8" r="4.8" /><path d="m10.4 10.4 3.8 3.8" /></svg>ardia.dev<svg viewBox="0 0 18 4" width="17" height="4" fill="currentColor"><circle cx="2" cy="2" r="1.7" /><circle cx="9" cy="2" r="1.7" /><circle cx="16" cy="2" r="1.7" /></svg></span>
+          <span class="glass round"><svg viewBox="0 0 16 16" width="18" height="18" {...line}><path d="M8 1.6v12.8M1.6 8h12.8" /></svg></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</article>
+
+<style>
+  .stage {
+    --k: 0.45;
+    --rim: 6px;
+    position: relative;
+    width: calc(402px * var(--k) + 2 * var(--rim));
+    margin-top: calc(-1 * var(--pad));
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .case {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: calc(874px * var(--k) + 2 * var(--rim));
+    overflow: hidden;
+    border: var(--rim) solid #15171c;
+    border-radius: calc(62px * var(--k) + var(--rim));
+    background: #15171c;
+    box-shadow: 0 0 0 1px #3a3e48, 0 18px 34px -14px rgb(15 24 44 / 0.5);
+  }
+  .screen {
+    position: relative;
+    width: 402px;
+    height: 874px;
+    overflow: hidden;
+    border-radius: 60px;
+    color: #0f182c;
+    font: 500 18px/1 "Inter", "Inter Fallback", sans-serif;
+    transform: scale(var(--k));
+    transform-origin: 0 0;
+  }
+  .screen img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .screen > b {
+    position: absolute;
+    top: 318px;
+    left: 30px;
+    font: 740 78px/0.94 var(--brand-font);
+    letter-spacing: -0.04em;
+  }
+  .bar {
+    position: absolute;
+    right: 20px;
+    bottom: 26px;
+    left: 20px;
+    display: flex;
+    gap: 8px;
+  }
+  .bar svg {
+    display: block;
+    flex: none;
+  }
+  .glass {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 52px;
+    border-radius: 26px;
+    background: rgb(240 245 255 / 0.62);
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.75), 0 4px 16px rgb(30 50 110 / 0.2);
+  }
+  .round {
+    flex: none;
+    width: 52px;
+  }
+  .address {
+    flex: 1;
+    justify-content: space-between;
+    padding: 0 18px;
+  }
+  @media (max-width: 640px) {
+    .stage {
+      height: calc(874px * var(--k) + 2 * var(--rim));
+      margin-top: 0;
+    }
+  }
+</style>

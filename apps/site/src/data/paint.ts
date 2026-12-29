@@ -113,6 +113,7 @@ export function paintCss(): string {
       const declarations = [
         `--bg: ${tokens.ground}`,
         `--bg-top: ${band.stops[0][0]}`,
+        `--bg-end: ${band.stops[band.stops.length - 1][0]}`,
         `--wash: linear-gradient(180deg, ${wash})`,
         `--ink: ${tokens.ink}`,
         `--ink-2: ${tokens.ink2}`,

@@ -90,14 +90,14 @@ fun PeekLayer(browser: Browser, browsing: Boolean) {
             return@LaunchedEffect
         }
         val leaving = shown ?: return@LaunchedEffect
-        val lingers = browsing && leaving.page.view.value != null
+        val lingers = browsing && !leaving.isHandedOver && leaving.page.view.value != null
         if (lingers && !reduceMotion) appear.animateTo(0f, tween(PeekMotion.EXIT_MILLIS, easing = EmphasizedAccelerate))
         shown = null
         appear.snapTo(0f)
         drag.snapTo(0f)
         back = 0f
     }
-    val current = shown ?: return
+    val current = shown?.takeUnless { it.isHandedOver } ?: return
     val fullscreen = current.page.fullscreen.collectAsState().value
     PredictiveBackHandler(enabled = peek != null && fullscreen == null) { progress ->
         try {
@@ -152,7 +152,8 @@ fun PeekLayer(browser: Browser, browsing: Boolean) {
                 .semantics { paneTitle = PeekWords.PANE },
             shape = Corners.card,
             color = scheme.surface,
-            shadowElevation = 8.dp,
+            shadowElevation = liftOf(8.dp),
+            border = flatEdge(),
         ) {
             Column(Modifier.fillMaxSize()) {
                 PeekHeader(
@@ -209,7 +210,7 @@ private fun PeekHeader(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             BarIconButton(ArdiaSymbols.xmark, PeekWords.CLOSE, onClose, enabled = enabled)
-            if (peek.isPrivate) Symbol(ArdiaSymbols.eyes, size = 18.dp, tint = scheme.onSurfaceVariant)
+            if (peek.isPrivate) IncognitoMark(Bar.icon, scheme.onSurfaceVariant)
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "$title, $host" }) {
                 Text(title, style = MaterialType.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (title != host) Text(host, style = MaterialType.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

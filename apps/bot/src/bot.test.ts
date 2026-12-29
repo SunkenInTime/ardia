@@ -9,6 +9,7 @@ import { CodexAuthManager, parseCodexAuthPayload } from "./codexAuth.js";
 import { loadConfig } from "./config.js";
 import { splitDiscordMessage, stripBotMention } from "./discord.js";
 import { createGitHubTools } from "./github.js";
+import { lookup } from "./lookup.js";
 import { createCodexFetch } from "./model.js";
 import { RepositoryCache } from "./repository.js";
 import { getBotTracer, recordAnswerAnalytics, shutdownTelemetry, startTelemetry } from "./telemetry.js";
@@ -272,4 +273,27 @@ test("GitHub keyword lookup honors the current audience decision", async () => {
   const { search_github } = createGitHubTools(async () => false);
   const result = await search_github!.execute!({ query: "split view" }, { toolCallId: "test", messages: [] });
   assert.deepEqual(result, { error: "GitHub keyword search is unavailable for this conversation." });
+});
+
+test("a failed lookup logs its name and error type, never the message", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const result = await lookup("search_source", async () => {
+    throw new TypeError("private query text");
+  });
+  assert.ok("error" in result);
+  assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["Bot lookup failed", "search_source", "TypeError"]]);
+});
+
+test("a source cache that can't refresh says so", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const path = process.env.PATH;
+  const cache = new RepositoryCache();
+  process.env.PATH = "/nonexistent";
+  try {
+    await cache.warm();
+  } finally {
+    process.env.PATH = path;
+    await cache.close();
+  }
+  assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["Failed to refresh the source cache", "Error"]]);
 });

@@ -1366,6 +1366,11 @@ pub struct TaffyLayoutEngine {
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
 
 impl TaffyLayoutEngine {
+    pub(crate) fn children(&self, id: LayoutId) -> Vec<LayoutId> {
+        let children = self.taffy.children(id.into()).expect(EXPECT_MESSAGE);
+        children.iter().copied().map(LayoutId::from).collect()
+    }
+
     pub fn new() -> Self {
         TaffyLayoutEngine {
             taffy: LayoutArena::default(),
@@ -1783,6 +1788,28 @@ impl TaffyLayoutEngine {
             },
         );
         bounds
+    }
+
+    pub(crate) fn snapped_padding(&mut self, id: LayoutId, scale_factor: f32) -> Edges<Pixels> {
+        self.layout_bounds(id, scale_factor);
+        let origin = self
+            .cached_bounds
+            .get(&id)
+            .expect("absolute outer origin should be cached")
+            .outer_origin;
+        let slot = self.taffy.slot(id.into()).expect(EXPECT_MESSAGE);
+        let layout = &self.taffy.nodes[slot.index()].layout;
+        let far = origin + Point::from(Size::from(layout.size));
+        let padding = layout.padding;
+        let span = |start: f32, end: f32| {
+            Pixels((round_half_toward_zero(end) - round_half_toward_zero(start)) / scale_factor)
+        };
+        Edges {
+            top: span(origin.y, origin.y + padding.top),
+            right: span(far.x - padding.right, far.x),
+            bottom: span(far.y - padding.bottom, far.y),
+            left: span(origin.x, origin.x + padding.left),
+        }
     }
 }
 

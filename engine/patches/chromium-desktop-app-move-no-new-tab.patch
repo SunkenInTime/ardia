@@ -1,0 +1,65 @@
+Before Chromium moves a page into its web app's window, or closes it because that window is already open, it opens a
+New Tab when the page was the only one in its window, so that the window stays open. Linux and Windows give every page
+of the Ardia app a normal Browser of its own (g_ardia_linux_hosts_normal_windows, g_ardia_win_hosts_normal_windows), so
+each such move left an empty New Tab in Ardia's sidebar and selected it. On macOS a Browser holds only the loaded tabs
+of an Ardia window, so it happened when the other tabs weren't loaded; g_ardia_outlives_its_tabs says that the window
+stays. Ardia keeps its own window open, so a normal Browser the app hosts now just closes with its page, as it does when
+a tab closes. Every other Browser keeps Chromium's New Tab.
+
+--- a/chrome/browser/ui/web_applications/web_app_launch_utils.cc
++++ b/chrome/browser/ui/web_applications/web_app_launch_utils.cc
+@@ -121,9 +121,36 @@
+ #include "base/strings/utf_string_conversions.h"
+ #endif
+ 
++#if BUILDFLAG(IS_MAC)
++#include "ardia/core/ac_hooks.h"  // nogncheck
++
++bool (*g_ardia_outlives_its_tabs)(const BrowserWindowInterface* browser) =
++    nullptr;
++#elif BUILDFLAG(IS_LINUX)
++extern bool g_ardia_linux_hosts_normal_windows;
++#elif BUILDFLAG(IS_WIN)
++extern bool g_ardia_win_hosts_normal_windows;
++#endif
++
+ namespace web_app {
+ namespace {
+ 
++bool NeedsTabToStayOpen(BrowserWindowInterface* browser) {
++#if BUILDFLAG(IS_MAC)
++  const bool ardia_shows_the_tabs =
++      g_ardia_outlives_its_tabs && g_ardia_outlives_its_tabs(browser);
++#elif BUILDFLAG(IS_LINUX)
++  const bool ardia_shows_the_tabs = g_ardia_linux_hosts_normal_windows;
++#elif BUILDFLAG(IS_WIN)
++  const bool ardia_shows_the_tabs = g_ardia_win_hosts_normal_windows;
++#else
++  const bool ardia_shows_the_tabs = false;
++#endif
++  return browser->GetTabStripModel()->count() == 1 &&
++         !(ardia_shows_the_tabs &&
++           browser->GetType() == BrowserWindowInterface::TYPE_NORMAL);
++}
++
+ BrowserWindowInterface* ReparentWebContentsIntoAppBrowser(
+     content::WebContents* contents,
+     BrowserWindowInterface* target_browser,
+@@ -143,7 +170,7 @@ BrowserWindowInterface* ReparentWebContentsIntoAppBrowser(
+ 
+   // Avoid causing an existing non-app browser window to close if this is the
+   // last tab remaining.
+-  if (source_browser->GetTabStripModel()->count() == 1) {
++  if (NeedsTabToStayOpen(source_browser)) {
+     chrome::NewTab(source_browser, NewTabTypes::kNoUserAction);
+   }
+ 
+@@ -514,7 +541,7 @@ bool MaybeHandleIntentPickerFocusExistingOrNavigateExisting(
+   // Picker was clicked) goes away without its containing browser closing.
+   BrowserWindowInterface* foreground_browser =
+       GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(contents);
+-  if (foreground_browser->GetTabStripModel()->count() == 1) {
++  if (NeedsTabToStayOpen(foreground_browser)) {
+     chrome::NewTab(foreground_browser, NewTabTypes::kNewTabCommand);
+   }
+ 

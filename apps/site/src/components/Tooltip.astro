@@ -1,0 +1,158 @@
+---
+import Button from "./Button.astro";
+
+interface Props {
+  id: string;
+  label: string;
+}
+
+const { id, label } = Astro.props;
+---
+
+<div class="tooltip" data-tooltip>
+  <Button variant="ghost" popovertarget={id} aria-label={label} aria-describedby={id}>
+    <slot name="trigger"><span class="info" aria-hidden="true">i</span></slot>
+  </Button>
+  <div class="tip" id={id} role="tooltip" popover="auto">
+    <div class="content"><slot /></div>
+  </div>
+</div>
+
+<script>
+  for (const wrapper of document.querySelectorAll<HTMLElement>("[data-tooltip]")) {
+    const trigger = wrapper.querySelector("button")!;
+    const tip = wrapper.querySelector<HTMLElement>('[role="tooltip"]')!;
+    const open = () => tip.matches(":popover-open");
+    const place = () => {
+      const box = trigger.getBoundingClientRect();
+      const center = box.left + box.width / 2;
+      const margin = 12;
+      const left = Math.max(margin, Math.min(center - tip.offsetWidth / 2, document.documentElement.clientWidth - tip.offsetWidth - margin));
+      const below = innerHeight - box.bottom;
+      const above = box.top > below && below < tip.offsetHeight + margin;
+      tip.toggleAttribute("data-above", above);
+      tip.style.left = left + "px";
+      tip.style.top = (above ? box.top - tip.offsetHeight : box.bottom) + "px";
+      tip.style.setProperty("--pointer", center - left + "px");
+    };
+    const show = () => {
+      if (open()) return;
+      tip.showPopover();
+      place();
+    };
+    const hide = () => {
+      if (open()) tip.hidePopover();
+    };
+    trigger.addEventListener("pointerenter", (event) => {
+      if (event.pointerType === "mouse") show();
+    });
+    wrapper.addEventListener("pointerleave", (event) => {
+      if (event.pointerType === "mouse" && !trigger.matches(":focus-visible")) hide();
+    });
+    trigger.addEventListener("focus", () => {
+      if (trigger.matches(":focus-visible")) show();
+    });
+    trigger.addEventListener("blur", hide);
+    trigger.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (open() && (!(event instanceof PointerEvent) || event.pointerType !== "mouse")) hide();
+      else show();
+    });
+    tip.addEventListener("toggle", () => {
+      if (open()) {
+        window.addEventListener("resize", place);
+        window.addEventListener("scroll", place, true);
+      } else {
+        window.removeEventListener("resize", place);
+        window.removeEventListener("scroll", place, true);
+      }
+    });
+  }
+</script>
+
+<style>
+  .tooltip {
+    --button-padding: 0px;
+    --button-radius: var(--radius-pill);
+    display: inline-flex;
+    flex: none;
+  }
+  .tooltip :global(button:has(.info)::before) {
+    inset: var(--ardia-space-tight);
+  }
+  .info {
+    display: grid;
+    place-items: center;
+    width: 19px;
+    height: 19px;
+    border-radius: var(--radius-pill);
+    box-shadow: inset 0 0 0 1.5px currentColor;
+    font: 600 var(--t-label)/1 var(--mono);
+  }
+  .tip {
+    --origin: clamp(var(--ardia-space-medium), var(--pointer, 50%), 100% - var(--ardia-space-medium));
+    --edge-y: 0%;
+    --offset: -4px;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: 0;
+    width: max-content;
+    max-width: min(19rem, 100vw - 24px);
+    border: 0;
+    border-radius: var(--radius-control);
+    overflow: visible;
+    background: var(--ink);
+    color: var(--ink-on);
+    box-shadow: var(--surface-floating);
+    transform-origin: var(--origin) var(--edge-y);
+    font: 500 var(--t-fine)/1.45 var(--sans);
+    text-align: start;
+  }
+  .tip[data-above] {
+    --edge-y: 100%;
+    --offset: 4px;
+  }
+  .tip::before {
+    content: "";
+    position: absolute;
+    top: var(--edge-y);
+    left: var(--origin);
+    width: 12px;
+    height: 12px;
+    border-radius: var(--ardia-space-micro);
+    transform: translate(-50%, -50%) rotate(45deg);
+    background: inherit;
+  }
+  .content {
+    max-height: calc(50dvh - var(--control-height));
+    overflow: auto;
+    padding: var(--ardia-space-small) var(--ardia-space-page);
+  }
+  .content :global(p) { margin: 0; }
+  .content :global(p + p) { margin-top: var(--ardia-space-tight); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .tip {
+      opacity: 0;
+      transform: translateY(var(--offset)) scale(.96);
+      transition:
+        transform 100ms var(--ease-out),
+        opacity 100ms ease,
+        overlay 100ms allow-discrete,
+        display 100ms allow-discrete;
+    }
+    .tip:popover-open {
+      opacity: 1;
+      transform: none;
+      transition-duration: 150ms;
+    }
+    @starting-style {
+      .tip:popover-open {
+        opacity: 0;
+        transform: translateY(var(--offset)) scale(.96);
+      }
+    }
+    .tooltip:has(:focus-visible) .tip { transition: none; }
+  }
+</style>

@@ -53,6 +53,8 @@ function PersonPage() {
         <Avatar id={id} size={56} />
         <PageHeader title={identity.name} description={<span className="font-mono text-xs">{id}</span>} />
       </div>
+      {first.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{first.data.buildsProblem}</p> : null}
+      {first.data?.githubProblem ? <p className="text-xs text-muted-foreground">{first.data.githubProblem}</p> : null}
 
       {first.isError ? <SectionError error={first.error} onRetry={() => first.refetch()} /> : null}
       {first.data === null ? <Card className="px-5 py-6 text-sm text-muted-foreground shadow-none">No events from this install.</Card> : null}
@@ -65,7 +67,7 @@ function PersonPage() {
         {first.data ? (
           <div className="grid gap-3">
             <Sessions sessions={first.data.sessions} />
-            {pages.slice(1).map((before) => (before ? <OlderPage key={before} id={id} before={before} onMore={(next) => setPages((p) => (p.includes(next) ? p : [...p, next]))} last={pages.at(-1) === before} /> : null))}
+            {pages.slice(1).map((before) => (before ? <OlderPage key={before} id={id} before={before} onMore={(next) => setPages((p) => (p.includes(next) ? p : [...p, next]))} last={pages.at(-1) === before} problemShown={!!first.data!.buildsProblem} /> : null))}
             {pages.length === 1 && first.data.before ? (
               <button type="button" onClick={() => setPages([null, first.data!.before])} className="self-start rounded-md border bg-card px-2.5 py-1 text-xs hover:bg-accent">
                 Load older events
@@ -79,7 +81,7 @@ function PersonPage() {
   );
 }
 
-function OlderPage({ id, before, onMore, last }: { id: string; before: number; onMore: (before: number) => void; last: boolean }) {
+function OlderPage({ id, before, onMore, last, problemShown }: { id: string; before: number; onMore: (before: number) => void; last: boolean; problemShown: boolean }) {
   const query = useQuery({
     queryKey: ["person", id, before],
     queryFn: ({ signal }) => getPerson({ data: { id, before }, signal }),
@@ -91,6 +93,7 @@ function OlderPage({ id, before, onMore, last }: { id: string; before: number; o
   if (!query.data) return <TableSkeleton rows={4} columns={3} />;
   return (
     <>
+      {query.data.buildsProblem && !problemShown ? <p className="text-xs text-muted-foreground">{query.data.buildsProblem}</p> : null}
       <Sessions sessions={query.data.sessions} />
       {last && query.data.before ? (
         <button type="button" onClick={() => onMore(query.data!.before!)} className="self-start rounded-md border bg-card px-2.5 py-1 text-xs hover:bg-accent">

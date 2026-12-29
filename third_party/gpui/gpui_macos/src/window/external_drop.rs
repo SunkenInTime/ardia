@@ -4,7 +4,7 @@ use super::{
 };
 use gpui::{ExternalItems, ExternalPaths};
 use objc2::{
-    class, msg_send,
+    Message, class, msg_send,
     rc::Retained,
     runtime::{AnyObject, Bool, ClassBuilder, Sel},
     sel,
@@ -15,10 +15,10 @@ use objc2::{
 )]
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
-    NSDragOperation, NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString,
-    NSPasteboardTypeURL, NSView,
+    NSDragOperation, NSPasteboard, NSPasteboardType, NSPasteboardTypeFileURL, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSView,
 };
-use objc2_foundation::{NSArray, NSPoint, NSString, NSURL};
+use objc2_foundation::{NSArray, NSData, NSPoint, NSString, NSURL};
 use std::{
     cell::{OnceCell, RefCell},
     path::PathBuf,
@@ -31,6 +31,7 @@ pub(crate) struct DraggedContents {
     pub file_urls: Vec<PathBuf>,
     pub web_urls: Vec<String>,
     pub text: Option<String>,
+    pub links_left_out: bool,
 }
 
 /// What GPUI makes the active drag for a drag from outside the window.
@@ -48,6 +49,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
         file_urls,
         web_urls,
         text,
+        links_left_out,
     } = contents;
     let paths = if filenames.is_empty() {
         file_urls
@@ -59,16 +61,7 @@ pub(crate) fn decode_dragged_contents(contents: DraggedContents) -> Option<Dropp
             paths.into_iter().collect(),
         )));
     }
-    let items = ExternalItems {
-        paths: Vec::new(),
-        urls: web_urls
-            .into_iter()
-            .map(|url| url.trim().to_owned())
-            .filter(|url| !url.is_empty())
-            .collect(),
-        text: text.filter(|text| !text.is_empty()),
-    };
-    (!items.is_empty()).then_some(DroppedPayload::Items(items))
+    ExternalItems::from_drag(web_urls, text, links_left_out).map(DroppedPayload::Items)
 }
 
 pub(super) fn dragged_types() -> Retained<NSArray<NSString>> {
@@ -82,17 +75,40 @@ pub(super) fn dragged_types() -> Retained<NSArray<NSString>> {
                 reason = "Finder and most drag sources still offer NSFilenamesPboardType, the one type that lists every dragged path at once"
             )]
             let filenames = unsafe { NSFilenamesPboardType };
-            unsafe {
-                NSArray::from_slice(&[
+            let mut types: Vec<Retained<NSString>> = unsafe {
+                [
                     filenames,
                     NSPasteboardTypeFileURL,
                     NSPasteboardTypeURL,
                     NSPasteboardTypeString,
-                ])
+                    NSPasteboardTypePNG,
+                    NSPasteboardTypeTIFF,
+                ]
             }
+            .into_iter()
+            .map(Message::retain)
+            .collect();
+            types.extend(IMAGE_DRAG_TYPES.iter().map(|kind| NSString::from_str(kind)));
+            types.extend(promised_file_drag_types());
+            NSArray::from_retained_slice(&types)
         })
         .clone()
     })
+}
+
+const IMAGE_DRAG_TYPES: [&str; 4] = [
+    "public.jpeg",
+    "public.heic",
+    "com.compuserve.gif",
+    "org.webmproject.webp",
+];
+
+fn promised_file_drag_types() -> Vec<Retained<NSString>> {
+    let types: *mut NSArray<NSString> =
+        unsafe { msg_send![class!(NSFilePromiseReceiver), readableDraggedTypes] };
+    unsafe { types.as_ref() }
+        .map(|types| types.iter().collect())
+        .unwrap_or_default()
 }
 
 /// Reads and decodes what the drag behind an `NSDraggingInfo` carries.
@@ -120,18 +136,22 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             }
         }
     }
+    let mut address_bytes = 0;
     let items: *mut NSArray<AnyObject> = unsafe { msg_send![pasteboard, pasteboardItems] };
     if let Some(items) = unsafe { items.as_ref() } {
         for item in items.iter() {
             let item: &AnyObject = &item;
             for kind in unsafe { [NSPasteboardTypeFileURL, NSPasteboardTypeURL] } {
-                let string: *mut NSString = unsafe { msg_send![item, stringForType: kind] };
-                let Some(string) = (unsafe { string.as_ref() }) else {
+                let is_url = kind == unsafe { NSPasteboardTypeURL };
+                let already = if is_url { address_bytes } else { 0 };
+                let Some(string) = string_that_fits(item, kind, already) else {
+                    contents.links_left_out |= is_url && offers(item, kind);
                     continue;
                 };
-                match file_path_of_url(string) {
+                match file_path_of_url(&string) {
                     Some(path) => contents.file_urls.push(path),
-                    None if kind == unsafe { NSPasteboardTypeURL } => {
+                    None if is_url => {
+                        address_bytes += string.len();
                         contents.web_urls.push(string.to_string())
                     }
                     None => {}
@@ -140,9 +160,26 @@ pub(crate) fn read_pasteboard(pasteboard: &NSPasteboard) -> DraggedContents {
             }
         }
     }
-    contents.text =
-        unsafe { pasteboard.stringForType(NSPasteboardTypeString) }.map(|text| text.to_string());
+    let text = string_that_fits(pasteboard, unsafe { NSPasteboardTypeString }, 0);
+    contents.text = text.map(|text| text.to_string());
     contents
+}
+
+fn offers(item: &AnyObject, kind: &NSPasteboardType) -> bool {
+    let data: Option<Retained<NSData>> = unsafe { msg_send![item, dataForType: kind] };
+    data.is_some()
+}
+
+fn string_that_fits(
+    source: &AnyObject,
+    kind: &NSPasteboardType,
+    already: usize,
+) -> Option<Retained<NSString>> {
+    let data: Option<Retained<NSData>> = unsafe { msg_send![source, dataForType: kind] };
+    if data.is_some_and(|data| !ExternalItems::fits(already + data.length())) {
+        return None;
+    }
+    unsafe { msg_send![source, stringForType: kind] }
 }
 
 fn file_path_of_url(string: &NSString) -> Option<PathBuf> {
@@ -391,7 +428,9 @@ fn activate_for_drop(this: &AnyObject) {
         let _: () = msg_send![app, activateIgnoringOtherApps: true];
         let window: *mut AnyObject = msg_send![this, window];
         if !window.is_null() {
-            let _: () = msg_send![window, makeKeyAndOrderFront: std::ptr::null_mut::<AnyObject>()];
+            super::keyboard_holder::show_in_front_with_keyboard(
+                &*window.cast::<objc2_app_kit::NSWindow>(),
+            );
         }
     }
 }
@@ -424,8 +463,10 @@ extern "C" fn view_dragging_ended(this: &AnyObject, _: Sel, dragging_info: *mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2::rc::Allocated;
     use objc2::runtime::ProtocolObject;
     use objc2_app_kit::NSPasteboardWriting;
+    use objc2_foundation::NSData;
 
     fn decode(contents: DraggedContents) -> Option<DroppedPayload> {
         decode_dragged_contents(contents)
@@ -442,6 +483,7 @@ mod tests {
             paths: Vec::new(),
             urls: urls.iter().map(|url| url.to_string()).collect(),
             text: text.map(str::to_owned),
+            links_left_out: false,
         }))
     }
 
@@ -452,6 +494,7 @@ mod tests {
             file_urls: vec!["/tmp/a.txt".into()],
             web_urls: vec!["https://example.com/".into()],
             text: Some("hello".into()),
+            links_left_out: false,
         });
         assert_eq!(payload, paths(&["/tmp/a.txt", "/tmp/b"]));
     }
@@ -506,7 +549,7 @@ mod tests {
     }
 
     fn pasteboard_with(objects: &[Retained<AnyObject>]) -> Retained<NSPasteboard> {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = crate::window::test_pasteboard();
         pasteboard.clearContents();
         let writers = objects
             .iter()
@@ -599,6 +642,170 @@ mod tests {
         }
         assert!(implements(&entering, sel!(draggingEntered:)));
         assert!(!implements(&entering, sel!(draggingUpdated:)));
+    }
+
+    extern "C" fn promised_file_name(
+        _: &AnyObject,
+        _: Sel,
+        _: *mut AnyObject,
+        _: *mut AnyObject,
+    ) -> *mut NSString {
+        Retained::autorelease_return(NSString::from_str("promised.png"))
+    }
+
+    extern "C" fn write_promised_file(
+        _: &AnyObject,
+        _: Sel,
+        _: *mut AnyObject,
+        _: *mut AnyObject,
+        _: *mut AnyObject,
+    ) {
+    }
+
+    fn promise_delegate() -> Retained<AnyObject> {
+        static CLASS: std::sync::OnceLock<&'static objc2::runtime::AnyClass> =
+            std::sync::OnceLock::new();
+        let class = CLASS.get_or_init(|| {
+            let mut builder =
+                ClassBuilder::new(c"GPUIExternalDropTestPromiseDelegate", class!(NSObject))
+                    .expect("a fresh delegate class");
+            if let Some(protocol) =
+                objc2::runtime::AnyProtocol::get(c"NSFilePromiseProviderDelegate")
+            {
+                builder.add_protocol(protocol);
+            }
+            unsafe {
+                builder.add_method(
+                    sel!(filePromiseProvider:fileNameForType:),
+                    promised_file_name
+                        as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject) -> *mut NSString,
+                );
+                builder.add_method(
+                    sel!(filePromiseProvider:writePromiseToURL:completionHandler:),
+                    write_promised_file
+                        as extern "C" fn(_, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject),
+                );
+            }
+            builder.register()
+        });
+        unsafe { msg_send![*class, new] }
+    }
+
+    fn promised_file(kind: &str, delegate: &AnyObject) -> Retained<AnyObject> {
+        let provider: Allocated<AnyObject> =
+            unsafe { msg_send![class!(NSFilePromiseProvider), alloc] };
+        unsafe {
+            msg_send![
+                provider,
+                initWithFileType: &*NSString::from_str(kind),
+                delegate: delegate
+            ]
+        }
+    }
+
+    fn image(kind: &str) -> Retained<AnyObject> {
+        let item: Retained<AnyObject> = unsafe { msg_send![class!(NSPasteboardItem), new] };
+        let data = NSData::with_bytes(b"image bytes");
+        let stored: Bool =
+            unsafe { msg_send![&*item, setData: &*data, forType: &*NSString::from_str(kind)] };
+        assert!(stored.as_bool(), "{kind}");
+        item
+    }
+
+    fn reaches_the_view(objects: &[Retained<AnyObject>]) -> bool {
+        let pasteboard = pasteboard_with(objects);
+        let registered = dragged_types();
+        let reaches = pasteboard
+            .types()
+            .is_some_and(|types| types.iter().any(|kind| registered.containsObject(&kind)));
+        let () = unsafe { msg_send![&*pasteboard, releaseGlobally] };
+        reaches
+    }
+
+    #[test]
+    fn promised_files_and_bare_images_reach_the_view() {
+        let delegate = promise_delegate();
+        for kind in ["public.png", "public.jpeg", "public.heic"] {
+            assert!(
+                reaches_the_view(&[promised_file(kind, &delegate)]),
+                "promised {kind}"
+            );
+        }
+        for kind in [
+            "public.png",
+            "public.tiff",
+            "public.jpeg",
+            "public.heic",
+            "com.compuserve.gif",
+            "org.webmproject.webp",
+        ] {
+            assert!(reaches_the_view(&[image(kind)]), "bare {kind}");
+        }
+        assert!(reaches_the_view(&[file_url("/tmp/a.png")]));
+        assert!(reaches_the_view(&[url("https://example.com/")]));
+        assert!(reaches_the_view(&[string("text")]));
+        assert!(!reaches_the_view(&[image("com.example.private")]));
+    }
+
+    #[test]
+    fn promised_files_and_bare_images_decode_to_nothing_for_gpui() {
+        let delegate = promise_delegate();
+        assert_eq!(read(&[promised_file("public.png", &delegate)]), None);
+        assert_eq!(read(&[image("public.png")]), None);
+    }
+
+    fn a_link_is_missing(payload: Option<DroppedPayload>) -> Option<DroppedPayload> {
+        match payload {
+            Some(DroppedPayload::Items(items)) => Some(DroppedPayload::Items(ExternalItems {
+                links_left_out: true,
+                ..items
+            })),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn oversized_text_is_left_out_whole_and_keeps_the_link_beside_it() {
+        let page = "https://example.com/";
+        let most = "a".repeat(ExternalItems::MAX_BYTES);
+        let too_long = format!("{most}a");
+        let half = format!("{page}{}", "b".repeat(ExternalItems::MAX_BYTES / 2));
+        for (case, as_expected) in [
+            (
+                "the most that fits",
+                read(&[url(page), string(&most)]) == items(&[page], Some(&most)),
+            ),
+            (
+                "a link beside it",
+                read(&[url(page), string(&too_long)]) == items(&[page], None),
+            ),
+            ("alone", read(&[string(&too_long)]).is_none()),
+            (
+                "a file beside it",
+                read(&[file_url("/tmp/a.txt"), string(&too_long)]) == paths(&["/tmp/a.txt"]),
+            ),
+            (
+                "long addresses together",
+                read(&[url(&half), url(&half), url(page)])
+                    == a_link_is_missing(items(&[&half, page], None)),
+            ),
+            (
+                "text beside long addresses",
+                read(&[url(&half), url(&half), string("Example")])
+                    == a_link_is_missing(items(&[&half], Some("Example"))),
+            ),
+            (
+                "a file beside long addresses",
+                read(&[url(&half), url(&half), file_url("/tmp/a.txt")]) == paths(&["/tmp/a.txt"]),
+            ),
+            (
+                "text beside links that all fit",
+                read(&[url(&half), url(page), string("Example")])
+                    == items(&[&half, page], Some("Example")),
+            ),
+        ] {
+            assert!(as_expected, "{case}");
+        }
     }
 
     #[test]

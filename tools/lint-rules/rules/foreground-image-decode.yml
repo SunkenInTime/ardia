@@ -26,7 +26,7 @@ rule:
         - kind: call_expression
           has:
             field: function
-            regex: '(^|::)(image::(open|load_from_memory(_with_format)?)|image_from_png|decode_png|picture_fitted|encoded_data_uri|parse_list|with_action_states|NSImage::initWithData|downscale_png|render_preview|(active_)?theme_preview_png|bundle_icon_png|data_uri_raster|decode_logos|image_of|preview|running_(app_)?icon|file_icon_png|browser_app_path|app_path_for_bundle|app_path|app_icons::bundle_id|icon_data_url)$'
+            regex: '(^|::)(image::(open|load_from_memory(_with_format)?)|image_from_png|decode_png|picture_fitted|encoded_data_uri|parse_list|NSImage::initWithData|downscale_png|render_preview|(active_)?theme_preview_png|bundle_icon_png|data_uri_raster|decode_logos|image_of|preview|running_(app_)?icon|file_icon_png|browser_app_path|app_path_for_bundle|app_path|app_icons::bundle_id|icon_data_url)$'
         - kind: call_expression
           has:
             field: function

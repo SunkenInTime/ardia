@@ -233,7 +233,12 @@ impl Occlusion {
     /// The largest occluders among `scene`'s quads and images;
     /// `opaque_image` tells whether a sprite's pixels are all opaque.
     pub(crate) fn of(scene: &Scene, opaque_image: impl Fn(&PolychromeSprite) -> bool) -> Occlusion {
-        Occlusion::collect(&scene.quads, &scene.polychrome_sprites, opaque_image)
+        let mut occlusion =
+            Occlusion::collect(&scene.quads, &scene.polychrome_sprites, opaque_image);
+        if let Some(blur) = crate::fast::frame_blur::first_order(scene) {
+            occlusion.occluders.retain(|o| o.order < blur);
+        }
+        occlusion
     }
 
     #[cfg(test)]

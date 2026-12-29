@@ -275,3 +275,221 @@ mod hover_style_after_window_exit {
         assert_eq!(hover_width.get(), px(10.));
     }
 }
+
+mod hover_text_color_after_layout_moves {
+    use crate::{
+        AnyWindowHandle, AppContext as _, Context, Entity, Hsla, InputEvent as _,
+        InteractiveElement, IntoElement, KeyDownEvent, Keystroke, ParentElement, Render, Styled,
+        TestAppContext, Window, blue, div, fast::tests::oracle::GlyphBoxTextSystem, point,
+        prelude::FluentBuilder as _, px, red,
+    };
+    use std::sync::Arc;
+
+    const SETTLE_LIMIT: usize = 10;
+
+    struct Label {
+        group: bool,
+        shrinks: bool,
+    }
+
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let label = div().id("label").size_full().text_color(blue());
+            let label = if self.group {
+                label.group_hover("row", |style| style.text_color(red()))
+            } else {
+                label.hover(|style| style.text_color(red()))
+            };
+            div()
+                .id("row")
+                .size_full()
+                .group("row")
+                .when(self.shrinks, |row| row.hover(|style| style.w(px(10.))))
+                .child(label.child("label"))
+        }
+    }
+
+    struct Root {
+        top: f32,
+        label: Entity<Label>,
+    }
+
+    impl Render for Root {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .absolute()
+                    .top(px(self.top))
+                    .size(px(40.))
+                    .child(self.label.clone()),
+            )
+        }
+    }
+
+    fn settle(cx: &mut TestAppContext, window: AnyWindowHandle) -> (Hsla, usize) {
+        cx.update_window(window, |_, window, cx| {
+            let mut frames = 0;
+            while frames < SETTLE_LIMIT {
+                window.draw(cx).clear(cx);
+                frames += 1;
+                if window.retained_state.dirty_subtrees.is_empty() {
+                    break;
+                }
+            }
+            let sprites = &window.rendered_frame.scene.monochrome_sprites;
+            assert!(!sprites.is_empty());
+            (sprites[0].color, frames)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn text_follows_the_hover_when_layout_moves_it_under_a_still_pointer() {
+        for group in [false, true] {
+            let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(
+                crate::NoopTextSystem,
+            )));
+            let window = cx.add_window(|_, cx| Root {
+                top: 100.,
+                label: cx.new(|_| Label {
+                    group,
+                    shrinks: false,
+                }),
+            });
+            let any = AnyWindowHandle::from(window);
+            settle(&mut cx, any);
+            cx.update_window(any, |_, window, cx| {
+                window.simulate_mouse_move(point(px(5.), px(5.)), cx);
+            })
+            .unwrap();
+            assert_eq!(settle(&mut cx, any).0, blue());
+
+            for (top, color) in [(0., red()), (100., blue()), (0., red())] {
+                window
+                    .update(&mut cx, |root, _, cx| {
+                        root.top = top;
+                        cx.notify();
+                    })
+                    .unwrap();
+                let (painted, frames) = settle(&mut cx, any);
+                assert_eq!(painted, color, "group: {group}, top: {top}");
+                assert!(frames < SETTLE_LIMIT, "the correction settles");
+            }
+        }
+    }
+
+    #[test]
+    fn a_parent_that_shrinks_away_from_a_still_pointer_stops_asking_for_frames() {
+        for group in [false, true] {
+            let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(
+                crate::NoopTextSystem,
+            )));
+            let window = cx.add_window(|_, cx| Root {
+                top: 0.,
+                label: cx.new(|_| Label {
+                    group,
+                    shrinks: true,
+                }),
+            });
+            let any = AnyWindowHandle::from(window);
+            settle(&mut cx, any);
+            cx.update_window(any, |_, window, cx| {
+                window.simulate_mouse_move(point(px(30.), px(5.)), cx);
+            })
+            .unwrap();
+            let (_, frames) = settle(&mut cx, any);
+            assert!(frames < SETTLE_LIMIT, "group: {group}");
+        }
+    }
+
+    #[test]
+    fn a_later_layout_change_repaints_text_after_a_hover_ran_out_of_corrections() {
+        for group in [false, true] {
+            let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(
+                crate::NoopTextSystem,
+            )));
+            let window = cx.add_window(|_, cx| Root {
+                top: 100.,
+                label: cx.new(|_| Label {
+                    group,
+                    shrinks: true,
+                }),
+            });
+            let any = AnyWindowHandle::from(window);
+            settle(&mut cx, any);
+            cx.update_window(any, |_, window, cx| {
+                window.simulate_mouse_move(point(px(30.), px(5.)), cx);
+            })
+            .unwrap();
+            assert_eq!(settle(&mut cx, any).0, blue());
+
+            let label = window
+                .update(&mut cx, |root, _, cx| {
+                    root.top = 0.;
+                    cx.notify();
+                    root.label.clone()
+                })
+                .unwrap();
+            assert!(settle(&mut cx, any).1 < SETTLE_LIMIT, "group: {group}");
+
+            cx.update(|cx| {
+                label.update(cx, |label, cx| {
+                    label.shrinks = false;
+                    cx.notify();
+                })
+            });
+            let (painted, frames) = settle(&mut cx, any);
+            assert_eq!(painted, red(), "group: {group}");
+            assert!(frames < SETTLE_LIMIT, "group: {group}");
+        }
+    }
+
+    #[test]
+    fn a_key_press_clears_hovered_text_in_one_frame_until_the_pointer_moves() {
+        for group in [false, true] {
+            let mut cx = TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(
+                crate::NoopTextSystem,
+            )));
+            let window = cx.add_window(|_, cx| Root {
+                top: 0.,
+                label: cx.new(|_| Label {
+                    group,
+                    shrinks: false,
+                }),
+            });
+            let any = AnyWindowHandle::from(window);
+            settle(&mut cx, any);
+            cx.update_window(any, |_, window, cx| {
+                window.simulate_mouse_move(point(px(5.), px(5.)), cx);
+            })
+            .unwrap();
+            assert_eq!(settle(&mut cx, any).0, red(), "group: {group}");
+
+            cx.update_window(any, |_, window, cx| {
+                window.dispatch_event(
+                    KeyDownEvent {
+                        keystroke: Keystroke::parse("a").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                let sprites = &window.rendered_frame.scene.monochrome_sprites;
+                assert_eq!(sprites[0].color, blue(), "group: {group}");
+                assert!(
+                    window.retained_state.dirty_subtrees.is_empty(),
+                    "group: {group}, no second frame is owed"
+                );
+            })
+            .unwrap();
+            assert_eq!(settle(&mut cx, any).0, blue(), "group: {group}");
+
+            cx.update_window(any, |_, window, cx| {
+                window.simulate_mouse_move(point(px(6.), px(5.)), cx);
+            })
+            .unwrap();
+            assert_eq!(settle(&mut cx, any).0, red(), "group: {group}");
+        }
+    }
+}

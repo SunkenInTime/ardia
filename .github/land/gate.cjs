@@ -1,22 +1,30 @@
+const { waitForTheLimit } = require("../quota/quota.cjs");
 const uiSurface = require("./ui-surface.cjs");
 
 const GATE = "Land gate";
 const GATE_WORKFLOW = "Land";
 const ACTIONS_APP = "github-actions";
-const ANCHOR_WORKFLOW = "Conventions";
+const ANCHOR_WORKFLOW = "CI";
+const DRAFT_RUN = " (draft)";
 const ANCHOR_EVENT = "pull_request";
 const ANCHOR_VOUCH_JOB = "gate";
-const RETIRED_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
+const RETIRED_WORKFLOWS = new Map([["Linked issue", "pull_request_target"], ["Merge check", "pull_request"]]);
 const ISSUE_EXEMPT_BOTS = new Set(["dependabot"]);
 const TRUSTED = "vouch:trusted";
 const CODEX_APP = "chatgpt-codex-connector";
 const CODEX_WAIVED = "codex-waived";
-const CODEX_UNFINISHED = "Codex hasn't finished reviewing this head";
+const AI_REVIEW_WAIVED = "ai-review-waived";
 const CODEX_STATE = /<!--\s*codex-review-state:v1\s+(\{[\s\S]*?\})\s*-->/;
-const CODEX_RUNNING = new Set(["queued", "pending", "running", "in_progress", "started"]);
-const ADVISORY_REVIEW_APPS = new Set(["coderabbitai", "greptile-apps"]);
-const ADVISORY_REVIEW_STATUSES = new Set(["CodeRabbit"]);
+const CODERABBIT_APP = "coderabbitai";
+const CODERABBIT_CHECK = "CodeRabbit";
+const CODERABBIT_UNFINISHED = "CodeRabbit hasn't finished reviewing this head";
+const CODERABBIT_NO_FILES = /^no (?:files|reviewable changes) to review$/i;
+const CODERABBIT_BAD_NEUTRAL = /\b(?:paused|rate[- ]?limit\w*|limit(?:ed|s)?|disabled|excluded)\b/i;
+const ADVISORY_REVIEW_APPS = new Set(["greptile-apps"]);
+const ADVISORY_REVIEW_STATUSES = new Set([CODERABBIT_CHECK]);
 const COMMENT_PAGE = 50;
+const THREAD_PAGE = 100;
+const THREAD_PAGES = 10;
 const HOLD = "hold";
 const LAND = "land";
 const UI_APPROVED = "ui-approved";
@@ -25,7 +33,8 @@ const DENOUNCED = "vouch:denounced";
 const LABEL_SPECS = [
   { name: LAND, color: "0e8a16", description: "The author says this PR is done: the Land gate may pass and auto-merge may land it" },
   { name: HOLD, color: "d93f0b", description: "Don't merge yet: the Land gate fails while this label is on" },
-  { name: CODEX_WAIVED, color: "ededed", description: "Land without a passing Codex review of the head" },
+  { name: AI_REVIEW_WAIVED, color: "ededed", description: "Land without a passing AI review of the head" },
+  { name: CODEX_WAIVED, color: "ededed", description: "Land without a passing AI review of the head (legacy alias for ai-review-waived)" },
   { name: UI_APPROVED, color: "5319e7", description: "UI approved by a human contributor or maintainer. Agents need an explicit request in chat." },
 ];
 const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]);
@@ -34,8 +43,10 @@ const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
 const CONTEXT_PAGE = 100;
 const SUITE_PAGE = 100;
 const LABEL_PAGE = 100;
-const SWEEP_PAGE = 20;
+const QUEUE_PAGE = 25;
 const LIST_PAGE = 100;
+const PULL_BATCH = 10;
+const BATCHES_AT_ONCE = 3;
 const TITLE_LIMIT = 120;
 const CLOSING_PAGE = 100;
 const BODY_REFERENCE_LIMIT = 100;
@@ -55,14 +66,10 @@ const FILE_PAGE = 100;
 const FILE_PAGES = 10;
 const NAMED_FILES = 3;
 const UI_AREAS = [
-  { prefix: "crates/ardia-ui/src/", kinds: /\.rs$/ },
-  { prefix: "crates/ardia-theme/src/", kinds: /\.rs$/ },
-  { prefix: "apps/browser/src/components/", kinds: /\.(?:[cm]?[jt]sx?|css|svg|png)$/ },
-  { prefix: "packages/phone/src/materialSchemes.ts", kinds: /\.ts$/ },
-  { prefix: "packages/phone/android/", kinds: /^packages\/phone\/android\/(?:ardia-design\/src\/main\/java\/.+\.kt|(?:ardia-design\/src\/main\/res|res-launcher|res-system)\/(?:layout|drawable|values|color|anim|menu|navigation|mipmap|font)[^/]*\/[^/]+\.xml)$/ },
-  { prefix: "packages/shaders/src/", kinds: /\.[cm]?[jt]sx?$/, skip: /^packages\/shaders\/src\/generated\// },
-  { prefix: "packages/shaders/assets/", kinds: /\.(?:html|png|jpe?g|webp|gif|avif|svg)$/ },
-  { prefix: "packages/shaders/windows/", kinds: /\.(?:[cm]?[jt]sx?|html|png|jpe?g|webp|gif|avif|svg)$/ },
+  { prefix: "crates/ui/src/", kinds: /\.rs$/ },
+  { prefix: "crates/theme/src/", kinds: /\.rs$/ },
+  { prefix: "mobile/shared/src/materialSchemes.ts", kinds: /\.ts$/ },
+  { prefix: "mobile/shared/android/", kinds: /^mobile\/shared\/android\/(?:design\/src\/main\/java\/.+\.kt|(?:design\/src\/main\/res|res-launcher|res-system)\/(?:layout|drawable|values|color|anim|menu|navigation|mipmap|font)[^/]*\/[^/]+\.xml)$/ },
   { prefix: "apps/site/src/", kinds: /\.(?:astro|[cm]?[jt]sx?|css|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf)$/, skip: /^apps\/site\/src\/(?:content\/release-notes\/|pages\/.*\.(?:txt|xml)\.ts$)/ },
 ];
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
@@ -84,6 +91,15 @@ const REVIEW_BOT_ASSETS = /^\/(?:coderabbit|greptile)/i;
 const BUTTON_HOSTS = new Set(["vercel.com", "www.vercel.com"]);
 const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const PASS_EVERY_MS = MINUTE_MS;
+const PASS_WINDOW_MS = 20 * MINUTE_MS;
+const PASS_OVERLAP_MS = 2 * MINUTE_MS;
+const PASS_LIMIT_MS = 50 * MINUTE_MS;
+const SILENCE_LIMIT_MS = 2 * MINUTE_MS;
+const REREAD_MS = 10 * MINUTE_MS;
+const BUDGET_RESERVE = 500;
+const CACHE_LIMIT = 500;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
 
 const CONTEXT_FIELDS = `
@@ -100,46 +116,72 @@ const ISSUE_FIELDS = `baseRefName baseRefOid body author { __typename login } ba
 
 const VISUAL_FIELDS = `bodyHTML files(first: ${FILE_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { path } }`;
 
-const CODEX_FIELDS = `comments(first: ${COMMENT_PAGE}) { totalCount nodes { author { __typename login } body } }`;
+const CODEX_FIELDS = `comments(first: ${COMMENT_PAGE}) { totalCount nodes { author { __typename login } body createdAt updatedAt } }`;
 
-const FACT_FIELDS = `${ISSUE_FIELDS} ${VISUAL_FIELDS} ${CODEX_FIELDS}`;
+const REVIEW_THREAD_FIELDS = `reviewThreads(first: ${THREAD_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } }`;
+
+const FACT_FIELDS = `${ISSUE_FIELDS} ${VISUAL_FIELDS} ${CODEX_FIELDS} ${REVIEW_THREAD_FIELDS}`;
 
 const PULL_FIELDS = `
   number state isDraft headRefOid updatedAt ${FACT_FIELDS}
   labels(first: ${LABEL_PAGE}) { totalCount nodes { name } }
-  commits(last: 1) { nodes { commit { oid ${SUITE_FIELDS} statusCheckRollup { contexts(first: ${CONTEXT_PAGE}, after: $after) { ${CONTEXT_FIELDS} } } } } }`;
+  commits(last: 1) { nodes { commit { oid ${SUITE_FIELDS} statusCheckRollup { contexts(first: ${CONTEXT_PAGE}, after: $after) { ${CONTEXT_FIELDS} } } } } }
+  tail: commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(last: ${CONTEXT_PAGE}) { totalCount ${CONTEXT_FIELDS} } } } } }`;
+
+const BUDGET_FIELDS = "rateLimit { remaining resetAt }";
 
 const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { ${PULL_FIELDS} } }
 }`;
 
-const SWEEP_QUERY = `query($owner: String!, $name: String!, $cursor: String, $after: String) {
+const QUEUE_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: ${SWEEP_PAGE}, after: $cursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
+    pullRequests(states: OPEN, labels: ["${LAND}"], first: ${QUEUE_PAGE}, after: $cursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
       pageInfo { hasNextPage endCursor }
-      nodes { ${PULL_FIELDS} }
+      nodes {
+        number headRefOid baseRefOid updatedAt
+        comments(first: ${COMMENT_PAGE}) { nodes { updatedAt } }
+        reviewThreads(first: ${THREAD_PAGE}) { nodes { isResolved } }
+        commits(last: 1) { nodes { commit { checkSuites(first: ${SUITE_PAGE}) { nodes { databaseId status conclusion updatedAt } } statusCheckRollup { contexts { checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }
+      }
     }
   }
 }`;
 
 const LIST_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) {
-    pullRequests(states: OPEN, first: ${LIST_PAGE}, after: $cursor) {
+    pullRequests(states: OPEN, first: ${LIST_PAGE}, after: $cursor, orderBy: { field: UPDATED_AT, direction: DESC }) {
       pageInfo { hasNextPage endCursor }
       nodes { number headRefOid updatedAt autoMergeRequest { enabledAt } }
     }
   }
 }`;
 
+function pullsQuery(numbers) {
+  const fields = numbers.map((number) => `p${number}: pullRequest(number: ${number}) { ${PULL_FIELDS} }`);
+  return `query($owner: String!, $name: String!, $after: String) { ${BUDGET_FIELDS} repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
+}
+
 const FILES_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid baseRefOid files(first: ${FILE_PAGE}, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { path } } } }
 }`;
 
+const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  ${BUDGET_FIELDS}
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid reviewThreads(first: ${THREAD_PAGE}, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved comments(first: 1) { nodes { author { __typename login } } } } } } }
+}`;
+
 const PULL_REVISIONS_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid baseRefOid } }
 }`;
 
 const HEAD_PULLS_QUERY = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+  ${BUDGET_FIELDS}
   repository(owner: $owner, name: $name) {
     object(oid: $sha) { ... on Commit { associatedPullRequests(first: 50) { nodes { number state headRefOid } } } }
   }
@@ -147,6 +189,7 @@ const HEAD_PULLS_QUERY = `query($owner: String!, $name: String!, $sha: GitObject
 
 const IP_ALLOW_LIST = /\bIP allow list enabled\b/;
 const IP_ALLOW_LIST_TOLERANT = Symbol("ipAllowListTolerant");
+const BUDGET = Symbol("budget");
 const HIDDEN_PATHS_SHOWN = 5;
 const HIDDEN_FILES = "GitHub hid some of its changed files";
 
@@ -177,6 +220,30 @@ function tolerateIpAllowList(github, warn) {
     }
   };
   return tolerant;
+}
+
+function watchBudget(github) {
+  if (github[BUDGET]) return github;
+  const watched = Object.create(github);
+  const budget = { remaining: Infinity, resetAt: "", refusal: null };
+  watched[BUDGET] = budget;
+  watched.graphql = async (query, variables) => {
+    const data = await github.graphql(query, variables).catch((error) => {
+      if (limitResetAt(error)) budget.refusal = error;
+      throw error;
+    });
+    if (data && data.rateLimit && data.rateLimit.remaining < budget.remaining) Object.assign(budget, data.rateLimit);
+    return data;
+  };
+  return watched;
+}
+
+function budgetLow(github) {
+  return Boolean(github[BUDGET]) && github[BUDGET].remaining < BUDGET_RESERVE;
+}
+
+function budgetRefusal(github) {
+  return github[BUDGET] ? github[BUDGET].refusal : null;
 }
 
 function normalizeContext(node) {
@@ -222,7 +289,7 @@ function isGateRun(context) {
 }
 
 function isOwnWorkflow(context) {
-  return context.app === ACTIONS_APP && context.workflow === GATE_WORKFLOW;
+  return context.app === ACTIONS_APP && context.workflow === GATE_WORKFLOW && (!context.name || ["evaluate", "sweep", "labels", "nudge"].includes(context.name));
 }
 
 function isRetired(context) {
@@ -233,7 +300,54 @@ function label(context) {
   return context.workflow ? `${context.workflow} / ${context.name}` : context.name;
 }
 
-function latestContexts(contexts) {
+function draftSuites(contexts) {
+  return new Set(contexts.filter((context) => context && context.kind === "check" && context.app === ACTIONS_APP && context.suiteId && context.name.endsWith(DRAFT_RUN)).map((context) => context.suiteId));
+}
+
+function runKey(run) {
+  return `${run.workflow}\u0000${run.event}`;
+}
+
+function skippedSuites(contexts, suites = []) {
+  const ranSuites = new Set();
+  for (const context of contexts) {
+    if (!context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.suiteId) continue;
+    if (context.status !== "COMPLETED" || context.conclusion !== "SKIPPED") ranSuites.add(context.suiteId);
+  }
+  return new Set(
+    suites
+      .filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && suite.status === "COMPLETED" && suite.conclusion === "SKIPPED" && !ranSuites.has(suite.id))
+      .map((suite) => suite.id),
+  );
+}
+
+function withoutIgnoredSkips(contexts, suites = []) {
+  const skipped = skippedSuites(contexts, suites);
+  if (!skipped.size) return contexts;
+  const activeKeys = new Set();
+  for (const context of contexts) {
+    if (context && context.kind === "check" && context.app === ACTIONS_APP && context.workflow && !skipped.has(context.suiteId)) {
+      activeKeys.add(runKey(context));
+    }
+  }
+  for (const suite of suites) {
+    if (suite && suite.app === ACTIONS_APP && suite.hasRun && suite.workflow && !skipped.has(suite.id)) {
+      activeKeys.add(runKey(suite));
+    }
+  }
+  return contexts.filter((context) => !context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow || !skipped.has(context.suiteId) || !activeKeys.has(runKey(context)));
+}
+
+function withoutReplacedDrafts(contexts, suites = []) {
+  const drafts = draftSuites(contexts);
+  const skipped = skippedSuites(contexts, suites);
+  const ready = new Set(contexts.filter((context) => context && context.kind === "check" && context.workflow && !drafts.has(context.suiteId) && !skipped.has(context.suiteId)).map(runKey));
+  return contexts.filter((context) => !context || context.kind !== "check" || !drafts.has(context.suiteId) || !ready.has(runKey(context)));
+}
+
+function latestContexts(contexts, suites = []) {
+  contexts = withoutIgnoredSkips(contexts, suites);
+  contexts = withoutReplacedDrafts(contexts, suites);
   const newestSuite = new Map();
   for (const context of contexts) {
     if (!context || context.kind !== "check" || context.app !== ACTIONS_APP || !context.workflow) continue;
@@ -254,7 +368,8 @@ function latestContexts(contexts) {
       latest.push(group[group.length - 1]);
       continue;
     }
-    const newest = group.reduce((best, context) => (context.id > best.id ? context : best));
+    const counted = group.filter((context) => context.conclusion !== "SKIPPED" || !group.some((other) => other.event !== context.event && other.conclusion !== "SKIPPED"));
+    const newest = counted.reduce((best, context) => (context.id > best.id ? context : best));
     latest.push(...group.filter((context) => context === newest || (newest.suiteId && context.suiteId === newest.suiteId)));
   }
   return latest;
@@ -293,7 +408,7 @@ function issueFacts(node) {
 
 function issueQuery(numbers) {
   const fields = numbers.map((number, index) => `i${index}: issueOrPullRequest(number: ${number}) { __typename }`);
-  return `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
+  return `query($owner: String!, $name: String!) { ${BUDGET_FIELDS} repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`;
 }
 
 async function readIssueKinds(github, repo, numbers) {
@@ -317,18 +432,26 @@ async function readIssueKinds(github, repo, numbers) {
   });
 }
 
+function setBounded(cache, key, value) {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+}
+
 async function resolveIssue(github, repo, pull, cache = new Map()) {
   if (!pull || !pull.issue || pull.issue.state !== "lookup") return pull;
   const { base, numbers } = pull.issue;
   const checked = numbers.slice(0, BODY_REFERENCE_LIMIT);
   const key = checked.join(",");
-  if (!cache.has(key)) cache.set(key, readIssueKinds(github, repo, checked));
+  if (!cache.has(key)) setBounded(cache, key, readIssueKinds(github, repo, checked));
   let kinds;
   try {
     kinds = await cache.get(key);
   } catch (error) {
+    cache.delete(key);
     return { ...pull, issue: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
   }
+  if (kinds.includes("Unknown") || kinds.includes("Missing")) cache.delete(key);
   const issues = checked.filter((number, index) => kinds[index] === "Issue");
   if (issues.length) return { ...pull, issue: { state: "linked", numbers: issues } };
   if (kinds.includes("Unknown")) return { ...pull, issue: { state: "unknown", detail: "GitHub didn't return every issue lookup result" } };
@@ -662,7 +785,7 @@ function cachedVisual(cache, key, proof) {
 
 function storeVisual(cache, key, entry) {
   if (!cache || !key) return;
-  if (cache instanceof Map) cache.set(key, entry);
+  if (cache instanceof Map) setBounded(cache, key, entry);
   else cache[key] = entry;
 }
 
@@ -721,7 +844,8 @@ async function resolveVisual(github, repo, pull, visualCache) {
 async function resolveFacts(github, repo, pull, issueCache, visualCache, uiSurfaceCache) {
   const withIssue = await resolveIssue(github, repo, pull, issueCache);
   const withVisual = await resolveVisual(github, repo, withIssue, visualCache);
-  return resolveUiSurface(github, repo, withVisual, uiSurfaceCache);
+  const withUiSurface = await resolveUiSurface(github, repo, withVisual, uiSurfaceCache);
+  return resolveCodeRabbit(github, repo, withUiSurface);
 }
 
 function uiSurfaceFacts(node) {
@@ -746,7 +870,7 @@ function cachedUiSurface(cache, key) {
   if (!entry) return null;
   if (entry.state === "clean" || entry.state === "unneeded") return { state: entry.state };
   if (entry.state === "needs_approval") return { state: "needs_approval", files: entry.files || [], more: Boolean(entry.more), signals: entry.signals || [] };
-  if (entry.state === "overLimit" || entry.state === "truncated") return { state: "unknown", detail: entry.detail };
+  if (entry.state === "overLimit") return { state: "unknown", detail: entry.detail };
   return null;
 }
 
@@ -782,6 +906,7 @@ async function resolveUiSurface(github, repo, pull, uiSurfaceCache) {
       },
     );
   } catch (error) {
+    if (limitResetAt(error)) throw error;
     return { ...pull, uiSurface: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
   }
   if (!Array.isArray(files)) return { ...pull, uiSurface: { state: "unknown", detail: "its changed files weren't read" } };
@@ -808,7 +933,6 @@ async function resolveUiSurface(github, repo, pull, uiSurfaceCache) {
     return { ...pull, uiSurface: entry };
   }
   if (result.state === "unknown") {
-    storeVisual(uiSurfaceCache, cacheTarget, { state: "truncated", detail: result.detail });
     return { ...pull, uiSurface: { state: "unknown", detail: result.detail } };
   }
   if (overLimit) {
@@ -836,8 +960,12 @@ function safeCode(text) {
   return `\`${String(text).replace(/[\r\n\t\x00-\x1f\x7f`]/g, " ")}\``;
 }
 
+function isCodex(comment) {
+  return Boolean(comment && comment.author) && comment.author.__typename === "Bot" && comment.author.login === CODEX_APP;
+}
+
 function codexReviewOf(comment) {
-  if (!comment || !comment.author || comment.author.__typename !== "Bot" || comment.author.login !== CODEX_APP) return null;
+  if (!isCodex(comment)) return null;
   const marker = CODEX_STATE.exec(String(comment.body || ""));
   if (!marker) return null;
   try {
@@ -859,23 +987,152 @@ function codexFacts(node) {
   return { head, review, complete };
 }
 
-function codexReason(codex) {
-  const ask = `comment \`@codex review\`, or add \`${CODEX_WAIVED}\` to land without it`;
-  const review = codex && codex.review;
-  if (!review || !review.commit_sha || !review.status) {
-    const unread = codex && !codex.complete ? `: its review summary wasn't in the first ${COMMENT_PAGE} comments` : !codex ? ": its comments couldn't be read" : "";
-    return { wait: `${CODEX_UNFINISHED}${unread} (${ask})` };
+function isCodeRabbit(comment) {
+  return Boolean(comment && comment.author) && comment.author.__typename === "Bot" && comment.author.login === CODERABBIT_APP;
+}
+
+function countCodeRabbitThreads(nodes) {
+  let unresolved = 0;
+  let allUnresolved = 0;
+  let hasNull = false;
+  let unnamed = false;
+  for (const thread of nodes) {
+    if (!thread) {
+      hasNull = true;
+      continue;
+    }
+    if (thread.isResolved) continue;
+    allUnresolved += 1;
+    const comments = thread.comments;
+    if (comments === null || (comments !== undefined && !Array.isArray(comments.nodes))) {
+      hasNull = true;
+      continue;
+    }
+    if (!comments) {
+      unnamed = true;
+      continue;
+    }
+    if (!comments.nodes.every(Boolean)) hasNull = true;
+    if (comments.nodes.some(isCodeRabbit)) unresolved += 1;
   }
-  if (review.commit_sha !== codex.head) return { wait: `${CODEX_UNFINISHED}: its last review was of ${safeCode(String(review.commit_sha).slice(0, 9))} (${ask})` };
-  if (CODEX_RUNNING.has(review.status)) return { wait: `${CODEX_UNFINISHED}: its review is ${safeCode(review.status)}` };
-  if (review.status !== "completed") return { fail: `Codex's review of this head ended ${safeCode(review.status)}: ${ask}` };
-  if (review.has_unresolved_findings === true) return { fail: `Codex left unresolved findings on this head: fix and resolve them, ${ask}` };
-  if (review.has_unresolved_findings === false || review.has_any_findings === false) return {};
-  return { wait: `${CODEX_UNFINISHED}: its review didn't say whether its findings are resolved (${ask})` };
+  return { unresolved, allUnresolved, hasNull, unnamed };
+}
+
+function coderabbitFacts(node) {
+  const threads = node && node.reviewThreads;
+  if (!threads || !Array.isArray(threads.nodes)) return null;
+  const { unresolved, allUnresolved, hasNull, unnamed } = countCodeRabbitThreads(threads.nodes);
+  const count = threads.nodes.length;
+  const total = Number.isInteger(threads.totalCount) ? threads.totalCount : null;
+  const info = threads.pageInfo;
+  if (unresolved > 0) return { unresolved, allUnresolved, complete: !hasNull && (!info || !info.hasNextPage) && (total === null || count >= total) };
+  if (hasNull) return { unresolved: 0, allUnresolved, complete: false };
+  if (unnamed) return { unresolved: 0, allUnresolved, complete: false, unnamed: true };
+  if (!info) return { unresolved: 0, allUnresolved, complete: total === null || count >= total };
+  if (!info.hasNextPage) return { unresolved: 0, allUnresolved, complete: total === null || count >= total };
+  if (typeof info.endCursor !== "string" || !info.endCursor) return { unresolved: 0, allUnresolved, complete: false };
+  return { unresolved: 0, allUnresolved, complete: false, after: info.endCursor, count, total };
+}
+
+async function resolveCodeRabbit(github, repo, pull) {
+  if (!pull || !pull.coderabbit || (!pull.coderabbit.after && !pull.coderabbit.unnamed) || pull.coderabbit.unresolved > 0) return pull;
+  if (!github || typeof github.graphql !== "function") return pull;
+  const names = new Set(labelNames(pull));
+  if (names.has(AI_REVIEW_WAIVED) || names.has(CODEX_WAIVED) || codexPassedOnHead(pull.codex)) return pull;
+  if (pull.contexts) {
+    const { fail, wait } = coderabbitReason(pull.contexts, { unresolved: 0, complete: true });
+    if (fail || wait) return pull;
+  }
+  let after = pull.coderabbit.after || null;
+  let count = Number.isInteger(pull.coderabbit.count) ? pull.coderabbit.count : 0;
+  let total = Number.isInteger(pull.coderabbit.total) ? pull.coderabbit.total : null;
+  let unresolved = pull.coderabbit.unresolved || 0;
+  let allUnresolved = pull.coderabbit.unnamed ? 0 : pull.coderabbit.allUnresolved || 0;
+  const seen = new Set([after]);
+  try {
+    for (let page = pull.coderabbit.unnamed ? 0 : 1; page < THREAD_PAGES; page += 1) {
+      const data = await github.graphql(THREADS_QUERY, { owner: repo.owner, name: repo.repo, number: pull.number, after });
+      const node = data && data.repository && data.repository.pullRequest;
+      const threads = node && node.reviewThreads;
+      if (!threads || !Array.isArray(threads.nodes)) return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+      if (pull.head && node.headRefOid && node.headRefOid !== pull.head) return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+      if (Number.isInteger(threads.totalCount)) {
+        if (total !== null && threads.totalCount !== total) return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+        total = threads.totalCount;
+      }
+      const chunk = countCodeRabbitThreads(threads.nodes);
+      unresolved += chunk.unresolved;
+      allUnresolved += chunk.allUnresolved;
+      count += threads.nodes.length;
+      if (unresolved > 0) return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+      if (chunk.hasNull || chunk.unnamed) return { ...pull, coderabbit: { unresolved: 0, allUnresolved, complete: false } };
+      const info = threads.pageInfo;
+      if (!info) return { ...pull, coderabbit: { unresolved: 0, allUnresolved, complete: false } };
+      if (!info.hasNextPage) {
+        const complete = total === null || count >= total;
+        const next = { ...pull, coderabbit: { unresolved: 0, allUnresolved, complete } };
+        if (complete && typeof pull.threads === "number") next.threads = allUnresolved;
+        return next;
+      }
+      if (typeof info.endCursor !== "string" || !info.endCursor || seen.has(info.endCursor)) {
+        return { ...pull, coderabbit: { unresolved: 0, allUnresolved, complete: false } };
+      }
+      seen.add(info.endCursor);
+      after = info.endCursor;
+    }
+  } catch {
+    return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+  }
+  return { ...pull, coderabbit: { unresolved, allUnresolved, complete: false } };
+}
+
+function coderabbitContext(contexts) {
+  const checks = (contexts || []).filter((context) => context && context.kind === "check" && context.app === CODERABBIT_APP);
+  if (!checks.length) return null;
+  const named = checks.filter((context) => context.name === CODERABBIT_CHECK);
+  const pool = named.length ? named : checks;
+  return pool.reduce((best, context) => (context.id >= best.id ? context : best));
+}
+
+function codexPassedOnHead(codex) {
+  const review = codex && codex.review;
+  return Boolean(
+    review &&
+    review.commit_sha &&
+    review.commit_sha === codex.head &&
+    review.status === "completed" &&
+    review.has_unresolved_findings !== true &&
+    (review.has_unresolved_findings === false || review.has_any_findings === false),
+  );
+}
+
+function coderabbitReason(contexts, coderabbit) {
+  const ask = `comment \`@coderabbitai review\`, or add \`${AI_REVIEW_WAIVED}\` / \`${CODEX_WAIVED}\` to land without it`;
+  const check = coderabbitContext(contexts);
+  if (!check) return { wait: `${CODERABBIT_UNFINISHED} (${ask})` };
+  if (check.status !== "COMPLETED") return { wait: `${CODERABBIT_UNFINISHED}: its review is ${safeCode((check.status || "pending").toLowerCase())}` };
+  const title = String(check.title || "").trim();
+  const detail = title ? ` (${safeCode(title)})` : "";
+  if (check.conclusion === "SKIPPED") {
+    if (!CODERABBIT_NO_FILES.test(title)) return { fail: `CodeRabbit skipped reviewing this head${detail}: ${ask}` };
+  } else if (check.conclusion === "NEUTRAL") {
+    if (CODERABBIT_BAD_NEUTRAL.test(title)) return { fail: `CodeRabbit did not review this head${detail}: ${ask}` };
+  } else if (check.conclusion !== "SUCCESS") {
+    return { fail: `CodeRabbit's review of this head ended ${safeCode((check.conclusion || "unknown").toLowerCase())}${detail}: ${ask}` };
+  }
+  if (!coderabbit) return { wait: `${CODERABBIT_UNFINISHED}: its review threads couldn't be read` };
+  if (coderabbit.unresolved > 0) {
+    const count = coderabbit.unresolved;
+    return { fail: `CodeRabbit left ${count} unresolved review thread${count === 1 ? "" : "s"}: fix and resolve ${count === 1 ? "it" : "them"}, or add \`${AI_REVIEW_WAIVED}\` / \`${CODEX_WAIVED}\` to land without it` };
+  }
+  if (!coderabbit.complete) return { wait: `${CODERABBIT_UNFINISHED}: its review threads couldn't all be read` };
+  return {};
 }
 
 function isAdvisoryReview(context) {
-  return context.kind === "check" ? ADVISORY_REVIEW_APPS.has(context.app) : ADVISORY_REVIEW_STATUSES.has(context.name);
+  if (!context) return false;
+  if (context.kind === "check") return context.app === CODERABBIT_APP || ADVISORY_REVIEW_APPS.has(context.app);
+  return context.kind === "status" && ADVISORY_REVIEW_STATUSES.has(context.name);
 }
 
 function visualReason(visual) {
@@ -890,7 +1147,7 @@ function visualReason(visual) {
   return { fail: `${NO_PROOF} (attach a before/after video or screenshots in the PR body)${changes}` };
 }
 
-function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], complete = true, labelsComplete = true, suitesComplete = true, issue = null, visual = null, uiSurface: surface = null, codex = null }) {
+function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], complete = true, labelsComplete = true, suitesComplete = true, issue = null, visual = null, uiSurface: surface = null, codex = null, coderabbit = null }) {
   const names = new Set(labels);
   const failures = [];
   const waits = [];
@@ -904,7 +1161,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (uiSignOff.fail) failures.push(uiSignOff.fail);
   if (uiSignOff.wait) waits.push(uiSignOff.wait);
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
-  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/agent/land <pr>\`) once it's done`);
+  if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/dev/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
   if (names.has(UNVOUCHED)) failures.push("An unvouched author's PR lands only by a maintainer's hand");
   else if (!names.has(TRUSTED) && !names.has(DENOUNCED)) waits.push("Vouch hasn't labelled the author yet");
@@ -913,7 +1170,7 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
   if (!labelsComplete) waits.push(`More than ${LABEL_PAGE} labels, so a hold could be missed`);
   if (!suitesComplete) waits.push(`More than ${SUITE_PAGE} check suites and the rest couldn't be read`);
 
-  const latest = latestContexts(contexts).filter((context) => !isAdvisoryReview(context));
+  const latest = latestContexts(contexts, suites).filter((context) => !isAdvisoryReview(context));
   const failed = new Set();
   const running = new Set();
   for (const context of latest) {
@@ -923,7 +1180,16 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     } else if (FAILED_STATES.has(context.state)) failed.add(label(context));
     else if (PENDING_STATES.has(context.state)) running.add(label(context));
   }
-  const actionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite));
+  const drafts = draftSuites(contexts);
+  const skipped = skippedSuites(contexts, suites);
+  const allActionSuites = suites.filter((suite) => suite && suite.app === ACTIONS_APP && suite.hasRun && !isOwnWorkflow(suite) && !isRetired(suite) && !drafts.has(suite.id));
+  const activeSuiteKeys = new Set(allActionSuites.filter((suite) => !skipped.has(suite.id)).map(runKey));
+  for (const context of contexts) {
+    if (context && context.kind === "check" && context.app === ACTIONS_APP && context.workflow && !drafts.has(context.suiteId) && !skipped.has(context.suiteId)) {
+      activeSuiteKeys.add(runKey(context));
+    }
+  }
+  const actionSuites = allActionSuites.filter((suite) => !skipped.has(suite.id) || !activeSuiteKeys.has(runKey(suite)));
   const newestSuites = new Map();
   for (const suite of actionSuites) {
     const key = `${suite.workflow}\u0000${suite.event}`;
@@ -936,17 +1202,22 @@ function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], co
     if (suite.conclusion === "STARTUP_FAILURE") failed.add(`${workflow} didn't start (${suite.runId ? `run ${suite.runId}: ` : ""}a workflow file error or an Actions policy stops a run before its jobs)`);
     else if (!latest.some((context) => context.kind === "check" && context.suiteId === suite.id)) failed.add(`${workflow} (no jobs ran)`);
   }
+  if (!isDraft) {
+    const started = new Set(actionSuites.filter((suite) => !skipped.has(suite.id)).map(runKey));
+    const onlyDraft = new Set(latest.filter((context) => drafts.has(context.suiteId) && !started.has(runKey(context))).map((context) => context.workflow));
+    if (onlyDraft.size) waits.push(`Ran only as a draft: ${[...onlyDraft].sort().join(", ")} (push again if no new run starts)`);
+  }
   const runningWorkflows = new Set(latest.filter((context) => context.kind === "check" && context.status !== "COMPLETED").map((context) => context.workflow));
   for (const suite of unfinished) if (!runningWorkflows.has(suite.workflow)) running.add(`${suite.workflow || "a workflow"} (starting)`);
   if (failed.size) failures.push(`Failed: ${[...failed].sort().join(", ")}`);
   if (running.size) waits.push(`Running: ${[...running].sort().join(", ")}`);
 
-  const anchor = latest.filter((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT && context.name !== ANCHOR_VOUCH_JOB);
+  const anchor = latest.filter((context) => context.kind === "check" && context.app === ACTIONS_APP && context.workflow === ANCHOR_WORKFLOW && context.event === ANCHOR_EVENT && ["checks", "checks (draft)"].includes(context.name));
   if (!anchor.length) waits.push(`${ANCHOR_WORKFLOW} hasn't started on this head (a fork's workflows wait for a maintainer's approval)`);
   else if (anchor.every((context) => context.status === "COMPLETED") && !anchor.some((context) => context.conclusion === "SUCCESS")) failures.push(`${ANCHOR_WORKFLOW} didn't run on this head`);
 
-  if (!names.has(CODEX_WAIVED)) {
-    const reviewed = codexReason(codex);
+  if (!names.has(AI_REVIEW_WAIVED) && !names.has(CODEX_WAIVED) && !codexPassedOnHead(codex)) {
+    const reviewed = coderabbitReason(contexts, coderabbit);
     if (reviewed.fail) failures.push(reviewed.fail);
     if (reviewed.wait) waits.push(reviewed.wait);
   }
@@ -984,7 +1255,7 @@ function gateTitle(verdict) {
 }
 
 function gateSummary(verdict) {
-  if (verdict.state === "success") return "Every check passed, it closes an issue, any UI change shows its proof, Codex reviewed this head and nothing holds it. Auto-merge lands it once its conversations are resolved.";
+  if (verdict.state === "success") return "Every check passed, it closes an issue, any UI change shows its proof, AI review passed on this head and nothing holds it. Auto-merge lands it once its conversations are resolved.";
   return verdict.reasons.map((reason) => `- ${reason}`).join("\n");
 }
 
@@ -995,7 +1266,7 @@ function gatePlan(verdict, previous) {
   if (previous) {
     const previousStatus = previous.status === "COMPLETED" ? "completed" : "in_progress";
     const previousConclusion = previous.conclusion ? previous.conclusion.toLowerCase() : null;
-    if (previousStatus === status && previousConclusion === conclusion && previous.title === title) return { action: "none", title };
+    if (previousStatus === status && previousConclusion === conclusion && previous.title === title) return { action: "none", status, title };
     if (previousStatus === "in_progress") return { action: "update", id: previous.id, status, conclusion, title };
   }
   return { action: "create", status, conclusion, title };
@@ -1025,7 +1296,17 @@ function toPull(node, contexts, complete) {
     visual: visualFacts(node),
     uiSurface: uiSurfaceFacts(node),
     codex: codexFacts(node),
+    coderabbit: coderabbitFacts(node),
   };
+}
+
+function firstContexts(node) {
+  const connection = commitOf(node).statusCheckRollup.contexts;
+  if (!connection.pageInfo.hasNextPage) return connection.nodes;
+  const commit = node.tail && node.tail.nodes[0] && node.tail.nodes[0].commit;
+  const last = commit && commit.oid === node.headRefOid && commit.statusCheckRollup && commit.statusCheckRollup.contexts;
+  const missing = last ? last.totalCount - connection.nodes.length : 0;
+  return missing > 0 && missing <= last.nodes.length ? [...connection.nodes, ...last.nodes.slice(-missing)] : null;
 }
 
 function pullFromSweepNode(node) {
@@ -1034,8 +1315,8 @@ function pullFromSweepNode(node) {
   if (commit.oid !== node.headRefOid) return null;
   const connection = commit.statusCheckRollup && commit.statusCheckRollup.contexts;
   if (!connection) return toPull(node, [], true);
-  if (connection.pageInfo.hasNextPage) return null;
-  return toPull(node, connection.nodes.map(normalizeContext), true);
+  const nodes = firstContexts(node);
+  return nodes && toPull(node, nodes.map(normalizeContext), true);
 }
 
 async function readPull(github, repo, number, issueCache, visualCache, uiSurfaceCache) {
@@ -1064,6 +1345,8 @@ async function readPullContexts(github, repo, number) {
     if (commit.oid !== pull.headRefOid) return toPull(pull, contexts, false);
     const connection = commit.statusCheckRollup && commit.statusCheckRollup.contexts;
     if (!connection) return toPull(pull, contexts, true);
+    const all = page === 0 && firstContexts(node);
+    if (all) return toPull(pull, all.map(normalizeContext), true);
     contexts.push(...connection.nodes.map(normalizeContext));
     if (!connection.pageInfo.hasNextPage) return toPull(pull, contexts, true);
     after = connection.pageInfo.endCursor;
@@ -1102,13 +1385,14 @@ async function openPullsAtHead(github, repo, sha) {
   return nodes.filter((node) => node && node.state === "OPEN" && node.headRefOid === sha).map((node) => node.number);
 }
 
-async function gateHead(github, repo, sha, known, core) {
+async function readHead(github, repo, sha, known, core, caches) {
+  const { issueCache, visualCache, uiSurfaceCache } = caches || {};
   let numbers = [...new Set(known || [])];
   const pulls = [];
   try {
     numbers = [...new Set([...numbers, ...(await openPullsAtHead(github, repo, sha))])].sort((a, b) => a - b);
     for (const number of numbers) {
-      const pull = await readPull(github, repo, number);
+      const pull = await readPull(github, repo, number, issueCache, visualCache, uiSurfaceCache);
       if (!pull) throw new Error(`#${number} couldn't be read`);
       if (pull.state === "OPEN" && pull.head === sha) pulls.push(pull);
     }
@@ -1123,13 +1407,21 @@ async function gateHead(github, repo, sha, known, core) {
     throw error;
   }
   if (!pulls.length) return null;
-  const verdict = combineVerdicts(pulls.map((pull) => [pull.number, evaluate(pull)]));
-  return writeGate(github, repo, sha, pulls[0].contexts, verdict, core, pulls.map((pull) => `#${pull.number}`).join(","));
+  return {
+    verdict: combineVerdicts(pulls.map((pull) => [pull.number, evaluate(pull)])),
+    contexts: pulls[0].contexts,
+    label: pulls.map((pull) => `#${pull.number}`).join(","),
+  };
 }
 
-async function gatePull(github, repo, pull, core) {
-  if (!pull || pull.state !== "OPEN") return null;
-  return gateHead(github, repo, pull.head, [pull.number], core);
+async function gateHead(github, repo, sha, known, core, caches = {}) {
+  const read = await readHead(github, repo, sha, known, core, caches);
+  if (!read) return null;
+  const plan = await writeGate(github, repo, sha, read.contexts, read.verdict, core, read.label);
+  if (read.verdict.state !== "success" || plan.action === "none") return plan;
+  const reread = await readHead(github, repo, sha, known, core, caches);
+  if (!reread || reread.verdict.state === "success") return plan;
+  return writeGate(github, repo, sha, reread.contexts.filter((context) => !isGateRun(context)), reread.verdict, core, reread.label);
 }
 
 function listedNumbers(listed, sha) {
@@ -1142,69 +1434,210 @@ function pullRequestsOf(data) {
   return connection;
 }
 
-async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
-  const since = now - SWEEP_DAYS * DAY_MS;
-  const dispatched = [];
+function limitResetAt(error, now = Date.now()) {
+  if (!error) return 0;
+  const response = error.response || {};
+  const headers = response.headers || error.headers || {};
+  const usedUp = Number(headers["x-ratelimit-remaining"] ?? NaN) === 0;
+  const retryAfter = Number(headers["retry-after"] ?? NaN);
+  const refused = [403, 429].includes(error.status) && (/rate limit|abuse detection/i.test(error.message) || usedUp || retryAfter >= 0);
+  const limited = (error.errors || response.errors || []).some((item) => item && (item.type === "RATE_LIMIT" || item.type === "RATE_LIMITED"));
+  if (!refused && !limited) return 0;
+  if (retryAfter >= 0) return now + retryAfter * 1000;
+  const reset = Number(headers["x-ratelimit-reset"] ?? NaN) * 1000;
+  return (usedUp || limited) && reset > 0 ? reset : now + PASS_EVERY_MS;
+}
+
+function readInFull(pull) {
+  const facts = [pull.issue, pull.visual, pull.uiSurface];
+  return pull.complete && pull.labelsComplete && pull.suitesComplete && facts.every((fact) => fact && fact.state !== "unknown") && Boolean(pull.codex && pull.codex.complete && pull.coderabbit && pull.coderabbit.complete);
+}
+
+async function readBatch(github, repo, numbers, core) {
+  try {
+    const data = await github.graphql(pullsQuery(numbers), { owner: repo.owner, name: repo.repo, after: null });
+    return numbers.map((number) => data.repository[`p${number}`]).filter(Boolean);
+  } catch (error) {
+    if (limitResetAt(error)) throw error;
+    if (core) core.warning(`${numbers.length} PRs couldn't be read together (${error.message}), so the gate reads each alone`);
+    return [];
+  }
+}
+
+async function sweep(github, repo, core, { now = Date.now(), since = now - SWEEP_DAYS * DAY_MS, autoMerge = true, write, issueCache = new Map(), visualCache = new Map(), uiSurfaceCache = new Map(), judged = new Map() }) {
+  github = watchBudget(github);
+  const budget = github[BUDGET];
+  budget.remaining = Infinity;
+  const low = () => budgetLow(github);
+  const changed = [];
   const failed = [];
-  const seenHeads = new Set();
-  const send = async (sha, label, numbers) => {
-    try {
-      await dispatch(sha, numbers);
-      dispatched.push(sha);
-      if (core) core.info(`${label} ${sha.slice(0, 9)}: verdict changed, gating it in its own run`);
-    } catch (error) {
-      failed.push(`${label}: ${error.message}`);
-    }
-  };
-  const issueCache = new Map();
-  const visualCache = new Map();
-  const uiSurfaceCache = new Map();
-  const unchanged = async (pull) => {
-    if (!pull) return false;
-    const resolved = await resolveFacts(github, repo, pull, issueCache, visualCache, uiSurfaceCache);
-    return gatePlan(evaluate(resolved), latestGateRun(resolved.contexts)).action === "none";
-  };
-  let cursor = null;
+  let waiting = false;
   const byHead = new Map();
-  for (let page = 0; page < 50; page += 1) {
-    const connection = pullRequestsOf(await github.graphql(SWEEP_QUERY, { owner: repo.owner, name: repo.repo, cursor, after: null }));
-    let older = false;
-    for (const node of connection.nodes) {
-      if (!node) continue;
-      if (Date.parse(node.updatedAt) < since) {
-        older = true;
-        break;
-      }
-      if (!byHead.has(node.headRefOid)) byHead.set(node.headRefOid, []);
-      byHead.get(node.headRefOid).push(node);
+  const prints = new Map();
+  const add = (node) => {
+    if (!byHead.has(node.headRefOid)) byHead.set(node.headRefOid, new Set());
+    byHead.get(node.headRefOid).add(node.number);
+  };
+  const collect = async (query, take) => {
+    let cursor = null;
+    for (let page = 0; page < 50 && !low(); page += 1) {
+      const connection = pullRequestsOf(await github.graphql(query, { owner: repo.owner, name: repo.repo, cursor }));
+      for (const node of connection.nodes) if (node && take(node) === false) return;
+      if (!connection.pageInfo.hasNextPage) return;
+      cursor = connection.pageInfo.endCursor;
     }
-    if (older || !connection.pageInfo.hasNextPage) break;
-    cursor = connection.pageInfo.endCursor;
+  };
+  await collect(QUEUE_QUERY, (node) => {
+    add(node);
+    prints.set(node.number, JSON.stringify(node));
+  });
+  await collect(LIST_QUERY, (node) => {
+    if (Date.parse(node.updatedAt) >= since || (autoMerge && node.autoMergeRequest)) add(node);
+    else return autoMerge;
+  });
+
+  const unchanged = async (number, node) => {
+    judged.delete(number);
+    try {
+      const pull = (node && pullFromSweepNode(node)) || (await readPullContexts(github, repo, number));
+      if (!pull) return false;
+      const resolved = await resolveFacts(github, repo, pull, issueCache, visualCache, uiSurfaceCache);
+      const verdict = evaluate(resolved);
+      if (gatePlan(verdict, latestGateRun(resolved.contexts)).action !== "none") return false;
+      const pending = verdict.state === "pending";
+      if (pending) waiting = true;
+      if (prints.has(number) && readInFull(resolved)) judged.set(number, { print: prints.get(number), at: now, pending });
+      return true;
+    } catch (error) {
+      if (limitResetAt(error)) throw error;
+      if (core) core.warning(`#${number} couldn't be read (${error.message}), so the gate reads it again`);
+      return false;
+    }
+  };
+  const judge = async (sha, numbers, node) => {
+    if (numbers.length === 1 && (await unchanged(numbers[0], node))) return;
+    try {
+      const plan = await write(sha, numbers);
+      if (plan && plan.status === "in_progress") waiting = true;
+      if (!plan || plan.action !== "none") changed.push(sha);
+    } catch (error) {
+      if (limitResetAt(error)) throw error;
+      failed.push(`#${numbers.join(",")}: ${error.message}`);
+    }
+  };
+  const heads = [];
+  for (const [sha, found] of byHead) {
+    const numbers = [...found];
+    const last = numbers.length === 1 && judged.get(numbers[0]);
+    if (last && last.print === prints.get(numbers[0]) && now - last.at < REREAD_MS) waiting = waiting || last.pending;
+    else heads.push([sha, numbers]);
   }
-  for (const [sha, nodes] of byHead) {
-    seenHeads.add(sha);
-    const pulls = nodes.map(pullFromSweepNode);
-    if (pulls.length === 1 && (await unchanged(pulls[0]))) continue;
-    await send(sha, `#${nodes.map((node) => node.number).join(",")}`, nodes.map((node) => node.number));
+  let paused = low();
+  for (let start = 0; start < heads.length && !paused; start += PULL_BATCH * BATCHES_AT_ONCE) {
+    const group = heads.slice(start, start + PULL_BATCH * BATCHES_AT_ONCE);
+    const alone = group.filter(([, numbers]) => numbers.length === 1).map(([, [number]]) => number);
+    const batches = [];
+    for (let at = 0; at < alone.length; at += PULL_BATCH) batches.push(readBatch(github, repo, alone.slice(at, at + PULL_BATCH), core));
+    const nodes = new Map((await Promise.all(batches)).flat().map((node) => [node.number, node]));
+    for (const [sha, numbers] of group) {
+      paused = low();
+      if (paused) break;
+      await judge(sha, numbers, nodes.get(numbers[0]));
+    }
   }
-  cursor = null;
-  for (let page = 0; page < 20; page += 1) {
-    const connection = pullRequestsOf(await github.graphql(LIST_QUERY, { owner: repo.owner, name: repo.repo, cursor }));
-    for (const node of connection.nodes) {
-      if (!node || !node.autoMergeRequest || seenHeads.has(node.headRefOid)) continue;
-      seenHeads.add(node.headRefOid);
+  const resumeAt = paused ? Date.parse(budget.resetAt) || now + PASS_EVERY_MS : 0;
+  if (failed.length) throw Object.assign(new Error(`The sweep couldn't check ${failed.length} head(s): ${failed.join("; ")}`), { resumeAt });
+  return paused ? { changed, waiting: true, resumeAt } : { changed, waiting };
+}
+
+function endRunAfter(ms) {
+  const timer = setTimeout(() => {
+    console.log(`::error::GitHub answered nothing for ${ms / MINUTE_MS} minutes, so this run ends and the next one reads everything again`);
+    process.exit(1);
+  }, ms);
+  return () => clearTimeout(timer);
+}
+
+async function serve({ github, context, core, sha = "", numbers = "", watchdog = endRunAfter, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
+  github = watchBudget(tolerateIpAllowList(github, (message) => core && core.warning(message)));
+  let stop = null;
+  const arm = () => {
+    if (stop) stop();
+    stop = watchdog(SILENCE_LIMIT_MS);
+  };
+  const disarm = () => {
+    if (stop) stop();
+    stop = null;
+  };
+  github.hook.after("request", () => {
+    if (stop) arm();
+  });
+  const repo = context.repo;
+  requireTarget(sha, numbers);
+  const started = now();
+  const everything = !sha && Boolean(eventTargets(context.eventName, context.payload).sweep);
+  const caches = { issueCache: new Map(), visualCache: new Map(), uiSurfaceCache: new Map(), judged: new Map() };
+  let eventAt = everything ? Infinity : started;
+  let eventFailure = null;
+  let failure = null;
+  let refusal = null;
+  let passed = false;
+  const write = (head, known) => gateHead(github, repo, head, known, core, caches);
+  let since = everything ? started - SWEEP_DAYS * DAY_MS : Math.min(started, eventTime(context.payload) || started) - PASS_WINDOW_MS;
+  let full = everything;
+  for (;;) {
+    if (now() >= eventAt) {
+      arm();
       try {
-        if (await unchanged(await readPull(github, repo, node.number, issueCache, visualCache, uiSurfaceCache))) continue;
+        await runInFull({ github, context, core, sha, numbers, caches });
+        eventFailure = null;
+        eventAt = Infinity;
       } catch (error) {
-        if (core) core.warning(`#${node.number} couldn't be read (${error.message}), so its own run reads it again`);
+        eventFailure = error;
+        eventAt = limitResetAt(error, now()) || Infinity;
+        if (core) core.warning(error.message);
+      } finally {
+        disarm();
       }
-      await send(node.headRefOid, `#${node.number}`, [node.number]);
     }
-    if (!connection.pageInfo.hasNextPage) break;
-    cursor = connection.pageInfo.endCursor;
+    const at = now();
+    let settled = false;
+    let resumeAt = 0;
+    arm();
+    try {
+      const { changed, waiting, resumeAt: paused = 0 } = await sweep(github, repo, core, { now: at, since, autoMerge: full, write, ...caches });
+      settled = !changed.length && !waiting;
+      resumeAt = paused;
+      if (!paused) {
+        failure = null;
+        refusal = null;
+        passed = true;
+        since = at - PASS_OVERLAP_MS;
+        full = false;
+      }
+    } catch (error) {
+      if (limitResetAt(error)) refusal = error;
+      else failure = error;
+      resumeAt = error.resumeAt || limitResetAt(error, now());
+      if (core) core.warning(error.message);
+    } finally {
+      disarm();
+    }
+    const age = now() - started;
+    const eventOwed = eventAt < Infinity;
+    if (age >= PASS_LIMIT_MS || (settled && !eventOwed && age >= PASS_EVERY_MS)) break;
+    const pause = Math.max(PASS_EVERY_MS, (settled && eventOwed ? eventAt : Math.min(eventAt, resumeAt)) - now());
+    if (resumeAt && core) core.warning(`GitHub's API budget for this repository is nearly used up, so the gate leaves the rest to other checks until ${new Date(resumeAt).toISOString().slice(11, 16)} UTC`);
+    if (age + pause > PASS_LIMIT_MS) break;
+    await sleep(pause);
   }
-  if (failed.length) throw new Error(`The sweep couldn't check ${failed.length} head(s): ${failed.join("; ")}`);
-  return dispatched;
+  const unresolved = eventFailure || failure || (!passed && refusal);
+  if (unresolved) throw unresolved;
+}
+
+function eventTime(payload) {
+  const { workflow_run: run, check_run: check, comment, pull_request: pull } = payload;
+  return Date.parse((run && run.updated_at) || (check && check.completed_at) || (comment && comment.updated_at) || (pull && pull.updated_at) || "") || 0;
 }
 
 function eventTargets(eventName, payload) {
@@ -1238,12 +1671,21 @@ function parseNumbers(text) {
   return text.split(",").map(Number);
 }
 
-async function run({ github, context, core, sha = "", numbers = "" }) {
+function requireTarget(sha, numbers) {
+  if (sha && !/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
+  parseNumbers(numbers);
+}
+
+async function labels({ github, context }) {
+  await ensureLabels(github, context.repo);
+}
+
+async function run({ github, context, core, sha = "", numbers = "", caches }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
   const repo = context.repo;
+  requireTarget(sha, numbers);
   if (sha) {
-    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha.slice(0, 60)}" isn't a commit id`);
-    await gateHead(github, repo, sha, parseNumbers(numbers), core);
+    await gateHead(github, repo, sha, parseNumbers(numbers), core, caches);
     return;
   }
   const target = eventTargets(context.eventName, context.payload);
@@ -1252,17 +1694,24 @@ async function run({ github, context, core, sha = "", numbers = "" }) {
     const data = await github.graphql(PULL_REVISIONS_QUERY, { owner: repo.owner, name: repo.repo, number: target.pull });
     const node = data && data.repository && data.repository.pullRequest;
     if (!node || !node.headRefOid) return;
-    await gateHead(github, repo, node.headRefOid, [target.pull], core);
+    await gateHead(github, repo, node.headRefOid, [target.pull], core, caches);
     return;
   }
-  if (target.sweep) {
-    const ref = (context.payload.repository && context.payload.repository.default_branch) || "main";
-    const dispatch = (head, known = []) => github.rest.actions.createWorkflowDispatch({ owner: repo.owner, repo: repo.repo, workflow_id: "land.yml", ref, inputs: { sha: head, numbers: known.slice(0, 20).join(",") } });
-    await ensureLabels(github, repo);
-    await sweep(github, repo, core, { dispatch });
-    return;
-  }
-  await gateHead(github, repo, target.sha, target.numbers, core);
+  if (target.sweep) throw new Error("A scheduled run has no head of its own: serve it");
+  await gateHead(github, repo, target.sha, target.numbers, core, caches);
+}
+
+async function runInFull(options) {
+  const github = watchBudget(options.github);
+  github[BUDGET].refusal = null;
+  await run({ ...options, github });
+  const refusal = budgetRefusal(github);
+  if (refusal) throw refusal;
+}
+
+async function runWhenAllowed({ github, context, core, clock = {} }) {
+  const waiting = waitForTheLimit({ log: core.info, ...clock });
+  await waiting(() => runInFull({ github, context, core }));
 }
 
 module.exports = {
@@ -1270,13 +1719,17 @@ module.exports = {
   GATE_WORKFLOW,
   ANCHOR_WORKFLOW,
   ANCHOR_VOUCH_JOB,
+  DRAFT_RUN,
   HEAD_UNREAD,
   GATE_UNCONFIRMED,
   confirmedVerdict,
   CODEX_APP,
-  CODEX_UNFINISHED,
+  CODERABBIT_APP,
+  CODERABBIT_CHECK,
+  CODERABBIT_UNFINISHED,
   HOLD,
   LAND,
+  AI_REVIEW_WAIVED,
   CODEX_WAIVED,
   UI_APPROVED,
   UI_SURFACE_NEEDS_APPROVAL,
@@ -1289,9 +1742,15 @@ module.exports = {
   VISUAL_FIELDS,
   FACT_FIELDS,
   CODEX_FIELDS,
+  REVIEW_THREAD_FIELDS,
   COMMENT_PAGE,
+  THREAD_PAGE,
   isIpAllowListError,
   tolerateIpAllowList,
+  watchBudget,
+  budgetLow,
+  budgetRefusal,
+  readBatch,
   pullRequestsOf,
   closingIssueNumbers,
   issueFacts,
@@ -1302,6 +1761,10 @@ module.exports = {
   resolveVisual,
   uiSurfaceFacts,
   codexFacts,
+  codexPassedOnHead,
+  coderabbitFacts,
+  resolveCodeRabbit,
+  coderabbitContext,
   resolveUiSurface,
   resolveFacts,
   normalizeContext,
@@ -1320,7 +1783,21 @@ module.exports = {
   readPullContexts,
   openPullsAtHead,
   gateHead,
-  gatePull,
+  limitResetAt,
   sweep,
+  serve,
+  labels,
   run,
+  runWhenAllowed,
+  QUERIES: { PULL_QUERY, QUEUE_QUERY, LIST_QUERY, FILES_QUERY, THREADS_QUERY, PULL_REVISIONS_QUERY, HEAD_PULLS_QUERY },
+  PULL_BATCH,
+  BATCHES_AT_ONCE,
+  pullsQuery,
+  BUDGET_FIELDS,
+  BUDGET_RESERVE,
+  REREAD_MS,
+  PASS_EVERY_MS,
+  PASS_WINDOW_MS,
+  PASS_LIMIT_MS,
+  SILENCE_LIMIT_MS,
 };

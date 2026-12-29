@@ -1,0 +1,14 @@
+id: frame-delivered-inside-view-update
+language: rust
+severity: error
+message: "a test delivers a frame while it holds the view, so a next-frame callback that updates the view panics"
+note: "The app runs next-frame callbacks with no view borrowed. Use Browser::next_frame, or update_window with the handle turned into an AnyWindowHandle."
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - pattern: $R.update($C, |$$$P| $B)
+    - pattern: $R.with_view($C, |$$$P| $B)
+constraints:
+  B:
+    regex: \bsimulate_next_frame\(

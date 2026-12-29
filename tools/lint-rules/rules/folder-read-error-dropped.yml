@@ -1,0 +1,567 @@
+id: folder-read-error-dropped
+language: rust
+severity: error
+message: "drops the entries of a folder that couldn't be read, so a short list passes for the whole folder"
+note: "A function that answers with a bool or a Result must say so when read_dir fails halfway: return false or the error for an Err entry, as programs/tree.rs does. flatten(), filter_map(Result::ok) and a skipped Err hide it, and a check then passes for files it never saw (#17366). It follows a list through one rename and through adapters such as filter() or peekable(). List a place where a missing entry does no harm in allow.txt."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/build.rs
+utils:
+  answers-from-a-folder:
+    kind: function_item
+    all:
+      - regex: read_dir\(|DirEntry>
+      - has:
+          field: return_type
+          regex: ^(bool|(\w+::)*Result\b)
+  drops-errors:
+    kind: call_expression
+    any:
+      - regex: \.flatten\(\)$
+      - regex: \.(filter_map|flat_map|map_while)\((\w+::)*Result::ok\)$
+      - regex: \.(filter_map|flat_map|map_while)\(\s*\|\s*\w+\s*\|[^|]*\b\w+\s*\.ok\(\)
+  skips-an-error:
+    kind: let_declaration
+    all:
+      - has:
+          field: pattern
+          regex: ^Ok\(\w+\)$
+      - has:
+          field: alternative
+          regex: ^\{\s*continue;?\s*\}$
+  names-a-result:
+    has:
+      field: type
+      regex: ^(\w+::)*Result<
+    any:
+      - has:
+          field: value
+          regex: \.collect\(\)$
+  collects-a-result:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(map_err|inspect_err|inspect)$
+            - has:
+                field: value
+                matches: collects-a-result
+  holds-the-listing:
+    not:
+      matches: names-a-result
+    has:
+      field: value
+      all:
+        - regex: read_dir\(
+        - not:
+            regex: \.collect::<(\w+::)*Result<
+  keeps-the-result:
+    all:
+      - has:
+          field: value
+          regex: read_dir\(
+      - any:
+          - matches: names-a-result
+          - has:
+              field: value
+              matches: collects-a-result
+          - has:
+              field: value
+              regex: \.and_then\(\s*\|[^|]*\|[^;]*\.collect::<(\w+::)*Result<[^();]*>\(\)\s*\)$
+      - has:
+          field: pattern
+          regex: ^(mut\s+)?\w+$
+  names-the-list:
+    has:
+      field: pattern
+      any:
+        - pattern: $LIST
+        - has:
+            stopBy: end
+            pattern: $LIST
+  rebinds-the-list:
+    kind: let_declaration
+    matches: names-the-list
+  still-the-list:
+    any:
+      - pattern: $LIST
+        kind: identifier
+      - kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: field_expression
+              all:
+                - has:
+                    field: field
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                - has:
+                    field: value
+                    matches: still-the-list
+            - kind: generic_function
+              not:
+                regex: \.collect::<(\w+::)*Result<[^.]*$
+              has:
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      regex: ^collect$
+                  - has:
+                      field: value
+                      matches: still-the-list
+  adapts-the-list:
+    not:
+      matches: names-a-result
+    has:
+      field: value
+      kind: call_expression
+      matches: still-the-list
+  a-condition-for-the-list:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          matches: names-the-list
+        - has:
+            kind: let_condition
+            matches: names-the-list
+  takes-the-list:
+    kind: closure_expression
+    has:
+      field: parameters
+      has:
+        stopBy: end
+        pattern: $LIST
+  starts-a-new-list:
+    any:
+      - inside:
+          field: consequence
+          matches: a-condition-for-the-list
+      - inside:
+          field: body
+          any:
+            - matches: a-condition-for-the-list
+            - matches: takes-the-list
+            - kind: for_expression
+              matches: names-the-list
+  names-the-listing:
+    has:
+      field: pattern
+      any:
+        - pattern: $LISTING
+        - has:
+            stopBy: end
+            pattern: $LISTING
+  rebinds-the-listing:
+    kind: let_declaration
+    matches: names-the-listing
+  still-the-listing:
+    any:
+      - pattern: $LISTING
+        kind: identifier
+      - kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: field_expression
+              all:
+                - has:
+                    field: field
+                    regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while)$
+                - has:
+                    field: value
+                    matches: still-the-listing
+            - kind: generic_function
+              not:
+                regex: \.collect::<(\w+::)*Result<[^.]*$
+              has:
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      regex: ^collect$
+                  - has:
+                      field: value
+                      matches: still-the-listing
+  adapts-the-listing:
+    not:
+      matches: names-a-result
+    has:
+      field: value
+      kind: call_expression
+      matches: still-the-listing
+  a-condition-for-the-listing:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          matches: names-the-listing
+        - has:
+            kind: let_condition
+            matches: names-the-listing
+  takes-the-listing:
+    kind: closure_expression
+    has:
+      field: parameters
+      has:
+        stopBy: end
+        pattern: $LISTING
+  starts-a-new-listing:
+    any:
+      - inside:
+          field: consequence
+          matches: a-condition-for-the-listing
+      - inside:
+          field: body
+          any:
+            - matches: a-condition-for-the-listing
+            - matches: takes-the-listing
+            - kind: for_expression
+              matches: names-the-listing
+  opens-the-listing:
+    any:
+      - matches: still-the-listing
+      - kind: try_expression
+        has:
+          matches: opens-the-listing
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(by_ref|chain|collect|filter|fuse|inspect|into_iter|peekable|skip|skip_while|step_by|take|take_while|context|expect|map_err|ok|ok_or|ok_or_else|unwrap|unwrap_or_default|with_context)$
+            - has:
+                field: value
+                matches: opens-the-listing
+  after-the-listing:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
+            - matches: holds-the-listing
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-listing
+                - matches: adapts-the-listing
+            - matches: after-the-listing
+  after-the-kept-result:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
+            - matches: keeps-the-result
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-listing
+                - matches: adapts-the-listing
+            - matches: after-the-kept-result
+  under-the-listing:
+    any:
+      - matches: after-the-listing
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
+          - inside:
+              matches: under-the-listing
+  under-the-kept-result:
+    any:
+      - matches: after-the-kept-result
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
+          - inside:
+              matches: under-the-kept-result
+  binds-the-list:
+    any:
+      - matches: holds-the-listing
+      - matches: keeps-the-result
+      - all:
+          - not:
+              matches: names-a-result
+          - has:
+              field: value
+              matches: opens-the-listing
+          - matches: under-the-listing
+      - all:
+          - has:
+              field: pattern
+              regex: ^(mut\s+)?\w+$
+          - has:
+              field: value
+              pattern: $LISTING
+              kind: identifier
+          - matches: under-the-kept-result
+  after-the-list:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-list
+            - matches: binds-the-list
+        - all:
+            - any:
+                - not:
+                    matches: rebinds-the-list
+                - matches: adapts-the-list
+            - matches: after-the-list
+  a-condition-that-binds-the-list:
+    has:
+      field: condition
+      any:
+        - kind: let_condition
+          all:
+            - matches: names-the-list
+            - matches: binds-the-list
+        - has:
+            kind: let_condition
+            all:
+              - matches: names-the-list
+              - matches: binds-the-list
+  the-list-is-the-folders:
+    any:
+      - matches: after-the-list
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-list
+                not:
+                  matches: adapts-the-list
+          - any:
+              - inside:
+                  kind: function_item
+                  has:
+                    field: parameters
+                    has:
+                      kind: parameter
+                      all:
+                        - regex: DirEntry>
+                        - matches: names-the-list
+              - inside:
+                  all:
+                    - matches: takes-the-list
+                    - inside:
+                        kind: arguments
+                        inside:
+                          kind: call_expression
+                          has:
+                            field: function
+                            regex: read_dir\(
+              - inside:
+                  field: consequence
+                  matches: a-condition-that-binds-the-list
+              - inside:
+                  field: body
+                  matches: a-condition-that-binds-the-list
+              - all:
+                  - not:
+                      matches: starts-a-new-list
+                  - inside:
+                      not:
+                        kind: function_item
+                      matches: the-list-is-the-folders
+  opens-a-folder:
+    any:
+      - kind: call_expression
+        has:
+          field: function
+          regex: ^(\w+::)*read_dir$
+      - kind: try_expression
+        has:
+          matches: opens-a-folder
+      - kind: call_expression
+        has:
+          field: function
+          kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(expect|into_iter|map_err|unwrap)$
+            - has:
+                field: value
+                matches: opens-a-folder
+  collects-the-entries:
+    kind: call_expression
+    has:
+      field: function
+      any:
+        - kind: generic_function
+          regex: \.collect::<(\w+::)*Result<[^.]*$
+          has:
+            kind: field_expression
+            has:
+              field: value
+              any:
+                - matches: opens-a-folder
+                - matches: still-the-listing
+        - kind: field_expression
+          all:
+            - has:
+                field: field
+                regex: ^(inspect|inspect_err|map|map_err)$
+            - has:
+                field: value
+                matches: collects-the-entries
+  after-an-open-folder:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-listing
+            - has:
+                field: value
+                matches: opens-a-folder
+        - all:
+            - not:
+                matches: rebinds-the-listing
+            - matches: after-an-open-folder
+  under-an-open-folder:
+    any:
+      - matches: after-an-open-folder
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-listing
+          - not:
+              matches: starts-a-new-listing
+          - not:
+              inside:
+                field: value
+                kind: match_arm
+                matches: names-the-listing
+          - inside:
+              not:
+                kind: function_item
+              matches: under-an-open-folder
+  keeps-the-entries:
+    all:
+      - has:
+          field: pattern
+          regex: ^(mut\s+)?\w+$
+      - any:
+          - has:
+              field: value
+              matches: collects-the-entries
+          - all:
+              - matches: names-a-result
+              - has:
+                  field: value
+                  has:
+                    field: function
+                    has:
+                      field: value
+                      matches: still-the-listing
+      - any:
+          - has:
+              field: value
+              regex: ^(\w+::)*read_dir\(
+          - matches: under-an-open-folder
+  after-the-kept-entries:
+    follows:
+      any:
+        - all:
+            - matches: rebinds-the-list
+            - matches: keeps-the-entries
+        - all:
+            - not:
+                matches: rebinds-the-list
+            - matches: after-the-kept-entries
+  under-the-kept-entries:
+    any:
+      - matches: after-the-kept-entries
+      - all:
+          - not:
+              follows:
+                stopBy: end
+                matches: rebinds-the-list
+          - not:
+              matches: starts-a-new-list
+          - not:
+              inside:
+                field: value
+                kind: match_arm
+                matches: names-the-list
+          - inside:
+              not:
+                kind: function_item
+              matches: under-the-kept-entries
+rule:
+  all:
+    - any:
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  regex: read_dir\([^;]*$
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  any:
+                    - pattern: $LIST
+                      kind: identifier
+                    - pattern: $LIST.into_iter()
+            - matches: the-list-is-the-folders
+        - all:
+            - matches: drops-errors
+            - has:
+                field: function
+                has:
+                  field: value
+                  pattern: $LIST.into_iter()
+            - matches: under-the-kept-entries
+        - all:
+            - matches: skips-an-error
+            - has:
+                field: value
+                pattern: $ENTRY
+                kind: identifier
+            - inside:
+                stopBy: end
+                kind: for_expression
+                all:
+                  - has:
+                      field: pattern
+                      pattern: $ENTRY
+                  - any:
+                      - has:
+                          field: value
+                          regex: read_dir\(
+                      - all:
+                          - has:
+                              field: value
+                              pattern: $LIST
+                              kind: identifier
+                          - matches: the-list-is-the-folders
+    - inside:
+        stopBy:
+          kind: function_item
+        matches: answers-from-a-folder
+    - not:
+        matches: in-test-code

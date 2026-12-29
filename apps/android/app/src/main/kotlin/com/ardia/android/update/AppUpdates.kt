@@ -105,9 +105,9 @@ object AppUpdates {
         }
     }
 
-    fun noteLaunchIntent(activity: Activity, intent: Intent?) {
-        if (installedVersionOf(activity) == null) return
-        AppUpdateHandoff.noteInstallRequest(activity.applicationContext, intent)
+    fun noteLaunchIntent(activity: Activity, intent: Intent?): Boolean {
+        if (installedVersionOf(activity) == null) return false
+        return AppUpdateHandoff.noteInstallRequest(activity.applicationContext, intent)
     }
 
     fun cameToFront(activity: Activity) {

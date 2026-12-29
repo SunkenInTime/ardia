@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { devtools, launch, sleep } from "./lib/instance.mjs";
 
 const usage = `Checks which presses at the top of a page the window drag would take, as the page's renderer decides it (#1145, #6830).
@@ -172,7 +172,7 @@ const run = async () => {
   let rounded = false;
   try {
     inst = await launch(app, {
-      data, port: cdpPort, js: "none", ready: false, onboarded: true, session,
+      data, port: cdpPort, onboarded: true, session,
       files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
       env: { ARDIA_TEST_INPUT: "1" },
     });

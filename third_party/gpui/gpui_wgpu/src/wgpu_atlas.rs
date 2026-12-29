@@ -140,8 +140,26 @@ impl AtlasBackend for WgpuAtlasTextures {
         size: Size<DevicePixels>,
         bytes: &[u8],
     ) -> Result<AtlasTile> {
-        let tile = self.allocate(size, kind).context("failed to allocate")?;
-        self.upload_texture(tile.texture_id, tile.bounds, bytes);
+        let format = self.texture_format(kind);
+        anyhow::ensure!(
+            size.width.0 > 0
+                && size.height.0 > 0
+                && crate::fast::atlas::fits(size, self.max_texture_size)
+                && bytes.len() / bytes_per_pixel(format) / size.width.0 as usize
+                    >= size.height.0 as usize,
+            "invalid atlas tile"
+        );
+        let mut tile = self.allocate(size, kind).context("failed to allocate")?;
+        let bounds = tile.bounds;
+        let data = tile_upload(bytes, format, size, bounds.size);
+        self.pending_uploads.push(PendingUpload {
+            id: tile.texture_id,
+            bounds,
+            data,
+        });
+        tile.bounds.origin.x.0 += i32::from(bounds.size.width > size.width);
+        tile.bounds.origin.y.0 += i32::from(bounds.size.height > size.height);
+        tile.bounds.size = size;
         Ok(tile)
     }
 
@@ -168,6 +186,13 @@ impl AtlasBackend for WgpuAtlasTextures {
 }
 
 impl WgpuAtlasTextures {
+    fn texture_format(&self, kind: AtlasTextureKind) -> wgpu::TextureFormat {
+        match kind {
+            AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
+            AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
+        }
+    }
+
     fn allocate(
         &mut self,
         size: Size<DevicePixels>,
@@ -185,9 +210,6 @@ impl WgpuAtlasTextures {
             }
         }
 
-        if !crate::fast::atlas::fits(size, self.max_texture_size) {
-            return None;
-        }
         let texture = self.push_texture(size, texture_kind);
         texture.allocate(size)
     }
@@ -197,21 +219,29 @@ impl WgpuAtlasTextures {
         min_size: Size<DevicePixels>,
         kind: AtlasTextureKind,
     ) -> &mut WgpuAtlasTexture {
-        const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-            width: DevicePixels(1024),
-            height: DevicePixels(1024),
-        };
-        let max_texture_size = self.max_texture_size as i32;
-        let max_atlas_size = Size {
-            width: DevicePixels(max_texture_size),
-            height: DevicePixels(max_texture_size),
-        };
-
-        let size = min_size.min(&max_atlas_size).max(&DEFAULT_ATLAS_SIZE);
-        let format = match kind {
-            AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
-            AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,
-        };
+        let pages = &self.storage[kind];
+        let first = pages.textures.len() == pages.free_list.len();
+        let small = first && min_size.width.0 <= 256 && min_size.height.0 <= 256;
+        let limit = self.max_texture_size as i32;
+        let mut width = if small { 256 } else { 1024 };
+        let mut height = width;
+        if !small {
+            let w = min_size.width.0;
+            let h = min_size.height.0;
+            if (128..=512).contains(&w) {
+                width = width.max(1024 / w * (w + 2));
+            }
+            if (128..=512).contains(&h) {
+                let alignment = if h + 2 < 512 { 32 } else { 64 };
+                let shelf = (h + 1 + alignment) / alignment * alignment;
+                height = height.max((1024 / h - 1) * shelf + h + 2);
+            }
+        }
+        let size = min_size.max(&gpui::size(
+            DevicePixels(width.min(limit)),
+            DevicePixels(height.min(limit)),
+        ));
+        let format = self.texture_format(kind);
 
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("atlas"),
@@ -265,23 +295,12 @@ impl WgpuAtlasTextures {
         }
     }
 
-    fn upload_texture(&mut self, id: AtlasTextureId, bounds: Bounds<DevicePixels>, bytes: &[u8]) {
-        let data = self
-            .storage
-            .get(id)
-            .map(|texture| swizzle_upload_data(bytes, texture.format))
-            .unwrap_or_else(|| bytes.to_vec());
-
-        self.pending_uploads
-            .push(PendingUpload { id, bounds, data });
-    }
-
     fn flush_uploads(&mut self) {
         for upload in self.pending_uploads.drain(..) {
             let Some(texture) = self.storage.get(upload.id) else {
                 continue;
             };
-            let bytes_per_pixel = texture.bytes_per_pixel();
+            let bytes_per_pixel = bytes_per_pixel(texture.format);
 
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -359,6 +378,15 @@ struct WgpuAtlasTexture {
 
 impl WgpuAtlasTexture {
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
+        let width = self.texture.width() as i32;
+        let height = self.texture.height() as i32;
+        if size.width.0 > width || size.height.0 > height {
+            return None;
+        }
+        let size = gpui::size(
+            DevicePixels((size.width.0 + 2).min(width)),
+            DevicePixels((size.height.0 + 2).min(height)),
+        );
         let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
         let tile = AtlasTile {
             texture_id: self.id,
@@ -373,14 +401,6 @@ impl WgpuAtlasTexture {
         Some(tile)
     }
 
-    fn bytes_per_pixel(&self) -> u8 {
-        match self.format {
-            wgpu::TextureFormat::R8Unorm => 1,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm => 4,
-            _ => 4,
-        }
-    }
-
     fn decrement_ref_count(&mut self) {
         self.live_atlas_keys -= 1;
     }
@@ -390,17 +410,42 @@ impl WgpuAtlasTexture {
     }
 }
 
-fn swizzle_upload_data(bytes: &[u8], format: wgpu::TextureFormat) -> Vec<u8> {
-    match format {
-        wgpu::TextureFormat::Rgba8Unorm => {
-            let mut data = bytes.to_vec();
-            for pixel in data.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            data
-        }
-        _ => bytes.to_vec(),
+fn bytes_per_pixel(format: wgpu::TextureFormat) -> usize {
+    if format == wgpu::TextureFormat::R8Unorm {
+        1
+    } else {
+        4
     }
+}
+
+fn tile_upload(
+    bytes: &[u8],
+    format: wgpu::TextureFormat,
+    size: Size<DevicePixels>,
+    padded: Size<DevicePixels>,
+) -> Vec<u8> {
+    let bpp = bytes_per_pixel(format);
+    let stride = size.width.0 as usize * bpp;
+    let extra = padded.width.0 - size.width.0;
+    let top = i32::from(padded.height > size.height);
+    let mut data = Vec::with_capacity(padded.width.0 as usize * padded.height.0 as usize * bpp);
+    for y in 0..padded.height.0 {
+        let start = (y - top).clamp(0, size.height.0 - 1) as usize * stride;
+        let row = &bytes[start..start + stride];
+        if extra > 0 {
+            data.extend_from_slice(&row[..bpp]);
+        }
+        data.extend_from_slice(row);
+        if extra == 2 {
+            data.extend_from_slice(&row[stride - bpp..]);
+        }
+    }
+    if format == wgpu::TextureFormat::Rgba8Unorm {
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+    }
+    data
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -556,13 +601,69 @@ mod tests {
         let big_key_a = make_key(2);
         let big_key_b = make_key(3);
 
-        let keeper_tile = insert(keeper_key, small);
         let tile_a = insert(big_key_a.clone(), big);
+        let keeper_tile = insert(keeper_key, small);
         assert_eq!(keeper_tile.texture_id, tile_a.texture_id);
 
         atlas.remove(&big_key_a);
         let tile_b = insert(big_key_b, big);
         assert_eq!(tile_b.texture_id, keeper_tile.texture_id);
+        Ok(())
+    }
+
+    #[test]
+    fn first_tile_uses_the_small_page_whenever_it_fits() -> anyhow::Result<()> {
+        let page_width = |atlas: &WgpuAtlas, image_id, side: i32| -> anyhow::Result<u32> {
+            let size = Size {
+                width: DevicePixels(side),
+                height: DevicePixels(side),
+            };
+            let key = AtlasKey::Image(RenderImageParams {
+                image_id: ImageId(image_id),
+                frame_index: 0,
+                half_float: false,
+            });
+            let tile = atlas
+                .get_or_insert_with(key, &mut || {
+                    Ok(Some((
+                        size,
+                        Cow::Owned(vec![0; (side * side * 4) as usize]),
+                    )))
+                })?
+                .context("callback returns Some")?;
+            let lock = atlas.0.lock();
+            let texture = lock
+                .backend
+                .storage
+                .get(tile.texture_id)
+                .context("texture should exist")?;
+            Ok(texture.texture.width())
+        };
+        let (device, queue) = test_device_and_queue()?;
+        let atlas = WgpuAtlas::new(device, queue, wgpu::TextureFormat::Bgra8Unorm);
+        assert_eq!(page_width(&atlas, 1, 128)?, 256);
+        assert_eq!(page_width(&atlas, 2, 250)?, 1024);
+        assert_eq!(page_width(&atlas, 3, 1025)?, 1025);
+        atlas.clear();
+        assert_eq!(page_width(&atlas, 4, 129)?, 256);
+        atlas.clear();
+        assert_eq!(page_width(&atlas, 6, 256)?, 256);
+        atlas.clear();
+        assert_eq!(page_width(&atlas, 7, 257)?, 1024);
+        atlas.clear();
+        assert_eq!(page_width(&atlas, 5, 1)?, 256);
+        atlas.clear();
+        for id in 8..12 {
+            assert_eq!(page_width(&atlas, id, 512)?, 1028);
+        }
+        assert_eq!(
+            atlas.0.lock().backend.storage[AtlasTextureKind::Polychrome]
+                .textures
+                .iter()
+                .flatten()
+                .count(),
+            1
+        );
         Ok(())
     }
 
@@ -614,19 +715,31 @@ mod tests {
     }
 
     #[test]
-    fn swizzle_upload_data_preserves_bgra_uploads() {
+    fn tile_upload_repeats_only_edges_that_fit() {
+        let size = gpui::size(DevicePixels(2), DevicePixels(2));
+        let padded = gpui::size(DevicePixels(4), DevicePixels(3));
+        assert_eq!(
+            tile_upload(&[1, 2, 3, 4], wgpu::TextureFormat::R8Unorm, size, padded),
+            [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4]
+        );
+    }
+
+    #[test]
+    fn tile_upload_preserves_bgra_uploads() {
+        let size = gpui::size(DevicePixels(1), DevicePixels(1));
         let input = vec![0x10, 0x20, 0x30, 0x40];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Bgra8Unorm),
+            tile_upload(&input, wgpu::TextureFormat::Bgra8Unorm, size, size),
             input
         );
     }
 
     #[test]
-    fn swizzle_upload_data_converts_bgra_to_rgba() {
+    fn tile_upload_converts_bgra_to_rgba() {
+        let size = gpui::size(DevicePixels(2), DevicePixels(1));
         let input = vec![0x10, 0x20, 0x30, 0x40, 0xAA, 0xBB, 0xCC, 0xDD];
         assert_eq!(
-            swizzle_upload_data(&input, wgpu::TextureFormat::Rgba8Unorm),
+            tile_upload(&input, wgpu::TextureFormat::Rgba8Unorm, size, size),
             vec![0x30, 0x20, 0x10, 0x40, 0xCC, 0xBB, 0xAA, 0xDD]
         );
     }

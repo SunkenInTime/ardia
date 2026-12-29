@@ -2,9 +2,11 @@ id: smol-timer
 language: rust
 severity: error
 message: "smol timers are invisible to gpui's executor, so run_until_parked and the test scheduler miss them"
-note: "Use cx.background_executor().timer(duration) (gpui-code-quality: Use GPUI Timers in Tests)."
+note: "Use cx.background_executor().timer(duration) (gpui-code-quality: Use GPUI Timers in Tests). Ignored on purpose: notifications_freedesktop.rs and linux_reauth.rs time D-Bus calls inside async_io::block_on on their own worker threads, where no gpui executor runs."
 ignores:
   - third_party/**
+  - crates/app/src/notifications_freedesktop.rs
+  - crates/app/src/sync_engine/actions/platform/linux_reauth.rs
 rule:
   any:
     - pattern: smol::Timer::after($$$)

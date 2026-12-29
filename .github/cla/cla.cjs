@@ -1,3 +1,5 @@
+const { waitForTheLimit } = require("../quota/quota.cjs");
+
 const CONFIG = {
   signaturesPath: "signatures/cla-v1.json",
   branch: "cla-signatures",
@@ -9,7 +11,7 @@ const CONFIG = {
     "Thanks for the pull request! Before it can be merged, please read the [Contributor License Agreement](https://github.com/mantrakp04/ardia/blob/main/CLA.md) and sign it by posting the comment below. You only sign once, and it covers all your contributions.",
   allSignedComment: "Everyone on this pull request has signed the CLA. Thanks!",
   signPhrase: "I have read the CLA Document and I hereby sign the CLA",
-  workflowFile: "cla.yml",
+  workflowFile: "pr-gate.yml",
 };
 
 const GITHUB_ACTIONS_USER_ID = 41898282;
@@ -326,7 +328,17 @@ async function check({ github, context, core, config }) {
   return outcome;
 }
 
-async function run({ github, context, core, config = CONFIG }) {
+function waitingForTheLimit(github, core, clock) {
+  const waiting = waitForTheLimit({ log: core.info, ...clock });
+  const methodsOf = (group) => new Proxy({}, { get: (_, method) => (params) => waiting(() => github.rest[group][method](params)) });
+  return {
+    rest: new Proxy({}, { get: (_, group) => methodsOf(group) }),
+    graphql: (query, variables) => waiting(() => github.graphql(query, variables)),
+  };
+}
+
+async function run({ github: unlimited, context, core, config = CONFIG, clock = {} }) {
+  const github = waitingForTheLimit(unlimited, core, clock);
   if (context.eventName === "pull_request_target" && context.payload.action === "closed") {
     if (context.payload.pull_request.merged) await lock(github, context.repo, context.payload.pull_request.number, core);
     return null;

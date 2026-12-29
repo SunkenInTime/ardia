@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import ts from "typescript";
+import { requirePackage } from "../../../scripts/lib/packages.cjs";
+
+const ts = requirePackage("typescript");
 
 const apps = join(import.meta.dirname, "../..");
 const read = (path) => readFileSync(join(apps, path), "utf8").replaceAll("\r\n", "\n");
 const reference = read("docs/docs/cli/reference.mdx");
-const cli = JSON.parse(read("browser/official-plugins.json")).plugins.find((plugin) => plugin.name === "cli");
+const cli = JSON.parse(read("../spec/data/official-plugins.json")).plugins.find((plugin) => plugin.name === "cli");
 const commands = new Map();
 const parents = new Set();
 for (const section of reference.split(/^#{2,3} (?=ardia\b)/m).slice(1)) {

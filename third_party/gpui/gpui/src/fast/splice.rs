@@ -265,6 +265,7 @@ struct Inherited {
     element_opacity: f32,
     composition_surface: crate::fast::composition::GapSurface,
     popup_band: crate::fast::beyond_window::bands::GapBand,
+    deferred_priority_cap: crate::window::DeferredPriorityCap,
 }
 
 impl Window {
@@ -276,6 +277,7 @@ impl Window {
         opacity: f32,
         composition_surface: Option<crate::fast::composition::CompositionSurfaceId>,
         popup_band: u32,
+        deferred_priority_cap: crate::window::DeferredPriorityCap,
     ) -> Inherited {
         let parent_ids = &id.ids[..id.ids.len() - 1];
         let element_id_stack = if parent_ids.starts_with(&self.element_id_stack) {
@@ -317,6 +319,10 @@ impl Window {
         Inherited {
             composition_surface: crate::fast::composition::enter_gap(self, composition_surface),
             popup_band: crate::fast::beyond_window::bands::enter_gap(self, popup_band),
+            deferred_priority_cap: mem::replace(
+                &mut self.deferred_priority_cap,
+                deferred_priority_cap,
+            ),
             element_id_stack,
             text_style_stack: mem::replace(&mut self.text_style_stack, text),
             content_mask_stack: mem::replace(&mut self.content_mask_stack, masks),
@@ -358,6 +364,7 @@ impl Window {
             self.rem_size_override_stack = rem_size_override_stack;
         }
         self.element_opacity = inherited.element_opacity;
+        self.deferred_priority_cap = inherited.deferred_priority_cap;
         crate::fast::composition::leave_gap(self, inherited.composition_surface);
         crate::fast::beyond_window::bands::leave_gap(self, inherited.popup_band);
     }
@@ -587,6 +594,9 @@ impl Window {
                 {
                     Some(previous_layout)
                 } else {
+                    if element_states.capacity() > 2 * element_states.len() {
+                        element_states.shrink_to_fit();
+                    }
                     Some(Rc::new(RetainedLayout {
                         root: previous_layout.root,
                         keys,
@@ -891,6 +901,7 @@ impl Window {
             context.opacity,
             context.composition_surface,
             context.popup_band,
+            context.deferred_priority_cap,
         );
         // Named for the view's type, as where it was first drawn (see [`rebuildable`]),
         // so the profiler's view timings do not call every view built again on its own
@@ -1188,6 +1199,7 @@ impl Window {
                 context.opacity,
                 context.composition_surface,
                 context.popup_band,
+                context.deferred_priority_cap,
             );
             let bounds = gap
                 .bounds
@@ -1351,9 +1363,18 @@ impl Window {
             self.next_frame.focus = self.focus;
         }
 
+        let min_priority = self.active_deferred_priority;
+        let outer_cap = self.deferred_priority_cap;
+        let depth = self.active_deferred_depth.min(usize::from(u8::MAX)) as u8;
         for deferred_draw in &self.rendered_frame.deferred_draws
             [range.start.deferred_draws_index..range.end.deferred_draws_index]
         {
+            let (priority, priority_cap) = crate::window::replay_deferred_priority_and_cap(
+                min_priority,
+                outer_cap,
+                deferred_draw.priority,
+                deferred_draw.priority_cap,
+            );
             self.next_frame.deferred_draws.push(DeferredDraw {
                 current_view: deferred_draw.current_view,
                 parent_node: dispatch.refresh(deferred_draw.parent_node),
@@ -1361,11 +1382,9 @@ impl Window {
                 text_style_stack: deferred_draw.text_style_stack.clone(),
                 content_mask: deferred_draw.content_mask,
                 rem_size: deferred_draw.rem_size,
-                priority: self
-                    .active_deferred_priority
-                    .map_or(deferred_draw.priority, |min| {
-                        deferred_draw.priority.max(min)
-                    }),
+                priority,
+                priority_cap,
+                depth,
                 element: None,
                 absolute_offset: deferred_draw.absolute_offset,
                 paint_transform: deferred_draw.paint_transform,
@@ -1496,6 +1515,7 @@ impl Window {
                 context.opacity,
                 context.composition_surface,
                 context.popup_band,
+                context.deferred_priority_cap,
             );
             let element_id = gap.element_id();
             if let Some((node, prepaint)) = gap.prepainted.as_mut() {
@@ -1835,11 +1855,14 @@ pub(crate) fn kept_element_states<'a>(
         return Vec::new();
     }
     let in_gaps: FxHashSet<&(GlobalElementId, std::any::TypeId)> = gaps.flatten().collect();
-    element_states
-        .iter()
-        .filter(|state| !in_gaps.contains(state))
-        .cloned()
-        .collect()
+    let mut kept = Vec::with_capacity(element_states.len());
+    kept.extend(
+        element_states
+            .iter()
+            .filter(|state| !in_gaps.contains(state))
+            .cloned(),
+    );
+    kept
 }
 
 fn tail_gap_start(keys: &[u64], gaps: &[&[u64]]) -> Option<usize> {

@@ -1,8 +1,10 @@
 ---
 import { base, homeUrl, pagePath } from "../data/site";
+import "../styles/guides.css";
 import Base from "../layouts/Base.astro";
 import Header from "../components/Header.astro";
 import ComputerUse from "../components/ComputerUse.astro";
+import CopyCommand from "../components/CopyCommand.astro";
 import DownloadButton from "../components/DownloadButton.astro";
 import Closing from "../components/Closing.astro";
 import Footer from "../components/Footer.astro";
@@ -121,7 +123,7 @@ const jsonLd = [
   }),
   computerUseDatasetJsonLd({
     home,
-    url: `${url}#local-apps`,
+    url: `${new URL("benchmarks/agents/", home).href}#local-apps`,
     date: "2026-11-07",
     runs: computerUse.runs,
     taskCount: computerUse.taskCount,
@@ -137,7 +139,7 @@ const jsonLd = [
 <Base title={title} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="cli" />
   <main id="main">
-    <section class="intro" aria-labelledby="cli-title">
+    <section class="guide-intro" aria-labelledby="cli-title">
       <div class="wrap">
         <h1 class="poster" id="cli-title">Ardia from the terminal</h1>
         <p class="lede">
@@ -154,24 +156,24 @@ const jsonLd = [
             data-track-location="cli">Full CLI manual on GitHub →</a
           >
         </div>
-        <ul class="stats" role="list">
+        <ul class="highlights stats" role="list">
           <li>
-            <span class="poster stat-num">3.66M</span>
-            <span class="stat-label">Codex tokens across 8 tasks vs 4.93M Aside &amp; 7.59M OpenCode</span>
+            <span class="poster fig">3.66M</span>
+            <span class="sub">Codex tokens across 8 tasks vs 4.93M Aside &amp; 7.59M OpenCode</span>
           </li>
           <li>
-            <span class="poster stat-num">5.00M</span>
-            <span class="stat-label">Claude Code tokens across 8 tasks vs 6.01M Aside &amp; 8.47M OpenCode</span>
+            <span class="poster fig">5.00M</span>
+            <span class="sub">Claude Code tokens across 8 tasks vs 6.01M Aside &amp; 8.47M OpenCode</span>
           </li>
           <li>
-            <span class="poster stat-num">100%</span>
-            <span class="stat-label">Pass rate across all Ardia runs on every task</span>
+            <span class="poster fig">100%</span>
+            <span class="sub">Pass rate across all Ardia runs on every task</span>
           </li>
         </ul>
       </div>
     </section>
 
-    <section class="block" aria-labelledby="setup-title">
+    <section class="guide-block" aria-labelledby="setup-title">
       <div class="wrap">
         <h2 class="poster" id="setup-title">Set up the CLI</h2>
         <ol class="steps">
@@ -186,12 +188,10 @@ const jsonLd = [
         <div class="cmd-list">
           {
             commands.map((c) => (
-              <div class="cmd-card">
+              <div class="cmd-card surface-card">
                 <div class="cmd-top">
                   <span class="label cmd-kind">{c.label}</span>
-                  <button class="cmd-copy" type="button" data-cli-copy={c.command} aria-label={`Copy ${c.command}`}>
-                    Copy
-                  </button>
+                  <CopyCommand command={c.command} label={`Copy ${c.command}`} />
                 </div>
                 <code>{c.command}</code>
                 <p>{c.desc}</p>
@@ -202,13 +202,13 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="cap-title">
+    <section class="guide-block" aria-labelledby="cap-title">
       <div class="wrap">
         <h2 class="poster" id="cap-title">What the CLI can do</h2>
-        <div class="cols">
+        <div class="guide-columns">
           {
             capabilities.map((cap) => (
-              <div class="col">
+              <div>
                 <h3>{cap.title}</h3>
                 <p>{cap.body}</p>
               </div>
@@ -220,7 +220,7 @@ const jsonLd = [
 
     <ComputerUse page />
 
-    <section class="block last" aria-labelledby="cli-faq-title">
+    <section class="guide-block" aria-labelledby="cli-faq-title">
       <div class="wrap">
         <h2 class="poster" id="cli-faq-title">Common questions</h2>
         <dl class="rows">
@@ -233,7 +233,7 @@ const jsonLd = [
             ))
           }
         </dl>
-        <p class="more-links">
+        <p class="related-links">
           <a class="link" href={pagePath("benchmarks")}>See browser speed benchmarks →</a>
           <a class="link" href={pagePath("vsDia")}>Ardia vs Dia →</a>
           <a class="link" href={pagePath("arc")}>Moving from Arc →</a>
@@ -247,119 +247,44 @@ const jsonLd = [
 </Base>
 
 <style>
-  .intro {
-    padding: clamp(36px, 5vw, 80px) 0 clamp(24px, 3vw, 48px);
-  }
-  .intro h1 {
-    font-size: var(--t-mega);
-    margin-left: -0.04em;
-  }
-  .lede {
-    margin-top: clamp(20px, 2.4vw, 32px);
-    max-width: 36em;
-    font-size: var(--t-lede);
-    color: var(--ink-2);
-  }
   code {
     font-family: var(--mono);
     font-size: 0.88em;
     font-stretch: 87.5%;
   }
-  .cta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px 28px;
-    margin-top: 32px;
-  }
-  .cta .link {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-  }
-  .stats {
-    list-style: none;
-    margin: clamp(36px, 4vw, 56px) 0 0;
-    padding: 24px 0 0;
-    border-top: 2px solid var(--ink);
-    display: grid;
+  .guide-intro .stats {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 24px var(--gutter);
   }
-  .stats li {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .stat-num {
+  .stats .fig {
     font-size: clamp(2.1rem, 1.4rem + 2vw, 3.2rem);
-    color: var(--forest-deep);
-    font-variant-numeric: tabular-nums;
   }
-  .stat-label {
-    font-size: var(--t-small);
-    color: var(--ink-2);
+  .stats .sub {
     max-width: 24em;
   }
-  .block {
-    margin-top: clamp(56px, 7vw, 104px);
-  }
-  .block h2 {
-    font-size: var(--t-h3);
-  }
-  .steps {
-    margin: clamp(20px, 2.4vw, 32px) 0 0;
-    max-width: 44rem;
-    border-top: 2px solid var(--ink);
-    padding: 16px 0 0 1.4em;
-  }
-  .steps li {
-    padding: 8px 0;
-    color: var(--ink-2);
-  }
-  .steps strong {
-    color: var(--ink);
-    font-weight: 620;
-  }
   .cmd-list {
-    margin-top: 28px;
+    margin-top: var(--section-head);
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
+    gap: var(--ardia-space-page);
   }
   .cmd-card {
-    padding: 18px 20px;
-    border-radius: 14px;
-    background: rgb(22 19 15 / 0.04);
-    box-shadow: inset 0 0 0 1px var(--rule);
+    padding: var(--ardia-space-medium);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: var(--ardia-space-small);
   }
   .cmd-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--ardia-space-tight);
   }
   .cmd-kind {
     color: var(--ink-3);
   }
-  .cmd-copy {
-    border: 0;
-    border-radius: 7px;
-    padding: 4px 10px;
-    min-height: 28px;
-    background: var(--ink);
-    color: var(--ink-on);
-    font-family: var(--sans);
-    font-size: 0.76rem;
-    font-weight: 600;
-    cursor: pointer;
-  }
   .cmd-card code {
     overflow-wrap: anywhere;
-    font-size: 0.88rem;
+    font-size: var(--t-small);
     color: var(--ink);
     font-weight: 600;
   }
@@ -367,76 +292,10 @@ const jsonLd = [
     font-size: var(--t-small);
     color: var(--ink-2);
   }
-  .cols {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: clamp(24px, 3vw, 48px);
-    margin-top: clamp(20px, 2.4vw, 32px);
-    border-top: 2px solid var(--ink);
-    padding-top: 24px;
-  }
-  .col h3 {
-    font-weight: 640;
-    font-size: 1.2rem;
-    line-height: 1.25;
-    letter-spacing: -0.02em;
-  }
-  .col p {
-    margin-top: 8px;
-    color: var(--ink-2);
-  }
-  .rows {
-    margin: clamp(20px, 2.4vw, 32px) 0 0;
-    border-top: 2px solid var(--ink);
-    max-width: 60rem;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 8px var(--gutter);
-    padding: 16px 0;
-    border-bottom: 1px solid var(--rule);
-  }
-  .row dt {
-    font-weight: 620;
-  }
-  .row dd {
-    margin: 0;
-    color: var(--ink-2);
-  }
-  .more-links {
-    margin-top: 28px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px 28px;
-  }
-  .block.last {
-    margin-bottom: var(--section);
-  }
   @media (max-width: 900px) {
-    .stats,
-    .cmd-list,
-    .cols,
-    .row {
+    .guide-intro .stats,
+    .cmd-list {
       grid-template-columns: 1fr;
     }
   }
 </style>
-
-<script>
-  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-cli-copy]")) {
-    let reset: ReturnType<typeof setTimeout> | undefined;
-    button.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(button.dataset.cliCopy ?? "");
-      } catch {
-        return;
-      }
-      button.textContent = "Copied";
-      clearTimeout(reset);
-      reset = setTimeout(() => {
-        button.textContent = "Copy";
-      }, 1500);
-    });
-  }
-</script>

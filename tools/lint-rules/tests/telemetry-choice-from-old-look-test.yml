@@ -1,0 +1,9 @@
+id: telemetry-choice-from-old-look
+valid:
+  - "fn off(&self, now: i64) { self.save_from(|saved| Some(opt_out(saved, now))); }"
+  - "fn reset(&self) { self.save_from(|saved| { let patch = new_identity(saved, &id, &session); Some(patch) }); }"
+invalid:
+  - "fn off(&self, now: i64) { let patch = opt_out(&self.saved.lock(), now); self.save(patch); }"
+  - "fn reset(&self) { let patch = new_identity(&self.saved.lock(), &id, &session); self.save(patch); }"
+  - "fn finish(&self) { self.save(no_watch(None)); }"
+  - "fn start(&self, now: i64) { let patch = turn_on(&self.saved.lock(), now, id, &info); self.save(patch); }"

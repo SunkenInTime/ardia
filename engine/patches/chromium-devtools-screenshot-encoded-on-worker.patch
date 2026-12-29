@@ -1,0 +1,87 @@
+A screenshot taken through the DevTools protocol (`Page.captureScreenshot`: DevTools, automation, agents) is encoded
+on a worker. `PageHandler::ScreenshotCaptured` cropped and encoded the image on the browser's UI thread, so a large
+page stopped every window while its PNG was made. Screencast frames beside it already use a worker.
+One sequence encodes for the whole browser, so answers keep the order of the captures and no more than one image is
+encoded at a time, as before. The bytes come from the same encoder with the same settings. The answer is sent on the UI
+thread, and a session that closed meanwhile gets none: its callback drops the answer.
+
+--- a/content/browser/devtools/protocol/page_handler.cc
++++ b/content/browser/devtools/protocol/page_handler.cc
+@@ -24,6 +24,7 @@
+ #include "base/strings/string_util.h"
+ #include "base/strings/to_string.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/lazy_thread_pool_task_runner.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/task/thread_pool.h"
+@@ -164,6 +165,33 @@ GetEncoder(const std::string& format, int quality, bool optimize_for_speed) {
+   return protocol::Response::InvalidParams("Invalid image format");
+ }
+ 
++base::LazyThreadPoolSequencedTaskRunner g_screenshot_encoding =
++    LAZY_THREAD_POOL_SEQUENCED_TASK_RUNNER_INITIALIZER(
++        base::TaskTraits(base::TaskPriority::USER_VISIBLE,
++                         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN));
++
++std::optional<std::vector<uint8_t>> EncodeScreenshot(
++    const SkBitmap& bitmap,
++    const gfx::Size& cropped_size,
++    const BitmapEncoder& encoder) {
++  if (!cropped_size.IsEmpty()) {
++    return encoder.Run(SkBitmapOperations::CreateTiledBitmap(
++        bitmap, 0, 0, cropped_size.width(), cropped_size.height()));
++  }
++  return encoder.Run(bitmap);
++}
++
++void AnswerScreenshot(
++    std::unique_ptr<Page::Backend::CaptureScreenshotCallback> callback,
++    std::optional<std::vector<uint8_t>> encoded_bitmap) {
++  if (encoded_bitmap) {
++    callback->sendSuccess(
++        Binary::fromVector(std::move(encoded_bitmap).value()));
++    return;
++  }
++  callback->sendFailure(Response::ServerError("Unable to encode screenshot"));
++}
++
+ // Returns the time at which |frame| was expected to be displayed, which the
+ // capturer records as |reference_time|.
+ base::TimeTicks ScreencastFrameTimestamp(const media::VideoFrame& frame) {
+@@ -2148,27 +2176,15 @@ void PageHandler::ScreenshotCaptured(
+     return;
+   }
+ 
+-  std::optional<std::vector<uint8_t>> encoded_bitmap;
+-  const SkBitmap& bitmap = *image.ToSkBitmap();
+-
+-  if (!request->requested_image_size.IsEmpty() &&
+-      (image.Width() != request->requested_image_size.width() ||
+-       image.Height() != request->requested_image_size.height())) {
+-    SkBitmap cropped = SkBitmapOperations::CreateTiledBitmap(
+-        bitmap, 0, 0, request->requested_image_size.width(),
+-        request->requested_image_size.height());
+-    encoded_bitmap = request->encoder.Run(cropped);
+-  } else {
+-    encoded_bitmap = request->encoder.Run(bitmap);
+-  }
+-
+-  if (encoded_bitmap) {
+-    request->callback->sendSuccess(
+-        Binary::fromVector(std::move(encoded_bitmap).value()));
+-    return;
++  gfx::Size cropped_size = request->requested_image_size;
++  if (image.Size() == cropped_size) {
++    cropped_size = gfx::Size();
+   }
+-  request->callback->sendFailure(
+-      Response::ServerError("Unable to encode screenshot"));
++  g_screenshot_encoding.Get()->PostTaskAndReplyWithResult(
++      FROM_HERE,
++      base::BindOnce(&EncodeScreenshot, *image.ToSkBitmap(), cropped_size,
++                     request->encoder),
++      base::BindOnce(&AnswerScreenshot, std::move(request->callback)));
+ }
+ 
+ Response PageHandler::StopLoading() {

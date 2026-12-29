@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import "./scratch-git.mjs";
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SOURCES_AT = 1_700_000_000;
@@ -43,10 +44,10 @@ function fixture(t, { testPaths, resourcesAt = FRAMEWORK_AT } = {}) {
     const result = spawnSync("git", ["-C", root, ...identity, ...args], { encoding: "utf8" });
     assert.equal(result.status, 0, `git ${args.join(" ")} failed:\n${result.stderr}`);
   }
-  write(path.join(root, "engine/ardiacore/apply.sh"), "#!/usr/bin/env bash\nexit 0\n");
-  fs.chmodSync(path.join(root, "engine/ardiacore/apply.sh"), 0o755);
+  write(path.join(root, "engine/core/apply.sh"), "#!/usr/bin/env bash\nexit 0\n");
+  fs.chmodSync(path.join(root, "engine/core/apply.sh"), 0o755);
   write(
-    path.join(root, "apps/browser/assets/offline-game-pipeline/inline.py"),
+    path.join(root, "crates/app/assets/offline-game-pipeline/inline.py"),
     `import sys\nopen(sys.argv[1], "w").write(${JSON.stringify(GAME)})\n`,
   );
   for (const [relative, text] of Object.entries(chromiumLayer)) {
@@ -54,7 +55,7 @@ function fixture(t, { testPaths, resourcesAt = FRAMEWORK_AT } = {}) {
     write(path.join(src, relative), text);
   }
   for (const [relative, text] of Object.entries(ardiacoreLayer)) {
-    write(path.join(root, "engine/ardiacore/src", relative), text);
+    write(path.join(root, "engine/core/src", relative), text);
     write(path.join(src, relative), text);
   }
   write(path.join(src, "components/neterror/resources/game/game.html"), GAME);

@@ -31,6 +31,7 @@ import com.ardia.mobile.Transition
 import com.ardia.mobile.editTheme
 import com.ardia.mobile.startingTheme
 import com.ardia.mobile.withPresetTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -85,14 +86,23 @@ class CoreFlowTest {
         assertTrue(omnibox.classify("why is the sky blue") is InputKind.Search)
         assertTrue(omnibox.resolve("sky blue").contains("google."))
         val options = SuggestOptions(8u, now, null, null, false, RemoteSuggestions(emptyList(), emptyList()))
-        val result = omnibox.suggest("exam", options, null)
-        assertTrue(result.items.any { it is Suggestion.Page && it.url.startsWith("https://example.com") })
-        val warm = checkNotNull(omnibox.suggestWarm("exam", options))
-        assertEquals(result, warm)
+        withTimeout(10_000) {
+            while (true) {
+                val result = omnibox.suggest("exam", options, null)
+                val page = result.items.filterIsInstance<Suggestion.Page>().firstOrNull { it.url == "https://example.com/docs" }
+                val isIndexed = page != null && page.visited && page.title == "Example Documentation"
+                if (isIndexed && omnibox.suggestWarm("exam", options) == result) break
+                delay(5)
+            }
+        }
         assertTrue(omnibox.engines().any { it.id == "duckduckgo" })
         omnibox.configure(SearchConfig(engineId = "duckduckgo", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
         assertTrue(omnibox.resolve("sky blue").contains("duckduckgo"))
-        assertNotNull(omnibox.remoteRequest("sky"))
+        val asked = checkNotNull(omnibox.remoteRequest("sky"))
+        assertNull(omnibox.remoteRequest("https://router.lan/admin"))
+        assertTrue(checkNotNull(omnibox.remoteRequest("?https://example.com")).contains("example.com"))
+        omnibox.remoteAnswered(asked, 429u)
+        assertNull(omnibox.remoteRequest("skye"))
     }
 
     @Test
@@ -111,7 +121,8 @@ class CoreFlowTest {
 
         val second = Core.open(config(folder.root))
         val snapshot = second.tabs().snapshot()
-        assertEquals(listOf(b.id, a.id), second.tabs().deckOrder().map { it.id })
+        assertEquals(listOf(a.id, b.id), second.tabs().deckOrder().map { it.id })
+        assertEquals(listOf(b.id, a.id), second.tabs().stackOrder().map { it.id })
         assertEquals(listOf(a.id, b.id), snapshot.open.sortedBy { it.position }.map { it.id })
         assertEquals(a.id, snapshot.selectedId)
         val restoredB = snapshot.open.first { it.id == b.id }
@@ -169,7 +180,8 @@ class CoreFlowTest {
         assertEquals(1uL, tabs.snapshot().archivedCount)
         val archived = tabs.archivePage(null, "", null, 100u)
         assertEquals(listOf(a.id), archived.map { it.id })
-        tabs.apply(TabAction.RestoreArchived(a.id), now)
+        assertTrue(tabs.fetchArchived(a.id))
+        assertEquals(listOf(a.id), tabs.apply(TabAction.RestoreArchived(a.id, selecting = true), now).reopenedIds)
         assertTrue(tabs.snapshot().open.any { it.id == a.id })
         assertEquals(0uL, tabs.snapshot().archivedCount)
         tabs.apply(TabAction.Close(b.id), now)
@@ -231,5 +243,28 @@ class CoreFlowTest {
         }
         assertTrue(seen.any { it is CoreEvent.BookmarksChanged })
         assertTrue(seen.any { it is CoreEvent.TabsChanged })
+    }
+
+    @Test
+    fun switchToOpenTabDefaultsOnAndDisablesDefaultTabRowWhenOff() = runBlocking {
+        val core = Core.open(config(folder.root))
+        assertEquals(SettingValue.Bool(true), core.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
+        val tab = checkNotNull(core.tabs().apply(open("https://example.com/"), now).opened)
+        val omnibox = core.omnibox()
+        val options = SuggestOptions(8u, now, null, null, false, RemoteSuggestions(emptyList(), emptyList()))
+
+        omnibox.configure(SearchConfig(engineId = "google", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
+        val onFirst = omnibox.suggest("example.com", options, null).items.firstOrNull() as? Suggestion.Page
+        assertEquals(tab.id, onFirst?.tabId)
+
+        core.settings().set(SettingKey.SWITCH_TO_OPEN_TAB, SettingValue.Bool(false))
+        assertEquals(SettingValue.Bool(false), core.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
+        omnibox.configure(SearchConfig(engineId = "google", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = false))
+        val offFirst = omnibox.suggest("example.com", options, null).items.firstOrNull() as? Suggestion.Page
+        assertNull(offFirst?.tabId)
+
+        core.checkpoint()
+        val reopened = Core.open(config(folder.root))
+        assertEquals(SettingValue.Bool(false), reopened.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
     }
 }

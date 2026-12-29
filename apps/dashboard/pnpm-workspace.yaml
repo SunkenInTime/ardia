@@ -1,0 +1,4 @@
+packages:
+  - .
+overrides:
+  "@hexclave/tanstack-start>rrweb": ^2.1.7

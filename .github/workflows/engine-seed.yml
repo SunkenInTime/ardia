@@ -6,7 +6,13 @@ on:
       platform:
         description: The tree to seed
         type: choice
-        options: [linux-x64, win-x64, mac-arm64, win-arm64, linux-arm64, mac-x64]
+        options:
+          - linux-x64
+          - win-x64
+          - mac-arm64
+          - win-arm64
+          - linux-arm64
+          - mac-x64
       fresh:
         description: Empty the Linux or Windows disk first (after a tripwire failure or a killed build)
         type: boolean
@@ -46,62 +52,228 @@ jobs:
         env:
           PLATFORM: ${{ inputs.platform }}
         run: |
-          python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" >> "$GITHUB_OUTPUT"
+          python3 -I engine/scripts/ci/plan.py --generation-only --only "$PLATFORM" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   tree-1:
     needs: plan
     if: inputs.platform != 'mac-arm64' && inputs.platform != 'win-arm64' && inputs.platform != 'mac-x64'
-    uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: "${{ inputs.fresh }}", first: true }
-    secrets: inherit
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-tree
+        with:
+          platform: ${{ inputs.platform }}
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          fresh: ${{ inputs.fresh }}
+          first: true
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+
   tree-2:
-    needs: [plan, tree-1]
+    needs:
+      - plan
+      - tree-1
     if: ${{ !cancelled() && needs.tree-1.result == 'success' && needs.tree-1.outputs.result == 'stopped' }}
-    uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: false, first: false }
-    secrets: inherit
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-tree
+        with:
+          platform: ${{ inputs.platform }}
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          fresh: false
+          first: false
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+
   tree-3:
-    needs: [plan, tree-2]
+    needs:
+      - plan
+      - tree-2
     if: ${{ !cancelled() && needs.tree-2.result == 'success' && needs.tree-2.outputs.result == 'stopped' }}
-    uses: ./.github/workflows/engine-seed-tree.yml
-    with: { platform: "${{ inputs.platform }}", generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", fresh: false, first: false }
-    secrets: inherit
+    runs-on: blacksmith-16vcpu-ubuntu-2404
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-tree
+        with:
+          platform: ${{ inputs.platform }}
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          fresh: false
+          first: false
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
 
   mac-1:
     needs: plan
     if: inputs.platform == 'mac-arm64' || inputs.platform == 'win-arm64' || inputs.platform == 'mac-x64'
-    uses: ./.github/workflows/engine-seed-mac.yml
-    secrets: inherit
-    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: "${{ !inputs.resume }}", chunk: 1, platform: "${{ inputs.platform }}", from: "${{ inputs.resume && 'any' || github.run_id }}" }
-  mac-2:
-    needs: [plan, mac-1]
-    if: ${{ !cancelled() && needs.mac-1.result == 'success' && needs.mac-1.outputs.done != 'true' && needs.mac-1.outputs.result != 'failed' }}
-    uses: ./.github/workflows/engine-seed-mac.yml
-    secrets: inherit
-    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 2, platform: "${{ inputs.platform }}", from: "${{ github.run_id }}" }
-  mac-3:
-    needs: [plan, mac-2]
-    if: ${{ !cancelled() && needs.mac-2.result == 'success' && needs.mac-2.outputs.done != 'true' && needs.mac-2.outputs.result != 'failed' }}
-    uses: ./.github/workflows/engine-seed-mac.yml
-    secrets: inherit
-    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 3, platform: "${{ inputs.platform }}", from: "${{ github.run_id }}" }
-  mac-4:
-    needs: [plan, mac-3]
-    if: ${{ !cancelled() && needs.mac-3.result == 'success' && needs.mac-3.outputs.done != 'true' && needs.mac-3.outputs.result != 'failed' }}
-    uses: ./.github/workflows/engine-seed-mac.yml
-    secrets: inherit
-    with: { generation: "${{ needs.plan.outputs.generation }}", sha: "${{ needs.plan.outputs.sha }}", first: false, chunk: 4, platform: "${{ inputs.platform }}", from: "${{ github.run_id }}" }
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-mac
+        with:
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          first: ${{ !inputs.resume }}
+          chunk: 1
+          platform: ${{ inputs.platform }}
+          from: ${{ inputs.resume && 'any' || github.run_id }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
 
-  tree-verdict:
-    needs: [tree-1, tree-2, tree-3]
-    if: ${{ always() && inputs.platform != 'mac-arm64' && inputs.platform != 'win-arm64' && inputs.platform != 'mac-x64' }}
+  mac-2:
+    needs:
+      - plan
+      - mac-1
+    if: ${{ !cancelled() && needs.mac-1.result == 'success' && needs.mac-1.outputs.done != 'true' && needs.mac-1.outputs.result != 'failed' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-mac
+        with:
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          first: false
+          chunk: 2
+          platform: ${{ inputs.platform }}
+          from: ${{ github.run_id }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+
+  mac-3:
+    needs:
+      - plan
+      - mac-2
+    if: ${{ !cancelled() && needs.mac-2.result == 'success' && needs.mac-2.outputs.done != 'true' && needs.mac-2.outputs.result != 'failed' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-mac
+        with:
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          first: false
+          chunk: 3
+          platform: ${{ inputs.platform }}
+          from: ${{ github.run_id }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+
+  mac-4:
+    needs:
+      - plan
+      - mac-3
+    if: ${{ !cancelled() && needs.mac-3.result == 'success' && needs.mac-3.outputs.done != 'true' && needs.mac-3.outputs.result != 'failed' }}
+    runs-on: blacksmith-12vcpu-macos-27
+    timeout-minutes: 350
+    environment: engine-publish
+    outputs:
+      done: ${{ steps.chunk.outputs.done }}
+      result: ${{ steps.chunk.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ needs.plan.outputs.sha }}
+      - id: chunk
+        uses: ./.github/actions/engine-seed-mac
+        with:
+          generation: ${{ needs.plan.outputs.generation }}
+          sha: ${{ needs.plan.outputs.sha }}
+          first: false
+          chunk: 4
+          platform: ${{ inputs.platform }}
+          from: ${{ github.run_id }}
+        env:
+          TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
+
+  verdict:
+    needs:
+      - tree-1
+      - tree-2
+      - tree-3
+      - mac-1
+      - mac-2
+      - mac-3
+      - mac-4
+    if: always() && !cancelled() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.tree-1.outputs.result }} ${{ needs.tree-2.outputs.result }} ${{ needs.tree-3.outputs.result }}
-          JOBS: ${{ needs.tree-1.result }} ${{ needs.tree-2.result }} ${{ needs.tree-3.result }}
+          JOBS: ${{ needs.tree-1.result }} ${{ needs.tree-2.result }} ${{ needs.tree-3.result }} ${{ needs.mac-1.result }} ${{ needs.mac-2.result }} ${{ needs.mac-3.result }} ${{ needs.mac-4.result }}
+          RESULTS: ${{ needs.tree-1.outputs.result }} ${{ needs.tree-2.outputs.result }} ${{ needs.tree-3.outputs.result }} ${{ needs.mac-1.outputs.result }} ${{ needs.mac-2.outputs.result }} ${{ needs.mac-3.outputs.result }} ${{ needs.mac-4.outputs.result }}
         run: |
           echo "chunk results: $RESULTS (jobs: $JOBS)"
           case " $RESULTS " in *" built "*) exit 0 ;; esac

@@ -1,0 +1,49 @@
+---
+import { litContacts } from "../../data/litContacts";
+import { contacts, cpu, type Browser } from "../../data/speed";
+
+interface Props {
+  browser: Browser;
+}
+const { browser } = Astro.props;
+const { value } = cpu.readings[browser];
+---
+
+<div class="die" data-die data-rate={value} aria-hidden="true">
+  <div class="cells">{litContacts(value, contacts).map(({ on, color }) => <i style={`--on:${on.toFixed(2)};--load:${color}`}></i>)}</div>
+</div>
+
+<style>
+  .die {
+    container-type: inline-size;
+    aspect-ratio: 1;
+    padding: 9%;
+    border-radius: 14%;
+    background:
+      linear-gradient(135deg, rgb(255 255 255 / 0.85), transparent 46%),
+      #cdd7e8;
+    box-shadow: inset 0 0 0 1px rgb(15 24 44 / 0.12), 0 10px 20px -14px rgb(15 24 44 / 0.7);
+  }
+  .cells {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4%;
+    height: 100%;
+    padding: 9%;
+    border-radius: 9%;
+    background: #0f182c;
+  }
+  i {
+    position: relative;
+    border-radius: 24%;
+    background: rgb(255 255 255 / 0.09);
+  }
+  i::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--load);
+    opacity: var(--on);
+  }
+</style>

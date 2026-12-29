@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const lib = join(here, "lib.sh");
-const dir = mkdtempSync(join(tmpdir(), "sparkle-key-"));
+const dir = testFolder("sparkle-key-");
 const guard = (env) =>
   spawnSync("bash", ["-c", `. ${JSON.stringify(lib)}; sparkle_key_file_ok "\${SPARKLE_KEY_FILE:-}"`], {
     encoding: "utf8",
@@ -52,7 +52,7 @@ test("appcast.sh stops before generate_appcast runs when its key file is missing
 });
 
 test("no script runs a Sparkle tool that can reach the login keychain", () => {
-  const found = spawnSync("git", ["-C", root, "grep", "-n", "-I", "-E", "generate_keys|sign_update|generate_appcast", "--", ".", ":!*.md", ":!docs", ":!scripts/release/sparkle-key.test.mjs"], { encoding: "utf8" });
+  const found = spawnSync("git", ["-C", root, "grep", "-n", "-I", "-E", "generate_keys|sign_update|generate_appcast", "--", ".", ":!*.md", ":!*.mp4", ":!*.wav", ":!*.png", ":!*.jpg", ":!docs", ":!scripts/release/sparkle-key.test.mjs"], { encoding: "utf8" });
   assert.ok(found.status === 0 || found.status === 1, found.stderr);
   const problems = [];
   for (const hit of found.stdout.split("\n").filter(Boolean)) {
@@ -63,6 +63,6 @@ test("no script runs a Sparkle tool that can reach the login keychain", () => {
     if (/\/generate_appcast("\s|\s+-)/.test(line) && !/--ed-key-file\s|(^|\s)-f\s/.test(line)) problems.push(`${at} runs generate_appcast without --ed-key-file: ${line.trim()}`);
   }
   assert.deepEqual(problems, []);
-  const release = readFileSync(join(root, "scripts/release.sh"), "utf8");
+  const release = readFileSync(join(root, "scripts/release/release.sh"), "utf8");
   assert.match(release, /sparkle_key_file_ok "\$sparkle_key_file"/, "release.sh checks its key file before it signs");
 });

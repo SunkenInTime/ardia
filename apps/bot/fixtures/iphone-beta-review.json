@@ -1,0 +1,12 @@
+{"workflow":"release-mobile.yml","title":"iOS public-link","created_at":"2026-12-21T21:44:37Z","jobs":[
+{"name":"public-link","status":"completed","conclusion":"success","started_at":"2026-12-21T21:47:29Z","completed_at":"2026-12-21T21:47:48Z","steps":[{"name":"Public test link","status":"completed","conclusion":"success","started_at":"2026-12-21T21:47:42Z","completed_at":"2026-12-21T21:47:46Z"}]},
+{"name":"release","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"add-tester","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"status","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"expire","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"app-store","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"certificate","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"upload","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"wait-upload","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:39Z","completed_at":"2026-12-21T21:44:39Z","steps":[]},
+{"name":"listing","status":"completed","conclusion":"skipped","started_at":"2026-12-21T21:44:48Z","completed_at":"2026-12-21T21:44:39Z","steps":[]}
+]}

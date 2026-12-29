@@ -15,7 +15,7 @@ export const Route = createFileRoute("/_app/feedback/$id")({
   component: ReportPage,
 });
 
-type Report = NonNullable<Awaited<ReturnType<typeof getFeedbackReport>>>;
+type Detail = NonNullable<Awaited<ReturnType<typeof getFeedbackReport>>>;
 
 function ReportPage() {
   const { id } = Route.useParams();
@@ -40,12 +40,12 @@ function ReportPage() {
         </div>
       ) : null}
       {query.data === null ? <Card className="px-5 py-6 text-sm text-muted-foreground shadow-none">No report {id}.</Card> : null}
-      {query.data ? <ReportBody r={query.data} /> : null}
+      {query.data ? <ReportBody {...query.data} /> : null}
     </>
   );
 }
 
-function ReportBody({ r }: { r: Report }) {
+function ReportBody({ report: r, buildsProblem, githubProblem }: Detail) {
   const recording = r.attachments.find((a) => a.name === "recording.mp4");
   const trace = r.attachments.find((a) => a.name.startsWith("trace."));
   let diagnostics = r.diagnostics;
@@ -65,6 +65,8 @@ function ReportBody({ r }: { r: Report }) {
           {r.title}
         </h1>
       </div>
+      {buildsProblem ? <p className="text-xs text-muted-foreground">{buildsProblem}</p> : null}
+      {githubProblem ? <p className="text-xs text-muted-foreground">{githubProblem}</p> : null}
 
       <Card className="grid grid-cols-2 gap-x-6 gap-y-4 px-4 py-4 shadow-none sm:grid-cols-3 sm:px-5 lg:grid-cols-5">
         <Fact label="Person">

@@ -3,6 +3,7 @@ package com.ardia.android.reading
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.ardia.android.ui.cleanLink
 import com.ardia.browser.ReadableContent
 import com.ardia.research.ResearchAnswer
 import com.ardia.research.ResearchDigest
@@ -175,7 +176,7 @@ class BrowseForMe(
             line.takeIf { it.isNotEmpty() }
         }.joinToString("\n")
         val cited = ResearchAnswer.citations(answer).mapNotNull(::source)
-        val list = cited.joinToString("\n") { "[${it.id}] ${it.url}" }
+        val list = cited.joinToString("\n") { "[${it.id}] ${cleanLink(it.url)}" }
         return listOf(query, body, list).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
@@ -333,7 +334,7 @@ class BrowseForMe(
         phase = when {
             usesCloud -> Phase.Failed(problem ?: listOfNotNull(reason, TRY_AGAIN).joinToString(" "))
             missing.isMomentary -> Phase.Failed(listOfNotNull(problem, reason, TRY_AGAIN).joinToString(" "))
-            else -> Phase.NeedsChatGPT(listOfNotNull(problem, reason).joinToString(" ").ifEmpty { null })
+            else -> Phase.NeedsChatGPT(reason?.takeIf { it.isNotEmpty() })
         }
     }
 

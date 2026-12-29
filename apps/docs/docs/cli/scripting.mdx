@@ -150,7 +150,7 @@ ardia tabs --usage --flat --json \
   | xargs -r ardia tabs sleep
 ```
 
-`sleep` never touches a tab a window is showing, so this is safe to run while you work.
+`sleep` never touches a tab a window is showing, so the page in front of you stays put. An unpinned tab that is in use, such as one you typed in or one playing sound, stays awake and the script still succeeds: `ardia tabs sleep` prints `refused` for it. A pinned tab unloads even if you typed in it, unless its page asks first.
 
 ### 3. Find duplicate tabs
 

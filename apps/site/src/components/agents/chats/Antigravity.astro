@@ -1,0 +1,388 @@
+---
+import { CHAT } from "../../../data/agentChat";
+
+const { title, prompt, plan, summary, progress } = CHAT;
+
+const icons = {
+  sidebar: "M212.31-140q-29.92,0-51.11-21.19T140-212.31V-747.69q0-29.92 21.19-51.11T212.31-820H747.69q29.92,0 51.11,21.19T820-747.69v535.38q0,29.92-21.19,51.11T747.69-140H212.31ZM320-200V-760H212.31q-4.62,0-8.46,3.85T200-747.69v535.38q0,4.62 3.85,8.46t8.46,3.85H320Zm60,0H747.69q4.62,0 8.46-3.85t3.85-8.46V-747.69q0-4.62-3.85-8.46T747.69-760H380v560Z",
+  more: "M480-189.23q-24.75,0-42.37-17.62T420-249.23t17.62-42.37T480-309.23t42.37,17.62T540-249.23t-17.62,42.37T480-189.23ZM480-420q-24.75,0-42.37-17.62T420-480t17.62-42.37T480-540t42.37,17.62T540-480t-17.62,42.37T480-420Zm0-230.77q-24.75,0-42.37-17.62T420-710.77t17.62-42.37T480-770.77t42.37,17.62T540-710.77t-17.62,42.37T480-650.77Z",
+  panel: "M212.31-140q-29.92,0-51.11-21.19T140-212.31V-747.69q0-29.92 21.19-51.11T212.31-820H747.69q29.92,0 51.11,21.19T820-747.69v535.38q0,29.92-21.19,51.11T747.69-140H212.31ZM640-200H747.69q4.62,0 8.46-3.85t3.85-8.46V-747.69q0-4.62-3.85-8.46T747.69-760H640v560Zm-60,0V-760H212.31q-4.62,0-8.46,3.85T200-747.69v535.38q0,4.62 3.85,8.46t8.46,3.85H580Z",
+  add: "M450-450H250q-12.75,0-21.37-8.63T220-480.01t8.62-21.37T250-510H450V-710q0-12.75 8.63-21.37T480.01-740t21.37,8.62T510-710v200H710q12.75,0 21.37,8.63T740-479.99t-8.62,21.37T710-450H510v200q0,12.75-8.63,21.37T479.99-220t-21.37-8.62T450-250V-450Z",
+  down: "M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z",
+  right: "M517.85-480l-184-184L376-706.15L602.15-480L376-253.85L333.85-296l184-184Z",
+  review: "M595.58-384.51q47.5-47.59 47.5-115.58T595.49-615.58t-115.58-47.5T364.42-615.49t-47.5,115.58t47.59,115.49t115.58,47.5t115.49-47.59ZM403.5-423.5Q372-455 372-500t31.5-76.5T480-608t76.5,31.5T588-500t-31.5,76.5T480-392t-76.5-31.5ZM228.62-296.12Q115.16-372.23 61.54-500q53.62-127.77 167.02-203.88T479.95-780t251.44,76.11T898.46-500Q844.84-372.23 731.44-296.12T480.05-220T228.62-296.12ZM687.5-339.5Q782-399 832-500Q782-601 687.5-660.5T480-720T272.5-660.5T128-500q50,101 144.5,160.5T480-280t207.5-59.5Z",
+  mic: "M409.04-449.04Q380-478.08 380-520V-760q0-41.92 29.04-70.96T480-860t70.96,29.04T580-760v240q0,41.92-29.04,70.96T480-420t-70.96-29.04ZM450-130V-261.85q-99-11.31-164.5-84.92T220-520h60q0,83 58.5,141.5T480-320t141.5-58.5T680-520h60q0,99.61-65.5,173.23T510-261.85V-130H450Zm58.5-361.5Q520-503 520-520V-760q0-17-11.5-28.5T480-800t-28.5,11.5T440-760v240q0,17 11.5,28.5T480-480t28.5-11.5Z",
+  send: "M665.08-450H180v-60H665.08L437.23-737.85L480-780L780-480L480-180l-42.77-42.15L665.08-450Z",
+  copy: "M362.31-260Q332-260 311-281t-21-51.31V-787.69Q290-818 311-839t51.31-21H697.69Q728-860 749-839t21,51.31v455.38Q770-302 749-281t-51.31,21H362.31Zm0-60H697.69q4.62,0 8.46-3.85t3.85-8.46V-787.69q0-4.62-3.85-8.46T697.69-800H362.31q-4.62,0-8.46,3.85T350-787.69v455.38q0,4.62 3.85,8.46t8.46,3.85Zm-140,200Q192-120 171-141t-21-51.31V-677.69q0-12.77 8.62-21.38T180-707.69t21.38,8.62T210-677.69v485.38q0,4.62 3.85,8.46t8.46,3.85H587.69q12.77,0 21.38,8.62T617.69-150t-8.62,21.38T587.69-120H222.31Z",
+  fork: "M530-140V-290.77q-18.77-68.62-66-101.81T360.85-425.77q-16.39,0-33.15,1.88t-32.77,4.65l73.39,74l-42.15,42.15L180-449.23L326.15-595.38l42.15,42.15l-73.39,74q14.77-2.77 30.54-4.15t32.92-1.38q49.39,0 93.96,18.69T530-407.54V-704.69l-74,74l-42.15-42.77L560-819.61L706.15-673.46L664-631.31l-74-73.39V-140H530Z",
+  good: "M709.23-140H288.46V-620L553.85-883.84L587.69-850q6.23,6.23 10.35,16.5t4.12,19.35V-804L559.69-620h268q28.54,0 50.42,21.88T900-547.69v64.61q0,6.23-1.62,13.46t-3.62,13.46L780.15-185.69q-8.62,19.23-28.85,32.46T709.23-140ZM348.46-200H709.23q4.23,0 8.65-2.31t6.73-7.69L840-480v-67.69q0-5.39-3.46-8.85T827.69-560H483.85L534-779.23L348.46-594.46V-200Zm-60-420v60H160v360H288.46v60H100V-620H288.46Z",
+  bad: "M250.77-803.84H671.54v480L406.15-60L372.31-93.85q-6.23-6.23-10.35-16.5t-4.12-19.35v-10.15l42.46-184h-268q-28.54,0-50.42-21.88T60-396.15v-64.61q0-6.23 1.62-13.46t3.62-13.46L179.85-758.15q8.62-19.23 28.85-32.46t42.08-13.23Zm360.77,60H250.77q-4.23,0-8.65,2.31t-6.73,7.69L120-463.84v67.69q0,5.39 3.46,8.85t8.85,3.46H476.15L426-164.61L611.54-349.38V-743.84Zm60,420v-60H800v-360H671.54v-60H860v480H671.54Z",
+};
+const box = "0 -960 960 960";
+---
+
+<div class="agent-chat">
+  <div class="bar" aria-hidden="true">
+    <span class="lights"><i></i><i></i><i></i></span>
+    <span class="key"><svg viewBox={box} width="18" height="18"><path d={icons.sidebar} /></svg></span>
+    <span class="title" data-from="2">{title}</span>
+    <span class="end">
+      <span class="key" data-from="2"><svg viewBox={box} width="18" height="18"><path d={icons.more} /></svg></span>
+      <span class="key"><svg viewBox={box} width="18" height="18"><path d={icons.panel} /></svg></span>
+    </span>
+  </div>
+  <div class="sheet">
+    <div class="log" data-chat-log>
+      <p class="hello" data-to="2" aria-hidden="true">Hey there, what should we build today?</p>
+      <p class="user" data-from="2">{prompt}</p>
+      <p class="say" data-from="3" data-to="8">{plan}</p>
+      <p data-chat-status>
+        {progress.map(({ from, to, text }) => (
+          <span class="row" data-from={from} data-to={to}>
+            <span class="shimmer">{text}</span>
+            {from > 2 && <svg viewBox={box} width="14" height="14" aria-hidden="true"><path d={icons.right} /></svg>}
+          </span>
+        ))}
+      </p>
+      <p class="row" data-from="8">Worked for 12s<svg viewBox={box} width="14" height="14" aria-hidden="true"><path d={icons.right} /></svg></p>
+      <p class="say" data-from="8">{summary}</p>
+      <p class="after" data-from="8" aria-hidden="true">
+        {[icons.copy, icons.fork, icons.good, icons.bad].map((path) => <span><svg viewBox={box} width="16" height="16"><path d={path} /></svg></span>)}
+        <small>just now</small>
+      </p>
+      <p class="halted" data-chat-halted>Stopped from Ardia.</p>
+    </div>
+    <div class="composer" aria-hidden="true">
+      <p class="scope" data-to="2">No Project<svg viewBox={box} width="14" height="14"><path d={icons.down} /></svg></p>
+      <div class="card">
+        <p class="input"><span data-chat-typed>{prompt}</span><span class="placeholder" data-chat-placeholder>Ask anything, @ mention, / actions</span></p>
+        <div class="tools">
+          <span class="plus"><svg viewBox={box} width="16" height="16"><path d={icons.add} /></svg></span>
+          <span class="model"><span>Gemini Neon<small> High</small></span><svg viewBox={box} width="14" height="14"><path d={icons.down} /></svg></span>
+          <span class="review"><svg viewBox={box} width="16" height="16"><path d={icons.review} /></svg></span>
+          <span class="mic"><svg viewBox={box} width="16" height="16"><path d={icons.mic} /></svg></span>
+          <span class="voice"><svg viewBox={box} width="18" height="18"><g transform="translate(34 -48)"><rect x="167.8" y="-575.2" width="82" height="350" rx="41" /><rect x="359.8" y="-662.7" width="82" height="525" rx="41" /><rect x="551.8" y="-512.7" width="82" height="225" rx="41" /><g transform="translate(724 -718) scale(.96) translate(-729.61 729.61)"><path d="M729.61-557.69q-6,0-8-6Q706.38-622 664.19-664.19t-100.5-57.42q-6-2-6-8q0-7 6-8q58.31-15.23 100.5-57.42t57.42-100.5q2-6 8-6q7,0 8,6q15.85,58.31 57.8,100.53t100.12,57.4q6,1 6,8q0,6-6,8q-58.31,15.23-100.5,57.42t-57.42,100.5q-1,6-8,6Z" /></g></g></svg></span>
+          <span class="send"><svg viewBox={box} width="16" height="16"><path d={icons.send} /></svg></span>
+          <span class="stop"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  @font-face {
+    font-family: "Google Sans Flex";
+    font-weight: 350 450;
+    font-display: swap;
+    src: url("../../../assets/agents/ui/antigravity/google-sans-flex-latin.woff2") format("woff2");
+  }
+  .agent-chat {
+    --shell: #fafafa;
+    --page: #fff;
+    --text: #0a0a0c;
+    --soft: #3f3f46;
+    --dim: #71717a;
+    --fill: rgb(10 10 12 / 0.06);
+    --blue: #2f75c3;
+    background: var(--shell);
+    color: var(--text);
+    font: 350 14px/20px "Google Sans Flex", "Google Sans", "Inter", "Inter Fallback", sans-serif;
+    font-optical-sizing: auto;
+    letter-spacing: 0;
+    -webkit-font-smoothing: auto;
+  }
+  .agent-chat p {
+    text-wrap-style: auto;
+  }
+  svg {
+    flex: none;
+    fill: currentColor;
+  }
+  .bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    height: 40px;
+    padding: 0 8px 0 12px;
+    color: var(--soft);
+  }
+  .bar .lights {
+    margin-right: 6px;
+  }
+  .key {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+  }
+  .end {
+    display: flex;
+    flex: none;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .title {
+    min-width: 0;
+    overflow: hidden;
+    padding: 0 6px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sheet {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    margin: 0 8px 8px;
+    border-radius: 12px;
+    background: var(--page);
+    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.12);
+  }
+  .log {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+    overflow: hidden;
+    padding: 25px 16px 0;
+  }
+  .hello {
+    margin: auto 0;
+    font-size: 24px;
+    font-weight: 350;
+    line-height: 32px;
+    letter-spacing: -0.015em;
+    text-align: center;
+  }
+  .user {
+    align-self: flex-end;
+    margin: 0 1px 9px 0;
+    padding: 10px 14px;
+    border-radius: 20px;
+    background: var(--page);
+    box-shadow: 0 0 0 1px rgb(10 10 12 / 0.065), 0 14px 34px -10px rgb(10 10 12 / 0.06), 0 2px 6px -1px rgb(10 10 12 / 0.025);
+  }
+  .say,
+  .halted {
+    padding: 4px 8px;
+    line-height: 22.75px;
+  }
+  .halted {
+    color: var(--soft);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 32px;
+    padding: 4px 8px;
+    color: var(--dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .row .shimmer {
+    --lit: color-mix(in srgb, var(--text), var(--soft));
+    --rest: color-mix(in srgb, var(--lit) 57%, transparent);
+    background-image: linear-gradient(90deg, var(--rest) 26.25%, color-mix(in srgb, var(--lit) 80%, transparent) 32.25%, var(--lit) 37.5%, color-mix(in srgb, var(--lit) 80%, transparent) 42.75%, var(--rest) 48.75%);
+    background-position: 0 0;
+    background-size: 400% 100%;
+  }
+  .after {
+    display: flex;
+    align-items: center;
+    padding: 12px 4px 0;
+    color: var(--soft);
+  }
+  .after span {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+  }
+  .after small {
+    margin-left: 4px;
+    padding: 0 4px;
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .composer {
+    z-index: 1;
+    flex: none;
+    margin: 0 16px 16px;
+    padding: 1px;
+    border-radius: 21px;
+    background: #f9f9f9;
+    box-shadow: 0 0 0 4px #f9f9f9, 0 0 0 5px rgb(10 10 12 / 0.065), 0 12px 28px -10px rgb(10 10 12 / 0.04), 0 2px 6px -1px rgb(10 10 12 / 0.02);
+  }
+  .scope svg {
+    margin-left: -2px;
+  }
+  .scope {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 12px;
+  }
+  .card {
+    padding: 4px;
+    border-radius: 20px;
+    background: var(--page);
+    box-shadow: 0 0 0 1px rgb(10 10 12 / 0.06), 0 2px 6px -1px rgb(10 10 12 / 0.03), 0 1px 2px rgb(10 10 12 / 0.02);
+  }
+  .input {
+    position: relative;
+    overflow: hidden;
+    padding: 8px;
+    line-height: 24px;
+    white-space: nowrap;
+  }
+  .placeholder {
+    display: block;
+    overflow: hidden;
+    opacity: 0.6;
+    text-overflow: ellipsis;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    padding: 2px;
+    color: var(--soft);
+  }
+  .tools span:where(:not(.model, .model *)) {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+  }
+  .tools .model {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    height: 28px;
+    margin-right: auto;
+    padding: 0 4px 0 8px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .model > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .model small {
+    font-size: inherit;
+    opacity: 0.7;
+  }
+  .mic {
+    margin: 0 6px 0 2px;
+  }
+  .tools .voice {
+    background: var(--text);
+    color: var(--page);
+  }
+  .tools .send {
+    display: none;
+    background: var(--blue);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.32), inset 0 -1.5px 0 rgb(0 0 0 / 0.125), 0 1px 2px rgb(10 10 12 / 0.12), 0 4px 10px -2px rgb(10 10 12 / 0.11);
+    color: #fff;
+  }
+  .tools .stop {
+    display: none;
+    background: var(--fill);
+  }
+  .stop::before {
+    content: "";
+    width: 10px;
+    height: 10px;
+    border-radius: 1px;
+    background: #de5555;
+  }
+  :global(.demo[data-step="1"]) .tools .voice,
+  :global(.demo[data-state="running"][data-reached~="2"]) .tools .voice {
+    display: none;
+  }
+  :global(.demo[data-step="1"]) .tools .send,
+  :global(.demo[data-state="running"][data-reached~="2"]) .tools .stop {
+    display: grid;
+  }
+  :global(.demo[data-state="running"][data-reached~="2"]) .review {
+    opacity: 0.5;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .row .shimmer {
+      animation: antigravity-shimmer 1.925s linear infinite;
+    }
+  }
+  @keyframes antigravity-shimmer {
+    from {
+      background-position: 66.667% 0;
+    }
+    68.1818%,
+    to {
+      background-position: 0 0;
+    }
+  }
+
+  @media (min-width: 1001px) {
+    .end .key:first-child {
+      display: none;
+    }
+  }
+
+  @media (max-width: 1000px) {
+    .bar {
+      height: 36px;
+    }
+    .sheet {
+      margin: 0 6px 6px;
+    }
+    .log {
+      gap: 0;
+      padding: 7px 10px 0;
+    }
+    .after,
+    .scope,
+    .tools > :is(.plus, .model, .review, .mic) {
+      display: none;
+    }
+    .user {
+      margin: 0 0 6px;
+      padding: 6px 13px;
+    }
+    .say,
+    .halted {
+      padding-block: 0;
+      line-height: 21px;
+    }
+    .row {
+      min-height: 26px;
+      padding-block: 2px;
+    }
+    .composer {
+      margin: 0 10px 11px;
+    }
+    .card {
+      display: flex;
+      align-items: center;
+      padding: 1px 4px;
+    }
+    .input {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 0 5px 8px;
+    }
+    .tools {
+      padding-left: 0;
+    }
+  }
+</style>

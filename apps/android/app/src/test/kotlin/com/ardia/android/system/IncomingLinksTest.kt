@@ -2,8 +2,11 @@ package com.ardia.android.system
 
 import com.ardia.android.share.SharedPage
 import com.ardia.appmodel.SystemLink
+import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import org.w3c.dom.Element
 
 class IncomingLinksTest {
     private val state = LinkState(syncOffered = true, syncEnabled = true, incognitoShown = false, isOpenTab = { it == "tab-1" })
@@ -14,6 +17,24 @@ class IncomingLinksTest {
         assertEquals(LinkSource.Web, source)
         assertEquals(LinkAction.OpenUrl("https://example.com", LinkSource.Web), IncomingLinks.actionFor(SystemLink.Open(" https://example.com "), source, state))
         assertEquals(true, source.fromAnotherApp)
+    }
+
+    @Test
+    fun webLinksReachArdiaWithAndWithoutAContentType() {
+        val android = "http://schemas.android.com/apk/res/android"
+        val manifest = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(File("src/main/AndroidManifest.xml")).documentElement
+        fun Element.all(tag: String): List<Element> = getElementsByTagName(tag).let { found -> (0 until found.length).map { found.item(it) as Element } }
+        fun Element.values(tag: String, name: String): Set<String> = all(tag).map { it.getAttributeNS(android, name) }.filter { it.isNotEmpty() }.toSet()
+        val activity = manifest.all("activity").single { it.getAttributeNS(android, "name") == ".MainActivity" }
+        val webFilters = activity.all("intent-filter").filter {
+            "android.intent.action.VIEW" in it.values("action", "name") &&
+                it.values("category", "name").containsAll(setOf("android.intent.category.DEFAULT", "android.intent.category.BROWSABLE")) &&
+                it.values("data", "scheme") == setOf("http", "https")
+        }
+        assertEquals(
+            setOf(emptySet<String>(), setOf("text/html", "text/plain", "application/xhtml+xml")),
+            webFilters.map { it.values("data", "mimeType") }.toSet(),
+        )
     }
 
     @Test

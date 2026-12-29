@@ -53,9 +53,9 @@ class TelemetryGate(
                 wipeLocked()
                 return@synchronized false
             }
-            val id = installId ?: newId().also { store.write(TelemetryStore.INSTALL_ID, it) }
-            installId = id
-            if (store.read(TelemetryStore.SHARING_SINCE) == null) store.write(TelemetryStore.SHARING_SINCE, now().toString())
+            val known = installId != null
+            installId = installId ?: newId().also { store.write(TelemetryStore.INSTALL_ID, it) }
+            if (!known || store.read(TelemetryStore.SHARING_SINCE) == null) store.write(TelemetryStore.SHARING_SINCE, now().toString())
             sharing = true
             true
         }

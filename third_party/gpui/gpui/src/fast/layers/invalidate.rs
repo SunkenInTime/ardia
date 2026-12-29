@@ -538,6 +538,13 @@ pub(crate) fn note_list_at_end(window: &mut Window, version: &StateVersion, at_e
         .insert(version.id(), at_end);
 }
 
+pub(crate) fn without_offset_reads<R>(f: impl FnOnce() -> R) -> R {
+    let start = OFFSET_READS.with_borrow(|log| log.reads.len());
+    let result = f();
+    OFFSET_READS.with_borrow_mut(|log| log.reads.truncate(start));
+    result
+}
+
 /// Opens a recording of offset reads, returning where in the log it starts.
 pub(crate) fn begin_offset_reads() -> usize {
     OFFSET_READS.with_borrow_mut(|log| {
@@ -767,6 +774,29 @@ pub(crate) fn changed(
     dependencies: &RenderDependencies,
     source: Option<&ScrollSource>,
 ) -> bool {
+    changed_but_for(window, cx, dependencies, source, |_| true)
+}
+
+pub(crate) fn row_changed(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+) -> bool {
+    let log = &cx.entities.access_log;
+    let read_at = dependencies.updates;
+    changed_but_for(window, cx, dependencies, source, |entity| {
+        !log.changed_by(entity, read_at)
+    })
+}
+
+fn changed_but_for(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+    counts: impl Fn(EntityId) -> bool,
+) -> bool {
     let trimmed = without_scroll_state(dependencies, source);
     let dependencies = trimmed.as_ref().unwrap_or(dependencies);
     let notified = &window.retained_state.notified_entities;
@@ -790,10 +820,9 @@ pub(crate) fn changed(
                     && scrolled.contains(&ScrollSource::of_state(version))
             }))
         || (!notified.is_empty()
-            && dependencies
-                .entities
-                .iter()
-                .any(|entity| Some(*entity) != owner && notified.contains(entity)))
+            && dependencies.entities.iter().any(|entity| {
+                Some(*entity) != owner && notified.contains(entity) && counts(*entity)
+            }))
 }
 
 /// `dependencies` without `entity`, if they name it.
@@ -1031,6 +1060,19 @@ pub(crate) fn note_notify(entity: EntityId) {
     }
 }
 
+fn content_changed(
+    window: &Window,
+    cx: &App,
+    record: &LayerRecord,
+    source: Option<&ScrollSource>,
+) -> bool {
+    changed(window, cx, &record.dependencies, source)
+        || record
+            .view_layouts
+            .values()
+            .any(|kept| changed(window, cx, &kept.dependencies, source))
+}
+
 /// Whether the frame being drawn only scrolled the layer of the scroll
 /// container `id`, whose content `record` holds (spec §6.4):
 ///
@@ -1049,7 +1091,8 @@ pub(crate) fn scroll_only(
     record: &LayerRecord,
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
-    !changed(window, cx, &record.dependencies, source.as_ref())
+    !content_changed(window, cx, record, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
@@ -1232,11 +1275,30 @@ pub(crate) fn owner_rerendered_only(
     record: &LayerRecord,
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
-    !changed(window, cx, &record.dependencies, source.as_ref())
+    !content_changed(window, cx, record, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
         && owner_change(window, cx, id, source.as_ref()) == OwnerChange::Rerendered
+}
+
+pub(crate) fn rows_handed_anew(
+    window: &Window,
+    cx: &App,
+    id: &GlobalElementId,
+    record: &LayerRecord,
+) -> bool {
+    let source = window.fast_layers.scrolls.source(id);
+    !content_changed(window, cx, record, source.as_ref())
+        && window.hovers_unchanged(&record.hovers)
+        && !nested_container_scrolled(window, id)
+        && !content_view_notified(window, id, record)
+        && match owner_change(window, cx, id, source.as_ref()) {
+            OwnerChange::Rerendered => true,
+            OwnerChange::Scrolled => changed(window, cx, &record.handing, source.as_ref()),
+            OwnerChange::Changed => false,
+        }
 }
 
 /// Whether any view drawn inside the scroll container `id` last frame, as a

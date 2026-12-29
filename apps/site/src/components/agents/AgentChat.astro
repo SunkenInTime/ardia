@@ -1,0 +1,105 @@
+---
+import type { MarkId } from "../../data/agents";
+import Antigravity from "./chats/Antigravity.astro";
+import Claude from "./chats/Claude.astro";
+import Codex from "./chats/Codex.astro";
+import Grok from "./chats/Grok.astro";
+import OpenCode from "./chats/OpenCode.astro";
+
+interface Props {
+  agent: MarkId;
+}
+
+const { agent } = Astro.props;
+const App = { claude: Claude, codex: Codex, antigravity: Antigravity, grok: Grok, opencode: OpenCode }[agent];
+---
+
+<App />
+
+<style is:global>
+  .agent-chat {
+    display: flex;
+    flex-direction: column;
+    isolation: isolate;
+    user-select: none;
+    -webkit-user-select: none;
+    height: 100%;
+    overflow: hidden;
+    border-radius: 16px;
+    box-shadow: 0 0 0 0.5px rgb(20 14 20 / 0.28), 0 24px 60px -12px rgb(20 14 20 / 0.5), 0 6px 18px rgb(20 14 20 / 0.16);
+  }
+  .agent-chat .lights {
+    display: flex;
+    flex: none;
+    gap: 9px;
+  }
+  .agent-chat .lights i {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #ec6b60;
+  }
+  .agent-chat .lights i:nth-child(2) { background: #f4bf4f; }
+  .agent-chat .lights i:nth-child(3) { background: #61c554; }
+  .agent-chat .shimmer {
+    background: linear-gradient(90deg, var(--dim) 40%, var(--text) 50%, var(--dim) 60%) 100% 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .agent-chat [data-chat-typed] {
+    display: none;
+  }
+  .demo:not([data-reached~="2"]) .agent-chat [data-from="2"],
+  .demo:not([data-reached~="3"]) .agent-chat [data-from="3"],
+  .demo:not([data-reached~="4"]) .agent-chat [data-from="4"],
+  .demo:not([data-reached~="5"]) .agent-chat [data-from="5"],
+  .demo:not([data-reached~="6"]) .agent-chat [data-from="6"],
+  .demo:not([data-reached~="7"]) .agent-chat [data-from="7"],
+  .demo:not([data-reached~="8"]) .agent-chat [data-from="8"],
+  .demo[data-reached~="2"] .agent-chat [data-to="2"],
+  .demo[data-reached~="3"] .agent-chat [data-to="3"],
+  .demo[data-reached~="4"] .agent-chat [data-to="4"],
+  .demo[data-reached~="5"] .agent-chat [data-to="5"],
+  .demo[data-reached~="6"] .agent-chat [data-to="6"],
+  .demo[data-reached~="7"] .agent-chat [data-to="7"],
+  .demo[data-reached~="8"] .agent-chat [data-to="8"],
+  .demo:not([data-state="stopped"]) .agent-chat [data-chat-halted],
+  .demo:not([data-state="running"]) .agent-chat [data-chat-status] {
+    display: none;
+  }
+  .demo[data-step="1"] .agent-chat [data-chat-typed] {
+    display: block;
+    white-space: normal;
+  }
+  .demo[data-step="1"] .agent-chat [data-chat-placeholder] {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .demo[data-step="1"] .agent-chat [data-chat-typed] {
+      animation: agent-type 1000ms steps(37) both;
+    }
+    .demo:not([data-step="0"]) .agent-chat [data-chat-log] > * {
+      animation: agent-line 200ms ease backwards;
+    }
+    .agent-chat .shimmer {
+      animation: agent-shimmer 1600ms linear infinite;
+    }
+  }
+  @keyframes agent-type {
+    from { clip-path: inset(0 100% 0 0); }
+    to { clip-path: inset(0); }
+  }
+  @keyframes agent-line {
+    from { opacity: 0; }
+  }
+  @keyframes agent-shimmer {
+    to { background-position: 0 0; }
+  }
+  @media (max-width: 1000px) {
+    .agent-chat .lights i {
+      width: 11px;
+      height: 11px;
+    }
+  }
+</style>

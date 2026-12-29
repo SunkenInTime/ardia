@@ -98,20 +98,20 @@ Measured materials (our own non-activating panels over solid backdrops; sRGB; ac
   (`pageFrameZeroInFullScreen`, `pageFrameZeroWhenTabsHidden`): the first drops the effective inset to 0 in macOS full
   screen while the menu bar isn't shown over the window, so pointing at the top edge or setting the menu bar to never
   hide brings the frame back (#4778); the second drops it when full screen and Auto-Hide Tabs are both on, menu bar or
-  not (`page_frame_inset` in `crates/ardia-theme/src/layout.rs`); borderless wins over both. The Mac app reads `NSMenu.menuBarVisible()` for a window on the
+  not (`page_frame_inset` in `crates/theme/src/layout.rs`); borderless wins over both. The Mac app reads `NSMenu.menuBarVisible()` for a window on the
   active Space whose screen holds the pointer (or has a camera housing), or sees the window span its screen and stop below the menu bar (never hide;
   the camera housing's safe area doesn't count), again on HIToolbox's menu bar shown and hidden events and on Space changes (`full_screen_menu_bar.rs`).
   Otherwise the slider still applies. The inset applies at the window's edges, below the top strip's
-  sides, in Little Ardia below its bar, and to the floating sidebar (the peek), which sits `max(1, frame)` from the window's left, top and bottom, so it lines up with the card at every frame and keeps 1 pt off the edges at 0 (#3381);
+  sides, in Little Ardia below its bar, and to the floating sidebar (the peek), which sits `frame` from the window's left, top and bottom, so it lines up with the card at every frame and is flush with the window at 0 (#13011);
   split panes and the extension side panel sit `max(frame, 2)` apart, so two panes still read as two edge to edge.
   Docked beside the sidebar the card starts at the sidebar's edge for any frame up to 9 (the sidebar's rows keep their
   9 pt), and `frame - 9` past it above that. The page's corner is concentric with the window's (#7055): `max(0, R - frame)`, where R is the corner the window is
   drawn with, read per window from AppKit's public `effectiveCornerRadii` (16 pt on macOS 27; 16 where it can't be
   read, before macOS 27 and on Linux and Windows), each window keeping its last windowed corner for full screen. The
   frame-0 split focus ring follows the window's current shape instead, so it goes square in native full screen. 0 edge to edge, where the window's own corner rounds the square page; 15 / 12 / 7 / 4 pt at 1 / 4 / 9
-  / 12 on a 16 pt window. The floating sidebar uses `max(8, R - its side inset)` to keep an 8 pt minimum corner on wide frames. The floating top strip keeps the concentric radius. Native page masks,
+  / 12 on a 16 pt window. The floating sidebar uses the page's radius, so it is square at 0. `roundedCorners` (off by default, synced, shown under Frame around the page only while the frame is 0) rounds it by R instead: the panel stays flush, its surface runs R past the window's edge so only the free side curves and no page shows at the window's corners, and a Peek page's top corners take its bottom corners' radius (`PageFrame::rounding_frameless_cards`). Beside the docked sidebar, the page's two corners on that side take R too, growing with the card as it leaves the window's edge and closing up as a plugin's dock panel opens between them; in Split View only the pane against the sidebar rounds, and its corner on the seam stays square (`ChromeLayout::card_corners`). The floating top strip keeps the concentric radius. Native page masks,
   split panes and their focus ring, Little Ardia's bottom corners (its top corners keep at least 6 pt under the bar)
-  and onboarding's mock window use the same formula (`PageFrame::concentric` in `crates/ardia-theme/src/layout.rs`). The traffic lights stay 21 pt below the
+  and onboarding's mock window use the same formula (`PageFrame::concentric` in `crates/theme/src/layout.rs`). The traffic lights stay 21 pt below the
   card's top (y = frame + 21; the compact toolbar lifts them as before). The sidebar's header and its first row rise by
   the same lift (`sidebarHeaderOf`, `firstRowTopOf` in `components/sidebar/geometry.ts`; issue #1364), so the first tab or
   Top Apps tile stays 24 pt below the lights; with the address bar in the sidebar the lights are fixed and so is the
@@ -336,7 +336,7 @@ screen capture (frames 8–33 ms apart, most 17), so timings are ±1 frame. Edge
   100 ms, ~98 % at 200 ms). A press mid-slide turns it back from where it is at the speed it had. The page follows the
   card's edge and resizes with it on each frame. Split panes always resize together. A single page can skip
   intermediate layouts at its undocked width if its last resize took longer than the slide.
-- Ours (`ardia_theme::motion`: `PEEK_IN_MS`, `Spring::SIDEBAR_DOCK`; `crates/ardia-ui/src/window/dock_motion.rs`),
+- Ours (`theme::motion`: `PEEK_IN_MS`, `Spring::SIDEBAR_DOCK`; `crates/ui/src/window/dock_motion.rs`),
   behind `sidebarSlide`.
 
 #### Arc note: Clear above the unpinned tabs (Arc's bundle and a user's screenshot, 2026-10-16)
@@ -395,7 +395,7 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   `checkmark.circle.fill`, as Dia's do. Both icons animate after Dia's `ToastLinkCopiedIconView` and
   `ToastTabCreatedIconView` (`popovers/toast_motion.rs`), timed from the first visible frame. Every frame shows parts
   of the real SF Symbol raster, clipped or scaled, never a redrawn copy, so the last moving frame is the resting glyph
-  pixel for pixel (`crates/ardia-app/tests/macos_integration/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
+  pixel for pixel (`crates/app/tests/macos_integration/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
   1.5, with the icon on a half point). The icon paints its own raster through clips (`IconElement::in_pieces`), so
   the pieces share the resting glyph's exact placement:
   - Copied: the filled circle (`circle.fill`) grows from a dot at 180 ms over 160 ms (quadratic ease-out, no
@@ -483,6 +483,10 @@ recording: of three unpinned tabs, the two unselected close and the selected one
 
 ### Command bar panel (`AssistantPanelRootView`, recovered from the binary)
 
+- Suggestions come from Chromium's `AutocompleteController` behind Dia's own Swift UI (`ArcAutocompleteMatch`,
+  `SwitchToTabProvider`, `DeleteSuggestionView` in the binary). In the owner's 2026-10-08 recording, `gi` shows
+  `github.com` with `thub.com` selected and the search row second; ⌫ removes the completion and puts the search row
+  first, further ⌫ keep it off, and typing again completes.
 - With the area light on: an `NSVisualEffectView` (`.hudWindow`, `.withinWindow`) under the
   `TransparentBackground` fill, which is dark (24,24,24) at 0.8 and light (255,255,255) at 0.85.
   The area light shows through. A new tab's bar starts at a neutral (24,22,23) and settles at
@@ -1162,7 +1166,7 @@ on its window.
   `LastVideoPIPPosition`. A thrown window is remembered by its corner and a dropped one by its frame.
 - **Tilt**: Dia also tilts the window while it's dragged (`dragAngleAnimation`, 0.005 × speed).
 
-**Ardia** (`ArdiaPiPController.mm`, the maths in `ArdiaPiPThrowMath.h`, tested by `pnpm -C packages/ardiacore test`)
+**Ardia** (`ArdiaPiPController.mm`, the maths in `ArdiaPiPThrowMath.h`, tested by `pnpm -C engine test`)
 does the same on Chrome's video PiP window, using the same drag threshold, 10 pt inset and spring. It
 differs in a few places:
 - Chrome's window can't tilt.

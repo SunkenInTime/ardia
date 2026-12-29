@@ -88,4 +88,30 @@ class CoreStoreTabsTest {
         core.shutdown()
         scope.cancel()
     }
+
+    @Test
+    fun aTabRestoredInTheBackgroundLeavesThePersonWhereTheyAre() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob())
+        val core = Core.open(config(folder.root))
+        val store = CoreStore(core, scope, ExpoUpgradeReport(ExpoDatabase.NoExpoData, 0, 0))
+        val kept = checkNotNull(store.apply(open("https://kept.example/"))?.opened).id
+        val other = checkNotNull(store.apply(open("https://other.example/"))?.opened).id
+        store.apply(TabAction.Archive(listOf(kept), false))
+
+        store.fetchArchived(kept)
+        store.apply(TabAction.RestoreArchived(kept, selecting = false))
+        assertEquals(setOf(kept, other), store.snapshot.value.open.map { it.id }.toSet())
+        assertEquals(other, store.snapshot.value.selectedId)
+
+        store.apply(TabAction.Archive(listOf(kept), false))
+        store.fetchArchived(kept)
+        store.apply(TabAction.RestoreArchived(kept, selecting = true))
+        assertEquals(kept, store.snapshot.value.selectedId)
+        assertEquals(tabsOf(core), store.snapshot.value)
+
+        core.shutdown()
+        scope.cancel()
+    }
+
+    private fun tabsOf(core: Core) = core.tabs().snapshot()
 }

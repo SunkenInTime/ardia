@@ -7,7 +7,7 @@ import { releaseNote } from "../lib/release-note.mjs";
 import { REPO } from "../lib/repo.mjs";
 
 const USAGE = `usage: scripts/release/preflight.mjs <version> [--mode release|dry-run|candidate] [--feed <url|path|none>]
-                                     [--feed-out <path>] [--values-out <path>] [--allow-no-feed] [--github]
+                                     [--feed-out <path>] [--values-out <path>] [--allow-no-feed] [--skip-video-check] [--github]
 
 Checks in a few seconds what would stop the release of <version> later, with one
 network request (the published appcast):
@@ -35,12 +35,15 @@ network request (the published appcast):
                      already_released: nightly-newest when a dry run let a released
                      nightly at this build through, else none)
   --allow-no-feed    a feed URL that answers 404 means no feed yet, not a failure
+  --skip-video-check validate video frontmatter format without checking the MP4 on disk
   --github           also print GitHub Actions ::error:: and ::warning:: lines`;
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const DEFAULT_FEED = `https://github.com/${REPO}/releases/latest/download/appcast.xml`;
 const MODES = new Set(["release", "dry-run", "candidate"]);
-const FETCH_TIMEOUT_MS = 4_000;
+const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_ATTEMPTS = 3;
+const FETCH_RETRY_DELAY_MS = 500;
 const PARSE_TIMEOUT_MS = 3_000;
 const MAX_FEED_BYTES = 8 * 1024 * 1024;
 
@@ -146,29 +149,43 @@ async function boundedText(response) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function readFeed(source, { fetchImpl, allowNoFeed }) {
+async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   if (source === "none") return { xml: "", none: true, note: "no feed (--feed none): this release starts it" };
   if (!/^https?:\/\//.test(source)) {
     if (!existsSync(source)) return { error: `no feed file at ${source}` };
     if (statSync(source).size > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
     return { xml: readFileSync(source, "utf8") };
   }
-  try {
-    const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
-    if (!response.ok) return { error: `${source} answered HTTP ${response.status}` };
-    if (Number(response.headers?.get?.("content-length") ?? 0) > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-    const text = await boundedText(response);
-    if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
-    return { xml: text };
-  } catch (error) {
-    return { error: `couldn't fetch ${source} within ${FETCH_TIMEOUT_MS / 1000} s: ${error?.message ?? error}` };
+  const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+  for (let attempt = 1; attempt <= fetchAttempts; attempt++) {
+    try {
+      const response = await fetchImpl(source, { redirect: "follow", signal: AbortSignal.timeout(fetchTimeoutMs) });
+      const bytes = Number(response.headers?.get?.("content-length") ?? 0);
+      if (!response.ok || bytes > MAX_FEED_BYTES) await response.body?.cancel().catch(() => {});
+      if (response.status === 404 && allowNoFeed) return { xml: "", none: true, note: `${source} answers 404: no feed yet, this release starts it` };
+      if (!response.ok) {
+        if ((response.status === 429 || response.status >= 500) && attempt < fetchAttempts) {
+          await wait(retryDelayMs * attempt);
+          continue;
+        }
+        return { error: `${source} answered HTTP ${response.status}` };
+      }
+      if (bytes > MAX_FEED_BYTES) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      const text = await boundedText(response);
+      if (text === null) return { error: `${source} is over ${MAX_FEED_BYTES} bytes` };
+      return { xml: text };
+    } catch (error) {
+      if (attempt < fetchAttempts) {
+        await wait(retryDelayMs * attempt);
+        continue;
+      }
+      return { error: `couldn't fetch ${source} within ${fetchTimeoutMs / 1000} s: ${error?.message ?? error}` };
+    }
   }
 }
 
-export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, root = ROOT, fetchImpl = globalThis.fetch }) {
+export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, checkVideo = true, root = ROOT, fetchImpl = globalThis.fetch, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   const results = [];
-  const soft = mode !== "release";
   const pass = (message) => results.push({ level: "pass", message });
   const fail = (message) => results.push({ level: "fail", message });
   const note = (message) => results.push({ level: "note", message });
@@ -189,7 +206,7 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
     fail(`${notesName} is empty`);
   } else {
     try {
-      const parsed = releaseNote(notesPath);
+      const parsed = releaseNote(notesPath, { checkVideo });
       if (!parsed.body.trim()) fail(`${notesName} has frontmatter but no notes under it`);
       else pass(`${notesName}: "${parsed.headline}"`);
     } catch (error) {
@@ -229,15 +246,15 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
   if (mode !== "candidate") {
     const history = spawnSync("python3", [
       "-I", join(ROOT, "scripts/release/official-plugins.py"),
-      "--pin", "apps/browser/official-plugins.json",
-      "--history", "apps/browser/official-plugins-history.json",
+      "--pin", "spec/data/official-plugins.json",
+      "--history", "spec/data/official-plugins-history.json",
       "history-check", "--upcoming", `v${version}`,
     ], { cwd: root, encoding: "utf8", timeout: PARSE_TIMEOUT_MS });
     if (history.status === 0) pass(history.stdout.trim());
     else fail(history.error?.message || history.stderr.trim() || `couldn't check official plugin history for v${version}`);
   }
 
-  const plistPath = join(root, "crates/ardia-app/resources/Info.plist");
+  const plistPath = join(root, "crates/app/resources/Info.plist");
   const plist = existsSync(plistPath) ? readFileSync(plistPath, "utf8") : "";
   const shortVersion = plistString(plist, "CFBundleShortVersionString");
   const bundleVersion = plistString(plist, "CFBundleVersion");
@@ -247,7 +264,7 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
 
   let alreadyReleased = "none";
   const source = feed ?? process.env.APPCAST_BASE ?? DEFAULT_FEED;
-  const read = await readFeed(source, { fetchImpl, allowNoFeed });
+  const read = await readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs, fetchAttempts, retryDelayMs });
   let xml = "";
   if (read.error) {
     if (mode === "candidate") note(`${read.error}: the candidate's appcast starts from nothing`);
@@ -296,7 +313,7 @@ export async function preflight({ version, mode = "release", feed, feedOut, valu
 }
 
 function parseArgs(argv) {
-  const options = { mode: "release", github: false, allowNoFeed: false };
+  const options = { mode: "release", github: false, allowNoFeed: false, checkVideo: true };
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -310,6 +327,7 @@ function parseArgs(argv) {
     else if (arg === "--feed-out") options.feedOut = value();
     else if (arg === "--values-out") options.valuesOut = value();
     else if (arg === "--allow-no-feed") options.allowNoFeed = true;
+    else if (arg === "--skip-video-check") options.checkVideo = false;
     else if (arg === "--github") options.github = true;
     else if (arg.startsWith("-")) throw new Error(`unknown option ${arg}`);
     else positional.push(arg);
@@ -320,17 +338,18 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+async function main() {
   let options;
   try {
     options = parseArgs(process.argv.slice(2));
   } catch (error) {
     console.error(`error: ${error.message}\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
-    process.exit(0);
+    return;
   }
   const started = Date.now();
   const { results, ok } = await preflight(options);
@@ -343,7 +362,10 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   if (!ok) {
     console.error(`preflight: ${options.version} can't be released (${options.mode}, ${seconds} s)`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   console.log(`preflight: ${options.version} is clear (${options.mode}, ${seconds} s)`);
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) await main();

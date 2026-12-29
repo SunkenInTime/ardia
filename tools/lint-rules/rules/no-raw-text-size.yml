@@ -4,21 +4,21 @@ severity: error
 message: "a number inside text_size(px(...)) bypasses Ardia's typography scale"
 note: "Use primitives::tokens::type_size::{badge,tiny,caption,small,body,title,large}() (or TypeSize::*.points()) so custom font sizing and themes stay consistent."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-shell/src/**
-  - crates/ardia-app/src/**
+  - crates/ui/src/**
+  - crates/shell/src/**
+  - crates/app/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
-  - crates/ardia-ui/src/onboarding/mock.rs
+  - crates/ui/src/primitives/**
+  - crates/ui/src/onboarding/mock.rs
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
-  - crates/ardia-app/src/capture/**
-  - crates/ardia-app/src/recorder.rs
-  - crates/ardia-app/src/synthetic_input/**
-  - crates/ardia-app/src/race_lab/**
-  - crates/ardia-app/src/menu_test.rs
-  - crates/ardia-app/src/test_fixtures.rs
+  - crates/app/src/capture/**
+  - crates/app/src/recorder.rs
+  - crates/app/src/synthetic_input/**
+  - crates/app/src/race_lab/**
+  - crates/app/src/menu_test.rs
+  - crates/app/src/test_fixtures.rs
   - third_party/**
 rule:
   all:

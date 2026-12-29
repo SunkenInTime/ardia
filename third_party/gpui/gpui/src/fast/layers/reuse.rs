@@ -432,6 +432,34 @@ pub(crate) fn keep_view_layout(
     }
 }
 
+pub(crate) fn own_paint_writes(
+    window: &mut Window,
+    id: Option<&GlobalElementId>,
+    since: u64,
+    cx: &App,
+) {
+    if let Some(painting) = window.fast_layers.painting.as_mut()
+        && let Some(kept) = id.and_then(|id| painting.view_layouts.get_mut(id))
+    {
+        kept.dependencies = kept
+            .dependencies
+            .with_own_writes(since, cx.entities.write_generation());
+    }
+}
+
+fn subtree_changed<'a, T: 'a>(
+    id: &GlobalElementId,
+    root: &T,
+    max_depth: usize,
+    mut layouts: impl Iterator<Item = (&'a GlobalElementId, &'a T)>,
+    mut changed: impl FnMut(&T) -> bool,
+) -> bool {
+    changed(root)
+        || (id.len() < max_depth
+            && layouts
+                .any(|(view, kept)| view.len() > id.len() && view.starts_with(id) && changed(kept)))
+}
+
 /// Lays out the view `id`, of entity `entity`, which is not dirty, as the
 /// layer whose content it is drawn in kept it, if one kept it and nothing it
 /// read changed since, returning its node and the layout: the frame is then
@@ -451,23 +479,29 @@ pub(crate) fn reuse_kept_layout(
     {
         return None;
     }
-    let kept = window.fast_layers.layers.values().find_map(|layer| {
+    let (record, kept) = window.fast_layers.layers.values().find_map(|layer| {
         let record = layer.record.as_ref()?;
-        record.view_layouts.get(id)
+        Some((record, record.view_layouts.get(id)?))
     })?;
-    let layout = kept.layout.clone();
+    let layout = &kept.layout;
     // A layout over no keys cannot keep its root.
     if layout.keys.is_empty() {
         return None;
     }
+    let inside_notified = window.inside_notified_view();
     if layout.rem_size != window.current_rem_size()
         || layout.text_style != window.text_style()
-        || cx.dependencies_changed(&kept.dependencies, window.inside_notified_view())
         || crate::fast::layers::invalidate::offset_read_changed(window, &kept.dependencies)
+        || subtree_changed(
+            id,
+            kept,
+            record.max_view_depth,
+            record.view_layouts.iter(),
+            |view| cx.dependencies_changed(&view.dependencies, inside_notified),
+        )
     {
         return None;
     }
-    let dependencies = kept.dependencies.clone();
     if !window
         .layout_engine
         .as_mut()
@@ -480,6 +514,59 @@ pub(crate) fn reuse_kept_layout(
         .next_frame
         .accessed_element_states
         .extend(layout.element_states.iter().cloned());
-    cx.replay_dependencies(&dependencies);
-    Some((layout.root, layout))
+    cx.replay_dependencies(&kept.dependencies);
+    Some((layout.root, layout.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flat_layer_checks_every_view_once_without_scanning_siblings() {
+        let views = (0..128u64)
+            .map(|i| GlobalElementId::new(&[i.into()]))
+            .collect::<Vec<_>>();
+        let mut inspected = 0;
+        let mut checked = 0;
+        for id in &views {
+            let entries = views
+                .iter()
+                .map(|view| (view, view))
+                .inspect(|_| inspected += 1);
+            assert!(!subtree_changed(id, id, 1, entries, |view| {
+                assert_eq!(view, id);
+                checked += 1;
+                false
+            }));
+        }
+        assert_eq!(checked, views.len());
+        assert_eq!(inspected, 0);
+    }
+
+    #[test]
+    fn every_subset_of_changed_views_matches_the_full_prefix_scan() {
+        use crate::ElementId::Integer;
+        let views = [
+            GlobalElementId::default(),
+            GlobalElementId::new(&[Integer(1)]),
+            GlobalElementId::new(&[Integer(1), Integer(2)]),
+            GlobalElementId::new(&[Integer(1), Integer(3)]),
+            GlobalElementId::new(&[Integer(1), Integer(2), Integer(4)]),
+            GlobalElementId::new(&[Integer(2)]),
+        ];
+        for mask in 0..1u32 << views.len() {
+            let changes = std::array::from_fn::<_, 6, _>(|i| mask & (1 << i) != 0);
+            for (id, changed) in views.iter().zip(&changes) {
+                let entries = views.iter().zip(&changes);
+                let expected = entries
+                    .clone()
+                    .any(|(view, dirty)| view.starts_with(id) && *dirty);
+                assert_eq!(
+                    subtree_changed(id, changed, 3, entries, |value| *value),
+                    expected
+                );
+            }
+        }
+    }
 }

@@ -1,89 +1,121 @@
 ---
 import { base } from "../data/site";
 import { FAQ } from "../data/faq";
+
+const half = Math.ceil(FAQ.length / 2);
 ---
 
-<section class="faq paint dark" data-paint="latenight" id="faq" aria-labelledby="faq-title" data-shot="press">
-  <div class="wrap">
-    <div class="faq-grid">
-      <header class="faq-head">
-        <h2 class="poster" id="faq-title" data-reveal>Questions about Ardia</h2>
-      </header>
-
-      <dl class="qa">
-        {
-          FAQ.map((q) => (
-            <div class="item" id={q.id}>
-              <dt>{q.question}</dt>
-              <dd>
-                {q.answer}
-                {q.more && (
-                  <>
-                    {" "}
-                    <a class="link" href={`${base}/${q.more.path}`}>
-                      {q.more.label}
-                    </a>
-                  </>
-                )}
-              </dd>
-            </div>
-          ))
-        }
-      </dl>
-    </div>
+<section class="faq paint continue-paint dark" data-paint="latenight" id="faq" aria-labelledby="faq-title" data-shot="press">
+  <h2 class="poster" id="faq-title">FAQs</h2>
+  <div class="lists" data-accordion>
+    {
+      [FAQ.slice(0, half), FAQ.slice(half)].map((list) => (
+        <div>
+          {list.map((q) => (
+            <details id={q.id}>
+              <summary>
+                {q.question}
+                <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <path d="M3 8h10" />
+                  <path class="stem" d="M8 3v10" />
+                </svg>
+              </summary>
+              <div class="panel">
+                <p>
+                  {q.answer}
+                  {q.more && (
+                    <>
+                      {" "}
+                      <a class="link" href={`${base}/${q.more.path}`}>
+                        {q.more.label}
+                      </a>
+                    </>
+                  )}
+                </p>
+              </div>
+            </details>
+          ))}
+        </div>
+      ))
+    }
   </div>
 </section>
 
 <style>
-  .faq {
-    --bg: #1d2b4c;
-    --wash: linear-gradient(#1d2b4c, #1d2b4c);
-    margin-top: -1px;
-    padding: 0 0 clamp(88px, 5rem + 5vw, 180px);
-  }
-  .faq-grid {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--gutter);
-    row-gap: 48px;
-    padding-top: clamp(48px, 5vw, 80px);
-    border-top: 1px solid var(--night-rule);
-  }
-  .faq-head {
-    grid-column: 1 / span 5;
-    align-self: start;
-    position: sticky;
-    top: 100px;
-  }
   h2 {
-    font-size: clamp(2.3rem, 1.15rem + 3vw, 4.2rem);
+    margin-bottom: var(--section-head);
+    font-size: clamp(1.4rem, 1.25rem + 0.6vw, 1.7rem);
+    line-height: 1.2;
   }
-  .qa {
-    grid-column: 7 / -1;
+  .lists {
     display: grid;
-    gap: 36px;
-    margin: 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: var(--column-gap);
   }
-  dt {
-    font-weight: 640;
-    font-size: 1.18rem;
-    line-height: 1.28;
-    letter-spacing: -0.02em;
+  details {
+    border-top: 1px solid var(--rule);
+    scroll-margin-top: calc(var(--navbar-height) + 24px);
   }
-  dd {
-    margin: 8px 0 0;
-    max-width: 36em;
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 48px;
+    padding-block: 10px;
+    line-height: 1.35;
+    font-weight: 500;
+    cursor: pointer;
+    list-style: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  svg {
+    flex: none;
     color: var(--ink-2);
+    transition: color var(--control-motion);
   }
-  b {
-    font-weight: 600;
-    color: var(--ink);
+  path {
+    transform-origin: center;
+    transition: rotate 280ms var(--ease-out);
   }
-  @media (max-width: 960px) {
-    .faq-head,
-    .qa {
-      grid-column: 1 / -1;
-      position: static;
+  [open]:not([data-closing]) path {
+    rotate: 180deg;
+  }
+  [open]:not([data-closing]) .stem {
+    rotate: 270deg;
+  }
+  @media (hover: hover) {
+    summary:hover svg {
+      color: var(--ink);
+    }
+  }
+  .panel {
+    overflow: hidden;
+  }
+  .panel p {
+    max-width: 62ch;
+    padding: 0 32px 18px 0;
+    color: var(--ink-2);
+    font-size: 0.95rem;
+  }
+  @media (max-width: 800px) {
+    .lists {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    svg,
+    path {
+      transition: none;
     }
   }
 </style>
+
+<script>
+  import "../scripts/accordion";
+</script>

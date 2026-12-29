@@ -1,3 +1,4 @@
+import com.android.build.api.variant.HostTestBuilder
 import groovy.json.JsonSlurper
 
 plugins {
@@ -10,12 +11,27 @@ require(upgradeTarget in listOf(null, "dev", "store", "play")) { "Expected ardia
 val storeUpgrade = upgradeTarget == "store"
 val playStore = upgradeTarget == "play"
 val releaseTarget = storeUpgrade || playStore
-val nativePackage = when (upgradeTarget) {
-    "store", "play" -> "com.ardia.browser.android"
-    "dev" -> "com.ardia.browser.android.dev"
-    else -> "com.shivamhwp.ardiarust"
+val chromium = providers.gradleProperty("ardiaChromium").orNull?.let { file(it) }
+if (chromium != null) {
+    require(upgradeTarget == null && chromium.resolve("ArdiaChromium.aar").isFile())
 }
-val phoneShared = projectDir.resolve("../../../packages/phone")
+val comparison = providers.gradleProperty("ardiaEngineComparison").orNull == "true"
+if (comparison) require(upgradeTarget == null)
+val nativePackage = when {
+    chromium != null -> "com.ardia.browser.chromium.preview"
+    comparison -> "com.ardia.browser.webview.preview"
+    else -> when (upgradeTarget) {
+        "store", "play" -> "com.ardia.browser.android"
+        "dev" -> "com.ardia.browser.android.dev"
+        else -> "com.shivamhwp.ardiarust"
+    }
+}
+val phoneShared = projectDir.resolve("../../../mobile/shared")
+
+@Suppress("UNCHECKED_CAST")
+val phoneTests = JsonSlurper().parse(phoneShared.resolve("android/test-modules.json")) as Map<String, List<String>>
+
+apply(from = "../gradle/phone-tests.gradle.kts")
 
 abstract class GenerateSeededSchemes : DefaultTask() {
     @get:InputFile
@@ -190,6 +206,12 @@ val sharePhoneSources = tasks.register<SharePhoneSources>("sharePhoneSources") {
     destination.set(layout.buildDirectory.dir("generated/phone"))
 }
 
+val sharePhoneTests = tasks.register<SharePhoneSources>("sharePhoneTests") {
+    source.set(phoneShared.resolve("android/src/test/java/com/ardia"))
+    shared.set(phoneTests.getValue("app").map { it.removePrefix("com/ardia/") })
+    destination.set(layout.buildDirectory.dir("generated/phone-tests"))
+}
+
 val generateSeededSchemes = tasks.register<GenerateSeededSchemes>("generateSeededSchemes") {
     schemes.set(phoneShared.resolve("src/materialSchemes.ts"))
     destination.set(layout.buildDirectory.dir("generated/schemes"))
@@ -357,8 +379,20 @@ android {
     compileSdk = 37
     ndkVersion = "29.0.14206865"
     val architectures = providers.gradleProperty("ardia.core.abis").orElse("arm64-v8a,x86_64").get().split(",")
+    sourceSets.getByName("main").kotlin.directories.add(if (chromium == null) "src/system/kotlin" else "src/chromium/kotlin")
+    if (comparison || chromium != null) {
+        sourceSets.getByName("androidTest").kotlin.directories.add("src/engineTest/kotlin")
+        defaultConfig.testInstrumentationRunner = "com.ardia.android.EngineComparison"
+        packaging.jniLibs.useLegacyPackaging = false
+    }
+    if (chromium != null) {
+        require(architectures == listOf(chromium.resolve("abi").readText().trim()))
+        sourceSets.getByName("androidTest").kotlin.directories.add("src/chromiumTest/kotlin")
+        defaultConfig.testInstrumentationRunner = "com.ardia.android.ChromiumSmoke"
+        androidResources.noCompress += listOf("pak", "bin", "dat")
+    }
     val phonon = providers.gradleProperty("ardiaPhononDir").orNull?.let { file(it) }
-    if (releaseTarget) requireNotNull(phonon) { "Build Talk to Me with scripts/phonon/build-phonon-android first" }
+    if (releaseTarget) requireNotNull(phonon) { "Build Talk to Me with scripts/mobile/phonon/build-phonon-android first" }
     if (phonon != null) {
         require(phonon.resolve("assets/phonon/THIRD_PARTY_NOTICES.txt").isFile())
         architectures.forEach { abi -> require(phonon.resolve("jniLibs/$abi/libptts_ffi.so").isFile()) }
@@ -370,6 +404,10 @@ android {
     }
     defaultConfig {
         applicationId = nativePackage
+        if (chromium != null) {
+            ndk.abiFilters.add(architectures.single())
+            buildConfigField("String", "CHROMIUM_VERSION", "\"${chromium.resolve("version").readText().trim()}\"")
+        }
         val clientVariable = if (releaseTarget) "ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID" else "ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID"
         val client = providers.environmentVariable(clientVariable).orElse("").get()
         require(client.isEmpty() || client.matches(Regex("[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com"))) {
@@ -424,9 +462,21 @@ android {
         buildConfig = true
         resValues = true
     }
+    androidResources {
+        localeFilters += "en"
+    }
     packaging {
         jniLibs {
             useLegacyPackaging = false
+        }
+        resources {
+            excludes += listOf(
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "META-INF/*.version",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+            )
         }
     }
     lint {
@@ -435,6 +485,7 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
 }
 
@@ -446,10 +497,12 @@ val mobileCore = project(":ardia-mobile")
 
 tasks.withType<Test>().configureEach {
     systemProperty("jna.library.path", mobileCore.projectDir.resolve("core/host").path)
+    jvmArgs("--add-exports=java.base/jdk.internal.ref=ALL-UNNAMED")
     dependsOn(mobileCore.tasks.matching { it.name == "buildArdiaHostCore" })
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("release")) { if (comparison || chromium != null) it.enable = false }
     beforeVariants(selector().withBuildType("debug")) { variant ->
         if (releaseTarget) variant.enable = false
     }
@@ -458,10 +511,20 @@ androidComponents {
         variant.sources.java?.addGeneratedSourceDirectory(generateMaterialSymbols, GenerateMaterialSymbols::destination)
         variant.sources.res?.addGeneratedSourceDirectory(shareLauncherIcon, ShareLauncherIcon::destination)
         variant.sources.java?.addGeneratedSourceDirectory(sharePhoneSources, SharePhoneSources::destination)
+        variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.sources?.java?.addGeneratedSourceDirectory(sharePhoneTests, SharePhoneSources::destination)
     }
 }
 
 dependencies {
+    if (chromium != null) {
+        implementation(files(chromium.resolve("ArdiaChromium.aar")))
+        implementation("androidx.core:core:1.20.0")
+        implementation("androidx.core:core-animation:1.0.0")
+        implementation("androidx.documentfile:documentfile:1.1.0")
+        implementation("androidx.interpolator:interpolator:1.0.0")
+        implementation("androidx.recyclerview:recyclerview:1.4.0")
+        implementation("com.google.android.gms:play-services-location:21.4.0")
+    }
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.android.gms:play-services-auth:21.5.1")
     implementation("androidx.glance:glance-appwidget:1.2.0")
@@ -488,8 +551,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
     testImplementation("net.java.dev.jna:jna:5.19.1")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

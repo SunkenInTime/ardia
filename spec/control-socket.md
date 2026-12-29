@@ -1,6 +1,6 @@
 # The control socket
 
-The `ardia` command (github.com/ardia-browser/plugins, `plugins/cli`) drives Ardia through one Unix socket,
+The `ardia` command (`plugins/cli`) drives Ardia through one Unix socket,
 `<data dir>/ArdiaControl.sock`: newline-delimited JSON, one request per line (`{"id", "method", "params"}`), one reply
 per request (`{"id", "result"}` or `{"id", "error": {"code", "message"}}`), and events on subscribed connections
 (`{"event", "time", "data"}`). The `cliControl` setting gates the socket and defaults to on. The official **Command Line**
@@ -14,13 +14,16 @@ before its first line is read until the user allows it in the doorbell; a client
 and revoked, and the test-instance rule are in `spec/automation.md` › Who the program is. Every admitted connection is
 the owner: the methods below don't vary by client. `usage_counts.cli_socket_doorbells_shown` and
 `cli_socket_doorbell_<outcome>` (`once`, `half_hour`, `always`, `deny`, `unshown`, `timeout`, `left`, `stopped`,
-`unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
+`unsaved`) count the doorbells a window really showed and how every ask ended; one that closed unanswered has no count of its own. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
 GPUI on Windows uses the same wire format on the local named pipe
 `\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
-when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+when the primary is busy. Each name has a kernel limit of one server instance.
+When a connection ends, its name waits until the program has read what is in the pipe or has left, for at most 2 s, and
+all names together for at most 250 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
+connection then ends with `ERROR_PIPE_NOT_CONNECTED` (233). The app publishes the IDs
 after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
 links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
 capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
@@ -37,76 +40,45 @@ UI update still happens.
 - **Self-describing.** `methods` returns every method: `name`, `area`, `mutates`, a one-line `description`, `params` (a
   JSON Schema subset: `type`, `properties`, `required`, `enum`, `items`, `minimum`, `maximum`, `minItems`, `maxItems`,
   `additionalProperties: false`, `description`) and `result` (a short shape). The socket checks params against that
-  schema before any handler runs, the core and plugin methods included (`socketSchema.ts`, `socketCatalog.ts`), so the
-  catalogue can't drift from what it accepts. Only own properties count (a `constructor` or `__proto__` key is an
-  unknown param, never a match from `Object.prototype`), and numbers must be finite (`1e999` parses to Infinity and is
-  refused). A handler only sees the params its schema lists: reading, `in`-testing, `Object.hasOwn`-checking or describing any
-  other key fails the call with `failed`, at the top level and inside nested closed objects (`subscribe`'s `idle`);
-  values the schema leaves open (`apply`'s `ops`, `settings.set`'s `values`) are the
-  handler's to check. A test registers every handler the app registers (the core, area and plugin ones) and calls every
-  method through it, so none reads an unlisted key and none is left without a handler. `ardia methods` prints it and `ardia call <method> [params]` calls any
+  schema before any handler runs, so the catalogue can't drift from what it accepts. The core methods are listed in
+  `CATALOG` (`control_protocol.rs`) and check their own params (`params_problem` in `control_methods.rs`,
+  `schema_problem` in `control_tabs.rs`, `parse_ops` in `control_ops.rs`); every other method is one `SocketMethod` row
+  that holds its schema and its handler together (`control_ops/table.rs`, checked by `control_ops/schema.rs`). An
+  unknown key is `bad_request`, at the top level and inside nested closed objects (`subscribe`'s `idle`), and numbers
+  must be finite (`1e999` doesn't parse and is refused). Values the schema leaves open (`apply`'s `ops`,
+  `settings.set`'s `values`) are the handler's to check. All these files are in `crates/app/src`, as is every
+  other path on this page that names no folder. `ardia methods` prints it and `ardia call <method> [params]` calls any
   of them.
-- **Control off means no more writes.** Consent is checked when a request arrives and again before every write that
-  follows an `await` in a handler (a lookup, a confirmation, a settings read): handlers get a `SocketCall` and call
-  `stillServing()` first, as `apply` does between ops. Turning control off mid-call answers `failed` "Control was
-  turned off before Ardia made the change, so nothing changed." for a change it stopped before its first write; an
-  `apply` batch keeps the ops it already ran (no rollback) and reports them in `results` and `applied`, so read those
-  before retrying. The check also runs inside the shared actions the
-  socket calls, through a `may…` callback they take: after `profiles.delete`'s and `extensions.uninstall`'s
-  confirmations; in `windows.close` before the "Don't ask again" and quit-warning preference writes and before the close starts (once the
-  window's native close has started, AppKit has already ordered the window out, so the store close always finishes,
-  whatever happens to control meanwhile: a close started before control was revoked completes. Turning control off
-  closes the connection, so the client sees the stream end rather than a reply and has to treat the outcome as
-  unknown); in Little Ardia's close after its quit prompt; in `tabs.reload`,
-  `tabs.back` and `tabs.forward` after a shared page is handed over, and in cross-engine back after its unsaved-work
-  check; in `downloads.open` before it reveals an opened archive; in `history.clear` before the cache write (the engine
-  clear already ran, and the cache reconciles from the engine's own events); and in `offscreen` after its ownership read.
-  A write that already happened is reported as done, never as "nothing changed". `apply` checks between ops and after each engine call inside `tab.sleep` and
-  `tab.wake`. Each such call has 10 s; past that its op fails with `failed` and "outcome unknown", the batch queue moves on,
-  and the tab stays busy (any op naming it is `refused` as busy) until the engine answers, the tab closes, control goes
-  off, or 60 s pass (then the outcome stays unknown). The answer belongs to the connection whose op timed out: its
-  next `apply` reports it once under `late` (`{tabId: outcome}`); it's dropped if that connection closed, and an
-  answer from before control went off is dropped too. An op's `changed.tabs` lists only tabs it actually changed
-  (`asleep`, `awake` after a reload, `loading` when a sleeping tab's page was asked to load), never ones it left alone
-  (`shown`, `already`, `no_view` when the tab's view is known to be gone, `reload_unverified` when it reloaded but
-  the platform can't say whether the view is still attached). Whether a view is attached is awaited on every platform (`isAttached`, async on Windows and Linux); "can't tell" is
-  never read as attached, and the request scope is checked again right before the reload, so a client that left
-  during that await reloads nothing.
-- **A request lives only while its connection and consent do.** Each request captures its connection and the consent generation when it starts (`SocketCall.serving`,
-  `controlSocket.ts`). A connection counts as gone the moment its peer stops writing: at read EOF the native side tells
-  JS at once (`onPeerFinished`, sent as the connection's close) while it goes on writing the replies already queued,
-  so a search or `apply` still running on it is abandoned then, not when the drain ends. The GPUI app differs on
-  one point: a client that shuts down only its writing side and waits, as `printf … | nc -U` does, still gets its
-  answer, waiting as long as the method allows (300 s for a default `tabs.handoff`), as below. A peer that closes its end is gone at once: the app checks the socket each time a
-  request asks whether its connection is live, and every 100 ms while the request waits (`ipc.rs`, `peer_hung_up`),
-  and abandons the request then (`usage_counts.cli_socket_left_while_served`, which also counts a subscriber found gone when Ardia next tries to send it an event). A client that leaves while a confirmation it caused is up takes that question away (by key, `dismissShownOnly`) and
-  frees the window's close guard, as turning control off does. Ardia uses dismissal only where the platform's dialogs
-  module says it can (`dismissesShownOnly: true`, native API 84 and later on macOS; Linux's bridge answers every
-  method, so a callable is no proof), and the request lets go only once the dismissal succeeded: if it rejects, or
-  the platform can't dismiss, the guard holds until the dialog is answered and is freed when it closes. After every await, a request whose connection
-  closed or whose generation changed is abandoned without touching shared state: the writers of that state check the
-  scope themselves, so a search that resumes after a disconnect creates no handle table (`historyHandle`), and an
-  `apply` whose wait spans a disconnect or a control toggle registers no busy tab and stores no late result
-  (`awaitLate`), and runs no further ops. Consent is checked again immediately before any confirmation opens, so a call that was still reading (say,
-  `profiles.delete` listing extensions) when control went off opens nothing. When control goes off while a
-  confirmation is open, on macOS it's taken away (its sheet ends as a cancel, `DialogsModule.swift`
-  `dismissShownOnly`), the call ends `refused` internally and the per-window close guard is released, so a later close
-  asks again. Where nothing can take a dialog away (Linux and Windows today) the guard holds until the dialog is
-  answered, and a yes given after control went off changes nothing. A question taken away may end its call as `refused` or as `failed` ("nothing changed"), depending on whether the
-  dismissal or a user's answer given at the same moment lands first. Either way the client doesn't see it: turning
-  control off closes its connection, so it sees the stream end, and the outcome is unknown to it. A window close the
-  user had already authorized before control went off still finishes its animation and commits. Left as they are: `run` checks once, as a menu command's own async work belongs to the UI it runs (a command
-  that would ask or open a picker is refused up front in a background instance, see below); and an `answer` to a decide hook is checked when it arrives, and Ardia acts on it at
-  once.
+- **Control off means no more writes.** `control_admits` (`ipc.rs`) checks consent when a request arrives. A handler
+  that answers later keeps a `Serving` (`control_ops/targets.rs`) and calls `still()` before the writes that follow a
+  wait; it answers `failed` "Control was turned off before Ardia made the change, so nothing changed." when control went
+  off or the client left meanwhile. `apply` runs its ops in one go on the main thread and checks control before each;
+  ops that already ran stay (no rollback) and are reported in `results` and `applied`, so read those before retrying.
+  Turning control off closes every program's connection, so a client whose request was still running sees the stream
+  end rather than a reply and has to treat the outcome as unknown. `tab.sleep` answers `outcomes` per tab: `asleep`,
+  `asking` (its page asks before it unloads), `shown`, `already`, `refused` or `gone`; `tab.wake` answers `loading`, `already`, `failed` or `gone`.
+  A pinned copy whose page is awake in another window is `already`: the page stays where it is and isn't loaded again.
+- **A request lives only while its connection and consent do.** While a request runs, `answer_parsed` (`ipc_wire.rs`)
+  looks every 100 ms whether its connection is still live and its peer still there (`peer_hung_up`), and abandons the
+  request when either is gone (`usage_counts.cli_socket_left_while_served`, which also counts a subscriber found gone
+  when Ardia next tries to send it an event). A client that shuts down only its writing side and waits, as
+  `printf … | nc -U` does, still gets its answer, waiting as long as the method allows (300 s for a default
+  `tabs.handoff`). An abandoned request or one past its time writes nothing more (`request_ticket.rs`), and a history
+  search that resumes after its client left makes no handles (`still_answering` in `control_ops/history.rs`).
+- **A question leaves with its client.** While a confirmation that a request caused is up, Ardia checks that the client
+  is there and control is on (`ask_for_caller` in `control_ops/kit.rs`, `close_in` in `control_ops/windows.rs`). When
+  either goes, the call ends and `windows.close` frees its one-close-per-window claim, so a later close asks again. The
+  question of `windows.close` is taken away too (`close_warnings/macos.rs`, `close_warnings/platform.rs`). Where a dialog
+  can't be taken away it stays until it is answered, and a yes given after that changes nothing.
 - **The UI's path, not a shortcut.** Where the UI does more than one store call, the socket does the same:
   `windows.close` goes through the window close guard (it asks first when the user set **Ask before closing a window
-  with multiple tabs**, answers `refused` if they cancel, and keeps the last window to reopen). It shares the UI's
-  one-close-per-window guard (a second close of a window that is already asking or closing answers `refused`), and
+  with multiple tabs**, or while a download that isn't private runs, answers `refused` if they cancel, and keeps the last window to reopen). It shares the UI's
+  one-close-per-window guard (a second close of a window that is already asking, also with the close button's own download question, or closing answers `refused`, as does one whose question would replace a dialog open in that window or wait behind it, a native one included), asks again when the close would take a tab its question didn't count or when a download runs that it didn't name, even if the setting was turned off meanwhile. Pages that ask before they are left are asked before the close, one after the other, and both checks run again after each answer and once the pages that agreed have closed (`control_ops/windows/leaving.rs`). A page moved to another window meanwhile stays open. It
   decides whether a window is the last one at the moment its close commits, counting windows still animating closed as
   present, so two closes at once keep exactly one window to reopen. A close that is cancelled or refused (a tab arrived during the animation, or nobody could see the question) drops
   any last-window marker while a regular window is open, so the marker only ever sits on
-  the true last regular window. Every confirmation the socket can cause (`windows.close`, `profiles.delete`, `extensions.uninstall`, `tabs.back`
-  across page engines) is asked with `confirm({onlyIfShown})` (`socketAsk.ts`, `DialogsModule.swift`): when Ardia would
+  the true last regular window. Every confirmation the socket can cause (`windows.close`, `profiles.delete`,
+  `extensions.uninstall`, `sync.removeRemoteProfile`) is asked only where a person can see it: when Ardia would
   have to ask and nobody could see the question (no window of it is visible, or Ardia runs as a background instance), it
   answers `refused` instead of waiting on a dialog nobody can answer, and it never falls back to an app-modal alert. The
   reply comes only after the user answers. `run` keeps its contract (the reply comes at dispatch, and a prompt the
@@ -114,22 +86,20 @@ UI update still happens.
   instances; use the dedicated methods". Menu commands reach UI and page loads in too many ways (a lazy tab that
   starts loading when switching tabs activates it, a homepage, a closed tab's saved URL, any of which can raise
   Chromium's HTTP-auth dialog), so the dedicated methods are the background surface: `apply`, `tabs.*`, `windows.*`,
-  `closed.restore` and the rest. Anything that calls `runMethod` gets the same answer there (a plugin's `run`,
-  surface menus). `state/commands/commandInteraction.ts` still documents every command as `quiet`, `interactive` or
-  `asksWhen`. A visible instance runs every command, since the person sees whatever opens. In a background instance
+  `closed.restore` and the rest. A visible instance runs every command, since the person sees whatever opens. In a background instance
   `downloads.open` is refused too ("opening a download needs the person"), since it launches another app, and so is
   `downloads.reveal` ("revealing a download needs the person"): a background instance only logs a reveal, so it
   can't claim Finder showed the file. A visible instance answers `downloads.open` once Launch Services has opened the
   file, off the main thread (#8820), and waits up to 110 s for it, since a Gatekeeper prompt holds that answer until the
-  person decides; a refused open fails as "opening … failed". `runCommand` resolves its target in one place, `commandTarget` (`state/commands/commandTarget.ts`). Linux and Windows
-  ignore `onlyIfShown` for now and ask as before. `littleArdia.close` and `windows.close` on a Little Ardia reply
+  person decides; a refused open fails as "opening … failed". `run` resolves its command, window and tab in one place (`plan_run` in
+  `control_methods.rs`). `littleArdia.close` and `windows.close` on a Little Ardia reply
   only once the window is closed, so a Cancel on its quit prompt answers `refused`, `profiles.update
-  {syncTabs: false}` retires the open-tab records as the Settings switch does (`setOpenTabsSynced`), `settings.set
-  {tabLayout}` and `settings.reset {keys: ["tabLayout"]}` move open windows as Settings does (`chooseTabLayout`), even
+  {syncTabs: false}` retires the open-tab records as the Settings switch does, `settings.set
+  {tabLayout}` and `settings.reset {keys: ["tabLayout"]}` move open windows as Settings does, even
   when the stored value already matches (windows that override it move back), and `settings.reset {keys: ["shortcuts"]}`
   drops every custom shortcut (where `settings.set {shortcuts}` adds to them, as `config.json` does).
-- **Store actions only.** Writes call the domain's own actions (`storeAction(…)` on `useBrowser`, or the domain's
-  exported functions for the stores outside it). Nothing calls `setState` on another domain's store.
+- **Store actions only.** Writes dispatch the store actions the UI dispatches (`AppCoordinator::dispatch_action`), or
+  call the service that owns the data where it lives outside the store.
 - **Irreversible data loss asks the user.** `profiles.delete` and `extensions.uninstall` call the same actions the UI
   does, which show Ardia's confirmation on the last focused window; the reply waits for the answer (`{deleted}` /
   `{removed}`), and is `refused` when nobody can see the question: no window is open to ask in, or Ardia runs in the
@@ -166,15 +136,18 @@ UI update still happens.
   `incognito:Work`) resolves by name, while a real private profile ID stays `no_window`. When `profile` is omitted,
   `apply` uses the window's profile or the default profile, `tabs.list` does not filter by profile, and `workspace`
   includes every non-incognito space.
-- **Errors** come from `automationMethods.ts`: `bad_request` (params don't match the schema, or a value is wrong),
+- **The tab with the page.** A pinned tab open in several windows has one page; the other windows hold a copy of it.
+  Given a copy, `tabs.navigate`, `navigate`, `activate_tab`, `tabs.setPinnedUrl` and `tabs.returnToPinnedUrl` answer
+  with the tab that has the page, which can be another id than the one sent. `apply`'s `tab.activate` does too
+  (`spec/automation.md`).
+- **Errors** are a `ControlError` (`ipc.rs`): `bad_request` (params don't match the schema, or a value is wrong),
   `unknown_method`, `no_window` (no such window, tab, profile, group, split, bookmark or download the command may use),
   `refused` (Ardia won't do that, with the reason), `failed` (it tried and it didn't happen), `password_manager_plugin`
   (the profile's passwords are kept by a password-manager plugin, see Secrets). A new code needs a new protocol number
   unless only methods new in the same release answer it: `password_manager_plugin` comes only from `passwords.list` and
   `passwords.remove`, which are new here, so the protocol stays 4. A request `id` is a safe integer or a well-formed string (no lone surrogate) of at most 256 UTF-8
-  bytes; anything else is refused up front with `bad_request` and `"id": null` (`automationMethods.ts`). The native
-  fallback in `ControlOutput.swift` echoes exactly the ids JS accepts and `null` for the rest (`true`, `1.5`, `2^53`,
-  a lone surrogate), so no reply can overflow a line because of its id.
+  bytes; anything else (`true`, `1.5`, a lone surrogate) is refused up front with `bad_request` and `"id": null`
+  (`usable_id` in `control_protocol.rs`), so no reply can overflow a line because of its id.
 - **A whole number may carry a decimal point.** In `params`, `1.0`, `20.0` or `3e0` is read as `1`, `20` or `3` wherever
   it appears, as the old app's JS did, so `devtools.send {session: 3.0}` reaches session 3 and `devtools.logpoint {line: 20.0}`
   line 20. A decimal is first read as the nearest double, as JS reads it, so `0.9999999999999999` stays a fraction and
@@ -187,10 +160,8 @@ UI update still happens.
   (default 100, at most 1000) and `offset`, and answer `{ items, total, nextOffset }`; only the page is built. A page
   also stops once it reaches 512 KiB, with `nextOffset` where it stopped, and a string field over 32,768 characters is
   cut there and named in the row's `clipped` list, so any page fits on one line. A clipped value is never a key:
-  `history.search` rows carry an `id`: an opaque handle (20 random bytes from `crypto.getRandomValues`, or on Hermes,
-  which has no Web Crypto, only the random bits of native UUID v4s; `platform/secureRandom.ts`) in a table
-  kept for this connection
-  (`historyHandles.ts`), mapping to the full URL and the profile and engine it was read from. The same page keeps its
+  `history.search` rows carry an `id`: an opaque handle (20 random bytes from the system) in a table kept for this
+  connection (`control_ops/history.rs`, at most 20,000 handles), mapping to the full URL and the profile and engine it was read from. The same page keeps its
   handle on that connection, cold or warm; the table goes when the connection closes or control goes off, and another
   connection's or an expired handle answers `bad_request` "unknown history id; search again". `history.remove`
   removes pages, as the browser's own Remove from History does: every visit to each exact URL, including visits made
@@ -221,7 +192,8 @@ UI update still happens.
   engine build.
 - **The 1 MiB line.** Every line Ardia writes on the socket is at most 1 MiB (1,048,576 bytes), measured as sent: the
   escaped JSON, its envelope and the newline. That is the limit every shipped command reads (`MAX_LINE` in the
-  command's `control.py` and `control.rs`; a longer line drops the connection) (`socketWire.ts`):
+  command's own code; a longer line drops the connection) (`fitted_reply` in `control_protocol.rs`, `event_line` in
+  `control_events.rs`):
   - a read whose reply wouldn't fit answers `failed` "The reply would be over 1 MiB, the most a line can carry; ask for
     less (a smaller limit, a later offset, a folder, a window or a lower depth)";
   - a write (`mutates: true`) whose result wouldn't fit answers `{ok, oversized: true, …}` with its scalar fields and
@@ -232,46 +204,29 @@ UI update still happens.
     list as `{count}` and `truncated: true`;
   - a decide request that wouldn't fit isn't sent: Ardia goes on as if nobody answered (its default);
   - an error message is cut to 4 KiB.
-- **The native queue** (`ControlOutput.swift`, `ControlConnection.swift`) holds three kinds of line per connection:
-  - replies, and decide messages (requests and cancels, any line starting `{"decide":`): never dropped;
-  - events: evicted oldest first when a reader falls behind (past 4 MiB or 1,000 waiting events, or to make room for a
-    reply or decide message). The next event written starts with `"dropped": <n>`. If adding the marker would push
-    that event over 1 MiB, it goes out unmarked and the count moves to the next event.
-  - Everything waiting shares 34 MiB (32 pending requests of 1 MiB each, and room), less 64 bytes kept for the marker,
-    which no reply uses.
-  - The queue checks the line limit again: an event over 1 MiB is dropped and counted, and a reply over it is replaced
-    with a `failed` error for the same id.
-  - A connection is closed only when its own unread replies and decide messages fill the 34 MiB, it sends more than 32
-    requests without reading, a request line passes 1 MiB or stalls for 30 s, or control is turned off. Ardia doesn't
-    close it in the middle of a line by choice: it drops what was queued after that line (the replies are reported
-    unwritten), stops reading, finishes the line within 5 s and then closes. A peer that reads nothing for those 5 s
-    can see a cut line before the end of the stream; every shipped command reads an end of stream in the middle of a
-    line as a dropped connection whose outcome is unknown, which is what it is. A write error closes at once.
-  - A peer that closes only its writing side (it sent its requests and waits) gets only its replies: Ardia stops
-    reading, drops the events and decide messages still queued (finishing a line only if at least one byte of it was written:
-    a head that met a full socket with nothing written is dropped too), sends no new ones,
-    and writes the replies queued and those still being worked out until all are written or 5 s pass, then closes.
-  - A retiring connection keeps its descriptor and the one line it's finishing (at most 1 MiB) for up to 5 s but
-    no longer counts against the 16 connections the socket admits, so at most 16 retire at once: a 17th closes the
-    oldest retiring one at once, which can cut that client's line even during normal serving (a peer retired for
-    passing the request or queue limits while others are retiring). At worst the socket holds 16 live connections with 34 MiB of queued output each and 16 retiring ones with 1 MiB
-    each, about 560 MiB. That counts queued bytes; the line being written also holds up to 64 KiB of what already went
-    out (the queue releases the written prefix every 64 KiB), about 2 MiB more across all 32. An event counts as started, and leaves the 1,000-event count, only once a byte of it is written, and until then
-    it is evictable like any other: events behind a full socket drop oldest first, blocked head included (a
-    `dropped` count it already carried goes back to the next marker). Retiring connections already keep only their current line, so there's
-    no cheap cut left there; lowering the live 34 MiB would cut the 32
-    pending 1 MiB replies a client may have, which is a protocol change.
-  - `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened.
-  - Linux has its own queue in `engine/ardiacore-linux` and doesn't have these rules yet; that's an engine change.
+- **What waits for a program** (`control_events/outbox.rs`, the same on macOS, Linux and Windows). Each connection has
+  one queue for its events and decide messages (requests and cancels, any line starting `{"decide":`):
+  - It holds at most 32 MiB and 4,096 events, plus the one line being written. Past that the oldest events are dropped,
+    and the next event written starts with `"dropped": <n>`. If adding the marker would push that event over 1 MiB, it
+    goes out unmarked and the count moves to the next event.
+  - A queued decide message is never dropped. A decide request that doesn't fit even without the events isn't sent:
+    Ardia goes on as if nobody answered.
+  - Replies don't use this queue. The thread that worked one out writes it: at most 32 at once on macOS and Linux, one
+    on Windows.
+  - Each connection has its own writer, so one program that doesn't read never holds up another or the app.
+- **A program that stops reading stays connected**, for as long as it likes: paused in a debugger, stopped with Ctrl-Z or
+  just busy. When it reads again it gets the newest events that were kept and the number of those that weren't.
+- `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened, and `cli_events_dropped`
+  the events a full queue dropped.
 - **Telemetry.** Each call counts once in its method family (`cli_socket_calls_<family>`) and once in
   `cli_socket_call_failures` when it answers an error: counts only, never which method's params
-  (`state/telemetry/cliCounts.ts`).
+  (`note_socket_call` in `ipc_wire.rs`).
 - **Protocol.** Adding methods doesn't change the protocol: an older command never calls them, a newer command finds
   them in `methods` and gets `unknown_method` from an older Ardia. The protocol stays 4.
 
 ## Inventory
 
-`useBrowser` is the workspace store (`state/browser/store.ts`), saved in `session.json`. ✅ means the socket reads and
+The workspace store (`crates/state/src/store.rs`) is saved in `session.json`. ✅ means the socket reads and
 changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not exposed.
 
 | Area | What it holds | Where it persists | Socket |
@@ -293,8 +248,8 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | Search engines | default, custom engines, extension engines | `settings` | ✅ `search.*` |
 | Site settings and permissions | per-origin content settings (camera, location, notifications, popups, JavaScript, sound, …), zoom per host, preload | Chrome prefs per profile | ✅ `sites.*` |
 | Extensions | installed, enabled, pinned, toolbar order, options | Chrome's extension prefs, `sync-extensions.json` | ✅ `extensions.list`, `extensions.install` (the user confirms), `extensions.configure`, `extensions.setEnabled`, `extensions.setPinned`, `extensions.reload`, `extensions.uninstall` |
-| Plugins | installed, enabled, consent, tools | `plugins.json`, `Plugins/` | ✅ `plugins`, `plugins.*` (`state/plugins/socketMethods.ts`) |
-| Media sessions | now playing per tab, PiP, shares | memory (`state/media/media.ts`) | ✅ `media.list`, `media.control` |
+| Plugins | installed, enabled, consent, tools | `plugins.json`, `Plugins/` | not on the socket yet; `run` runs a plugin's own commands |
+| Media sessions | now playing per tab, PiP, shares | memory (`media.rs`) | ✅ `media.list`, `media.control` |
 | Sync | folder, devices, synced types and profiles, remote tabs | `sync.json`, sealed `sync-*.nns` | ✅ `sync.status`, `sync.now`, `sync.setType`, `sync.setProfile`, `sync.setOpenTabs`, `sync.addRemoteProfile`, `sync.removeRemoteProfile`, `sync.devices`, `sync.sendTab`; ⛔ turning sync on or off, the recovery phrase |
 | Saved passwords | origin, username, password | Chrome's Login Data (keychain-sealed) | 🔍 `passwords.list` (no passwords); ⛔ reveal, see Secrets |
 | Autofill | addresses, cards | Chrome's Web Data | 🔍 `autofill.list` (no card numbers); ⛔ card numbers |
@@ -309,8 +264,8 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | Reader | text size, font | `settings` (`readerTextSize`, `readerFont`) | ✅ `settings.set` |
 | Air traffic (link routing rules) | rules per source app, Everything Else | `air-traffic.json` | ✅ `airTraffic.*` |
 | Hooks, config, approvals | hook rules, config.json, approvals | `hooks.json`, `config.json`, `automation-approvals.json` | files the user edits; ⛔ approvals |
-| Prompts on screen | permission, save password, save address or card prompts per tab | memory (`state/tabs/pageState.ts`) | ✅ `permissions.*`, `passwords.prompts`/`respond`, `autofill.prompts`/`respond` |
-| Native menus | page context menus a hidden Ardia captures, the menu bar's static catalog | `OpenSurfaces.swift`, `MenuCatalog` | ✅ `menus.open`, `menus.bar`, `menus.runBar`; menus on screen (`<select>` popups, live context menus, Ardia's menus, WebKit's) aren't socket-visible; 🗺️ the color popup, payment and WebAuthn sheets; ⛔ macOS's own sheets |
+| Prompts on screen | permission, save password, save address or card prompts per tab | memory (`prompts.rs`) | ✅ `permissions.*`, `passwords.prompts`/`respond`, `autofill.prompts`/`respond` |
+| Native menus | the menu bar | `control_ops/menus.rs`, `control_ops/menus/macos.rs` | ✅ `menus.bar`, `menus.runBar`; `menus.open` is always empty; menus on screen (`<select>` popups, live context menus, Ardia's menus, WebKit's) aren't socket-visible; 🗺️ the color popup, payment and WebAuthn sheets; ⛔ macOS's own sheets |
 | Telemetry, reports, onboarding, release notes | the app's own bookkeeping | their documents | ⛔ not profile data |
 
 ## Methods
@@ -322,7 +277,7 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | Method | Mutates | What it does |
 | --- | --- | --- |
 | `hello` | no | Protocol handshake: `{ app, version, protocol, minClientProtocol }` |
-| `caller` | no | Notes the caller the command named in `hello` |
+| `caller` | no | Shows or updates this connection's caller (`name`, `agent`, `app`, `title`) in the control pill |
 | `methods` | no | This catalogue |
 | `commands` | no | The command catalogue `run` takes |
 | `windows` | no | Windows and their tabs, with each tab's DevTools target |
@@ -332,13 +287,14 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | `run` | yes | Runs a menu command in a window or on a tab |
 | `offscreen` | yes | Moves a tab the command opened off-screen |
 | `subscribe` | yes | Events and decide hooks this connection serves: `{events, fullUrls?, idle?, hooks?}` |
+| `input` | yes | Test input for a window, only with `ARDIA_TEST_INPUT=1`: `{ queued, window }`. `drag`, `down`, `up`, `click`, `scroll`, `key`, `keydown` and `keyup` read `"native": true`; `move`, `leave`, `pinch` and `text` ignore it. Those native steps, `insert_text`, `mark_text`, `unmark_text` and `focus_view` are macOS only; on Linux and Windows a request with one is `refused` and none of it is sent |
 | `answer` | yes | Answers a decide hook: `{decide, answer?}`; Ardia acts on the answer |
 
 ### Added here
 
 | Area | Read | Write |
 | --- | --- | --- |
-| tabs | `tabs.list {window?, profile?}`, `tabs.get {tab}` | `tabs.navigate {tab, url}`, `tabs.reload`, `tabs.back`, `tabs.forward`, `tabs.duplicate`, `tabs.setPinnedUrl {tab, url?}`, `tabs.returnToPinnedUrl`, `tabs.hold {session, tabs, seconds?}` → `{held, gone, seconds, engineKeeps?}` and `tabs.release {session}`: a session keeps the tabs it drives loaded (Memory Saver's `cliSession` veto, and their profile isn't unloaded) and in the engine it attached to: a held tab that lands on a site routed to the other engine (a WebKit rule, protected video in WebKit) stays where it is, so the command's session isn't detached by the move (#2336; counted as `usage_counts.engine_site_moves_kept_for_cli`), and the site's engine applies again on the first navigation after the hold ends. Hold a tab before navigating it, or its first page can move before the hold lands. On macOS Chromium's own discards keep them too: the app hands the engine each held tab with the wall-clock time its hold ends (`until`, in ms), which the engine turns into its own deadline when the update arrives (so time an update spends queued never lengthens a hold; at most 300 s), on every change and every 10 s while any hold lasts (`engine.setCliHeldTabs {tabs: [{tabId, until}]}`, an empty list when the socket stops), `tabs.hold` answers only once the engine has them and `tabs.release` only once the engine has let them go, with `engineKeeps: true` only when the engine marked every held tab and the hold is still running when the answer goes out (false when it didn't answer within 3 s, refused, found no page for a tab, or the hold had already ended) (only Ardia's own budget keeps the tabs then; macOS only), and the engine's discard veto keeps a tab with kept-by code 103 until that deadline (so a hold the app forgets, for example across a JS reload, still ends) through Memory Saver's timer, urgent and frozen-memory discards and a queued idle-profile unload, while the tab menu's Sleep Tab still puts one to sleep. On Linux and Windows Chromium keeps them only while a debugger is attached. Each call replaces that session's list and lasts at most 300 s on the app's own clock, so the session renews while it works. One session's release never ends another's hold, at most 4 sessions hold at once, a hold nobody renews runs out, and the socket stopping ends them all. `tabs.hold {…, untilDisconnect: true}` ties the hold to the connection that sent it instead of a timer: it needs no renewing (`seconds` answers null), the app renews the engine's 300 s deadline itself every 10 s, and it ends the moment that connection closes, whatever ended the command (a crash or SIGKILL closes the socket too), or at `tabs.release` from that connection; it belongs to the connection as well as the session name, so another connection using the same name keeps its own holds and can neither replace nor release this one, a caller with no connection of its own is refused, and a timed hold still outlives the one-shot connection that sent it. `live: true` (macOS) also keeps the held tabs drawing and laying out in the background, so screenshots, hover and hit tests work without showing them: the engine raises the tab's capturer count with `stay_hidden` false while the hold lasts (`engine.setCliHeldTabs {tabs: [{tabId, until, live}]}`) and drops it when the hold ends, the tab is released, or its own deadline passes. `tabs.consoleDelta {tab, after?, generation?, limit?}` → `{entries, generation, reset, next, last, dropped, withheld, errors, more}` (macOS) reads the console warnings, errors and uncaught exceptions the engine has kept for the tab since it joined a tab strip (the last 200, text cut to 2048 bytes): pass the reply's `next` as `after` and its `generation` as `generation` (a replaced ring or a watermark past its end starts over with `reset: true`), `dropped` counts entries that left the ring unread, `withheld` those from frames Chrome's DevTools policy keeps from inspection, a tab the policy keeps from inspection is refused, and each entry has `seq`, `level`, `exception`, `mainFrame`, `text`, `source`, `line` and `time`. `tabs.diagnostics` and `tabs.input` (macOS, below) read a tab's console and network log and send it trusted input with no debugger attached. `tabs.handoff {tab, reason, doneHint?, seconds?, focus?}` → `{tab, outcome, waitedMs, url, title}` hands the tab to the person for a step only they can do (a CAPTCHA, a passkey, a one-time code, a site's sign-in approval): Ardia shows the tab, raises its window (unless `focus: false`) and puts a card over the page with the reason, the hint, Cancel and Done, and the reply waits for them, from 1 to 600 seconds (default 300): `done`, `cancelled`, `timeout`, or `closed` when the tab or the connection goes. A background instance, a tab outside a browser window, a tab already handed over and a fifth waiting tab are refused; the card goes with the answer, when the tab closes, when the connection ends and when control turns off (see › Handing a tab to the person). `tabs.challenge {tab}` → `{tab, present, provider, kind, state, frame, box, frames, skipped, stale, reason, tookMs}` names a bot challenge on the tab without changing the page (see › Seeing a bot challenge). `tabs.clone {tab?, background?, preserveState?, session?, untilDisconnect?}` → `{tabId, windowId, url, title, background, sourceTabId, preserved, session, untilDisconnect, tab}` forks a tab into an agent-owned background copy with its history, session storage and scroll, and `tabs.closeClone {tab, session?}` closes only such a copy (see › Forking a tab into a background clone). |
+| tabs | `tabs.list {window?, profile?}`, `tabs.get {tab}` | `tabs.focus {tab}` → `{ok, tab, window, focused}` (activates the tab, brings its window to the front, refuses background instances, and fails unless focus is confirmed), `tabs.navigate {tab, url}`, `tabs.reload`, `tabs.back`, `tabs.forward`, `tabs.duplicate`, `tabs.setPinnedUrl {tab, url?}`, `tabs.returnToPinnedUrl`, `tabs.hold {session, tabs, seconds?}` → `{held, gone, seconds, engineKeeps?}` and `tabs.release {session}`: a session keeps the tabs it drives loaded (Memory Saver's `cliSession` veto, and their profile isn't unloaded) and in the engine it attached to: a held tab that lands on a site routed to the other engine (a WebKit rule, protected video in WebKit) stays where it is, so the command's session isn't detached by the move (#2336; counted as `usage_counts.engine_site_moves_kept_for_cli`), and the site's engine applies again on the first navigation after the hold ends. Hold a tab before navigating it, or its first page can move before the hold lands. On macOS Chromium's own discards keep them too: the app hands the engine each held tab with the wall-clock time its hold ends (`until`, in ms), which the engine turns into its own deadline when the update arrives (so time an update spends queued never lengthens a hold; at most 300 s), on every change and every 10 s while any hold lasts (`engine.setCliHeldTabs {tabs: [{tabId, until}]}`, an empty list when the socket stops), `tabs.hold` answers only once the engine has them and `tabs.release` only once the engine has let them go, with `engineKeeps: true` only when the engine marked every held tab and the hold is still running when the answer goes out (false when it didn't answer within 3 s, refused, found no page for a tab, or the hold had already ended) (only Ardia's own budget keeps the tabs then; macOS only), and the engine's discard veto keeps a tab with kept-by code 103 until that deadline (so a hold the app forgets, for example across a JS reload, still ends) through Memory Saver's timer, urgent and frozen-memory discards and a queued idle-profile unload, while the tab menu's Sleep Tab still puts one to sleep. On Linux and Windows Chromium keeps them only while a debugger is attached. Each call replaces that session's list and lasts at most 300 s on the app's own clock, so the session renews while it works. One session's release never ends another's hold, at most 4 sessions hold at once, a hold nobody renews runs out, and the socket stopping ends them all. `tabs.hold {…, untilDisconnect: true}` ties the hold to the connection that sent it instead of a timer: it needs no renewing (`seconds` answers null), the app renews the engine's 300 s deadline itself every 10 s, and it ends the moment that connection closes, whatever ended the command (a crash or SIGKILL closes the socket too), or at `tabs.release` from that connection; it belongs to the connection as well as the session name, so another connection using the same name keeps its own holds and can neither replace nor release this one, a caller with no connection of its own is refused, and a timed hold still outlives the one-shot connection that sent it. `live: true` (macOS) also keeps the held tabs drawing and laying out in the background, so screenshots, hover and hit tests work without showing them: the engine raises the tab's capturer count with `stay_hidden` false while the hold lasts (`engine.setCliHeldTabs {tabs: [{tabId, until, live}]}`) and drops it when the hold ends, the tab is released, or its own deadline passes. `tabs.consoleDelta {tab, after?, generation?, limit?}` → `{entries, generation, reset, next, last, dropped, withheld, errors, more}` (macOS) reads the console warnings, errors and uncaught exceptions the engine has kept for the tab since it joined a tab strip (the last 200, text cut to 2048 bytes): pass the reply's `next` as `after` and its `generation` as `generation` (a replaced ring or a watermark past its end starts over with `reset: true`), `dropped` counts entries that left the ring unread, `withheld` those from frames Chrome's DevTools policy keeps from inspection, a tab the policy keeps from inspection is refused, and each entry has `seq`, `level`, `exception`, `mainFrame`, `text`, `source`, `line` and `time`. `tabs.diagnostics` and `tabs.input` (macOS, below) read a tab's console and network log and send it trusted input with no debugger attached. `tabs.handoff {tab, reason, doneHint?, seconds?, focus?}` → `{tab, outcome, waitedMs, url, title}` hands the tab to the person for a step only they can do (a CAPTCHA, a passkey, a one-time code, a site's sign-in approval): Ardia shows the tab, raises its window (unless `focus: false`) and puts a card over the page with the reason, the hint, Cancel and Done, and the reply waits for them, from 1 to 600 seconds (default 300): `done`, `cancelled`, `timeout`, or `closed` when the tab or the connection goes. A background instance, a tab outside a browser window, a tab already handed over and a fifth waiting tab are refused; the card goes with the answer, when the tab closes, when the connection ends and when control turns off (see › Handing a tab to the person). `tabs.challenge {tab}` → `{tab, present, provider, kind, state, frame, box, frames, skipped, stale, reason, tookMs}` names a bot challenge on the tab without changing the page (see › Seeing a bot challenge). `tabs.clone {tab?, background?, preserveState?, session?, untilDisconnect?}` → `{tabId, windowId, url, title, background, sourceTabId, preserved, session, untilDisconnect, tab}` forks a tab into an agent-owned background copy with its history, session storage and scroll, and `tabs.closeClone {tab, session?}` closes only such a copy (see › Forking a tab into a background clone). |
 | windows | `windows.get {window}`, `windows.geometry {window}` | `windows.create {profile?, url?, layout?, container?, private?}` (`container` is one of the profile's containers by id, or by its name when exactly one has it, case and outer spaces aside; its first tab opens in it, counted as `usage_counts.cli_container_windows_opened`; `private` is above in › Private stays private), `windows.close`, `windows.focus`, `windows.setLayout {window, layout?, tabsShown?}`, `windows.switchProfile`, `windows.merge`, `windows.setFrame {window, frame}`, `windows.setMaximized {window, on}`, `windows.setFullScreen {window, on}` |
 | closed | `closed.list {window?}` | `closed.restore {id, window?}`, `closed.clear {window?}` → `{cleared}`; both act on the window's profile, the last focused main window when `window` is left out, and answer `no_window` when there's none |
 | profiles | `profiles.list`, `profiles.containers {profile?}` → `{profile, containers: [{id, name, color, icon}]}` | `profiles.create`, `profiles.update`, `profiles.setLook`, `profiles.reorder`, `profiles.setDefault`, `profiles.delete {profile}` (Ardia asks the user first) |
@@ -350,29 +306,28 @@ changes it today, 🔍 read only, 🗺️ designed below, ⛔ deliberately not e
 | history | `history.search {profile?, query?, since?, until?, limit?, offset?}` (rows `{id, url, title, visits, lastVisit, clipped?}`) | `history.remove {profile?, ids \| urls}`, `history.clear {profile?, since?}` |
 | downloads | `downloads.list {profile?, state?, limit?, offset?}` (live progress for running downloads, optional `failureReason` such as `accessDenied` or `diskFull` for failed downloads), `downloads.settings {profile?}` | `downloads.pause`, `downloads.resume`, `downloads.cancel`, `downloads.keep`, `downloads.open`, `downloads.reveal`, `downloads.remove`, `downloads.clear`, `downloads.setSettings` |
 | settings | `settings.get {keys?}`, `settings.schema` | `settings.set {values}`, `settings.reset {keys}` |
-| search | `search.engines` (`default` is the engine searches use, an extension's when one controls it, with `controlledBy`) | `search.setDefault {id}` (`refused` while an extension controls it, as Settings disables the picker; so is `settings.set {searchEngine}`), `search.add`, `search.update`, `search.remove` |
-| sites | `sites.origins {profile?}`, `sites.get {origin, profile?}`, `sites.zoomLevels {profile?}`, `sites.adBlocker` → `{enabled, allowedSites}` | `sites.set {origin, type, value}`, `sites.reset {origin}`, `sites.setZoom {host, zoom}`, `sites.clearData {site}`, `sites.allowAds {site}` → `{site, trusted, covers, enabled, allowedSites}` and `sites.blockAds {site}` → `{site, removed, trusted, coveredBy?, enabled, allowedSites}`: the built-in uBlock Origin's trusted sites, the list Site Controls' Block Ads & Trackers switch edits (shared by every profile, from the next load). `allowAds` trusts the site and its subdomains, as the switch does (`covers` says so); the site can't be a public suffix (Chromium's list, private section included) or an IP address, so `co.uk`, `github.io` and `s3.amazonaws.com` are refused, while a name under a top-level domain the list doesn't know, like `wiki.intranet.corp`, counts as one site, as Chromium counts it. `blockAds` takes out exactly that entry (`contentBlocker.removeAllowed`): never a broader entry or one uBlock ships with; it answers `removed`, and `trusted` with `coveredBy` when a broader entry still lets the site through, and is refused naming the broader entry when the site itself isn't listed. An Ardia whose host lacks these calls refuses both with `refused` |
+| search | `search.engines` (the engines of the profile last in use; `default` is the engine its searches use, an extension's when one controls it, with `controlledBy`) | `search.setDefault {id}` (`refused` while an extension controls it in that profile, as Settings disables the picker; so is `settings.set {searchEngine}`; both take only engines that `search.engines` lists), `search.add`, `search.update`, `search.remove` |
+| sites | `sites.origins {profile?}`, `sites.get {origin, profile?}` → `{type: {value, isDefault, autoBlocked?}}` (`value` is the saved setting; `autoBlocked` is true while Chromium refuses an `ask` by itself, after several unanswered or dismissed questions, and `sites.set` to `ask`, `allow` or `default` ends that; `popups`, `sound`, `autoplay`, `javascript`, `images` and `cookies` can't be `ask`, so `sites.set` refuses it), `sites.zoomLevels {profile?}`, `sites.adBlocker` → `{enabled, allowedSites}` | `sites.set {origin, type, value}`, `sites.reset {origin}`, `sites.setZoom {host, zoom}`, `sites.clearData {site}`, `sites.allowAds {site}` → `{site, trusted, covers, enabled, allowedSites}` and `sites.blockAds {site}` → `{site, removed, trusted, coveredBy?, enabled, allowedSites}`: the built-in uBlock Origin's trusted sites, the list Site Controls' Block Ads & Trackers switch edits (shared by every profile, from the next load). `allowAds` trusts the site and its subdomains, as the switch does (`covers` says so); the site can't be a public suffix (Chromium's list, private section included) or an IP address, so `co.uk`, `github.io` and `s3.amazonaws.com` are refused, while a name under a top-level domain the list doesn't know, like `wiki.intranet.corp`, counts as one site, as Chromium counts it. `blockAds` takes out exactly that entry (`contentBlocker.removeAllowed`): never a broader entry or one uBlock ships with; it answers `removed`, and `trusted` with `coveredBy` when a broader entry still lets the site through, and is refused naming the broader entry when the site itself isn't listed. An Ardia whose host lacks these calls refuses both with `refused` |
 | extensions | `extensions.list {profile?}` | `extensions.install {profile?, webStore}` (the user adds it on the store page; `folder` is refused), `extensions.configure {id, siteAccess \| incognito \| userScripts}` (exactly one; `specificSites` is refused), `extensions.setEnabled {id, enabled}`, `extensions.setPinned`, `extensions.reload`, `extensions.uninstall` (Ardia asks the user first) |
 | media | `media.list` | `media.control {tab, action, seconds?}` |
 | sync | `sync.status`, `sync.devices {profile?}` | `sync.now`, `sync.setType {type, on}`, `sync.setProfile {profile, on}`, `sync.setOpenTabs {profile, on}`, `sync.addRemoteProfile {syncId}`, `sync.removeRemoteProfile {syncId}`, `sync.sendTab {tab, device}` |
 | passwords, autofill | `passwords.list {profile?}`, `autofill.list {profile?}` | `passwords.remove {origin, username}` |
 | pins (tile folders) | `pins.folders {window?}` | `pins.createFolder {tabs, name?}`, `pins.renameFolder {folder, name}`, `pins.removeFolder {folder}`, `pins.addToFolder {folder, tabs}`, `pins.removeFromFolder {tabs}` |
 | favicons | `favicons.get {url, profile?}` | none |
-| features | `features.status` → `{platform, updates, adBlocker, syncCopy}`: what Settings shows for the features a packaged build must ship working, read without changing anything from the state and copy Settings renders. `updates` says whether the updater has `started` and whether this platform starts one at launch (`startsOnLaunch`: macOS and Windows; Linux never does yet, so there `buildNotSetUp` is reported without one); it is only peeked at, never made or settled, so the call can't start an updater or a channel switch. `backendStart` is `started`, `failed` or `notTried` (a scratch instance or a build without a feed) once it exists. Once started it has `configured` and `notSetUp` for this instance (a scratch `ARDIA_DATA_DIR` instance is never set up unless `ARDIA_UPDATE_FEED` is set), and `buildConfigured`, `backendAvailable` and `buildNotSetUp` for an ordinary launch of the same build (macOS: `SUFeedURL` and `SUPublicEDKey` in the bundle and a Sparkle framework that loads; Windows: an installed copy; Linux: never yet). `adBlocker` has `loaded`, `ready`, `enabled`, `settingsAvailable` (Settings › Content Blocking's toggles answer, not greyed out), `lists`, `enabledLists`, `failedLists`, `networkFilters`, `cosmeticFilters` and `error`, a fixed code (`unavailable`), never the engine's text. `syncCopy` lists the sentences Settings › Sync builds from its platform words, the Sync row's off-state line for an ordinary launch's default folder among them. `scripts/verify-packaged-features.mjs` reads it on every packaged build | none |
+| features | `features.status` → `{platform, updates, adBlocker, syncCopy}`: what Settings shows for the features a packaged build must ship working, read without changing anything from the state and copy Settings renders. `updates` says whether the updater has `started` and whether this platform starts one at launch (`startsOnLaunch`: macOS and Windows; Linux never does yet, so there `buildNotSetUp` is reported without one); it is only peeked at, never made or settled, so the call can't start an updater or a channel switch. `backendStart` is `started`, `failed` or `notTried` (a scratch instance or a build without a feed) once it exists. Once started it has `configured` and `notSetUp` for this instance (a scratch `ARDIA_DATA_DIR` instance is never set up unless `ARDIA_UPDATE_FEED` is set), and `buildConfigured`, `backendAvailable` and `buildNotSetUp` for an ordinary launch of the same build (macOS: `SUFeedURL` and `SUPublicEDKey` in the bundle and a Sparkle framework that loads; Windows: an installed copy; Linux: never yet). `adBlocker` has `loaded`, `ready`, `enabled`, `settingsAvailable` (Settings › Content Blocking's toggles answer, not greyed out), `lists`, `enabledLists`, `failedLists`, `networkFilters`, `cosmeticFilters` and `error`, a fixed code (`unavailable`), never the engine's text. `syncCopy` lists the sentences Settings › Sync builds from its platform words, the Sync row's off-state line for an ordinary launch's default folder among them. `scripts/dev/verify-packaged-features.mjs` reads it on every packaged build | none |
 | sharedFolders | `sharedFolders.list` | none yet; `share`, `add`, `sync` and `stop` are designed under Next |
 | live | `live.list {profile?}`, `live.items {folder, limit?, offset?}` | `live.create {kind, profile?, sources?, name?}`, `live.update {folder, name?, icon?, color?, collapsed?, sources?, filters?, query?, groupStacks?, showCompleted?}`, `live.remove`, `live.refresh`, `live.hide {folder, items}`, `live.unhide`, `live.markRead {folder, items?}`, `live.setRepoHidden {folder, repo, hidden}`, `live.open {folder, item, window?}` |
 | presets | `presets.describe {code}` | `presets.apply {code, window?}` |
 | airTraffic | `airTraffic.rules`, `airTraffic.test {url, from?}` | `airTraffic.addRule`, `airTraffic.updateRule {id, …}`, `airTraffic.removeRule {id}`, `airTraffic.moveRule {id, index}`, `airTraffic.setFallback {open, profile?, group?}` |
 
-`settings.set` takes the same keys and values `config.json` does (`state/settings/configAllowlist.ts`, checked by
-`checkedSettings`), applied with `updateSettings`, so a value the Settings UI can choose is a value the command can set.
+`settings.set` takes the same keys and values `config.json` does (`config_settings.rs`), so a value the Settings UI can choose is a value the command can set.
 The keys `config.json` can't set stay off `settings.set` and have their own methods where it makes sense:
 `defaultProfileId` is `profiles.setDefault`, `customSearchEngines` is `search.*`. `cliControl` stays refused (the
 command can't switch control itself on or off), and so does `allowJavaScriptFromAppleEvents` (it would let any
 AppleScript run script in every page).
 
 Five keys `config.json` can't take are set here with the checks their Settings rows apply
-(`state/automation/socketSettingRules.ts`), and `settings.schema` reports them writable:
+(`control_ops/settings.rs`), and `settings.schema` reports them writable:
 
 | Key | What the socket checks, as Settings does |
 | --- | --- |
@@ -392,67 +347,36 @@ the extension (`extensions.setEnabled`, `extensions.uninstall`).
 
 ### Tile folders, icons, shared and live folders, presets, Air Traffic
 
-Each area is its own file: `socketPins.ts`, `socketFavicons.ts`, `socketSharedFolders.ts`, `socketLive.ts`,
-`socketPresets.ts`, `socketAirTraffic.ts`, and counts in its own family (`pins`, `favicons`, `shared_folders`, `live`,
-`presets`, `air_traffic`). A method that awaits gets the request's control generation (`SocketCall` in
-`socketCatalog.ts`) and checks it before each change that follows an await, so switching control off stops it there.
+Each area is its own file in `control_ops`: `pins.rs`, `favicons.rs`, `shared_folders.rs`, `live.rs`, `presets.rs` and
+`air_traffic.rs`, and counts in its own family (`pins`, `favicons`, `shared_folders`, `live`, `presets`, `air_traffic`).
 
-- **Tile folders** (`state/pins/tileFolders.ts`, the same transforms the sidebar's drag and Rename/Remove Folder menu
+- **Tile folders** (`crates/state/src/actions/tile_folders.rs`, the same transforms the sidebar's drag and Rename/Remove Folder menu
   apply). A folder lives in one window's Top Apps for the profile the window shows, so `pins.folders` takes a window;
   `pins.createFolder` pins its tabs as tiles, and every tab must be in one main window and its profile. Removing a
   folder, or a tab from it, leaves the tabs pinned as tiles, as the menu does; a folder left with one tab dissolves.
   `createFolder` and `addToFolder` refuse a split's pane (its panes pin together as rows, so the sidebar's folder drop
   leaves them out) and the last tab of a shared sidebar folder, with apply's own checks, before anything changes.
-- **Favicons.** `favicons.get` answers from the app's icon cache (`resolveFavicon`) and otherwise from the profile's
-  icon database (`faviconsFor`), with `{found, mime, data}` (base64). It never fetches from the network, so reading
-  icons can't tell a site the page is open.
-- **Shared folders** (`state/sharedFolders`). `sharedFolders.list` reads the sidebar's folders backed by a folder on
-  disk, with each one's path, file URL (null when the path has none), groups, link count and sync state; nothing over the socket writes to a shared
-  folder yet (see Next). The sidebar's own sync goes through the native layer (`SharedFolderDirectory.swift`), which
-  opens the root once with `O_NOFOLLOW`, checks its device and inode, and does every scan, read, write, rename, mkdir
-  and unlink relative to folder descriptors it holds while descending (`openat`, `fstatat`, `renameatx_np`,
-  `unlinkat`), so a root or subfolder swapped after the check is never followed. Binding is compare-and-set: whichever
-  finishes making a folder second keeps the first one's binding and removes its own.
-  A group bound to a shared folder syncs to disk whenever it changes, so the socket leaves it alone, with one
-  choke point (`socketSharedChokePoint.ts`). Every request for a method the catalogue marks as changing something
-  (`mutates`; every method declares it, and a test fails if one doesn't), `run` and plugin methods included, runs in a
-  socket-origin context. Its first synchronous stretch, and each stretch that resumes after an await and re-checks
-  control through `stillOn` before it changes anything, is checked when the stretch ends, in the next microtask. The check
-  compares the synced projection of every bound group and everything inside it, which is exactly what the
-  shared-folder engine would write: each link's name and URL, their order, and nested groups. If it changed, only the
-  bound groups' trees go back: their groups, member tabs, the splits those tabs are in, and their places and the active
-  tab in their windows. Everything else stays as it is now. The request then answers `refused` ("shared folder groups
-  change only from the sidebar"). A write that isn't the socket's and can land while a check is open goes through a hook that ends the open check
-  first (refusing the request if the socket had already changed the projection), makes the write, then opens the
-  check again on the result: the shared-folder engine's merge (`syncWriteHooks`), and the sidebar's and other UI writes
-  that follow an await, such as a close confirmed in a sheet, a rename typed into a prompt, or a profile picked from a
-  menu, and a finished download's move (`foreignWriteHooks`). So neither is undone or blamed on the socket, and neither
-  absorbs the socket's own change. Commands a person runs (the menu bar, shortcuts, the app menu, the command bar and
-  launch actions) pass no guard to `runCommand`, so their writes after an await go through `foreignWriteHooks` too;
-  only the socket's `run` passes its guard. A stretch of another request starting while a check is open ends that check first, so each check covers one
-  request. A guard called after its request has answered (a live refresh that goes on, the guards handed to
-  `goBackAsking` and `closeWindowAsked`) only checks control and opens no check. Read-only requests open none either.
-  Muting, sleeping, activating, colour, icon and collapsing don't touch the projection, so they still work, and so do
-  closing or parking a window that shows the folder. A socket-reachable action that awaits before it writes the store
-  takes the request's guard and calls it after each await, or, when the write is a person's answer to a sheet, menu,
-  prompt or picker, makes it through `foreignWriteHooks`. `scripts/socketGuardLint.mjs` checks this with the TypeScript
-  compiler. It starts from every function in `state/automation` and `run`'s command table and follows calls, plain
-  wrappers of async helpers, store actions reached through helpers, destructuring or an alias of the store hook, and
-  every nested function: `.then`/`.catch`/`.finally` and timer, microtask and listener callbacks as running later,
-  array callbacks and hook wrappers in place, up to five calls deep. It fails on any store write after an await that
-  isn't preceded by a guard call, and on `foreignWriteHooks.around` or `syncWriteHooks.around` reached in the socket's
-  own stretch, which would close its open check before the socket's write (`socketGuardLint.test.mjs`, which names the
-  one known-safe site and why). `run` answers synchronously, so a guard called after an await inside one of its
-  commands opens no check: `run` `closeTab` and `closeTabGroup` on a shared folder's tree are protected by the
-  up-front refusal below, not by the check. Earlier, more specific refusals remain where they read better or where a rollback
-  can't reach, because the action reaches a page or the engine before any check runs:
-  - `apply`'s per-op check (`workspaceSharedGuard.ts`);
-  - `pins.createFolder` and `pins.addToFolder` for a member;
-  - `tabs.navigate`, `tabs.back`, `tabs.forward` and `run` `back`/`forward` on a member with no pinned home;
-  - `run` `closeTab` and `closeTabGroup` when the tab or its group is in a shared folder's tree;
-  - `profiles.delete` of a profile that has a shared folder;
-  - `airTraffic.addRule`/`updateRule` for a group in a shared folder's tree.
-- **Live folders** (`state/live`). `create` refuses a source that isn't connected (connecting asks for tokens and a
+- **Favicons.** `favicons.get` answers from the profile's icon database (`ac_favicons_get`), with
+  `{found, mime, data}` (base64). It never fetches from the network, so reading icons can't tell a site the page is open.
+- **Shared folders** (`shared_folders.rs`). `sharedFolders.list` reads the sidebar's folders backed by a folder on
+  disk, with each one's path, file URL (null when the path has none), groups, link count and sync state; nothing over
+  the socket writes to a shared folder yet (see Next). A group bound to a shared folder syncs to disk whenever its links
+  change, so the socket leaves those groups alone. Each method that could change one asks first (`shared_group_of`) and
+  answers `refused` ("shared folder groups change only from the sidebar", or a message that says what to do instead):
+  - `apply`: every op that touches the group's tree, and a move, pin, close or regroup that would empty it (`run_op`,
+    `refuse_kept_open` and `guard_emptied` in `control_apply.rs`);
+  - `pins.createFolder` and `pins.addToFolder` for a member (`into_folder_checks` in `control_ops/pins.rs`);
+  - `tabs.navigate`, `tabs.back`, `tabs.forward` and `run` `back`/`forward` on a member with no pinned home
+    (`shared_link_refusal` in `control_tabs.rs`);
+  - `run` `closeTab` and `closeTabGroup` when the tab or its group is in a shared folder's tree (`shared_run_refusal`,
+    counted in `cli_run_shared_folder_refusals`);
+  - `profiles.delete` of a profile that has a shared folder (`control_ops/profiles.rs`);
+  - `airTraffic.addRule`, `updateRule` and `setFallback` for a group in a shared folder's tree
+    (`control_ops/air_traffic.rs`).
+
+  There is no check after the fact: a new method that can change a group's links needs its own refusal here. Deleting
+  the group itself, from anywhere, still asks the person first (`guard_shared_removal` in `shared_folders/actions.rs`).
+- **Live folders** (`control_ops/live.rs`, `live/`). `create` refuses a source that isn't connected (connecting asks for tokens and a
   browser sign-in, so it stays in Settings › Automations); `remove` is Delete Live Folder and closes its tabs, as the
   menu does. Account tokens are never read. `create` checks the name and sources before saving anything, and with no
   `sources` takes the connected ones of its kind, refusing when none is. A refresh asked for while one runs with other
@@ -465,9 +389,9 @@ Each area is its own file: `socketPins.ts`, `socketFavicons.ts`, `socketSharedFo
   `{item, shown, unread, completed}`, each item once (an item still animating out counts as completed), a page at a
   time, building rows only for the page. An item over 256 KiB of JSON is sent as `{id, source, oversized: true}`, so
   one huge item never turns its page into an error; open it with `live.open`.
-- **Presets.** `presets.apply` is Settings › Apply a setup code (`applySetupCode`): the code's settings, and its colour
+- **Presets.** `presets.apply` is Settings › Apply a setup code: the code's settings, and its colour
   and pinned apps on the given or focused main window's profile. `presets.describe` decodes a code without applying it.
-- **Air Traffic Control** (`state/airTraffic/store.ts`). Rules are `{from, when, profile, open, group}`: `from` an app
+- **Air Traffic Control** (`crates/state/src/air_traffic.rs`). Rules are `{from, when, profile, open, group}`: `from` an app
   (`{name, bundleId?}`, any app when null), `when` a condition (`any`, `site` with `host`, `pattern`, `contains` or
   `equals` with `text`) checked as the Settings pane checks it, `profile` null for the profile used last, `group` a key
   from `airTraffic.rules` and only with `open: "tab"`. `moveRule` takes the new index and saves the new order in one
@@ -476,22 +400,19 @@ Each area is its own file: `socketPins.ts`, `socketFavicons.ts`, `socketSharedFo
 
 ### Events
 
-`subscribe` sends tab, window, split, peek, pin, profile and settings events (`eventNames.ts`). Writes here change the
-store, so those events fire for them as for a click. `bookmarks.changed`, `download.changed` and `profile.changed`
-are store watches and `history.removed` listens to the engine's history (`libraryEvents.ts`, started from
-`storeEvents.ts` only while a connection or plugin asks for one of them); their fields are in `spec/automation.md` ›
-Events. No protocol change: an older command never names them.
+`subscribe` sends tab, window, split, peek, pin, profile and settings events (`EVENTS` in `control_events.rs`). Writes
+here change the store, so those events fire for them as for a click. `bookmarks.changed` (`control_events/bookmarks.rs`),
+`download.changed` and `profile.changed` compare the store before and after a change, and only while a connection asks for
+them; their fields are in `spec/automation.md` › Events. `subscribe` accepts `history.removed`, but nothing in the app
+sends it. No protocol change: an older command never names them.
 
-Every URL an event carries, `url` or the `urls` of `history.removed`, is cut to origin and path for a socket
-connection or plugin without `fullUrls` (`eventRedaction.ts`, used by both delivery paths). `history.removed` keeps
-its whole line, escaped JSON, envelope and newline included (measured with `socketWire.ts`'s `frameBytes`), plus
-the room `socketWire.ts` keeps for a `dropped` marker (`DROPPED_MARKER_ROOM`), under 256 KB: `urls` stops at 1000 entries or where the next one would pass that, `count` stays the full number, and
-`truncated: true` says some were left out. The 1 MiB line limit, the output budgets and the `dropped` marker are the
-socket's own (`socketWire.ts`, `ControlOutput.swift`), the same for every event.
+Every URL an event carries is cut to origin and path for a socket connection without `fullUrls` (`redacted` in
+`control_events.rs`). The 1 MiB line limit, the output queue and the `dropped` marker are the socket's own, the same for
+every event (`event_line`, `control_events/outbox.rs`).
 
 ### Sync
 
-The sync methods call the sync engine as Settings does (`crates/ardia-app/src/control_ops/sync.rs`), and each refuses while sync is off, unavailable or
+The sync methods call the sync engine as Settings does (`crates/app/src/control_ops/sync.rs`), and each refuses while sync is off, unavailable or
 locked. The writes (`sync.now`, every `sync.set*`, `sync.addRemoteProfile`, `sync.removeRemoteProfile` and `sync.sendTab`) also refuse while sync is starting (its
 saved state isn't loaded yet) or turning off (Settings still shows it on during the last pass), so an `ok` is never
 dropped afterwards. `sync.now` answers after a pass that started after the call: when a pass is already running it
@@ -528,11 +449,8 @@ that covers the store tab and the already-installed answer.
 Installing an unpacked folder from the socket isn't supported, on any platform. A string `folder` is `refused`
 ("installing an unpacked folder from the socket isn't supported; use Settings › Extensions › Load Unpacked") before the
 path is checked or anything is read; a `folder` that isn't a string (`null`, a number) fails schema validation first
-and is `bad_request`. Settings › Extensions › Load Unpacked loads the chosen folder in place, as on `main`. Its native
-path differs from `main` in exactly two places: the shared manifest reader (`ReadManifest` in
-`ArdiaExtensionPackage.mm`) also reports `incognitoAllowed` (false only for `"incognito": "not_allowed"`), which
-therefore also appears in Load Unpacked's folder inspection, and `listExtensions` in `ArdiaServices.mm` copies it into
-each list row, as `null` when the installed manifest couldn't be read.
+and is `bad_request`. Settings › Extensions › Load Unpacked loads the chosen folder in place. Its manifest reader
+is `inspect_unpacked` in `extension_package.rs`.
 
 *Removed:* earlier revisions of this change installed socket folders from a private hashed copy; that was dropped,
 since Chromium rereads an unpacked extension's folder by path, so only an engine-owned snapshot could make it sound.
@@ -589,12 +507,15 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   `clear` forgot isn't counted. `clear` forgets everything before the reply's `nextSeq`, and `cleared` says whether it took. `dropped` counts only up
   to the returned `nextSeq`, so paged reads never count a gap twice. Memory is fixed per tab: 150
   console warnings and errors, 50 other console messages, 100 failed and 150 other requests, each message cut to 1000
-  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. Only the tab's
+  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. A page's
+  process sends at most 5,000 warnings and errors, and 5,000 other messages, in one second. The rings take at most 10,000
+  of each from the whole tab, which only a page with frames in several processes can reach. The rest of that second is
+  left out, and one warning entry says how many. Only the tab's
   primary page is kept (not a prerender or the back-forward cache), and only frames Chrome's DevTools policy may
   inspect; a tab it may not inspect is `refused`, and a private tab keeps nothing. No headers, cookies or bodies are
   kept. Addresses lose their user name, password, query and fragment in the engine, and the app replaces tokens, keys,
   passwords, JWTs, private keys and secret-looking path segments in messages and addresses with `[redacted]`
-  (`state/automation/tabDiagnostics.ts`). `tabs.consoleDelta` stays as it was for the command that reads it.
+  (`control_ops/redact.rs`). `tabs.consoleDelta` stays as it was for the command that reads it.
 - `tabs.input {tab, action, …}` → `{tab, action, acked, sent?, viewport}` sends `click`, `dblclick`, `move`, `down`, `up`
   (`x`, `y`, `button` left or middle, `clickCount` for `down` and `up` only, `modifiers`; a button pressed with `down`
   stays held once the renderer acknowledged it, so `move` and `wheel` carry it until its `up` or the page changes, and
@@ -629,11 +550,10 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   and a wheel merged with its own end event counts as answered with it; a `move` merged into a later one doesn't); `text` has no event to answer, so it answers
   `acked: false, sent: true` once the text was handed to the page's focused frame. Input goes to the main frame's widget, so a click lands in a cross-site iframe only as far as the main
   frame's own hit test reaches it. Bad params are `bad_request` before the engine is asked
-  (`state/automation/tabInput.ts`), and the engine checks them again.
+  (`checked_input` in `control_ops/tab_engine.rs`), and the engine checks them again.
 - Telemetry: `cli_tab_diagnostics_reads`, `cli_tab_diagnostics_gaps` (reads with `dropped`), `cli_tab_diagnostics_refusals`,
   `cli_tab_input_<action>`, `cli_tab_input_unacked`, `cli_tab_input_refusals` and `cli_tab_tools_engine_missing`; counts
-  only. `packages/ardiacore/scripts/tab-tools-check.mjs <app built with --bundle>` checks both end to end in a hidden
-  instance with no DevTools port.
+  only.
 
 ### Handing a tab to the person
 
@@ -706,7 +626,8 @@ if it didn't exist; a Peek, a tab outside a normal window or Little Ardia, and a
 the reason. When the engine can't copy the page's state (a tab whose page is unloaded, a WebKit page, or Windows until #6646
 wires `duplicateTab` in its host) the call is `refused` and leaves no tab behind; the first two are refused before any
 copy is made unless `preserveState` is false, which opens the same
-address fresh in a background tab and answers `preserved: false`.
+address fresh in a background tab and answers `preserved: false`. A tab still loading its first page has no state to
+copy yet, so its copy opens the same address too and answers `preserved: false`, whatever `preserveState` says.
 
 The copy belongs to the agent: to `session` (default `default`, the `tabs.hold` session form), or with
 `untilDisconnect: true` to that session on this connection, and it closes the moment that connection ends.
@@ -722,7 +643,7 @@ tells an agent that a page is showing a bot challenge, so it hands the tab to th
 clicking into it. It is a read and never solves anything. Ardia opens a full DevTools session on the tab (the one
 `devtools.attach` uses, under an owner of its own for this one call), auto-attaches to its cross-site iframes, reads every
 frame in an isolated world the page's scripts can't see or change, and closes the session before it answers, within
-1.5 s. What it looks for is one table in `crates/ardia-app/src/control_ops/challenge.rs`: widget selectors and frame
+1.5 s. What it looks for is one table in `crates/app/src/control_ops/challenge.rs`: widget selectors and frame
 addresses for reCAPTCHA (`checkbox`, `image`), hCaptcha (`checkbox`, `image`), Cloudflare Turnstile (`turnstile`,
 `checkbox`), Cloudflare's managed interstitial (`cloudflare`, `interstitial`), GeeTest (`slider`) and Arkose
 (`puzzle`), with each provider's answer token. A widget counts when it is inside the viewport and, for an iframe, when
@@ -777,44 +698,48 @@ Ardia itself never reads or answers a challenge. There is no OCR, no bundled mod
 
 ### Window geometry
 
-`windows.geometry`, `windows.setFrame`, `windows.setMaximized` and `windows.setFullScreen` call four public
-functions of the `ArdiaAppWindows` module in `packages/shell` (`WindowGeometry.swift`, typed in
-`packages/shell/src/windows.ts`, wrapped in `platform/windows.ts`): `windowGeometry(id)`, `setWindowFrame(id, frame)`,
-`setWindowZoomed(id, on)` and `setWindowFullScreen(id, on)`, each answering the window's geometry afterwards:
-`{frame, zoomed, fullScreen, pageFullScreen, miniaturized, visible, display}`, plus `refused: "offscreen" |
-"invalid"` when `setWindowFrame` left the window where it was. They are the extension point for anything in the app or
-a plugin (through these socket methods) that moves windows; nothing about them is socket-only. Frames are AppKit's: screen points from the
-bottom-left of the main display, the same as `frame` in `windows`. A frame is kept on the display it overlaps most and at
-least the window's smallest size; a frame that overlaps no display, or isn't finite with a positive size, is refused
-by the native call itself, and the socket also bounds every coordinate to ±100,000 points. Zoom is macOS's (the
-green button with Option, or double-clicking the title bar). `setWindowFullScreen` answers once the transition has
-finished, not when it starts. `FullScreenLifecycle.swift` tracks every window's transitions, whoever starts them (a
-call, the green button, the menu or a keyboard shortcut): `willEnter`/`willExit` opens one and gives it a generation
-number, and the window closing ends it. `didEnter` or `didExit` ends it only when the notification's own direction
-matches the open transition's and the window's real full-screen state (`ArdiaChromeWindowHost.windowIsFullScreen`, the
-style mask, plus the stand-in a background test instance acts out) matches it too; otherwise the notification is stale
-(a late end of an earlier transition) and is ignored and logged. WindowManager's cached full-screen flag takes the same
-decision (`acceptsEnd`), so a stale notification can't set it either. Chromium's failure callbacks don't end one (its exit-failure callback arrives before `didExit`). A
-transition with no ending notification is checked against the same real state from 6 s on, once a second: it ends
-when two checks agree, whichever side that is, and after 30 s it ends regardless and is logged. Either way the
-window's cached full-screen flag is set to that real state (and the store told), so geometry and later calls see
-it. While a transition is open, a call answers `transition: "busy"` (the
-socket's `refused`). A call is settled only by a transition whose generation is newer than the last one when it
-toggled, so a late notification can't answer a newer call. After 6 s a call answers `transition: "timeout"` (the
-socket's `failed`, "Timed out…"), and the window stays busy until that transition ends. The socket runs one full-screen change at a time per window, checks the final geometry
-against the request, waits for the store to follow (`failed` if it doesn't within 4 s), and answers `refused` while a
-page is full screen in the window, `failed` if the window didn't get there. None of the three acts while a page is full screen in the window. The store's `frame` and `fullScreen` follow through the
-window events they already listen to. `PLATFORM_FEATURES.windowGeometry` is on for macOS only: Linux needs the same
-four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and Windows in the WebUI host
-(`scripts/windows/engine/src/ardia/win/webui`); until then the methods are `refused` there.
+`windows.geometry` answers `{frame, zoomed, fullScreen, pageFullScreen, miniaturized, visible, display}` (`geometry_json`
+in `control_ops/windows.rs`), and `windows.setFrame`, `windows.setMaximized` and `windows.setFullScreen` answer the
+window's row with the same fields under `geometry`. They go through `host_window`, the app's one way to move a window on
+every system. Frames are in screen points from the bottom-left of the main display, the same as `frame` in `windows`. A
+frame is kept on a display and at least the window's smallest size; one that overlaps no display, or isn't finite with a
+positive size, is `refused`, and every coordinate is within ±100,000 points. Zoom is macOS's (the green button with
+Option, or double-clicking the title bar) and maximizing elsewhere. Where the desktop doesn't let a program place or
+zoom a window (Wayland, tiling window managers), the call is `refused` and says so. `setFrame` and `setMaximized` are
+`refused` while the window is full screen.
+
+`windows.setFullScreen` answers once the window got there, not when the change starts: it runs the menu's own command
+(`std:toggleFullScreen:`) if the window isn't already there, then watches the window's real state. It is `refused` for a
+hidden or minimized window, while a page is full screen in the window, and while an earlier `windows.setFullScreen` for
+that window is still running (one at a time per window). It is `failed` ("Timed out…") after 6 s without the change, and
+`failed` when the store's own row doesn't follow within 4 s.
 
 ### Window health
 
 `debug.windows` (read-only, no params) answers `{windows: [...]}` with one row per open window, private ones included:
 `category` (`main`, `little`, `private`, `settings`, `onboarding`, `import`, `intro`, `inspector`), `platform_key`, `platform_main`, `gpui_active`, `ardia_focused`,
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
-`last_frame_age_ms` and `queued_keys`. A row never carries a window id, tab, URL, title or profile, so a private window is
-only the category `private`. Plugins can't call it, whatever their grants: a row of a private window would reach a plugin without the Private Windows grant. Rows come from `ardia_profile::expect`'s health table, which the shell refreshes at most
+`last_frame_age_ms`, `queued_keys`, `stall_recoveries`, `stalled_with` and `renderer`. `stall_recoveries` counts how often
+the window restarted its frame source because it owed the screen a frame (dirty, or a drawn frame never presented) for
+several refreshes (at least 250 ms) since its last present while input kept arriving: GPUI checks after each input it
+dispatches (platform keys and mouse, keys forwarded from native views, input-method text), so an idle window adds no
+timer or wakeup. A restart counts only when it arms a frame source; a stall it doesn't end is restarted again at most
+every 2 s. A refused restart is retried after 250 ms, then 500 ms, 1 s and 2 s while it keeps being refused, and a present starts that wait over at 250 ms. Never while hidden or occluded (macOS draws
+the owed frame directly where a `CAMetalDisplayLink` drives the window, because a new link can stay as silent as the old
+one, and attaches a link again when more frames are due; with `ARDIA_GPUI_DIRECT_PRESENT=0` or a `CVDisplayLink` it only
+restarts the link; other platforms don't restart and report 0). Where the owed frame is drawn directly, the third restart in a row also gives the window a new Metal layer; in a row means at most 10 s after the one before, with fewer than 30 frames from the link in between. `stalled_with` is one number whose bits are the presentation flags set at the last restart, in fixed order: 1 `display_link_attached`, 2 `display_link_paused`, 4 `frame_demand_pending`, 8 `gesture_mode`, 16 `pending_material_motion`, 32 `presents_with_transaction`, 64 `uses_chrome_surfaces`, 128 `chrome_surfaces_bound`, 256 `observing_commit`, 512 `deferred_presents_pending`; 0 when it never restarted. A number, not a list of names, so telemetry's string limit can't cut it. Both ride on
+`app_stuck` too. On the Mac `renderer` says which presentation path the window's
+Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
+`cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap
+films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode`, `pending_material_motion`,
+`presents_with_transaction` (whether the layer presents with the Core Animation transaction, which a chrome transaction or
+bound chrome surfaces also turn on), `uses_chrome_surfaces`, `chrome_surfaces_bound`,
+`observing_commit` (a deferred present waits for the next Core Animation commit), `unpresented_frames`,
+`unavailable_drawables`, `deferred_presents_pending`, `deferred_presents_presented`, `deferred_presents_superseded`,
+`link_frames_deferred` (display link frames dropped because glass layers moved), `composited_frames`, `composited_live`
+and `composited_placed`; elsewhere it is `null`. Only flags, counts and that fixed name, and it stays off `app_stuck`.
+A row never carries a window id, tab, URL, title or profile, so a private window is
+only the category `private`. Plugins can't call it, whatever their grants: a row of a private window would reach a plugin without the Private Windows grant. Rows come from `profile::expect`'s health table, which the shell refreshes at most
 every 250 ms while it pumps, on every activation change and just before an expectation's deadline; the platform fields
 come from GPUI's `Window::presentation_health` (key, main, on screen, display link, parked drawables, pending presents on
 the Mac; GPUI's active and visibility state elsewhere). The same fields ride on the `app_stuck` event.
@@ -841,9 +766,7 @@ the plugin's CLI child on an inherited file descriptor (never an environment var
 looks it up, marks the connection `plugin`, and drops the credential when the activity ends or the connection closes.
 A connection without one is the owner's. A plugin connection may call `hello`, `methods` and the mediated browse verbs
 as they land, and nothing else: no `apply`, `run`, `subscribe`, `answer`, `plugins.*`, and none of the store methods
-above. The dispatcher already has its single check point for this: `controlSocket.ts` asks `connectionAccess` for each
-request and `accessProblem` (`socketCatalog.ts`) refuses everything outside `PLUGIN_SESSION_METHODS` for a plugin
-connection, before params are even checked. Until the credential exists every connection is `owner`.
+above. Until the credential exists every connection is `owner`.
 
 ## The DevTools token
 
@@ -870,29 +793,23 @@ generation it was given and asks again when a connection is refused.
   opened with it. A granted connection never falls back to `ArdiaControl.json`. The file still holds the server token
   until #3928 moves it off disk, so a program that reads the file isn't held by this.
 - **Control off** answers `failed` "Control is off.", when the request arrives and again when the read comes back.
-  Turning it off first cuts native off, synchronously and before the rest of the stop (`ArdiaAutomation.cutOff`): from
-  then on native writes no line that hasn't started, hands out no token and admits no connection, until the socket
-  starts again.
-  Like every request, this one is abandoned when its peer stops writing (› A request lives only while its connection
-  and consent do): on the old app, keep the write side open until the reply arrives (the GPUI app still waits the method's
-  full time for it after the write side closes, and gives up at once on a peer that closed its end). It then answers `failed` "The connection closed
-  before the token was ready." if anything is still written.
+  Turning it off hangs up every program's connection and revokes the tokens those connections were given
+  (`retire_control_programs` in `control_doorbell/coordinator.rs`). If the client leaves first, it's `failed` too and
+  the grant is revoked.
 - **Where it comes from.** The engine call `ac_cli_devtools_endpoint` when the engine has it (it answers
-  `{port, generation, token}` through `ArdiaEngineBridge.callForSecretReply`, whose bytes are wiped after parsing);
-  the engine's shared status (`ac_cli_control`, which also feeds `cliControl` events and JS state) is never trusted to
-  carry the token. Until the engine has that call, `ArdiaControl.json`, read by the app only if it is a regular file
-  of the user's with no group or other bits and no access list letting anyone else in, not a link, at most 64 KiB, and
-  its `port`, `generation` and `pid` match the running server (`ControlPeerCore/DevtoolsEndpoint.swift`). A server
+  `{port, generation, token}` through `call_service_secret`; `ipc/devtools.rs`);
+  the engine's shared status (`ac_cli_control`) is never trusted to carry the token. Until the engine has that call, `ArdiaControl.json`, read by the app only if it is a regular file
+  of the user's with no group or other bits, not a link, at most 64 KiB, and its `port`, `generation` and `pid` match
+  the running server (`endpoint_from_status` in `control_methods.rs`; Windows has no such fallback). A server
   that stops just after the read leaves a token that opens nothing; the next connection fails and the client asks
   again.
 - **Errors.** `failed` when the token connection isn't running, the token can't be read, or the server restarted
-  while Ardia read it (ask again). Where the socket has no doorbell (Linux and Windows today) the method isn't listed
-  and answers `unknown_method`, as an Ardia older than it does. A command that reads the token from here should fall
+  while Ardia read it (ask again). On Windows it is also `failed` when the engine can't take a token back
+  (`ipc/platform/windows.rs`). An Ardia older than the method answers `unknown_method`. A command that reads the token from here should fall
   back to the file only on an `unknown_method` reply carrying its own request's `id`; a `refused` line with `id: null`
   is the doorbell turning the program away, and the file isn't a way around that.
-- **Containment.** In JS the token is a `Secret` of kind `devtoolsToken` from the moment it crosses from native
-  (`platform/automation.ts`), revealed only on that one reply line (`socketDevtools.ts`); JSON, text, telemetry,
-  logs and every other reply or event drop it (`secretContainment.test.mjs`).
+- **Containment.** The token goes from the engine's secret reply into that one reply line. Telemetry counts only the
+  outcome (`note_devtools_endpoint` in `engine_cli_counts.rs`).
 - **Rollout.** The command doesn't ask for it yet: it reads `ArdiaControl.json`. Next, the command asks here and falls
   back to the file as above; then the engine stops writing the token into the file.
 - **Private stays private on the token connection too** (#5813). A target in a private profile, a WebUI page, a
@@ -918,7 +835,7 @@ generation it was given and asks again when a connection is refused.
 
 **Chosen:** the socket lists saved logins (origin and username) and autofill entries (addresses, and cards by name,
 network, last four and expiry), and removes a saved login, behind the same consent as every other method. It never returns a password, a full card number or a cookie value. When the profile's password manager is a plugin
-(Settings › Profiles › Passwords, `currentManagerPlugin` in `state/site/passwordManager.ts`, following profiles that
+(Settings › Profiles › Passwords, `manager_title` in `control_ops/secrets.rs`, following profiles that
 share data and private windows' own profile), `passwords.list` and `passwords.remove` answer `password_manager_plugin`
 "This profile's passwords are kept by <plugin>; Ardia's own password store isn't used.": Ardia's store is empty or
 stale then, so an empty list would mislead. `cli_socket_password_manager_refusals` counts those refusals (never which
@@ -941,16 +858,12 @@ Some of what a person answers in Ardia isn't a page and isn't in a store: a perm
 16 and 17), so the socket does, through the same decision path the native UI uses. Every method here is in `methods`
 with its schema, refuses plugin sessions at the dispatcher check point, stops writing when control is turned off, and
 counts in `cli_socket_calls_permissions`, `cli_socket_calls_menus` or `cli_socket_calls_secrets`.
-They need native API 86 on macOS (`NATIVE_API_VERSION` and `AppModule`'s `apiVersion`): the static menu catalog,
-`performMenuBarItem(ref, windowId)`, the captured page menus and the autofill answer the native layer confirms. #2841
-took 83, #2811 takes 84 and #2816 takes 85, merging in that order before this one.
+They are in `control_ops/prompts.rs` and `control_ops/menus.rs`.
 
-Until the engine items listed under "Needs engine code" land, the socket **lists** prompts and captured page menus but
-**doesn't answer** permission or password prompts or **pick** from a captured menu: those methods answer `refused`
-with a message naming the engine work. Only captured background menus are listed; a menu on screen (a `<select>`
-popup, a live context menu, Ardia's or WebKit's) isn't socket-visible at all. The menu bar is reached through its
-static catalog and is refused while any private window is open. Autofill prompts and the menu bar otherwise are
-answered as described below.
+Until the engine items listed under "Needs engine code" land, the socket **lists** permission and password prompts but
+**doesn't answer** them: those methods answer `refused` with a message naming the engine work. No menu on screen is
+socket-visible. The menu bar is reached through its static catalog and is refused while any private window is open.
+Autofill prompts are answered as described below.
 
 | Method | Mutates | What it does, and the path it takes |
 | --- | --- | --- |
@@ -960,19 +873,19 @@ answered as described below.
 | `passwords.respond {tab, id, decision, usernameId?}` | yes | **Refused for now**, with a message naming the engine work: the engine names no offer and doesn't say whether an answer took, and an app-side number can outlive its offer (Chromium's manual-save fallback replaces the form without a new bubble, and a queued Save can follow a Dismiss). Needs an offer id and a resolve result (`ac_password_prompt.mm`, below). `no_window` when the tab shows no prompt or another one. The prompt on screen answers as before, and the refusal and the method's description say so: the person answers it, or, when they ask an agent to, `ardia computer` clicks it on a Mac (after `ardia computer setup`) |
 | `autofill.prompts` | no | Save address, update address and save card prompts: the engine's `id`, origin, `kind`, `fields` (for an update: which of name, address, email, phone, other change) and a `description` Ardia writes from those. Never the engine's text (an update's summary holds the name and street), the address lines or the card |
 | `autofill.respond {tab, id, decision}` | yes | `accept`, `decline`, `dismiss`. `no_window` when the tab now shows another prompt or its page is gone; `failed` when the engine's prompt id no longer matches or it stays open after the answer |
-| `menus.open` | no | **Captured page menus only**: a page's context menu that a hidden Ardia captured as data (`kind: "page"`, `captured: true`), with the tab and window it came from, recorded when it was captured, and its items (`path`, `title`, `enabled`, `checked`, `separator`, `submenu`). It is listed only when that window and tab are ones the ardia command may use. Nothing else is socket-visible: a menu on screen (a page's context menu, a `<select>` popup, Ardia's own menus, a WebKit context menu, a tracking menu bar, any menu whose items target a class the app doesn't know) has no proven source, so it gets no id, no entry and no event. The menu bar is reached only through the static catalog in `menus.bar` |
-| `menus.choose {menu, path, ref?}` | yes | **Hidden from `methods`** (its spec is `hidden`); the handler stays for older clients, with its schema and consent checks. A captured page menu answers `refused` until the engine runs a captured item for its own frame. Any other id, whether it names a menu on screen or nothing at all, answers exactly as an unknown id: `no_window`, "There's no open menu with that id", by the same path. To run a menu bar item, use `menus.runBar` with a row from `menus.bar` |
-| `menus.dismiss {menu}` | yes | Drops a captured page menu from the list and sends clients nothing (nothing on screen closed). Any other id answers exactly as an unknown id does |
-| `menus.bar` | no | A **static catalog** of the menu bar, generated from its definition, never from the live `NSMenu`: `MainMenu.build()` hands its freshly built tree to `MenuCatalog.capture` before anything state-driven fills it, and before it assigns `NSApp.windowsMenu` (AppKit copies the open windows' rows into a new Window menu at that moment, so a rebuild with a private window open would otherwise capture its title); the capture also drops any row whose target or represented object is a window. The catalog is kept from then on. Each row has its path in that definition, `ref`, the static title it was built with, its default shortcut (`key`), and its `command` and `arg` when `run` takes it or its AppKit `action`; no enabled, checked or hidden state and no page-derived titles. Menus built from open windows, profiles, pages or history (Services, Share, Move to Profile, Move to Window, Add Bookmark to Folder, Profiles, New Little Ardia Window in Profile, History, Extensions) are one row each with `dynamic: true` and no items; Bookmarks and Window list their static items followed by one `dynamic` row for their saved bookmarks and open windows. So the catalog is the same bytes whatever is focused, open or private. Still refused while any private window is open |
-| `menus.runBar {path, ref, window?}` | yes | Runs a row of `menus.bar`, found by its `ref` (its `path` must match). A `dynamic` row, a submenu or a separator doesn't run. An Ardia command goes straight to `runMethod`, exactly as `run`: it first refuses everything in a background Ardia (#2811), then applies the command policy (`needsPerson` and the rest) before it resolves the named window, and then runs against that window's store state, with no menu validation (`validateMenuItem` and the cached menu state never decide), so the automation policy applies (`automationCommands.ts`: no Quit, no engine switch, no Allow JavaScript from Apple Events, no command that needs the person, the settings `config.json` can't set). **In a background Ardia `menus.runBar` runs nothing**: `run` refuses every command there (#2811), and every native item is refused too. Any other item is a native one, dispatched with no validation step to an explicit target the catalog recorded: the named window itself when it is the key window, or, for Minimize All and Arrange in Front, the app or the item's own `MenuTarget` handler; the target's own handler decides. With no key window every native item is refused; an item that only works along the responder chain (Undo, Copy, Paste, Select All, spelling and substitutions, Keep Window on Top) is refused, and so is everything off the `MenuBarAction` allowlist (Quit, Hide, Close Window, Check for Updates, system input, Check Document Now, Show Substitutions…). Everything is refused while any private window is open, checked in JS right before `run` with no await in between and natively in the turn that dispatches |
+| `menus.open` | no | Always `[]`: no menu on screen (a page's context menu, a `<select>` popup, Ardia's own menus) says which tab and window it belongs to, so none is listed. The menu bar is reached through `menus.bar` |
+| `menus.choose {menu, path, ref?}` | yes | **Hidden from `methods`** (`UNLISTED` in `control_ops/menus.rs`); kept for older clients. Every id answers `no_window`, "There's no open menu with that id". To run a menu bar item, use `menus.runBar` with a row from `menus.bar` |
+| `menus.dismiss {menu}` | yes | Every id answers `no_window`, as `menus.choose` does |
+| `menus.bar` | no | A **static catalog** of the Mac menu bar, built from the menus' definition (`menu_bar_rows` in `control_ops/menus/macos.rs`), never from the live `NSMenu`. Each row has its path in that definition, `ref`, its title, its shortcut (`key`), and its `command` and `arg` when `run` takes it or its AppKit `action`; no enabled or checked state and no page titles. A menu that holds only open windows, profiles, closed tabs or extensions, and Services, is one row with `dynamic: true` and no items; a menu with some of those lists its static items followed by one `dynamic` row. `refused` while any private window is open, and on Linux and Windows, which have no menu bar to read |
+| `menus.runBar {path, ref, window?}` | yes | Runs a row of `menus.bar`, found by its `ref` (its `path` must match). A `dynamic` row, a submenu or a separator doesn't run. An Ardia command goes to `run` (`control_run`) with all its refusals: a background Ardia, a command that needs the person or changes the engine, a setting `config.json` can't set. Any other item is a window item (Minimize, Zoom, Enter Full Screen, Minimize All, Arrange in Front, Keep Window on Top: `WINDOW_ACTIONS` in `control_ops/menus.rs`) and runs only in a visible Ardia and only when the named window, or the last focused one, is the key window. An item that only works along the responder chain (Undo, Copy, Paste, Select All, spelling and substitutions) is refused, and so is everything else (Quit, Hide, Close Window, Check for Updates). Everything is refused while any private window is open |
 
 **Events:** `permission.prompted` (`{id, windowId, tabId, origin, permissions, queued}`), `password.prompted`
 (`{id, windowId, tabId, origin, state, username, usernames, usernameCount}`, the same capped list; named only, not in `"*"`), `menu.opened` (`{id, kind, windowId, tabId, items}`, `items` being a count), `challenge.shown` and `challenge.cleared` (`{windowId, tabId, profile, url, title, provider, kind, state}`, named only, not in `"*"`, see › Seeing a bot challenge). There is no close event: a captured menu never shows on screen, and its drop sends nothing. None of
 them reach plugins.
 
 **Commands that need the person.** `run` never starts a command that opens a picker, dialog, wizard or sheet only the
-person can finish: they are `needsPerson` in `automationCommands.ts`, so `commands` leaves them out and `planRun`
-refuses them before any window is resolved (never `no_window`), with "<command> needs the person to finish it", in
+person can finish: they are `NeedsPerson` in `AUTOMATION` (`control_methods.rs`), so `commands` leaves them out and
+`plan_run` refuses them before any window is resolved (never `no_window`), with "<command> needs the person to finish it", in
 every instance. They are `openFile`, `exportBookmarks`, `savePage`, `print`, `printWithSystemDialog`, `newProfile`,
 `clearBrowsingData` (its dialog), `importBrowserData` (the import wizard), `cast` (the device picker), `pinExtensions`
 (its dialog), `autofill` (the suggestions picker), `share` (the share picker or a compose sheet), `emailPageLocation`
@@ -985,36 +898,29 @@ Downloads, History, Bookmarks, Task Manager and Extensions windows, the Web Stor
 `bookmarkPage` (it saves at once), copying, find, zoom,
 navigation, tab, group, split, sidebar, DevTools and profile-switching commands.
 
+**Commands this system can't run.** A command that can't work on this operating system, or in this build, is left out of
+`commands`, and `run` answers `refused` with the reason, such as "std:hideOtherApplications: can't run here: Hiding apps
+works only on macOS." The list is `Availability::of` in `crates/state/src/commands/availability.rs`; the command bar,
+menus, Settings › Shortcuts and default keys read the same list. Command names stay the same on every system.
+
 **Opening a file the socket names is allowed.** `apply`'s `open` op, `windows.create` and `tabs.navigate` load `file:`
-URLs (`file:///…` and `file://localhost/…` both pass `openableUrl`; there is no `tabs.open`). That is full control by
+URLs (`file:///…` and `file://localhost/…` both pass `openable_url` in `control_ops.rs`; there is no `tabs.open`). That is full control by
 design: it loads a file the caller named, in a tab, and opens no picker. `downloads.open`, which hands a download to an
-external app, lives in `socketDownloads.ts` (#2811).
+external app, is in `control_ops/downloads.rs` (#2811).
 
 **What `run` already covered.** `run` and the `commands` catalogue cover every Ardia command in the menu bar; what was
 missing was the menu as data (which items exist, under which menus, with which shortcuts) and the menu items that
 aren't Ardia commands (Window). `menus.bar` and `menus.runBar` add only those, from the static catalog.
 
-**How it works.** `OpenSurfaces.swift` (in `packages/shell`) keeps only what a hidden Ardia captures: the engine hands a
-page's context menu to the app (`-tab:runContextMenu:`), and the app records it with the tab and window it came from.
-It doesn't watch AppKit menu tracking at all, so a menu on screen, whoever shows it (Chromium's `MenuControllerCocoa`
-or `WebMenuRunner`, WebKit's `WKMenuTarget`, Ardia's own menus, the menu bar), never gets an id or an event: none of
-them says which tab and window it belongs to, and a guess from the key window could credit it to the wrong one. The
-menu bar is the static catalog in `menus.bar`, and `menus.runBar` runs from it.
+**Page menus.** When the engine hands a page's context menu to the app (`run_context_menu` in `policy.rs`), subscribers
+get `menu.opened` with the tab, its window and how many items the menu has (`note_page_menu` in `control_events.rs`), and
+nothing else: the menu isn't kept, so there is nothing to list or pick from. The engine's menu doesn't say which frame
+it came from, and nothing the app can read (the main world's `document.activeElement` included, which the page controls)
+binds an edit to that frame. The app doesn't watch AppKit menu tracking, so no other menu gets an event.
 
-**Background mode.** A hidden instance (`ARDIA_BACKGROUND=1`) doesn't show a page's context menu: the engine hands it to
-the app (`-tab:runContextMenu:`). While the socket serves, the app captures the menu as data (`ArdiaPageMenuCaptured`:
-the tab, its window, the link and the items) and returns at once, so the engine closes its menu
-as before; no nested run loop holds it. A captured menu is listed by `menus.open` and announced by `menu.opened`, lasts
-60 s, is replaced by the next one and is dropped when control turns off or the menus module goes away. A drop (replaced,
-expired, dismissed, control off) sends clients nothing; the internal `menuDropped` notice reaches no client. Picking from it
-is refused: the engine's menu doesn't say which frame it came from, and nothing the app can read (the main world's
-`document.activeElement` included, which the page controls, misses closed shadow roots and can change between a read
-and the dispatch) binds an edit to that frame. Without a serving socket the menu is logged as before. A `<select>`
-popup is a real AppKit menu in either mode, so it isn't socket-visible.
-
-**Needs engine code (joins the engine/next build or a later key).** These change `engine/ardiacore/src/ardia/core`,
+**Needs engine code (joins the engine/next build or a later key).** These change `engine/core/src/ardia/core`,
 which is frozen outside the engine/next build (#2328, #2808), so they move the engine key and aren't in this change.
-Until they land, answering prompts and picking from captured menus are refused; listing them works.
+Until they land, answering permission and password prompts is refused and page menus can't be picked from.
 
 Needed for the full feature:
 - *Frame-bound captured menu commands* (`ac_context_menu.mm`), for `menus.choose` on a captured menu.
@@ -1022,8 +928,8 @@ Needed for the full feature:
   built for and that frame's `document_token`, for 60 s, and passes a token for it in the `runContextMenu:` dictionary
   (`@"menu"`). A new `-[ArdiaCoreTab runContextMenuCommand:(int)command menu:(NSString *)token flags:(int)flags]`
   rebuilds an `ACContextMenu` for that frame with those params and calls `ExecuteCommand` when `IsCommandIdEnabled`,
-  returning NO when the frame is gone, its document changed, the token was replaced or the time ran out. Until then:
-  listed, every pick refused.
+  returning NO when the frame is gone, its document changed, the token was replaced or the time ran out. The app then
+  has to keep the menu it is handed, which it doesn't today.
 - *A password offer id and a resolve result* (`ac_password_prompt.mm`), for `passwords.respond`. `PasswordPrompt(contents)`
   adds `@"offer"`, a number the engine increments each time the `PasswordsModelDelegate` enters
   `PENDING_PASSWORD_STATE` or `PENDING_PASSWORD_UPDATE_STATE` and each time its pending form is replaced (the
@@ -1065,7 +971,7 @@ hex value into it) wasn't measured here; row 14's run found no keyboard path for
 
 | Sheet | Who shows it | Socket |
 | --- | --- | --- |
-| Save or update password, save address or card | Ardia (`Prompts.tsx`, from `ac_password_prompt.mm` and `ac_autofill_prompt.mm`) | ✅ listed and answered above |
+| Save or update password, save address or card | Ardia (`prompts.rs`, from `ac_password_prompt.mm` and `ac_autofill_prompt.mm`) | ✅ listed and answered above |
 | Payment sheet (`PaymentRequest.show()`) | Chromium's views dialog (`PaymentRequestDialogView`, from `ChromePaymentRequestDelegate::ShowDialog`), not Ardia | 🗺️ needs engine code |
 | Chrome's WebAuthn sheet (choose a passkey, phone, security key) | Chromium's views dialog (`AuthenticatorRequestDialogView`) | 🗺️ needs engine code |
 | iCloud Keychain passkey sheet, Touch ID, the macOS password prompt | macOS (`ASAuthorizationController`, `LAContext`) | ⛔ macOS owns it; the socket can't list or answer it |
@@ -1103,14 +1009,33 @@ results instead of raw protocol data. Every method is in `methods` with its sche
 | `devtools.styles` | For the first element matching `selector`, which declaration wins each property (selector, specificity, origin, stylesheet line), each overridden one with why it lost, and the computed value |
 | `devtools.logpoint`, `devtools.logpoints`, `devtools.clearLogpoint` | Non-pausing logpoints on a tab the command opened; `url` may be an original source path named by a script's inline `data:` source map, and then the logpoint binds to that one script (`Debugger.setBreakpoint` by script id), not to every script sharing its URL. A logpoint the tab won't remove stays listed so it can be cleared again. The condition wraps the expression so it always answers `false`, so the page never pauses. The expression and condition are **not** a sandbox: they run as the page's own JavaScript where the line runs, with the page's privileges, and can change page state, so keep them to reads. At most 50 per connection; they end when the connection closes, control stops, or their tab's inspection session ends (when the tab closes, for example) |
 
-**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer process, from the selected navigation's start up to the next one.
+**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer
+process, from the selected navigation's start up to the next one. Chromium can write a second `navigationStart` without
+an address within 3 ms of the page's own; that one never ends the trace's window.
 
-**Isolation.** `InspectionSession` (`state/automation/devToolsSession.ts`) sends only `INSPECTION_METHODS`, never an
-emulation, network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the
-connection that opened it and ends when that connection closes or control stops, even mid-trace or while still
-opening; once it starts closing it refuses new commands and waits for the ones in flight, for at most two seconds, before it cleans up; the transport is always closed, and an open still pending when its connection closes is abandoned at once. When it closes it removes its
-breakpoints, ends its trace and disables only the domains it enabled. Each trace is recorded into a buffer owned by
-that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
+**Isolation.** `Inspection` (`control_ops/devtools_inspect.rs`) sends only `INSPECTION_METHODS`, never an emulation,
+network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the connection
+that opened it and ends when that connection closes or control stops, even mid-trace. When it closes it turns off only
+the domains it enabled and closes the engine's session. Each trace is recorded into a buffer owned by
+that call and analysed into a model built for that call, so nothing carries over from one trace to the next. One worker
+thread per trace reads, holds, analyses and frees it, and it skips the analysis when the caller is already gone.
+
+**Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
+reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
+or in the engine, answers `truncated: true` and `eventsDropped` with how many, since its inspection opened (`perfTrace`
+always has `truncated`; everything else is added only then).
+
+- `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
+- It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
+  16 MiB. Each is counted once.
+- It's `null` when some may be gone but the number can't be known. Either Ardia's queue for all engine events overflowed,
+  or on Windows and Linux a single event was still over 16 MiB when it reached the app. Neither tells which session lost
+  any, so every open inspection says so.
+- Not included: what the engine dropped after the last event it sent.
+- `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
+  more than 1,000,000 entries, or what it keeps of them passed an estimated 512 MiB. It keeps each entry's times and thread, its
+  name when the analysis uses it, and, for the kinds of entry the analysis looks into, their arguments without call stacks.
+  Nothing after the first entry that no longer fits is kept.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
@@ -1120,10 +1045,10 @@ and never for a private window's page.
 **Engine.** The tab-reading methods run on the engine's event-capable sessions (`engine.cliDevToolsOpen` with
 `scope: "inspect"`, `ac_cli_devtools_sessions.cc`, #4055): a separate DevTools client per session that never shares or
 resets another client's overrides, sends only the same `INSPECTION_METHODS` list again in the engine (an inspect session
-refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; trace chunks up
-to 16 MiB). On Windows, whose engine has no such session yet, they answer `failed` with "This Ardia can't open a DevTools
-inspection session on a tab yet." Ardia's app makes no request for a source map: React Native's `fetch` follows
-redirects and buffers whole bodies, so it can't enforce the limits such a fetch needs.
+refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; events up to
+16 MiB arrive whole on every OS). A tab with no live page, such as a sleeping one, has nothing to attach to:
+`perfTrace`, `issues`, `styles` and `logpoint` then answer `failed` with "This Ardia can't open a DevTools inspection
+session on a tab yet.", on every OS. Ardia's app makes no request for a source map itself.
 
 **Why not the DevTools frontend's own trace engine.** `third_party/devtools-frontend`'s `models/trace` handlers and
 insights depend on its `core/i18n`, `core/platform` and `lantern` modules. Bundling them into the app's Hermes bundle
@@ -1141,9 +1066,8 @@ into a separate bundle that is loaded only when a `devtools.*` method first runs
 
 A page's file chooser and a download's save panel are native panels a background program can't answer, and a panel
 would take focus from the person. The command arms them instead, through the socket alone (peer-UID trust, no extra
-question), on macOS (`PLATFORM_FEATURES.silentFilePanels`; Linux and Windows answer `refused` and hide the methods).
-The native calls (`armFiles`, `disarmFiles`, `fileArms`, `claimArmedDownload`, `placeArmedDownload`,
-`releaseArmedDownload` on `ArdiaAutomation`) need native API 97.
+question), on macOS (`supported` in `file_arms/mod.rs`; Linux and Windows answer `refused`). The methods are in
+`control_ops/files.rs` and the arms in `file_arms/`.
 
 | Method | Mutates | What it does |
 | --- | --- | --- |
@@ -1161,8 +1085,8 @@ when control went off is refused when it reaches the registry (its copies are re
 after the native answer that control is still on and the tab still exists, disarming the new arm if not. At most 16 wait
 at once.
 
-**Paths.** Checked in JS (`localPathProblem`: absolute, no NUL or line break, at most 1,024 bytes, no `.` or `..`)
-and again natively (`ArdiaFilePaths.mm`).
+**Paths.** `path_problem` in `file_arms/paths.rs` checks them first: absolute, no NUL or line break, at most 1,024 bytes,
+no `.` or `..`.
 - *Uploads* are regular files only, on purpose: a folder chooser (`webkitdirectory`) is never answered, and arming a
   folder is refused (`bad_request`), because a folder can't be copied from one descriptor the way a file can, so it
   couldn't be protected against a swap after the check. A path whose own name is a symbolic link is refused too
@@ -1189,9 +1113,10 @@ and again natively (`ArdiaFilePaths.mm`).
   source to a hidden name beside it, checks that entry is the file it copied, and removes only that, moving anything
   else back (`sourceLeft` says when it couldn't). Nothing already at the target is ever replaced. Placing runs off the main thread.
 
-**How a panel is answered.** `ArdiaActivation.mm` wraps `NSOpenPanel` and `NSSavePanel`'s three ways of running. A
-panel is answered from an arm only when Chromium opened it (its call stack), its window is a known regular Ardia
-window (`ArdiaWindowController`, with an app window id and a profile that isn't off the record), and an arm of the
+**How a panel is answered.** Only the Mac arms files (`supported` in `file_arms/mod.rs`). The engine bridge wraps
+`NSSavePanel`'s sheet (`armed_panels` in `crates/engine/src/macos/bridge.mm`) and asks the app (`answer_panel` in
+`file_arms/mod.rs`). A panel is answered from an arm only when Chromium opened it (its call stack), its window is a
+regular Ardia window whose profile isn't off the record, and an arm of the
 right kind waits for it: a tab arm when its tab is held by that very window and the window still shows that tab's
 profile (a window switched to another profile isn't answered for the first one's tab), an any-tab download arm for
 any regular window (a tab arm wins, then the newest). A save panel must also be a download picker: Chromium's framework
@@ -1228,22 +1153,22 @@ runs as before: shown in a visible Ardia, logged and answered from `file-chooser
 - *When it doesn't ask*, the download saves to the profile's folder as usual and, once finished, is placed at the
   target and the downloads list follows it.
 - *Where a placed download lives afterwards.* Every placement is recorded with the download mover's own moves
-  (`ArdiaDownloadMover`, kept in the app's defaults), so the engine's later reports of that download (a profile
+  (`download_mover.rs`, kept in `download-moves.json` in the data folder), so the engine's later reports of that download (a profile
   loading its history, a restart, Open, Show in Finder) name the placed file, not the old one.
 - *When placing fails half way*: if publishing fails and moving the file back to where it was fails too, the file is
   left under its hidden temporary name in the target folder and the arm reports that path, rather than trying again
   from a source that's gone.
 - *A download that's cancelled or fails*, even when the first event that names its staging file is already the
-  failure, releases its claim on the arm (`releaseArmedDownload`): nothing is placed, a
+  failure, releases its claim on the arm (`release_native`): nothing is placed, a
   staging folder is removed only if it's empty, and an arm that placed nothing ends `failed` (`cancelled` or
   `downloadFailed`).
 - *If the source can't be removed after a cross-volume copy*, the reply says `sourceLeft`, and when moving it back
   from its hidden name failed too, `sourceLeftAt` names where it was left.
-- *One arm, one download.* A download claims an arm natively (`claimArmedDownload`) once its path is known, in the
+- *One arm, one download.* A download claims an arm (`claim_native`) once its path is known, in the
   same registry lock the save panel uses, so a once arm goes to exactly one of them: a save panel finds an arm an
   automatic download already claimed spent, and an automatic download can't claim an arm a save panel already
   answered. A path inside any arm's staging folder belongs to that arm alone: the registry checks every arm's staging
-  folders before anything else, so another arm asked first refuses it (`stagedForAnother`) rather than taking it as
+  folders before anything else, so another arm asked first refuses it rather than taking it as
   an automatic download. Ardia takes the first download in the
   tab's profile (or any regular profile) that started at or after the moment it was armed (by the download's own
   start time, to the millisecond and with no slack, so a profile announcing its past downloads as it loads can't
@@ -1266,13 +1191,13 @@ the token on. Plugin sessions can't call any of them.
 | Method | What it does |
 | --- | --- |
 | `devtools.attach {tab}` | Opens a DevTools session on a tab for this connection: every domain of that tab's DevTools (local files included, for uploads and downloads), within the `RemoteDebuggingAllowed` policy (checked again at every command; revoking it ends every session) and Chrome's DevTools availability policy. It reaches only that tab: the session is not a trusted client, and of the `Target` domain only `setAutoAttach`, `detachFromTarget` and `getTargetInfo` for itself are taken (no `getTargets`, `attachToTarget`, `createTarget` or browser contexts; no command naming a `browserContextId`; no `Browser` command but `getVersion`, and none of the browser-wide cookie and cache calls: `Storage.getCookies`, `setCookies`, `clearCookies`, `Network.getAllCookies`, `clearBrowserCookies`, `clearBrowserCache`), for the tab's own iframes and workers; it never attaches to a private profile's frame or a `chrome://` page. Open tabs with `apply` instead. Events arrive on this connection as `devtools.event {session, method, params, sessionId?}`, with no `subscribe` needed; one over 900 KiB comes as `{cut: true, bytes}` so the line fits, and an event after a loss carries `dropped` (events the engine dropped) or `droppedByHost` (events the app dropped) so a recording can tell it's incomplete. `devtools.detached {session, reason}` says it ended (`tab-closed`, `target-closed`, `control-off`). A tab that isn't on screen keeps drawing while its session is open (a capturer count, as for the token connection's sessions). At most 8 per connection, 32 in all |
-| `devtools.send {session, method, params?, sessionId?, timeoutMs?}` | One command and its result. `Target.setAutoAttach {flatten: true}` gives child sessions (cross-site iframes, workers) whose `sessionId` you pass back. `Page.captureScreenshot` on a tab that isn't on screen is answered from the offscreen surface (`offscreen: true`), as `tabs.screenshot` does, `format: "webp"` included. It shares that path's limits: a full queue, 10 s spent waiting for a capture slot, or a cancel answers an error instead of falling back to Chromium's own capture |
+| `devtools.send {session, method, params?, sessionId?, timeoutMs?}` | One command and its result. `Target.setAutoAttach {flatten: true}` gives child sessions (cross-site iframes, workers) whose `sessionId` you pass back. `Page.captureScreenshot` on a tab that isn't on screen is answered from the offscreen surface (`offscreen: true`), as `tabs.screenshot` does, `format: "webp"` included. It shares that path's limits: a full queue, 10 s spent waiting for a capture slot, a cancel, or a surface that couldn't be copied (`the page's surface couldn't be copied (<reason>)`, a tab presenting no frame) answers an error instead of falling back to Chromium's own capture, which copies the same surface with no deadline and holds the display awake while it waits |
 | `devtools.batch {session, commands, stopOnError?, parallel?}` | Up to 64 commands on one session, answered as `{results, completed, stopped, overBudget}` with each sent command's outcome at its own index. Runs sequentially and stops at the first error unless `stopOnError: false`. Pass `parallel: true` to run up to 8 commands concurrently and continue through errors (implies `stopOnError: false`). All results share one budget sized so the reply fits on one 1 MiB line: a result that doesn't fit, or that the engine refuses as too large for a line, comes back as `{error: {code: "over_budget"}}`, `overBudget` is `true`, and no further command is sent; in parallel mode the commands already running still finish and keep their entries. `devtools.send` answers a reply the engine refuses as too large with the error code `reply_too_large` |
 | `devtools.detach {session}`, `devtools.sessions` | Ends one; lists this connection's |
 | `tabs.snapshot {tab, maxRefs?, maxTextBytes?, interactiveOnly?, wholePage?, occlusion?}` | The page as a compact list read in the engine from Chromium's accessibility tree of each frame (`Accessibility.getFullAXTree`) and its layout (`DOMSnapshot.captureSnapshot`) through the tab's own DevTools session and its iframes' child sessions, stitched into one tree: at most 24 frames, in frame-tree order, each checked against the DevTools policy, the private-profile rule and WebUI before it is read (a refused frame and everything in it are left out). Cross-site iframes in their own process and closed shadow roots are included, since the accessibility tree is the flat tree. Each row: `ref` (`e12`), `role`, `name`, `value`, `box` (CSS pixels from the viewport's top left), `depth`, `frame`, states (`disabled`, `checked`, `expanded`, `focused`, `offscreen`), and for interactive rows `fp` (a hash of role and name) and `node` (the DOM node id, DevTools' `backendNodeId`). A password field, and an input whose `autocomplete` names a card (`cc-*`), a one-time code or a password, is listed with `redacted: true` and no value, and nothing under it is listed. A frame whose layout couldn't be read lists no values at all and redacts every editable field in it, and so does a node the layout read never saw (added between the two reads, `DocRead::known`), and a frame whose layout and accessibility tree describe different documents (it navigated mid-read) is left out. Only the planned frames' documents are read. An iframe scaled by CSS has its content scaled to match. `truncated` is also set when the page has more than 20,000 accessibility nodes. With a modal dialog open only the topmost is listed (`scope: "modal"`, `modal: {ref, name}`) unless `wholePage`. Up to 40 interactive rows in view are hit-tested, and one covered by something else says `occludedBy` with the covering layer's ref (`blocker: true` on that row). Budgets: 400 rows and 64 KiB of text by default, names cut to 200 bytes, at most 24 frames (`counts.framesTruncated` says more were left out) |
 | `tabs.waitSettled {tab, timeoutMs?, quietMs?, longRequestMs?, maxInflight?, idle?, frame?}` | A barrier: no navigation in flight (Chromium's own `NavigationHandle`s), the page done loading, no request started since the wait began still running for `quietMs` (a request already running when the wait began can't be seen until it finishes, and its finishing starts the quiet period over, so call it right after the action you're waiting on) (requests over `longRequestMs` and event streams don't hold it; cross-site iframes counted through flattened child sessions), then the main thread idle (`requestIdleCallback` in an isolated world, at most 2 s) and the next frame committed (`InsertVisualStateCallback`, at most 1 s). A navigation or a new request during the last two starts it over from the quiet period, and so does an idle callback that only ran on its timeout or a frame that didn't commit within its second, so `settled: true` means all four held at once. Events the engine had to drop count as activity (`network.eventsDropped`), and a navigation to a page Ardia won't read ends the wait. Past `timeoutMs` (default 10 s, at most 60 s) it answers `settled: false` with `waitingOn`; it ends early with an error if the tab closes or this connection does |
 | `tabs.hitTest {tab, ref \| x, y}` | What a click there would reach, across frames: `DOM.getNodeForLocation` in the main frame, then inside the cross-site iframe at the point in that iframe's own session. When the element is covered, `blocked: true`, `blocker` is the covering layer (the topmost ancestor of what's hit that doesn't hold the target) with its box, and `dismiss` is the button inside it most likely to close it (close, then reject, then accept, by a fixed word list), with up to 4 `choices` |
-| `tabs.click {tab, ref \| x, y, force?, button?, clickCount?, modifiers?}` | Scrolls the element into view (and waits for a smooth scroll to stop), runs the same hit test, and clicks with trusted mouse input (`Input.dispatchMouseEvent`, so `isTrusted` is true and the browser routes it into iframes). When something covers the target it answers `clicked: false` with `blocker` and `dismiss` instead, unless `force`. It also refuses (`reason: "unverified"`) when the hit test reaches nothing it can match to the page, and checks the point again after moving the pointer, before pressing (`reason: "moved"`), so a hover layer or modal that appears meanwhile isn't clicked; a click on a frame the DevTools policy, a private profile or WebUI keeps out is refused (`reason: "refused"`), `force` included. `clickCount` 2 or 3 sends that many press and release pairs (click counts 1, 2, 3), so `dblclick` handlers run as for a person; before each later pair it hit-tests the point again and stops with an error if the clicked frame went away, a frame the policy keeps out appeared in the tab or is now under the point, or (unless `force`) the point now lands in another frame. The check after the pointer moves is the last one: `Input.dispatchMouseEvent` names a point, not an element, so a page that moves something under that point in the few milliseconds before the renderer handles the press can still take it; the browser process can't close that window, and the reply says what was there when it last looked |
+| `tabs.click {tab, ref \| x, y, force?, button?, clickCount?, modifiers?}` | Scrolls the element into view (and waits for a smooth scroll to stop), runs the same hit test, and clicks with trusted mouse input (`Input.dispatchMouseEvent`, so `isTrusted` is true and the browser routes it into iframes). When something covers the target it answers `clicked: false` with `blocker` and `dismiss` instead, unless `force`. It also refuses (`reason: "unverified"`) when the hit test reaches nothing it can match to the page, and checks the point again after moving the pointer, before pressing (`reason: "moved"`), so a hover layer or modal that appears meanwhile isn't clicked; a click on a frame the DevTools policy, a private profile or WebUI keeps out is refused (`reason: "refused"`), `force` included. `clickCount` 2 or 3 sends that many press and release pairs (click counts 1, 2, 3), so `dblclick` handlers run as for a person; before each later pair it hit-tests the point again and stops with an error if the clicked frame went away, a frame the policy keeps out appeared in the tab or is now under the point, or (unless `force`) something else is at the point now, such as a menu the first click opened. When the element first pressed is still on top there, it presses again at once; otherwise it reads the page again and goes on only if the same control is there (what `tabs.snapshot` lists as interactive; its label, icon and other parts count as the control). With a `ref`, nothing else may cover the element either; with `x` and `y` and no control there, the element has to hold the one first pressed or lie in it. A control that Chromium's accessibility tree doesn't show can't be told apart. On a page with more than 20,000 accessibility items, a repeat also stops on an element Ardia didn't read. The check after the pointer moves is the last one: `Input.dispatchMouseEvent` names a point, not an element, so a page that moves something under that point in the few milliseconds before the renderer handles the press can still take it; the browser process can't close that window, and the reply says what was there when it last looked |
 | `tabs.screenshot {tab, format?, quality?, clip?, scale?, maxEdge?, freshFrame?}` | Copies the tab's compositor surface (`CopyFromSurface`) while holding a capturer count so a tab that isn't on screen, in a minimized or covered window, on another Space or behind a locked screen still draws. By default (`freshFrame: true`) it asks the page for a fresh frame first; `freshFrame: false` reuses the active surface on a visible tab only after an earlier fresh-frame capture of the same frame tree was copied and Viz reported a forced redraw, asked for after the last change, presented (a copy alone can read the previous frame), and never while any frame runs in another process (a cross-site iframe); it falls back to a fresh frame after any navigation in any frame, frame change, hide, policy change or empty copy. `maxEdge` (64 to 8192) shrinks the longest edge on the GPU via `CopyFromSurface` (sharing Chromium's scaled-surface behavior with `scale`). At most 4 captures read back and encode at once across the engine, with up to 16 more waiting at most 10 s for a slot. JPEG 80 unless `png` or `webp` (WebP uses Chromium's fast encoder: lossless at quality 100, otherwise method 2, retried with method 3 only when the image is over the size limit); at most 8192 pixels a side, and refused when the encoded image wouldn't fit a 1 MiB line (ask for jpeg, webp, a lower quality, a clip, a smaller scale or `maxEdge`). It ends when the connection closes. A tab with any frame the DevTools policy, a private profile or WebUI keeps out isn't captured at all (checked before, during and after the copy, and for `Page.captureScreenshot` on a session too, again when its image comes back) |
 
 **Refs.** A ref stays the same for the same element (the frame and its DOM node id) across snapshots. When a ref's
@@ -1295,10 +1220,8 @@ Every entry point refuses a private tab and a tab the policies keep from DevTool
 
 ## Next
 
-Designed, not built in this round, each in its own file under `state/automation/socket<Area>.ts`:
+Designed, not built in this round, each in its own file under `control_ops`:
 
-- **Window geometry on Linux and Windows:** the four `ArdiaAppWindows` calls above, then `windowGeometry: true` in
-  their `PLATFORM_FEATURES`.
 - **Shared folder writes:** `sharedFolders.share {group, parent?}`, `sharedFolders.add {path, window?}`,
   `sharedFolders.sync {group}` and `sharedFolders.stop {group}`, in #2836 (`full-control/app-socket-2a-shared`), which is
   parked: review found data-loss bugs in the shared-folder sync engine and its native layer, and fixing them changes the

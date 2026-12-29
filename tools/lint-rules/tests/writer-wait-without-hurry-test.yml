@@ -1,0 +1,9 @@
+id: writer-wait-without-hurry
+valid:
+  - "impl S { fn wait_for_the_writer(&self, q: &mut Q, by: Instant) -> bool { let _hurried = self.persister.as_ref().map(BackgroundThread::hurried); self.shared.saved.wait_until(q, by).timed_out() } }"
+  - "impl S { fn f(&self, q: &mut Q, by: Instant) { self.wait_for_the_writer(q, by); } }"
+  - "fn f(shared: &Shared, q: &mut Q) { shared.wake.wait(q); }"
+invalid:
+  - "impl S { fn f(&self, q: &mut Q, by: Instant) -> bool { self.shared.saved.wait_until(q, by).timed_out() } }"
+  - "fn f(shared: &Shared, q: &mut Q) { shared.saved.wait(q); }"
+  - "impl S { fn f(&self, q: &mut Q, d: Duration) { self\n.shared\n.saved\n.wait_for(q, d); } }"

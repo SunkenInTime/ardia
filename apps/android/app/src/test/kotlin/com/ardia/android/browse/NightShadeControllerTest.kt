@@ -1,6 +1,7 @@
 package com.ardia.android.browse
 
 import com.ardia.browser.NightShadeMode
+import com.ardia.browser.PageDownload
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -84,6 +85,33 @@ class NightShadeControllerTest {
     }
 
     @Test
+    fun endingTheSessionDropsOnlyPrivatePrompts() {
+        val shade = NightShadeController(FakeSites())
+        val queue = PendingDownloads()
+        val privateFile = PageDownload("https://secret.example/a", "a", null, 1L, null, null, null, true)
+        val publicFile = privateFile.copy(url = "https://public.example/b", isPrivate = false)
+        queue.offer(privateFile)
+        queue.offer(publicFile)
+        queue.offer(privateFile.copy(url = "https://secret.example/c"))
+
+        clearPrivateSessionState(queue, shade)
+
+        assertEquals(1, queue.size)
+        assertEquals(publicFile, queue.head.value)
+    }
+
+    @Test
+    fun aNewPrivateSessionStartsWithoutOverridesEvenWithoutAnInterveningLookup() {
+        val shade = NightShadeController(FakeSites())
+        shade.setSite(true, "secret.example", isPrivate = true)
+        assertEquals(SiteDarkChoice.On, shade.choice("secret.example", isPrivate = true))
+
+        clearPrivateSessionState(PendingDownloads(), shade)
+
+        assertEquals(SiteDarkChoice.Default, shade.choice("secret.example", isPrivate = true))
+    }
+
+    @Test
     fun privateTabsKeepOverridesInMemoryOnly() {
         val sites = FakeSites(NightShadeMode.Disabled)
         var privatesOpen = true
@@ -124,8 +152,8 @@ class NightShadeControllerTest {
     fun theDarkeningCssMatchesTheIphoneAndEngineScripts() {
         val root = repoRoot()
         val sources = listOf(
-            File(root, "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
-            File(root, "packages/phone/android/src/main/assets/ardia-browser/night-shade.js"),
+            File(root, "apps/ios/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
+            File(root, "mobile/shared/android/src/main/assets/ardia-browser/night-shade.js"),
         )
         sources.forEach { file ->
             assertEquals(file.path, NightShadeScript.CSS, cssIn(file.readText()))
@@ -141,7 +169,7 @@ class NightShadeControllerTest {
     private fun repoRoot(): File {
         var dir: File? = File(System.getProperty("user.dir")).absoluteFile
         while (dir != null) {
-            if (File(dir, "apps/iphone").isDirectory && File(dir, "packages/phone").isDirectory) return dir
+            if (File(dir, "apps/ios").isDirectory && File(dir, "mobile/shared").isDirectory) return dir
             dir = dir.parentFile
         }
         error("repository root not found")

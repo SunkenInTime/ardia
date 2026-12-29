@@ -4,9 +4,9 @@ severity: error
 message: "inline BoxShadow struct literal bypasses Ardia's shadow tokens"
 note: "Use primitives::tokens::shadows(&shadow::*, dark), primitives::controls::shadow(color, y, blur), or primitives::glass::glass_shadow(...)."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

@@ -11,6 +11,7 @@ import com.ardia.mobile.DeviceKind
 import com.ardia.mobile.SyncView
 import com.ardia.mobile.ViewDevice
 import com.ardia.mobile.ViewProfile
+import com.ardia.mobile.sharedAppIcon
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ object SystemSnapshots {
                     tabs = group.tabs
                         .filter { BrowserUrl.isWeb(it.url) }
                         .take(SystemSnapshot.TAB_LIMIT_PER_DEVICE)
-                        .map { tab -> SystemTab(tab.title, tab.url, BrowserUrl.host(tab.url)?.let(SystemStore::faviconName)) },
+                        .map { tab -> SystemTab(tab.title, tab.url, (sharedAppIcon(tab.url) ?: BrowserUrl.host(tab.url))?.let(SystemStore::faviconName)) },
                 )
             }
         fun devices(syncId: String) = receivers(view, syncId).map { SystemDevice(it.id, it.name, kindOf(it.kind)) }
@@ -70,7 +71,7 @@ object SystemSnapshots {
 class SystemSnapshotExporter(private val context: Context, private val store: SystemStore) {
     private var last: SystemSnapshot? = null
     private var publishedLook: ProfileLook? = null
-    private val failedHosts = HashSet<String>()
+    private val failedSources = HashSet<String>()
 
     suspend fun export(snapshot: SystemSnapshot) {
         val previous = last ?: withContext(Dispatchers.IO) { store.loadSnapshot() }
@@ -94,17 +95,17 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
     }
 
     private suspend fun fetchFavicons(snapshot: SystemSnapshot): Int = withContext(Dispatchers.IO) {
-        val hosts = LinkedHashMap<String, String>()
+        val sources = LinkedHashMap<String, String>()
         for (tab in snapshot.macTabs.flatMap { it.tabs }) {
-            val host = tab.host ?: continue
+            val source = sharedAppIcon(tab.url) ?: tab.host ?: continue
             val name = tab.favicon ?: continue
-            if (store.hasFavicon(name) || host in failedHosts || host in hosts) continue
-            hosts[host] = name
+            if (store.hasFavicon(name) || source in failedSources || source in sources) continue
+            sources[source] = name
         }
         var saved = 0
-        for ((host, name) in hosts.entries.take(FAVICON_BUDGET)) {
-            val png = FaviconFetcher.png(host, FAVICON_SIDE)
-            if (png != null && store.saveFavicon(png, name)) saved++ else failedHosts.add(host)
+        for ((source, name) in sources.entries.take(FAVICON_BUDGET)) {
+            val png = FaviconFetcher.png(source, FAVICON_SIDE)
+            if (png != null && store.saveFavicon(png, name)) saved++ else failedSources.add(source)
         }
         saved
     }
@@ -118,9 +119,10 @@ class SystemSnapshotExporter(private val context: Context, private val store: Sy
 object FaviconFetcher {
     private val fetcher = HttpFaviconFetcher()
 
-    suspend fun png(host: String, side: Int): ByteArray? {
-        for (path in listOf("/apple-touch-icon.png", "/favicon.ico")) {
-            val bytes = fetcher.fetch("https://$host$path") ?: continue
+    suspend fun png(source: String, side: Int): ByteArray? {
+        val addresses = if ("://" in source) listOf(source) else listOf("https://$source/apple-touch-icon.png", "https://$source/favicon.ico")
+        for (address in addresses) {
+            val bytes = fetcher.fetch(address) ?: continue
             val bitmap = FaviconPixels.decode(bytes, side) ?: continue
             return render(bitmap, side)
         }

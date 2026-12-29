@@ -33,8 +33,8 @@ chromium_pin = module('chromium_pin', BUILD / 'chromium-pin.py')
 ARDIA_THEME = REPO / 'engine/chromium/src/chrome/app/theme'
 LINUX_LOGOS = {f'chrome/app/theme/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'chromium/product_logo_{size}.png' for size in (24, 48, 64, 128, 256)}
 LINUX_LOGOS.update({f'chrome/app/theme/default_100_percent/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'default_100_percent/chromium/product_logo_{size}.png' for size in (16, 32)})
-packaging = module('packaging', REPO / 'scripts/linux/package.py')
-elf_fixture = module('elf_fixture', REPO / 'scripts/linux/elf_fixture.py')
+packaging = module('packaging', REPO / 'scripts/build/linux/package.py')
+elf_fixture = module('elf_fixture', REPO / 'scripts/build/linux/elf_fixture.py')
 formats = packaging.linux_formats
 
 
@@ -155,7 +155,7 @@ class TargetTests(unittest.TestCase):
             self.assertEqual('use_vaapi=true' in result.stdout, platform == 'linux')
 
     def test_linux_layer_materializes_launch_target_and_detects_drift(self):
-        layer = REPO / 'engine/ardiacore-linux'
+        layer = REPO / 'engine/linux'
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
             env = dict(os.environ, CHROMIUM_SRC=str(root))
@@ -175,14 +175,14 @@ class TargetTests(unittest.TestCase):
                 self.assertNotEqual(apply('--check').returncode, 0, path)
                 self.assertEqual(apply().returncode, 0)
                 self.assertEqual((root / path).read_bytes(), original)
-            self.assertEqual((root / 'ardia/core/ac_launch_switches.h').read_bytes(), (REPO / 'engine/ardiacore/src/ardia/core/ac_launch_switches.h').read_bytes())
+            self.assertEqual((root / 'ardia/core/ac_launch_switches.h').read_bytes(), (REPO / 'engine/core/src/ardia/core/ac_launch_switches.h').read_bytes())
             build = (root / 'ardia/core/BUILD.gn').read_text()
             self.assertIn('assert(is_linux)', build)
             self.assertNotIn('frameworks', build)
             self.assertNotIn('//ardia/linux"', build)
 
     def test_linux_layer_replaces_helium_window_logos_with_ardia(self):
-        layer = REPO / 'engine/ardiacore-linux'
+        layer = REPO / 'engine/linux'
         self.assertLessEqual(set(LINUX_LOGOS), {path for path, directory in series.layer_paths(str(layer)) if not directory})
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
@@ -728,7 +728,7 @@ class PackagingTests(unittest.TestCase):
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 policy = destdir / 'usr/share/polkit-1/actions/dev.ardia.linux.policy'
-                source_policy = (REPO / 'scripts/linux/dev.ardia.linux.policy').read_text()
+                source_policy = (REPO / 'scripts/build/linux/dev.ardia.linux.policy').read_text()
                 self.assertIn('>/usr/lib/ardia/ardia-update<', source_policy)
                 if prefix == '/usr':
                     self.assertEqual(policy.read_text(), source_policy)
@@ -790,7 +790,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual([line for line in owners if not line.startswith('0:0 ')], [])
 
     def test_package_ships_an_apparmor_profile_that_lets_the_sandbox_create_user_namespaces(self):
-        profile = REPO / 'scripts/linux/ardia.apparmor'
+        profile = REPO / 'scripts/build/linux/ardia.apparmor'
         with tempfile.TemporaryDirectory() as scratch:
             _, package_root = self.fake_package(pathlib.Path(scratch))
             self.assertEqual((package_root / 'share/apparmor.d/ardia').read_text(), profile.read_text())
@@ -827,7 +827,7 @@ class PackagingTests(unittest.TestCase):
             archive, package_root = self.fake_package(pathlib.Path(scratch), sandbox=True)
             self.assertTrue((package_root / 'lib/ardia/chrome-sandbox').is_file())
             self.assertFalse((package_root / 'lib/ardia/chrome_sandbox').exists())
-            self.assertEqual((package_root / 'lib/ardia/ardia-launch').read_bytes(), (REPO / 'scripts/linux/ardia-launch').read_bytes())
+            self.assertEqual((package_root / 'lib/ardia/ardia-launch').read_bytes(), (REPO / 'scripts/build/linux/ardia-launch').read_bytes())
             self.assertIn('exec "$ardia_bin_dir/../lib/ardia/ardia-launch" "$@"', (package_root / 'bin/ardia').read_text())
             with tarfile.open(archive) as packed:
                 self.assertEqual(packed.getmember('ardia/lib/ardia/chrome-sandbox').mode & 0o7777, 0o755)
@@ -835,11 +835,13 @@ class PackagingTests(unittest.TestCase):
     def launcher_run(self, root, env, extra=()):
         runtime = root / 'lib/ardia'
         runtime.mkdir(parents=True)
-        shutil.copyfile(REPO / 'scripts/linux/ardia-launch', runtime / 'ardia-launch')
+        shutil.copyfile(REPO / 'scripts/build/linux/ardia-launch', runtime / 'ardia-launch')
         (runtime / 'ardia-launch').chmod(0o755)
         (runtime / 'ardia').write_text(env.get('browser', '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n'))
         (runtime / 'ardia').chmod(0o755)
         proc = root / 'proc'
+        if env.get('hosts_app'):
+            (runtime / 'libardia_app.so').write_text('')
         for name, value in env.get('proc', {}).items():
             (proc / name).parent.mkdir(parents=True, exist_ok=True)
             (proc / name).write_text(value)
@@ -902,6 +904,36 @@ class PackagingTests(unittest.TestCase):
                 result = self.launcher_run(root, {'vars': variables, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [expected])
+
+    def test_the_app_always_writes_crash_dumps_inside_the_profile_it_opens(self):
+        home = {'HOME': '/home/me'}
+        inherited = {'BREAKPAD_DUMP_LOCATION': '/home/me/.local/share/ardia-gpui/Chromium/Ardia Crash Reports'}
+        cases = [
+            ('everyday', (), home, '/home/me/.local/share/ardia-gpui/Chromium'),
+            ('scratch', (), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('scratch that inherits the everyday folder', (), {**home, **inherited, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('scratch that names the everyday profile', ('--user-data-dir=/home/me/.local/share/ardia-gpui/Chromium',), {**home, 'ARDIA_DATA_DIR': '/scratch'}, '/scratch/Chromium'),
+            ('a profile the app refuses', ('--user-data-dir=/one',), {**home, **inherited}, '/home/me/.local/share/ardia-gpui/Chromium'),
+            ('config folders never matter', (), {**home, 'ARDIA_CONFIG_HOME': '/a', 'XDG_CONFIG_HOME': '/x'}, '/home/me/.local/share/ardia-gpui/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': variables, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Ardia Crash Reports'])
+
+    def test_a_launch_without_the_app_or_with_two_data_folders_leaves_its_dumps_where_the_app_never_reads(self):
+        everyday = '/home/me/.local/share/ardia-gpui'
+        cases = [
+            ('headless in the everyday profile', ('--headless', f'--user-data-dir={everyday}/Chromium'), {}, f'{everyday}/Chromium'),
+            ('web UI', ('--ardia-shell=webui',), {'ARDIA_DATA_DIR': '/scratch'}, '/home/me/.config/ardia'),
+            ('two data folders', (f'--data-dir={everyday}',), {'ARDIA_DATA_DIR': '/scratch'}, f'{everyday}/Chromium'),
+        ]
+        for label, extra, variables, profile in cases:
+            with self.subTest(label), tempfile.TemporaryDirectory() as scratch:
+                result = self.launcher_run(pathlib.Path(scratch), {'vars': {'HOME': '/home/me', **variables}, 'hosts_app': True, 'browser': '#!/usr/bin/env bash\nprintf "%s\\n" "${BREAKPAD_DUMP_LOCATION:-}"\n'}, extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [f'{profile}/Crash Reports'])
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'dpkg-deb is required')
     def test_the_deb_installs_under_usr_with_a_setuid_helper_the_policy_and_the_apparmor_profile(self):
@@ -982,7 +1014,7 @@ class PackagingTests(unittest.TestCase):
             self.assertTrue(os.access(root / 'Ardia.AppImage', os.X_OK))
 
     def test_arch_package_installs_the_policy_through_the_installer(self):
-        pkgbuild = (REPO / 'scripts/linux/arch/PKGBUILD').read_text()
+        pkgbuild = (REPO / 'packaging/linux/arch/PKGBUILD').read_text()
         self.assertIn("'polkit'", pkgbuild)
         self.assertNotRegex(pkgbuild, r'(^|\s)#')
         with tempfile.TemporaryDirectory() as scratch:
@@ -991,7 +1023,7 @@ class PackagingTests(unittest.TestCase):
             srcdir, pkgdir = package_root.parent, root / 'pkg'
             pkgdir.mkdir()
             script = f'set -euo pipefail; source "$1"; srcdir="$2"; pkgdir="$3"; cd "$srcdir"; package'
-            result = subprocess.run(['bash', '-c', script, 'pkgbuild', str(REPO / 'scripts/linux/arch/PKGBUILD'), str(srcdir), str(pkgdir)],
+            result = subprocess.run(['bash', '-c', script, 'pkgbuild', str(REPO / 'packaging/linux/arch/PKGBUILD'), str(srcdir), str(pkgdir)],
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((pkgdir / 'usr/share/polkit-1/actions/dev.ardia.linux.policy').is_file())
@@ -1000,7 +1032,7 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual((pkgdir / 'usr/lib/ardia/package-manager').read_text(), 'pacman\n')
         if shutil.which('makepkg'):
             with tempfile.TemporaryDirectory() as scratch:
-                shutil.copy(REPO / 'scripts/linux/arch/PKGBUILD', scratch)
+                shutil.copy(REPO / 'packaging/linux/arch/PKGBUILD', scratch)
                 info = subprocess.run(['makepkg', '--printsrcinfo'], cwd=scratch, capture_output=True, text=True, timeout=60)
                 self.assertEqual(info.returncode, 0, info.stderr)
                 self.assertIn('depends = polkit', info.stdout)

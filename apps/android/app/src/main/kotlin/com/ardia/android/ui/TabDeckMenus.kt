@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -92,7 +93,7 @@ internal fun DeckTopBar(browser: Browser, incognito: Boolean, groups: List<TabGr
             Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .height(Bar.topAppBar)
+                .height(Bar.touchTarget)
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -126,7 +127,6 @@ internal fun DeckTopBar(browser: Browser, incognito: Boolean, groups: List<TabGr
                     if (groups.isNotEmpty()) {
                         menuItem(text = { Text(TabGroupWords.tabGroups) }, leadingIcon = { Symbol(ArdiaSymbols.squareStack) }, onClick = { menu = false; groupsSheet = true })
                     }
-                    if (tabIds.size > 1 || groups.isNotEmpty()) nextGroup()
                     if (!incognito) {
                         menuItem(text = { Text(DeckMenuWords.recentlyClosed) }, leadingIcon = { Symbol(ArdiaSymbols.arrowUturnBackward) }, onClick = { menu = false; closedSheet = true })
                         if (duplicates > 0) {
@@ -142,10 +142,9 @@ internal fun DeckTopBar(browser: Browser, incognito: Boolean, groups: List<TabGr
                                 }
                             })
                         }
-                        nextGroup()
                     }
-                    menuItem(text = { Text("Archive") }, leadingIcon = { Symbol(ArdiaSymbols.archivebox) }, onClick = { menu = false; browser.openArchive() })
                     nextGroup()
+                    menuItem(text = { Text("Archive") }, leadingIcon = { Symbol(ArdiaSymbols.archivebox) }, onClick = { menu = false; browser.openArchive() })
                     menuItem(text = { Text("History") }, leadingIcon = { Symbol(ArdiaSymbols.clockArrowCirclepath) }, onClick = { menu = false; browser.openLibrary(LibrarySection.History) })
                     menuItem(text = { Text("Bookmarks") }, leadingIcon = { Symbol(ArdiaSymbols.folderFill) }, onClick = { menu = false; browser.openLibrary(LibrarySection.Bookmarks) })
                     menuItem(text = { Text("Downloads") }, leadingIcon = { Symbol(ArdiaSymbols.arrowDownCircleFill) }, onClick = { menu = false; browser.openLibrary(LibrarySection.Downloads) })
@@ -180,7 +179,8 @@ private fun RecentlyClosedSheet(browser: Browser, onDismiss: () -> Unit) {
             browser.reopenClosedTab(tab.id)
         }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, shape = Corners.top(Radius.panel), containerColor = scheme.surfaceContainerLow) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, shape = Corners.top(Radius.panel), containerColor = scheme.surfaceContainerLow, contentWindowInsets = { sheetInsets() }) {
+        val room = sheetRoom()
         Text(
             DeckMenuWords.recentlyClosed,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),
@@ -190,14 +190,15 @@ private fun RecentlyClosedSheet(browser: Browser, onDismiss: () -> Unit) {
         if (closed.isEmpty()) {
             Text(
                 DeckMenuWords.nothingClosed,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = room).padding(horizontal = 24.dp, vertical = 32.dp),
                 style = MaterialType.bodyMedium,
                 color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp).padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().solidNavigationStrip(scheme.surfaceContainerLow).heightIn(max = 480.dp + room).padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(bottom = room),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(closed.size, key = { closed[it].id }) { index ->
@@ -205,7 +206,6 @@ private fun RecentlyClosedSheet(browser: Browser, onDismiss: () -> Unit) {
                 }
             }
         }
-        Box(Modifier.height(24.dp))
     }
 }
 

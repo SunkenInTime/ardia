@@ -1,5 +1,5 @@
 const FRESH_MS = 5 * 60 * 1000;
-const SHEPHERD_WORKFLOW = "pr-shepherd.yml";
+const SHEPHERD_WORKFLOW = "maintenance.yml";
 
 const LAND_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 

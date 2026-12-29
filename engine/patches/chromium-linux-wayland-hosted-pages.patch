@@ -20,7 +20,9 @@ modifier and focus change after it, is held in order until the app has seen the 
 (g_ardia_wayland_hosted_key_claimed) never reaches the page, nor does its release on any route, and a page activated
 by a press takes the keyboard only after the app has been told and has let go of its text input. Hiding a page the
 app keeps attached dismisses its popups. A clip from the host crops the page's surface with its viewport and shifts input back
-into page coordinates. The engine drives this through ui::ArdiaWaylandHosted* and hears back through
+into page coordinates. A placement the app shows at once, as in a window resize, crops the buffer the page already has to the
+new size in the same compositor commit, also when Chromium has already freed that buffer, and later buffers until one fits, so a page never sticks out of a window that got
+smaller faster than Chromium draws. The engine drives this through ui::ArdiaWaylandHosted* and hears back through
 g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone, and g_ardia_wayland_hosted_page_committed
 synchronously just before the page commits a buffer at the size Chromium normalized for the host's last placement
 (ui::ArdiaWaylandHostedExpectCommit), so the app can synchronize the page then and present its matching frame in the
@@ -475,7 +477,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,674 @@
+@@ -0,0 +1,773 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -484,6 +486,8 @@ new file mode 100644
 +
 +#include <wayland-client-core.h>
 +
++#include <algorithm>
++#include <cmath>
 +#include <optional>
 +#include <utility>
 +#include <vector>
@@ -498,9 +502,11 @@ new file mode 100644
 +#include "ui/gfx/geometry/rect.h"
 +#include "ui/gfx/geometry/rect_conversions.h"
 +#include "ui/gfx/geometry/size_conversions.h"
++#include "ui/gfx/geometry/vector2d_conversions.h"
 +#include "ui/gfx/geometry/vector2d_f.h"
 +#include "ui/ozone/platform/wayland/host/wayland_connection.h"
 +#include "ui/ozone/platform/wayland/host/wayland_surface.h"
++#include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
 +#include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
 +
 +void (*g_ardia_wayland_sync_failed)() = nullptr;
@@ -673,7 +679,7 @@ new file mode 100644
 +void WaylandHostedWindow::AttachToHost(wl_surface* host_surface,
 +                                       xdg_surface* host_xdg_surface,
 +                                       xdg_toplevel* host_toplevel,
-+                                       const gfx::Vector2d& offset_in_host_dip) {
++                                       const gfx::Vector2d& offset_in_host) {
 +  if (host_surface_ != host_surface) {
 +    SetHostedKeyboardFocus(false);
 +    HideChildPopups();
@@ -681,7 +687,7 @@ new file mode 100644
 +  host_surface_ = host_surface;
 +  host_xdg_surface_ = host_xdg_surface;
 +  host_toplevel_ = host_toplevel;
-+  offset_in_host_dip_ = offset_in_host_dip;
++  offset_in_host_ = offset_in_host;
 +}
 +
 +void WaylandHostedWindow::DetachFromHost() {
@@ -691,7 +697,7 @@ new file mode 100644
 +  host_surface_ = nullptr;
 +  host_xdg_surface_ = nullptr;
 +  host_toplevel_ = nullptr;
-+  offset_in_host_dip_ = {};
++  offset_in_host_ = {};
 +}
 +
 +void WaylandHostedWindow::SetHostedKeyboardFocus(bool wanted) {
@@ -845,6 +851,18 @@ new file mode 100644
 +  }
 +}
 +
++void WaylandHostedWindow::ShowAtSizeNow(const gfx::Size& size_dip) {
++  shown_size_dip_ = size_dip;
++  CropShownBuffer();
++}
++
++void WaylandHostedWindow::CropShownBuffer() {
++  if (visible_ && root_surface() && root_surface()->viewport()) {
++    base::AutoReset<bool> cropping(&cropping_shown_buffer_, true);
++    root_surface()->ReapplyCrop();
++  }
++}
++
 +void WaylandHostedWindow::RecordSyncResult(bool failed) {
 +  if (!failed) {
 +    sync_failures_ = 0;
@@ -887,6 +905,9 @@ new file mode 100644
 +                         g_ardia_wayland_hosted_page_committed(
 +                             window->root_surface()->surface(), seq);
 +                       }
++                       if (window && window->expected_commit_seq_ == 0) {
++                         window->ShowAtSizeNow(gfx::Size());
++                       }
 +                     },
 +                     AsHostedWeakPtr(), seq));
 +}
@@ -894,28 +915,56 @@ new file mode 100644
 +void WaylandHostedWindow::ClipRootSurface(const gfx::Size& buffer_size_px,
 +                                          gfx::RectF& crop,
 +                                          gfx::SizeF& viewport_px) {
++  gfx::SizeF drawn_px = viewport_px;
++  if (drawn_px.IsEmpty()) {
++    drawn_px = gfx::SizeF(buffer_size_px);
++    if (!crop.IsEmpty()) {
++      drawn_px.Scale(crop.width(), crop.height());
++    }
++  }
 +  gfx::Rect clip = clip_dip_;
-+  if (!buffer_size_px.IsEmpty()) {
++  if (cropping_shown_buffer_) {
++    applied_clip_dip_ = clip;
++  } else if (!buffer_size_px.IsEmpty()) {
 +    const bool held = expected_commit_seq_ != 0;
 +    const bool matches_held = held && buffer_size_px == expected_commit_size_px_;
 +    if (held && !matches_held) {
 +      clip = applied_clip_dip_;
 +    }
 +    applied_size_px_ = buffer_size_px;
++    const auto& latched = latched_state();
++    applied_size_dip_ = latched.bounds_dip.size();
++    if (drawn_px != gfx::SizeF(latched.size_px) &&
++        !latched.size_px.IsEmpty()) {
++      applied_size_dip_ = gfx::ToRoundedSize(gfx::ScaleSize(
++          drawn_px,
++          static_cast<float>(applied_size_dip_.width()) /
++              latched.size_px.width(),
++          static_cast<float>(applied_size_dip_.height()) /
++              latched.size_px.height()));
++    }
 +    applied_clip_dip_ = clip;
 +    if (matches_held) {
 +      const uint64_t seq = expected_commit_seq_;
 +      expected_commit_seq_ = 0;
++      shown_size_dip_ = gfx::Size();
 +      if (g_ardia_wayland_hosted_page_committed && root_surface()) {
 +        g_ardia_wayland_hosted_page_committed(root_surface()->surface(), seq);
 +      }
 +    }
 +  }
-+  const gfx::Size size_dip = latched_state().bounds_dip.size();
-+  if (clip.IsEmpty() || buffer_size_px.IsEmpty() || size_dip.IsEmpty()) {
++  const gfx::Size size_dip = applied_size_dip_;
++  if (buffer_size_px.IsEmpty() || size_dip.IsEmpty() || !root_surface() ||
++      !root_surface()->viewport()) {
 +    return;
 +  }
-+  const gfx::Rect visible = gfx::IntersectRects(clip, gfx::Rect(size_dip));
++  gfx::Rect visible(size_dip);
++  if (!clip.IsEmpty()) {
++    visible.Intersect(clip);
++  }
++  if (!shown_size_dip_.IsEmpty()) {
++    visible.Intersect(gfx::Rect(shown_size_dip_));
++  }
 +  if (visible.IsEmpty() || visible == gfx::Rect(size_dip)) {
 +    return;
 +  }
@@ -928,10 +977,20 @@ new file mode 100644
 +  crop = gfx::RectF(base.x() + base.width() * left,
 +                    base.y() + base.height() * top, base.width() * width,
 +                    base.height() * height);
-+  const gfx::SizeF whole_px =
-+      viewport_px.IsEmpty() ? gfx::SizeF(buffer_size_px) : viewport_px;
 +  viewport_px =
-+      gfx::SizeF(whole_px.width() * width, whole_px.height() * height);
++      gfx::SizeF(drawn_px.width() * width, drawn_px.height() * height);
++}
++
++bool CutToWholeUnits(const gfx::SizeF& shown_size, gfx::RectF& source) {
++  if (std::abs(shown_size.width() - source.width()) > 0.02f ||
++      std::abs(shown_size.height() - source.height()) > 0.02f) {
++    return false;
++  }
++  const auto whole = [](float value) { return std::floor(value + 0.01f); };
++  source = gfx::RectF(whole(source.x()), whole(source.y()),
++                      std::max(1.f, whole(source.width())),
++                      std::max(1.f, whole(source.height())));
++  return true;
 +}
 +
 +uint32_t WaylandHostedWindow::DispatchEvent(const PlatformEvent& native_event) {
@@ -996,7 +1055,9 @@ new file mode 100644
 +}
 +
 +gfx::Vector2d WaylandHostedWindow::GetWindowGeometryOffsetInDIP() const {
-+  return -offset_in_host_dip_;
++  return -gfx::ToRoundedVector2d(
++      gfx::ScaleVector2d(gfx::Vector2dF(offset_in_host_.x(), offset_in_host_.y()),
++                         1.f / applied_state().ui_scale));
 +}
 +
 +void WaylandHostedWindow::SetFullscreen(bool fullscreen,
@@ -1063,13 +1124,23 @@ new file mode 100644
 +
 +void ArdiaWaylandHostedSetGeometry(gfx::AcceleratedWidget widget,
 +                                   const gfx::Size& logical_size,
-+                                   const gfx::Rect& logical_clip) {
++                                   const gfx::Rect& logical_clip,
++                                   bool shown_now) {
 +  if (WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget)) {
 +    const float to_dip = 1.f / hosted->applied_state().ui_scale;
-+    hosted->SetBoundsInDIP(gfx::ScaleToEnclosingRectIgnoringError(
-+        gfx::Rect(logical_size), to_dip));
++    const gfx::Rect bounds_dip = gfx::ScaleToEnclosingRectIgnoringError(
++        gfx::Rect(logical_size), to_dip);
++    hosted->SetBoundsInDIP(bounds_dip);
 +    hosted->SetClip(gfx::ScaleToEnclosingRectIgnoringError(logical_clip, to_dip));
++    if (shown_now) {
++      hosted->ShowAtSizeNow(bounds_dip.size());
++    }
 +  }
++}
++
++float ArdiaWaylandHostedUiScale(gfx::AcceleratedWidget widget) {
++  WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget);
++  return hosted ? hosted->applied_state().ui_scale : 1.f;
 +}
 +
 +bool ArdiaWaylandHostedHasKeyboardFocus(gfx::AcceleratedWidget widget) {
@@ -1089,8 +1160,8 @@ new file mode 100644
 +                              void* host_surface,
 +                              void* host_xdg_surface,
 +                              void* host_toplevel,
-+                              int offset_x_dip,
-+                              int offset_y_dip) {
++                              int offset_x,
++                              int offset_y) {
 +  WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget);
 +  if (!hosted || !host_surface || !host_xdg_surface) {
 +    return false;
@@ -1098,7 +1169,7 @@ new file mode 100644
 +  hosted->AttachToHost(static_cast<wl_surface*>(host_surface),
 +                       static_cast<xdg_surface*>(host_xdg_surface),
 +                       static_cast<xdg_toplevel*>(host_toplevel),
-+                       gfx::Vector2d(offset_x_dip, offset_y_dip));
++                       gfx::Vector2d(offset_x, offset_y));
 +  return true;
 +}
 +
@@ -1144,6 +1215,36 @@ new file mode 100644
 +  }
 +}
 +
++void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
++                                 void* parent_toplevel) {
++  WaylandWindow* window =
++      g_connection ? g_connection->window_manager()->GetWindow(dialog)
++                   : nullptr;
++  if (WaylandToplevelWindow* toplevel =
++          window ? window->AsWaylandToplevelWindow() : nullptr) {
++    toplevel->SetArdiaHostToplevel(
++        static_cast<struct xdg_toplevel*>(parent_toplevel));
++  }
++}
++
++void WaylandHostedWindow::InheritViewport(WaylandHostedWindow* shown) {
++  if (!shown || !shown->IsVisible() || !root_surface()) {
++    return;
++  }
++  auto state = GetLatestRequestedState();
++  state.window_scale = root_surface()->InheritPreferredScale(
++      shown->applied_state().window_scale);
++  state.bounds_dip = shown->applied_state().bounds_dip;
++  RequestStateFromClient(state);
++}
++
++void ArdiaWaylandHostedInheritViewport(gfx::AcceleratedWidget widget,
++                                       gfx::AcceleratedWidget shown) {
++  if (auto* hosted = WaylandHostedWindow::FromWidget(widget)) {
++    hosted->InheritViewport(WaylandHostedWindow::FromWidget(shown));
++  }
++}
++
 +bool ArdiaWaylandHostedHasKeyboard(gfx::AcceleratedWidget widget) {
 +  WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget);
 +  return hosted && hosted->wants_keyboard();
@@ -1152,7 +1253,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,164 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1209,12 +1310,14 @@ new file mode 100644
 +  void AttachToHost(wl_surface* host_surface,
 +                    xdg_surface* host_xdg_surface,
 +                    xdg_toplevel* host_toplevel,
-+                    const gfx::Vector2d& offset_in_host_dip);
++                    const gfx::Vector2d& offset_in_host);
++  void InheritViewport(WaylandHostedWindow* shown);
 +  void DetachFromHost();
 +  void SetHostedKeyboardFocus(bool wanted);
 +  bool wants_keyboard() const { return wants_keyboard_; }
 +  void UpdateHostedActivation();
 +  void SetClip(const gfx::Rect& clip_dip);
++  void ShowAtSizeNow(const gfx::Size& size_dip);
 +  void DismissPopups();
 +  static void SetHeldEventReplay(void (*replay)());
 +  static void RunAfterAppDispatch();
@@ -1254,19 +1357,23 @@ new file mode 100644
 +  bool IsSurfaceConfigured() override;
 +  void FallBackIfStillFailing();
 +  void NoteCommitted(uint64_t seq);
++  void CropShownBuffer();
 +  void UpdateWindowMask() override;
 +
 +  raw_ptr<wl_surface> host_surface_ = nullptr;
 +  raw_ptr<xdg_surface> host_xdg_surface_ = nullptr;
 +  raw_ptr<xdg_toplevel> host_toplevel_ = nullptr;
-+  gfx::Vector2d offset_in_host_dip_;
++  gfx::Vector2d offset_in_host_;
 +  static constexpr unsigned kSyncFailureLimit = 3;
 +  unsigned sync_failures_ = 0;
 +  gfx::Rect clip_dip_;
 +  uint64_t expected_commit_seq_ = 0;
 +  gfx::Size expected_commit_size_px_;
 +  gfx::Size applied_size_px_;
++  gfx::Size applied_size_dip_;
 +  gfx::Rect applied_clip_dip_;
++  gfx::Size shown_size_dip_;
++  bool cropping_shown_buffer_ = false;
 +  bool visible_ = false;
 +  bool wants_keyboard_ = false;
 +  bool active_ = false;
@@ -1283,18 +1390,25 @@ new file mode 100644
 +                                    uint64_t seq);
 +void ArdiaWaylandHostedSetGeometry(gfx::AcceleratedWidget widget,
 +                                   const gfx::Size& logical_size,
-+                                   const gfx::Rect& logical_clip);
++                                   const gfx::Rect& logical_clip,
++                                   bool shown_now);
++float ArdiaWaylandHostedUiScale(gfx::AcceleratedWidget widget);
 +bool ArdiaWaylandHostedHasKeyboardFocus(gfx::AcceleratedWidget widget);
 +bool ArdiaWaylandHostedAttach(gfx::AcceleratedWidget widget,
 +                              void* host_surface,
 +                              void* host_xdg_surface,
 +                              void* host_toplevel,
-+                              int offset_x_dip,
-+                              int offset_y_dip);
++                              int offset_x,
++                              int offset_y);
 +void ArdiaWaylandHostedDetach(gfx::AcceleratedWidget widget);
 +void ArdiaWaylandHostedDismissPopups(gfx::AcceleratedWidget widget);
 +void ArdiaWaylandHostedSetKeyboard(gfx::AcceleratedWidget widget, bool wanted);
++bool CutToWholeUnits(const gfx::SizeF& shown_size, gfx::RectF& source);
 +void ArdiaWaylandHostGone(void* host_surface);
++void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
++                                 void* parent_toplevel);
++void ArdiaWaylandHostedInheritViewport(gfx::AcceleratedWidget widget,
++                                       gfx::AcceleratedWidget shown);
 +bool ArdiaWaylandHostedHasKeyboard(gfx::AcceleratedWidget widget);
 +
 +}
@@ -1651,6 +1765,17 @@ new file mode 100644
  }
  
  const Metrics& WaylandOutput::GetMetrics() const {
+--- a/ui/ozone/platform/wayland/host/wayland_popup.cc
++++ b/ui/ozone/platform/wayland/host/wayland_popup.cc
+@@ -142,7 +142,7 @@
+   }
+ 
+   if (!CreateShellPopup() && weak_this) {
+-    Close();
++    OnCloseRequest();
+     return;
+   }
+   if (!weak_this) {
 --- a/ui/ozone/platform/wayland/host/wayland_surface.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_surface.cc
 @@ -42,6 +42,7 @@
@@ -1716,7 +1841,46 @@ new file mode 100644
    if (viewport_px.IsEmpty() && use_viewporter_surface_scaling_) {
      // Force usage of viewporter when needed for fractional scaling.
      viewport_px = bounds;
-@@ -866,6 +888,10 @@
+@@ -767,6 +789,21 @@
+     src_to_set[1] =
+         wl_fixed_from_double(RoundToNearestThousandth(viewport_src_dip.y()));
+   }
++
++  if (!crop.IsEmpty() &&
++      CutToWholeUnits(viewport_px.IsEmpty()
++                          ? viewport_src_dip.size()
++                          : gfx::ScaleSize(viewport_px,
++                                           1.f / GetWaylandScale(pending_state_)),
++                      viewport_src_dip)) {
++    viewport_px = gfx::SizeF();
++    src_to_set[0] = wl_fixed_from_int(static_cast<int>(viewport_src_dip.x()));
++    src_to_set[1] = wl_fixed_from_int(static_cast<int>(viewport_src_dip.y()));
++    src_to_set[2] =
++        wl_fixed_from_int(static_cast<int>(viewport_src_dip.width()));
++    src_to_set[3] =
++        wl_fixed_from_int(static_cast<int>(viewport_src_dip.height()));
++  }
+   // Apply crop (wp_viewport.set_source).
+   if (viewport() && !std::ranges::equal(src_to_set, src_set_)) {
+     wp_viewport_set_source(viewport(), src_to_set[0], src_to_set[1],
+@@ -789,10 +826,12 @@
+     if (viewport()) {
+       wp_viewport_set_destination(
+           viewport(),
+-          dst_to_set[0] > 0.f ? base::ClampRound(viewport_dst_dip.width())
+-                              : static_cast<int>(dst_to_set[0]),
+-          dst_to_set[1] > 0.f ? base::ClampRound(viewport_dst_dip.height())
+-                              : static_cast<int>(dst_to_set[1]));
++          dst_to_set[0] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.width()))
++              : static_cast<int>(dst_to_set[0]),
++          dst_to_set[1] > 0.f
++              ? std::max(1, base::ClampRound(viewport_dst_dip.height()))
++              : static_cast<int>(dst_to_set[1]));
+       needs_commit = true;
+     }
+     UNSAFE_TODO(memcpy(dst_set_, dst_to_set, 2 * sizeof(*dst_to_set)));
+@@ -866,6 +905,10 @@
      return;
    }
  
@@ -1727,7 +1891,7 @@ new file mode 100644
    auto* wayland_output =
        static_cast<WaylandOutput*>(wl_output_get_user_data(output));
  
-@@ -897,6 +923,10 @@
+@@ -897,6 +940,10 @@
      return;
    }
  
@@ -1738,6 +1902,29 @@ new file mode 100644
    auto* wayland_output =
        static_cast<WaylandOutput*>(wl_output_get_user_data(output));
    self->RemoveEnteredOutput(wayland_output->output_id());
+--- a/ui/ozone/platform/wayland/host/wayland_surface.h
++++ b/ui/ozone/platform/wayland/host/wayland_surface.h
+@@ -207,6 +207,20 @@
+   // Commits the underlying wl_surface, triggers a wayland connection flush if
+   // |flush| is true.
+   void Commit(bool flush = true);
++
++  float InheritPreferredScale(float scale) {
++    if (!preferred_scale_factor_) {
++      preferred_scale_factor_ = scale;
++    }
++    return *preferred_scale_factor_;
++  }
++
++  void ReapplyCrop() {
++    if (has_buffer() && pending_state_.buffer_id == state_.buffer_id &&
++        !apply_state_immediately_ && ApplyPendingState().value_or(false)) {
++      Commit(false);
++    }
++  }
+ 
+   // Workaround used by GLSurfaceWayland when libgbm is not available. Causes
+   // SetSurfaceBufferScale() SetOpaqueRegion(), and SetInputRegion() to take
 --- a/ui/ozone/platform/wayland/host/wayland_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_window.cc
 @@ -1189,7 +1189,8 @@
@@ -1987,7 +2174,7 @@ new file mode 100644
    }
  
    UpdateWindowScale(false);
-@@ -461,6 +472,11 @@
+@@ -461,6 +472,17 @@
    SetSizeConstraints();
  }
  
@@ -1996,21 +2183,28 @@ new file mode 100644
 +  ardia_host_parent_ = std::move(host_parent);
 +}
 +
++void WaylandToplevelWindow::SetArdiaHostToplevel(struct xdg_toplevel* parent) {
++  if (xdg_toplevel_ && parent) {
++    xdg_toplevel_set_parent(xdg_toplevel_->wl_object(), parent);
++  }
++}
++
  void WaylandToplevelWindow::SetZOrderLevel(ZOrderLevel order) {
    // TODO(crbug.com/374244479): Linux/Wayland doesn't support zorder level.
    // Consider complete removal of that.
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.h
-@@ -156,6 +156,8 @@
+@@ -156,6 +156,9 @@
  
    // XdgSession::Observer:
    void OnSessionDestroying() override;
 +
 +  void SetArdiaHostParent(base::WeakPtr<WaylandWindow> host_parent);
++  void SetArdiaHostToplevel(struct xdg_toplevel* parent);
  
   private:
    // XdgToplevelSession instances are owned by toplevel windows, given their
-@@ -263,6 +265,8 @@
+@@ -263,6 +266,8 @@
  
    std::unique_ptr<XdgToplevel> xdg_toplevel_;
  

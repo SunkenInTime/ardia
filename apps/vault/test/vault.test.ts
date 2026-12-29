@@ -245,6 +245,25 @@ for (const store of STORES) {
   });
 }
 
+test("postgres: a full batch is written with one statement, in request order", async () => {
+  const h = await harness("postgres");
+  const { token } = await signUp(h, "batch@example.com");
+  const pool = h.pool as NonNullable<Harness["pool"]>;
+  await put(h, token, 60, 0, 1);
+  const ids = Array.from({ length: 100 }, (_, n) => 100 - n);
+  const changes = ids.map((n) => ({ id: itemId(n), kind: n === 60 ? "login" : "note", expectedVersion: n === 60 ? 1 : 0, data: envelope(n % 9) }));
+  pool.queries.length = 0;
+  const pushed = await call(h, "POST", "/api/v1/vault/sync", { since: 1, changes }, token);
+  assert.equal(pushed.status, 200);
+  assert.equal(pool.queries.filter((sql) => /INSERT INTO vault_items/.test(sql)).length, 1);
+  assert.deepEqual(
+    pushed.body.applied.map((item: { id: string; version: number; revision: number; data: string }) => [item.id, item.version, item.revision, item.data]),
+    ids.map((n, at) => [itemId(n), n === 60 ? 2 : 1, at + 2, envelope(n % 9)]),
+  );
+  assert.equal(pushed.body.nextRevision, 101);
+  await h.close();
+});
+
 test("postgres: every vault query is scoped to the signed-in user", async () => {
   const h = await harness("postgres");
   const { token } = await signUp(h, "q@example.com");

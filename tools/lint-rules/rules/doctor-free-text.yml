@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: "Keep diagnostic fields closed. Convert free text, paths, payloads and errors to a fixed category before collecting a report."
 files:
-  - crates/ardia-doctor/src/**/*.rs
+  - crates/doctor/src/**/*.rs
 rule:
   kind: field_declaration
   has:

@@ -2,7 +2,6 @@
 import { breadcrumbs } from "../../data/jsonLd";
 import { base, homeUrl } from "../../data/site";
 import type { GetStaticPaths } from "astro";
-import { Picture } from "astro:assets";
 import Base from "../../layouts/Base.astro";
 import Header from "../../components/Header.astro";
 import Footer from "../../components/Footer.astro";
@@ -10,12 +9,11 @@ import DownloadButton from "../../components/DownloadButton.astro";
 import SendToMac from "../../components/SendToMac.astro";
 import NotesBody from "../../components/NotesBody.astro";
 import { NIGHTLY, VERSION } from "../../data/release";
+import { hasLiveNotes, liveNotesPath } from "../../data/live";
 import { isoDate, releasePath, releases, type Release } from "../../data/releaseNotes";
-import hills from "../../assets/paint/hills.png";
-import sun from "../../assets/paint/sun.png";
 
 export const getStaticPaths = (async () => {
-  const all = await releases(2);
+  const all = await releases();
   return all.map((release) => {
     const channel = all.filter((r) => r.nightly === release.nightly);
     const i = channel.indexOf(release);
@@ -69,44 +67,20 @@ const jsonLd = [
 
 <Base title={title} description={r.description} jsonLd={jsonLd} article={{ published }} noindex={r.nightly}>
   <Header home={`${base}/`} current="notes" />
-  <main id="main" class="release">
-    <section class="masthead" aria-labelledby="release-title">
-      <div class="wrap mast-grid">
-        <nav class="crumbs label" aria-label="Breadcrumb">
-          <a href={`${base}/release-notes/`}>Release notes</a>
-          <span aria-hidden="true">/</span>
-          <span aria-current="page">{r.version}</span>
-        </nav>
-        <p class="label meta">
-          {r.nightly && <span class="nightly-tag">Nightly</span>}
+  <main id="main" class="release-notes">
+    <article class="body" aria-labelledby="release-title">
+      <nav class="crumbs" aria-label="Breadcrumb">
+        <a href={`${base}/release-notes/`}>What’s new</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">{r.version}</span>
+      </nav>
+      <header class="top">
+        <p class="meta">
+          <span class="version"><span class="visually-hidden">Ardia </span>{r.version}</span>
+          {r.nightly && <span class="tag">Nightly</span>}
           <time datetime={published}>{longDate.format(r.date)}</time>
-          {r.summary && <span class="tally">{r.summary}</span>}
         </p>
-        <h1 class="headline" id="release-title">
-          <span class:list={["poster", "version", { nightly: r.nightly }]}>
-            <span class="visually-hidden">Ardia </span>{r.version}<span class="visually-hidden">: </span>
-          </span>
-          <span class="headline-text">{r.headline}</span>
-        </h1>
-        <div class="mast-art" aria-hidden="true">
-          <Picture class="mast-sun" src={sun} alt="" formats={["avif"]} fallbackFormat="webp" widths={[120, 200]} sizes="100px" loading="eager" />
-          <Picture
-            class="mast-hills"
-            src={hills}
-            alt=""
-            formats={["avif"]}
-            fallbackFormat="webp"
-            widths={[320, 520]}
-            sizes="(max-width: 640px) 46vw, 300px"
-            loading="eager"
-          />
-        </div>
-      </div>
-      <span class="grass" aria-hidden="true"></span>
-    </section>
-
-    <article class="body paint" data-paint="midmorning" aria-labelledby="release-title">
-      <div class="wrap">
+        <h1 class="poster" id="release-title">{r.headline}</h1>
         {
           r.nightly && (
             <p class="nightly-note">
@@ -122,7 +96,15 @@ const jsonLd = [
             </p>
           )
         }
-        <NotesBody html={r.html} video={r.video} />
+        {
+          hasLiveNotes(r.version) && (
+            <p class="live">
+              <a class="link" href={`${base}/${liveNotesPath(r.version)}`}>See it live in the browser</a>
+            </p>
+          )
+        }
+      </header>
+      <NotesBody notes={r.notes} video={r.video} level={2} full />
 
         <nav class="pager" aria-label="More releases">
           {
@@ -153,201 +135,101 @@ const jsonLd = [
             )
           }
         </nav>
-      </div>
     </article>
 
-    <section class="end paint edge" data-paint="sundown" aria-labelledby="end-title">
-      <div class="wrap end-inner">
+    <section class="end" aria-labelledby="end-title">
         <h2 class="poster end-title" id="end-title">{isCurrent ? "Latest release" : "More from Ardia"}</h2>
         <p class="end-line">
           Ardia is a free, open-source Chromium browser.{" "}
           <a class="link" href={`${base}/benchmarks/`}>Compare performance</a>, or <a class="link" href={`${base}/try/`}>try the sidebar</a> first.
         </p>
-        <DownloadButton location="release_notes" class="not-phone sun-btn" />
+        <DownloadButton location="release_notes" class="not-phone" />
         <SendToMac location="release_notes" main />
-      </div>
     </section>
   </main>
   <Footer />
 </Base>
 
 <style>
-  .masthead {
-    --sky-top: #bccfd9;
-    --sky-mid: #e1e4dc;
-    --sky-low: #f7e5c2;
-    position: relative;
-    overflow: hidden;
-    padding: clamp(32px, 5vw, 72px) 0 clamp(72px, 9vw, 128px);
-    background-color: var(--sky-mid);
-    background-image: var(--impasto-soft), linear-gradient(180deg, var(--sky-top) 0%, var(--sky-mid) 46%, var(--sky-low) 100%);
-    background-size: 640px, 100% 100%;
-    background-blend-mode: soft-light, normal;
-  }
-  .mast-grid {
-    position: relative;
+  .release-notes {
+    --notes-width: 46rem;
   }
   .crumbs {
     display: flex;
     gap: 10px;
-    color: var(--ink-2);
-    margin-bottom: clamp(24px, 3vw, 40px);
+    font-size: var(--t-small);
+    color: var(--ink-3);
   }
   .crumbs a {
+    color: var(--ink-2);
     text-decoration: none;
   }
   .crumbs a:hover {
     color: var(--ink);
     text-decoration: underline;
   }
+  .top {
+    max-width: 56rem;
+    margin-block: var(--ardia-space-section);
+  }
   .meta {
-    position: relative;
-    z-index: 1;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 20px;
+    gap: var(--ardia-space-hairline) var(--ardia-space-small);
+    margin-bottom: var(--ardia-space-small);
     color: var(--ink-2);
   }
-  .nightly-tag {
-    display: inline-flex;
-    align-items: center;
-    margin-right: 10px;
-    padding: 1px 7px 0;
-    border-radius: 3px;
-    background-color: var(--night);
-    color: var(--night-ink);
-    letter-spacing: 0.08em;
-  }
-  .headline {
-    position: relative;
-    z-index: 1;
-    display: grid;
-    gap: 14px;
-    max-width: 62rem;
-    margin-top: 14px;
-    font-weight: 560;
-    letter-spacing: -0.026em;
-  }
   .version {
-    position: relative;
-    justify-self: start;
-    isolation: isolate;
-    font-size: clamp(3.4rem, 1.8rem + 5vw, 6.8rem);
-    line-height: 0.94;
-    letter-spacing: -0.036em;
+    font-weight: 600;
+    color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
-  .version.nightly {
-    font-size: clamp(2.2rem, 1.5rem + 2.6vw, 3.8rem);
+  .tag {
+    padding: 1px var(--ardia-space-tight);
+    border-radius: var(--radius-pill);
+    background: var(--control-wash);
+    font-size: var(--t-fine);
   }
-  .version::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    left: -0.16em;
-    right: -0.2em;
-    bottom: 0.02em;
-    height: 0.42em;
-    border-radius: 45% 55% 40% 60% / 60% 40% 60% 40%;
-    background-color: var(--sun);
-    background-image: var(--impasto);
-    background-size: 160px;
-    background-blend-mode: soft-light;
-    opacity: 0.9;
-    rotate: -1.4deg;
-    transform-origin: 0 50%;
-  }
-  .version.nightly::before {
-    background-color: #a99bd0;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .version::before {
-      animation: swipe 420ms var(--ease-out) 80ms both;
-    }
-  }
-  @keyframes swipe {
-    from {
-      scale: 0 1;
-    }
-  }
-  .headline-text {
-    max-width: 17em;
-    font-size: clamp(1.8rem, 1.2rem + 2.1vw, 3.2rem);
-    line-height: 1.04;
+  h1 {
+    margin-left: -0.03em;
+    font-size: var(--t-mega);
     text-wrap: balance;
-  }
-  .mast-art {
-    position: absolute;
-    right: calc(var(--gutter) - 2%);
-    top: clamp(-24px, -1vw, 0px);
-    width: min(300px, 26vw);
-    aspect-ratio: 822 / 821;
-    pointer-events: none;
-  }
-  .mast-art :global(.mast-sun) {
-    position: absolute;
-    left: 31.87%;
-    top: 0;
-    width: 36.25%;
-    height: auto;
-  }
-  .mast-art :global(.mast-hills) {
-    position: absolute;
-    left: 0;
-    bottom: 0;
-    width: 100%;
-    height: auto;
-  }
-  .grass {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -2px;
-    height: clamp(40px, 6vw, 84px);
-    background: url("../../assets/paint/grass.svg") 0 100% / auto 100% repeat-x;
-    pointer-events: none;
-  }
-
-  .body {
-    padding: clamp(40px, 6vw, 88px) 0 clamp(72px, 9vw, 128px);
-  }
-  .body :global(.notes) {
-    margin-top: 0;
   }
   .nightly-note {
     max-width: 40em;
-    margin-bottom: clamp(28px, 4vw, 44px);
-    padding: 14px 16px 15px;
-    border-radius: 4px;
-    border: 1px solid var(--rule);
-    background: rgb(255 255 255 / 0.28);
-    font-size: var(--t-small);
+    margin-top: var(--ardia-space-page);
     color: var(--ink-2);
   }
-
+  .live {
+    margin-top: var(--ardia-space-page);
+  }
+  .end {
+    background: var(--paper-deep);
+  }
+  .end-title {
+    font-size: var(--t-h2);
+  }
   .pager {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: clamp(10px, 1.4vw, 18px);
-    max-width: 56rem;
-    margin-top: clamp(48px, 6vw, 88px);
-    padding-top: 20px;
-    border-top: 2px solid var(--ink);
+    max-width: var(--notes-width);
+    margin-top: var(--ardia-space-section);
+    padding-top: var(--ardia-space-medium);
+    border-top: 1px solid var(--rule);
   }
   .turn {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 16px 18px 18px;
-    border-radius: 4px;
+    gap: var(--ardia-space-tight);
+    padding: var(--ardia-space-page) 18px 18px;
+    border-radius: var(--radius-control);
     border: 1px solid var(--rule-strong);
-    background: rgb(255 255 255 / 0.28);
+    background: var(--paper-highlight);
     color: var(--ink);
     text-decoration: none;
-    transition:
-      background-color 160ms,
-      translate 300ms var(--ease-out);
+    transition: background-color var(--control-motion), translate var(--control-motion);
   }
   .turn .label {
     color: var(--ink-2);
@@ -359,12 +241,17 @@ const jsonLd = [
   }
   @media (hover: hover) {
     a.turn:hover {
-      background: rgb(255 255 255 / 0.5);
+      background: var(--control-wash);
+    }
+  }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    a.turn:hover {
       translate: 0 -2px;
     }
   }
   .turn-version {
     font-size: clamp(1.8rem, 1.4rem + 1.2vw, 2.6rem);
+    overflow-wrap: anywhere;
     font-variant-numeric: tabular-nums;
   }
   .turn-headline {
@@ -383,51 +270,14 @@ const jsonLd = [
     align-items: flex-end;
   }
 
-  .end {
-    padding: clamp(64px, 8vw, 120px) 0 clamp(96px, 10vw, 160px);
-  }
-  .end-inner {
-    max-width: calc(var(--max) * 0.62);
-    margin-inline: auto 0;
-  }
-  .end-title {
-    font-size: var(--t-h2);
-  }
   .end-line {
-    margin: 20px 0 30px;
+    margin: var(--ardia-space-medium) 0 30px;
     max-width: 30em;
     font-size: var(--t-lede);
     color: var(--ink-2);
   }
 
-  @media (max-width: 900px) {
-    .mast-art {
-      width: min(220px, 30vw);
-    }
-    .end-inner {
-      max-width: none;
-    }
-  }
   @media (max-width: 640px) {
-    .meta {
-      max-width: 50%;
-    }
-    .masthead {
-      padding-bottom: 76px;
-    }
-    .mast-art {
-      top: 0;
-      width: 30vw;
-    }
-    .version {
-      font-size: clamp(3.6rem, 19vw, 6rem);
-    }
-    .tally {
-      flex-basis: 100%;
-    }
-    .meta > .tally::before {
-      content: none;
-    }
     .pager {
       grid-template-columns: 1fr;
     }

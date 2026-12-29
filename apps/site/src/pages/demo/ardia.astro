@@ -1,0 +1,26 @@
+---
+import Base from "../../layouts/Base.astro";
+import Hero from "../../components/Hero.astro";
+import { TAGLINE } from "../../data/site";
+---
+
+<Base title={`Ardia · ${TAGLINE}`} description={TAGLINE} noindex>
+  <span id="site-bar-end" hidden></span>
+  <main id="main">
+    <Hero />
+  </main>
+</Base>
+
+<style>
+  :global(html:root) {
+    overflow: clip;
+    overscroll-behavior-y: auto;
+  }
+  main :global(.hero) {
+    margin-top: 0;
+    min-height: 100svh;
+  }
+  main :global(.scene::after) {
+    display: none;
+  }
+</style>

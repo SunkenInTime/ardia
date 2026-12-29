@@ -13,7 +13,7 @@
          "startup_launch_infobar_delegate.cc",
 --- a/chrome/browser/ui/startup/startup_browser_creator.cc
 +++ b/chrome/browser/ui/startup/startup_browser_creator.cc
-@@ -154,11 +154,33 @@
+@@ -154,11 +154,38 @@
  #include "chrome/browser/ui/startup/focus/focus_handler.h"
  #endif
  
@@ -36,9 +36,14 @@
 +                               Profile* profile,
 +                               bool process_startup) {
 +  std::vector<GURL> urls;
-+  for (const StartupTab& tab : StartupTabProviderImpl().GetCommandLineTabs(
-+           command_line, cur_dir, profile)) {
-+    urls.push_back(tab.url);
++  const base::CommandLine switches =
++      ardia::LinuxLaunchWithoutUrls(command_line);
++  for (const std::string& argument : command_line.GetArgs()) {
++    base::CommandLine one(switches);
++    one.AppendArgNative(argument);
++    const StartupTabs tabs =
++        StartupTabProviderImpl().GetCommandLineTabs(one, cur_dir, profile);
++    urls.push_back(tabs.empty() ? GURL() : tabs.front().url);
 +  }
 +  return ardia::TakeLinuxLaunchUrls(command_line, urls, process_startup);
 +}
@@ -47,7 +52,7 @@
  // Dumps the current set of the browser process's histograms to |output_file|.
  // The file is overwritten if it exists. This function should only be called in
  // the blocking pool.
-@@ -752,6 +774,16 @@
+@@ -752,6 +779,16 @@
                                    StartupProfileInfo profile_info,
                                    const Profiles& last_opened_profiles) {
    TRACE_EVENT0("startup", "StartupBrowserCreator::Start");
@@ -64,7 +69,7 @@
    return ProcessCmdLineImpl(cmd_line, cur_dir,
                              chrome::startup::IsProcessStartup::kYes,
                              profile_info, last_opened_profiles);
-@@ -1087,6 +1119,13 @@
+@@ -1087,6 +1124,13 @@
      chrome::startup::IsProcessStartup process_startup,
      StartupProfileInfo profile_info,
      const Profiles& last_opened_profiles) {
@@ -78,7 +83,7 @@
    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
    CHECK_NE(profile_info.mode, StartupProfileMode::kError,
             base::NotFatalUntil::M162);
-@@ -1605,6 +1644,13 @@
+@@ -1605,6 +1649,13 @@
      return;
    }
  

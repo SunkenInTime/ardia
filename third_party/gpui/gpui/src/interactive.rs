@@ -761,6 +761,28 @@ impl InputEvent for MouseExitEvent {
 
 impl MouseEvent for MouseExitEvent {}
 
+#[allow(missing_docs)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NativeViewPointerEvent {
+    pub page: Option<HoveredPage>,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HoveredPage {
+    View(crate::NativeViewId),
+    AtCursor,
+}
+
+impl Sealed for NativeViewPointerEvent {}
+impl InputEvent for NativeViewPointerEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::NativeViewPointer(self)
+    }
+}
+
+impl MouseEvent for NativeViewPointerEvent {}
+
 impl Deref for MouseExitEvent {
     type Target = Modifiers;
 
@@ -794,9 +816,34 @@ pub struct ExternalItems {
     pub urls: Vec<String>,
     /// The drag's plain text, if it has any.
     pub text: Option<String>,
+    pub links_left_out: bool,
 }
 
 impl ExternalItems {
+    pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+    pub fn fits(bytes: usize) -> bool {
+        bytes <= Self::MAX_BYTES
+    }
+
+    pub fn from_drag(
+        urls: impl IntoIterator<Item = String>,
+        text: Option<String>,
+        links_left_out: bool,
+    ) -> Option<Self> {
+        let items = Self {
+            paths: Vec::new(),
+            urls: urls
+                .into_iter()
+                .map(|url| url.trim().to_owned())
+                .filter(|url| !url.is_empty())
+                .collect(),
+            text: text.filter(|text| !text.is_empty()),
+            links_left_out,
+        };
+        (!items.is_empty()).then_some(items)
+    }
+
     /// The dragged files and directories.
     pub fn paths(&self) -> &[PathBuf] {
         &self.paths
@@ -922,6 +969,8 @@ pub enum PlatformInput {
     KeyDown(KeyDownEvent),
     /// A key was released.
     KeyUp(KeyUpEvent),
+    #[allow(missing_docs)]
+    KeySequenceInterrupted,
     /// The keyboard modifiers were changed.
     ModifiersChanged(ModifiersChangedEvent),
     /// The mouse was pressed.
@@ -934,6 +983,8 @@ pub enum PlatformInput {
     MouseMove(MouseMoveEvent),
     /// The mouse exited the window.
     MouseExited(MouseExitEvent),
+    #[allow(missing_docs)]
+    NativeViewPointer(NativeViewPointerEvent),
     /// A mouse wheel or trackpad scrolled. Touch pans reach the window as
     /// [`PlatformInput::Touch`] and are recognized into scrolls by GPUI.
     Scroll(ScrollEvent),
@@ -954,6 +1005,7 @@ pub enum PlatformInput {
 impl PlatformInput {
     pub(crate) fn mouse_event(&self) -> Option<&dyn Any> {
         match self {
+            PlatformInput::KeySequenceInterrupted => None,
             PlatformInput::KeyDown { .. } => None,
             PlatformInput::KeyUp { .. } => None,
             PlatformInput::ModifiersChanged { .. } => None,
@@ -962,6 +1014,7 @@ impl PlatformInput {
             PlatformInput::MouseMove(event) => Some(event),
             PlatformInput::MousePressure(event) => Some(event),
             PlatformInput::MouseExited(event) => Some(event),
+            PlatformInput::NativeViewPointer(event) => Some(event),
             PlatformInput::Scroll(event) => Some(event),
             PlatformInput::Pinch(event) => Some(event),
             PlatformInput::LongPress(event) => Some(event),
@@ -974,6 +1027,7 @@ impl PlatformInput {
 
     pub(crate) fn keyboard_event(&self) -> Option<&dyn Any> {
         match self {
+            PlatformInput::KeySequenceInterrupted => None,
             PlatformInput::KeyDown(event) => Some(event),
             PlatformInput::KeyUp(event) => Some(event),
             PlatformInput::ModifiersChanged(event) => Some(event),
@@ -982,6 +1036,7 @@ impl PlatformInput {
             PlatformInput::MouseMove(_) => None,
             PlatformInput::MousePressure(_) => None,
             PlatformInput::MouseExited(_) => None,
+            PlatformInput::NativeViewPointer(_) => None,
             PlatformInput::Scroll(_) => None,
             PlatformInput::Pinch(_) => None,
             PlatformInput::LongPress(_) => None,
@@ -996,6 +1051,7 @@ impl PlatformInput {
     /// telemetry.
     pub fn kind_name(&self) -> &'static str {
         match self {
+            PlatformInput::KeySequenceInterrupted => "key_sequence_interrupted",
             PlatformInput::KeyDown(_) => "key_down",
             PlatformInput::KeyUp(_) => "key_up",
             PlatformInput::ModifiersChanged(_) => "modifiers_changed",
@@ -1004,6 +1060,7 @@ impl PlatformInput {
             PlatformInput::MousePressure(_) => "mouse_pressure",
             PlatformInput::MouseMove(_) => "mouse_move",
             PlatformInput::MouseExited(_) => "mouse_exited",
+            PlatformInput::NativeViewPointer(_) => "native_view_pointer",
             PlatformInput::Scroll(_) => "scroll",
             PlatformInput::Pinch(_) => "pinch",
             PlatformInput::LongPress(_) => "long_press",

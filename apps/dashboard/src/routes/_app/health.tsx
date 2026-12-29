@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { PageHeader, Panel, Stat } from "@/components/blocks";
-import { DataTable } from "@/components/data-table";
+import { DataTable, VersionCell } from "@/components/data-table";
 import { Loaded, StatsSkeleton, TableSkeleton, useRange, useSection } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -33,6 +33,7 @@ function HealthPage() {
         title="Health"
         description={`${rangeSentence(range)}. Opt-in app telemetry: unclean exits come from the next launch's report on the previous session, crashes from the crash reporter. Rates are per opted-in user, so they're a sample.`}
       />
+      {health.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{health.data.buildsProblem}</p> : null}
       <Card className="grid grid-cols-2 gap-x-4 gap-y-5 px-4 py-4 shadow-none sm:grid-cols-3 sm:px-5 xl:grid-cols-5">
         <Loaded query={health} skeleton={<StatsSkeleton count={5} />} className="contents">
           {(h) => <Summary h={h} />}
@@ -106,7 +107,7 @@ function Versions({ rows }: { rows: Version[] }) {
   return (
     <DataTable
       dense
-      rows={rows.filter((r) => r.users > 0)}
+      rows={rows.filter((r) => r.users || r.crashes || r.jsErrors)}
       rowKey={(r) => r.version}
       limit={14}
       columns={[
@@ -114,16 +115,7 @@ function Versions({ rows }: { rows: Version[] }) {
           key: "version",
           header: "Version",
           sort: (r) => r.version,
-          cell: (r) => (
-            <span className="flex items-center gap-1.5 font-mono text-[12px] whitespace-nowrap">
-              {r.version}
-              {r.nightly ? (
-                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                  nightly
-                </Badge>
-              ) : null}
-            </span>
-          ),
+          cell: (r) => <VersionCell version={r.version} nightly={r.nightly} />,
         },
         { key: "users", header: "Users", align: "right", sort: (r) => r.users, cell: (r) => formatExact(r.users) },
         { key: "launches", header: "Launches", align: "right", sort: (r) => r.launches, cell: (r) => formatExact(r.launches) },

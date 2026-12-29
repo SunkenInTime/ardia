@@ -2,7 +2,6 @@ export const SERVICES = {
   clickhouse: "ph-clickhouse",
   objects: "ph-objects",
   collector: "otel-collector",
-  feedback: "ardia-feedback",
   feedbackObjects: "ardia-feedback-objects",
   bot: "ardia-discord-bot",
   docs: "ardia-docs",

@@ -33,6 +33,9 @@ pub(crate) struct TestPlatform {
 
     pub(crate) active_window: RefCell<Option<TestWindow>>,
     displays: RefCell<Vec<TestDisplay>>,
+    pub(crate) clipboard_refuses: Cell<bool>,
+    pub(crate) windows_to_refuse: Cell<usize>,
+    pub(crate) pointer_position: Cell<Option<(crate::DisplayId, crate::Point<crate::Pixels>)>>,
     displays_changed_callback: RefCell<Option<Box<dyn FnMut()>>>,
     pub(crate) active_cursor: Mutex<CursorStyle>,
     current_clipboard_item: Mutex<Option<ClipboardItem>>,
@@ -99,6 +102,7 @@ impl ScreenCaptureStream for TestScreenCaptureStream {
 
 #[cfg(any(test, feature = "test-support"))]
 struct TestPrompt {
+    window: AnyWindowHandle,
     msg: String,
     detail: Option<String>,
     answers: Vec<String>,
@@ -171,6 +175,18 @@ impl TestPlatform {
         let mut display = TestDisplay::with_id(display_id);
         display.refresh_interval = refresh_interval;
         self.displays.borrow_mut().push(display);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn simulate_display_beside(
+        &self,
+        display_id: DisplayId,
+        bounds: crate::Bounds<crate::Pixels>,
+    ) {
+        let mut display = TestDisplay::with_id(display_id);
+        display.bounds = bounds;
+        self.displays.borrow_mut().push(display);
+        self.report_displays_changed();
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -250,6 +266,9 @@ impl TestPlatform {
             screen_capture_sources: Default::default(),
             active_cursor: Default::default(),
             displays: RefCell::new(vec![TestDisplay::new()]),
+            clipboard_refuses: Cell::new(false),
+            windows_to_refuse: Cell::new(0),
+            pointer_position: Cell::new(None),
             displays_changed_callback: Default::default(),
             active_window: Default::default(),
             expect_restart: Default::default(),
@@ -350,6 +369,15 @@ impl TestPlatform {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn has_prompt_in(&self, window: AnyWindowHandle) -> bool {
+        self.prompts
+            .borrow()
+            .multiple_choice
+            .iter()
+            .any(|prompt| prompt.window == window && !prompt.tx.is_canceled())
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_screen_capture_sources(&self, sources: Vec<TestScreenCaptureSource>) {
         *self.screen_capture_sources.borrow_mut() = sources;
     }
@@ -359,6 +387,7 @@ impl TestPlatform {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn prompt(
         &self,
+        window: AnyWindowHandle,
         msg: &str,
         detail: Option<&str>,
         answers: &[PromptButton],
@@ -369,6 +398,7 @@ impl TestPlatform {
             .borrow_mut()
             .multiple_choice
             .push_back(TestPrompt {
+                window,
                 msg: msg.to_string(),
                 detail: detail.map(|s| s.to_string()),
                 answers,
@@ -377,12 +407,18 @@ impl TestPlatform {
         rx
     }
 
+    #[cfg(not(any(test, feature = "test-support")))]
+    pub(crate) fn has_prompt_in(&self, _window: AnyWindowHandle) -> bool {
+        false
+    }
+
     /// Benchmarks have no API to answer a prompt, so this doesn't retain it
     /// for later inspection; dropping the sender immediately cancels the
     /// returned receiver instead of leaving it pending indefinitely.
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) fn prompt(
         &self,
+        _window: AnyWindowHandle,
         _msg: &str,
         _detail: Option<&str>,
         _answers: &[PromptButton],
@@ -568,6 +604,10 @@ impl Platform for TestPlatform {
             .collect()
     }
 
+    fn pointer_position(&self) -> Option<(crate::DisplayId, crate::Point<crate::Pixels>)> {
+        self.pointer_position.get()
+    }
+
     fn primary_display(&self) -> Option<std::rc::Rc<dyn crate::PlatformDisplay>> {
         self.displays
             .borrow()
@@ -609,6 +649,10 @@ impl Platform for TestPlatform {
         handle: AnyWindowHandle,
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn crate::PlatformWindow>> {
+        if let Some(left) = self.windows_to_refuse.get().checked_sub(1) {
+            self.windows_to_refuse.set(left);
+            anyhow::bail!("the platform refused the window");
+        }
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut renderer = match self.headless_renderer_factory.as_ref() {
             Some(factory) => factory()?,
@@ -618,14 +662,12 @@ impl Platform for TestPlatform {
         if let Some(renderer) = renderer.as_mut() {
             renderer.set_deep_color(params.deep_color)?;
         }
-        let window = TestWindow::new(
-            handle,
-            params,
-            self.weak.clone(),
-            self.primary_display()
-                .unwrap_or_else(|| Rc::new(TestDisplay::new())),
-            renderer,
-        );
+        let wanted = params.display_id;
+        let display = (self.displays().into_iter())
+            .find(|display| Some(display.id()) == wanted)
+            .or_else(|| self.primary_display())
+            .unwrap_or_else(|| Rc::new(TestDisplay::new()));
+        let window = TestWindow::new(handle, params, self.weak.clone(), display, renderer);
         Ok(Box::new(window))
     }
 
@@ -805,8 +847,12 @@ impl Platform for TestPlatform {
         self.current_clipboard_item.lock().clone()
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        if self.clipboard_refuses.get() {
+            return false;
+        }
         *self.current_clipboard_item.lock() = Some(item);
+        true
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

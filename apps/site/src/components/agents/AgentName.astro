@@ -1,0 +1,19 @@
+---
+import Codex from "../../assets/agents/names/codex.svg";
+import Claude from "../../assets/agents/names/claude.svg";
+import Antigravity from "../../assets/agents/names/antigravity.svg";
+import Grok from "../../assets/agents/names/grok.svg";
+import OpenCode from "../../assets/agents/names/opencode.svg";
+import type { MarkId } from "../../data/agents";
+
+interface Props {
+  agent: MarkId;
+}
+
+const { agent } = Astro.props;
+const Name = { codex: Codex, claude: Claude, antigravity: Antigravity, grok: Grok, opencode: OpenCode }[agent];
+const box = { codex: [91, 24], claude: [97, 24], antigravity: [1452, 217], grok: [541, 64], opencode: [640, 115] }[agent];
+const height = { codex: 11, grok: 8, opencode: 9 }[agent as string] ?? 13;
+---
+
+<Name width={Math.round((box[0] / box[1]) * height)} height={height} aria-hidden="true" />

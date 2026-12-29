@@ -4,7 +4,7 @@ type Project = (x: number, y: number, z: number) => Point | null;
 export class GiftButtons {
   private readonly targets;
   private readonly project: Project;
-  private elapsed = 0;
+  private elapsed = -2;
   private step = 0;
 
   constructor(buttons: HTMLButtonElement[], project: Project) {
@@ -21,9 +21,9 @@ export class GiftButtons {
     if (this.elapsed >= 18 && this.targets.some(({ button }) => button.matches(":focus-visible"))) {
       this.elapsed = 18;
     } else {
-      this.elapsed = (this.elapsed + dt) % 21;
+      this.elapsed = (this.elapsed + dt * 0.6) % 48;
     }
-    return this.elapsed;
+    return Math.max(0, this.elapsed);
   }
 
   place(color: string, x: number, y: number, z: number) {

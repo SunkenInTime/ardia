@@ -77,7 +77,8 @@ export class RepositoryCache {
       }
       this.nextMaintenance ||= Date.now() + 24 * 60 * 60_000;
       this.nextRefresh = Date.now() + REFRESH_MS;
-    } catch {
+    } catch (error) {
+      console.error("Failed to refresh the source cache", error instanceof Error ? error.name : "UnknownError");
       this.commit = undefined;
       this.nextRefresh = Date.now() + RETRY_MS;
     }

@@ -58,7 +58,7 @@ class DesignTokenGuardTest {
         val files = sources()
         assertTrue("expected the app's Kotlin sources, found ${files.size}", files.size > 50)
         val found = files.filterNot { isTokenFile(it.first) }.flatMap { (path, text) -> offenders(path, text) }
-        assertTrue("Use ardia-design or theme tokens instead:\n${found.joinToString("\n")}", found.isEmpty())
+        assertTrue("Use :design or theme tokens instead:\n${found.joinToString("\n")}", found.isEmpty())
     }
 
     @Test

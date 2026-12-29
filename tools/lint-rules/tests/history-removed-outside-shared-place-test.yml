@@ -1,0 +1,14 @@
+id: history-removed-outside-shared-place
+valid:
+  - "fn clear(host: &Host, profile: ProfileId) { host.dispatch(Action::ClearHistory { profile, since: None, until: now_ms() }); }"
+  - "fn remove(host: &Host, profile: ProfileId, urls: Vec<String>) { host.dispatch(Action::RemoveHistoryPages { profile, urls }); }"
+  - "fn read(state: &BrowserState, engine: &str) -> usize { state.history.get(engine).map_or(0, |history| history.len()) }"
+  - "fn closed(state: &mut BrowserState) { Arc::make_mut(&mut state.closed).tabs.clear(); }"
+  - "fn reduce(action: Action) { match action { Action::DropHistoryPages { profile, urls } => drop_pages(profile, urls), _ => {} } }"
+  - "#[cfg(test)] mod tests { fn seed(state: &mut BrowserState) { Arc::make_mut(&mut state.history).clear(); } }"
+invalid:
+  - "fn wipe(state: &mut BrowserState, engine: &str) { Arc::make_mut(&mut state.history).shift_remove(engine); }"
+  - "fn wipe(tx: &mut Tx) { std::sync::Arc::make_mut(&mut tx.s.history).clear(); }"
+  - "impl Tx<'_> { fn forget(&mut self, profile: &ProfileId, url: &str) { self.history_mut(profile).remove(url); } }"
+  - "fn trim(history: &mut History, from: Millis, to: Millis) { history.remove_between(from, to); }"
+  - "fn remove(host: &Host, profile: ProfileId, urls: Vec<String>) { host.dispatch(Action::DropHistoryPages { profile, urls }); }"

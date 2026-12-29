@@ -63,15 +63,6 @@ export function SourceBadge({ source, className }: { source: Source | Source[]; 
   );
 }
 
-export const SOURCE_SENTENCE: Record<Source, string> = {
-  site: "Always-on, anonymous site analytics",
-  replay: "Always-on, anonymous session recordings",
-  feed: "Always-on, anonymous update checks",
-  daily: "Always-on, anonymous daily count",
-  app: "Opt-in app telemetry",
-  github: "Public GitHub data",
-};
-
 export function SourceBadges({ source }: { source?: Source | Source[] }) {
   if (!source) return null;
   const byLabel = new Map<string, Source[]>();

@@ -1,0 +1,964 @@
+package com.ardia.blocking
+
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.security.MessageDigest
+import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+
+sealed class FilterListState {
+    data object Ready : FilterListState()
+
+    data object Downloading : FilterListState()
+
+    data object Compiling : FilterListState()
+
+    data class Failed(val message: String) : FilterListState()
+
+    data object Offline : FilterListState()
+
+    data object TooLarge : FilterListState()
+}
+
+data class FilterListInfo(
+    val id: String,
+    val title: String,
+    val group: FilterListGroup,
+    val category: BlockingCategory,
+    val sourceUrl: String?,
+    val supportUrl: String?,
+    val languages: List<String>,
+    val isEnabled: Boolean,
+    val isDefault: Boolean,
+    val isCustom: Boolean,
+    val ruleCount: Int,
+    val skippedCount: Int,
+    val updatedAt: Long?,
+    val state: FilterListState,
+)
+
+data class MyFiltersResult(val ruleCount: Int, val skippedCount: Int, val isTooLarge: Boolean = false)
+
+data class FilterListsState(
+    val lists: List<FilterListInfo> = emptyList(),
+    val isUpdating: Boolean = false,
+    val isOffline: Boolean = false,
+    val lastUpdated: Long? = null,
+    val myFilters: String = "",
+    val myFiltersResult: MyFiltersResult = MyFiltersResult(0, 0),
+    val buildError: String? = null,
+) {
+    val enabledLists: List<FilterListInfo> get() = lists.filter { it.isEnabled }
+    val customListCount: Int get() = lists.count { it.isCustom }
+    val enabledRuleCount: Int get() = enabledLists.sumOf { it.ruleCount } + myFiltersResult.ruleCount
+
+    fun list(id: String): FilterListInfo? = lists.firstOrNull { it.id == id }
+}
+
+sealed class FilterListError(val message: String) {
+    data object InvalidAddress : FilterListError("Enter an address that starts with https://.")
+
+    data object AlreadyAdded : FilterListError("This list is already in your lists.")
+
+    class Unreachable(reason: String) : FilterListError(reason)
+
+    data object TooLarge : FilterListError("This list is too large for Ardia to use.")
+
+    data object NotAFilterList : FilterListError("This doesn’t look like a filter list. Check the address and try again.")
+}
+
+class FilterListException(val error: FilterListError) : Exception(error.message)
+
+@Serializable
+internal data class CustomFilterList(val id: String, val url: String, val title: String)
+
+@Serializable
+internal data class FilterListRecord(
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val downloadedAt: Long? = null,
+    val ruleCount: Int = 0,
+    val skipped: Int = 0,
+)
+
+@Serializable
+internal data class FilterBuildRecord(
+    val lists: Map<String, FilterListRecord> = emptyMap(),
+    val builtAt: Long? = null,
+    val signature: String? = null,
+    val buildFailures: Int = 0,
+    val lastBuildFailureAt: Long? = null,
+    val failedMyFiltersHash: String? = null,
+)
+
+internal data class SourceFingerprint(
+    val size: Long,
+    val modified: Long,
+    val etag: String?,
+    val lastModified: String?,
+    val generation: Long,
+)
+
+class CompiledFilters internal constructor(
+    val sources: List<EngineSource>,
+    val revision: Long,
+    internal val ownerHash: String? = null,
+    internal val sourceFingerprints: Map<String, SourceFingerprint> = emptyMap(),
+)
+
+class FilterLists(
+    val directory: File,
+    private val store: BlockingStore,
+    private val downloader: FilterListDownloader,
+    private val languages: List<String> = listOf(Locale.getDefault().toLanguageTag()),
+    private val isMobile: Boolean = true,
+    val catalog: FilterListCatalog = FilterListCatalog.bundled,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val workDispatcher: CoroutineDispatcher = BlockingWorker.dispatcher,
+    val budget: ListBudget = ListBudget(),
+) {
+    private val serial = Dispatchers.Default.limitedParallelism(1)
+    private var selection: MutableSet<String>
+    private var custom: MutableList<CustomFilterList>
+    private var myFilters: String
+    private var myFiltersResult = MyFiltersResult(0, 0)
+    @Volatile
+    private var record: FilterBuildRecord
+    private val states = HashMap<String, FilterListState>()
+    private val downloads = HashMap<String, Any>()
+    private var isUpdating = false
+    private var isOffline = false
+    private var lastUpdated: Long?
+    private var buildError: String? = null
+    private var building: Deferred<Unit>? = null
+    private var needsBuild = false
+    private var revision = 0L
+    private val loaded = HashMap<String, ParsedFilterList>()
+    private val loadedFingerprints = HashMap<String, SourceFingerprint>()
+    private val sourceGenerations = HashMap<String, Long>()
+
+    var isDemo = false
+        private set
+
+    private val mutableState = MutableStateFlow(FilterListsState())
+    private val mutableCompiled = MutableStateFlow<CompiledFilters?>(null)
+
+    val state: StateFlow<FilterListsState> = mutableState.asStateFlow()
+    val compiled: StateFlow<CompiledFilters?> = mutableCompiled.asStateFlow()
+
+    var lastBuildStats = BuildStats(0, 0, 0)
+        private set
+
+    data class BuildStats(val reused: Int, val parsed: Int, val millis: Long)
+
+    init {
+        val saved = store.strings(KEY_SELECTION)
+        selection = if (saved != null) {
+            saved.toMutableSet()
+        } else {
+            catalog.defaultSelection(languages, isMobile).toMutableSet().also { store.setStrings(KEY_SELECTION, it.sorted()) }
+        }
+        if (isMobile && store.boolean(KEY_PHONE_DEFAULTS) != true) {
+            if (selection.removeAll(FilterListCatalog.OVER_PHONE_BUDGET)) store.setStrings(KEY_SELECTION, selection.sorted())
+            store.setBoolean(KEY_PHONE_DEFAULTS, true)
+        }
+        custom = store.string(KEY_CUSTOM)?.let { text ->
+            runCatching { blockingJson.decodeFromString(ListSerializer(CustomFilterList.serializer()), text) }.getOrNull()
+        }.orEmpty().toMutableList()
+        myFilters = store.string(KEY_MINE).orEmpty()
+        record = runCatching { blockingJson.decodeFromString(FilterBuildRecord.serializer(), recordFile.readText()) }.getOrNull() ?: FilterBuildRecord()
+        lastUpdated = record.lists.values.mapNotNull { it.downloadedAt }.maxOrNull()
+        if (hasUnrecoveredBuildFailure) buildError = ENGINE_BUILD_ERROR
+        publish()
+    }
+
+    val recordFile: File get() = File(directory, "filters.json")
+
+    fun sourceFile(id: String): File = File(File(directory, "Lists"), "$id.txt")
+
+    internal fun compiledFile(id: String): File = File(File(directory, "Compiled"), "$id.bin")
+
+    fun list(id: String): FilterListInfo? = mutableState.value.list(id)
+
+    fun setEnabled(id: String, enabled: Boolean): Job = scope.launch(serial) {
+        val changed = if (enabled) selection.add(id) else selection.remove(id)
+        if (!changed) return@launch
+        clearBuildFailures()
+        store.setStrings(KEY_SELECTION, selection.sorted())
+        publish()
+        if (enabled && record.lists[id]?.downloadedAt == null) download(listOf(id), allowExpensive = true, force = false)
+        rebuildOnSerial()
+    }
+
+    suspend fun updateNow() = withContext(serial) {
+        val previousRecord = record
+        val previousError = buildError
+        val hadListFailure = previousRecord.buildFailures > 0 && previousRecord.failedMyFiltersHash == null
+        val hadOwnerQuarantine = previousRecord.failedMyFiltersHash != null
+        clearBuildFailures()
+        val changed = download(enabledIds(), allowExpensive = true, force = true)
+        val enabled = enabledIds()
+        val hasListFiles = enabled.any { sourceFile(it).isFile }
+        val retryingOwnerOnly = hadOwnerQuarantine && myFilters.isNotBlank()
+        if (!changed && !hasListFiles && enabled.isNotEmpty() && !retryingOwnerOnly) {
+            if (hadListFailure && record.buildFailures == 0 && record.failedMyFiltersHash == null) {
+                record = record.copy(
+                    buildFailures = previousRecord.buildFailures,
+                    lastBuildFailureAt = previousRecord.lastBuildFailureAt,
+                )
+                buildError = previousError
+                saveRecord()
+                publish()
+            }
+            return@withContext
+        }
+        rebuildOnSerial()
+    }
+
+    suspend fun updateIfNeeded(now: Long = clock()) = withContext(serial) {
+        if (retriesExhausted(now)) return@withContext
+        val due = ArrayList<String>()
+        val urgent = ArrayList<String>()
+        for (id in enabledIds()) {
+            val downloaded = record.lists[id]?.downloadedAt
+            if (downloaded == null) {
+                urgent += id
+                continue
+            }
+            val interval = updateAfterDays(id) * DAY_MILLIS
+            val age = now - downloaded
+            if (age >= 2 * interval || age < 0) urgent += id else if (age >= interval) due += id
+        }
+        val changedUrgent = download(urgent, allowExpensive = true, force = false)
+        val changedDue = download(due, allowExpensive = false, force = false)
+        val hasCachedFiles = enabledIds().any { sourceFile(it).isFile }
+        if (changedUrgent || changedDue || (loaded.isEmpty() && hasCachedFiles)) rebuildOnSerial()
+    }
+
+    suspend fun addList(url: String): String? = try {
+        addCustomList(url)
+        null
+    } catch (error: FilterListException) {
+        error.error.message
+    }
+
+    suspend fun addCustomList(url: String): FilterListInfo = withContext(serial) {
+        val parsedUrl = runCatching { URI(url.trim()) }.getOrNull()
+        val host = parsedUrl?.host
+        if (parsedUrl == null || parsedUrl.scheme?.lowercase() != "https" || host.isNullOrEmpty()) throw FilterListException(FilterListError.InvalidAddress)
+        val address = parsedUrl.toString()
+        val known = catalog.lists.flatMap { it.urls }.toSet() + custom.map { it.url }
+        if (address in known) throw FilterListException(FilterListError.AlreadyAdded)
+        val id = "custom-" + hash(address).take(12)
+        if (isDemo) {
+            custom += CustomFilterList(id, address, host)
+            selection += id
+            record = record.copy(lists = record.lists + (id to FilterListRecord(downloadedAt = clock(), ruleCount = 1240, skipped = 12)))
+            publish()
+            return@withContext list(id) ?: mutableState.value.lists.last()
+        }
+        val fetched = try {
+            fetch(address, null, allowExpensive = true) ?: throw FilterListException(FilterListError.NotAFilterList)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: FilterListException) {
+            throw error
+        } catch (error: Exception) {
+            throw FilterListException(FilterListError.Unreachable(DownloadMessages.forError(error)))
+        }
+        val parsed = withContext(workDispatcher) {
+            try {
+                FilterParser.parse(fetched.text, id, budget.maxRulesPerList, budget.maxCharsPerList)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: FilterListTooLargeException) {
+                null
+            } catch (error: OutOfMemoryError) {
+                null
+            }
+        } ?: throw FilterListException(FilterListError.TooLarge)
+        if (parsed.convertedLines == 0) throw FilterListException(FilterListError.NotAFilterList)
+        val title = title(fetched.text) ?: host
+        clearBuildFailures()
+        bumpSourceGeneration(id)
+        runCatching { writeText(sourceFile(id), fetched.text) }
+        record = record.copy(
+            lists = record.lists + (
+                id to FilterListRecord(fetched.etag, fetched.lastModified, clock(), ruleCount = 0, skipped = parsed.skippedLines)
+                ),
+        )
+        custom += CustomFilterList(id, address, title)
+        selection += id
+        saveCustom()
+        store.setStrings(KEY_SELECTION, selection.sorted())
+        saveRecord()
+        publish()
+        rebuildOnSerial()
+        list(id) ?: mutableState.value.lists.last()
+    }
+
+    fun removeList(id: String): Job = scope.launch(serial) {
+        if (custom.none { it.id == id }) return@launch
+        clearBuildFailures()
+        custom.removeAll { it.id == id }
+        selection.remove(id)
+        record = record.copy(lists = record.lists - id)
+        sourceFile(id).delete()
+        compiledFile(id).delete()
+        bumpSourceGeneration(id)
+        loaded.remove(id)
+        loadedFingerprints.remove(id)
+        saveCustom()
+        store.setStrings(KEY_SELECTION, selection.sorted())
+        saveRecord()
+        publish()
+        rebuildOnSerial()
+    }
+
+    suspend fun applyMyFilters(text: String): MyFiltersResult = withContext(serial) {
+        clearBuildFailures()
+        myFilters = text
+        store.setString(KEY_MINE, text)
+        val parsed = withContext(workDispatcher) { parseMine(text) }
+        myFiltersResult = parsed?.let { MyFiltersResult(it.convertedLines, it.skippedLines) } ?: MyFiltersResult(0, 0, isTooLarge = true)
+        publish()
+        rebuildOnSerial()
+        myFiltersResult
+    }
+
+    suspend fun resetToDefaults() = withContext(serial) {
+        clearBuildFailures()
+        selection = catalog.defaultSelection(languages, isMobile).toMutableSet()
+        for (list in custom) {
+            sourceFile(list.id).delete()
+            compiledFile(list.id).delete()
+            bumpSourceGeneration(list.id)
+            loaded.remove(list.id)
+            loadedFingerprints.remove(list.id)
+        }
+        custom = mutableListOf()
+        saveCustom()
+        store.setStrings(KEY_SELECTION, selection.sorted())
+        publish()
+        download(enabledIds().filter { record.lists[it]?.downloadedAt == null }, allowExpensive = true, force = false)
+        rebuildOnSerial()
+    }
+
+    suspend fun loadCompiled() = withContext(serial) {
+        if (isDemo) return@withContext
+        val ids = enabledIds().filter { sourceFile(it).isFile }
+        val mine = activeMyFilters()
+        if (ids.isEmpty() && mine.isBlank() && record.buildFailures > 0) {
+            buildError = ENGINE_BUILD_ERROR
+            publish()
+            return@withContext
+        }
+        val previous = HashMap(loaded)
+        val previousFingerprints = HashMap(loadedFingerprints)
+        val meta = captureSourceMeta(ids)
+        val started = System.nanoTime()
+        val output = withContext(workDispatcher) { compile(ids, mine, previous, previousFingerprints, meta) }
+        lastBuildStats = BuildStats(output.reused, output.parsed, (System.nanoTime() - started) / 1_000_000)
+        replaceLoaded(ids, output)
+        myFiltersResult = output.mine?.let { MyFiltersResult(it.convertedLines, it.skippedLines) } ?: MyFiltersResult(0, 0, output.mineTooLarge)
+        for (id in output.tooLarge) states[id] = FilterListState.TooLarge
+        publishCompiled(ids, output.mine, mine.takeIf { it.isNotBlank() }?.let(::hash))
+        publish()
+    }
+
+    internal val hasUnrecoveredBuildFailure: Boolean
+        get() = record.buildFailures > 0 || (myFilters.isNotBlank() && hash(myFilters) == record.failedMyFiltersHash)
+
+    internal suspend fun discardFailedCache(compiled: CompiledFilters) = withContext(serial) {
+        if (compiled.revision != revision || mutableCompiled.value?.revision != compiled.revision) return@withContext
+        val ids = compiled.sources.filter { !it.isOwner }.map { it.list.id }
+        val matchedIds = ids.filter { matchesFingerprint(it, compiled.sourceFingerprints[it]) }
+        val isOwnerOnly = ids.isEmpty() && compiled.sources.any { it.isOwner }
+        val matchesOwner = isOwnerOnly && compiled.ownerHash != null && myFilters.isNotBlank() && hash(myFilters) == compiled.ownerHash
+        if (matchedIds.isEmpty() && !matchesOwner) return@withContext
+        var updated = record.lists
+        for (id in matchedIds) {
+            compiledFile(id).delete()
+            sourceFile(id).delete()
+            bumpSourceGeneration(id)
+            loaded.remove(id)
+            loadedFingerprints.remove(id)
+            updated[id]?.let { entry ->
+                updated = updated + (id to entry.copy(etag = null, lastModified = null, downloadedAt = null, ruleCount = 0, skipped = 0))
+            }
+        }
+        val failedMine = if (matchesOwner) {
+            compiled.ownerHash ?: record.failedMyFiltersHash
+        } else {
+            record.failedMyFiltersHash
+        }
+        record = record.copy(
+            lists = updated,
+            signature = null,
+            buildFailures = record.buildFailures + 1,
+            lastBuildFailureAt = clock(),
+            failedMyFiltersHash = failedMine,
+        )
+        lastUpdated = record.lists.values.mapNotNull { it.downloadedAt }.maxOrNull()
+        buildError = ENGINE_BUILD_ERROR
+        saveRecord()
+        publish()
+        mutableCompiled.value = null
+    }
+
+    internal suspend fun noteEngineInstalled(
+        clearListRetries: Boolean = true,
+        clearOwnerFailure: Boolean = true,
+    ) = withContext(serial) {
+        val nextFailures = if (clearListRetries) 0 else record.buildFailures
+        val nextLastFailure = if (clearListRetries) null else record.lastBuildFailureAt
+        val nextFailedMine = if (clearOwnerFailure) null else record.failedMyFiltersHash
+        val stillHasFailure = nextFailures > 0 || (myFilters.isNotBlank() && hash(myFilters) == nextFailedMine)
+        val clearError = buildError == ENGINE_BUILD_ERROR && !stillHasFailure
+        if (nextFailures == record.buildFailures &&
+            nextLastFailure == record.lastBuildFailureAt &&
+            nextFailedMine == record.failedMyFiltersHash &&
+            !clearError
+        ) {
+            return@withContext
+        }
+        record = record.copy(
+            buildFailures = nextFailures,
+            lastBuildFailureAt = nextLastFailure,
+            failedMyFiltersHash = nextFailedMine,
+        )
+        if (clearError) buildError = null
+        saveRecord()
+        publish()
+    }
+
+    private fun clearBuildFailures() {
+        if (record.buildFailures == 0 && record.lastBuildFailureAt == null && record.failedMyFiltersHash == null && buildError != ENGINE_BUILD_ERROR) return
+        val clearedOwnerQuarantine = record.failedMyFiltersHash != null
+        record = record.copy(
+            signature = if (clearedOwnerQuarantine) null else record.signature,
+            buildFailures = 0,
+            lastBuildFailureAt = null,
+            failedMyFiltersHash = null,
+        )
+        if (buildError == ENGINE_BUILD_ERROR) buildError = null
+        saveRecord()
+    }
+
+    private fun retriesExhausted(now: Long): Boolean {
+        val snapshot = record
+        if (snapshot.buildFailures < MAX_BUILD_RETRIES) return false
+        val last = snapshot.lastBuildFailureAt ?: return true
+        val elapsed = now - last
+        return elapsed < BUILD_RETRY_COOLDOWN_MILLIS
+    }
+
+    private fun activeMyFilters(): String =
+        if (myFilters.isNotBlank() && hash(myFilters) == record.failedMyFiltersHash) "" else myFilters
+
+    suspend fun rebuild() = withContext(serial) { rebuildOnSerial() }
+
+    fun seedDemo(states: Map<String, FilterListState>): Job? {
+        if (!isDemo) return null
+        return scope.launch(serial) {
+            this@FilterLists.states.clear()
+            this@FilterLists.states.putAll(states)
+            isOffline = states.values.contains(FilterListState.Offline)
+            isUpdating = states.values.any { it == FilterListState.Downloading || it == FilterListState.Compiling }
+            publish()
+        }
+    }
+
+    private suspend fun rebuildOnSerial() {
+        building?.let {
+            needsBuild = true
+            it.await()
+            return
+        }
+        val task = scope.async(serial) {
+            try {
+                do {
+                    needsBuild = false
+                    build()
+                } while (needsBuild)
+            } finally {
+                building = null
+            }
+        }
+        building = task
+        task.await()
+    }
+
+    private suspend fun build() {
+        if (isDemo) return
+        val ids = enabledIds().filter { sourceFile(it).isFile }
+        val mine = activeMyFilters()
+        val signature = buildSignature(ids, mine)
+        if (signature == record.signature && (mutableCompiled.value != null || (ids.isEmpty() && mine.isEmpty()))) {
+            lastBuildStats = BuildStats(ids.size, 0, 0)
+            return
+        }
+        val downloadStates = HashMap(states)
+        for (id in ids) if (states[id] == null) states[id] = FilterListState.Compiling
+        publish()
+        val started = System.nanoTime()
+        val previous = HashMap(loaded)
+        val previousFingerprints = HashMap(loadedFingerprints)
+        val meta = captureSourceMeta(ids)
+        val output = withContext(workDispatcher) { compile(ids, mine, previous, previousFingerprints, meta) }
+        var counts = record.lists
+        replaceLoaded(ids, output)
+        for ((id, list) in output.lists) {
+            val entry = counts[id] ?: FilterListRecord()
+            counts = counts + (id to entry.copy(ruleCount = list.convertedLines, skipped = list.skippedLines))
+        }
+        myFiltersResult = output.mine?.let { MyFiltersResult(it.convertedLines, it.skippedLines) } ?: MyFiltersResult(0, 0, output.mineTooLarge)
+        val complete = output.failed.isEmpty() && output.tooLarge.isEmpty() && !output.mineTooLarge
+        record = record.copy(lists = counts, signature = if (complete) signature else null, builtAt = clock())
+        saveRecord()
+        for (id in ids) {
+            states.remove(id)
+            if (id in output.tooLarge) {
+                states[id] = FilterListState.TooLarge
+            } else if (id in output.failed) {
+                states[id] = FilterListState.Failed("Ardia couldn’t use this list’s rules. It keeps the last version that worked.")
+            } else {
+                downloadStates[id]?.let { states[id] = it }
+            }
+        }
+        buildError = when {
+            output.tooLarge.isNotEmpty() -> "Some lists are too large for Ardia to use. Ardia keeps the last version that worked."
+            output.failed.isNotEmpty() -> "Some lists couldn’t be applied. Ardia keeps the last version that worked."
+            else -> null
+        }
+        lastBuildStats = BuildStats(output.reused, output.parsed, (System.nanoTime() - started) / 1_000_000)
+        publishCompiled(ids, output.mine, mine.takeIf { it.isNotBlank() }?.let(::hash))
+        publish()
+    }
+
+    private fun replaceLoaded(ids: List<String>, output: CompileOutput) {
+        val included = output.lists.map { it.first }.toSet()
+        for (id in ids) {
+            if (id !in included) {
+                loaded.remove(id)
+                loadedFingerprints.remove(id)
+            }
+        }
+        output.lists.forEach { (id, list) -> loaded[id] = list }
+        output.fingerprints.forEach { (id, fingerprint) -> loadedFingerprints[id] = fingerprint }
+    }
+
+    private fun publishCompiled(ids: List<String>, mine: ParsedFilterList?, ownerHash: String? = null) {
+        val sources = ArrayList<EngineSource>()
+        val fingerprints = HashMap<String, SourceFingerprint>()
+        for (id in ids) {
+            val list = loaded[id] ?: continue
+            sources += EngineSource(list, category(id))
+            loadedFingerprints[id]?.let { fingerprints[id] = it }
+        }
+        if (mine != null) sources += EngineSource(mine, null, isOwner = true)
+        revision++
+        mutableCompiled.value = CompiledFilters(sources, revision, if (mine != null) ownerHash else null, fingerprints)
+    }
+
+    private fun bumpSourceGeneration(id: String): Long {
+        val next = (sourceGenerations[id] ?: 0L) + 1L
+        sourceGenerations[id] = next
+        return next
+    }
+
+    private class SourceMeta(
+        val etag: String?,
+        val lastModified: String?,
+        val generation: Long,
+    )
+
+    private fun captureSourceMeta(ids: List<String>): Map<String, SourceMeta> =
+        ids.associateWith { id ->
+            val entry = record.lists[id]
+            SourceMeta(entry?.etag, entry?.lastModified, sourceGenerations[id] ?: 0L)
+        }
+
+    private fun matchesFingerprint(id: String, expected: SourceFingerprint?): Boolean {
+        if (expected == null) return false
+        val file = sourceFile(id)
+        if (!file.isFile) return false
+        val entry = record.lists[id]
+        return file.length() == expected.size &&
+            file.lastModified() == expected.modified &&
+            entry?.etag == expected.etag &&
+            entry?.lastModified == expected.lastModified &&
+            (sourceGenerations[id] ?: 0L) == expected.generation
+    }
+
+    private class CompileOutput(
+        val lists: List<Pair<String, ParsedFilterList>>,
+        val fingerprints: Map<String, SourceFingerprint>,
+        val mine: ParsedFilterList?,
+        val failed: Set<String>,
+        val tooLarge: Set<String>,
+        val mineTooLarge: Boolean,
+        val reused: Int,
+        val parsed: Int,
+    )
+
+    private fun compile(
+        ids: List<String>,
+        mine: String,
+        previous: Map<String, ParsedFilterList>,
+        previousFingerprints: Map<String, SourceFingerprint>,
+        meta: Map<String, SourceMeta>,
+    ): CompileOutput {
+        val lists = ArrayList<Pair<String, ParsedFilterList>>()
+        val fingerprints = HashMap<String, SourceFingerprint>()
+        val failed = HashSet<String>()
+        val tooLarge = HashSet<String>()
+        var reused = 0
+        var parsedCount = 0
+        var rules = 0
+        var chars = 0L
+        for (id in ids) {
+            val limit = budget.copy(
+                maxRulesPerList = minOf(budget.maxRulesPerList, budget.maxRulesTotal - rules),
+                maxCharsPerList = minOf(budget.maxCharsPerList, budget.maxCharsTotal - chars),
+            )
+            val keepPrevious = { previous[id]?.takeIf { it.ruleUnits <= limit.maxRulesPerList && it.textChars <= limit.maxCharsPerList } }
+            val source = sourceFile(id)
+            val size = source.length()
+            val modified = source.lastModified()
+            val info = meta[id]
+            val currentFingerprint = SourceFingerprint(size, modified, info?.etag, info?.lastModified, info?.generation ?: 0L)
+            var fingerprint: SourceFingerprint? = null
+            var list = if (limit.maxRulesPerList > 0) CompiledListFile.read(compiledFile(id), id, size, modified, limit) else null
+            if (list != null) {
+                reused++
+                fingerprint = currentFingerprint
+            } else {
+                list = try {
+                    if (limit.maxRulesPerList <= 0) throw FilterListTooLargeException(id)
+                    val parsed = source.bufferedReader(Charsets.UTF_8).use { FilterParser.parse(it, id, limit.maxRulesPerList, limit.maxCharsPerList) }
+                    parsedCount++
+                    runCatching { CompiledListFile.write(compiledFile(id), parsed, size, modified) }
+                    fingerprint = currentFingerprint
+                    parsed
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: FilterListTooLargeException) {
+                    tooLarge += id
+                    keepPrevious()?.also { fingerprint = previousFingerprints[id] }
+                } catch (error: OutOfMemoryError) {
+                    tooLarge += id
+                    keepPrevious()?.also { fingerprint = previousFingerprints[id] }
+                } catch (error: Throwable) {
+                    failed += id
+                    compiledFile(id).delete()
+                    keepPrevious()?.also { fingerprint = previousFingerprints[id] }
+                }
+            }
+            if (list != null) {
+                lists += id to list
+                fingerprint?.let { fingerprints[id] = it }
+                rules += list.ruleUnits
+                chars += list.textChars
+            }
+        }
+        val owner = if (mine.isBlank()) null else parseMine(mine)
+        return CompileOutput(lists, fingerprints, owner, failed, tooLarge, mineTooLarge = !mine.isBlank() && owner == null, reused, parsedCount)
+    }
+
+    private fun parseMine(text: String): ParsedFilterList? = try {
+        FilterParser.parse(text, MY_FILTERS_ID, budget.maxRulesPerList, budget.maxCharsPerList)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: FilterListTooLargeException) {
+        null
+    } catch (error: OutOfMemoryError) {
+        null
+    } catch (error: Throwable) {
+        null
+    }
+
+    private class Fetched(val text: String, val etag: String?, val lastModified: String?)
+
+    private suspend fun download(ids: List<String>, allowExpensive: Boolean, force: Boolean): Boolean {
+        if (ids.isEmpty() || isDemo) return false
+        isUpdating = true
+        val mark = Any()
+        var changed = false
+        var offline = false
+        try {
+            for (id in ids) {
+                if (sourceUrls(id).isEmpty()) continue
+                val wanted = customList(id)
+                downloads[id] = mark
+                states[id] = FilterListState.Downloading
+                publish()
+                var outcome: FilterListState? = FilterListState.Failed(DownloadMessages.GENERIC)
+                for (url in sourceUrls(id)) {
+                    try {
+                        val previous = if (force || !sourceFile(id).isFile) null else record.lists[id]
+                        val fetched = fetch(url, previous, allowExpensive)
+                        if (customList(id) !== wanted || downloads[id] !== mark) {
+                            outcome = null
+                            break
+                        }
+                        if (fetched == null) {
+                            if (previous != null) {
+                                record = record.copy(lists = record.lists + (id to previous.copy(downloadedAt = clock())))
+                                outcome = null
+                                break
+                            }
+                            continue
+                        }
+                        val previousGeneration = sourceGenerations[id] ?: 0L
+                        val nextGeneration = bumpSourceGeneration(id)
+                        try {
+                            writeText(sourceFile(id), fetched.text)
+                        } catch (error: Throwable) {
+                            if (sourceGenerations[id] == nextGeneration) sourceGenerations[id] = previousGeneration
+                            throw error
+                        }
+                        val entry = record.lists[id] ?: FilterListRecord()
+                        record = record.copy(
+                            lists = record.lists + (id to entry.copy(etag = fetched.etag, lastModified = fetched.lastModified, downloadedAt = clock())),
+                        )
+                        changed = true
+                        outcome = null
+                        break
+                    } catch (cancelled: CancellationException) {
+                        if (downloads.remove(id, mark)) states.remove(id)
+                        throw cancelled
+                    } catch (error: NetworkUnavailableException) {
+                        offline = true
+                        outcome = FilterListState.Offline
+                        break
+                    } catch (error: Exception) {
+                        outcome = FilterListState.Failed(DownloadMessages.forError(error))
+                    }
+                }
+                if (!downloads.remove(id, mark)) continue
+                if (outcome == null || customList(id) !== wanted) states.remove(id) else states[id] = outcome
+            }
+        } finally {
+            downloads.values.removeAll { it === mark }
+            isUpdating = downloads.isNotEmpty()
+            isOffline = offline
+            saveRecord()
+            lastUpdated = record.lists.values.mapNotNull { it.downloadedAt }.maxOrNull()
+            publish()
+        }
+        return changed
+    }
+
+    private suspend fun fetch(url: String, previous: FilterListRecord?, allowExpensive: Boolean): Fetched? {
+        val response = downloader.fetch(url, previous?.etag, previous?.lastModified, allowExpensive)
+        if (response.status == 304) return null
+        if (response.status !in 200..299) throw FilterListException(FilterListError.Unreachable(DownloadMessages.SERVER))
+        if (response.body.size >= MAX_LIST_BYTES) throw FilterListException(FilterListError.NotAFilterList)
+        val text = decode(response.body)
+        if (!looksLikeFilterList(text)) throw FilterListException(FilterListError.NotAFilterList)
+        return Fetched(text, response.etag, response.lastModified)
+    }
+
+    private fun buildSignature(ids: List<String>, mine: String): String {
+        val parts = mutableListOf("format=${CompiledListFile.FORMAT}", "mine=${hash(mine)}")
+        for (id in ids) {
+            val file = sourceFile(id)
+            parts += "$id:${file.length()}:${file.lastModified()}"
+        }
+        return hash(parts.joinToString("|"))
+    }
+
+    private fun enabledIds(): List<String> =
+        catalog.lists.map { it.id }.filter { it in selection } + custom.map { it.id }.filter { it in selection }
+
+    private fun customList(id: String): CustomFilterList? = custom.firstOrNull { it.id == id }
+
+    private fun sourceUrls(id: String): List<String> =
+        catalog.lists.firstOrNull { it.id == id }?.urls ?: customList(id)?.let { listOf(it.url) }.orEmpty()
+
+    private fun updateAfterDays(id: String): Long = (catalog.lists.firstOrNull { it.id == id }?.updateAfter ?: 5).toLong()
+
+    internal fun category(id: String): BlockingCategory = catalog.lists.firstOrNull { it.id == id }?.category ?: BlockingCategory.ADS
+
+    private fun publish() {
+        val defaults = catalog.defaultSelection(languages, isMobile)
+        val catalogLists = catalog.lists.map { entry ->
+            val saved = record.lists[entry.id]
+            FilterListInfo(
+                id = entry.id,
+                title = entry.title,
+                group = FilterListGroup.fromCatalogGroup(if (entry.group2 == "cookies") "cookies" else entry.group),
+                category = entry.category,
+                sourceUrl = entry.urls.firstOrNull(),
+                supportUrl = entry.supportURL,
+                languages = entry.lang.orEmpty(),
+                isEnabled = entry.id in selection,
+                isDefault = entry.id in defaults,
+                isCustom = false,
+                ruleCount = saved?.ruleCount ?: 0,
+                skippedCount = saved?.skipped ?: 0,
+                updatedAt = saved?.downloadedAt,
+                state = states[entry.id] ?: FilterListState.Ready,
+            )
+        }
+        val customLists = custom.map { list ->
+            val saved = record.lists[list.id]
+            FilterListInfo(
+                id = list.id,
+                title = list.title,
+                group = FilterListGroup.CUSTOM,
+                category = BlockingCategory.ADS,
+                sourceUrl = list.url,
+                supportUrl = null,
+                languages = emptyList(),
+                isEnabled = list.id in selection,
+                isDefault = false,
+                isCustom = true,
+                ruleCount = saved?.ruleCount ?: 0,
+                skippedCount = saved?.skipped ?: 0,
+                updatedAt = saved?.downloadedAt,
+                state = states[list.id] ?: FilterListState.Ready,
+            )
+        }
+        mutableState.value = FilterListsState(
+            lists = catalogLists + customLists,
+            isUpdating = isUpdating,
+            isOffline = isOffline,
+            lastUpdated = lastUpdated,
+            myFilters = myFilters,
+            myFiltersResult = myFiltersResult,
+            buildError = buildError,
+        )
+    }
+
+    private fun saveCustom() = store.setString(KEY_CUSTOM, blockingJson.encodeToString(ListSerializer(CustomFilterList.serializer()), custom))
+
+    private fun saveRecord() {
+        runCatching { writeText(recordFile, blockingJson.encodeToString(FilterBuildRecord.serializer(), record)) }
+    }
+
+    companion object {
+        const val MY_FILTERS_ID = "my-filters"
+        const val KEY_SELECTION = "filters.selection"
+        const val KEY_CUSTOM = "filters.custom"
+        const val KEY_MINE = "filters.myFilters"
+        const val KEY_PHONE_DEFAULTS = "filters.phoneDefaults"
+        const val MAX_LIST_BYTES = 16_000_000
+        const val MAX_BUILD_RETRIES = 2
+        const val BUILD_RETRY_COOLDOWN_MILLIS = 86_400_000L
+        internal const val ENGINE_BUILD_ERROR = "Ardia couldn’t apply your filter lists. It keeps the last version that worked."
+        private const val DAY_MILLIS = 86_400_000L
+
+        private val offlineDownloader = object : FilterListDownloader {
+            override suspend fun fetch(url: String, etag: String?, lastModified: String?, allowExpensive: Boolean): FetchResponse =
+                throw NetworkUnavailableException()
+        }
+
+        fun demo(directory: File, store: BlockingStore, scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)): FilterLists {
+            val now = System.currentTimeMillis()
+            val lists = FilterLists(
+                directory, store, offlineDownloader, languages = listOf("en-US"), isMobile = true, scope = scope,
+            )
+            lists.isDemo = true
+            val counts = mapOf(
+                "ublock-filters" to (9460 to 14490), "ublock-badware" to (4375 to 628), "ublock-privacy" to (1115 to 741),
+                "ublock-unbreak" to (1954 to 617), "ublock-quick-fixes" to (239 to 265), "adguard-mobile" to (7015 to 927),
+                "easylist" to (84792 to 1001), "easyprivacy" to (56280 to 103), "urlhaus-1" to (77295 to 0),
+                "fanboy-cookiemonster" to (25393 to 2767), "plowe-0" to (3563 to 0),
+            )
+            val records = HashMap<String, FilterListRecord>()
+            lists.catalog.lists.forEachIndexed { offset, entry ->
+                val count = counts[entry.id] ?: ((2000 + (offset * 7919) % 30000) to ((offset * 131) % 900))
+                records[entry.id] = FilterListRecord(downloadedAt = now - (3600 + offset * 1700) * 1000L, ruleCount = count.first, skipped = count.second)
+            }
+            lists.record = FilterBuildRecord(records)
+            lists.lastUpdated = now - 3_600_000
+            lists.publish()
+            return lists
+        }
+
+        fun looksLikeFilterList(text: String): Boolean {
+            val head = text.take(200_000)
+            if (head.contains("[Adblock") || head.contains("! Title:")) return true
+            if (head.contains("<html", ignoreCase = true) || head.contains("<!doctype", ignoreCase = true)) return false
+            var rules = 0
+            for (line in head.lineSequence()) {
+                if (line.startsWith("||") || line.contains("##") || line.startsWith("@@") || line.startsWith("0.0.0.0 ") || line.startsWith("127.0.0.1 ")) rules++
+                if (rules >= 3) break
+            }
+            return rules >= 1
+        }
+
+        fun title(text: String): String? {
+            for (line in text.take(4000).lineSequence()) {
+                if (line.startsWith("! Title:")) return line.removePrefix("! Title:").trim().ifEmpty { null }
+            }
+            return null
+        }
+
+        fun hash(text: String): String =
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+        internal fun decode(bytes: ByteArray): String = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (error: CharacterCodingException) {
+            String(bytes, Charsets.ISO_8859_1)
+        }
+
+        internal fun writeText(file: File, text: String) {
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            temporary.writeText(text, Charsets.UTF_8)
+            if (!temporary.renameTo(file)) {
+                file.delete()
+                if (!temporary.renameTo(file)) throw IOException("could not save ${file.name}")
+            }
+        }
+    }
+}
+
+object FilterListAddress {
+    sealed class Validation {
+        data class Valid(val address: String) : Validation()
+
+        data class Invalid(val message: String) : Validation()
+
+        val url: String? get() = (this as? Valid)?.address
+    }
+
+    fun validate(text: String): Validation {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return Validation.Invalid("Enter the list’s address.")
+        val uri = runCatching { URI(trimmed) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        val host = uri?.host
+        if (uri == null || (scheme != "https" && scheme != "http") || host == null || !host.contains('.')) {
+            return Validation.Invalid(FilterListError.InvalidAddress.message)
+        }
+        return Validation.Valid(trimmed)
+    }
+}

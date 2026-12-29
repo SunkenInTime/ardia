@@ -5,7 +5,14 @@ mod wgpu_context;
 mod wgpu_renderer;
 
 pub use cosmic_text_system::*;
+#[cfg(not(target_family = "wasm"))]
+pub use fast::device_recovery::DeviceRecovery;
 pub use fast::dynamic_textures::WgpuDynamicTexture;
+pub use fast::font_weights;
+pub use fast::late_fonts::LateFonts;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub use fast::late_fonts::starter_font_files;
+pub use fast::pipelines::pipelines_built_on_this_thread;
 #[cfg(not(target_family = "wasm"))]
 pub use fast::wgpu_context::wgpu_context;
 pub use wgpu;
@@ -17,5 +24,6 @@ pub use wgpu_context::*;
 ))]
 pub use wgpu_renderer::WgpuHeadlessRenderer;
 pub use wgpu_renderer::{
-    AcquiredFrame, GpuContext, NativeViewHoles, WgpuRenderer, WgpuSurfaceConfig, native_view_logical_rect,
+    AcquiredFrame, GpuContext, NativeViewHoles, WgpuRenderer, WgpuSurfaceConfig,
+    native_view_logical_rect,
 };

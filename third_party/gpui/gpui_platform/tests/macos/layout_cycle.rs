@@ -124,7 +124,7 @@ fn check_resize_before_present() {
     ));
     scene.finish();
     let draw = || {
-        assert!(window.draw(&scene), "{}", window.debug_state());
+        assert!(drawn(&*window, &scene), "{}", window.debug_state());
         gpui_macos::wait_for_last_frame(&*window).unwrap();
         assert!(run_main_queue_until(|| {
             window.debug_state()["renderer"]["deferred_presents_pending"] == 0
@@ -416,9 +416,8 @@ fn check_hosted_chrome_replacement_in_layout() {
     );
 
     drop(second);
-    run_main_queue(0.2);
     assert!(
-        is_opaque(&host),
+        run_main_queue_until(|| is_opaque(&host)),
         "replacement owner must restore original opaque host chrome"
     );
     let background: *mut AnyObject = unsafe { msg_send![&*host, backgroundColor] };
@@ -460,8 +459,7 @@ fn check_hosted_chrome_replacement_in_layout() {
     );
 
     drop(fourth_slot.borrow_mut().take());
-    run_main_queue(0.2);
-    assert!(is_opaque(&host));
+    assert!(run_main_queue_until(|| is_opaque(&host)));
     let background: *mut AnyObject = unsafe { msg_send![&*host, backgroundColor] };
     let restored: Bool = unsafe { msg_send![background, isEqual: &*red] };
     assert!(restored.as_bool());
@@ -838,9 +836,14 @@ fn check_layout(mut params: WindowParams) {
     unsafe {
         let _: () = msg_send![view, viewDidChangeEffectiveAppearance];
     }
-    assert!(run_main_queue_until(
-        || required.get() == 1 && appearances.get() == 2
-    ));
+    assert!(
+        run_main_queue_until(|| required.get() == 1 && appearances.get() == 2),
+        "required frames {}, appearance callbacks {}, frames {}: {}",
+        required.get(),
+        appearances.get(),
+        frames.get(),
+        window.debug_state()
+    );
     let placed = close_button_frame(unsafe { &*ns });
     assert_eq!((placed.x, placed.y), (30., 20.));
     println!("After layout: required frames=1, Aqua/DarkAqua callbacks=2, button x=30");

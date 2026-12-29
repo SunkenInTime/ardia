@@ -1412,3 +1412,52 @@ NativeViewFragmentInput native_view_vertex(uint vertex_id: SV_VertexID, uint ins
 float4 native_view_fragment(NativeViewFragmentInput input): SV_Target {
     return float4(0., 0., 0., input.opacity);
 }
+
+struct FrameBlurFragmentInput {
+    nointerpolation uint quad_id: TEXCOORD0;
+    float4 position: SV_Position;
+};
+
+FrameBlurFragmentInput frame_blur_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
+    uint quad_id = batch_start_index + instance_id;
+    Quad quad = quads[quad_id];
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    ClippedVertex vertex = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
+
+    FrameBlurFragmentInput output;
+    output.quad_id = quad_id;
+    output.position = to_device_position_impl(vertex.position);
+    return output;
+}
+
+float4 frame_blur_fragment(FrameBlurFragmentInput input): SV_Target {
+    Quad quad = quads[input.quad_id];
+    float strength = quad.background.gradient_angle_or_pattern_height;
+    float2 position = input.position.xy;
+    float2 start = quad.bounds.origin;
+    float2 end = start + quad.bounds.size;
+    float reach = ceil(abs(strength) * 1.2) + 1.0;
+    float past = (strength > 0.0 ? end.y - position.y : position.y - start.y) - reach;
+    float radius = abs(strength) * smoothstep(0.0, 0.88, past / (quad.bounds.size.y - reach));
+    float2 copied_from = float2(0.0, max(floor(start.y), 0.0));
+    float4 center = t_sprite.Load(int3(int2(position - copied_from), 0));
+    if (radius < 0.25 || center.a < 1.0) {
+        discard;
+    }
+
+    float2 low = max(start, copied_from) + 0.5;
+    float2 high = min(end, global_viewport_size) - 0.5;
+    float2 extent;
+    t_sprite.GetDimensions(extent.x, extent.y);
+    float3 color = center.rgb * 0.12;
+    float2 offset = float2(radius, 0.0);
+    [unroll] for (int index = 0; index < 6; ++index) {
+        float2 turned = float2(0.8660254 * offset.x - 0.5 * offset.y, 0.5 * offset.x + 0.8660254 * offset.y);
+        float2 inner = clamp(position + offset * 0.55, low, high) - copied_from;
+        float2 outer = clamp(position + turned * 1.2, low, high) - copied_from;
+        color += t_sprite.SampleLevel(s_sprite, inner / extent, 0.0).rgb * 0.10;
+        color += t_sprite.SampleLevel(s_sprite, outer / extent, 0.0).rgb * (0.28 / 6.0);
+        offset = float2(0.5 * offset.x - 0.8660254 * offset.y, 0.8660254 * offset.x + 0.5 * offset.y);
+    }
+    return float4(color, quad.background.solid.a);
+}

@@ -10,7 +10,7 @@ repository's configured storage limit.
 Deletes the caches of pull requests that are no longer open, for each --drop-prefix key
 prefix every cache on every branch (a key no workflow makes any more), for each --main-only
 key prefix every cache outside main (open pull requests too: a cache only main should save),
-and for each --newest-only key prefix every cache but the newest one of each branch (longest matching prefix wins), since
+and for each --newest-only key prefix (optional * wildcard segments) every cache but the newest one of each branch (longest matching prefix wins), since
 a branch cannot restore another branch's cache. With --max-total-gb, it then deletes caches
 until the rest fit in that many GB: other branches' first, since every branch restores main's,
 then main's ordinary keys, then main's --prefer-main keys, each least recently used first.
@@ -32,32 +32,42 @@ export function pullNumberOf(ref) {
   return found ? Number(found[1]) : null;
 }
 
+export function matchesPrefix(key, pattern) {
+  if (!pattern.includes("*")) return key.startsWith(pattern);
+  const body = pattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".+");
+  return new RegExp(`^${body}`).test(key);
+}
+
+const prefixWeight = (pattern) => pattern.replace(/\*/g, "").length;
+
+function prefixVerdict(cache, { dropPrefixes = [], mainOnly = [] }) {
+  const dropped = dropPrefixes.find((prefix) => cache.key.startsWith(prefix));
+  if (dropped) return `no workflow makes ${dropped} caches any more`;
+  const reserved = cache.ref !== MAIN_REF && mainOnly.find((prefix) => cache.key.startsWith(prefix));
+  return reserved ? `only ${MAIN_REF} keeps ${reserved} caches` : null;
+}
+
+export const cachesNeedingPullState = (caches, rules) => caches.filter((cache) => !prefixVerdict(cache, rules));
+
 export function plan({ caches, openPulls, newestOnly, mainOnly = [], preferMain = [], dropPrefixes = [], maxTotalBytes = Infinity, reserveLargest = false }) {
   const open = new Set(openPulls);
   const doomed = new Map();
   for (const cache of caches) {
     const number = pullNumberOf(cache.ref);
-    if (number !== null && !open.has(number)) doomed.set(cache.id, { ...cache, why: `pull request #${number} is closed` });
+    const closed = number !== null && !open.has(number) ? `pull request #${number} is closed` : null;
+    const why = prefixVerdict(cache, { dropPrefixes, mainOnly }) || closed;
+    if (why) doomed.set(cache.id, { ...cache, why });
   }
-  for (const prefix of dropPrefixes) {
-    for (const cache of caches) {
-      if (cache.key.startsWith(prefix) && !doomed.has(cache.id)) doomed.set(cache.id, { ...cache, why: `no workflow makes ${prefix} caches any more` });
-    }
-  }
-  for (const prefix of mainOnly) {
-    for (const cache of caches) {
-      if (cache.key.startsWith(prefix) && cache.ref !== MAIN_REF && !doomed.has(cache.id)) {
-        doomed.set(cache.id, { ...cache, why: `only ${MAIN_REF} keeps ${prefix} caches` });
-      }
-    }
-  }
-  const prefixes = [...newestOnly].sort((a, b) => b.length - a.length);
+  const prefixes = [...newestOnly].sort((a, b) => prefixWeight(b) - prefixWeight(a) || b.length - a.length);
   const newestFirst = caches
     .filter((cache) => !doomed.has(cache.id))
     .sort((one, other) => other.createdAt.localeCompare(one.createdAt) || other.id - one.id);
   const seen = new Set();
   for (const cache of newestFirst) {
-    const prefix = prefixes.find((candidate) => cache.key.startsWith(candidate));
+    const prefix = prefixes.find((candidate) => matchesPrefix(cache.key, candidate));
     if (!prefix) continue;
     const slot = `${cache.ref}:${prefix}`;
     if (seen.has(slot)) doomed.set(cache.id, { ...cache, why: `${cache.ref} has a newer ${prefix} cache` });
@@ -167,7 +177,7 @@ function main() {
   }
   if (!options.repo) options.repo = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).trim();
   const caches = listCaches(options.repo);
-  const doomed = plan({ ...options, caches, openPulls: openCachedPulls(options.repo, caches) });
+  const doomed = plan({ ...options, caches, openPulls: openCachedPulls(options.repo, cachesNeedingPullState(caches, options)) });
   const total = caches.reduce((sum, cache) => sum + cache.size, 0);
   const sizeOf = (list) => list.reduce((sum, cache) => sum + cache.size, 0);
   for (const cache of doomed) console.log(`${options.dryRun ? "would delete" : "delete"} ${cache.key} (${megabytes(cache.size)}, ${cache.ref}): ${cache.why}`);
@@ -188,6 +198,6 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     main();
   } catch (error) {
     console.error(`error: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

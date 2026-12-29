@@ -1,0 +1,79 @@
+---
+import CopyCommand from "./CopyCommand.astro";
+
+interface Props {
+  platform: "mac" | "linux";
+  inset?: boolean;
+}
+
+const { platform, inset } = Astro.props;
+const commands = {
+  mac: [
+    { label: "Homebrew", command: "brew install ardia-browser/tap/ardia" },
+    { label: "Nightly", command: "brew install ardia-browser/tap/ardia@nightly" },
+  ],
+  linux: [{ label: "Unpack & run", command: "sudo ardia/install.sh" }],
+};
+---
+
+<div class:list={["commands", { inset }]}>
+  {commands[platform].map(({ label, command }) => (
+    <div class="command">
+      <div class="line">
+        <span class="label">{label}</span>
+        <code>{command}</code>
+      </div>
+      <CopyCommand command={command} label={`Copy ${platform === "linux" ? "Linux" : label} install command`} />
+    </div>
+  ))}
+</div>
+
+<style>
+  .commands {
+    container-type: inline-size;
+    border-radius: var(--radius-tray);
+    background: var(--control-wash);
+    box-shadow: var(--surface-ring);
+  }
+  .inset {
+    border-radius: var(--radius-control);
+    background: var(--surface-inset);
+  }
+  .command {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--ardia-space-small);
+    padding: var(--ardia-space-small);
+    padding-left: var(--ardia-space-page);
+  }
+  .command + .command {
+    border-top: 1px solid var(--night-rule);
+  }
+  .line {
+    display: flex;
+    flex-direction: column;
+    align-items: baseline;
+    gap: var(--ardia-space-micro);
+    min-width: 0;
+  }
+  .label {
+    color: var(--ink-3);
+    font-size: var(--t-label);
+  }
+  code {
+    font-family: var(--mono);
+    font-size: clamp(.74rem, 2.4cqi, var(--t-fine));
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  @container (min-width: 600px) {
+    .line {
+      flex-direction: row;
+      gap: var(--ardia-space-small);
+    }
+    .label {
+      min-width: 74px;
+    }
+  }
+</style>

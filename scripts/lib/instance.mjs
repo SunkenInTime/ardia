@@ -1,13 +1,10 @@
-import assert from "node:assert/strict";
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
-import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance } from "./launchEnv.mjs";
+import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance, testCopyLaunch } from "./launchEnv.mjs";
 
 import { isAlive } from "./pid.mjs";
 
@@ -19,7 +16,6 @@ function within(work, ms, late) {
   const expired = new Promise((settle) => { timer = setTimeout(settle, ms, late); });
   return Promise.race([work, expired]).finally(() => clearTimeout(timer));
 }
-const here = fileURLToPath(import.meta.url);
 const errorMessage = (error) => error instanceof Error ? error.message
   : typeof error === "string" ? error : inspect(error, { customInspect: false });
 
@@ -39,7 +35,7 @@ export async function withCleanup(run, cleanup) {
 }
 
 export const freePort = () => new Promise((resolve) => {
-  const probe = createNetServer();
+  const probe = createServer();
   probe.listen(0, "127.0.0.1", () => {
     const { port } = probe.address();
     probe.close(() => resolve(port));
@@ -50,8 +46,8 @@ export function parsePort(value) {
   if (!/^\d+$/.test(String(value)) || n < 1 || n > 65535) throw new Error(`a port is an integer 1..65535, got ${value}`);
   return n;
 }
-const pidList = (text) => [...new Set(text.split(/\s+/).filter(Boolean).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
-const commandIsBinary = (command, binary) => command === binary || command.startsWith(`${binary} `);
+export const pidList = (text) => [...new Set(text.split(/\s+/).filter(Boolean).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+export const commandIsBinary = (command, binary) => command === binary || command.startsWith(`${binary} `);
 export function listenerPids(port) {
   let r;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -61,7 +57,7 @@ export function listenerPids(port) {
   if (r.error || r.status > 1) throw new Error(`lsof failed for port ${port}: ${r.error ?? r.stderr}`);
   return pidList(r.stdout);
 }
-function parseProcessLine(line) {
+export function parseProcessLine(line) {
   const m = /^\s*(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.*\S)\s*$/.exec(line);
   return m ? { started: m[1], command: m[2] } : null;
 }
@@ -83,17 +79,24 @@ export function binaryPids(binary) {
   return new Set(r.stdout.split("\n").map((l) => /^\s*(\d+)\s+(.*)$/.exec(l))
     .filter((m) => m && commandIsBinary(m[2], binary)).map((m) => Number(m[1])));
 }
-function ownedCandidate(listeners, before, commandOf, binary) {
+export function ownedCandidate(listeners, before, commandOf, binary) {
   if (!listeners.length) return null;
   const commands = listeners.length === 1 ? [] : listeners.map((pid) => commandOf(pid));
   if (commands.some((command) => command == null)) return null;
   const candidates = listeners.length === 1 ? listeners : listeners.filter((_, i) => commandIsBinary(commands[i], binary));
   if (candidates.length !== 1) throw new Error(`port has ${listeners.length} listeners: ${listeners.join(", ")}`);
   const [pid] = candidates;
-  const command = commandOf(pid) ?? "";
+  const command = commandOf(pid);
   if (before.has(pid)) throw new Error(`port listener ${pid} predates the launch`);
+  if (command == null) return null;
   if (!commandIsBinary(command, binary)) throw new Error(`port listener ${pid} is not ${binary}: ${command}`);
   return pid;
+}
+export function findLaunched(listeners, before, identify, binary) {
+  const seen = new Map();
+  const pid = ownedCandidate(listeners, before, (p) => { seen.set(p, identify(p)); return seen.get(p)?.command; }, binary);
+  const info = pid && seen.get(pid);
+  return { owned: info ? { pid, started: info.started } : null, unnamed: [...seen].find(([, known]) => !known)?.[0] ?? null };
 }
 export const realPath = (path) => { try { return realpathSync(path); } catch { return path; } };
 function spawnedPids(binary, before, port, dataDirs) {
@@ -154,39 +157,6 @@ export function session({ profiles = ["Personal"], windows = [{}], tabs = [], ..
   };
 }
 
-async function metroProxyMain(data, metroPort) {
-  const proxy = createServer((req, res) => {
-    const up = httpRequest({ host: "127.0.0.1", port: metroPort, path: req.url, method: req.method, headers: req.headers }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers);
-      r.pipe(res);
-    });
-    up.on("error", () => res.destroy());
-    req.pipe(up);
-  });
-  proxy.on("upgrade", (req, socket) => socket.destroy());
-  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
-  process.stdout.write(`${proxy.address().port}\n`);
-  let seen = Date.now();
-  setInterval(() => {
-    let pid = null;
-    try { pid = JSON.parse(readFileSync(join(data, "instance.json"), "utf8")).pid; } catch {}
-    if (pid && isAlive(pid)) seen = Date.now();
-    else if (Date.now() - seen > (pid ? 60_000 : 5 * 60_000)) process.exit(0);
-  }, 2000);
-}
-async function startMetroProxy(data, metroPort) {
-  const child = spawn(process.execPath, [here, "--metro-proxy", data, String(metroPort)], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
-  const port = await new Promise((r, j) => {
-    let out = "";
-    child.stdout.on("data", (d) => { out += d; if (out.includes("\n")) r(Number(out.trim())); });
-    child.on("exit", (code) => j(new Error(`the Metro proxy exited (${code})`)));
-    setTimeout(() => j(new Error("the Metro proxy didn't start")), 5000);
-  });
-  child.stdout.destroy();
-  child.unref();
-  return { pid: child.pid, port, metroPort };
-}
-
 export async function devtools(target, { name = target.url, connectTimeout } = {}) {
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   let timer;
@@ -241,6 +211,16 @@ export async function devtools(target, { name = target.url, connectTimeout } = {
   };
 }
 
+export async function browserAt(port, { timeout = 120_000 } = {}) {
+  const end = Date.now() + timeout;
+  try {
+    const { webSocketDebuggerUrl } = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeout) }).then((r) => r.json());
+    return await devtools({ url: "browser", webSocketDebuggerUrl }, { connectTimeout: Math.max(1, end - Date.now()) });
+  } catch (error) {
+    throw error.name === "TimeoutError" ? new Error(`the browser gave no answer on DevTools port ${port} within ${timeout / 1000} s`) : error;
+  }
+}
+
 class Instance {
   constructor(record) {
     Object.assign(this, record);
@@ -286,20 +266,6 @@ class Instance {
     }
     throw new Error(`eval timed out after ${timeout} ms: ${body.slice(0, 80)}`);
   }
-  async ready({ timeout = 90000, test = "return true" } = {}) {
-    const deadline = Date.now() + timeout;
-    let last;
-    while (Date.now() < deadline) {
-      try {
-        if ((last = await this.eval(test, { timeout: 3000 }))) return last;
-      } catch (e) {
-        if (e.appDied) throw e;
-        last = e.message;
-      }
-      await sleep(100);
-    }
-    throw new Error(`the app's dev harness never answered (is Metro running on :${this.js?.metroPort ?? 8081}?); last: ${last}`);
-  }
 
   async targets() { return (await fetch(`http://127.0.0.1:${this.port}/json/list`)).json(); }
   async pageTarget(urlPart) {
@@ -316,19 +282,10 @@ class Instance {
       await sleep(100);
     }
   }
-  async browser() {
-    const version = await (await fetch(`http://127.0.0.1:${this.port}/json/version`)).json();
-    return devtools({ url: "browser", webSocketDebuggerUrl: version.webSocketDebuggerUrl });
-  }
+  browser(options) { return browserAt(this.port, options); }
   windows() { return onScreenWindows(this.pid); }
 
-  async quit(opts = {}) {
-    const how = await this.#quit(opts);
-    if (this.js?.mode === "pinned" && (processInfo(this.js.pid)?.command ?? "").includes(`--metro-proxy ${this.data} `))
-      try { process.kill(this.js.pid); } catch {}
-    return how;
-  }
-  async #quit({ timeout = 15000, graceful = true }) {
+  async quit({ timeout = 15000, graceful = true } = {}) {
     const gone = async (ms) => {
       for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (!isAlive(this.pid)) return true;
       return !isAlive(this.pid);
@@ -369,7 +326,7 @@ export function uboIdOf(app) {
   return UBO_ID;
 }
 
-export async function uboReady(port, { seconds = 90, until = Date.now() + seconds * 1000 } = {}) {
+export async function uboReady(port, { seconds = 90, until = Date.now() + seconds * 1000, onStarted, onTiming } = {}) {
   const left = () => Math.max(1, until - Date.now());
   while (Date.now() < until) {
     const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(Math.min(5000, left())) })
@@ -378,11 +335,22 @@ export async function uboReady(port, { seconds = 90, until = Date.now() + second
     if (background) {
       const session = await devtools(background, { connectTimeout: left() }).catch(() => null);
       try {
-        const ready = session && (await session.eval(
-          `self.µBlock?.isReadyPromise ? µBlock.isReadyPromise.then(() => µBlock.supportStats.allReadyAfter ?? "ready") : null`,
-          { timeout: Math.min(10000, left()) },
-        ).catch(() => null));
-        if (ready) return ready;
+        const started = session && (!onStarted || await session.eval("Boolean(self.µBlock?.isReadyPromise)", {
+          timeout: Math.min(10_000, left()),
+        }).catch(() => false));
+        if (started) {
+          onStarted?.();
+          const answer = await session.eval(
+            `self.µBlock?.isReadyPromise ? µBlock.isReadyPromise.then(() => ({
+              ready: µBlock.supportStats.allReadyAfter ?? "ready", origin: self.vAPI?.T0, resolved: Date.now()
+            })) : null`,
+            { timeout: Math.min(onStarted ? 75_000 : 10_000, left()) },
+          ).catch(() => null);
+          if (answer?.ready) {
+            onTiming?.({ origin: answer.origin, resolved: answer.resolved });
+            return answer.ready;
+          }
+        }
       } finally {
         session?.close();
       }
@@ -402,8 +370,6 @@ export async function launch(app, opts = {}) {
   const data = resolve(opts.data ?? join(process.env.TMPDIR ?? "/tmp", `ac-instance-${process.pid}-${Date.now()}`));
   if (opts.fresh) rmSync(data, { recursive: true, force: true });
   mkdirSync(data, { recursive: true });
-  let previous = null;
-  try { previous = JSON.parse(readFileSync(join(data, "instance.json"), "utf8")); } catch {}
   for (const f of ["dev-eval.js", "dev-eval-result.json", "instance.json"]) rmSync(join(data, f), { force: true });
   if (opts.session) writeFileSync(join(data, "session.json"), JSON.stringify(opts.session));
   if (opts.onboarded) writeFileSync(join(data, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
@@ -414,38 +380,30 @@ export async function launch(app, opts = {}) {
   const port = opts.port ? parsePort(opts.port) : await freePort();
   const busy = listenerPids(port);
   if (busy.length) throw new Error(`DevTools port ${port} is already in use by pid ${busy.join(", ")}`);
-  const metroPort = Number(opts.metroPort ?? process.env.METRO_PORT ?? 8081);
-  const jsMode = opts.js ?? "pinned";
-  let js = { mode: jsMode, metroPort };
-  if (jsMode === "pinned") {
-    const kept = previous?.js;
-    js = kept?.mode === "pinned" && kept.metroPort === metroPort && isAlive(kept.pid) && listenerPids(kept.port).includes(kept.pid)
-      ? kept : { mode: "pinned", ...(await startMetroProxy(data, metroPort)) };
-  }
-  const location = jsMode === "pinned" ? `localhost:${js.port}` : jsMode === "live" ? `localhost:${metroPort}` : jsMode === "none" ? null : jsMode;
   const switches = [opts.switches].flat().filter(Boolean).join(" ");
-  const env = appEnv(app, mergeLaunchEnv({
+  const copy = testCopyLaunch({
     ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: data, ARDIA_REMOTE_DEBUGGING_PORT: String(port),
     ...launchVariables({
-      instance: scratchInstance(data, { ...(location ? { jsLocation: location } : {}), ...(switches ? { chromiumSwitches: switches } : {}), ...opts.instance }),
+      instance: scratchInstance(data, { ...(switches ? { chromiumSwitches: switches } : {}), ...opts.instance }),
       test: opts.test, trace: opts.trace, switchOverrides: opts.switchOverrides,
     }),
-  }, opts.env));
+  }, { env: opts.env, args: opts.args, cast: opts.cast });
+  const env = appEnv(app, copy.env);
   const log = resolve(opts.log ?? join(data, "app.out.log"));
+  const { args } = copy;
   const before = binaryPids(binary);
   const openArgs = ["-g", "-n", ...(opts.arch ? ["--arch", opts.arch] : []), ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
-    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(opts.args?.length ? ["--args", ...opts.args] : [])];
+    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(args.length ? ["--args", ...args] : [])];
   const launchedAt = Date.now();
   opts.beforeOpen?.(launchedAt);
   await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30000 }, (error) => (error ? fail(error) : done())));
-  let owned = null;
+  let owned = null, unnamed = null;
   try {
     for (const end = Date.now() + (opts.startTimeout ?? 60000); !owned && Date.now() < end; await sleep(100)) {
       opts.track?.();
-      let info;
-      const pid = ownedCandidate(listenerPids(port), before, (p) => (info = processInfo(p))?.command, binary);
-      if (pid && info) owned = { pid, started: info.started };
+      ({ owned, unnamed } = findLaunched(listenerPids(port), before, processInfo, binary));
     }
+    if (!owned && unnamed) throw new Error(`pid ${unnamed} listens on DevTools port ${port}, but ps didn't say within ${(opts.startTimeout ?? 60000) / 1000} s whether it is the app (log: ${log})`);
     if (!owned) throw new Error(`the app didn't listen on DevTools port ${port} within ${(opts.startTimeout ?? 60000) / 1000} s (log: ${log})`);
     opts.track?.();
   } catch (e) {
@@ -456,16 +414,7 @@ export async function launch(app, opts = {}) {
     await killSpawned(spawned);
     throw e;
   }
-  const instance = new Instance({ app: runsFrom, binary, data, port, log, launchedAt, js, ...owned, meta: opts.meta ?? {} }).save();
-  if (opts.ready !== false)
-    try {
-      await instance.ready(typeof opts.ready === "string" ? { test: opts.ready } : typeof opts.ready === "object" ? opts.ready : {});
-    } catch (e) {
-      return withCleanup(() => { throw e; }, () => opts.teardown
-        ? withCleanup(() => opts.track?.(), () => opts.teardown())
-        : instance.quit({ graceful: false }));
-    }
-  return instance;
+  return new Instance({ app: runsFrom, binary, data, port, log, launchedAt, ...owned, meta: opts.meta ?? {} }).save();
 }
 
 export function attach(dir) {
@@ -475,104 +424,4 @@ export function attach(dir) {
   const instance = new Instance(JSON.parse(readFileSync(file, "utf8")));
   if (!instance.stillOwned()) throw Object.assign(new Error(`the instance in ${dirname(file)} (pid ${instance.pid}) has gone`), { gone: true, instance });
   return instance;
-}
-
-export function reporter(logFile, { name = "run" } = {}) {
-  mkdirSync(dirname(resolve(logFile)), { recursive: true });
-  writeFileSync(logFile, `# ${name} ${new Date().toISOString()}\n`);
-  const results = [];
-  const started = Date.now();
-  let section = [];
-  const write = (line) => {
-    appendFileSync(logFile, `${line}\n`);
-    section.push(line);
-    if (process.env.VERBOSE) console.log(line);
-  };
-  const text = (a) => (typeof a === "string" ? a : a instanceof Error ? (a.stack ?? a.message) : JSON.stringify(a));
-  const r = {
-    results,
-    logFile,
-    log: (...a) => write(a.map(text).join(" ")),
-    say: (...a) => {
-      const line = a.map(text).join(" ");
-      appendFileSync(logFile, `${line}\n`);
-      console.log(line);
-    },
-    record(checkName, { ms, error = null, evidence, skip } = {}) {
-      const status = skip ? "SKIP" : error ? "FAIL" : "PASS";
-      const time = skip ? ` (${skip})` : ms !== undefined ? ` ${ms}ms` : "";
-      const logged = section;
-      section = [];
-      results.push({ name: checkName, ok: !error, skipped: !!skip, ms, error: error ? String(error.message ?? error) : undefined, evidence });
-      appendFileSync(logFile, `${status} ${checkName}${time}${evidence !== undefined ? ` ${text(evidence)}` : ""}${error ? `: ${text(error)}` : ""}\n`);
-      if (!error) {
-        console.log(`${status} ${checkName}${time}`);
-        return;
-      }
-      const message = String(error.message ?? error).split("\n");
-      const detail = [...message.slice(1), ...logged].filter((l) => l.trim()).slice(0, 19);
-      console.log(`FAIL ${checkName}${time}: ${message[0].slice(0, 400)}`);
-      for (const l of detail) console.log(`  ${l.slice(0, 300)}`);
-      console.log(`  (log: ${logFile})`);
-    },
-    async check(checkName, fn, { onFail } = {}) {
-      section = [];
-      appendFileSync(logFile, `\n## ${checkName}\n`);
-      const t0 = Date.now();
-      try {
-        const evidence = await fn();
-        r.record(checkName, { ms: Date.now() - t0, evidence });
-        return true;
-      } catch (error) {
-        if (onFail) try { await onFail(error); } catch {}
-        r.record(checkName, { ms: Date.now() - t0, error });
-        return false;
-      }
-    },
-    get failed() { return results.filter((x) => !x.ok); },
-    summary() {
-      const ran = results.filter((x) => !x.skipped);
-      const failed = ran.filter((x) => !x.ok);
-      const line = `${ran.length - failed.length}/${ran.length} passed in ${((Date.now() - started) / 1000).toFixed(1)} s` +
-        `${failed.length ? `; failed: ${failed.map((x) => x.name).join(", ")}` : ""}. Log: ${logFile}`;
-      appendFileSync(logFile, `\n${line}\n`);
-      console.log(line);
-      return !failed.length;
-    },
-  };
-  return r;
-}
-
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(here)) {
-  const args = process.argv.slice(2);
-  if (args[0] === "--metro-proxy") await metroProxyMain(args[1], Number(args[2]));
-  else if (args[0] === "--self-test") {
-    const bin = "/tmp/Ardia.app/Contents/MacOS/Ardia";
-    const cmd = (map) => (pid) => map[pid];
-    assert.equal(parsePort("9474"), 9474);
-    for (const bad of ["0", "65536", "94.5", "-1", "", "9474x", "1e3"]) assert.throws(() => parsePort(bad), /1\.\.65535/, bad);
-    assert.deepEqual(pidList("12\n34\n12\n"), [12, 34]);
-    assert.deepEqual(pidList(""), []);
-    assert.ok(commandIsBinary(bin, bin));
-    assert.ok(commandIsBinary(`${bin} --flag`, bin));
-    assert.ok(!commandIsBinary(`${bin}2`, bin));
-    assert.ok(!commandIsBinary(`/tmp/Ardia.app/Contents/Frameworks/Ardia Helper.app/Contents/MacOS/Ardia Helper`, bin));
-    assert.deepEqual(parseProcessLine(`Wed Sep 30 18:44:18 2026     ${bin} --x\n`), { started: "Wed Sep 30 18:44:18 2026", command: `${bin} --x` });
-    assert.equal(parseProcessLine(""), null);
-    assert.equal(ownedCandidate([], new Set(), cmd({}), bin), null);
-    assert.equal(ownedCandidate([7], new Set([5]), cmd({ 7: bin }), bin), 7);
-    assert.throws(() => ownedCandidate([5], new Set([5]), cmd({ 5: bin }), bin), /predates/);
-    assert.throws(() => ownedCandidate([7], new Set(), cmd({ 7: "/usr/bin/python3 -m http.server" }), bin), /is not/);
-    assert.throws(() => ownedCandidate([7], new Set(), cmd({}), bin), /is not/);
-    assert.throws(() => ownedCandidate([7, 8], new Set(), cmd({ 7: bin, 8: bin }), bin), /2 listeners/);
-    assert.equal(ownedCandidate([7, 8], new Set(), cmd({ 7: bin, 8: "/opt/homebrew/bin/ffmpeg -loglevel error -i -" }), bin), 7);
-    assert.equal(ownedCandidate([7, 8], new Set(), cmd({ 7: bin }), bin), null);
-    assert.throws(() => ownedCandidate([7, 8], new Set(), cmd({ 7: "/opt/homebrew/bin/ffmpeg", 8: "/usr/bin/python3" }), bin), /2 listeners/);
-    assert.ok(isAlive(process.pid));
-    const s = session({ profiles: ["Personal", "Work"], tabs: [{ id: "t1" }, { id: "t2", profileId: "work" }] });
-    assert.deepEqual(s.windows[0].tabIds, ["t1", "t2"]);
-    assert.deepEqual(s.windows[0].activeTabIds, { default: "t1", work: "t2" });
-    assert.deepEqual(s.profileOrder, ["default", "work"]);
-    console.log("PASS self-test");
-  }
 }

@@ -4619,6 +4619,202 @@ mod integration {
         assert_eq!(renders.get(), before, "the child view was not rendered");
     }
 
+    struct SettlingRows {
+        renders: std::rc::Rc<std::cell::Cell<usize>>,
+        scroll: crate::ScrollHandle,
+        paints: crate::Entity<usize>,
+        writes: bool,
+        grows: bool,
+    }
+
+    fn settled_row(ix: u32, shown: usize) -> crate::Rgba {
+        crate::rgb(0x100000 + ix * 0x100 + shown as u32)
+    }
+
+    impl Render for SettlingRows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            use crate::{InteractiveElement as _, prelude::FluentBuilder as _, rgb};
+            self.renders.set(self.renders.get() + 1);
+            let grows = self.grows;
+            let shown = *self.paints.read(cx);
+            let paints = self.paints.clone();
+            let scroll = self.scroll.clone();
+            let writes = self.writes;
+            div()
+                .prepaint_listener_ignores_scroll(true)
+                .on_children_prepainted(move |_, _, _| {
+                    scroll.offset();
+                })
+                .child(
+                    crate::canvas(
+                        |_, _, _| {},
+                        move |_, _, _, cx| {
+                            if writes {
+                                paints.update(cx, |paints, _| *paints += 1);
+                            }
+                        },
+                    )
+                    .size_0(),
+                )
+                .when(!writes, |this| {
+                    this.child(
+                        div()
+                            .debug_selector(|| "shown".into())
+                            .h(px(20. + if grows { shown as f32 } else { 0. })),
+                    )
+                })
+                .children((0..10).map(|ix| {
+                    let color = if writes {
+                        rgb(0x200000 + ix * 0x100)
+                    } else {
+                        settled_row(ix, shown)
+                    };
+                    div().h(px(20.)).bg(color).child("row")
+                }))
+        }
+    }
+
+    struct EnclosingRows {
+        rows: Vec<crate::AnyView>,
+    }
+
+    impl Render for EnclosingRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().children(self.rows.clone())
+        }
+    }
+
+    struct SettlingPage {
+        rows: Vec<crate::AnyView>,
+        scroll: crate::ScrollHandle,
+    }
+
+    impl Render for SettlingPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::{InteractiveElement as _, StatefulInteractiveElement as _, rgb};
+            div().size_full().bg(rgb(0xffffff)).child(
+                div()
+                    .id("scroller")
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .w(px(200.))
+                    .h(px(100.))
+                    .children(self.rows.clone()),
+            )
+        }
+    }
+
+    struct Settling {
+        window: crate::AnyWindowHandle,
+        renders: std::rc::Rc<std::cell::Cell<usize>>,
+        paints: crate::Entity<usize>,
+        scroll: crate::ScrollHandle,
+    }
+
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Shape {
+        enclosed: bool,
+        grows: bool,
+    }
+
+    fn promoted_settling_page(cx: &mut TestAppContext, writes: &[bool], shape: Shape) -> Settling {
+        let renders = std::rc::Rc::new(std::cell::Cell::new(0));
+        let paints = cx.new(|_| 0);
+        let scroll = crate::ScrollHandle::new();
+        let handle = cx.add_window(|_, cx| {
+            let mut rows: Vec<crate::AnyView> = writes
+                .iter()
+                .map(|&writes| {
+                    let rows = SettlingRows {
+                        renders: renders.clone(),
+                        scroll: scroll.clone(),
+                        paints: paints.clone(),
+                        writes,
+                        grows: shape.grows,
+                    };
+                    cx.new(|_| rows).into()
+                })
+                .collect();
+            if shape.enclosed {
+                rows = vec![cx.new(|_| EnclosingRows { rows }).into()];
+            }
+            SettlingPage {
+                rows,
+                scroll: scroll.clone(),
+            }
+        });
+        let window: crate::AnyWindowHandle = handle.into();
+        for _ in 0..2 {
+            cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        }
+        super::decisions::promote(cx, window);
+        Settling {
+            window,
+            renders,
+            paints,
+            scroll,
+        }
+    }
+
+    #[crate::test]
+    fn a_child_view_that_writes_what_it_read_while_drawn_is_not_rendered(cx: &mut TestAppContext) {
+        use super::decisions::scroll;
+        use crate::fast::layers::policy::Decision;
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        for enclosed in [false, true] {
+            let shape = Shape {
+                enclosed,
+                ..Shape::default()
+            };
+            let page = promoted_settling_page(cx, &[true], shape);
+            let before = page.renders.get();
+            for step in 0..4 {
+                assert_eq!(
+                    scroll(cx, page.window, -10.),
+                    Some(Decision::Composite),
+                    "{shape:?}, step {step}"
+                );
+            }
+            assert_eq!(page.renders.get(), before, "{shape:?}");
+        }
+    }
+
+    #[crate::test]
+    fn a_child_view_shows_what_its_sibling_wrote_while_drawn(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        for case in 0..4 {
+            let shape = Shape {
+                enclosed: case & 1 != 0,
+                grows: case & 2 != 0,
+            };
+            let page = promoted_settling_page(cx, &[false, true], shape);
+            let written = page.paints.read_with(cx, |paints, _| *paints);
+            super::decisions::scroll(cx, page.window, -10.);
+            let (shown, lines) = cx
+                .update_window(page.window, |_, window, _| {
+                    (
+                        window.rendered_frame.debug_bounds.get("shown").copied(),
+                        window.painted_primitives(),
+                    )
+                })
+                .unwrap();
+            let grown = px(if shape.grows { written as f32 } else { 0. });
+            assert_eq!(
+                shown.expect("the reader is drawn").size.height,
+                px(20.) + grown,
+                "{shape:?}"
+            );
+            assert_eq!(page.scroll.max_offset().y, px(320.) + grown, "{shape:?}");
+            let color = format!("{:?}", crate::Background::from(settled_row(3, written)));
+            assert!(lines.iter().any(|line| line.contains(&color)), "{shape:?}");
+        }
+    }
+
     /// A child view laid out from what its layer kept draws as without
     /// layers, on frames that composite it and on frames that paint it
     /// afresh.

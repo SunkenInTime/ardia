@@ -2,23 +2,27 @@ use super::{
     drawable_budget::{FRAME_DRAWABLE_WAIT, quantize_drawable_size},
     frame_drawable::{Acquisition, FrameRequest},
     layout_writes::{self, Writer},
-    liquid_glass::{configure_glass, glass_class, new_glass_view, ns_color, transparent_class},
+    liquid_glass::{
+        configure_glass, glass_class, mask_layer, new_glass_view, ns_color, set_layer_color,
+        transparent_class, with_disabled_actions,
+    },
 };
 use gpui::{
-    Bounds, CompositedGroup, DevicePixels, LiquidGlassRegion, LiquidGlassStyle, Rgba, ScaledPixels,
-    Size,
+    Bounds, CompositedGroup, DevicePixels, GlassClip, GlassHole, LiquidGlassRegion,
+    LiquidGlassStyle, Rgba, ScaledPixels, Size,
 };
 use gpui_apple::metal_renderer::DrawablesInUse;
 use objc2::{
     class, msg_send,
     rc::Retained,
-    runtime::{AnyClass, Bool, ProtocolObject},
+    runtime::{AnyClass, AnyObject, Bool, ProtocolObject},
 };
 use objc2_app_kit::{NSView, NSWindowOrderingMode};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_core_graphics::{CGMutablePath, CGPath};
+use objc2_foundation::{NSPoint, NSRect, NSSize, ns_string};
 use objc2_metal::{MTLPixelFormat, MTLTexture};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use std::{cell::Cell, sync::OnceLock, time::Instant};
+use std::{cell::Cell, ptr, sync::OnceLock, time::Instant};
 
 const COMPOSITED_DRAWABLES: usize = 3;
 
@@ -200,6 +204,273 @@ fn surface_frame_in_container(
     ]
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ContainerClip {
+    pub(super) frame: [f64; 4],
+    pub(super) radii: [f64; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ContainerHole {
+    pub(super) alpha: f32,
+    pub(super) frame: [f64; 4],
+    pub(super) clip: [f64; 4],
+    pub(super) radii: [f64; 4],
+    pub(super) triangle: Option<[[f64; 2]; 3]>,
+}
+
+fn rect_in_container(
+    bounds: Bounds<ScaledPixels>,
+    pixels: PixelRect,
+    scale_factor: f64,
+) -> Option<[f64; 4]> {
+    let points = |value: f32| f64::from(value) / scale_factor;
+    let width = points(bounds.size.width.0);
+    let height = points(bounds.size.height.0);
+    if !(width > 0. && height > 0.) {
+        return None;
+    }
+    let top = points(bounds.origin.y.0) - f64::from(pixels.y) / scale_factor;
+    Some([
+        points(bounds.origin.x.0) - f64::from(pixels.x) / scale_factor,
+        f64::from(pixels.height) / scale_factor - top - height,
+        width,
+        height,
+    ])
+}
+
+fn clamped_radii(
+    c: gpui::Corners<ScaledPixels>,
+    width: f64,
+    height: f64,
+    scale_factor: f64,
+) -> [f64; 4] {
+    let max_r = (width.min(height) * 0.5).max(0.);
+    let clamp = |r: f32| {
+        let v = f64::from(r) / scale_factor;
+        if v.is_finite() && v > 0. {
+            v.min(max_r)
+        } else {
+            0.
+        }
+    };
+    [
+        clamp(c.top_left.0),
+        clamp(c.top_right.0),
+        clamp(c.bottom_right.0),
+        clamp(c.bottom_left.0),
+    ]
+}
+
+fn clip_in_container(
+    clip: &GlassClip,
+    pixels: PixelRect,
+    scale_factor: f64,
+) -> Option<ContainerClip> {
+    let frame = rect_in_container(clip.bounds, pixels, scale_factor)?;
+    let radii = clamped_radii(clip.corner_radii, frame[2], frame[3], scale_factor);
+    Some(ContainerClip { frame, radii })
+}
+
+fn hole_in_container(
+    hole: &GlassHole,
+    pixels: PixelRect,
+    scale_factor: f64,
+) -> Option<ContainerHole> {
+    let frame = rect_in_container(hole.bounds, pixels, scale_factor)?;
+    let clip = rect_in_container(hole.clip, pixels, scale_factor)?;
+    let radii = clamped_radii(hole.corner_radii, frame[2], frame[3], scale_factor);
+    let triangle = hole.triangle.map(|corners| {
+        let [left, bottom, width, height] = frame;
+        corners.map(|[ux, uy]| {
+            [
+                left + width * f64::from(ux),
+                bottom + height * (1. - f64::from(uy)),
+            ]
+        })
+    });
+    Some(ContainerHole {
+        alpha: hole.alpha,
+        frame,
+        clip,
+        radii,
+        triangle,
+    })
+}
+
+fn add_rounded_rect(
+    path: &CGMutablePath,
+    [left, bottom, width, height]: [f64; 4],
+    [tl, tr, br, bl]: [f64; 4],
+) {
+    if tl == 0. && tr == 0. && br == 0. && bl == 0. {
+        unsafe {
+            CGMutablePath::add_rect(
+                Some(path),
+                ptr::null(),
+                NSRect::new(NSPoint::new(left, bottom), NSSize::new(width, height)),
+            );
+        }
+        return;
+    }
+    let (right, top) = (left + width, bottom + height);
+    let no_transform = ptr::null();
+    unsafe {
+        CGMutablePath::move_to_point(Some(path), no_transform, left + tl, top);
+        CGMutablePath::add_arc_to_point(Some(path), no_transform, right, top, right, top - tr, tr);
+        CGMutablePath::add_arc_to_point(
+            Some(path),
+            no_transform,
+            right,
+            bottom,
+            right - br,
+            bottom,
+            br,
+        );
+        CGMutablePath::add_arc_to_point(
+            Some(path),
+            no_transform,
+            left,
+            bottom,
+            left,
+            bottom + bl,
+            bl,
+        );
+        CGMutablePath::add_arc_to_point(Some(path), no_transform, left, top, left + tl, top, tl);
+    }
+    CGMutablePath::close_subpath(Some(path));
+}
+
+fn rect_cg_path([left, bottom, width, height]: [f64; 4]) -> impl std::ops::Deref<Target = CGPath> {
+    let path = CGMutablePath::new();
+    unsafe {
+        CGMutablePath::add_rect(
+            Some(&path),
+            ptr::null(),
+            NSRect::new(NSPoint::new(left, bottom), NSSize::new(width, height)),
+        );
+    }
+    CGPath::new_copy(Some(&path)).expect("cg path copy")
+}
+
+fn rounded_rect_cg_path(frame: [f64; 4], radii: [f64; 4]) -> impl std::ops::Deref<Target = CGPath> {
+    let path = CGMutablePath::new();
+    add_rounded_rect(&path, frame, radii);
+    CGPath::new_copy(Some(&path)).expect("cg path copy")
+}
+
+fn build_container_mask_path<'a>(
+    size: [f64; 2],
+    rounded_clips: &[ContainerClip],
+    holes: impl IntoIterator<Item = &'a ContainerHole>,
+) -> impl std::ops::Deref<Target = CGPath> {
+    let base = CGMutablePath::new();
+    unsafe {
+        CGMutablePath::add_rect(
+            Some(&base),
+            ptr::null(),
+            NSRect::new(NSPoint::new(0., 0.), NSSize::new(size[0], size[1])),
+        );
+    }
+    let mut visible = CGPath::new_copy(Some(&base)).expect("cg path copy");
+    for clip in rounded_clips {
+        let clip_path = rounded_rect_cg_path(clip.frame, clip.radii);
+        if let Some(next) =
+            CGPath::new_copy_by_intersecting_path(Some(&visible), Some(&*clip_path), false)
+        {
+            visible = next;
+        }
+    }
+    for hole in holes {
+        let mut hole_path = match hole.triangle {
+            Some(tri) => {
+                let p = CGMutablePath::new();
+                unsafe {
+                    CGMutablePath::move_to_point(Some(&p), ptr::null(), tri[0][0], tri[0][1]);
+                    CGMutablePath::add_line_to_point(Some(&p), ptr::null(), tri[1][0], tri[1][1]);
+                    CGMutablePath::add_line_to_point(Some(&p), ptr::null(), tri[2][0], tri[2][1]);
+                }
+                CGMutablePath::close_subpath(Some(&p));
+                CGPath::new_copy(Some(&p)).expect("cg path copy")
+            }
+            None => {
+                let p = CGMutablePath::new();
+                add_rounded_rect(&p, hole.frame, hole.radii);
+                CGPath::new_copy(Some(&p)).expect("cg path copy")
+            }
+        };
+        if hole.clip != hole.frame {
+            let clip_path = rect_cg_path(hole.clip);
+            if let Some(next) =
+                CGPath::new_copy_by_intersecting_path(Some(&hole_path), Some(&*clip_path), false)
+            {
+                hole_path = next;
+            }
+        }
+        if let Some(next) =
+            CGPath::new_copy_by_subtracting_path(Some(&visible), Some(&hole_path), false)
+        {
+            visible = next;
+        }
+    }
+    visible
+}
+
+fn apply_container_mask(
+    container: &NSView,
+    size: [f64; 2],
+    rounded_clips: &[ContainerClip],
+    holes: &[ContainerHole],
+) {
+    let backing: Option<Retained<AnyObject>> = unsafe { msg_send![container, layer] };
+    let Some(backing) = backing else {
+        return;
+    };
+    update_container_mask(&backing, size, rounded_clips, holes);
+}
+
+fn update_container_mask(
+    backing: &AnyObject,
+    size: [f64; 2],
+    rounded_clips: &[ContainerClip],
+    holes: &[ContainerHole],
+) {
+    if rounded_clips.is_empty() && holes.is_empty() {
+        unsafe {
+            let _: () = msg_send![backing, setMask: ptr::null::<AnyObject>()];
+        }
+        return;
+    }
+    let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(size[0], size[1]));
+    let attach = |parent: &AnyObject, path: &CGPath| {
+        let mask = mask_layer(parent, true);
+        let cg_path: *const CGPath = path;
+        unsafe {
+            let _: () = msg_send![&*mask, setFrame: frame];
+            let _: () = msg_send![&*mask, setFillRule: ns_string!("non-zero")];
+            let _: () = msg_send![&*mask, setPath: cg_path];
+            let _: () = msg_send![parent, setMask: &*mask];
+        }
+        mask
+    };
+    let opaque = holes.iter().filter(|hole| hole.alpha >= 1.);
+    let path = build_container_mask_path(size, rounded_clips, opaque);
+    let mut mask = attach(backing, &path);
+    for hole in holes.iter().filter(|hole| hole.alpha < 1.) {
+        let inverse = build_container_mask_path(size, &[], [hole]);
+        let next = attach(&mask, &inverse);
+        let kept = objc2_app_kit::NSColor::blackColor()
+            .colorWithAlphaComponent(f64::from(1. - hole.alpha));
+        unsafe {
+            set_layer_color(&next, Some(&kept));
+        }
+        mask = next;
+    }
+    unsafe {
+        let _: () = msg_send![&*mask, setMask: ptr::null::<AnyObject>()];
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ContainerPlacement {
     pub(super) key: u64,
@@ -211,6 +482,8 @@ pub(super) struct ContainerPlacement {
     pub(super) glass_frame: Option<[f64; 4]>,
     pub(super) clipped: bool,
     pub(super) children: Vec<ChildGlass>,
+    pub(super) rounded_clips: Vec<ContainerClip>,
+    pub(super) holes: Vec<ContainerHole>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -267,6 +540,22 @@ impl CompositedLayout {
                             .iter()
                             .map(|region| {
                                 ChildGlass::on(region, prepared.pixels, stage_origin, scale_factor)
+                            })
+                            .collect(),
+                        rounded_clips: prepared
+                            .group
+                            .rounded_clips
+                            .iter()
+                            .filter_map(|clip| {
+                                clip_in_container(clip, prepared.pixels, scale_factor)
+                            })
+                            .collect(),
+                        holes: prepared
+                            .group
+                            .holes
+                            .iter()
+                            .filter_map(|hole| {
+                                hole_in_container(hole, prepared.pixels, scale_factor)
                             })
                             .collect(),
                     }
@@ -419,6 +708,20 @@ impl CompositedLayer {
                         msg_send![&*backing, setMasksToBounds: Bool::new(placement.clipped)];
                 }
             }
+        }
+        let mask_changed = self.applied.as_ref().is_none_or(|applied| {
+            applied.holes != placement.holes
+                || applied.rounded_clips != placement.rounded_clips
+                || ((!placement.holes.is_empty() || !placement.rounded_clips.is_empty())
+                    && applied.frame[2..4] != placement.frame[2..4])
+        });
+        if mask_changed {
+            apply_container_mask(
+                &self.container,
+                [width, height],
+                &placement.rounded_clips,
+                &placement.holes,
+            );
         }
         if let Some(glass) = &self.glass {
             if glass.frame() != glass_rect {
@@ -573,6 +876,8 @@ impl ShownSurfaces {
                     || old.bounds != next.bounds
                     || old.alpha != next.alpha
                     || old.glass != next.glass
+                    || old.rounded_clips != next.rounded_clips
+                    || old.holes != next.holes
                     || old.glass_children.len() != next.glass_children.len()
                     || old
                         .glass_children
@@ -600,10 +905,8 @@ pub(super) struct CompositedHost {
 }
 
 impl CompositedHost {
-    pub(super) fn set_deadline(&self, deadline: Instant, continuing_gesture: bool) {
-        let previous = self.deadline.get().filter(|_| continuing_gesture);
-        self.deadline
-            .set(Some(previous.map_or(deadline, |first| first.min(deadline))));
+    pub(super) fn set_deadline(&self, deadline: Instant) {
+        self.deadline.set(Some(deadline));
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -683,6 +986,38 @@ impl CompositedHost {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn wait_for_fetches(
+        &self,
+        groups: &[CompositedGroup],
+        main: &CAMetalLayer,
+        deadline: Instant,
+    ) -> bool {
+        self.prefetch(groups, main);
+        let NSSize { width, height } = main.drawableSize();
+        let window = gpui::size(DevicePixels(width as i32), DevicePixels(height as i32));
+        let incoming = self.incoming.take();
+        let landed = incoming
+            .iter()
+            .chain(&self.layers)
+            .filter(|surface| {
+                surface.in_use.has_free_drawable(COMPOSITED_DRAWABLES)
+                    && surface.layer.pixelFormat() == main.pixelFormat()
+                    && groups.iter().any(|group| {
+                        group.key == surface.key
+                            && group.glass.is_some() == surface.glass.is_some()
+                            && PixelRect::covering(group.bounds, window).is_some_and(|pixels| {
+                                surface.layer.drawableSize() == pixels.backing_size()
+                            })
+                    })
+            })
+            .all(|surface| {
+                surface.acquisition.wait_for_fetch(&surface.layer, deadline) == Some(true)
+            });
+        self.incoming.set(incoming);
+        landed
+    }
+
     pub(super) fn cancel_prefetch(&self) {
         self.incoming.take();
         for layer in &self.layers {
@@ -740,7 +1075,9 @@ impl CompositedHost {
                 let surface = &self.layers[index];
                 let layer = &surface.layer;
                 if layer.presentsWithTransaction() != like.presentsWithTransaction() {
-                    layer.setPresentsWithTransaction(like.presentsWithTransaction());
+                    with_disabled_actions(|| {
+                        layer.setPresentsWithTransaction(like.presentsWithTransaction())
+                    });
                 }
                 if layer.pixelFormat() != like.pixelFormat() {
                     surface.acquisition.cancel_prefetch();
@@ -898,15 +1235,13 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn a_gesture_callback_cannot_restart_the_main_drawable_budget() {
+    fn collecting_the_glass_starts_its_wait_anew() {
         let host = CompositedHost::default();
-        let first = Instant::now() + FRAME_DRAWABLE_WAIT;
-        let next = first + FRAME_DRAWABLE_WAIT;
-        host.set_deadline(first, false);
-        host.set_deadline(next, true);
-        assert_eq!(host.deadline.get(), Some(first));
-        host.set_deadline(next, false);
-        assert_eq!(host.deadline.get(), Some(next));
+        let before_drawing = Instant::now();
+        let after_drawing = before_drawing + FRAME_DRAWABLE_WAIT;
+        host.set_deadline(before_drawing);
+        host.set_deadline(after_drawing);
+        assert_eq!(host.deadline.get(), Some(after_drawing));
     }
 
     fn scaled(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
@@ -933,6 +1268,8 @@ mod tests {
                 tint: None,
             }),
             glass_children: Vec::new(),
+            rounded_clips: Vec::new(),
+            holes: Vec::new(),
         }
     }
 
@@ -994,6 +1331,12 @@ mod tests {
         let mut styled = group.clone();
         styled.glass.as_mut().unwrap().corner_radius = ScaledPixels(12.);
         assert!(changes(styled));
+        let mut clipped = group.clone();
+        clipped.rounded_clips.push(GlassClip {
+            bounds,
+            corner_radii: gpui::Corners::all(ScaledPixels(16.)),
+        });
+        assert!(changes(clipped));
         assert!(shown.changes(&[], 2., frame));
         let mut upper = shown.groups[0].clone();
         upper.group.key = 10;
@@ -1043,6 +1386,8 @@ mod tests {
                     effects: vec![key],
                     glass: None,
                     glass_children: Vec::new(),
+                    rounded_clips: Vec::new(),
+                    holes: Vec::new(),
                 },
                 pixels: PixelRect {
                     x: 20,
@@ -1090,6 +1435,8 @@ mod tests {
             effects: vec![7],
             glass: None,
             glass_children: Vec::new(),
+            rounded_clips: Vec::new(),
+            holes: Vec::new(),
         };
         let mut composited = CompositedHost::default();
         like.setDrawableSize(NSSize::new(800., 600.));
@@ -1167,6 +1514,8 @@ mod tests {
                 alpha: 0.4,
                 triangle: None,
             }],
+            rounded_clips: Vec::new(),
+            holes: Vec::new(),
         };
         let mut composited = CompositedHost::default();
         let groups = composited
@@ -1430,6 +1779,8 @@ mod tests {
                 tint: None,
             }),
             glass_children: Vec::new(),
+            rounded_clips: Vec::new(),
+            holes: Vec::new(),
         };
         let mut composited = CompositedHost::default();
         let groups = composited
@@ -1463,5 +1814,198 @@ mod tests {
             glass.frame(),
             NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 50.))
         );
+    }
+
+    #[test]
+    fn holes_mask_and_clear_on_composited_glass_container() {
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let like = CAMetalLayer::new();
+        like.setDevice(Some(&device));
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(400., 300.));
+        let host: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        let gpui_view: Retained<NSView> =
+            unsafe { msg_send![msg_send![class!(NSView), alloc], initWithFrame: frame] };
+        host.addSubview(&gpui_view);
+        let mut group = test_glass_group();
+        group.holes.push(GlassHole {
+            alpha: 1.,
+            bounds: scaled(20., 20., 100., 100.),
+            clip: scaled(20., 20., 100., 100.),
+            corner_radii: gpui::Corners::all(ScaledPixels(16.)),
+            triangle: None,
+        });
+        let mut composited = CompositedHost::default();
+        let groups = composited
+            .layers_for(
+                std::slice::from_ref(&group),
+                &like,
+                2.,
+                size(DevicePixels(800), DevicePixels(600)),
+            )
+            .into_iter()
+            .map(|layer| layer.group)
+            .collect::<Vec<_>>();
+        let layout = CompositedLayout::new(
+            &groups,
+            2.,
+            [0., 0., 400., 300.],
+            composited.preparations(),
+            |rect| rect,
+        );
+        assert_eq!(layout.containers[0].holes.len(), 1);
+        assert_eq!(layout.containers[0].holes[0].frame, [0., 0., 50., 50.]);
+        let containers = composited.place(&layout, &host, &gpui_view);
+        let has_mask = |view: &NSView| -> bool {
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+            layer
+                .and_then(|layer| {
+                    let mask: Option<Retained<AnyObject>> = unsafe { msg_send![&*layer, mask] };
+                    mask
+                })
+                .is_some()
+        };
+        assert!(has_mask(containers[0].view));
+        drop(containers);
+
+        let mut cleared_layout = layout.clone();
+        cleared_layout.containers[0].holes.clear();
+        let containers = composited.place(&cleared_layout, &host, &gpui_view);
+        assert!(!has_mask(containers[0].view));
+    }
+
+    #[test]
+    fn fading_glass_occluders_multiply_only_inside_their_clips_and_clear_on_reuse() {
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGBitmapContextGetData, CGColorSpace, CGImageAlphaInfo,
+            kCGColorSpaceSRGB,
+        };
+
+        let layer: Retained<AnyObject> = unsafe { msg_send![class!(CALayer), layer] };
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(100., 100.));
+        unsafe {
+            let _: () = msg_send![&*layer, setFrame: frame];
+            set_layer_color(&layer, Some(&objc2_app_kit::NSColor::blackColor()));
+        }
+        let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).unwrap();
+        let sample = |holes: &[ContainerHole]| {
+            update_container_mask(&layer, [100., 100.], &[], holes);
+            let context = unsafe {
+                CGBitmapContextCreate(
+                    ptr::null_mut(),
+                    100,
+                    100,
+                    8,
+                    400,
+                    Some(&space),
+                    CGImageAlphaInfo::PremultipliedLast.0,
+                )
+            }
+            .unwrap();
+            unsafe {
+                let _: () = msg_send![&*layer, renderInContext: &*context];
+            }
+            let pixels = CGBitmapContextGetData(Some(&context)).cast::<u8>();
+            [5, 20, 40, 70, 90].map(|x| unsafe { *pixels.add(400 * 50 + 4 * x + 3) })
+        };
+        let hole = |alpha, left, width| ContainerHole {
+            alpha,
+            frame: [0., 0., 100., 100.],
+            clip: [left, 0., width, 100.],
+            radii: [0.; 4],
+            triangle: None,
+        };
+        let opaque = hole(1., 0., 10.);
+        for alpha in [0.01, 0.5, 0.99, 1., 0.5, 0.01] {
+            let samples = sample(&[opaque, hole(alpha, 0., 60.), hole(0.25, 30., 50.)]);
+            let kept = 1. - alpha;
+            for (value, expected) in samples.into_iter().zip([0., kept, kept * 0.75, 0.75, 1.]) {
+                assert!(
+                    (f32::from(value) - expected * 255.).abs() <= 2.,
+                    "{alpha}: {samples:?}"
+                );
+            }
+        }
+        assert_eq!(sample(&[opaque]), [0, 255, 255, 255, 255]);
+        assert_eq!(sample(&[]), [255; 5]);
+    }
+
+    #[test]
+    fn mask_subtracts_overlapping_duplicate_clipped_triangle_holes_and_keeps_rounded_clip() {
+        let contains = |path: &CGPath, x: f64, y: f64| unsafe {
+            CGPath::contains_point(Some(path), ptr::null(), NSPoint::new(x, y), false)
+        };
+        let overlap = build_container_mask_path(
+            [100., 100.],
+            &[],
+            &[
+                ContainerHole {
+                    alpha: 1.,
+                    frame: [0., 0., 60., 60.],
+                    clip: [0., 0., 60., 60.],
+                    radii: [0.; 4],
+                    triangle: None,
+                },
+                ContainerHole {
+                    alpha: 1.,
+                    frame: [30., 30., 60., 60.],
+                    clip: [30., 30., 60., 60.],
+                    radii: [0.; 4],
+                    triangle: None,
+                },
+                ContainerHole {
+                    alpha: 1.,
+                    frame: [30., 30., 60., 60.],
+                    clip: [30., 30., 60., 60.],
+                    radii: [0.; 4],
+                    triangle: None,
+                },
+            ],
+        );
+        assert!(!contains(&overlap, 31., 31.));
+        assert!(!contains(&overlap, 10., 10.));
+        assert!(!contains(&overlap, 80., 80.));
+        assert!(contains(&overlap, 10., 90.));
+
+        let clipped_round = build_container_mask_path(
+            [100., 100.],
+            &[ContainerClip {
+                frame: [0., 0., 100., 100.],
+                radii: [40., 40., 40., 40.],
+            }],
+            &[],
+        );
+        assert!(!contains(&clipped_round, 2., 2.));
+        assert!(contains(&clipped_round, 50., 50.));
+
+        let clipped_hole_only = build_container_mask_path(
+            [100., 100.],
+            &[],
+            &[ContainerHole {
+                alpha: 1.,
+                frame: [0., 0., 100., 100.],
+                clip: [1., 0., 99., 100.],
+                radii: [40., 40., 40., 40.],
+                triangle: None,
+            }],
+        );
+        assert!(contains(&clipped_hole_only, 2., 2.));
+        assert!(!contains(&clipped_hole_only, 50., 50.));
+
+        let tri_mask = build_container_mask_path(
+            [100., 100.],
+            &[],
+            &[ContainerHole {
+                alpha: 1.,
+                frame: [0., 0., 100., 100.],
+                clip: [0., 0., 100., 100.],
+                radii: [0.; 4],
+                triangle: Some([[0., 0.], [100., 0.], [50., 100.]]),
+            }],
+        );
+        assert!(!contains(&tri_mask, 50., 20.));
+        assert!(contains(&tri_mask, 5., 90.));
     }
 }

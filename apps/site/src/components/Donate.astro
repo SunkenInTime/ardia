@@ -1,4 +1,8 @@
 ---
+import SegmentedControl from "./SegmentedControl.astro";
+import Tooltip from "./Tooltip.astro";
+import StripeWordmark from "../assets/stripe-wordmark.svg";
+import { HEART_PATH } from "../data/icons";
 import { base } from "../data/site";
 import { DONATE_AMOUNTS, DONATE_FREQUENCIES, DONATE_LINKS, MONTHLY_CUSTOM, donateFloorOf, donateLabel } from "../data/donate";
 
@@ -7,51 +11,46 @@ interface Props {
   location?: string;
   compact?: boolean;
   bare?: boolean;
-  labelledBy?: string;
+  page?: boolean;
 }
-const { id = "donate", location = "contributors", compact = false, bare = false, labelledBy } = Astro.props;
-const titleId = labelledBy ?? `${id}-title`;
+const { id = "donate", location = "contributors", compact = false, bare = false, page = false } = Astro.props;
+const Heading = page ? "h2" : "h3";
+const titleId = `${id}-title`;
 const infoId = `${id}-info`;
 ---
 
 <div
-  class:list={["donate", { compact, bare, "no-heading": Boolean(labelledBy) }]}
+  class:list={["donate", { compact, bare }]}
   id={id}
   data-shot={compact || bare ? undefined : "donate"}
   data-reveal={compact || bare ? undefined : ""}
   style={compact || bare ? undefined : "--i: 3"}
 >
-  {!labelledBy && <h3 class="poster" id={titleId}>Support Ardia</h3>}
   <div class="donate-controls">
-    <fieldset class="frequency" aria-labelledby={titleId} data-frost="control">
-      <legend class="visually-hidden">How often</legend>
-      {
-        DONATE_FREQUENCIES.map((frequency) => (
-          <label>
-            <input type="radio" name={`${id}-frequency`} value={frequency.key} checked={frequency.key === "monthly"} />
-            <span>{frequency.label}</span>
-          </label>
-        ))
-      }
-    </fieldset>
-    <div class="donate-info" data-donate-info>
-      <button
-        class="info-btn"
-        type="button"
-        aria-label="Checkout and sponsor details"
-        aria-expanded="false"
-        aria-controls={infoId}
-        aria-describedby={infoId}
-        data-donate-info-btn
-        data-frost="control"
-      >
-        <span aria-hidden="true">i</span>
-      </button>
-      <div class="info-card" id={infoId} role="tooltip" data-frost="panel">
-        <p class="fine">Secure checkout by Stripe. It asks for your email to send the receipt. Cancel a monthly gift any time from that email.</p>
+    <div class="donate-heading">
+      <Heading class="poster title" id={titleId}>
+        {compact && <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d={HEART_PATH} /></svg>}
+        {page ? "Your gift" : "Support Ardia"}
+      </Heading>
+      <Tooltip id={infoId} label="Checkout and sponsor details">
+        <p>
+          Secure checkout by <StripeWordmark class="stripe-wordmark" role="img" aria-label="Stripe" /><br />
+          Get your receipt by email.<br />
+          Cancel anytime!
+        </p>
         <slot name="note" />
-      </div>
+      </Tooltip>
     </div>
+    <SegmentedControl
+      name={`${id}-frequency`}
+      legend="How often"
+      options={DONATE_FREQUENCIES}
+      value="monthly"
+      shape="pill"
+      size="small"
+      inverse={!compact}
+      data-frost={compact ? undefined : "control"}
+    />
   </div>
   {
     DONATE_FREQUENCIES.map((frequency) => (
@@ -64,20 +63,27 @@ const infoId = `${id}-info`;
                 class:list={["amount", { custom: amount === "custom", sixseven: amount === "67" }]}
                 href={href}
                 rel="noopener"
-                data-frost={amount === "67" ? undefined : "control"}
+                aria-label={amount === "67" ? `${donateLabel(amount)} ${frequency.label}` : undefined}
+                data-frost={compact || amount === "67" ? undefined : "control"}
                 data-track="donate_clicked"
                 data-track-frequency={frequency.key}
                 data-track-amount={amount}
                 data-track-location={location}
               >
-                {donateLabel(amount)}
-                {frequency.key === "monthly" && amount !== "custom" && <span class="per">/mo</span>}
+                {amount === "custom" ? donateLabel(amount) : (
+                  <span class="amount-label">
+                    {amount === "67" ? (
+                      <span class="digits" aria-hidden="true">$<span>6</span><span>7</span></span>
+                    ) : donateLabel(amount)}
+                    <span class="per" aria-hidden={frequency.key === "once"}>/mo</span>
+                  </span>
+                )}
               </a>
             </li>
           ) : (
             <li>
-              <form class="amount amount-form" action={`${base}${MONTHLY_CUSTOM.path}`} method="post" data-frost="control">
-                <span aria-hidden="true">$</span>
+              <form class="amount amount-form" action={`${base}${MONTHLY_CUSTOM.path}`} method="post" data-frost={compact ? undefined : "control"}>
+                <span class="currency" aria-hidden="true">$</span>
                 <input
                   name="amount"
                   type="text"
@@ -114,6 +120,45 @@ const infoId = `${id}-info`;
   import { DONATE_FLOOR, isDonateFloorVariant } from "../data/donate";
   import { getFeatureFlag } from "../scripts/telemetry";
 
+  const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+  const hover = matchMedia("(hover: hover) and (pointer: fine)");
+  const beats = [
+    { offset: .19, transform: "translateY(var(--lift)) rotate(var(--tilt))" },
+    { offset: .46, transform: "translateY(calc(-1 * var(--lift))) rotate(calc(-1 * var(--tilt)))" },
+    { offset: .72, transform: "translateY(calc(.6 * var(--lift))) rotate(calc(.5 * var(--tilt)))" },
+    { offset: .89, transform: "translateY(calc(-.15 * var(--lift)))" },
+  ];
+
+  for (const card of document.querySelectorAll<HTMLElement>(".donate .sixseven")) {
+    const parts = [card, ...card.querySelectorAll<HTMLElement>(".digits span")];
+    const delays = [22, 0, 55];
+    let animations: Animation[] = [];
+    let active = false;
+
+    function updateMotion() {
+      const engaged = motion.matches && (card.matches(":focus-visible") || (hover.matches && card.matches(":hover")));
+      if (engaged === active) return;
+      active = engaged;
+      const poses = parts.map(part => getComputedStyle(part).transform);
+      for (const animation of animations) animation.cancel();
+      animations = [];
+      if (!motion.matches) return;
+      for (const [index, part] of parts.entries()) {
+        const transform = poses[index];
+        if (!active && transform === "none") continue;
+        const frames = active
+          ? [{ transform }, ...beats, { transform: "none" }].map(frame => ({ ...frame, easing: "ease-in-out" }))
+          : [{ transform }, { transform: "none" }];
+        animations.push(part.animate(frames, active
+          ? { duration: 940, delay: delays[index], fill: "backwards" }
+          : { duration: 185, easing: "cubic-bezier(.22, .8, .3, 1)" }));
+      }
+    }
+
+    for (const event of ["pointerenter", "pointerleave", "focus", "blur"]) card.addEventListener(event, updateMotion);
+    motion.addEventListener("change", updateMotion);
+  }
+
   const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])$/;
 
   function showFloor(variant: unknown) {
@@ -146,31 +191,6 @@ const infoId = `${id}-info`;
     opener.addEventListener("focus", decideFloor, { once: true });
     opener.addEventListener("click", decideFloor, { once: true });
   }
-
-  const infos = [...document.querySelectorAll<HTMLElement>("[data-donate-info]")];
-  const closeAllInfos = (except?: HTMLElement) => {
-    for (const info of infos) {
-      if (info === except) continue;
-      info.removeAttribute("data-open");
-      info.querySelector<HTMLButtonElement>("[data-donate-info-btn]")?.setAttribute("aria-expanded", "false");
-    }
-  };
-  for (const info of infos) {
-    const button = info.querySelector<HTMLButtonElement>("[data-donate-info-btn]");
-    button?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const open = !info.hasAttribute("data-open");
-      closeAllInfos(open ? info : undefined);
-      info.toggleAttribute("data-open", open);
-      button.setAttribute("aria-expanded", String(open));
-    });
-  }
-  document.addEventListener("click", (e) => {
-    if (!(e.target as Element | null)?.closest("[data-donate-info]")) closeAllInfos();
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeAllInfos();
-  });
 </script>
 
 <style>
@@ -182,116 +202,86 @@ const infoId = `${id}-info`;
     display: list-item;
   }
   .donate {
+    container-type: inline-size;
+    max-width: 44em;
+  }
+  .donate:not(.compact, .bare) {
     margin-top: clamp(64px, 7vw, 112px);
     padding-top: clamp(32px, 3.5vw, 48px);
     border-top: 1px solid var(--night-rule);
-    max-width: 44em;
   }
-  h3 {
-    font-size: var(--t-h3);
-  }
-  .compact,
-  .bare {
-    margin: 0;
-    padding: 0;
-    border: 0;
+  .donate-controls,
+  .donate-heading,
+  .title {
+    display: flex;
+    align-items: center;
   }
   .donate-controls {
-    position: relative;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 28px;
+    justify-content: space-between;
+    gap: var(--ardia-space-tight);
   }
-  .no-heading .donate-controls {
-    margin-top: 0;
+  .donate-heading {
+    min-width: 0;
   }
-  .compact h3 {
-    font-size: 1.5rem;
+  .title {
+    gap: var(--ardia-space-tight);
+    min-width: 0;
+    overflow-x: clip;
+    font-size: min(var(--t-h3), 6.5cqi);
+    white-space: nowrap;
   }
-  .compact .donate-controls {
-    margin-top: 18px;
+  .compact .title {
+    font-size: 1.25rem;
   }
-  .compact .amount {
-    min-width: 64px;
-    min-height: 44px;
-    padding: 0 14px;
-    font-size: 1rem;
+  .compact .title svg {
+    fill: var(--stamp);
   }
-  .frequency {
-    display: inline-flex;
-    gap: 4px;
-    margin: 0;
-    padding: 4px;
-    border: 0;
-    border-radius: 999px;
-    box-shadow: inset 0 0 0 1px var(--night-rule);
+  .donate :global(.stripe-wordmark) {
+    display: inline-block;
+    width: auto;
+    height: 1.06em;
+    vertical-align: -.2em;
+    color: #061b31;
   }
-  .frequency label {
-    position: relative;
-    cursor: pointer;
-  }
-  .frequency input {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    margin: 0;
-    cursor: pointer;
-  }
-  .frequency span {
-    display: inline-flex;
-    align-items: center;
-    min-height: 40px;
-    padding: 0 18px;
-    border-radius: 999px;
-    font-size: var(--t-small);
-    font-weight: 560;
-    color: var(--ink-2);
-  }
-  .frequency input:checked + span {
-    background: var(--ink);
-    color: var(--ink-on);
-  }
-  .frequency input:focus-visible + span {
-    outline: 2px solid var(--sun);
-    outline-offset: 2px;
+  .compact :global(.stripe-wordmark) {
+    color: white;
   }
   .amounts {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin: 18px 0 0;
+    --amount-gap: var(--ardia-space-tight);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--amount-gap);
+    margin: var(--ardia-space-small) 0 0;
     padding: 0;
     list-style: none;
+  }
+  .compact .amounts {
+    margin-top: var(--ardia-space-tight);
   }
   .donate:has(input[value="once"]:checked) .amounts[data-frequency="monthly"],
   .donate:has(input[value="monthly"]:checked) .amounts[data-frequency="once"] {
     display: none;
   }
   .amount {
-    display: inline-flex;
-    gap: 2px;
-    min-height: 48px;
-    min-width: 76px;
+    display: flex;
+    gap: var(--ardia-space-micro);
+    min-height: var(--control-height);
     justify-content: center;
     align-items: center;
-    padding: 0 18px;
-    border-radius: 14px;
-    box-shadow: inset 0 0 0 1.5px rgb(239 232 220 / 0.28);
+    padding-inline: var(--ardia-space-hairline);
+    border-radius: var(--radius-control);
+    background-color: var(--control-wash);
+    box-shadow: var(--surface-ring);
     color: var(--ink);
     font-family: var(--poster);
-    font-size: 1.1rem;
+    font-size: 1rem;
     font-weight: 680;
     text-decoration: none;
     font-variant-numeric: tabular-nums;
+    transition: background-color var(--control-motion);
   }
-  .amount:hover,
-  .amount:focus-visible {
-    outline: none;
-    box-shadow:
-      0 0 0 1.5px rgb(251 185 39 / 0.72),
-      0 10px 24px rgb(5 8 18 / 0.28);
-    color: var(--sun);
+  .amount:hover {
+    background-color: var(--control-hover);
   }
   a.amount:active {
     transform: scale(0.96);
@@ -301,203 +291,191 @@ const infoId = `${id}-info`;
     font-size: var(--t-small);
     font-weight: 600;
   }
+  .amount-label {
+    --period-width: 1.75rem;
+    display: inline-flex;
+    align-items: center;
+  }
+  .amount-label .per {
+    width: var(--period-width);
+    padding-left: var(--ardia-space-micro);
+  }
+  [data-frequency="once"] .amount-label {
+    transform: translateX(calc(var(--period-width) / 2));
+  }
+  [data-frequency="once"] .amount-label .per {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .donate:has(input[type="radio"]:focus:not(:focus-visible)) {
+      & .amount-label, & .amount-label .per {
+        transition: transform 180ms var(--ease-out), opacity var(--control-motion);
+      }
+      @starting-style {
+        & [data-frequency="monthly"] .amount-label {
+          transform: translateX(calc(var(--period-width) / 2));
+        }
+        & [data-frequency="monthly"] .amount-label .per {
+          opacity: 0;
+          transform: translateY(3px);
+        }
+        & [data-frequency="once"] .amount-label, & [data-frequency="once"] .amount-label .per {
+          transform: none;
+          opacity: 1;
+        }
+      }
+    }
+  }
+  li:has(.sixseven) {
+    container-type: inline-size;
+  }
   .amount.sixseven {
-    --sixseven-ink: #16130f;
-    background-color: var(--sun);
-    background-image: var(--impasto);
-    background-size: 120px;
+    --rock-limit: min(8deg, atan2(calc(var(--amount-gap) - var(--ardia-space-micro)), 50cqi));
+    --lift: 0px;
+    --tilt: calc(.65 * var(--rock-limit));
+    background: var(--sun) var(--brush-texture);
     background-blend-mode: soft-light;
-    box-shadow: 0 6px 18px rgb(5 8 18 / 0.28);
-    color: var(--sixseven-ink);
-    transform: rotate(-3deg);
+    box-shadow: var(--surface-floating);
+    transition: background-color var(--control-motion), box-shadow var(--control-motion);
+    color: var(--day-ink);
+    rotate: calc(-.35 * var(--rock-limit));
   }
   .amount.sixseven .per {
-    color: rgb(22 19 15 / 0.7);
+    color: var(--day-ink-2);
   }
   .amount.sixseven:hover,
   .amount.sixseven:focus-visible {
     background-color: var(--sun-pale);
-    box-shadow:
-      0 6px 18px rgb(5 8 18 / 0.28),
-      inset 0 0 0 2px var(--sixseven-ink);
-    color: var(--sixseven-ink);
+    box-shadow: var(--control-outline), var(--surface-floating);
   }
-  a.amount.sixseven:active {
-    transform: rotate(-3deg) scale(0.96);
+  .amount.sixseven:active { scale: .96; transform: none; }
+  .digits {
+    display: inline-flex;
   }
-  @media (prefers-reduced-motion: no-preference) {
-    .amount.sixseven:hover {
-      animation: sixseven-weigh 0.9s ease-in-out infinite;
-    }
+  .digits span {
+    --lift: -.24em;
+    --tilt: -7deg;
   }
-  @keyframes sixseven-weigh {
-    0%,
-    100% {
-      transform: rotate(-3deg);
-    }
-    25% {
-      transform: rotate(4deg) translateY(-2px);
-    }
-    50% {
-      transform: rotate(-6deg) translateY(1px);
-    }
-    75% {
-      transform: rotate(3deg) translateY(-1px);
-    }
+  .digits span:last-child {
+    --lift: .24em;
+    --tilt: 7deg;
   }
-  .donate .amount.amount-form {
-    --go: 40px;
-    gap: 4px;
-    padding: 0 4px 0 14px;
-    max-width: 100%;
+  .amount-form {
+    --submit-space: var(--control-height-small);
+    position: relative;
+    padding: 0;
   }
-  .donate.compact .amount.amount-form {
-    --go: 36px;
+  .amount-form .currency,
+  .amount-form .per {
+    position: absolute;
+    pointer-events: none;
   }
-  .amount-form:focus-within {
-    box-shadow:
-      0 0 0 1.5px rgb(251 185 39 / 0.8),
-      0 10px 24px rgb(5 8 18 / 0.28);
+  .amount-form .currency {
+    left: var(--ardia-space-tight);
+  }
+  .amount-form .per {
+    right: calc(var(--submit-space) + var(--ardia-space-tight));
+  }
+  .amount-form:has(input:placeholder-shown) :is(.currency, .per) {
+    visibility: hidden;
   }
   .amount-form input {
-    width: 6ch;
+    width: 100%;
+    min-height: var(--control-height);
     min-width: 0;
-    padding: 0;
+    padding: 0 var(--submit-space) 0 var(--ardia-space-tight);
     border: 0;
+    border-radius: inherit;
     background: none;
     color: inherit;
     font: inherit;
+    cursor: text;
+  }
+  .amount-form input:placeholder-shown:not(:focus) {
+    padding-inline: 0;
+    text-align: center;
+  }
+  .amount-form input:not(:placeholder-shown) {
+    padding-left: var(--ardia-space-medium);
   }
   .amount-form input::placeholder {
-    color: var(--ink-2);
+    color: var(--ink);
+    opacity: 1;
     font-family: var(--sans);
     font-size: var(--t-small);
     font-weight: 600;
   }
-  .amount-form input:focus {
-    outline: none;
-  }
   .amount-form button {
+    position: absolute;
+    right: var(--button-gap);
     display: grid;
     place-items: center;
-    width: var(--go);
-    height: var(--go);
+    width: calc(var(--submit-space) - var(--button-gap));
+    aspect-ratio: 1;
     flex: none;
-    margin-left: 6px;
     padding: 0;
     border: 0;
-    border-radius: 10px;
+    border-radius: var(--radius-pill);
     background: var(--ink);
     color: var(--ink-on);
     font: inherit;
     cursor: pointer;
+  }
+  .amount-form:has(input:placeholder-shown):not(:focus-within) button {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transform: scale(.92);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .amount-form button {
+      transition: opacity var(--control-motion), transform var(--control-motion);
+    }
   }
   .amount-form button:active {
     transform: scale(0.96);
   }
   .per {
     font-family: var(--sans);
-    font-size: 0.78rem;
+    font-size: var(--t-caption);
     font-weight: 500;
     color: var(--ink-2);
   }
-  .donate-info {
-    display: inline-flex;
-    align-items: center;
+  .compact .amount:not(.sixseven) {
+    background: color-mix(in srgb, var(--lavender) 23%, var(--paper)) var(--impasto-soft) center / var(--button-texture-size);
+    background-blend-mode: soft-light;
   }
-  .info-btn {
-    position: relative;
-    display: inline-grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    border: 0;
-    border-radius: 50%;
-    box-shadow: inset 0 0 0 1px rgb(239 232 220 / 0.24);
-    color: var(--ink-3);
-    font-family: var(--mono);
-    font-size: 0.72rem;
-    font-weight: 600;
-    line-height: 1;
-    cursor: pointer;
-    touch-action: manipulation;
-    transition:
-      color 120ms var(--ease-out),
-      box-shadow 120ms var(--ease-out),
-      background-color 120ms var(--ease-out);
+  .compact .amount:not(.sixseven):is(:hover, :focus-within) {
+    background-color: color-mix(in srgb, var(--lavender) 46%, var(--paper));
   }
-  .info-btn::after {
-    content: "";
-    position: absolute;
-    inset: -8px;
+  .compact .amount-form button {
+    background: var(--forest);
+    color: var(--paper);
   }
-  .donate-info:hover .info-btn,
-  .donate-info:focus-within .info-btn,
-  .donate-info[data-open] .info-btn {
-    box-shadow:
-      0 0 0 1.5px rgb(251 185 39 / 0.75),
-      0 6px 16px rgb(5 8 18 / 0.26);
-    color: var(--sun);
-  }
-  .info-btn:focus-visible {
-    outline: 2px solid var(--sun);
-    outline-offset: 2px;
-  }
-  .info-card {
-    position: absolute;
-    left: 0;
-    top: calc(100% + 10px);
-    z-index: 15;
-    width: min(320px, 100%);
-    padding: 14px 16px;
-    border-radius: 14px;
-    box-shadow:
-      inset 0 0 0 1px rgb(239 232 220 / 0.18),
-      0 14px 36px rgb(5 8 18 / 0.48);
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transform: translateY(-4px);
-    transition:
-      opacity 140ms var(--ease-out),
-      transform 140ms var(--ease-out),
-      visibility 0s linear 140ms;
-  }
-  .info-card::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 100%;
-    height: 14px;
-  }
-  .donate-info:hover .info-card,
-  .donate-info:focus-within .info-card,
-  .donate-info[data-open] .info-card {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-    transform: translateY(0);
-    transition:
-      opacity 140ms var(--ease-out),
-      transform 140ms var(--ease-out),
-      visibility 0s;
-  }
-  .info-card .fine,
-  .info-card :global(p) {
-    margin: 0;
-    font-size: 0.82rem;
-    line-height: 1.5;
-    color: var(--ink);
-  }
-  .info-card :global(p + p) {
-    margin-top: 8px;
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .info-btn,
-    .info-card {
-      transition: none;
+  @container (max-width: 500px) {
+    .amount-form .per {
+      display: none;
     }
+  }
+  @container (width > 500px) {
+    .amount-form input:not(:placeholder-shown) {
+      padding-right: calc(var(--submit-space) + var(--control-height-small));
+    }
+  }
+  @container (max-width: 352px) {
+    .amounts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (max-width: 368px) {
+    .title, .compact .title { font-size: 1.1rem; }
+    .compact .title svg { display: none; }
+  }
+  @container (max-width: 320px) {
+    .donate-controls { column-gap: 0; }
+    .donate-controls :global(.segments) { --segment-padding: 6px; }
+    .donate-heading :global(.tooltip) { margin-inline: -7px; }
+    .title, .compact .title { font-size: 0.86rem; }
   }
 </style>

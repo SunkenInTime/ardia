@@ -1,0 +1,31 @@
+use crate::platform::host as native;
+pub(super) use native::computer_name;
+#[cfg(windows)]
+pub(crate) use native::{icloud_drive_from_registry, ordinary_default_folder};
+pub(crate) use native::{os_label, removing_fills_the_trash};
+
+#[cfg(not(windows))]
+pub(crate) fn ordinary_default_folder() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    crate::vault::icloud_default_folder(&home)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn format_windows_os_version(build: u32, display_version: Option<&str>) -> String {
+    let base = if build >= 22_000 {
+        "Windows 11"
+    } else if build > 0 {
+        "Windows 10"
+    } else {
+        "Windows"
+    };
+    match display_version.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(ver) => format!("{base} {ver}"),
+        None => base.to_owned(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod os_release;

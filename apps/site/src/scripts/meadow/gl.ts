@@ -1,5 +1,10 @@
+interface Uniform {
+  location: WebGLUniformLocation | null;
+  last: Float64Array;
+}
+
 export class Program {
-  private readonly locations = new Map<string, WebGLUniformLocation | null>();
+  private readonly uniforms = new Map<string, Uniform>();
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -11,52 +16,85 @@ export class Program {
     return this;
   }
 
-  private at(name: string) {
-    let location = this.locations.get(name);
-    if (location === undefined) {
-      location = this.gl.getUniformLocation(this.handle, name);
-      this.locations.set(name, location);
+  private changed(name: string, size: number, a: number, b = 0, c = 0, d = 0) {
+    const uniform = this.uniform(name, size);
+    if (!uniform.location) return null;
+    const { last } = uniform;
+    if (last[0] === a && (size < 2 || last[1] === b) && (size < 3 || last[2] === c) && (size < 4 || last[3] === d)) return null;
+    last[0] = a;
+    if (size > 1) last[1] = b;
+    if (size > 2) last[2] = c;
+    if (size > 3) last[3] = d;
+    return uniform.location;
+  }
+
+  private changedList(name: string, values: Float32Array, size: number) {
+    const uniform = this.uniform(name, size);
+    if (!uniform.location) return null;
+    if (uniform.last.length < size) uniform.last = new Float64Array(size).fill(NaN);
+    let same = true;
+    for (let i = 0; i < size; i++) {
+      if (uniform.last[i] === values[i]) continue;
+      uniform.last[i] = values[i];
+      same = false;
     }
-    return location;
+    return same ? null : uniform.location;
+  }
+
+  private uniform(name: string, size: number) {
+    let uniform = this.uniforms.get(name);
+    if (!uniform) {
+      uniform = { location: this.gl.getUniformLocation(this.handle, name), last: new Float64Array(size).fill(NaN) };
+      this.uniforms.set(name, uniform);
+    }
+    return uniform;
   }
 
   float(name: string, value: number) {
-    this.gl.uniform1f(this.at(name), value);
+    const at = this.changed(name, 1, value);
+    if (at) this.gl.uniform1f(at, value);
     return this;
   }
 
   vec2(name: string, x: number, y: number) {
-    this.gl.uniform2f(this.at(name), x, y);
+    const at = this.changed(name, 2, x, y);
+    if (at) this.gl.uniform2f(at, x, y);
     return this;
   }
 
   vec3(name: string, value: ArrayLike<number>) {
-    this.gl.uniform3f(this.at(name), value[0], value[1], value[2]);
+    const at = this.changed(name, 3, value[0], value[1], value[2]);
+    if (at) this.gl.uniform3f(at, value[0], value[1], value[2]);
     return this;
   }
 
   vec4(name: string, x: number, y: number, z: number, w: number) {
-    this.gl.uniform4f(this.at(name), x, y, z, w);
+    const at = this.changed(name, 4, x, y, z, w);
+    if (at) this.gl.uniform4f(at, x, y, z, w);
     return this;
   }
 
   vec4s(name: string, values: Float32Array, count: number) {
-    if (count > 0) this.gl.uniform4fv(this.at(name), values, 0, count * 4);
+    const at = count > 0 && this.changedList(name, values, count * 4);
+    if (at) this.gl.uniform4fv(at, values, 0, count * 4);
     return this;
   }
 
   ivec2(name: string, x: number, y: number) {
-    this.gl.uniform2i(this.at(name), x, y);
+    const at = this.changed(name, 2, x, y);
+    if (at) this.gl.uniform2i(at, x, y);
     return this;
   }
 
   int(name: string, value: number) {
-    this.gl.uniform1i(this.at(name), value);
+    const at = this.changed(name, 1, value);
+    if (at) this.gl.uniform1i(at, value);
     return this;
   }
 
   mat4(name: string, value: Float32Array) {
-    this.gl.uniformMatrix4fv(this.at(name), false, value);
+    const at = this.changedList(name, value, 16);
+    if (at) this.gl.uniformMatrix4fv(at, false, value);
     return this;
   }
 }

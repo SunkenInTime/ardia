@@ -28,6 +28,7 @@ use crate::fast::layers::composite;
 /// Forwarded to by `DirectXRenderer::render` before it draws the frame:
 /// rasterizes the layer tiles `scene` needs that the cache does not hold.
 pub(crate) fn rasterize_tiles(renderer: &mut DirectXRenderer, scene: &Scene) -> Result<()> {
+    renderer.fast_frame.frame_blur.begin_frame();
     if scene.layers.frames.is_empty() && !renderer.fast_frame.layers.has_layers() {
         return Ok(());
     }
