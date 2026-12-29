@@ -16,18 +16,21 @@ const TASKS: [(&str, &str, &str); 2] = [
 
 #[derive(Default)]
 pub(super) struct Taskbar {
-    introduced: bool,
+    offered: Option<ui::i18n::Locale>,
 }
 
-fn offer_tasks() {
+fn tasks() -> [WindowsJumpListTask; 2] {
+    TASKS.map(|(title, description, arguments)| WindowsJumpListTask {
+        title: ui::i18n::tr(title).to_owned(),
+        description: ui::i18n::tr(description).to_owned(),
+        arguments: arguments.to_owned(),
+        icon: std::env::current_exe().ok(),
+    })
+}
+
+fn offer(tasks: [WindowsJumpListTask; 2]) {
     let started =
         crate::counted::thread_under("ardia-jump-list", crate::counted::token(), move || {
-            let tasks = TASKS.map(|(title, description, arguments)| WindowsJumpListTask {
-                title: ui::i18n::tr(title).to_owned(),
-                description: ui::i18n::tr(description).to_owned(),
-                arguments: arguments.to_owned(),
-                icon: std::env::current_exe().ok(),
-            });
             if let Err(problem) = gpui_platform::windows_set_jump_list_tasks(WINDOWS_APP_ID, &tasks)
             {
                 log::warn!("the taskbar menu has no Ardia tasks: {problem:#}");
@@ -70,10 +73,11 @@ impl ShellBackend for Shell {
 
 impl Shell {
     pub(super) fn sync_taskbar(&mut self) {
-        if !std::mem::replace(&mut self.menus.taskbar.introduced, true)
+        let locale = ui::i18n::active();
+        if self.menus.taskbar.offered.replace(locale) != Some(locale)
             && installed_instance(self.coordinator.config())
         {
-            offer_tasks();
+            offer(tasks());
         }
     }
 }
@@ -89,5 +93,14 @@ mod tests {
             TASKS.map(|(_, _, switch)| launch_window_switch(&[switch])),
             [Some(LaunchWindow::New), Some(LaunchWindow::Private)]
         );
+    }
+
+    #[test]
+    fn every_task_is_worded_in_the_language_ardia_uses() {
+        let chinese = ui::i18n::with_locale(ui::i18n::Locale::SimplifiedChinese, tasks);
+        for ((title, description, _), task) in TASKS.into_iter().zip(chinese) {
+            assert_ne!(task.title, title);
+            assert_ne!(task.description, description);
+        }
     }
 }
