@@ -1,0 +1,101 @@
+name: Engine Android
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/engine-android.yml"
+      - "scripts/engine/android/**"
+      - "apps/android/engine/chromium/**"
+      - "apps/android/app/src/chromium/**"
+      - "apps/android/app/src/chromiumTest/**"
+      - "apps/android/app/src/engineTest/**"
+      - "packages/phone/android/src/main/java/com/ardia/browser/BundledTabs.kt"
+      - "packages/phone/android/src/main/java/com/ardia/browser/PageEngine.kt"
+      - "engine/patches/build/helium-pins.ini"
+      - "engine/patches/chromium-html-fastpath-character-references.patch"
+      - "engine/patches/chromium-regexp-interpreter-fallback.patch"
+      - "engine/patches/chromium-console-flood-limit.patch"
+      - "engine/patches/chromium-selection-direction-fast-return.patch"
+      - "engine/patches/chromium-html-fastpath-sectioning-tags.patch"
+  workflow_dispatch:
+    inputs:
+      cpu:
+        description: x64 runs the emulator test and arm64 builds the device APK
+        type: choice
+        options: [x64, arm64]
+        default: x64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-android-${{ github.ref }}-${{ inputs.cpu || 'x64' }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.vouch.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - id: vouch
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          retries: 3
+          script: |
+            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
+            await vouch.gate({ github, context, core });
+
+  inputs:
+    needs: gate
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify the Chromium revision and shared patch list
+        run: |
+          python3 engine/patches/build/chromium-pin.py commit
+          python3 -m unittest discover -s scripts/engine/android
+
+  chromium:
+    needs: inputs
+    if: ${{ !cancelled() && needs.inputs.result == 'success' && (github.event_name == 'workflow_dispatch' || vars.ENGINE_CI_ENABLED == 'true') }}
+    runs-on: blacksmith-32vcpu-ubuntu-2404
+    timeout-minutes: 350
+    env:
+      CPU: ${{ inputs.cpu || 'x64' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Allow emulator acceleration
+        if: env.CPU == 'x64'
+        run: sudo chown "$(id -u)" /dev/kvm
+      - name: Build Chromium with Android navigation
+        run: scripts/agent/locked chromium -- scripts/engine/android/build.sh "$CPU"
+      - name: Save Android comparison files
+        if: ${{ !cancelled() && env.CPU == 'arm64' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: android-engine-comparison-arm64
+          path: ${{ runner.temp }}/ardia-comparison/
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: warn

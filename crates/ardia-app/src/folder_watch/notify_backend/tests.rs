@@ -1213,3 +1213,31 @@ fn seen_content_reports_unchanged_only_for_a_repeated_identity() {
     assert!(!seen.unchanged(&file, identity()));
     assert!(!seen.unchanged(&file, identity()));
 }
+
+#[cfg(not(windows))]
+#[test]
+fn the_config_watch_and_missing_folders_add_no_watch_inside_a_browser_profile() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let (dir, storage) = tmp_sub("home/.config/ardia/Default/WebStorage/1");
+    let apps = fs::canonicalize(dir.path()).unwrap().join("home/.config");
+    let config = apps.join("ardia");
+    let other = apps.join("other-app/Cache");
+    mkdir(&other);
+    fs::write(config.join("Local State"), "{}").unwrap();
+    fs::write(config.join("config.json"), "{}").unwrap();
+    let theme = Arc::new(crate::config_theme::ConfigTheme::new(config.clone(), || {}));
+    theme.watch();
+    theme.reconcile();
+    let missing = [
+        apps.join("chromium/NativeMessagingHosts"),
+        config.join("plugins"),
+    ];
+    let (_watcher, _rx, _) = watch_channel(&missing);
+    assert!(!inotify_masks(&config).is_empty());
+    assert!(!inotify_masks(&apps).is_empty());
+    let profile = config.join("Default");
+    for inside in [&storage, &profile, &apps.join("other-app"), &other] {
+        assert_eq!(inotify_masks(inside), Vec::<u32>::new(), "{inside:?}");
+    }
+    theme.stop();
+}

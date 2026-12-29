@@ -392,6 +392,52 @@ fn an_interrupted_recovery_resumes_from_its_checkpoint_with_the_same_floor() {
     assert_eq!(family(legacy.path()), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_settled_share_list_that_cannot_be_read_is_kept_and_merged_on_the_next_import() {
+    use ardia_mobile_store::StoreError;
+    use std::os::unix::fs::PermissionsExt;
+    const OLD_SHARE: &str = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    let data = tempfile::tempdir().unwrap();
+    let legacy = tempfile::tempdir().unwrap();
+    let source = legacy.path().join("browser.db");
+    expo_profile(&source);
+    imported_then_closed(data.path(), &source);
+    let list = data.path().join(SETTLED_SHARES);
+    let before = serde_json::to_vec(&[OLD_SHARE]).unwrap();
+    fs::write(&list, &before).unwrap();
+    expo_tab(
+        &Connection::open(&source).unwrap(),
+        "SHARE-NEW",
+        LATER,
+        None,
+        Some(&format!("share-{NEW_SHARE}")),
+    );
+    let store = open_store(data.path());
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = store.import_legacy(&source, 200);
+    fs::set_permissions(&list, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read(&list).unwrap(), before);
+    assert_eq!(locked, Err(StoreError::ProtectedDataUnavailable));
+    assert!(matches!(
+        store.import_legacy(&source, 300).unwrap(),
+        ImportOutcome::Imported(_)
+    ));
+    let settled: Vec<String> = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+    assert_eq!(
+        settled,
+        [OLD_SHARE.to_owned(), NEW_SHARE.to_ascii_lowercase()]
+    );
+    assert_eq!(
+        tab_ids(data.path()),
+        ["ARCH-1", "OLD-1", "OLD-2", "SHARE-NEW"]
+    );
+    assert_eq!(
+        store.import_legacy(&source, 400).unwrap(),
+        ImportOutcome::AlreadyImported
+    );
+}
+
 #[test]
 fn a_rollback_to_a_newer_expo_schema_keeps_the_native_browser_running() {
     let data = tempfile::tempdir().unwrap();

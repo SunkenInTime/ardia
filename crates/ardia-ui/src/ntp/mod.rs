@@ -38,8 +38,6 @@ pub const HEADING_EDGE: f32 = ardia_theme::tokens::space::XL;
 pub const HEADING_HEIGHT: f32 = 74.0;
 pub const HEADING_GAP: f32 = ardia_theme::tokens::space::S;
 pub const HEADING_ROW_GAP: f32 = ardia_theme::tokens::space::ML;
-pub const HEADING_ICON: f32 = 24.0;
-pub const HEADING_ICON_WIDTH: f32 = 32.0;
 pub const HEADING_ICON_HEIGHT: f32 = 28.0;
 pub const HEADING_BLURB_WIDTH: f32 = 460.0;
 pub const INCOGNITO_BLURB: &str = "Pages you visit here aren't saved to your history. Cookies and site data are deleted when you close all Incognito windows.";
@@ -397,6 +395,11 @@ fn mark(c: &Chrome, tab: &Tab, at: Rect, page: Rect) -> AnyElement {
 fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
     let height = bar.y.min(HEADING_HEIGHT);
     let compact = height < ardia_theme::tokens::DISPLAY_LINE_HEIGHT;
+    let title_size = if compact {
+        crate::primitives::tokens::type_size::large()
+    } else {
+        crate::primitives::tokens::type_size::hero()
+    };
     div()
         .id("ntp-incognito-heading")
         .debug_selector(|| "ntp-incognito-heading".into())
@@ -418,12 +421,14 @@ fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
                 .gap(px(HEADING_ROW_GAP))
                 .child(
                     div()
-                        .w(px(HEADING_ICON_WIDTH))
                         .h(px(HEADING_ICON_HEIGHT))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(icon(Icon::Incognito, HEADING_ICON, c.p.text)),
+                        .child(icon(
+                            Icon::Incognito,
+                            Icon::Incognito.beside(title_size),
+                            c.p.text,
+                        )),
                 )
                 .child(
                     TextRole::Hero
@@ -432,7 +437,7 @@ fn incognito_heading(c: &Chrome, bar: Rect) -> AnyElement {
                         .debug_selector(|| "ntp-incognito-title".into())
                         .a11y(crate::primitives::a11y::Role::Heading, "Incognito")
                         .when(compact, |this| {
-                            this.text_size(px(crate::primitives::tokens::type_size::large()))
+                            this.text_size(px(title_size))
                                 .line_height(px(HEADING_ICON_HEIGHT))
                         })
                         .text_color(c.p.text)

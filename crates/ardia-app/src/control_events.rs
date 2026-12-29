@@ -2213,6 +2213,19 @@ pub(crate) mod tests {
         }
     }
 
+    fn wait_until_settled(
+        buffer: &Arc<Mutex<Vec<u8>>>,
+        app: &AppCoordinator,
+        done: impl Fn() -> bool,
+    ) {
+        let settled = std::cell::Cell::new(false);
+        let _ = wait_for(buffer, app, |_| {
+            settled.set(done() && !app.has_pending_work());
+            settled.get()
+        });
+        assert!(settled.get(), "the app never finished what it was doing");
+    }
+
     fn named<'a>(lines: &'a [Value], event: &str) -> Vec<&'a Value> {
         lines.iter().filter(|l| l["event"] == event).collect()
     }
@@ -2298,7 +2311,7 @@ pub(crate) mod tests {
         ]});
         let (app, buffer, data) = hooked_app("hook-route", &hooks, 4_122_002);
         app.queue_urls(["https://route.test/one", "https://route.test/two"].map(str::to_owned));
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         assert_eq!(
             little_ardia_windows(&app),
             0,
@@ -2309,7 +2322,7 @@ pub(crate) mod tests {
             ["https://route.test/one", "https://route.test/two"]
         );
         app.open_url("https://route.test/single");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         assert_eq!(little_ardia_windows(&app), 1);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -2382,7 +2395,7 @@ pub(crate) mod tests {
             &json!({"decide": decide["decide"], "answer": {}}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         assert_eq!(
             opened_urls(&app),
             ["https://ask.test/first", "https://free.test/second"]
@@ -2433,7 +2446,7 @@ pub(crate) mod tests {
             &json!({"decide": decide["decide"], "answer": no_opinion}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         let state = app.store().snapshot();
         let opened: Vec<_> = state
             .tabs
@@ -2666,7 +2679,7 @@ pub(crate) mod tests {
             &json!({"decide": decide["decide"], "answer": {}}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         let state = app.store().snapshot();
         let private_windows: Vec<_> = state
             .windows
@@ -2798,7 +2811,7 @@ pub(crate) mod tests {
             &json!({"decide": decide["decide"], "answer": {}}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         assert_eq!(
             opened(&app),
             ["https://ask.test/first", "https://free.test/second"]
@@ -2939,7 +2952,7 @@ pub(crate) mod tests {
             &json!({"decide": decide["decide"], "answer": {"url": "https://example.com/rewritten"}}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || !app.links_wait_on_hooks());
         let state = app.store().snapshot();
         assert_eq!(state.tabs.len(), before + 1);
         assert!(
@@ -3004,7 +3017,9 @@ pub(crate) mod tests {
             &json!({"decide": second["decide"], "answer": {"cancel": true}}),
         )
         .expect("answered");
-        let _ = wait_for(&buffer, &app, |_| false);
+        wait_until_settled(&buffer, &app, || {
+            app.store().snapshot().tab(asked_tab.as_str()).is_none()
+        });
         assert!(
             app.store().snapshot().tab(asked_tab.as_str()).is_none(),
             "cancel closes the waiting tab"
@@ -3041,14 +3056,25 @@ pub(crate) mod tests {
             Some(9),
         );
         note("https://example.com/next", 200);
-        let lines = wait_for(&buffer, &app, |_| false);
+        let last = "https://example.com/held-after-it";
+        note_url_change(&app.store().snapshot(), &tab, last, Some(9));
+        let lines = wait_for(&buffer, &app, |l| {
+            named(l, "tab.navigated")
+                .iter()
+                .any(|n| n["data"]["url"] == json!(last))
+        });
         let after: Vec<&Value> = named(&lines, "tab.navigated");
         assert_eq!(
             after.len(),
-            held + 1,
-            "a document commit replaces the held same-document one"
+            held + 2,
+            "a document commit replaces the held same-document one: {after:?}"
         );
         assert_eq!(after[held]["data"]["sameDocument"], json!(false));
+        assert_eq!(
+            after[held]["data"]["url"],
+            json!("https://example.com/next")
+        );
+        assert_eq!(after[held + 1]["data"]["url"], json!(last));
         closed(connection);
         assert!(crate::control_decide::serving_connection(&app.loaded_hooks()[0]).is_none());
         let _ = std::fs::remove_dir_all(&data);

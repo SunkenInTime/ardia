@@ -15,6 +15,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "components/blocked_content/popup_blocker_tab_helper.h"
@@ -23,6 +24,7 @@
 #include "components/find_in_page/find_result_observer.h"
 #include "components/zoom/zoom_controller.h"
 #include "components/zoom/zoom_observer.h"
+#include "content/public/browser/media_player_id.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -120,6 +122,10 @@ class DesktopTabObserver : public content::WebContentsObserver,
   bool frozen() const { return frozen_; }
   void set_frozen(bool frozen) { frozen_ = frozen; }
   bool media_session_active() const { return media_session_sample_.active; }
+  std::optional<content::MediaPlayerId> heard_player() const {
+    return media_session_sample_.active ? shown_player_
+                                        : player_volumes_.HeardPlayer();
+  }
   bool media_session_playing() const {
     return media_session_sample_.active && media_session_sample_.playing;
   }
@@ -171,6 +177,14 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void OnAudioStateChanged(bool audible) override;
   void DidUpdateAudioMutingState(bool muted) override;
   void MediaPictureInPictureChanged(bool active) override;
+  void MediaStartedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id) override;
+  void MediaStoppedPlaying(const MediaPlayerInfo& info,
+                           const content::MediaPlayerId& id,
+                           MediaStoppedReason reason) override;
+  void MediaMetadataChanged(const MediaPlayerInfo& info,
+                            const content::MediaPlayerId& id) override;
+  void MediaDestroyed(const content::MediaPlayerId& id) override;
   void MediaSessionCreated(content::MediaSession* session) override;
   void MediaSessionInfoChanged(
       media_session::mojom::MediaSessionInfoPtr info) override;
@@ -223,6 +237,10 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void SetDevToolsOpen(bool open);
   void ObserveHelpers();
   void ObserveMediaSession(content::MediaSession* session);
+  static void NoteMediaVolume(content::WebContents* contents,
+                              const content::MediaPlayerId& id,
+                              double volume);
+  void ReportVolumeSoon();
   void UpdateNowPlaying();
   void EmitNowPlaying(
       const std::optional<desktop_media::DesktopNowPlaying>& state);
@@ -274,6 +292,9 @@ class DesktopTabObserver : public content::WebContentsObserver,
       media_session_receiver_{this};
   desktop_media::DesktopMediaSessionSample media_session_sample_;
   std::optional<media_session::MediaPosition> media_position_;
+  desktop_media::DesktopPlayerVolumes<content::MediaPlayerId> player_volumes_;
+  std::optional<content::MediaPlayerId> shown_player_;
+  base::OneShotTimer volume_timer_;
   std::optional<desktop_media::DesktopNowPlaying> last_now_playing_;
   std::string last_visible_url_;
   std::string last_security_json_;

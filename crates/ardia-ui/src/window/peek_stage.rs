@@ -71,8 +71,7 @@ impl BrowserWindowView {
             stage_input(
                 layout.card,
                 page,
-                layout.frame.inset,
-                layout.frame.radius,
+                layout.frame,
                 state.settings.peek_buttons,
                 self.peek_start(layout, page, peek, window.scale_factor()),
             )

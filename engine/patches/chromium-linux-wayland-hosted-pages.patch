@@ -477,7 +477,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,755 @@
+@@ -0,0 +1,773 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1227,6 +1227,24 @@ new file mode 100644
 +  }
 +}
 +
++void WaylandHostedWindow::InheritViewport(WaylandHostedWindow* shown) {
++  if (!shown || !shown->IsVisible() || !root_surface()) {
++    return;
++  }
++  auto state = GetLatestRequestedState();
++  state.window_scale = root_surface()->InheritPreferredScale(
++      shown->applied_state().window_scale);
++  state.bounds_dip = shown->applied_state().bounds_dip;
++  RequestStateFromClient(state);
++}
++
++void ArdiaWaylandHostedInheritViewport(gfx::AcceleratedWidget widget,
++                                       gfx::AcceleratedWidget shown) {
++  if (auto* hosted = WaylandHostedWindow::FromWidget(widget)) {
++    hosted->InheritViewport(WaylandHostedWindow::FromWidget(shown));
++  }
++}
++
 +bool ArdiaWaylandHostedHasKeyboard(gfx::AcceleratedWidget widget) {
 +  WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget);
 +  return hosted && hosted->wants_keyboard();
@@ -1235,7 +1253,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,164 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1293,6 +1311,7 @@ new file mode 100644
 +                    xdg_surface* host_xdg_surface,
 +                    xdg_toplevel* host_toplevel,
 +                    const gfx::Vector2d& offset_in_host);
++  void InheritViewport(WaylandHostedWindow* shown);
 +  void DetachFromHost();
 +  void SetHostedKeyboardFocus(bool wanted);
 +  bool wants_keyboard() const { return wants_keyboard_; }
@@ -1388,6 +1407,8 @@ new file mode 100644
 +void ArdiaWaylandHostGone(void* host_surface);
 +void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
 +                                 void* parent_toplevel);
++void ArdiaWaylandHostedInheritViewport(gfx::AcceleratedWidget widget,
++                                       gfx::AcceleratedWidget shown);
 +bool ArdiaWaylandHostedHasKeyboard(gfx::AcceleratedWidget widget);
 +
 +}
@@ -1883,10 +1904,17 @@ new file mode 100644
    self->RemoveEnteredOutput(wayland_output->output_id());
 --- a/ui/ozone/platform/wayland/host/wayland_surface.h
 +++ b/ui/ozone/platform/wayland/host/wayland_surface.h
-@@ -207,6 +207,13 @@
+@@ -207,6 +207,20 @@
    // Commits the underlying wl_surface, triggers a wayland connection flush if
    // |flush| is true.
    void Commit(bool flush = true);
++
++  float InheritPreferredScale(float scale) {
++    if (!preferred_scale_factor_) {
++      preferred_scale_factor_ = scale;
++    }
++    return *preferred_scale_factor_;
++  }
 +
 +  void ReapplyCrop() {
 +    if (has_buffer() && pending_state_.buffer_id == state_.buffer_id &&

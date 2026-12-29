@@ -138,7 +138,9 @@ Storage
   again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
   `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
   launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
-  it is, and the next launch adds the old device ids unless sync was connected again before that.
+  it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
+  deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
+  because the Rust core takes old device ids only when a new pairing first starts.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
@@ -186,8 +188,9 @@ App identity
   subfolder and `chainSeen` carry over, and the existing sync key is reused until the next sync start seals it behind
   Face ID and deletes Expo's readable copy, so a reinstalled Expo build has to pair again. The SHA-256 of the handled bytes goes to
   `sync.expo-handled`, so the same file is never carried over twice. If the key or folder is gone, the old device id
-  goes on a retire list and Settings asks the user to connect again. `LegacySyncPairingTests` proves `sync.json`
-  keeps its bytes, inode and mtime through every outcome.
+  goes on a retire list and Settings asks the user to connect again. A working pairing marks the loss recovered in
+  `retire.json` so a later stop stays off. The ids stay there until the next connect, even if the pairing is replaced
+  (#15838). A new loss resets the flag. `LegacySyncPairingTests` proves `sync.json` keeps its bytes, inode and mtime through every outcome.
 - Saved passwords use their own Keychain accounts (`native-state`, `native-key`). The Expo `state` item is read only
   until the native app first writes its own, and nothing writes or deletes the Expo accounts.
 - Reinstalling the Expo build has to bring the user's data back, except the sync pairing (see above). Keep that true.
@@ -203,6 +206,8 @@ Sync
 - A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
   bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
   is for a different folder and resets what the phone knows about it (#15347).
+- `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
+  saw the old folder, not the new one (#15734).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
   outbox item and never edits, moves or deletes.
 - Not in this pass: Google Drive transport and compaction on the phone.
@@ -363,6 +368,7 @@ Security (every external input is untrusted)
   `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
   `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
   stay as they are.
+  A shared summary's title goes through `core.cleanLinkTitle`, which cleans it only when the whole title is an address.
 
 ## Release
 

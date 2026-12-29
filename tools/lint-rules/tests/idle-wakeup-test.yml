@@ -6,6 +6,8 @@ valid:
   - 'fn render() { if dirty { cx.defer(flush); } }'
   - 'fn render() { div().on_click(|cx| cx.defer(flush)) }'
   - '#[test] fn test_probe() { loop { thread::sleep(Duration::from_millis(2)); } }'
+  - 'fn run() { loop { thread::sleep(Wrapper::<std::time::Duration>::from_millis(2)); } }'
+  - 'fn run() { loop { thread::sleep(<OtherDuration>::from_millis(2)); } }'
 invalid:
   - 'fn run() { loop { probe(); std::thread::sleep(std::time::Duration::from_millis(249)); } }'
   - 'fn run() { while true { thread::sleep(Duration::from_millis(2)); } }'
@@ -15,3 +17,6 @@ invalid:
   - 'fn render() { cx.defer(probe_waiting_files); div() }'
   - 'fn render_root() { cx.defer(move |cx| cx.refresh_windows()); }'
   - 'fn probe_files_after_draw(cx: &mut App) { cx.defer(probe_waiting_files); }'
+  - 'fn run() { loop { thread::sleep(<Duration>::from_millis(2)); } }'
+  - 'fn run() { loop { thread::sleep(<std::time::Duration>::from_millis(2)); } }'
+  - 'fn run() { loop { thread::sleep(<::std::time::Duration>::from_millis(2)); } }'

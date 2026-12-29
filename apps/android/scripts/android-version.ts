@@ -40,6 +40,6 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     main(process.argv.slice(2));
   } catch (error) {
     console.error(`error: ${(error as Error).message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

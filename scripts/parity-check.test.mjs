@@ -30,6 +30,7 @@ import {
   extractUnreadPhoneSettings,
   needErrors,
   readMatrix,
+  readPhoneSources,
   refusalErrors,
   repositoryUnmetNeeds,
   resolveWorkspaceCrates,
@@ -58,6 +59,22 @@ test("a phone can't share a command whose core action it only matches on and nev
     'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',
   ]);
   assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
+});
+
+test("a call in Android's share sheet doesn't prove the phone has the command", () => {
+  const root = mkdtempSync(join(tmpdir(), "parity-share-sheet-"));
+  try {
+    const android = join(root, "apps/android/app/src/main/kotlin/com/ardia/android");
+    mkdirSync(join(root, "apps/iphone/ArdiaRuntime/Sources"), { recursive: true });
+    mkdirSync(android, { recursive: true });
+    writeFileSync(join(android, "Deck.kt"), "apply(TabAction.Close(id))");
+    assert.throws(() => readPhoneSources(root), { code: "ENOENT" });
+    mkdirSync(join(android, "share"));
+    writeFileSync(join(android, "share/PhoneSpaces.kt"), "apply(TabAction.MoveToSpace(id, space))");
+    assert.equal(readPhoneSources(root).android, "apply(TabAction.Close(id))");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("validateParity rejects unregistered desktop settings and commands", () => {

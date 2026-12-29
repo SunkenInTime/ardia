@@ -15,7 +15,10 @@ rule:
   all:
     - any:
         - all:
-            - pattern: SuggestOptions::new($$$ARGS)
+            - kind: call_expression
+            - has:
+                field: function
+                regex: '^(\w*::)*SuggestOptions(::<[^<>]*>)?::new$|^<(\w*::)*SuggestOptions(<[^<>]*>)?>::new$'
             - not:
                 inside:
                   kind: function_item

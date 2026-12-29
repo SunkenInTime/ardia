@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod container_id;
+mod page_slot;
 mod tab_offer;
 pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
+pub use page_slot::{PageHole, PageSlot};
 pub use tab_offer::{OfferClick, TabOffer};
 
 macro_rules! engine_id {
@@ -255,26 +257,6 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PageHole {
-    pub frame: Rect,
-    pub radius: f64,
-}
-
-impl PageHole {
-    pub const fn new(frame: Rect, radius: f64) -> Self {
-        Self { frame, radius }
-    }
-
-    pub fn is_valid(&self) -> bool {
-        self.frame.is_valid()
-            && self.frame.width > 0.0
-            && self.frame.height > 0.0
-            && self.radius.is_finite()
-            && self.radius >= 0.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
@@ -343,9 +325,9 @@ pub enum BrowsingDataKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ExtensionViewKind {
-    Popup,
+    Popup { request: Option<i64> },
     SidePanel,
 }
 

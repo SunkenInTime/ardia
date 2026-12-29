@@ -63,6 +63,9 @@ static CGImageRef TrackedPicture(bool *released) {
 - (NSTimer *)timer {
   return [objc_getAssociatedObject(self, &kOcclusionFrame) valueForKey:@"timer"];
 }
+- (NSTimer *)refresh {
+  return [objc_getAssociatedObject(self, &kOcclusionFrame) valueForKey:@"refresh"];
+}
 - (NSTimer *)change:(BOOL)occluded {
   self.occluded = occluded;
   [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidChangeOcclusionStateNotification
@@ -107,8 +110,13 @@ int main() {
     ardia_bridge_set_occlusion_preview_delay(118);
     ACNotePageShown(core, YES);
     NSTimer *shortVisit = [tab change:YES];
+    assert(shortVisit.fireDate.timeIntervalSinceNow <= 0.5);
+    NSTimer *longVisit = tab.refresh;
+    const NSTimeInterval apart = [longVisit.fireDate timeIntervalSinceDate:shortVisit.fireDate];
+    assert(apart > 117 && apart < 118);
     [tab change:NO];
     [shortVisit fire];
+    [longVisit fire];
     assert(!tab.reply);
 
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
@@ -126,6 +134,10 @@ int main() {
     CALayer *preview = widget.layer.sublayers.firstObject;
     CGImageRef image = (__bridge CGImageRef)preview.contents;
     assert(image && CGImageGetWidth(image) * CGImageGetHeight(image) <= 640 * 1024);
+    assert(tab.refresh.valid);
+    [tab.refresh fire];
+    tab.reply(nullptr);
+    assert(widget.layer.sublayers.count == 1 && widget.layer.sublayers.firstObject == preview);
     NSTimer *release = [tab change:NO];
     assert(preview.superlayer == widget.layer);
     [widget.layer addSublayer:live];
@@ -133,12 +145,45 @@ int main() {
     [release fire];
     assert(!preview.superlayer);
 
+    [[tab change:YES] fire];
+    tab.reply(picture);
+    TakeDelivery()();
+    CALayer *early = widget.layer.sublayers.firstObject;
+    [tab.refresh fire];
+    tab.reply(picture);
+    assert(early.superlayer == widget.layer);
+    TakeDelivery()();
+    assert(!early.superlayer && widget.layer.sublayers.count == 2);
+
+    [[tab change:YES] fire];
+    void (^slow)(CGImageRef) = tab.reply;
+    [tab.refresh fire];
+    tab.reply(nullptr);
+    slow(picture);
+    TakeDelivery()();
+    assert(widget.layer.sublayers.count == 2);
+
+    [[tab change:YES] fire];
+    tab.reply(picture);
+    dispatch_block_t overtaken = TakeDelivery();
+    [tab.refresh fire];
+    tab.reply(picture);
+    TakeDelivery()();
+    CALayer *refreshed = widget.layer.sublayers.firstObject;
+    overtaken();
+    assert(refreshed != live && widget.layer.sublayers.firstObject == refreshed);
+    [[tab change:NO] fire];
+    assert(widget.layer.sublayers.count == 1);
+
     ACPageDocumentCommitted(core);
     assert(!tab.timer.valid);
     tab.reply = nil;
-    NSDate *deadline = [tab change:YES].fireDate;
+    NSTimer *beforeCommit = [tab change:YES];
+    NSTimer *deadline = tab.refresh;
     ACPageDocumentCommitted(core);
-    assert(tab.timer.valid && [tab.timer.fireDate isEqual:deadline]);
+    assert(!beforeCommit.valid && tab.timer.valid);
+    assert([tab.timer.fireDate timeIntervalSinceDate:beforeCommit.fireDate] >= 0.5);
+    assert(tab.refresh == deadline && deadline.valid);
     [tab.timer fire];
     assert(tab.reply);
     void (^previousDocument)(CGImageRef) = tab.reply;
@@ -165,6 +210,24 @@ int main() {
     tab.reply(picture);
     TakeDelivery()();
     assert(widget.layer.sublayers.count == 2);
+    assert(tab.refresh == deadline && deadline.valid);
+    [deadline fire];
+    void (^previousRefresh)(CGImageRef) = tab.reply;
+    ACPageDocumentCommitted(core);
+    previousRefresh(picture);
+    assert(widget.layer.sublayers.count == 1 && tab.timer.valid);
+    [tab.timer fire];
+    tab.reply(picture);
+    TakeDelivery()();
+    assert(widget.layer.sublayers.count == 2);
+    [tab change:YES];
+    tab.refresh.fireDate = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    ACPageDocumentCommitted(core);
+    assert(!tab.refresh.valid && tab.timer.valid);
+    [tab.timer fire];
+    tab.reply(picture);
+    TakeDelivery()();
+    assert(widget.layer.sublayers.count == 2);
     NSTimer *cleanup = [tab change:NO];
     [[tab change:YES] fire];
     tab.reply(nullptr);
@@ -178,6 +241,7 @@ int main() {
     assert(widget.layer.sublayers.count == 1);
     [[tab change:YES] fire];
     ACClearPageFrame(core);
+    assert(!tab.refresh.valid);
     tab.reply(picture);
     assert(widget.layer.sublayers.count == 1);
     [[tab change:NO] fire];
@@ -203,7 +267,9 @@ int main() {
     widget.layer = original;
 
     [[tab change:YES] fire];
+    NSTimer *hidden = tab.refresh;
     ACNotePageShown(core, NO);
+    assert(!hidden.valid);
     tab.reply(picture);
     assert(widget.layer.sublayers.count == 1);
     CGImageRelease(picture);

@@ -135,11 +135,16 @@ pub(crate) fn deliver_queued_in(
 pub struct InstanceLock {
     file: File,
     path: PathBuf,
+    never_opened: bool,
 }
 
 impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn never_opened(&self) -> bool {
+        self.never_opened
     }
 }
 
@@ -153,6 +158,17 @@ impl Drop for InstanceLock {
 pub enum Claim {
     Ours(InstanceLock),
     Taken { pid: Option<u32> },
+}
+
+fn write_over<F: Write + Seek>(
+    file: &mut F,
+    text: &str,
+    shorten: impl FnOnce(&F, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(text.as_bytes())?;
+    file.flush()?;
+    shorten(file, text.len() as u64)
 }
 
 pub fn claim(data_dir: &Path) -> io::Result<Claim> {
@@ -172,12 +188,18 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
     platform::verify_lock_metadata(&path, &meta)?;
     match file.try_lock() {
         Ok(()) => {
-            file.set_len(0)?;
-            file.seek(SeekFrom::Start(0))?;
-            writeln!(file, "{}", std::process::id())?;
-            file.flush()?;
+            let never_opened = file.metadata()?.len() == 0;
+            write_over(
+                &mut file,
+                &format!("{}\n", std::process::id()),
+                File::set_len,
+            )?;
             platform::record_lock_pid(&path);
-            Ok(Claim::Ours(InstanceLock { file, path }))
+            Ok(Claim::Ours(InstanceLock {
+                file,
+                path,
+                never_opened,
+            }))
         }
         Err(TryLockError::WouldBlock) => Ok(Claim::Taken {
             pid: platform::read_lock_pid(&path, &mut file),
@@ -649,6 +671,52 @@ mod tests {
             matches!(claim(dir.path()).unwrap(), Claim::Ours(_)),
             "the folder frees up on exit"
         );
+    }
+
+    #[test]
+    fn a_used_folder_is_known_as_used_even_when_the_pid_cannot_be_written() {
+        struct Full(io::Cursor<Vec<u8>>);
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::StorageFull.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Full {
+            fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        let shortened = std::cell::Cell::new(false);
+        let mut full = Full(io::Cursor::new(b"4194304\n".to_vec()));
+        let refused = write_over(&mut full, "7\n", |_, _| {
+            shortened.set(true);
+            Ok(())
+        });
+        assert_eq!(
+            refused.expect_err("a full disk").kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert!(!shortened.get(), "the old pid is the mark of a used folder");
+    }
+
+    #[test]
+    fn only_the_first_claim_of_a_folder_is_its_first_and_the_pid_replaces_a_longer_one() {
+        let dir = tempfile::tempdir().expect("dir");
+        let data = dir.path().join("data");
+        for first in [true, false] {
+            let Claim::Ours(lock) = claim(&data).expect("claimed") else {
+                panic!("nothing else holds the folder");
+            };
+            assert_eq!(lock.never_opened(), first);
+            let path = lock.path().to_path_buf();
+            drop(lock);
+            let written = std::fs::read_to_string(&path).expect("the lock");
+            assert_eq!(written, format!("{}\n", std::process::id()));
+            std::fs::write(&path, "429496729500000\n").expect("a longer pid");
+        }
     }
 
     #[test]

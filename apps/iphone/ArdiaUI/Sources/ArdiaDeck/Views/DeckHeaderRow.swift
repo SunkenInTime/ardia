@@ -66,8 +66,7 @@ struct DeckIncognitoSwitch: View {
   var body: some View {
     let on = deck.side.isIncognito
     Button(action: action) {
-      IncognitoEyes(isOpen: !on, size: 20)
-        .fontWeight(.medium)
+      IncognitoEyes(size: IncognitoEyes.Size.control)
         .foregroundStyle(SemanticColor.text.scheme.style)
         .handedOff(handedOff)
         .frame(width: size, height: size)

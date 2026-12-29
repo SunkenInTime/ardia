@@ -124,12 +124,36 @@ fn applying_with<R>(chosen: HashMap<String, ProfileId>, run: impl FnOnce() -> R)
     out
 }
 
+const SHOWN_NAME_LENGTH: usize = 60;
+
+fn shown_name(name: &str) -> String {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.chars().count() <= SHOWN_NAME_LENGTH {
+        return name;
+    }
+    let mut short: String = name.chars().take(SHOWN_NAME_LENGTH - 1).collect();
+    let trimmed = short.trim_end().len();
+    short.truncate(trimmed);
+    short.push('…');
+    short
+}
+
+fn clash_message(name: &str, asked: usize, total: usize) -> String {
+    let name = shown_name(name);
+    let count = if total > 1 {
+        format!("Profile {asked} of {total}: ")
+    } else {
+        String::new()
+    };
+    format!("{count}Ardia already has a profile named “{name}”. {CLASH_MESSAGE}")
+}
+
 const CONFIRM_REPLACES: bool = PlatformProfile::current()
     .capabilities
     .offers_the_safe_choice_as_cancel();
 
 impl AppCoordinator {
-    fn ask_import_destination(&self) -> oneshot::Receiver<bool> {
+    fn ask_import_destination(&self, message: String) -> oneshot::Receiver<bool> {
         let (confirm, cancel) = if CONFIRM_REPLACES {
             (CLASH_REPLACE, CLASH_NEW)
         } else {
@@ -139,7 +163,7 @@ impl AppCoordinator {
             &WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID),
             ardia_ui::Confirmation {
                 title: CLASH_TITLE.into(),
-                message: CLASH_MESSAGE.into(),
+                message,
                 confirm: confirm.into(),
                 destructive: CONFIRM_REPLACES,
             },
@@ -174,13 +198,20 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             let mut chosen = HashMap::new();
-            for (name, existing) in asking {
+            let total = asking.len();
+            for (index, (name, existing)) in asking.into_iter().enumerate() {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
                 let Some(app) = me.upgrade() else {
                     return;
                 };
-                let reply = app.ask_import_destination();
+                let reply = app.ask_import_destination(clash_message(&name, index + 1, total));
                 drop(app);
                 let replace = reply.await == Ok(CONFIRM_REPLACES);
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
                     "import_profile_clashes_asked",
@@ -198,9 +229,6 @@ impl AppCoordinator {
             let Some(app) = me.upgrade() else {
                 return;
             };
-            if cancel.load(Ordering::Acquire) {
-                return;
-            }
             let target = still_open(&app.store().snapshot(), target);
             chosen.retain(|_, existing| *existing != target);
             plan.target = Some(target);
@@ -244,6 +272,25 @@ mod tests {
             destination_names(false, &[arc, read("Person"), dia]),
             vec!["Home", "Space", "Person", "Dia", "Side"]
         );
+    }
+
+    #[test]
+    fn each_question_names_its_profile_and_its_place() {
+        let first = clash_message(" Work ", 1, 2);
+        let second = clash_message("Home", 2, 2);
+        assert!(first.starts_with("Profile 1 of 2: Ardia already has a profile named “Work”."));
+        assert!(second.starts_with("Profile 2 of 2: Ardia already has a profile named “Home”."));
+        assert!(first.ends_with(CLASH_MESSAGE));
+        let only = clash_message("Work", 1, 1);
+        assert!(only.starts_with("Ardia already has a profile named “Work”."));
+        let long = shown_name(&"é".repeat(500));
+        assert_eq!(long.chars().count(), SHOWN_NAME_LENGTH);
+        assert!(long.ends_with('…'));
+        assert_eq!(
+            shown_name(&format!("{} extra", "a".repeat(58))),
+            format!("{}…", "a".repeat(58))
+        );
+        assert_eq!(shown_name("Work\n\nReplace it"), "Work Replace it");
     }
 
     fn fresh_state() -> BrowserState {

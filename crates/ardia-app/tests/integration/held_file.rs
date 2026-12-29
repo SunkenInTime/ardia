@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex};
 
-use crate::common::GIVE_UP;
+const GIVE_UP: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Reads {

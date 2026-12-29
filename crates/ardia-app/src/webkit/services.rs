@@ -229,17 +229,24 @@ mod tests {
             ),
         );
         app.on_webkit_message(&tab, fault("https://mycanal.fr:443", "media_error_decode"));
+        app.on_webkit_message(
+            &tab,
+            fault("https://www.primevideo.com", "key_status_output_restricted"),
+        );
         for ignored in [
             fault("http://www.canalplus.com", "media_error_decode"),
             fault("https://canalplus.com.example", "media_error_decode"),
             fault("https://www.canalplus.com", "made_up"),
+            fault("https://www.canalplus.com", "key_status_"),
+            fault("https://www.canalplus.com", "key_status_usable 00112233"),
+            fault("https://www.example.com", "key_status_output_restricted"),
         ] {
             app.on_webkit_message(&tab, ignored);
         }
         let line = app.diagnostics();
         assert!(
             line.contains(
-                "WebKit media faults this session: eme_widevine_refused_not_supported 1, media_error_decode 1; sites: canalplus.com 1, mycanal.fr 1"
+                "WebKit media faults this session: eme_widevine_refused_not_supported 1, key_status_output_restricted 1, media_error_decode 1; sites: canalplus.com 1, mycanal.fr 1, primevideo.com 1"
             ),
             "{line}"
         );

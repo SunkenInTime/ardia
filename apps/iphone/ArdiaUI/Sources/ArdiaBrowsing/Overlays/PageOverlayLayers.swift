@@ -44,7 +44,7 @@ struct SummaryLayer: View {
         SummaryStage(
           phase: summary, title: page.title, host: page.barHost, isPrivate: page.isPrivate,
           snapshot: page.summarySnapshot, look: model.spaceLook, safeTop: safeTop,
-          share: { text in TextShare.present(text) },
+          share: { result in TextShare.present(result.sharedText(title: model.core.cleanLinkTitle(page.title, url: page.url?.absoluteString ?? ""))) },
           close: { withAnimation(Motion.stage.animation(reduceMotion: reduceMotion)) { tab.closeSummary() } }
         )
         .transition(.opacity.combined(with: .scale(scale: 0.96)))

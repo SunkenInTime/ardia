@@ -6,6 +6,17 @@ internal object Preparser {
     private const val DEEPEST_NESTING = 16
     const val DEEPEST_BLOCKS = 64
 
+    fun listFixes(id: String, rules: Set<String>): List<String> {
+        if (id != "easyprivacy") return emptyList()
+        return buildList {
+            for (url in listOf("||x.com/i/api/1.1/graphql/app_context.json", "||x.com/1.1/graphql/app_context.json")) {
+                if (url !in rules) continue
+                add("@@$url|\$xhr,1p,domain=x.com")
+                add("@@$url?\$xhr,1p,domain=x.com")
+            }
+        }
+    }
+
     fun holds(expression: String): Boolean {
         if (expression.length > LONGEST_EXPRESSION) return false
         val reader = Reader(expression.filterNot { it.isWhitespace() })

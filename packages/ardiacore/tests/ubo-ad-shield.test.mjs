@@ -15,7 +15,7 @@ const SCRIPTS = {
   ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
   gpui: new URL("../../../crates/ardia-app/resources/ubo.sh", import.meta.url),
 };
-const UBO_PATCHES = { ardiacore: "53", gpui: "53" };
+const UBO_PATCHES = { ardiacore: "54", gpui: "54" };
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -77,13 +77,13 @@ test("both ubo.sh copies ship the same list fixes and run them on every compile"
   assert.equal(listFixesOf(scripts.gpui), listFixesOf(scripts.ardiacore));
   for (const [name, script] of Object.entries(scripts)) {
     assert.match(script, /"µb\.compileFilters = function\(rawText, details = \{\}\) \{\\n"\n\s+"    rawText = µb\.ardiaWithListFixes\(rawText, details\.assetKey\);\\n"\)/, name);
-    assert.match(script, /compiledMagic: 174,/, `${name}: cached lists recompile with the fixes`);
-    assert.match(script, /selfieMagic: 174,/, `${name}: the engine selfie is rebuilt with the fixes`);
+    assert.match(script, /compiledMagic: 175,/, `${name}: cached lists recompile with the fixes`);
+    assert.match(script, /selfieMagic: 175,/, `${name}: the engine selfie is rebuilt with the fixes`);
     assert.match(script, new RegExp(`^UBO_PATCH="${UBO_PATCHES[name]}"$`, "m"), `${name}: vendored copies get re-patched`);
   }
 });
 
-test("uBlock filters gains the Ad-Shield fixes for gumtree.com and no other list changes", () => {
+test("only uBlock filters gains the Ad-Shield fixes for gumtree.com", () => {
   const { withFixes, fixes } = loadListFixes(scripts.gpui);
   const added = [...fixes.get("ublock-filters")];
   assert.ok(added.some((line) => line.startsWith("gumtree.com##html > ins[style*=\"left:-9999px\"][style*=\"top:-9999px\"]:style(")));
@@ -92,8 +92,9 @@ test("uBlock filters gains the Ad-Shield fixes for gumtree.com and no other list
   const compiled = withFixes(upstream, "ublock-filters");
   assert.ok(compiled.startsWith(`${upstream}\n`), "the list's own rules come first and stay as they were");
   assert.deepEqual(compiled.split("\n").slice(2).filter(Boolean), added);
-  for (const other of ["easylist", "easyprivacy", "user-filters", undefined]) assert.equal(withFixes(upstream, other), upstream);
+  for (const other of ["easylist", "user-filters", undefined]) assert.equal(withFixes(upstream, other), upstream);
   assert.equal(withFixes(undefined, "ublock-filters"), undefined);
+  assert.ok(added.every((line) => !withFixes(upstream, "easyprivacy").includes(line)));
   for (const line of added) {
     assert.ok(!line.includes("#@#") && !line.startsWith("@@"), `${line} is not an exception that lets ads through`);
     assert.ok(/^gumtree\.com##/.test(line), `${line} applies to the reported site only`);

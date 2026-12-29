@@ -12,7 +12,7 @@ use crate::primitives::tokens::type_size;
 use crate::scale::px;
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::chrome::Chrome;
-use crate::window::layout::Rect;
+use crate::window::layout::{Rect, RoundEach};
 use crate::window::page_overlays::{
     HAIRLINE, HudShape, NOTICE_HEIGHT, STATUS_HEIGHT, hud_plate, window_colors,
 };
@@ -46,14 +46,8 @@ fn page_px(points: f32) -> gpui::Pixels {
     gpui::px(points)
 }
 
-fn pane_corners<E: Styled>(element: E, c: &Chrome) -> E {
-    let corner = px(c.layout.frame.radius);
-    let element = element.rounded_bl(corner).rounded_br(corner);
-    if c.layout.toolbar > 0.0 {
-        element
-    } else {
-        element.rounded_tl(corner).rounded_tr(corner)
-    }
+fn pane_corners<E: Styled>(element: E, c: &Chrome, pane: Rect) -> E {
+    element.round_each(c.layout.corners_in_window(pane))
 }
 
 impl BrowserWindowView {
@@ -104,6 +98,7 @@ impl BrowserWindowView {
                     .object_fit(ObjectFit::Fill)
                     .grayscale(true),
                 c,
+                pane,
             ))
             .child(pane_corners(
                 div()
@@ -114,6 +109,7 @@ impl BrowserWindowView {
                     )
                     .opacity(crate::primitives::tokens::opacity::MARKER)),
                 c,
+                pane,
             ))
             .children(scene.lens.map(|shown| lens(c, &scene.picture, shown, size)))
             .child(hint(c, scene.blocks_hint))

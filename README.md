@@ -25,7 +25,7 @@
 | Platform | Downloads |
 | --- | --- |
 | macOS 14+ | [Download Ardia 0.2.53](https://github.com/ardia-browser/ardia/releases/download/v0.2.53/Ardia-0.2.53.dmg) (Apple Silicon, 209 MB DMG) · [Intel](https://ardia.dev/downloads/) · [Nightly](https://ardia.dev/nightly) |
-| Windows | [x64 and Arm64 installers](https://ardia.dev/downloads/) |
+| Windows | [x64 and Arm64 installers](https://ardia.dev/downloads/) · [Code signing policy](SECURITY.md#code-signing-policy) |
 | Linux | [Packages and install commands for x86-64 and Arm64](https://ardia.dev/docs/linux) · [NixOS](nix/README.md) · [Set the default browser](scripts/linux/linux-port.md#default-browser-launch-at-login-and-links-to-other-apps) |
 | iPhone | [TestFlight](https://testflight.apple.com/join/yXHasDmr) |
 | Android | [APK](https://ardia.dev/downloads/) |

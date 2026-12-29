@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { endGroup } from "../lib/end-group.mjs";
+import { groupAlive } from "../lib/pid.mjs";
 
 const HELP = `Runs a random state test of crates/ardia-state for minutes instead of seconds, and groups what fails by kind.
 
@@ -121,14 +125,55 @@ export function grouped(failures) {
     .sort((a, b) => b.found.length - a.found.length || a.kind.localeCompare(b.kind));
 }
 
-export function build(root, targetDir) {
+export async function build(root, targetDir, halt) {
   const args = ["test", "--locked", "-p", "ardia-state", "--test", "integration", "--no-run", "--message-format=json"];
   const env = { ...process.env, CARGO_PROFILE_TEST_OPT_LEVEL: "2", CARGO_PROFILE_DEV_OPT_LEVEL: "2", ...(targetDir && { CARGO_TARGET_DIR: targetDir }) };
-  const { status, stdout, error } = spawnSync("cargo", args, { cwd: root, env, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "inherit"] });
-  if (error) throw error;
-  if (status !== 0) return "";
-  const built = stdout.split("\n").filter((line) => line.startsWith("{"));
-  return built.map((line) => JSON.parse(line)).findLast((item) => item.executable && item.target?.name === "integration")?.executable ?? "";
+  const detached = !!halt && process.platform !== "win32";
+  const child = spawn("cargo", args, { cwd: root, env, detached, stdio: ["ignore", "pipe", "inherit"] });
+  const cancel = Promise.withResolvers();
+  if (halt) halt.callOff = () => cancel.reject(halt.error);
+  let owned = detached;
+  child.once("exit", () => {
+    if (owned && !child.stdout.readableEnded) owned = groupAlive(child.pid);
+  });
+  let bytes = 0;
+  let executable = "";
+  let parseError;
+  child.stdout.on("data", (chunk) => {
+    bytes += chunk.length;
+    if (bytes > (1 << 28)) cancel.reject(new Error("the build printed more than 256 MiB"));
+  });
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => {
+    if (!line.startsWith("{")) return;
+    try {
+      const item = JSON.parse(line);
+      if (item.executable && item.target?.name === "integration") executable = item.executable;
+    } catch (error) {
+      parseError ??= error;
+    }
+  });
+  lines.on("error", cancel.reject);
+  const closed = once(child, "close");
+  try {
+    const [status] = await Promise.race([closed, cancel.promise]);
+    if (status !== 0) return "";
+  } catch (error) {
+    if (!child.pid) throw error;
+    child.stdout.destroy();
+    try {
+      if (owned) await endGroup(child);
+      else child.kill("SIGKILL");
+      await closed;
+    } catch (failure) {
+      if (!halt) throw failure;
+      halt.keepTree = true;
+      throw Object.assign(new Error(`${error.message}; ${failure.message}; kept ${root}`), { exitCode: error.exitCode });
+    }
+    throw error;
+  }
+  if (parseError) throw parseError;
+  return executable;
 }
 
 export function testRuns(exe, { cwd, cases }) {
@@ -183,7 +228,7 @@ async function main() {
     const { replay } = await import("./state-replay.mjs");
     return replay(root, { list: values.replay, before: values.before, jobs, show, out, test: values.test });
   }
-  const exe = build(root);
+  const exe = await build(root);
   if (!exe) throw new Error("the test didn't build");
   const list = join(out, "failures.txt");
   mkdirSync(out, { recursive: true });

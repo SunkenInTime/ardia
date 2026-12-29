@@ -26,7 +26,7 @@ rule:
                         regex: '^rounded(_(t|b|l|r|tl|tr|bl|br))?$'
                   - has:
                       field: function
-                      regex: '^(gpui::)?Corners::all$'
+                      regex: '^<?(gpui::)?Corners(<[\w:]+>)?>?::all$'
             - has:
                 any:
                   - kind: float_literal

@@ -120,6 +120,29 @@ impl<T: Default> PerScope<T> {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+static QUEUED_REQUEST: PerScope<Option<(u64, std::sync::mpsc::Sender<()>)>> = PerScope::new();
+
+#[cfg(feature = "test-hooks")]
+pub fn watch_queued_request(id: u64) -> std::sync::mpsc::Receiver<()> {
+    let (send, queued) = std::sync::mpsc::channel();
+    QUEUED_REQUEST.with(|slot| {
+        assert!(slot.is_none(), "already watching a request in this scope");
+        *slot = Some((id, send));
+    });
+    queued
+}
+
+#[inline]
+pub fn request_queued(_id: &serde_json::Value) {
+    #[cfg(feature = "test-hooks")]
+    QUEUED_REQUEST.with(|slot| {
+        if let Some((_, send)) = slot.take_if(|(wanted, _)| Some(*wanted) == _id.as_u64()) {
+            let _ = send.send(());
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

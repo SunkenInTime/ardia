@@ -22,10 +22,18 @@ ignores:
 utils:
   os-cfg-attribute:
     kind: attribute_item
-    regex: '^#\[cfg\(.*\b(target_os|windows|unix)\b'
+    regex: '^#\s*\[\s*cfg\s*\('
+    has:
+      stopBy: end
+      kind: identifier
+      regex: '^(r#)?(target_os|windows|unix)$'
   os-cfg-condition:
     kind: macro_invocation
-    regex: '^cfg!\(.*\b(target_os|windows|unix)\b'
+    regex: '^cfg!\s*\('
+    has:
+      stopBy: end
+      kind: identifier
+      regex: '^(r#)?(target_os|windows|unix)$'
   sends-an-event:
     kind: call_expression
     regex: '^(ardia_telemetry::)?(capture|capture_for)\s*\('

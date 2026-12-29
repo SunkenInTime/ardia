@@ -98,6 +98,7 @@ enum Op {
     GroupTabs(Vec<u8>, bool),
     NewNestedGroup(u8),
     DropIntoGroup(u8, Vec<u8>),
+    MoveIntoFolder(u8, u8, Option<u8>),
     DropIntoSplit(u8, u8, u8),
     PutTabInPane(u8, u8, u8),
     ReplaceSplitPane(u8, u8, u8),
@@ -288,6 +289,7 @@ fn sidebar_move() -> impl Strategy<Value = Op> {
         n.prop_map(Op::LeaveGroups),
         (n, n).prop_map(|(g, t)| Op::AddToGroup(g, t)),
         (n, some()).prop_map(|(g, ts)| Op::DropIntoGroup(g, ts)),
+        (n, n, proptest::option::of(n)).prop_map(|(g, t, b)| Op::MoveIntoFolder(g, t, b)),
         n.prop_map(Op::Ungroup),
         (
             n,
@@ -394,6 +396,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (some(), proptest::bool::weighted(0.1)).prop_map(|(ts, pinned)| Op::GroupTabs(ts, pinned)),
         1 => n.prop_map(Op::NewNestedGroup),
         1 => (n, some()).prop_map(|(g, ts)| Op::DropIntoGroup(g, ts)),
+        1 => (n, n, maybe()).prop_map(|(g, t, b)| Op::MoveIntoFolder(g, t, b)),
         3 => (n, n, 0u8..4).prop_map(|(t, anchor, side)| Op::DropIntoSplit(t, anchor, side)),
         1 => (n, n, n).prop_map(|(s, pane, t)| Op::PutTabInPane(s, pane, t)),
         1 => (n, n, n).prop_map(|(s, pane, t)| Op::ReplaceSplitPane(s, pane, t)),
@@ -509,13 +512,9 @@ fn tidied_into(s: &BrowserState, group: &GroupId, turn: u8, pins: bool) -> Optio
         },
         window: group.window_id.clone(),
         order,
-        homes: group
-            .tab_ids
-            .iter()
-            .map(|id| (id.clone(), s.tabs[id].pinned_url.clone()))
-            .collect(),
         moved: group.tab_ids.clone(),
         closed: Vec::new(),
+        keepers: Vec::new(),
         groups: 1,
     })
 }
@@ -950,6 +949,15 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             let lead = s.groups[&group].tab_ids.first()?;
             Action::DropIntoGroup {
                 tabs: distinct(ts.iter().filter_map(|i| beside(lead, *i))),
+                group,
+            }
+        }
+        Op::MoveIntoFolder(g, t, before) => {
+            let group = pick(&p.groups, *g)?;
+            let lead = s.groups[&group].tab_ids.first()?;
+            Action::MoveIntoFolder {
+                tab: beside(lead, *t)?,
+                before: before.and_then(|b| beside(lead, b)),
                 group,
             }
         }
@@ -1725,7 +1733,7 @@ classify_actions! {
         ClearRecentlyClosed MoveTab MoveTabs MoveTabsBehind SetPin DropPinnedRows PinTabs MoveTabsToProfile
         DropTabsInProfile MovePage Navigate UpdatePage SleepTabs DuplicateTab SetPinnedUrl
         ClearUnpinned CloseDuplicateTabs ArrangeTabs CleanUpTabs TidyTabs TidyPins UntidyTabs
-        Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup
+        Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup MoveIntoFolder
         RemoveFromGroups Ungroup CloseGroup DeleteGroup DuplicateGroup NewNestedGroup
         MoveGroupToWindow MoveGroupToProfile SplitTabs OpenSplitPane SplitBeside RemoveFromSplit
         Unsplit SwapPanes ResizeSplit RestackSplit FlipSplit ReverseSplit FocusPane MovePane
@@ -1738,7 +1746,7 @@ classify_actions! {
     }
     layout_without_an_op {
         OpenBackgroundWindow CancelFreshTab UnloadTopApp PopOutTopApp SelectTabs RemoveClosedPin
-        RenameTileFolder CreateProfileAs OpenInContainer MoveTabToContainer ReorderProfiles
+        RenameTileFolder KeepPinnedUrl CreateProfileAs OpenInContainer MoveTabToContainer ReorderProfiles
         OpenPeekAt
     }
     not_layout {
@@ -1969,7 +1977,7 @@ fn a_pane_whose_pin_was_pinned_again_loses_no_page_however_the_other_pane_closes
         Navigate(175),
         DropIntoSplit(215, 58, 0),
         TearOff(vec![22]),
-        UntidyTabs(1, 0, false),
+        Ungroup(1),
         DeleteProfile(1),
         NewTab(24, false, None, false),
         Unsplit(115),

@@ -33,7 +33,7 @@ for arg in "$@"; do
 done
 scope=partial
 [ ${#paths[@]} -eq 0 ] && { paths=(crates packages/core-rs/crates/ardia-crypto/src packages/core-rs/crates/ardia-import-core/src); scope=full; }
-gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|compose-table-read-on-main|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-sync-gpu-wait-on-high-refresh|phase-match-drops-cancel|unbounded-retained-cache|unsafe-value-before-its-check|vec-remove-zero|x11-sync-on-another-connection)$'
+gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|compose-table-read-on-main|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-pointer-address-map-key|no-sync-gpu-wait-on-high-refresh|phase-match-drops-cancel|unbounded-retained-cache|unsafe-value-before-its-check|vec-remove-zero|x11-sync-on-another-connection)$'
 
 if ! rule_tests="$(ast-grep test --skip-snapshot-tests 2>&1)"; then
   grep -v '^PASS ' <<<"$rule_tests" || true
@@ -141,27 +141,28 @@ for (const [spot, entry] of ratchet) {
     console.log(`error[ratchet]: ${spot} dropped to ${count} from ${entry.limit}; lower it with scripts/lint-patterns.sh --update-ratchet\n`);
   }
 }
-if (process.argv[2] === "update") {
-  if (!scanned) {
-    console.log("lint-patterns: --update-ratchet needs a full scan; drop the paths");
-    process.exit(2);
+if (process.argv[2] === "update" && !scanned) {
+  console.log("lint-patterns: --update-ratchet needs a full scan; drop the paths");
+  process.exitCode = 2;
+} else {
+  if (process.argv[2] === "update") {
+    console.log(`lint-patterns: lowered ${RATCHET} (${lowerRatchet(ratchet)} entries)`);
   }
-  console.log(`lint-patterns: lowered ${RATCHET} (${lowerRatchet(ratchet)} entries)`);
-}
-for (const [spot, allow] of allowed) {
-  if (scanned && !allow.used) {
-    errors += 1;
-    console.log(`error[allow-list]: tools/lint-rules/allow.txt names ${spot}, which no finding matches; remove the entry\n`);
+  for (const [spot, allow] of allowed) {
+    if (scanned && !allow.used) {
+      errors += 1;
+      console.log(`error[allow-list]: tools/lint-rules/allow.txt names ${spot}, which no finding matches; remove the entry\n`);
+    }
   }
-}
-for (const [spot, entry] of pending) {
-  if (scanned && !entry.used) {
-    errors += 1;
-    console.log(`error[pending-list]: tools/lint-rules/pending.txt names ${spot}, which no finding matches; remove the entry\n`);
+  for (const [spot, entry] of pending) {
+    if (scanned && !entry.used) {
+      errors += 1;
+      console.log(`error[pending-list]: tools/lint-rules/pending.txt names ${spot}, which no finding matches; remove the entry\n`);
+    }
   }
+  const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([rule, n]) => `${rule}=${n}`).join(" ");
+  console.log(`lint-patterns: ${errors} error(s), ${warnings} warning(s), ${held} pending, ${ratcheted} ratcheted, ${allowedCount} allowed${summary ? " [" + summary + "]" : ""}`);
+  process.exitCode = errors > 0 ? 1 : 0;
 }
-const summary = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([rule, n]) => `${rule}=${n}`).join(" ");
-console.log(`lint-patterns: ${errors} error(s), ${warnings} warning(s), ${held} pending, ${ratcheted} ratcheted, ${allowedCount} allowed${summary ? " [" + summary + "]" : ""}`);
-process.exit(errors > 0 ? 1 : 0);
 ' "$scope" "$([ "$update_ratchet" -eq 1 ] && echo update || echo check)" <"$scan_out"
 exit "$traits_status"

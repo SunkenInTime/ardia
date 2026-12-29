@@ -1,4 +1,5 @@
 pub mod page_keyboard;
+pub mod page_keys;
 pub mod plugins;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -766,28 +767,6 @@ pub fn reserved_command_for(
 pub enum PageKeyReach {
     Reserved,
     Unhandled,
-}
-
-pub fn page_command_for_keys_on(
-    platform: Platform,
-    state: &BrowserState,
-    keys: &[String],
-    little_ardia: bool,
-    reach: PageKeyReach,
-) -> Option<String> {
-    if keys.is_empty() {
-        return None;
-    }
-    if !little_ardia
-        && keys
-            .iter()
-            .any(|pressed| pressed.eq_ignore_ascii_case(safe_mode_keys_on(platform)))
-    {
-        return Some(SAFE_MODE_COMMAND.to_owned());
-    }
-    let sources = default_sources(platform, &state.profile_order);
-    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
-    page_command_on(platform, &sources, &map, keys, little_ardia, reach)
 }
 
 fn bound_in_window(platform: Platform, id: &str, little_ardia: bool) -> bool {

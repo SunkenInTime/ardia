@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use ardia_state::actions::ProfilePatch;
 use ardia_state::{Action, ProfileId};
-use gpui::{Modifiers, TestAppContext, point, px};
+use gpui::{Bounds, Modifiers, Pixels, TestAppContext, point, px};
 
 use super::support::{Browser, InWindow};
 use crate::UiHost as _;
@@ -40,18 +40,22 @@ struct Spaces {
     panel: bool,
 }
 
-fn colour_spaces(browser: &Browser, cx: &mut TestAppContext) -> Spaces {
+fn float_out(browser: &Browser, cx: &mut TestAppContext, edge: f32) -> Bounds<Pixels> {
     browser.visual(cx).set_composites_visual_effects(true);
     browser.keys(cx, "cmd-s");
     browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(point(px(300.), px(400.)), None, Modifiers::none());
-    visual.simulate_mouse_move(point(px(1.), px(400.)), None, Modifiers::none());
+    visual.simulate_mouse_move(point(px(edge), px(400.)), None, Modifiers::none());
     visual.run_until_parked();
     browser.update(cx, |view, _, _| view.peek.snap(1.0));
     browser.redraw(cx);
-    let panel = browser.drawn(cx, "peek-sidebar");
+    browser.drawn(cx, "peek-sidebar")
+}
+
+fn colour_spaces(browser: &Browser, cx: &mut TestAppContext) -> Spaces {
+    let panel = float_out(browser, cx, 1.0);
     let (window, page_radius) = browser.view(cx, |view| {
         let window = view
             .backdrop
@@ -144,17 +148,7 @@ fn the_hover_sidebar_sits_in_the_page_frame_with_circular_corners_at_every_frame
             cx,
             ardia_state::settings::SettingsPatch::new().set("pageFrame", frame),
         );
-        browser.visual(cx).set_composites_visual_effects(true);
-        browser.keys(cx, "cmd-s");
-        browser.update(cx, |view, _, _| view.snap_dock(0.0));
-        browser.redraw(cx);
-        let mut visual = browser.visual(cx);
-        visual.simulate_mouse_move(point(px(300.), px(400.)), None, Modifiers::none());
-        visual.simulate_mouse_move(point(px(1.), px(400.)), None, Modifiers::none());
-        visual.run_until_parked();
-        browser.update(cx, |view, _, _| view.peek.snap(1.0));
-        browser.redraw(cx);
-        let panel = browser.drawn(cx, "peek-sidebar");
+        let panel = float_out(&browser, cx, 1.0);
         let (inset, radius, window_height) = browser.view(cx, |view| {
             let layout = view.chrome_layout().expect("a window layout");
             (layout.frame.inset, layout.frame.radius, layout.height)
@@ -212,4 +206,108 @@ fn the_hover_sidebar_sits_in_the_page_frame_with_circular_corners_at_every_frame
         }
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+struct Floated {
+    panel: Bounds<Pixels>,
+    material: Bounds<Pixels>,
+    corners: [f32; 4],
+    page_radius: f32,
+    card_radius: f32,
+}
+
+fn floated(
+    cx: &mut TestAppContext,
+    patch: ardia_state::settings::SettingsPatch,
+    side: &str,
+) -> Floated {
+    let browser = Browser::open(cx);
+    browser.patch(cx, patch.set("sidebarSide", side));
+    let layout = browser.view(cx, |view| view.chrome_layout().expect("a window layout"));
+    let edge = if side == "right" {
+        layout.width - 1.0
+    } else {
+        1.0
+    };
+    let panel = float_out(&browser, cx, edge);
+    let frame = browser.view(cx, |view| {
+        view.chrome_layout().expect("a window layout").frame
+    });
+    let (material, corners) = cx.in_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        window
+            .rendered_scene()
+            .visual_effect_regions
+            .iter()
+            .map(|region| {
+                let radii = region.corner_radii;
+                (
+                    region.bounds.map(|side| px(side.0 / scale)),
+                    [
+                        radii.top_left,
+                        radii.top_right,
+                        radii.bottom_right,
+                        radii.bottom_left,
+                    ]
+                    .map(|radius| radius.0 / scale),
+                )
+            })
+            .find(|(bounds, _)| {
+                bounds.size.height == panel.size.height && bounds.intersects(&panel)
+            })
+            .expect("the hover sidebar draws a material region")
+    });
+    Floated {
+        panel,
+        material,
+        corners,
+        page_radius: frame.radius,
+        card_radius: frame.card_radius,
+    }
+}
+
+#[gpui::test]
+fn a_rounded_hidden_sidebar_curves_away_from_the_window_edge_it_stays_flush_with(
+    cx: &mut TestAppContext,
+) {
+    let settings = ardia_state::settings::SettingsPatch::new;
+    for side in ["left", "right"] {
+        for frameless in [
+            settings().set("pageFrame", 0),
+            settings().set("borderlessMode", true),
+            settings().set("minimalismMode", true),
+        ] {
+            let square = floated(cx, frameless.clone(), side);
+            assert_eq!(square.corners, [0.0; 4], "{side}: square until asked");
+            assert_eq!(square.material, square.panel, "{side}");
+
+            let round = floated(cx, frameless.set("roundedCorners", true), side);
+            assert_eq!(round.panel, square.panel, "{side}: the rows stay put");
+            assert_eq!(round.page_radius, 0.0, "{side}: the page stays square");
+            assert!(round.card_radius > 0.0, "{side}");
+            assert_eq!(round.corners, [round.card_radius; 4], "{side}");
+            let hidden = px(round.card_radius);
+            let past_the_edge = [
+                round.panel.left() - round.material.left(),
+                round.material.right() - round.panel.right(),
+            ];
+            let expected = if side == "right" {
+                [px(0.0), hidden]
+            } else {
+                [hidden, px(0.0)]
+            };
+            assert_eq!(
+                past_the_edge, expected,
+                "{side}: the corners at the window's edge fall outside it, so no page shows there"
+            );
+        }
+
+        let framed = settings().set("pageFrame", 9);
+        let before = floated(cx, framed.clone(), side);
+        let after = floated(cx, framed.set("roundedCorners", true), side);
+        assert_eq!(after.material, before.material, "{side}: framed windows");
+        assert_eq!(after.corners, before.corners, "{side}: framed windows");
+    }
 }

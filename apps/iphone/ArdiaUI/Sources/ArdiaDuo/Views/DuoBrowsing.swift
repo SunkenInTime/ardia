@@ -131,7 +131,7 @@ struct DuoBrowsing: View {
       SummaryStage(
         phase: summary, title: page.title, host: page.barHost, isPrivate: page.isPrivate,
         snapshot: page.summarySnapshot, look: model.spaceLook,
-        share: { text in TextShare.present(text) },
+        share: { result in TextShare.present(result.sharedText(title: model.core.cleanLinkTitle(page.title, url: page.url?.absoluteString ?? ""))) },
         close: { withAnimation(.smooth(duration: 0.45)) { tab.closeSummary() } }
       )
       .safeAreaPadding(insets)

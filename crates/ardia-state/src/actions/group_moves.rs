@@ -32,6 +32,20 @@ pub fn can_move_group(
 }
 
 impl Tx<'_> {
+    pub(super) fn move_into_folder(
+        &mut self,
+        tab: &TabId,
+        group: GroupId,
+        before: Option<&TabId>,
+    ) -> Result<(), ActionError> {
+        let window = self.require_listed_tab(tab)?.window_id.clone();
+        self.remove_from_groups(vec![tab.clone()])?;
+        if let Some(before) = before.filter(|b| *b != tab) {
+            self.move_tabs(std::slice::from_ref(tab), &window, Some(before))?;
+        }
+        self.drop_into_group(group, vec![tab.clone()])
+    }
+
     pub(super) fn move_group(
         &mut self,
         group: &GroupId,

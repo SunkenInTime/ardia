@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "answers.h"
 #import "code_range.h"
+#import "dialog_keys.h"
 #import "keyboard_holder.h"
 #import "link_event.h"
 #import "bridge.h"
@@ -1610,6 +1611,10 @@ static constexpr int64_t kEarlyRevealUnclaimedAfterMs = 500;
 + (BOOL)gpui_v1_cancelIfPending:(NSView *)container token:(NSObject *)token;
 @end
 
+@protocol ABPageFit
++ (void)gpui_v1_fitPage:(NSView *)page;
+@end
+
 @interface ABPendingReveal : NSObject
 @property(nonatomic, weak) NSView *container;
 @property(nonatomic, strong) NSObject *token;
@@ -1638,6 +1643,12 @@ static Class<ABPendingNativeViewContainers> PendingContainers() {
       ![container respondsToSelector:@selector(gpui_v1_cancelIfPending:token:)])
     return nil;
   return (Class<ABPendingNativeViewContainers>)container;
+}
+
+static void FitNewPageView(ArdiaCoreTab *tab) {
+  Class container = GpuiContainerClass();
+  NSView *page = tab.view;
+  if (page && [container respondsToSelector:@selector(gpui_v1_fitPage:)]) [(Class<ABPageFit>)container gpui_v1_fitPage:page];
 }
 
 static NSMapTable<ArdiaCoreTab *, ABPendingReveal *> *PendingReveals() {
@@ -1818,6 +1829,7 @@ static void RevealInsertedTab(ArdiaCoreWindow *window, ArdiaCoreTab *tab, ArdiaC
 }
 
 - (BOOL)window:(ArdiaCoreWindow *)window handleKeyEvent:(NSEvent *)event {
+  ardia_dialog_keys::NotePageDialog(window.window, event.window);
   const NSEventModifierFlags chord = event.modifierFlags &
       (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption);
   if (chord == NSEventModifierFlagCommand) {
@@ -1926,6 +1938,7 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (void)tabDidCommitDocument:(ArdiaCoreTab *)tab {
+  FitNewPageView(tab);
   ACPageDocumentCommitted(tab);
   ACCaptureTabMoved(TabIdent(tab));
   DropUnclaimedExternalAsks(tab);
@@ -2843,7 +2856,10 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
         return @(TabIdent([window openTab:Str(a, @"url") profile:NeedProfile(a, @"profile") foreground:Flag(a, @"foreground") container:container]));
       },
       @"openExtensionView" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
-        ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url") profile:NeedProfile(a, @"profile") kind:Str(a, @"kind")];
+        ArdiaCoreTab *tab = [window openExtensionView:Str(a, @"url")
+                                              profile:NeedProfile(a, @"profile")
+                                                 kind:Str(a, @"kind")
+                                              request:(int)OptNum(a, @"request", 0)];
         return tab ? @(TabIdent(tab)) : nil;
       },
       @"restoreTab" : ^id(ArdiaCoreWindow *window, NSDictionary *a) {
@@ -2961,6 +2977,7 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       @"focus" : TAB_VOID([tab focus]),
       @"close" : TAB_VOID([tab close]),
       @"closeNow" : TAB_VOID([tab closeNow]),
+      @"endSilentPage" : TAB_VOID([tab endSilentPageForDocument:Int(a, @"document")]),
       @"closeAgreed" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
         if ([tab respondsToSelector:@selector(closeNowLeavingDocument:)]) {
           [tab closeNowLeavingDocument:Int(a, @"document")];
@@ -4000,7 +4017,7 @@ extern "C" bool ardia_bridge_close_foreign_window(void *window) {
 
 - (void)perform:(NSMenuItem *)item {
   NSDictionary *command = [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
-  if (!command) return;
+  if (!command || ardia_dialog_keys::HoldBack(command[@"command"])) return;
   if ([@[ @"closeTab", @"closeWindow" ] containsObject:command[@"command"] ?: @""] && CloseForeignWindow(NSApp.keyWindow)) {
     Emit(@{@"event" : @"menuCommand", @"command" : @"closedForeignWindow", @"arg" : command[@"command"]});
     return;
@@ -4138,7 +4155,7 @@ NSMenu *BuildMenuBar(NSDictionary *spec, MenuRoles &roles, NSMenu *existing = ni
     [menus addObject:menu ?: BuildMenu(menuSpec, roles)];
     [specs addObject:menuSpec];
   }
-  NSMenu *bar = source && !roles.edit ? source : [[NSMenu alloc] initWithTitle:@"Main Menu"];
+  NSMenu *bar = source && !roles.edit ? source : [[ABMenuBar alloc] initWithTitle:@"Main Menu"];
   for (NSUInteger index = 0; index < menus.count; ++index) {
     NSMenuItem *root = index < (NSUInteger)bar.numberOfItems ? [bar itemAtIndex:index] : nil;
     NSMenu *menu = menus[index];
@@ -4856,16 +4873,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_set_handoff(void *window, const char *
     NSURL *page = link ? [NSURL URLWithString:link] : nil;
     NSString *scheme = page.scheme.lowercaseString;
     const bool web = [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
-    if (!web || Background()) {
-      [target.userActivity invalidate];
-      target.userActivity = nil;
-      return ARDIA_BRIDGE_OK;
-    }
-    if ([target.userActivity.webpageURL isEqual:page]) {
+    const bool offer = web && !Background();
+    if (offer && [target.userActivity.webpageURL isEqual:page]) {
       target.userActivity.title = Text(title);
       return ARDIA_BRIDGE_OK;
     }
     [target.userActivity invalidate];
+    target.userActivity = nil;
+    if (!offer) return ARDIA_BRIDGE_OK;
     NSUserActivity *activity = [[NSUserActivity alloc] initWithActivityType:NSUserActivityTypeBrowsingWeb];
     activity.webpageURL = page;
     activity.title = Text(title);
@@ -4954,6 +4969,7 @@ extern "C" uint64_t ardia_bridge_hosted_window_count(void) {
 
 @interface ABTestPopupTab : NSObject
 @property(nonatomic, weak) id delegate;
+@property(nonatomic, readonly) NSView *view;
 @property(nonatomic) BOOL loading;
 @end
 

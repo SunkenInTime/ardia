@@ -23,7 +23,7 @@ pub fn open_link_items(split: bool) -> Vec<NativeMenuItem> {
     items.push(
         NativeMenuItem::new("openIn", "Open in", "macwindow").children(vec![
             NativeMenuItem::new("window", "New Window", "macwindow.badge.plus"),
-            NativeMenuItem::new("incognito", "Incognito Window", "eyeglasses"),
+            NativeMenuItem::new("incognito", "Incognito Window", "ardia.eyes"),
         ]),
     );
     items
@@ -49,7 +49,7 @@ pub fn open_all_items(links: usize, label: Option<usize>, elsewhere: bool) -> Ve
             NativeMenuItem::new(
                 "openAllIncognito",
                 format!("Open {what} in Incognito Window"),
-                "eyeglasses",
+                "ardia.eyes",
             )
             .enabled(links > 0),
         );

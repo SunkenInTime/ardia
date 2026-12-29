@@ -11,8 +11,8 @@ const APP_ASKS = {
   "crates/ardia-app/src/sidebar_edge/macos.rs": 4,
   "crates/ardia-engine/src/macos/pip/ArdiaPiPZoom+Routing.mm": 1,
 };
-const asks = (code) => (withoutComments(code).match(/\bCGWindowList\w+/g) ?? []).length;
-const asksBy = (sources) => Object.fromEntries(sources.map(([path, text]) => [path, asks(text)]).filter(([path, count]) => count > 0 && path !== HOME));
+const asks = (code, path) => (withoutComments(code, path).match(/\bCGWindowList\w+/g) ?? []).length;
+const asksBy = (sources) => Object.fromEntries(sources.map(([path, text]) => [path, asks(text, path)]).filter(([path, count]) => count > 0 && path !== HOME));
 
 function judgedTooEarly(home) {
   const body = functionBody(home, "layer_once_listed") ?? "";

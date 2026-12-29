@@ -2,7 +2,7 @@ use ardia_ui::window::swipe_overlay::{DetentWeight, PageSwipe, SwipeHaptic, Swip
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ardia_engine::{EngineBackend, Rect};
+use ardia_engine::{EngineBackend, PageSlot};
 use ardia_state::actions::Action;
 use ardia_state::shortcuts::Modifiers;
 use ardia_state::{BrowserStore, ProfileId, TabId, WindowId};
@@ -269,7 +269,7 @@ impl UiHost for AppCoordinator {
     fn page_slots(
         &self,
         window: WindowId,
-        frames: Vec<(TabId, Rect)>,
+        frames: Vec<(TabId, PageSlot)>,
         holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
         if self.store.snapshot().window(window.as_str()).is_none() {
@@ -565,7 +565,6 @@ impl UiHost for AppCoordinator {
         source: ardia_telemetry::SharingSource,
         placement: Option<ardia_telemetry::AskPlacement>,
     ) {
-        crate::webkit::telemetry::set_allowed(on);
         if let Some(dir) = self.config.data_dir.as_deref() {
             crate::ntp_extras::set_sharing(dir, on, source, placement);
         }

@@ -120,14 +120,14 @@ fn is_still_opening(problem: &EngineError) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SlotTarget {
-    pub(crate) frame: Rect,
+    pub(crate) slot: ardia_engine::PageSlot,
     pub(crate) holes: Vec<ardia_engine::PageHole>,
 }
 
 impl From<Rect> for SlotTarget {
     fn from(frame: Rect) -> Self {
         Self {
-            frame,
+            slot: frame.into(),
             holes: Vec::new(),
         }
     }
@@ -352,7 +352,7 @@ impl AppCoordinator {
             }
         }
         self.bridge.lock().lifecycle.end_pass();
-        self.note_shown_tabs(&state, ardia_state::store::now_ms());
+        self.note_shown_tabs(&state, crate::tab_lifecycle::lifecycle_now());
         self.release_closed_hidden_pages();
         if !primary_tabs_shown && self.primary_tabs_released(primary.is_some(), primary_tabs) {
             self.first_window_tabs_shown
@@ -977,10 +977,10 @@ impl AppCoordinator {
         };
         let wanted: HashMap<_, _> = frames
             .into_iter()
-            .filter_map(|(tab, frame)| {
+            .filter_map(|(tab, slot)| {
                 live.iter()
                     .find(|(id, _)| id == &tab)
-                    .map(|(_, id)| (*id, frame))
+                    .map(|(_, id)| (*id, slot))
             })
             .collect();
         let gone: Vec<_> = placed
@@ -993,7 +993,7 @@ impl AppCoordinator {
                 continue;
             };
             match placement.try_update(None, now, |target| {
-                engine.set_tab_slot(engine_window, tab, target.map(|target| target.frame), &[])
+                engine.set_tab_slot(engine_window, tab, target.map(|target| target.slot), &[])
             }) {
                 Some(Ok(())) | None => {}
                 Some(Err(problem)) if problem.is_gone() => {}
@@ -1013,7 +1013,7 @@ impl AppCoordinator {
         }
         for (state_tab, tab) in live {
             let tab = *tab;
-            let Some(frame) = wanted.get(&tab).copied() else {
+            let Some(slot) = wanted.get(&tab).copied() else {
                 continue;
             };
             let tab_holes: Vec<ardia_engine::PageHole> = holes
@@ -1024,14 +1024,14 @@ impl AppCoordinator {
             let mut placement = placed.get(&tab).cloned().unwrap_or_default();
             let was_visible = placement.is_visible();
             let target = SlotTarget {
-                frame,
+                slot,
                 holes: tab_holes.clone(),
             };
             match placement.try_update(Some(target), now, |target| {
                 engine.set_tab_slot(
                     engine_window,
                     tab,
-                    target.map(|target| target.frame),
+                    target.map(|target| target.slot),
                     &tab_holes,
                 )
             }) {
@@ -2627,6 +2627,7 @@ impl AppCoordinator {
                 bridge.lifecycle.history_pages.bind(tab);
             }
             if fresh {
+                bridge.lifecycle.note_page_opened(tab);
                 bridge.chromium_groups.sessions.remove_left(tab);
             }
             let container = if fresh {
@@ -2871,6 +2872,9 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
+        if self.copies_first_load(&state, source, listed) {
+            return;
+        }
         let live = ardia_state::pin_share::live_page_of(&state, source);
         let (Some(source_tab), Some(engine_window), Some(profile)) = (
             self.engine_tab(&live),
@@ -5206,7 +5210,7 @@ mod tests {
         assert!(!placement.is_visible());
         assert_eq!(
             placement.try_update(Some(frame.into()), now, |req| {
-                assert_eq!(req.map(|target| target.frame), Some(frame));
+                assert_eq!(req.map(|target| target.slot.frame), Some(frame));
                 Ok(())
             }),
             Some(Ok(()))
@@ -5277,7 +5281,7 @@ mod tests {
         }
         assert_eq!(
             placement.try_update(Some(frame.into()), now, |req| {
-                assert_eq!(req.map(|target| target.frame), Some(frame));
+                assert_eq!(req.map(|target| target.slot.frame), Some(frame));
                 Ok(())
             }),
             Some(Ok(()))
@@ -5288,11 +5292,11 @@ mod tests {
         let square = PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 0.0);
         let small = Rect::new(1.0, 2.0, 3.0, 4.0);
         let with_menu = SlotTarget {
-            frame: small,
+            slot: small.into(),
             holes: vec![menu],
         };
         let with_square = SlotTarget {
-            frame: small,
+            slot: small.into(),
             holes: vec![square],
         };
         assert_ne!(SlotTarget::from(small), with_menu);
@@ -5300,7 +5304,7 @@ mod tests {
         assert_eq!(
             SlotTarget::from(small),
             SlotTarget {
-                frame: small,
+                slot: small.into(),
                 holes: Vec::new(),
             }
         );
@@ -5590,7 +5594,7 @@ mod tests {
         }
 
         fn slots_at(&self, frame: Option<Rect>, holes: Vec<PageHole>) {
-            let slots = frame.map_or_else(Vec::new, |r| vec![(self.tab.clone(), r)]);
+            let slots = frame.map_or_else(Vec::new, |r| vec![(self.tab.clone(), r.into())]);
             let holes = holes.into_iter().map(|h| (self.tab.clone(), h)).collect();
             self.app.page_slots(self.window.clone(), slots, holes);
             self.pump_all();
@@ -5693,7 +5697,7 @@ mod tests {
             let h = SlotApp::build(backend, false);
             let hole = PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
             let frame = |tab: &TabId| {
-                let frames = vec![(tab.clone(), h.frame)];
+                let frames = vec![(tab.clone(), h.frame.into())];
                 h.app.page_slots(h.window.clone(), frames, Vec::new());
                 h.pump_all();
             };
@@ -5787,7 +5791,7 @@ mod tests {
                 .unwrap();
             h.app.page_slots(
                 h.window.clone(),
-                vec![(selected.clone(), h.frame)],
+                vec![(selected.clone(), h.frame.into())],
                 Vec::new(),
             );
             h.pump_all();
@@ -5828,7 +5832,12 @@ mod tests {
                 .unwrap();
             h.pump_all();
             let side_frame = Rect::new(960.0, 45.0, 300.0, 560.0);
-            let both = || vec![(h.tab.clone(), h.frame), (side.clone(), side_frame)];
+            let both = || {
+                vec![
+                    (h.tab.clone(), h.frame.into()),
+                    (side.clone(), side_frame.into()),
+                ]
+            };
             let side_shows = |h: &SlotApp| {
                 h.show_calls()
                     .iter()
@@ -5885,8 +5894,11 @@ mod tests {
             );
 
             h.app.set_mounted_viewports(h.window.clone(), Vec::new());
-            h.app
-                .page_slots(h.window.clone(), vec![(h.tab.clone(), h.frame)], Vec::new());
+            h.app.page_slots(
+                h.window.clone(),
+                vec![(h.tab.clone(), h.frame.into())],
+                Vec::new(),
+            );
             h.pump_all();
             assert!(
                 !h.app
@@ -5939,7 +5951,7 @@ mod tests {
             let card = Rect::new(300.0, 90.0, 580.0, 470.0);
             h.app.page_slots(
                 h.window.clone(),
-                vec![(h.tab.clone(), h.frame), (peek.clone(), card)],
+                vec![(h.tab.clone(), h.frame.into()), (peek.clone(), card.into())],
                 Vec::new(),
             );
             h.pump_all();
@@ -8554,6 +8566,90 @@ mod tests {
     }
 
     #[test]
+    fn a_full_screen_page_on_linux_gets_chromiums_keys_first_and_your_command_what_it_leaves() {
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        use ardia_state::shortcuts::Shortcut;
+        use ardia_state::{Action, PageUpdate};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.slots(Vec::new());
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let page = h.tab.clone();
+        h.app.dispatch_quietly(Action::UpdatePage {
+            tab: page,
+            update: PageUpdate {
+                fullscreen: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        let runs = |key_code: u16, typed: &str, modifiers: Modifiers| {
+            let event = KeyEvent {
+                kind: KeyEventKind::Down,
+                key_code,
+                characters: String::new(),
+                characters_ignoring_modifiers: typed.to_owned(),
+                modifiers,
+                is_repeat: false,
+            };
+            h.app.take_effects();
+            assert!(
+                !ardia_engine::HostPolicy::pre_handle_key(&policy, engine_window, &event),
+                "the page gets {event:?} first"
+            );
+            let taken = ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event);
+            let ran = h
+                .app
+                .take_effects()
+                .into_iter()
+                .find_map(|effect| match effect {
+                    ShellEffect::RunPageShortcut { command, .. } => Some(command),
+                    _ => None,
+                });
+            assert_eq!(taken, ran.is_some(), "{event:?}");
+            ran
+        };
+        let bind = |id: &str, keys: Option<&str>| {
+            h.app
+                .dispatch_action(Action::SetShortcut {
+                    id: id.to_owned(),
+                    shortcut: keys.map(|keys| Shortcut::parse_glyphs(keys).expect("a shortcut")),
+                })
+                .expect("the shortcut is set");
+        };
+        let ctrl = Modifiers::CONTROL;
+        let shift = ctrl | Modifiers::SHIFT;
+        for (key_code, typed, modifiers, command) in [
+            (0x54, "t", ctrl, Some("newTab")),
+            (0x4E, "n", ctrl, Some("newWindow")),
+            (0x57, "w", ctrl, Some("closeTab")),
+            (0x54, "T", shift, Some("reopenClosedTab")),
+            (0x4E, "N", shift, Some("newIncognitoWindow")),
+            (0x09, "\t", ctrl, Some("tabSwitcher:forward")),
+            (0x73, "", ctrl, Some("closeTab")),
+            (0x73, "", Modifiers::OPTION, Some("closeTab")),
+            (0x73, "", shift, None),
+            (0x52, "r", ctrl, None),
+            (0x44, "d", ctrl, None),
+        ] {
+            assert_eq!(
+                runs(key_code, typed, modifiers).as_deref(),
+                command,
+                "{typed}"
+            );
+        }
+        bind("newTab", Some("⌥⇧⌘B"));
+        assert_eq!(runs(0x54, "t", ctrl), None, "nothing is bound to it now");
+        bind("duplicateTab", Some("⌘T"));
+        assert_eq!(runs(0x54, "t", ctrl).as_deref(), Some("duplicateTab"));
+        bind("toggleMute", Some("⌘F4"));
+        assert_eq!(runs(0x73, "", ctrl).as_deref(), Some("toggleMute"));
+        bind("newWindow", None);
+        bind("print", Some("⌘N"));
+        assert_eq!(runs(0x4E, "n", ctrl).as_deref(), Some("print"));
+    }
+
+    #[test]
     fn a_new_tab_offer_passes_over_a_main_window_still_attaching() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let h = SlotApp::build(EngineBackend::Linux, false);
@@ -8874,6 +8970,37 @@ mod tests {
     }
 
     #[test]
+    fn windows_replaces_the_slot_shape_even_when_the_frame_stays_put() {
+        let _scope = ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Windows, false);
+        for (index, radii) in [
+            [0.0; 4],
+            [0.0, 0.0, 0.0, 24.0],
+            [0.0, 0.0, 24.0, 0.0],
+            [0.0; 4],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let slot = ardia_engine::PageSlot {
+                frame: h.frame,
+                radii,
+            };
+            for _ in 0..2 {
+                h.app
+                    .page_slots(h.window.clone(), vec![(h.tab.clone(), slot)], Vec::new());
+                h.pump_all();
+                let calls = h.show_calls();
+                assert_eq!(calls.len(), index + 1);
+                assert_eq!(
+                    calls[index].get("radii").cloned(),
+                    (radii != [0.0; 4]).then(|| json!(radii))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn desktop_page_slots_holes_retries_and_deferred_open() {
         let h = SlotApp::build(EngineBackend::Windows, false);
         let menu = PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
@@ -8892,7 +9019,7 @@ mod tests {
         assert_eq!(h.show_calls().len(), 2);
         let closed = || h.app.page_holes_closed(&h.window);
         assert!(closed(), "every hole the page has is wanted");
-        let page = || vec![(h.tab.clone(), h.frame)];
+        let page = || vec![(h.tab.clone(), h.frame.into())];
         let calls_before = h.transport.calls.lock().len();
         h.app.page_slots(h.window.clone(), page(), Vec::new());
         assert!(!closed(), "the engine still has the closed menu's hole");

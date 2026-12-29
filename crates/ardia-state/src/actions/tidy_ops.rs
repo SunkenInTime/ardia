@@ -102,26 +102,17 @@ impl Tx<'_> {
             return Ok(());
         }
         if !present.is_empty() {
-            self.remove_from_groups(present.clone())?;
-            let loose: HashSet<TabId> = self
+            let leaving: HashSet<TabId> = self
                 .with_split_partners(present.clone())
                 .into_iter()
                 .collect();
-            let next = groups::leave_groups(&self.s.groups, &loose);
+            self.remove_from_groups(present)?;
+            let next = groups::leave_groups(&self.s.groups, &leaving);
             self.set_groups(next);
-        }
-        let pins = tidied.scope == crate::tidy::TidyScope::Pins;
-        if pins {
-            for id in &present {
-                let home = tidied
-                    .homes
-                    .iter()
-                    .find(|(h, _)| h == id)
-                    .and_then(|(_, home)| home.clone());
-                if let Some(t) = self.tab_mut(id) {
-                    t.pin = Some(TabPin::Row);
-                    if home.is_some() {
-                        t.pinned_url = home;
+            if tidied.scope == crate::tidy::TidyScope::Pins {
+                for id in &leaving {
+                    if let Some(t) = self.tab_mut(id) {
+                        t.pin = Some(TabPin::Row);
                     }
                 }
             }

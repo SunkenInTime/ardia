@@ -103,7 +103,7 @@ struct PageBar: View {
         .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
         .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
-            PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+            PullLeadingGhost(spaces: bar.spaces)
               .frame(width: geometry.control, height: geometry.control)
               .offset(y: geometry.pullGhostDrop)
           }
@@ -155,11 +155,11 @@ struct PageBar: View {
   @ViewBuilder
   private var tabsMenu: some View {
     Button(String(localized: "New Tab"), systemImage: "plus", action: actions.newTab)
-    Button(String(localized: "New Incognito Tab"), systemImage: "eyes", action: actions.newIncognitoTab)
+    Button(action: actions.newIncognitoTab) { Label(String(localized: "New Incognito Tab"), symbol: ArdiaSymbol.eyes) }
     if !recentTabs.isEmpty {
       Divider()
       ForEach(recentTabs) { tab in
-        Button(tab.title, systemImage: tab.isPrivate ? "eyes" : "globe") { actions.selectTab(tab.id) }
+        Button { actions.selectTab(tab.id) } label: { Label(tab.title, symbol: tab.isPrivate ? ArdiaSymbol.eyes : "globe") }
       }
     }
     Divider()
@@ -331,12 +331,12 @@ struct PageBar: View {
   private func addressLabel<Host: View>(siteIcon: CGFloat, @ViewBuilder host: () -> Host) -> some View {
     HStack(spacing: 0) {
       if incognito {
-        let eyeSize: CGFloat = fold == 1 ? 15 : 18
-        let eyeBox: CGFloat = fold == 1 ? 18 : 22
-        IncognitoEyes(size: eyeSize)
+        Image(symbol: ArdiaSymbol.eyes)
+          .font(.system(size: BarGlyph.incognito, weight: .medium))
           .foregroundStyle(.primary)
-          .frame(width: eyeBox, height: eyeBox)
+          .frame(width: 20, height: 20)
           .padding(.trailing, BarLabel.spacing)
+          .accessibilityHidden(true)
       }
       leadingMark(size: FaviconSize.bar, lockSize: 14.72, siteIcon: siteIcon)
       host()
@@ -404,13 +404,12 @@ private struct PullGhost<Ghost: View>: View {
 
 private struct PullLeadingGhost: View {
   let spaces: Bool
-  var incognito = false
 
   var body: some View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOpen: !incognito, size: 20)
+      IncognitoEyes(size: IncognitoEyes.Size.control)
     }
   }
 }
@@ -423,7 +422,7 @@ struct DeckRaisedStandIn: View {
 
   var body: some View {
     if let frame = geometry.deckRaisedButton, let bar = deckTransition?.bar, bar.handed {
-      PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+      PullLeadingGhost(spaces: bar.spaces)
         .fontWeight(.medium)
         .foregroundStyle(.primary)
         .frame(width: frame.width, height: frame.height)
@@ -463,6 +462,7 @@ private enum BarGlyph {
   static let search: CGFloat = 17 * pointPerSide
   static let menu: CGFloat = 23.3 * pointPerSide
   static let addressEnds = SearchAnchorEnds(leading: "magnifyingglass", leadingSize: search, trailing: "ellipsis", trailingSize: menu)
+  static let incognito: CGFloat = 15
   static let deckGhost: CGFloat = 18
   static let deckSearch: CGFloat = 14
 }

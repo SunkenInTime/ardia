@@ -110,7 +110,6 @@ const command = "ardia mcp install";
   .fan :focus-visible .name,
   .fan[data-open] [data-front] .name {
     opacity: 1;
-    transition: opacity 140ms ease;
   }
   .fan li {
     display: grid;
@@ -191,11 +190,6 @@ const command = "ardia mcp install";
   .command[data-copied] g,
   .command:not([data-copied]) svg > path {
     opacity: 0;
-    transform: scale(0.8);
-  }
-  .command :is(g, svg > path) {
-    transform-origin: center;
-    transition: opacity 140ms ease, transform var(--control-motion);
   }
   .guide {
     gap: 4px;
@@ -205,8 +199,22 @@ const command = "ardia mcp install";
     font-weight: 600;
     text-decoration: none;
   }
-  :is(.command, .guide):active {
-    transform: scale(0.97);
+  @media (prefers-reduced-motion: no-preference) {
+    .fan :focus-visible .name,
+    .fan[data-open] [data-front] .name {
+      transition: opacity 140ms ease;
+    }
+    .command[data-copied] g,
+    .command:not([data-copied]) svg > path {
+      transform: scale(0.8);
+    }
+    .command :is(g, svg > path) {
+      transform-origin: center;
+      transition: opacity 140ms ease, transform var(--control-motion);
+    }
+    :is(.command, .guide):active {
+      transform: scale(0.97);
+    }
   }
   @media (hover: hover) and (pointer: fine) {
     .command:hover {

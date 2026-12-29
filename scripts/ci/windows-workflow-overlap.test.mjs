@@ -108,7 +108,9 @@ test("every Windows installer check runs once per CPU, and a release runs them o
     assert.match(shipped.if, new RegExp(`inputs\\.version != '' .*needs\\.gpui-${cpu}\\.result == 'success'`));
     assert.equal(shipped["continue-on-error"], undefined);
     assert.equal(shipped.strategy["fail-fast"], false);
-    assert.deepEqual(shipped.strategy.matrix.shard.flatMap((shard) => shard.split(",")).sort(), parts);
+    const shards = shipped.strategy.matrix.shard.map((shard) => shard.split(","));
+    assert.deepEqual(shards.flat().sort(), parts);
+    assert.ok(!shards.some((shard) => shard.includes("2") && shard.includes("5")), `${cpu} runs the two slowest parts, 2 and 5, on separate runners`);
     const download = shipped.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
     assert.equal(download.with.name, "windows-release-${{ env.SLUG }}");
     assert.equal(shipped.env.SLUG, cpu);

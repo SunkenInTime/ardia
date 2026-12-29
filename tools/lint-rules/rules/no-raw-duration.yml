@@ -17,7 +17,7 @@ utils:
     all:
       - has:
           field: function
-          regex: '^(std::time::)?Duration::(from_millis|from_secs|from_secs_f32|from_secs_f64|from_micros)$'
+          regex: '^<?(std::time::)?Duration>?::(from_millis|from_secs|from_secs_f32|from_secs_f64|from_micros)$'
       - has:
           field: arguments
           has:

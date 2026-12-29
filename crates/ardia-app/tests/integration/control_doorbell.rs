@@ -176,13 +176,14 @@ impl Client {
         writeln!(self.writer, "{line}").expect("write");
     }
 
-    fn queue_request(&mut self, rig: &Rig, line: &str) {
-        let before = rig.app.queued_jobs();
-        self.send(line);
-        assert!(
-            poll_until(|| rig.app.queued_jobs() > before),
-            "request never queued"
+    fn queue_new_tab(&mut self, id: u64, url: &str) {
+        let queued = ardia_app::control_scope::watch_queued_request(id);
+        self.send(
+            &serde_json::json!({"id": id, "method": "new_tab", "params": {"url": url}}).to_string(),
         );
+        queued
+            .recv_timeout(Duration::from_secs(5))
+            .expect("request never queued");
     }
 
     fn next(&self, rig: &Rig) -> Option<Value> {
@@ -472,10 +473,7 @@ fn a_request_queued_before_a_revoke_does_not_run() {
     let rig = Rig::new(Policy::default());
     let mut client = approve_always(&rig);
     let tabs = rig.app.store().snapshot().tabs.len();
-    client.queue_request(
-        &rig,
-        r#"{"id":2,"method":"new_tab","params":{"url":"https://queued.example/"}}"#,
-    );
+    client.queue_new_tab(2, "https://queued.example/");
     let key = load(rig.file(), now_seconds()).entries[0].key.clone();
     let mut revoking = rig.app.settings_call(SettingsCall::RevokeApproval(key));
     assert!(
@@ -521,10 +519,7 @@ fn a_timed_approval_that_ends_while_a_request_waits_for_the_main_thread_does_not
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("mode");
     let tabs = rig.app.store().snapshot().tabs.len();
     let mut client = Client::open(&rig);
-    client.queue_request(
-        &rig,
-        r#"{"id":1,"method":"new_tab","params":{"url":"https://late.example/"}}"#,
-    );
+    client.queue_new_tab(1, "https://late.example/");
     assert!(
         poll_until(|| now_seconds() >= expires),
         "approval never expired"

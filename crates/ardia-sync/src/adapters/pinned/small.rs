@@ -13,7 +13,7 @@ use ardia_state::{BrowserState, ProfileId};
 use serde_json::{Value, json};
 
 use super::area::{self, BlockKey};
-use super::homes::{LocalHome, keep_own_over_refused, local_homes};
+use super::homes::{LocalHome, came_back_without, keep_own_over_refused, local_homes};
 use super::{
     FOLDER_NAME, GROUP_LOOK, NO_BOX, PIN_GROUP, PIN_HOME, PIN_LETTERS, PIN_NEST_GROUP, PIN_ORDER,
     PIN_ROW, PIN_TAB, ROW, TILE, TILE_FOLDER, anchor_in, choice_still_out, choices, home_window,
@@ -800,6 +800,7 @@ impl Adapter for HomesAdapter {
         let known: HashSet<String> = homes.keys().cloned().collect();
         let mut values = IndexMap::new();
         let mut held: HashSet<String> = HashSet::new();
+        let mut sent_again: HashSet<String> = HashSet::new();
         for (key, home) in homes {
             let k = format!("{PIN_HOME}{key}");
             match home {
@@ -808,6 +809,9 @@ impl Adapter for HomesAdapter {
                     held.insert(key);
                 }
                 LocalHome::Address(home) => {
+                    if came_back_without(cx, &key) && !cx.queued(&k) {
+                        sent_again.insert(k.clone());
+                    }
                     if cx.base(&k).is_some() || cx.remote(&k).is_none_or(Value::is_null) {
                         values.insert(k, json!(home));
                     }
@@ -825,7 +829,8 @@ impl Adapter for HomesAdapter {
             .map(|k| key_of(PIN_HOME, k).to_owned())
             .filter(|k| unpinned_remotely(cx, k))
             .collect();
-        Some(Extraction::of(values).ignoring(move |k| {
+        let extraction = Extraction::of(values).republishing(move |k| sent_again.contains(k));
+        Some(extraction.ignoring(move |k| {
             let key = key_of(PIN_HOME, k);
             held.contains(key)
                 || (!known.contains(key) && !base_tabs.contains(key) && !unpinned.contains(key))

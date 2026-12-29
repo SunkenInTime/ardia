@@ -2,7 +2,7 @@ use ardia_state::Action;
 use ardia_state::settings::SettingsPatch;
 use gpui::{Bounds, Pixels, TestAppContext};
 
-use super::support::{Browser, settle};
+use super::support::{Browser, SteppedClock, settle};
 use crate::host::UiHost as _;
 
 fn open(cx: &mut TestAppContext, style: &str) -> Browser {
@@ -76,6 +76,7 @@ fn assert_even_footer(label: &str, bar: Bounds<Pixels>, controls: [Bounds<Pixels
 
 #[gpui::test]
 fn the_command_bar_footer_is_evenly_inset_with_matching_controls(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     for style in ["glass", "classic"] {
         let browser = open(cx, style);
         show_new_tab_bar(&browser, cx);
@@ -130,7 +131,7 @@ fn compact_new_tab_collapses_back_to_the_search_field(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn compact_new_tab_tracks_the_page_with_either_sidebar_side(cx: &mut TestAppContext) {
-    let _clock = super::support::SteppedClock::start();
+    let _clock = SteppedClock::start();
     let browser = open(cx, "classic");
     browser.new_tab(cx, "https://active.example");
     cx.simulate_window_resize(

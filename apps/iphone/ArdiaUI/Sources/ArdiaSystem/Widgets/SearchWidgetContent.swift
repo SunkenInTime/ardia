@@ -43,7 +43,7 @@
             Link(destination: voice) { roundButton(symbol: "mic.fill", label: "Voice Search") }
           }
           if size != .small, let incognito = SystemLink.incognito.url(signedWith: key) {
-            Link(destination: incognito) { roundButton(symbol: "eyes", label: "New Incognito Tab") }
+            Link(destination: incognito) { roundButton(symbol: ArdiaSymbol.eyes, label: "New Incognito Tab") }
           }
         }
       }
@@ -74,7 +74,7 @@
     }
 
     private func roundButton(symbol: String, label: LocalizedStringResource) -> some View {
-      Image(systemName: symbol)
+      Image(symbol: symbol)
         .textRole(.label)
         .dynamicTypeSize(.large)
         .foregroundStyle(ink)

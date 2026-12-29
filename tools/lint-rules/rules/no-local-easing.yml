@@ -32,7 +32,11 @@ rule:
             - has:
                 field: arguments
                 has:
-                  kind: float_literal
+                  any:
+                    - kind: float_literal
+                    - has:
+                        stopBy: end
+                        kind: float_literal
                   follows:
                     stopBy: end
                     regex: '^,$'

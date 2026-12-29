@@ -8,7 +8,7 @@ UBO_VERSION="1.77.4-5"
 UBO_ASSET_ID="850907705"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="53"
+UBO_PATCH="54"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 py="$(command -v python3 || command -v python)"
@@ -404,8 +404,8 @@ patch("js/storage.js",
       "                .map(lang => (/^[a-z]+/.exec(lang) || [])[0]).filter(Boolean));\n"
       "            if ( langs.size !== 0 ) {\n"
       "                re = new RegExp('\\\\b(?:' + Array.from(langs).join('|') + ')\\\\b');")
-patch("js/background.js", "        compiledMagic: 72,", "        compiledMagic: 174,")
-patch("js/background.js", "        selfieMagic: 72,", "        selfieMagic: 174,")
+patch("js/background.js", "        compiledMagic: 72,", "        compiledMagic: 175,")
+patch("js/background.js", "        selfieMagic: 72,", "        selfieMagic: 175,")
 for engine in ("Main", "ExtFilteringEngine", "NetFilteringEngine"):
     for call in ("toCache", "fromCache"):
         patch("js/storage.js", f"io.{call}('selfie/static{engine}'", f"io.{call}('selfie/staticArdia2{engine}'")
@@ -639,6 +639,12 @@ patch("js/storage.js",
       "    }\n")
 list_fixes = r'''
 const ardiaListFixes = new Map([
+    [ 'easyprivacy', [
+        '@@||x.com/i/api/1.1/graphql/app_context.json|$xhr,1p',
+        '@@||x.com/i/api/1.1/graphql/app_context.json?$xhr,1p',
+        '@@||x.com/1.1/graphql/app_context.json|$xhr,1p',
+        '@@||x.com/1.1/graphql/app_context.json?$xhr,1p',
+    ] ],
     [ 'ublock-filters', [
         'gumtree.com##html > ins[style*="left:-9999px"][style*="top:-9999px"]:style(display: block !important; visibility: visible !important; height: 250px !important;)',
         'gumtree.com##+js(nostif, /isConnected.*offsetHeight/)',

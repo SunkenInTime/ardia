@@ -7,10 +7,33 @@ if (!window[KEY]) {
   const MAX_MARKED = 40000;
   const ICON_MAX = 48;
   const LAZY = ["data-src", "data-srcset", "data-lazy-src", "data-original", "data-lazy", "data-url"];
-  const isIcon = (img) => img.complete && img.naturalWidth > 0 && img.naturalWidth < ICON_MAX && img.naturalHeight < ICON_MAX && !LAZY.some((name) => img.hasAttribute(name)) && !(img.parentElement?.textContent || "").trim();
+  const isIcon = (img) => img.complete && img.naturalWidth > 0 && img.naturalWidth < ICON_MAX && img.naturalHeight < ICON_MAX && !LAZY.some((name) => img.hasAttribute(name)) && !(img.parentElement ? textOf(img.parentElement) : "").trim();
   const UNMARKED = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SOURCE|TRACK|PARAM|BR|WBR|META|LINK)$/;
   const SCREEN_READER_ONLY = /(^|[\s_-])(sr-only|visually-?hidden|screen-reader-text|a11y-hidden|offscreen)($|[\s_-])/i;
   const CLUTTER = "script,style,link,meta,noscript,template,button,input,select,textarea,nav,aside,dialog,[hidden],[aria-hidden=true]";
+  const method = (type, name) => Function.prototype.call.bind(type.prototype[name]);
+  const getter = (type, name) => Function.prototype.call.bind(Object.getOwnPropertyDescriptor(type.prototype, name).get);
+  const closest = method(Element, "closest");
+  const attribute = method(Element, "getAttribute");
+  const removeAttribute = method(Element, "removeAttribute");
+  const find = method(Element, "querySelector");
+  const tagOf = getter(Element, "tagName");
+  const holds = method(Node, "contains");
+  const textOf = getter(Node, "textContent");
+  const isShown = (el) => Element.prototype.checkVisibility?.call(el) ?? true;
+  const FORM_PARTS = "button,fieldset,img,input,object,output,select,textarea";
+  const KEPT_ID = "data-ardia-id";
+  const taken = (name) => name in HTMLFormElement.prototype || /readability/i.test(name);
+  const freeForms = (page) => {
+    for (const el of page.querySelectorAll("[" + KEPT_ID + "]")) removeAttribute(el, KEPT_ID);
+    for (const part of page.querySelectorAll(FORM_PARTS)) {
+      if (!(part.form || closest(part, "form"))) continue;
+      if (taken(part.getAttribute("name"))) part.removeAttribute("name");
+      if (!taken(part.id)) continue;
+      part.setAttribute(KEPT_ID, part.id);
+      part.removeAttribute("id");
+    }
+  };
   const make = (tag, cls, text) => {
     const el = document.createElement(tag);
     if (cls) el.className = cls;
@@ -50,8 +73,8 @@ if (!window[KEY]) {
       const gone = [];
       for (let i = 0; i < live.length; i++) {
         const el = live[i], twin = copy[i];
-        if (hiddenRoot && hiddenRoot.contains(el)) continue;
-        if (el.tagName === "IMG") {
+        if (hiddenRoot && holds(hiddenRoot, el)) continue;
+        if (tagOf(el) === "IMG") {
           if (isIcon(el)) {
             gone.push(twin);
             continue;
@@ -66,9 +89,9 @@ if (!window[KEY]) {
             if (picture && picture.tagName === "PICTURE") for (const source of Array.from(picture.querySelectorAll("source"))) source.remove();
           }
         }
-        if (UNMARKED.test(el.tagName) || el.closest("details:not([open])")) continue;
-        const cls = el.getAttribute("class") || "";
-        const hidden = SCREEN_READER_ONLY.test(cls) || (typeof el.checkVisibility === "function" && !el.checkVisibility() && !el.querySelector("p"));
+        if (UNMARKED.test(tagOf(el)) || closest(el, "details:not([open])")) continue;
+        const cls = attribute(el, "class") || "";
+        const hidden = SCREEN_READER_ONLY.test(cls) || (!isShown(el) && !find(el, "p"));
         if (hidden) {
           hiddenRoot = el;
           gone.push(twin);
@@ -79,6 +102,7 @@ if (!window[KEY]) {
     extract(Readability) {
       try {
         const clone = document.cloneNode(true);
+        freeForms(clone);
         this.mark(clone);
         const article = new Readability(clone, { serializer: (el) => el, charThreshold: 400 }).parse();
         return article && article.content && (article.length || 0) >= 200 ? article : null;
@@ -118,6 +142,10 @@ if (!window[KEY]) {
       for (let i = boxes.length - 1; i >= 0; i--) {
         const box = boxes[i];
         if (!box.textContent.trim() && !box.querySelector("img, video, audio, iframe, svg, canvas, table, hr, math")) box.remove();
+      }
+      for (const el of Array.from(body.querySelectorAll("[" + KEPT_ID + "]"))) {
+        el.id = attribute(el, KEPT_ID);
+        el.removeAttribute(KEPT_ID);
       }
     },
     button(cls, text, title, run) {
@@ -236,7 +264,8 @@ if (!window[KEY]) {
       if (saved.overflow) root.style.setProperty("overflow", saved.overflow, saved.priority);
       else root.style.removeProperty("overflow");
       if (document.body) document.body.inert = !!saved.inert;
-      if (saved.focus && saved.focus.isConnected && saved.focus.focus) saved.focus.focus({ preventScroll: true });
+      const focus = saved.focus instanceof HTMLElement ? HTMLElement.prototype.focus : saved.focus?.focus;
+      if (focus && saved.focus.isConnected) focus.call(saved.focus, { preventScroll: true });
       this.saved = null;
       return this.report();
     },

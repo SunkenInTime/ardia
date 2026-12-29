@@ -407,6 +407,9 @@ impl AppCoordinator {
                 let tab = need_tab()?;
                 let target = match arg {
                     Some("new") | None => {
+                        if state.tab(tab.as_str()).is_some_and(|t| t.is_incognito()) {
+                            return Err("a private tab stays in its own window".to_owned());
+                        }
                         let outcome = self
                             .dispatch_action(Action::OpenWindow {
                                 kind: WindowKind::Main,

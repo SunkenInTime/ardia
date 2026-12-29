@@ -215,6 +215,37 @@ class FilterListsTest {
     }
 
     @Test
+    fun easyPrivacyLetsXFetchItsAppContextBeforeAndAfterRelaunch() = runBlocking {
+        val page = "https://x.com/home"
+        val paths = listOf("x.com/i/api/1.1/graphql/app_context.json", "x.com/1.1/graphql/app_context.json")
+        val text = paths.joinToString("\n") { "||$it" } + "\n||x.com/i/api/1.1/graphql/error_log.json"
+        Fixture(FilterListCatalog("test", listOf(Fixture.entry("easyprivacy", group = "privacy")))).use { fixture ->
+            fixture.downloader.serve("https://lists.test/easyprivacy.txt", text)
+            val lists = fixture.lists()
+            lists.updateNow()
+            val relaunched = fixture.lists()
+            relaunched.loadCompiled()
+            assertEquals(1, relaunched.lastBuildStats.reused)
+            val other = engineOf(text)
+            for (state in listOf(lists, relaunched)) {
+                val engine = FilterEngine.build(state.compiled.value!!.sources)
+                for (path in paths) {
+                    val url = "https://$path"
+                    assertTrue(other.blocks(url, page, type = RequestType.XHR))
+                    assertFalse(engine.blocks(url, page, type = RequestType.XHR))
+                    assertFalse(engine.blocks("$url?variables=1", page, accept = "application/json"))
+                    assertTrue(engine.blocks("$url/extra", page, type = RequestType.XHR))
+                    assertTrue(engine.blocks(url, page, type = RequestType.OTHER))
+                    assertTrue(engine.blocks(url, page, type = RequestType.SCRIPT))
+                    assertTrue(engine.blocks(url, "https://example.org/", type = RequestType.XHR))
+                    assertTrue(engine.blocks(url, null, type = RequestType.XHR))
+                }
+                assertTrue(engine.blocks("https://x.com/i/api/1.1/graphql/error_log.json", page, type = RequestType.XHR))
+            }
+        }
+    }
+
+    @Test
     fun launchReadsTheCompiledCacheInsteadOfParsing() = runBlocking {
         Fixture(FilterListCatalog("test", listOf(Fixture.entry("easylist"), Fixture.entry("easyprivacy", group = "privacy")))).use { fixture ->
             fixture.downloader.serve("https://lists.test/easylist.txt", resource("easylist-sample.txt"))

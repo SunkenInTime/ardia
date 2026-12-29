@@ -4,6 +4,18 @@ pub(in crate::plugins::folders) fn named_home() -> Option<std::ffi::OsString> {
     std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
 }
 
+pub(in crate::plugins::folders) fn earlier_config_folders() -> Vec<PathBuf> {
+    let known = |name: &str, folder: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|at| at.is_absolute())
+            .map(|at| at.join(folder))
+    };
+    let web_version = known("LOCALAPPDATA", "Ardia WebUI").map(|at| at.join("config"));
+    let first_version = known("APPDATA", "Ardia");
+    web_version.into_iter().chain(first_version).collect()
+}
+
 pub fn account_home() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::CloseHandle;

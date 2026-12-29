@@ -18,10 +18,11 @@ use super::support::{Browser, settings_window};
 use super::theme_pad_bursts::{hue, live_look, open_settings_pad};
 use crate::UiHost;
 use crate::media::mini_player::now_ms;
+use crate::primitives::a11y::Scale;
 use crate::primitives::controls::Slider;
 use crate::theme_editor::preset_starting_theme;
 
-fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
+pub(super) fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
     visual.update(|window, cx| {
         window.activate_a11y_for_tests();
         window.refresh();
@@ -37,7 +38,7 @@ fn spoken(visual: &mut VisualTestContext, label: &str) -> (NodeId, Node) {
         .unwrap_or_else(|| panic!("the slider {label:?} is spoken"))
 }
 
-fn ask(visual: &mut VisualTestContext, slider: NodeId, data: Option<ActionData>) {
+pub(super) fn ask(visual: &mut VisualTestContext, slider: NodeId, data: Option<ActionData>) {
     visual.update(|window, cx| {
         window.perform_a11y_action_with_data_for_tests(slider, A11yAction::SetValue, data, cx);
     });
@@ -100,7 +101,7 @@ struct Fixed(crate::look::Palette);
 
 impl Render for Fixed {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Slider::new("fixed", 0.5, &self.0).keyboard("Fixed", "50 %")
+        Slider::new("fixed", 0.5, &self.0).keyboard("Fixed", Scale::PERCENT)
     }
 }
 
@@ -114,7 +115,7 @@ fn a_slider_that_only_shows_a_value_never_offers_to_be_set(cx: &mut TestAppConte
     assert!(!node.supports_action(A11yAction::SetValue));
 }
 
-fn theme_pad(cx: &mut TestAppContext) -> (Browser, ProfileId, VisualTestContext) {
+pub(super) fn theme_pad(cx: &mut TestAppContext) -> (Browser, ProfileId, VisualTestContext) {
     let browser = Browser::open(cx);
     let profile = browser.state().profile_order[0].clone();
     let visual = open_settings_pad(&browser, cx);

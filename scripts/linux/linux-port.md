@@ -64,12 +64,21 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     queue, its daily state) is carried over, so a choice made in the new app, an opt-out included, always stands.
   - Files the GPUI app already had under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
     `Backups/before-linux-webui-import-<ms>/`, the staged files move in, and `linux-webui-imported.json` is written
-    atomically last. `linux-webui-import.moving` is made durable before the first move and removed after the
-    marker. The web UI's folder is only read, so nothing is ever lost: a failure before anything moves leaves the
-    folder as it was and the start goes on; a crash or failure after that stops the start, and the next start clears
-    the staging folder and imports again, setting what is in the way aside once more. While the flag is there, a
-    retry that can't stage stops the start too, so a half import is never opened, and the marker lands only once
-    every document is in place, so a half import is never taken as done.
+    atomically last. `linux-webui-import.moving` lists the documents of the import and the ones in the way. It is made
+    durable before the first move and removed after the marker. The web UI's folder is only read.
+  - After a stop, the next start finishes from the staged files and doesn't need the web UI's folder any more. If a move
+    fails or a staged file is missing, everything is put back and the start goes on without the documents (#19071). The
+    next start tries again if the web UI's folder can still be read.
+  - An import that is put back after a stop leaves its copies in `Backups/before-linux-webui-import-<ms>-copies/`,
+    because they may be the only ones. If they can't be moved there, they stay in `.linux-webui-import/` until the web
+    UI's folder is imported again.
+  - Its `originalsAside` says whether every file that was in the way is in `Backups` and copies may have moved in. So an
+    original that was deleted there, or is out of reach because `Backups` was moved away or replaced, isn't taken for one
+    that was put back already. Ardia then keeps the record, moves nothing and doesn't start until the original is back
+    (#19134). Putting back works without updating it when the disk is full, unless a copy of such a file is lost too.
+  - Ardia doesn't start when putting back fails too, or when `linux-webui-import.moving` can't be read. If it is empty (an
+    older version wrote it) or damaged, Ardia needs the web UI's folder to start. So a half import is never opened, and
+    the marker lands only once every document is in place.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`.
 
 ## Architecture
@@ -1491,11 +1500,13 @@ longer reached from the GPUI app.
     slides, its buttons are clipped to the chrome the page card leaves uncovered, measured before an extension side
     panel or a plugin dock rail takes its room (`ChromeLayout::unreserved_card`), so the sliding page, side panel and
     rails all pass over them. The toolbar's corner buttons move with the card when a right or top rail takes room.
-    No plate cuts a hole in the page for them. Three tests in
+    No plate cuts a hole in the page for them. Seven tests in
     `crates/ardia-ui/src/tests/window_buttons.rs` check every combination:
     `linux_window_buttons_never_sit_on_the_page_on_any_desktop`,
-    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and
-    `linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail`.
+    `linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar` and, one for each cover,
+    `linux_window_buttons_never_sit_on_a_side_panel`, `linux_window_buttons_never_sit_on_a_left_dock_rail`,
+    `linux_window_buttons_never_sit_on_a_right_dock_rail`, `linux_window_buttons_never_sit_on_a_top_dock_rail` and
+    `linux_window_buttons_never_sit_on_a_side_panel_and_every_dock_rail`.
   - **Who draws the title bar.** The browser, Settings and Little Ardia ask for client decorations for Native and
     Traffic lights and server decorations for From the desktop (`hidden`). A setting change updates every open window
     (`wanted_decorations` and `follow_decorations` in `crates/ardia-ui/src/window/client_frame.rs`). From the desktop
@@ -2736,16 +2747,18 @@ Mac leaves `source` out too when it doesn't know.
 ### A second launch beside a running Ardia
 
 If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an already running
-Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only` marker before invoking
-that mode. In `BasicStartupComplete` the engine checks the original arguments, percent-encodes the non-ASCII
-characters after each host that the running Ardia refuses (`UNSAFE_RANGES` in `crates/ardia-app/src/links.rs`), with
-each invalid UTF-8 byte as U+FFFD, and uses the existing `ardia.lock` and control socket protocol. Nothing is sent if
-any link has no host, one of those characters or bytes before its path, or an ASCII space, control character or DEL
-anywhere. It always exits there, including if the browser quit. No renderer starts and no sandbox switch is added. An
-older engine, a missing socket, files or additional switches leave the sandbox refusal in place. Exit zero means the
-running browser accepted the links for processing. An opening rule can still cancel or redirect them. If the
-connection closes or the reply times out after sending, check the running browser before retrying. The launcher never
-resends an unconfirmed request.
+Ardia. It checks for the control socket, for an `ardia.lock` that another process holds, and for the engine’s retained
+`--ardia-hand-off-only` marker before invoking that mode. A crash or a killed Ardia leaves the socket file behind, so
+the socket alone proves nothing. The launcher tests the lock with a shared `flock -n` and lets go at once. When it can't
+tell, for example without `flock` installed, it leaves the decision to the engine. In `BasicStartupComplete` the engine
+checks the original arguments, percent-encodes the non-ASCII characters after each host that the running Ardia refuses
+(`UNSAFE_RANGES` in `crates/ardia-app/src/links.rs`), with each invalid UTF-8 byte as U+FFFD, and uses the existing
+`ardia.lock` and control socket protocol. Nothing is sent if any link has no host, one of those characters or bytes
+before its path, or an ASCII space, control character or DEL anywhere. It always exits there, including if the browser
+quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, a missing or unheld lock,
+files or additional switches leave the sandbox refusal in place. Exit zero means the running browser accepted the links
+for processing. An opening rule can still cancel or redirect them. If the connection closes or the reply times out after
+sending, check the running browser before retrying. The launcher never resends an unconfirmed request.
 
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
+import { groupAlive, isAlive } from "../lib/pid.mjs";
 import { checkOf, replayTests, savedInputs, verdictOf } from "./state-replay.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -107,8 +109,9 @@ const git = (repo, ...args) => {
 const project = (name) => {
   const repo = join(scratch, name);
   const bin = join(scratch, `${name} bin`);
-  for (const folder of [bin, join(repo, "scripts/agent"), join(repo, dirname(TESTS))]) mkdirSync(folder, { recursive: true });
+  for (const folder of [bin, join(repo, "scripts/agent"), join(repo, "scripts/lib"), join(repo, dirname(TESTS))]) mkdirSync(folder, { recursive: true });
   for (const file of ["state-hunt", "state-hunt.mjs", "state-replay.mjs"]) cpSync(join(here, file), join(repo, "scripts/agent", file));
+  for (const file of ["end-group.mjs", "pid.mjs"]) cpSync(join(here, "../lib", file), join(repo, "scripts/lib", file));
   writeFileSync(join(repo, TESTS), SOURCE);
   const says = (lines) => writeFileSync(join(repo, "crates/ardia-state/says"), lines.map((line, at) => `${at} ${line}\n`).join(""));
   const exe = join(bin, "integration-1a2b");
@@ -216,6 +219,28 @@ test("a changed file counts even if git was told not to look at it", () => {
   }
 });
 
+test("replay sees deleted assume-unchanged files and dangling links but keeps missing sparse files", () => {
+  const { repo, bin, says, commit, replay } = project("deleted");
+  says(INPUTS.map(() => "fine"));
+  mkdirSync(join(repo, "dir"));
+  for (const file of ["gone", "both", "dir/nested"]) writeFileSync(join(repo, file), "");
+  for (const link of ["assumed", "skipped"]) symlinkSync("gone", join(repo, link));
+  commit();
+  git(repo, "update-index", "--assume-unchanged", "gone", "both", "dir/nested", "assumed");
+  git(repo, "update-index", "--skip-worktree", "both", "skipped");
+  for (const file of ["gone", "both", "dir", "assumed", "skipped"]) rmSync(join(repo, file), { recursive: true });
+  writeFileSync(join(repo, "dir"), "file now");
+  for (const link of ["assumed", "skipped"]) symlinkSync("missing", join(repo, link));
+  const flags = git(repo, "ls-files", "-v");
+  const cargo = join(bin, "cargo");
+  writeFileSync(cargo, readFileSync(cargo, "utf8").replace("[ ! -e", `[[ ! -e gone && -e both && -f dir ]] || exit 101
+[[ $(readlink assumed) == missing && $(readlink skipped) == missing ]] || exit 101
+[ ! -e`));
+  const run = replay();
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(git(repo, "ls-files", "-v"), flags);
+});
+
 const STAYS = `mkdir "$HERE/first" 2>/dev/null && { echo "running 1 test"; touch "$HERE/stays"; exec perl -e 'sleep 30; open my $done, ">", $ARGV[0]' "$HERE/waited"; }`;
 
 test("a test program that can't start stops the ones still running", () => {
@@ -250,6 +275,50 @@ test("a replay that is interrupted stops its tests and removes its copy", async 
     leftNothing();
   }
 });
+
+for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  for (const mode of ["running", "redirected", "orphan", "escaped", "escaped-orphan"]) {
+    test(`${signal} during a build stops the owned group and removes the copy (${mode})`, async (t) => {
+      const { bin, commit, start, leftNothing } = project(`${signal}-${mode}`);
+      commit();
+      writeFileSync(join(bin, "cargo"), `#!/bin/bash
+echo "$CARGO_TARGET_DIR $PWD" >> "${bin}/builds"
+perl -MPOSIX=setsid -e '
+  $SIG{TERM} = "IGNORE";
+  ${mode.startsWith("escaped") ? "setsid() or die;" : ""}
+  ${mode.endsWith("orphan") ? "select undef, undef, undef, 0.01 while getppid() == $ARGV[0];" : ""}
+  print STDERR "$ARGV[0] $$\\n";
+  close STDERR;
+  sleep 60;
+' "$$" ${mode === "redirected" ? ">/dev/null" : ""} &
+${mode.endsWith("orphan") ? "exit 0" : "wait"}
+`);
+      const child = start();
+      const lines = createInterface({ input: child.stderr });
+      const [ready] = await once(lines, "line", { signal: AbortSignal.timeout(15_000) });
+      assert.match(ready, /^\d+ \d+$/);
+      const [group, worker] = ready.split(" ").map(Number);
+      const ended = once(child, "close");
+      t.after(async () => {
+        for (const pid of [worker, group]) {
+          if (!isAlive(pid)) continue;
+          try {
+            process.kill(pid, "SIGKILL");
+          } catch (error) {
+            if (error.code !== "ESRCH") throw error;
+          }
+        }
+        await ended;
+      });
+      const deadline = { signal: AbortSignal.timeout(10_000) };
+      const stopped = Promise.all([once(lines, "line", deadline), once(child, "close", deadline)]);
+      child.kill(signal);
+      assert.deepEqual(await stopped, [[`state-hunt: stopped by ${signal}`], [status, null]]);
+      assert.equal(groupAlive(group), false);
+      leftNothing();
+    });
+  }
+}
 
 test("another replay that builds in the same folder can't change what this one runs", () => {
   const { bin, says, commit, replay } = project("shared");

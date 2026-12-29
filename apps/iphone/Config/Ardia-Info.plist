@@ -112,8 +112,8 @@
 			<string>$(ARDIA_BUNDLE_ROOT).search</string>
 		</dict>
 		<dict>
-			<key>UIApplicationShortcutItemIconSymbolName</key>
-			<string>eyes</string>
+			<key>UIApplicationShortcutItemIconFile</key>
+			<string>IncognitoShortcut</string>
 			<key>UIApplicationShortcutItemTitle</key>
 			<string>New Incognito Tab</string>
 			<key>UIApplicationShortcutItemType</key>

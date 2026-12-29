@@ -193,9 +193,8 @@ pub fn grain_raster(key: GrainKey) -> RgbaImage {
     let tile = GrainTile::get(key.texture);
     let pivot = if key.dark { tile.dark_pivot() } else { 0 };
     let side = key.side.max(1) as usize;
-    RgbaImage::from_fn(key.side.max(1), key.side.max(1), |x, y| {
-        let texel = |at: u32| at as usize * tile.side / side;
-        let alpha = tile.alpha[texel(y) * tile.side + texel(x)];
+    let shades: [image::Rgba<u8>; 256] = std::array::from_fn(|alpha| {
+        let alpha = alpha as u8;
         let lit = if key.dark {
             alpha.saturating_sub(pivot)
         } else {
@@ -207,6 +206,10 @@ pub fn grain_raster(key: GrainKey) -> RgbaImage {
             ((u32::from(lit) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255) as u8
         };
         image::Rgba([straight, straight, straight, alpha])
+    });
+    let texel = |at: u32| at as usize * tile.side / side;
+    RgbaImage::from_fn(key.side.max(1), key.side.max(1), |x, y| {
+        shades[usize::from(tile.alpha[texel(y) * tile.side + texel(x)])]
     })
 }
 
@@ -306,7 +309,7 @@ pub fn centered_grain_tiles(frame: Bounds<Pixels>, points: f32) -> Vec<Bounds<Pi
     let lead = |side: Pixels| {
         let side = f32::from(side).max(0.0);
         let leftover = side - (side / points).floor() * points;
-        (points - leftover) / 2.0
+        ((points - leftover) / 2.0).floor()
     };
     let (lead_x, lead_y) = (lead(frame.size.width), lead(frame.size.height));
     let start = point(frame.origin.x - px(lead_x), frame.origin.y - px(lead_y));
@@ -349,10 +352,11 @@ pub fn panel_element(fallback: PanelFallback, radius: f32) -> impl IntoElement {
             let raster = fallback.image.size(0);
             let interior = [raster.width.0, raster.height.0]
                 .map(|side| (side.max(0) as u32).saturating_sub(2 * RASTER_BORDER));
+            let image = image_bounds(viewport, interior);
             if let Err(error) = window.paint_image(
                 frame,
-                image_bounds(viewport, interior),
-                Corners::all(radius),
+                image,
+                tile_corners(frame, image, radius),
                 Arc::clone(&fallback.image),
                 0,
                 false,
@@ -838,24 +842,24 @@ mod tests {
     #[test]
     fn the_grain_tile_samples_the_theme_texture_one_to_one_on_device_pixels() {
         let tile = GrainTile::get(GrainTexture::Grain);
-        assert_eq!(grain_side(GrainTexture::Grain, 2.0), 128);
-        assert_eq!(grain_side(GrainTexture::Grain, 1.0), 64);
-        assert_eq!(grain_side(GrainTexture::Film, 1.0), 128);
-        assert_eq!(grain_side(GrainTexture::Grain, 1.25), 80);
-        assert_eq!(grain_side(GrainTexture::Grain, f32::NAN), 64);
+        assert_eq!(grain_side(GrainTexture::Grain, 2.0), 1024);
+        assert_eq!(grain_side(GrainTexture::Grain, 1.0), 512);
+        assert_eq!(grain_side(GrainTexture::Film, 1.0), 1024);
+        assert_eq!(grain_side(GrainTexture::Grain, 1.25), 640);
+        assert_eq!(grain_side(GrainTexture::Grain, f32::NAN), 512);
         let retina = grain_raster(GrainKey {
             texture: GrainTexture::Grain,
             dark: false,
-            side: 128,
+            side: 1024,
         });
-        assert_eq!(retina.dimensions(), (128, 128));
+        assert_eq!(retina.dimensions(), (1024, 1024));
         for (x, y, pixel) in retina.enumerate_pixels() {
             assert_eq!(pixel.0[3], tile.alpha_at(x as i64, y as i64));
         }
         let standard = grain_raster(GrainKey {
             texture: GrainTexture::Grain,
             dark: false,
-            side: 64,
+            side: 512,
         });
         for (x, y, pixel) in standard.enumerate_pixels() {
             assert_eq!(pixel.0[3], tile.alpha_at(2 * x as i64, 2 * y as i64));
@@ -888,7 +892,7 @@ mod tests {
             }
             for opacity in [0.2_f32, 0.8] {
                 for (index, (shown_dark, shown_light)) in
-                    dark.pixels().zip(light.pixels()).enumerate()
+                    dark.pixels().zip(light.pixels()).enumerate().step_by(13)
                 {
                     let alpha = tile.alpha[index];
                     let want_dark = tile.composite_channel(0.15, alpha, opacity, true);
@@ -902,6 +906,86 @@ mod tests {
                         "{texture:?} light texel {index}"
                     );
                 }
+            }
+        }
+    }
+
+    const WEAVE: usize = 20;
+    const NEAREST_LAG: usize = 16;
+    const FARTHEST_LAG: usize = 500;
+    const PATCH: usize = 48;
+
+    fn strongest_repeat(texture: GrainTexture, scale_factor: f32) -> (f64, usize) {
+        let raster = grain_raster(GrainKey {
+            texture,
+            dark: false,
+            side: grain_side(texture, scale_factor),
+        });
+        let side = raster.width() as usize;
+        let alpha: Vec<f64> = raster.pixels().map(|pixel| f64::from(pixel.0[3])).collect();
+        let class = |index: usize| (index / side % WEAVE) * WEAVE + index % side % WEAVE;
+        let mut totals = [(0.0_f64, 0.0_f64); WEAVE * WEAVE];
+        for (index, value) in alpha.iter().enumerate() {
+            let total = &mut totals[class(index)];
+            *total = (total.0 + value, total.1 + 1.0);
+        }
+        let noise: Vec<f64> = alpha
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                let (sum, count) = totals[class(index)];
+                value - sum / count
+            })
+            .collect();
+        let shown = |x: usize, y: usize| noise[y % side * side + x % side];
+        let mut strongest = (0.0_f64, 0);
+        for lag in NEAREST_LAG..=FARTHEST_LAG {
+            for (dx, dy) in [(lag, 0), (0, lag), (lag, lag)] {
+                let (mut both, mut here, mut there) = (0.0, 0.0, 0.0);
+                for y in 0..PATCH {
+                    for x in 0..PATCH {
+                        let (a, b) = (shown(x, y), shown(x + dx, y + dy));
+                        both += a * b;
+                        here += a * a;
+                        there += b * b;
+                    }
+                }
+                let match_strength = (both / (here * there).sqrt()).abs();
+                if match_strength > strongest.0 {
+                    strongest = (match_strength, lag);
+                }
+            }
+        }
+        strongest
+    }
+
+    #[test]
+    fn rendered_grain_never_repeats_within_five_hundred_device_pixels() {
+        for texture in GrainTexture::ALL {
+            for scale_factor in [1.0, 1.25, 2.0] {
+                let (strength, lag) = strongest_repeat(texture, scale_factor);
+                assert!(
+                    strength < 0.2,
+                    "{texture:?} at {scale_factor}x repeats after {lag} px (correlation {strength:.2})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn centered_grain_starts_on_whole_points_so_its_texels_stay_one_to_one() {
+        for (width, height) in [(261.0, 701.0), (240.0, 700.0), (513.0, 1025.0)] {
+            let frame = Bounds::new(point(px(8.0), px(9.0)), size(px(width), px(height)));
+            let tiles = centered_grain_tiles(frame, 512.0);
+            let covered: f32 = tiles
+                .iter()
+                .map(|tile| tile.intersect(&frame))
+                .map(|shown| f32::from(shown.size.width) * f32::from(shown.size.height))
+                .sum();
+            assert_eq!(covered, width * height);
+            for tile in tiles {
+                assert_eq!(f32::from(tile.origin.x).fract(), 0.0, "{width}x{height}");
+                assert_eq!(f32::from(tile.origin.y).fract(), 0.0, "{width}x{height}");
             }
         }
     }

@@ -42,6 +42,9 @@ void WaylandTabDrag(uint64_t handle,
 void ForgetWaylandHost(uint64_t handle);
 std::optional<WaylandHostWindow> WaylandHostOf(uint64_t handle);
 void* WaylandPageSurfaceOf(BrowserWindowInterface* browser);
+void InheritWaylandViewport(BrowserWindowInterface* browser,
+                            BrowserWindowInterface* shown,
+                            uint64_t parent);
 bool ShowWaylandPageInParent(BrowserWindowInterface* browser,
                              uint64_t parent,
                              int x,

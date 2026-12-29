@@ -60,7 +60,7 @@ fn recovered(report: &ImportReport) -> bool {
 }
 
 fn merge_settled_shares(scratch: &Path, conn: &Connection) -> StoreResult<()> {
-    let mut ids = read_settled_shares(scratch);
+    let mut ids = read_settled_shares(scratch)?;
     ids.extend(settled_shares(conn));
     ids.sort();
     ids.dedup();

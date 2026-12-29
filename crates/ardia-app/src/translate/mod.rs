@@ -2,6 +2,7 @@ mod detection;
 pub mod drain;
 pub mod native;
 pub mod page;
+mod requests;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -22,12 +23,16 @@ use serde_json::{Value, json};
 use crate::coordinator::AppCoordinator;
 use ardia_ui::UiHost as _;
 use drain::{DrainPort, DrainStage, PageBatch, Passage, Translated};
-use native::{LanguageStatus, Translator};
+use native::{Answered, LANGUAGES_NOT_READY, LanguageStatus, Problem, Translator};
 use page::{OTHER_FRAME, PageOp, page_answer, translator_call};
+use requests::{Asked, excluded};
 
 pub const FOLLOW_MS: u64 = 600;
 pub const DOCUMENT_POLL_MS: u64 = 250;
 pub const PROGRESS_AFTER_MS: u64 = 1200;
+pub const LANGUAGE_CHECK_GAP: Duration = Duration::from_secs(2);
+pub const LANGUAGE_WAIT: Duration = Duration::from_secs(600);
+const NO_ANSWER: &str = "the Mac's translation model didn't answer";
 const PAGE_CALL_DEADLINE: Duration = Duration::from_secs(10);
 const TOAST_MS: i64 = 4000;
 pub const PROGRESS_TOAST_ID: u64 = u64::MAX - 0x7472;
@@ -117,6 +122,7 @@ pub struct TranslateBook {
     tabs: HashMap<TabId, TranslateState>,
     stages: HashMap<TabId, TranslateStage>,
     watching: HashMap<TabId, u64>,
+    waiting: HashMap<TabId, Asked>,
     detections: HashMap<TabId, u64>,
     generations: u64,
     tokens: u64,
@@ -142,6 +148,7 @@ impl TranslateBook {
             tabs: HashMap::new(),
             stages: HashMap::new(),
             watching: HashMap::new(),
+            waiting: HashMap::new(),
             detections: HashMap::new(),
             generations: 0,
             tokens: 0,
@@ -226,6 +233,7 @@ impl TranslateBook {
         self.loading.remove(tab);
         self.moved.remove(tab);
         self.watching.remove(tab);
+        self.waiting.remove(tab);
         self.detections.remove(tab);
         self.tabs
             .remove(tab)
@@ -238,6 +246,7 @@ impl TranslateBook {
             .keys()
             .chain(self.detections.keys())
             .chain(&self.loading)
+            .chain(self.waiting.keys())
             .filter(|tab| !exists(tab))
             .cloned()
             .collect();
@@ -477,13 +486,15 @@ pub async fn translate_pack(
                 .collect()
         })
         .collect();
-    let answers = match model
+    let Answered {
+        blocks: answers,
+        mut problem,
+    } = model
         .translate_blocks(&source, &target, blocks, &token)
-        .await
-    {
-        Ok(answers) => answers,
-        Err(error) => return Err(error),
-    };
+        .await?;
+    if problem == Some(Problem::NotInstalled) && answers.iter().all(Option::is_none) && live() {
+        return Err(LANGUAGES_NOT_READY.to_owned());
+    }
     let mut out: Vec<Translated> = Vec::new();
     let mut unlinked: Vec<&Passage> = Vec::new();
     for (i, passage) in pack.iter().enumerate() {
@@ -511,7 +522,10 @@ pub async fn translate_pack(
             )
             .await;
         let single = match single {
-            Ok(single) => single,
+            Ok(single) => {
+                problem = single.problem.or(problem);
+                single.blocks
+            }
             Err(error) => {
                 if !out.iter().any(|(_, text)| text.is_some()) {
                     return Err(error);
@@ -544,7 +558,7 @@ pub async fn translate_pack(
         failed += on_last_try(&unanswered);
     }
     if live() && unanswered.len() == pack.len() {
-        return Err("the Mac's translation model didn't answer".to_owned());
+        return Err(problem.map_or_else(|| NO_ANSWER.to_owned(), Problem::text));
     }
     Ok((out, unlinked_count, failed))
 }
@@ -877,10 +891,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn tab_never_translated(&self, tab: &TabId) -> bool {
-        let state = self.store.snapshot();
-        state
-            .tab(tab.as_str())
-            .is_some_and(|t| never_translated(&state.settings, &t.profile_id, &t.url))
+        excluded(&self.store.snapshot(), tab)
     }
 
     pub(crate) fn translate_view_for(&self, tab: &TabId) -> TranslateView {
@@ -964,16 +975,31 @@ impl AppCoordinator {
         target: Option<String>,
         origin: TranslateOrigin,
     ) {
+        let request = self.ask_to_translate(&tab);
+        self.translate_page_from(tab, request, None, target, origin);
+    }
+
+    fn translate_page_from(
+        self: &Arc<Self>,
+        tab: TabId,
+        request: u64,
+        last_known: Option<String>,
+        target: Option<String>,
+        origin: TranslateOrigin,
+    ) {
         let me = Arc::clone(self);
         self.spawn(async move {
             let target = target.unwrap_or_else(|| me.default_target());
-            me.translate_page(&tab, target, origin).await;
+            me.translate_page(&tab, request, last_known, target, origin)
+                .await;
         });
     }
 
     async fn translate_page(
         self: &Arc<Self>,
         tab: &TabId,
+        request: u64,
+        last_known: Option<String>,
         target: String,
         origin: TranslateOrigin,
     ) {
@@ -990,7 +1016,11 @@ impl AppCoordinator {
             .page_language(tab)
             .await
             .and_then(|page| page.language)
-            .or(known);
+            .or(known)
+            .or(last_known);
+        if !self.still_asked(tab, request) {
+            return;
+        }
         let Some(source) = source else {
             return self.translate_toast(
                 tab,
@@ -1010,9 +1040,18 @@ impl AppCoordinator {
         }
         let mut token: Option<String> = None;
         let watch = FirstPassWatch::default();
-        let outcome = self
-            .run_translation(tab, &source, &target, &mut token, watch.clone())
-            .await;
+        let ready = self.languages_ready(&source, &target).await;
+        if !self.still_asked(tab, request) {
+            return;
+        }
+        let outcome = match ready {
+            Ok(true) => {
+                self.run_translation(tab, request, &source, &target, &mut token, watch.clone())
+                    .await
+            }
+            Ok(false) => return self.wait_for_languages(tab, request, source, target, origin),
+            Err(error) => Err(error),
+        };
         let progress = &watch.progress;
         if let Some(started) = watch.started.get() {
             let pass = match &outcome {
@@ -1085,29 +1124,81 @@ impl AppCoordinator {
         }
     }
 
+    async fn languages_ready(&self, source: &str, target: &str) -> Result<bool, String> {
+        let translator = self.translator();
+        match translator.status(source, target).await? {
+            LanguageStatus::Installed => return Ok(true),
+            LanguageStatus::Supported => translator.prepare(source, target).await?,
+            LanguageStatus::Unsupported => {
+                return Err(format!(
+                    "{} to {} isn't available",
+                    translator.language_name(source),
+                    translator.language_name(target)
+                ));
+            }
+        }
+        translator.ready(source, target).await
+    }
+
+    fn wait_for_languages(
+        self: &Arc<Self>,
+        tab: &TabId,
+        request: u64,
+        source: String,
+        target: String,
+        origin: TranslateOrigin,
+    ) {
+        self.translate_toast(
+            tab,
+            &format!("Translating to {}…", self.language_name(&target)),
+            Some("Starts once the languages have downloaded"),
+            false,
+        );
+        let (me, clock, tab) = (self.weak(), self.clock(), tab.clone());
+        self.spawn(async move {
+            let until = clock.now() + LANGUAGE_WAIT;
+            while clock.now() < until {
+                if clock.sleep("translate", LANGUAGE_CHECK_GAP).await.is_err() {
+                    return;
+                }
+                let Some(ready) = me
+                    .upgrade()
+                    .filter(|app| app.still_asked(&tab, request))
+                    .map(|app| app.translator().ready(&source, &target))
+                else {
+                    return;
+                };
+                if ready.await != Ok(true) {
+                    continue;
+                }
+                if let Some(app) = me
+                    .upgrade()
+                    .filter(|app| app.still_asked(&tab, request) && clock.now() < until)
+                {
+                    app.translate_page_from(tab, request, Some(source), Some(target), origin);
+                }
+                return;
+            }
+        });
+    }
+
     async fn run_translation(
         self: &Arc<Self>,
         tab: &TabId,
+        request: u64,
         source: &str,
         target: &str,
         token: &mut Option<String>,
         watch: FirstPassWatch,
     ) -> Result<bool, String> {
         let translator = self.translator();
-        let status = translator.status(source, target).await?;
-        if status == LanguageStatus::Unsupported {
-            return Err(format!(
-                "{} to {} isn't available",
-                translator.language_name(source),
-                translator.language_name(target)
-            ));
-        }
-        if status == LanguageStatus::Supported {
-            translator.prepare(source, target).await?;
-        }
         let mine = self.bridge.lock().translate.new_token();
         *token = Some(mine.clone());
         translator.open(&mine).await?;
+        if !self.still_asked(tab, request) {
+            translator.cancel(&mine);
+            return Ok(false);
+        }
         ardia_telemetry::capture("translate_used", serde_json::Map::new());
         self.set_translate_state(
             tab,
@@ -1234,6 +1325,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn show_original(self: &Arc<Self>, tab: TabId) {
+        self.bridge.lock().translate.waiting.remove(&tab);
         let me = Arc::clone(self);
         self.spawn(async move { me.revert_page(&tab, false).await });
     }
@@ -1282,10 +1374,9 @@ impl AppCoordinator {
             }
             return;
         }
-        for other in others {
-            self.forget_detected_language(&other.id);
+        for affected in others.map(|other| &other.id).chain([tab]) {
+            self.forget_detected_language(affected);
         }
-        self.forget_detected_language(tab);
         if !self.translate_state(tab).is_idle() {
             let me = Arc::clone(self);
             let tab = tab.clone();

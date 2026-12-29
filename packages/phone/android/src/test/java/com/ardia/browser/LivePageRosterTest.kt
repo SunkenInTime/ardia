@@ -193,4 +193,30 @@ class LivePageRosterTest {
         assertTrue(pages[1].isLive)
         assertFalse(pages[0].isLive)
     }
+
+    @Test
+    fun aRenamedPageStaysLoadedAndKeepsItsPlaceInLine() {
+        val (roster, pages) = roster(limit = 2, count = 3)
+        roster.activate("t0")
+        roster.activate("t1")
+        assertTrue(roster.rename("t0", "new"))
+        assertTrue(roster.page("new") === pages[0])
+        assertNull(roster.page("t0"))
+        assertEquals(listOf("new", "t1"), roster.liveIds)
+        assertEquals(1, pages[0].madeLive)
+        assertEquals(0, pages[0].discarded)
+        roster.activate("t2")
+        assertEquals(listOf("t1", "t2"), roster.liveIds)
+    }
+
+    @Test
+    fun aPageNeverTakesTheNameOfAnotherPage() {
+        val (roster, pages) = roster(limit = 2, count = 2)
+        roster.activate("t0")
+        assertFalse(roster.rename("t0", "t1"))
+        assertFalse(roster.rename("missing", "new"))
+        assertTrue(roster.page("t0") === pages[0])
+        assertTrue(roster.page("t1") === pages[1])
+        assertEquals(listOf("t0"), roster.liveIds)
+    }
 }

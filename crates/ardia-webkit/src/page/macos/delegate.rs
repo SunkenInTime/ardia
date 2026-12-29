@@ -456,6 +456,12 @@ crate::context_menu::mac::present(
 
             #[unsafe(method(_webView:willGoToBackForwardListItem:inPageCache:))]
             fn heading_for(&self, _web: &AnyObject, entry: &WKBackForwardListItem, kept: Bool) {
+                #[cfg(any(test, feature = "test-hooks"))]
+                super::lost_steps::test_waits::note_event(format!(
+                    "steps to {} (kept by WebKit: {})",
+                    item_url(entry),
+                    kept.as_bool()
+                ));
                 let from = self.web().and_then(|web| shown_entry(&web));
                 let mut lost_step = self.ivars().lost_step.borrow_mut();
                 lost_step.heading_for(entry.retain(), from, kept.as_bool());

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { read, withoutComments } from "../lib/gpui-source.mjs";
+import { readCode } from "../lib/gpui-source.mjs";
 
 test("Chromium's Secure DNS provider list supports wrapped pointers", () => {
-  const source = withoutComments(read("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc"));
+  const source = readCode("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc");
   assert.match(source, /\bSelectEnabledProviders\s*\(/);
   assert.doesNotMatch(
     source,
@@ -13,7 +13,7 @@ test("Chromium's Secure DNS provider list supports wrapped pointers", () => {
 });
 
 test("Secure DNS writes go through the local policy and Chromium template checks in safe order", () => {
-  const source = withoutComments(read("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc"));
+  const source = readCode("engine/chromium/src/chrome/browser/ardia/ac_secure_dns.cc");
   const policy = source.slice(source.indexOf("bool Managed("), source.indexOf("bool ValidAddress("));
   assert.match(policy, /management_mode\(\)\s*!=\s*SecureDnsConfig::ManagementMode::kNoOverride/);
   for (const pref of ["Mode", "Templates"]) {

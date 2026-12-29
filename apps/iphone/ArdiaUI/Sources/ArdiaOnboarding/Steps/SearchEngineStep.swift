@@ -45,7 +45,7 @@ struct SearchEngineStep: View {
               .foregroundStyle(SemanticColor.supporting.scheme.style)
               .contentTransition(.opacity)
             Spacer()
-            Image(systemName: "eyes")
+            Image(symbol: ArdiaSymbol.eyes)
               .textRole(.supporting)
               .foregroundStyle(SemanticColor.supporting.scheme.style)
           }

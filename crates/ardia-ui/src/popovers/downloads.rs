@@ -76,17 +76,20 @@ pub fn click_closed_panel(window: &WindowId) -> bool {
     })
 }
 
-fn closes_on_press_away(
+pub fn press_away_while_waiting(c: &Chrome) -> AnyElement {
+    div()
+        .absolute()
+        .size_0()
+        .on_mouse_down_out(close_on_press(c))
+        .into_any_element()
+}
+
+fn close_on_press(
     c: &Chrome,
-    enabled: bool,
-    panel: crate::primitives::controls::PagePanel,
-) -> crate::primitives::controls::PagePanel {
-    if !enabled {
-        return panel;
-    }
+) -> impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let window_id = c.window.id.clone();
-    panel.on_mouse_down_out(move |event, window, cx| {
+    move |event, window, cx| {
         note_pressed_away(&window_id, event);
         emit.send(Msg::Count("downloads_panel_press_closes"), window, cx);
         emit.send(
@@ -97,7 +100,7 @@ fn closes_on_press_away(
             window,
             cx,
         );
-    })
+    }
 }
 
 pub fn human_bytes(bytes: f64) -> String {
@@ -960,21 +963,20 @@ pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyE
         ),
         (placed.width, height),
     );
-    let panel = closes_on_press_away(
-        c,
-        closes_on_outside_press,
-        if tucked {
-            crate::primitives::controls::inset_popover("downloads-popover", p, placed.width)
-        } else {
-            pointed_popover(
-                "downloads-popover",
-                p,
-                placed.width,
-                pointer.map(|x| (x, !upward)),
-            )
-        },
-    );
+    let panel = if tucked {
+        crate::primitives::controls::inset_popover("downloads-popover", p, placed.width)
+    } else {
+        pointed_popover(
+            "downloads-popover",
+            p,
+            placed.width,
+            pointer.map(|x| (x, !upward)),
+        )
+    };
     let panel = panel
+        .when(closes_on_outside_press, |panel| {
+            panel.on_mouse_down_out(close_on_press(c))
+        })
         .debug_selector(|| "downloads-popover".into())
         .absolute()
         .left(px(placed.left + dx))

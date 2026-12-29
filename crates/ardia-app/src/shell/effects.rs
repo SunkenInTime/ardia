@@ -131,7 +131,7 @@ impl Shell {
                         });
                 }
             }
-            ShellEffect::ChooseFilesToOpen { window, private } => {
+            ShellEffect::ChooseFilesToOpen { ask, private } => {
                 let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
                     files: true,
                     directories: false,
@@ -143,10 +143,10 @@ impl Shell {
                     .spawn_under(crate::counted::token(), async move {
                         match ardia_ui::file_prompt::picked_paths(paths).await {
                             Ok(paths) => {
-                                coordinator.open_chosen_files(window.as_ref(), private, paths);
+                                coordinator.open_chosen_files(ask.window(), private, paths);
                             }
                             Err(problem) => {
-                                coordinator.say_the_file_picker_failed(window.as_ref(), &problem);
+                                coordinator.say_the_file_picker_failed(ask.window(), &problem);
                             }
                         }
                     });

@@ -35,6 +35,13 @@ const standardMethods = new Set(
   "all any append apply as_bytes as_mut as_ref as_str borrow borrow_mut build bytes call chars clear clone close cloned collect contains contains_key copied count default drain drop entry enter eq err exists expect extend filter find finish first flush fmt from get get_mut get_or_init hash id insert into is_empty is_file is_dir is_none is_some iter iter_mut join key keys kill last len load lock map metadata name new next notify ok open output parse path pop position push read recv remove replace reset resize retain run seek send set size sort spawn split start state status stop store swap sync take text then title to_string trim try_lock update url value values wait wake with write".split(" "),
 );
 
+class Stopped extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "Stopped";
+  }
+}
+
 function parseArgs(argv) {
   const options = { depth: Infinity, json: false, from: null, paths: [] };
   for (let index = 0; index < argv.length; index += 1) {
@@ -43,9 +50,8 @@ function parseArgs(argv) {
     else if (arg === "--from") options.from = argv[++index];
     else if (arg === "--json") options.json = true;
     else if (arg === "--help" || arg === "-h") {
-      const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
-      process.stdout.write(lines.slice(0, lines.indexOf("")).map((line) => line.replace(/^\/\/ ?/, "")).join("\n") + "\n");
-      process.exit(0);
+      options.help = true;
+      return options;
     } else options.paths.push(arg);
   }
   if (options.paths.length === 0) options.paths = ["crates"];
@@ -61,10 +67,7 @@ async function scan(paths) {
   const problems = [];
   child.stderr.on("data", (chunk) => problems.push(chunk));
   const closed = new Promise((done) => {
-    child.on("error", (error) => {
-      process.stderr.write(`lint-render-reach: ast-grep is not available (${error.message}); install it with brew install ast-grep\n`);
-      process.exit(2);
-    });
+    child.on("error", done);
     child.on("close", done);
   });
   const files = new Map();
@@ -78,9 +81,9 @@ async function scan(paths) {
     files.get(file)[rule].push({ start: Number(start), end: Number(end), line: Number(row) + 1 });
   }
   const code = await closed;
+  if (code instanceof Error) throw new Stopped(`ast-grep is not available (${code.message}); install it with brew install ast-grep`);
   if (total === 0 || code !== 0) {
-    process.stderr.write(`lint-render-reach: ast-grep stopped early (${code ?? "killed"}) or found no code\n${Buffer.concat(problems).toString("utf8")}`);
-    process.exit(2);
+    throw new Stopped(`ast-grep stopped early (${code ?? "killed"}) or found no code\n${Buffer.concat(problems).toString("utf8")}`.trimEnd());
   }
   return files;
 }
@@ -903,8 +906,7 @@ function loadAllowed() {
   for (const line of existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((text) => text.trim()) : []) {
     const [, key, calls, reason] = /^(\S+::\w+ from \S+) ([\w*+]+) (\S.*)$/.exec(line.trim()) ?? [];
     if (!reason || allowed.has(key)) {
-      process.stderr.write(`lint-render-reach: ${allowPath} needs "<file>::<function> from <caller> <calls> <reason>", once per caller: ${line}\n`);
-      process.exit(2);
+      throw new Stopped(`${allowPath} needs "<file>::<function> from <caller> <calls> <reason>", once per caller: ${line}`);
     }
     allowed.set(key, new Map(calls.split("+").map((call) => [call.split("*")[0], Number(call.split("*")[1] ?? 1)])));
   }
@@ -913,6 +915,11 @@ function loadAllowed() {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+    process.stdout.write(lines.slice(0, lines.indexOf("")).map((line) => line.replace(/^\/\/ ?/, "")).join("\n") + "\n");
+    return;
+  }
   const started = Date.now();
   const allowed = options.from ? new Map() : loadAllowed();
   const workspace = new Workspace(await scan(options.paths));
@@ -947,4 +954,8 @@ async function main() {
   process.exitCode = findings.length > 0 || stale.length > 0 ? 1 : 0;
 }
 
-await main();
+await main().catch((error) => {
+  if (!(error instanceof Stopped)) throw error;
+  process.stderr.write(`lint-render-reach: ${error.message}\n`);
+  process.exitCode = 2;
+});

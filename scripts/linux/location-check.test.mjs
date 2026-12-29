@@ -15,9 +15,16 @@ import { join } from "node:path";
 
 const rules = {};
 const tabs = [];
+let drawn = false;
 const answer = ({ method, params }) => {
   if (method === "hello") return { app: "Ardia", version: "0.2.53", protocol: 4 };
   if (method === "status") return { started: true, windows: 1 };
+  if (method === "debug.windows") {
+    const windows = [{ category: "main", first_frame_drawn: drawn }];
+    drawn = true;
+    return { windows };
+  }
+  if (method === "new_tab" && !drawn) throw new Error("new_tab came before the first frame");
   if (method === "sites.set") return (rules[params.origin] = params.value) && {};
   if (method === "list_tabs") return tabs;
   if (method === "quit") {
@@ -97,7 +104,7 @@ test("each way GeoClue can be asked wrongly is a problem of its own", () => {
 test("an app that asks GeoClue passes and leaves its report", async (t) => {
   const { run, report, stopped, out } = check(t);
   await run;
-  assert.match(report(), /PASS {2}a blocked site was refused.*\nPASS {2}an allowed site got 48\.8584,2\.2945 from GeoClue/);
+  assert.match(report(), /PASS {2}first frame -> drawn.*\n(?:WARN {2}slow start.*\n)?PASS {2}a blocked site was refused.*\nPASS {2}an allowed site got 48\.8584,2\.2945 from GeoClue/);
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).calls.length, HEARD.length);
   assert.ok(stopped() && existsSync(join(out, "location.stdout.log")));
 });

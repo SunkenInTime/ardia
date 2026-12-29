@@ -31,6 +31,9 @@ public final class WebSession {
   @ObservationIgnored public var skipDataDetection = false
   #endif
   @ObservationIgnored weak var model: AppModel?
+  #if os(iOS)
+  @ObservationIgnored private let wallet = WalletPresenter()
+  #endif
   @ObservationIgnored private var liveOwnerID: UUID?
   @ObservationIgnored private var tabs: [String: WebTab] = [:]
   @ObservationIgnored private var privateStore: WKWebsiteDataStore?
@@ -98,6 +101,10 @@ public final class WebSession {
     downloads.onFailure = { [weak self] name, reason in
       self?.model?.toasts.show(.downloadFailed(file: name, detail: reason.detail))
     }
+    #if os(iOS)
+    wallet.showsPrivate = { [weak self] in self?.model?.showsPrivatePage == true }
+    downloads.onPass = { [weak self] file, isPrivate in self?.wallet.offer(file, isPrivate: isPrivate) }
+    #endif
     #if canImport(ActivityKit)
     downloads.observer = liveActivities
     #endif
@@ -117,6 +124,11 @@ public final class WebSession {
         MainActor.assumeIsolated { self?.cancelVideoDeparture() }
       },
     ]
+    #if os(iOS)
+    appObservers.append(center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.wallet.update() }
+    })
+    #endif
     if #available(iOS 27, *) {
       appObservers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { self?.cancelVideoDeparture() }
@@ -260,6 +272,9 @@ public final class WebSession {
   }
 
   private func appWillResignActive() {
+    #if os(iOS)
+    wallet.isActive = false
+    #endif
     pictureInPictureReturn.resignedActive()
     cancelVideoDeparture()
     guard mediaPreferences.keepsPlaying else { return }
@@ -299,6 +314,9 @@ public final class WebSession {
   }
 
   private func appDidBecomeActive() {
+    #if os(iOS)
+    wallet.isActive = true
+    #endif
     cancelVideoDeparture()
     mediaDeparture.returned()
     floatGrace?.cancel()
@@ -389,6 +407,9 @@ public final class WebSession {
     certificateExceptions.forgetPrivate()
     snapshots.forgetPrivate()
     downloads.forgetPrivate()
+    #if os(iOS)
+    wallet.forgetPrivate()
+    #endif
   }
 
   public var tabIDsInUse: Set<String> {

@@ -175,8 +175,7 @@ fn glass_hole_clip_preserves_bounds_and_valid_radii() {
     }
 }
 
-#[kani::proof]
-fn glass_hole_inscribed_bands_lie_inside_rounded_rect() {
+fn any_clipped_hole_and_point() -> Option<(glass_holes::HoleRect, f32, f32)> {
     let left_raw: i8 = kani::any();
     let top_raw: i8 = kani::any();
     let w_raw: u8 = kani::any();
@@ -201,34 +200,56 @@ fn glass_hole_inscribed_bands_lie_inside_rounded_rect() {
     let r3: u8 = kani::any();
     kani::assume(r0 <= 16 && r1 <= 16 && r2 <= 16 && r3 <= 16);
     let radii = [f32::from(r0), f32::from(r1), f32::from(r2), f32::from(r3)];
-    let Some(hole) = glass_holes::clip_hole(bounds, mask, radii) else {
-        return;
-    };
+    let hole = glass_holes::clip_hole(bounds, mask, radii)?;
     let px_raw: i8 = kani::any();
     let py_raw: i8 = kani::any();
     kani::assume((-16..=48).contains(&px_raw) && (-16..=48).contains(&py_raw));
     let px = f32::from(px_raw);
     let py = f32::from(py_raw);
-    let bands = glass_holes::inscribed_bands(hole);
-    for band in bands {
-        if band[2] > band[0]
-            && band[3] > band[1]
-            && px >= band[0]
-            && px <= band[2]
-            && py >= band[1]
-            && py <= band[3]
-        {
-            assert!(px >= hole.clip[0] && px <= hole.clip[2]);
-            assert!(py >= hole.clip[1] && py <= hole.clip[3]);
-            assert!(px >= hole.bounds[0] && px <= hole.bounds[2]);
-            assert!(py >= hole.bounds[1] && py <= hole.bounds[3]);
-            assert!(!(px < hole.bounds[0] + hole.radii[0] && py < hole.bounds[1] + hole.radii[0]));
-            assert!(!(px > hole.bounds[2] - hole.radii[1] && py < hole.bounds[1] + hole.radii[1]));
-            assert!(!(px > hole.bounds[2] - hole.radii[2] && py > hole.bounds[3] - hole.radii[2]));
-            assert!(!(px < hole.bounds[0] + hole.radii[3] && py > hole.bounds[3] - hole.radii[3]));
-            assert!(glass_holes::point_in_rounded_rect(px, py, hole));
-        }
+    Some((hole, px, py))
+}
+
+fn assert_band_lies_inside_rounded_rect(
+    band: [f32; 4],
+    hole: glass_holes::HoleRect,
+    px: f32,
+    py: f32,
+) {
+    if band[2] > band[0]
+        && band[3] > band[1]
+        && px >= band[0]
+        && px <= band[2]
+        && py >= band[1]
+        && py <= band[3]
+    {
+        assert!(px >= hole.clip[0] && px <= hole.clip[2]);
+        assert!(py >= hole.clip[1] && py <= hole.clip[3]);
+        assert!(px >= hole.bounds[0] && px <= hole.bounds[2]);
+        assert!(py >= hole.bounds[1] && py <= hole.bounds[3]);
+        assert!(!(px < hole.bounds[0] + hole.radii[0] && py < hole.bounds[1] + hole.radii[0]));
+        assert!(!(px > hole.bounds[2] - hole.radii[1] && py < hole.bounds[1] + hole.radii[1]));
+        assert!(!(px > hole.bounds[2] - hole.radii[2] && py > hole.bounds[3] - hole.radii[2]));
+        assert!(!(px < hole.bounds[0] + hole.radii[3] && py > hole.bounds[3] - hole.radii[3]));
+        assert!(glass_holes::point_in_rounded_rect(px, py, hole));
     }
+}
+
+#[kani::proof]
+fn glass_hole_horizontal_band_lies_inside_rounded_rect() {
+    let Some((hole, px, py)) = any_clipped_hole_and_point() else {
+        return;
+    };
+    let [horizontal, _vertical] = glass_holes::inscribed_bands(hole);
+    assert_band_lies_inside_rounded_rect(horizontal, hole, px, py);
+}
+
+#[kani::proof]
+fn glass_hole_vertical_band_lies_inside_rounded_rect() {
+    let Some((hole, px, py)) = any_clipped_hole_and_point() else {
+        return;
+    };
+    let [_horizontal, vertical] = glass_holes::inscribed_bands(hole);
+    assert_band_lies_inside_rounded_rect(vertical, hole, px, py);
 }
 
 #[kani::proof]

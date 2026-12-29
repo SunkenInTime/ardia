@@ -51,7 +51,7 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
     vec![
         item(state, Command::NewTab, "plus.app"),
         item(state, Command::NewWindow, "macwindow.badge.plus"),
-        item(state, Command::NewIncognitoWindow, "eyeglasses"),
+        item(state, Command::NewIncognitoWindow, "ardia.eyes"),
         item(state, Command::ReopenClosedTab, "arrow.uturn.backward"),
         MenuEntry::Separator,
         item(state, Command::ShowHistory, "clock"),

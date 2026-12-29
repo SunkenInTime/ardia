@@ -29,6 +29,14 @@ impl MockUiHost {
         self.recorded.lock().arc_themes = themes;
     }
 
+    pub fn set_native_popovers(&self, on: bool) {
+        *self.native_popovers.lock() = on.then_some(true);
+    }
+
+    pub fn set_native_popovers_loading(&self, loading: bool) {
+        *self.native_popovers.lock() = Some(!loading);
+    }
+
     pub fn hold_menus(&self) {
         self.recorded.lock().menus.held_menus = Some(Vec::new());
     }

@@ -50,6 +50,25 @@ fn clean_once(text: &str) -> String {
     kept
 }
 
+pub const NO_ROW_ICON: &str = "symbol:ardia:no-icon";
+
+pub fn picked_icon(icon: Option<&str>) -> bool {
+    icon.map(str::trim)
+        .is_some_and(|icon| !icon.is_empty() && icon != NO_ROW_ICON)
+}
+
+pub(crate) fn pick_icon(tab: &mut crate::tabs::Tab, icon: Option<String>, letter_tiles: bool) {
+    tab.custom_icon = icon.filter(|icon| !icon.is_empty());
+    let tile = tab.pin.as_ref().is_some_and(|pin| pin.is_tile());
+    if letter_tiles && tile && picked_icon(tab.custom_icon.as_deref()) {
+        tab.tile_letters = None;
+    }
+}
+
+pub fn draws_letters(letters: Option<&str>, icon: Option<&str>) -> bool {
+    letters.and_then(clean_tile_letters).is_some() || !picked_icon(icon)
+}
+
 pub fn clean_tile_letters(input: &str) -> Option<String> {
     let window: String = input.graphemes(true).take(MAX_LENGTH * 64).collect();
     let mut kept = clean_once(&window);

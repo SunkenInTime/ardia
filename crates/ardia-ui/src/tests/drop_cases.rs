@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use ardia_state::actions::GroupPatch;
 use ardia_state::model::TabPin;
-use ardia_state::settings::SettingsPatch;
 use ardia_state::settings::TabHold;
 use ardia_state::{Action, BrowserState, GroupId, ProfileId, SplitId, TabId, WindowId};
 use serde_json::{Value, json};
@@ -507,7 +506,9 @@ fn apply(replay: &mut Replay, window: &WindowId, messages: Vec<Msg>) -> Vec<Stri
                         pin,
                     },
                     &mut |action| {
-                        let _ = store.dispatch_at(action, now);
+                        if let Err(e) = store.dispatch_at(action, now) {
+                            refused.push(format!("error:{e}"));
+                        }
                     },
                     &|| store.snapshot(),
                 );
@@ -670,6 +671,114 @@ fn every_enumerated_drop_keeps_tabs_groups_and_splits_whole() {
         "{} drops broke an invariant:\n{}",
         broken.len(),
         broken.join("\n")
+    );
+}
+
+const FOLDERS_OF_PINS: &str = r#"[
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n1.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n2.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n3.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n4.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n5.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n6.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n7.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n8.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n9.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n10.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n11.test/"},
+    {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n12.test/"},
+    {"op":"pin","t":"t1","as":"tile"},
+    {"op":"pin","t":"t2","as":"tile"},
+    {"op":"pin","t":"t3","as":"row"},
+    {"op":"group","ts":["t4","t5","t6","t11","t12"],"pinned":true},
+    {"op":"groupInside","g":"g0","ts":["t6"]},
+    {"op":"group","ts":["t7","t8","t9"],"pinned":true},
+    {"op":"groupInside","g":"g2","ts":["t9"]},
+    {"op":"group","ts":["t10"],"pinned":false},
+    {"op":"split","ts":["t11","t12"]}
+]"#;
+
+#[test]
+fn every_drop_that_keeps_a_page_pinned_keeps_its_own_address() {
+    let away = |ops: &str| {
+        let mut replay = scene_replay(ops);
+        let now = replay.now() + 1000;
+        for tab in replay.store().snapshot().tabs.values() {
+            let _ = replay.store().dispatch_at(
+                Action::UpdatePage {
+                    tab: tab.id.clone(),
+                    update: ardia_state::actions::PageUpdate {
+                        url: Some(format!("{}chapter-2", tab.url)),
+                        ..Default::default()
+                    },
+                },
+                now,
+            );
+        }
+        replay.settle();
+        replay
+    };
+    let mut lost = Vec::new();
+    let (mut kept, mut between_folders) = (0, 0);
+    for ops in SCENES.iter().map(|(_, ops)| *ops).chain([FOLDERS_OF_PINS]) {
+        let base = away(ops);
+        let window = window_of(&base);
+        let before = base.store().snapshot();
+        let tree = tree(&before, &window, &base);
+        for source in sources(&tree) {
+            for target in targets(&before, &tree, &source, &base) {
+                let mut replay = away(ops);
+                let before = replay.store().snapshot();
+                let ctx = context(&before, &window, target.hold);
+                let (tab, drag) = drag_state(&ctx, &before, &source, &target);
+                if !reachable(&source, &target, &drag) {
+                    continue;
+                }
+                let refused = apply(&mut replay, &window, ctx.messages(&tab, &drag));
+                let failed: Vec<_> = refused.iter().filter(|r| *r != "toast").collect();
+                assert!(
+                    failed.is_empty(),
+                    "{} on {}: {failed:?}",
+                    source_json(&source, &replay, &before),
+                    target.abstract_
+                );
+                let after = replay.store().snapshot();
+                for (id, was) in before.tabs.iter() {
+                    let id = id.as_str();
+                    if !before.in_pinned_container(id) || !after.in_pinned_container(id) {
+                        continue;
+                    }
+                    let now = after.tab(id).expect("the page is still open");
+                    assert_ne!(was.pinned_url.as_deref(), Some(was.url.as_str()));
+                    kept += 1;
+                    let folder = |s: &BrowserState| s.group_of(id).map(|g| g.id.clone());
+                    if folder(&before).is_some()
+                        && folder(&after).is_some()
+                        && folder(&before) != folder(&after)
+                    {
+                        between_folders += 1;
+                    }
+                    if now.pinned_url != was.pinned_url {
+                        lost.push(format!(
+                            "{} on {}: {} has {:?} instead of {:?}",
+                            source_json(&source, &replay, &before),
+                            target.abstract_,
+                            replay.label_of('t', id),
+                            now.pinned_url,
+                            was.pinned_url
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    println!("pin addresses: {kept} checked, {between_folders} between folders");
+    assert!(between_folders > 0);
+    assert!(
+        lost.is_empty(),
+        "{} drops lost a pin's own address:\n{}",
+        lost.len(),
+        lost.join("\n")
     );
 }
 
@@ -866,7 +975,7 @@ fn a_folder_dropped_in_another_profiles_rows_moves_its_tabs_to_that_profile() {
 fn a_row_dropped_above_a_collapsed_group_whose_first_tab_is_hidden_lands_above_the_group() {
     let mut replay = scene_replay(
         r#"[
-        {"op":"newTab","w":"w0","bg":true,"opener":null},
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n1.test/"},
         {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n2.test/"},
         {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://n3.test/"},
         {"op":"group","ts":["t1","t2"],"pinned":false}
@@ -878,9 +987,14 @@ fn a_row_dropped_above_a_collapsed_group_whose_first_tab_is_hidden_lands_above_t
     let group = GroupId::new(replay.id_of('g', "g0").expect("group").as_str());
     let now = replay.now() + 1000;
     for action in [
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("newTabOpens", "commandBar"),
-            from_sync: false,
+        Action::SetTabLiveItem {
+            tab: t1.clone(),
+            live_item: Some(ardia_state::model::LiveItem {
+                folder_id: "lf".into(),
+                item_id: "1".into(),
+                completed: false,
+            }),
+            home: None,
         },
         Action::UpdateGroup {
             group: group.clone(),

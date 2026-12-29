@@ -158,11 +158,12 @@ class PatchLifecycleCheck(unittest.TestCase):
         self.assert_refused("can't read missing", "--base", "missing")
 
     def test_the_report_counts_each_os_and_names_the_files(self):
-        self.write("engine/patches/b.patch", "--- a/ui/ozone/x.cc\n+++ b/ui/ozone/x.cc\n--- a/ui/old.cc\n+++ /dev/null\n")
+        self.write("engine/patches/b.patch", "--- a/ui/ozone/x.cc\n+++ b/ui/ozone/x.cc\n--- a/ui/old.cc\n+++ /dev/null\n"
+                   "--- a/ui/a b.cc\t\n+++ b/ui/a b.cc\t\n")
         code, output = self.run_check("--report")
         self.assertEqual(code, 0, output)
         self.assertIn("| `permanent-core` | 2 | 1 | 1 | 2 |", output)
-        self.assertIn("| `b.patch` | wayland | linux | `ui/ozone/x.cc`, `ui/old.cc` |", output)
+        self.assertIn("| `b.patch` | wayland | linux | `ui/ozone/x.cc`, `ui/old.cc`, `ui/a b.cc` |", output)
 
 
 if __name__ == "__main__":

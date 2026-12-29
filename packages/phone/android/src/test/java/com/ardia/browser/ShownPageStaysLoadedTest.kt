@@ -7,6 +7,7 @@ import android.webkit.WebBackForwardList
 import android.webkit.WebView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -186,5 +187,46 @@ class ShownPageStaysLoadedTest {
         engine.discardBackgroundPages()
         assertFalse(peek.isLive)
         assertTrue(source.isLive)
+    }
+
+    @Test
+    fun aPeekThatBecomesATabKeepsItsLoadedPage() {
+        engine.enterFront()
+        val source = open("source")
+        val peek = open("peek")
+        val view = peek.view.value
+        engine.inUse.captureGranted("peek")
+        assertTrue(engine.adopt("peek", "tab") === peek)
+        engine.close("peek")
+        engine.show("tab")
+        idle()
+        assertEquals("tab", peek.id)
+        assertEquals("tab", peek.media.pageId)
+        assertEquals("tab", engine.roster.mostRecent)
+        assertTrue(engine.existing("tab") === peek && engine.existing("peek") == null)
+        assertTrue(peek.isLive && source.isLive && peek.view.value === view)
+        assertEquals(setOf("tab"), engine.inUse.ids)
+        val only = made.getValue("peek").single()
+        assertEquals(listOf("https://peek.example/"), only.opened)
+        assertEquals(emptyList<String?>(), only.restored)
+        peek.media.ended()
+        assertEquals(emptySet<String>(), engine.inUse.ids)
+        engine.close("tab")
+        assertFalse(peek.isLive)
+    }
+
+    @Test
+    fun anUnloadedPeekOrATakenTabIsNeverAdopted() {
+        engine.enterFront()
+        val peek = open("peek")
+        val taken = open("taken")
+        assertNull(engine.adopt("peek", "taken"))
+        assertTrue(engine.existing("peek") === peek && engine.existing("taken") === taken)
+        engine.discardBackgroundPages()
+        assertFalse(peek.isLive)
+        assertNull(engine.adopt("peek", "tab"))
+        assertNull(engine.adopt("missing", "tab"))
+        assertTrue(engine.existing("peek") === peek && engine.existing("tab") == null)
+        assertEquals("peek", peek.id)
     }
 }

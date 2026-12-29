@@ -8,7 +8,7 @@ const method = (code, name) => new RegExp(`\\nvoid Host::${name}\\([^)]*\\) \\{\
 
 function problems(source) {
   const found = [];
-  const host = withoutComments(source(hostFile));
+  const host = withoutComments(source(hostFile), hostFile);
   const pressed = method(host, "OnKeyEvent");
   for (const [rule, pattern] of [
     ["only a key going down counts", /event->type\(\) == ui::EventType::kKeyPressed/],

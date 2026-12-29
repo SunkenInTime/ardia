@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 
 static NSTimeInterval captureDelay;
+static constexpr NSTimeInterval kCaptureAfterOcclusion = 0.5;
 static constexpr NSTimeInterval kCaptureAfterCommit = 1;
 static constexpr NSTimeInterval kReleaseAfterReturn = 4;
 
@@ -57,25 +58,32 @@ static void PreparePreview(CGImageRef picture, void (^completion)(CGImageRef)) {
 
 @implementation ACOcclusionFrame {
   NSTimer *_timer;
+  NSTimer *_refresh;
   CALayer *_preview;
-  NSUInteger _generation;
+  NSUInteger _requested;
+  NSUInteger _settled;
 }
 
-- (void)clear {
-  ++_generation;
+- (void)dropPicture {
+  _settled = _requested;
   [_timer invalidate];
-  _timer = nil;
   [_preview removeFromSuperlayer];
   _preview = nil;
 }
 
+- (void)clear {
+  [self dropPicture];
+  [_refresh invalidate];
+}
+
 - (void)dealloc {
   [_timer invalidate];
+  [_refresh invalidate];
   [_preview removeFromSuperlayer];
 }
 
-- (BOOL)canPreview:(NSView *)view inWindow:(NSWindow *)window generation:(NSUInteger)generation {
-  return generation == _generation && window && view.window == window && view.superview == _tab.view &&
+- (BOOL)canPreview:(NSView *)view inWindow:(NSWindow *)window serial:(NSUInteger)serial {
+  return serial > _settled && window && view.window == window && view.superview == _tab.view &&
          view.layer && !view.hiddenOrHasHiddenAncestor && PageOccluded(window);
 }
 
@@ -93,7 +101,6 @@ static void PreparePreview(CGImageRef picture, void (^completion)(CGImageRef)) {
 }
 
 - (void)capture:(NSWindow *)window {
-  _timer = nil;
   NSView *page = _tab.view;
   if (!window || page.window != window || page.hiddenOrHasHiddenAncestor || !PageOccluded(window)) return;
   Class pageView = NSClassFromString(@"ArdiaCorePageView");
@@ -103,13 +110,14 @@ static void PreparePreview(CGImageRef picture, void (^completion)(CGImageRef)) {
     __weak NSView *target = widget;
     __weak NSWindow *host = window;
     __weak CALayer *destination = widget.layer;
-    NSUInteger generation = _generation;
+    NSUInteger serial = ++_requested;
     [_tab copyPicture:0.25 completion:^(CGImageRef picture) {
-      if (!picture || ![owner canPreview:target inWindow:host generation:generation]) return;
+      if (!picture || ![owner canPreview:target inWindow:host serial:serial]) return;
       PreparePreview(picture, ^(CGImageRef preview) {
         ACOcclusionFrame *frame = owner;
         NSView *view = target;
-        if (![frame canPreview:view inWindow:host generation:generation] || view.layer != destination) return;
+        if (![frame canPreview:view inWindow:host serial:serial] || view.layer != destination) return;
+        frame->_settled = serial;
         [frame showPreview:preview inLayer:view.layer];
       });
     }];
@@ -117,11 +125,10 @@ static void PreparePreview(CGImageRef picture, void (^completion)(CGImageRef)) {
   }
 }
 
-- (void)armCapture:(NSWindow *)window after:(NSTimeInterval)delay {
-  [self clear];
+- (NSTimer *)timerToCapture:(NSWindow *)window after:(NSTimeInterval)delay {
   __weak ACOcclusionFrame *owner = self;
   __weak NSWindow *host = window;
-  _timer = [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *) {
+  return [NSTimer scheduledTimerWithTimeInterval:delay repeats:NO block:^(NSTimer *) {
     [owner capture:host];
   }];
 }
@@ -129,16 +136,23 @@ static void PreparePreview(CGImageRef picture, void (^completion)(CGImageRef)) {
 - (void)documentCommitted {
   NSWindow *window = _tab.view.window;
   if (!PageOccluded(window)) return [self clear];
-  if (_timer.valid && !_preview) return;
-  [self armCapture:window after:kCaptureAfterCommit];
+  [self dropPicture];
+  if (_refresh.fireDate.timeIntervalSinceNow < kCaptureAfterCommit) [_refresh invalidate];
+  _timer = [self timerToCapture:window after:kCaptureAfterCommit];
 }
 
 - (void)changed:(NSNotification *)note {
   NSWindow *window = note.object;
   if (!note.userInfo[@"WindowOcclusionCheckerMac"] || _tab.view.window != window) return;
-  if (PageOccluded(window)) return [self armCapture:window after:captureDelay];
-  ++_generation;
+  if (PageOccluded(window)) {
+    [self clear];
+    _timer = [self timerToCapture:window after:MIN(kCaptureAfterOcclusion, captureDelay)];
+    _refresh = [self timerToCapture:window after:captureDelay];
+    return;
+  }
+  _settled = _requested;
   [_timer invalidate];
+  [_refresh invalidate];
   if (!_preview) return;
   __weak ACOcclusionFrame *owner = self;
   _timer = [NSTimer scheduledTimerWithTimeInterval:kReleaseAfterReturn repeats:NO block:^(NSTimer *) {

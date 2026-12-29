@@ -50,7 +50,7 @@ use crate::sidebar::model::{
     Entry, FoldedRows, entry_height, folded_height, head_gap, members_pad_bottom,
 };
 use crate::sidebar::tab_row::{row_id, row_key, split_row, tab_row};
-use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::chrome::{Chrome, OutsideDrop as _, TabDrag};
 use motion::group_ui;
 
 pub const GROUP_HEADER: &str = "group-header";
@@ -666,7 +666,7 @@ fn header(c: &Chrome, group: &Arc<TabGroup>, state: HeaderState) -> AnyElement {
             }
         })
         .on_drag_move(crate::sidebar::drag::link_left_rows(c))
-        .on_drop(crate::sidebar::drag::folder_link_drop(c, &group.id))
+        .on_dropped_links(crate::sidebar::drag::folder_link_drop(c, &group.id))
         .when(into_now, |this| this.bg(p.tab_pressed))
         .child(folder_or_icon_ajar(
             c,

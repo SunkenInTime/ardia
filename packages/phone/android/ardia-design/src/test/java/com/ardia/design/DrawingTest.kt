@@ -71,6 +71,14 @@ class SymbolTest {
     }
 
     @Test
+    fun `the Incognito eyes look around and come back to looking left`() {
+        val left = EyeGaze(x = -1f, y = 0f)
+        assertEquals(left, IncognitoEyes.gaze(0f))
+        assertEquals(EyeGaze(x = 1f, y = 1f), IncognitoEyes.gaze(0.6f))
+        assertEquals(left, IncognitoEyes.gaze(1f))
+    }
+
+    @Test
     fun `the full screen video player's symbols all build`() {
         val videoSymbols = listOf(
             "play.fill", "pause.fill", "backward.fill", "forward.fill", "lock.fill", "lock.open.fill", "sun.max.fill", "speaker.wave.2.fill",

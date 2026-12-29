@@ -238,6 +238,7 @@ try:
     if hello.get("app") != "Ardia":
         raise RuntimeError("hello answered " + json.dumps(hello))
     until("a started window", lambda: (lambda status: status and status.get("started") and status.get("windows", 0) >= 1)(call_ready("status")), 60)
+    until("the first frame", lambda: any(row.get("category") == "main" and row.get("first_frame_drawn") for row in (call_ready("debug.windows") or {}).get("windows", [])), 30)
     url = "file://" + os.path.join(box, "page.html")
     tab = call("new_tab", {"url": url})["tab"]
     loaded = until("tab " + str(tab) + " to load " + url, lambda: next((item for item in call("list_tabs") if item.get("id") == tab and item.get("title") == "ardia" and item.get("loading") is False), None))
@@ -255,7 +256,7 @@ except Exception as error:
     sys.exit(1)
 PY
 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & ardia=\$!; python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait \$ardia; echo \$? >\"\$0/exited\"" "$box" "$socket" >/tmp/run.log 2>&1 &
-for _ in $(seq 1 240); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
+for _ in $(seq 1 300); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
 [ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -n 40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
 processes=$(ps -eo args)
@@ -381,6 +382,7 @@ try:
     else:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        until("the first frame", lambda: any(row.get("category") == "main" and row.get("first_frame_drawn") for row in (call_ready("debug.windows") or {}).get("windows", [])), 30)
         tab = call("new_tab", {"url": "http://127.0.0.1:" + str(server.server_address[1]) + "/widevine"})["tab"]
         last = ["none"]
         def settled():

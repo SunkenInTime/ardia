@@ -61,6 +61,26 @@ impl MockState {
 }
 
 impl MockBrowserEngine {
+    pub fn start_over_unloaded(&self, tab: EngineTabId, blank: &str) {
+        if let Ok(entry) = self.state.lock().tab(tab) {
+            entry.history = (!blank.is_empty())
+                .then(|| NavigationEntry {
+                    url: blank.to_owned(),
+                    last_committed: true,
+                    current: true,
+                    ..NavigationEntry::default()
+                })
+                .into_iter()
+                .collect();
+            entry.index = 0;
+            entry.info.loading = true;
+            entry.info.committed_initial = blank.is_empty();
+            entry.info.committed_url = blank.to_owned();
+            entry.info.can_go_back = false;
+            entry.info.can_go_forward = false;
+        }
+    }
+
     pub fn requests(&self) -> Vec<MockRequest> {
         self.state.lock().navigations.requests.clone()
     }

@@ -6,6 +6,7 @@
   scripts/agent/ci-status --run <id> [--json]               one Actions run: status, conclusion, workflow, title
   scripts/agent/ci-status --wait <pr> --until green|red|done [--head SHA] [--deadline SECS]
   scripts/agent/ci-status --run <id> --wait [--deadline SECS]     until that run completes
+  scripts/agent/ci-status --job-log <job id or its URL>     the whole log of one finished job, as plain text
 
 Readers only read <cache>/<owner>--<repo>@<code>/status.json (cache: ~/.cache/ardia-ci, or AC_CI_CACHE; <code> is a hash
 of this script, so a poller left running from other code never answers this copy's readers). The first reader of
@@ -38,8 +39,13 @@ keeps writing, a wait for a run asks GitHub for that run itself, once per such s
 of its own sign-in is spent, it asks again only after the reset GitHub names, or 5 minutes if that is sooner. A wait for a
 PR, or for a run GitHub doesn't answer for either, gives up on the cache (exit 2) and says what the poller and GitHub answered.
 
+--job-log asks GitHub itself, one REST call, and a second one to say why there is no log. `gh api` alone refuses a log
+with colour codes and prints nothing, which looks like an empty log once its stderr is hidden (#18988). The log comes
+without colour and other control codes, since a pull request can put any in it. With no log, stdout stays empty and
+stderr says why: the job hasn't finished, was skipped, or isn't known. To keep a log, write `> file`, then search that.
+
 Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
-green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
+green, a run that didn't succeed); 2 when there is no job log to show or the cache can't answer (gh not signed in here, GitHub unreachable, a record
 older than three polls, an error in this script, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
 code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
@@ -73,6 +79,9 @@ LAND_LABEL = "land"
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+SLUG = r"(?!\.+/)[A-Za-z0-9._-]+"
+JOB = re.compile(rf"(?:https://github\.com/({SLUG}/{SLUG})/actions/runs/[0-9]+/job/)?([0-9]+)(?:[?#]\S*)?")
+CONTROL_CODES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def repository():
@@ -106,7 +115,7 @@ class Refused(RuntimeError):
 
 
 def ask(*args, timeout=60):
-    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout, env={**os.environ, "GH_DEBUG": "0"})
+    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, errors="replace", timeout=timeout, env={**os.environ, "GH_DEBUG": "0"})
     text = done.stdout.replace("\r\n", "\n")
     head, _, body = text.partition("\n\n") if text.startswith("HTTP/") else ("", "", text)
     headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in head.split("\n"))}
@@ -620,6 +629,49 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what, 
     return record or asked, 124
 
 
+def why_no_log(repo, job, refusal, left):
+    if refusal.limited or "HTTP 404" not in str(refusal):
+        return str(refusal) or "gh failed without saying why"
+    if left <= 0:
+        return f"{refusal}; the deadline left no time to ask why"
+    try:
+        found = gh(f"repos/{repo}/actions/jobs/{job}", timeout=min(20, left))
+    except (Refused, ValueError, subprocess.TimeoutExpired) as error:
+        if "HTTP 404" in str(error):
+            return f"{repo} has no such job; the job ids of a run are in `gh api repos/{repo}/actions/runs/<run>/jobs`"
+        return f"{refusal}; asked about the job: {error}"
+    elsewhere = "" if repo == repository() else f"AC_CI_REPO={repo} "
+    if found.get("status") != "completed":
+        return f"it is {found.get('status')}, and GitHub gives a log only once the job has finished; wait with {elsewhere}scripts/agent/ci-status --run {found.get('run_id')} --wait"
+    if found.get("conclusion") == "skipped":
+        return "it was skipped, so it has no log"
+    return f"it finished ({found.get('conclusion')}), but GitHub has no log for it; it may not be stored yet, or be past its retention ({refusal})"
+
+
+def job_log(asked, timeout):
+    named = JOB.fullmatch(asked)
+    if not named:
+        print(f"ci-status: {asked!r} is neither a job id nor the URL of a job", file=sys.stderr)
+        return 2
+    repo, job = named.group(1) or repository(), named.group(2)
+    ends_at = time.time() + timeout
+    try:
+        code, body, refusal = ask("--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job}/logs", timeout=timeout)
+        text = CONTROL_CODES.sub("", body.removeprefix("\ufeff"))
+        problem = why_no_log(repo, job, refusal, ends_at - time.time()) if code else "" if text.strip() else "GitHub answered with an empty log"
+    except subprocess.TimeoutExpired:
+        problem = f"GitHub didn't send it within {timeout:g}s"
+    if problem:
+        print(f"ci-status: no log for job {job}: {problem}", file=sys.stderr)
+        return 2
+    try:
+        sys.stdout.buffer.write(text.encode("utf-8", "replace"))
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return 0
+
+
 def checkout_head():
     def git(*args):
         done = subprocess.run(["git", *args], capture_output=True, text=True)
@@ -639,6 +691,7 @@ def main():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("pr", nargs="?", type=int)
     parser.add_argument("--run", type=int)
+    parser.add_argument("--job-log")
     parser.add_argument("--wait", nargs="?", const=-1, type=int)
     parser.add_argument("--until", choices=["green", "red", "done"], default="done")
     parser.add_argument("--head")
@@ -650,6 +703,8 @@ def main():
     if args.help:
         print(__doc__.strip())
         return 0
+    if args.job_log is not None:
+        return job_log(args.job_log, args.deadline)
     paths = Paths(repository())
     if args.serve:
         return serve(paths)

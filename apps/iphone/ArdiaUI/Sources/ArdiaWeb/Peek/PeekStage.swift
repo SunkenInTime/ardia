@@ -115,7 +115,7 @@ public struct PeekStage: View {
       .accessibilityLabel(String(localized: "Close Peek"))
       HStack(spacing: Spacing.hairline) {
         if peek.isPrivate {
-          IncognitoEyes(isOpen: true, size: IncognitoEyes.Size.searchToggle)
+          IncognitoEyes(size: IncognitoEyes.Size.inline)
             .accessibilityHidden(true)
         }
         if page.shownSecurity.isNotSecure {

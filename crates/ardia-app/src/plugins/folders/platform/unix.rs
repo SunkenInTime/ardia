@@ -32,3 +32,7 @@ pub fn folder_id(path: &Path) -> Option<String> {
     meta.is_dir()
         .then(|| format!("{}:{}", meta.dev(), meta.ino()))
 }
+
+pub(in crate::plugins::folders) fn earlier_config_folders() -> Vec<PathBuf> {
+    Vec::new()
+}

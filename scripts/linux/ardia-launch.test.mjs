@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ function executable(path, body) {
   chmodSync(path, 0o755);
 }
 
-function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, sharedWayland = false, setup = null } = {}) {
+function launch(t, args, { command = "data", env = {}, folder = null, installed = "script", status = 0, flatpak = false, namespaces = true, appLibrary = false, sharedWayland = false, setup = null, says = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), "ardia-launch-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = join(root, "lib/ardia");
@@ -48,6 +48,7 @@ function launch(t, args, { command = "data", env = {}, folder = null, installed 
   if (variables.ARDIA_CLI_HOME) variables.ARDIA_CLI_HOME = join(root, variables.ARDIA_CLI_HOME);
   const result = spawnSync(join(runtime, "ardia-launch"), args.map((arg) => arg.replaceAll("ROOT", root)), { cwd: root, env: variables, encoding: "utf8" });
   assert.equal(result.status, status, result.stderr);
+  if (says) assert.match(result.stderr, says);
   return result.stdout.trimEnd().replaceAll(root, "ROOT").split("\n");
 }
 
@@ -300,17 +301,21 @@ test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile
   assert.equal(widevine([], { env: { ZYPAK_EXPOSE_WIDEVINE_PATH: "ROOT/own/WidevineCdm" } }), "widevine ROOT/own/WidevineCdm");
 });
 
-test("a sandbox refusal lets only AppImage web links reach a running browser in hand-off-only mode", (t) => {
+test("a sandbox refusal lets only AppImage web links reach a running browser in hand-off-only mode", { skip: process.platform !== "linux" && "needs flock" }, (t) => {
   const blocked = {
     appLibrary: true,
     namespaces: false,
     env: { APPIMAGE: "ROOT/Ardia.AppImage", APPDIR: "ROOT" },
-    setup(root) {
+    setup(root, lock = "held") {
       const data = join(root, "data/ardia-gpui");
       mkdirSync(data, { recursive: true });
       const server = createServer().listen(join(data, "ArdiaControl.sock"));
       t.after(() => server.close());
       executable(join(root, "lib/ardia/ardia"), 'printf "browser %s\n" "$@"\n: --ardia-hand-off-only');
+      if (lock === "missing") return;
+      const file = openSync(join(data, "ardia.lock"), "w");
+      t.after(() => closeSync(file));
+      if (lock === "held") assert.equal(spawnSync("flock", ["-xn", "3"], { stdio: ["ignore", "ignore", "inherit", file] }).status, 0);
     },
   };
   const links = ["HTTPS://example.org/?a=1&b=2", "hTtP://example.org/Two", "https://example.org/"];
@@ -326,6 +331,10 @@ test("a sandbox refusal lets only AppImage web links reach a running browser in 
   };
   for (const change of [{ setup: null }, { env: {} }, { appLibrary: false }, { setup: oldEngine }]) {
     assert.deepEqual(launch(t, links, { ...blocked, ...change, status: 1 }), [""]);
+  }
+  for (const lock of ["missing", "free"]) {
+    const setup = (root) => blocked.setup(root, lock);
+    assert.deepEqual(launch(t, links, { ...blocked, setup, status: 1, says: /Ardia can't start Chromium's sandbox here/ }), [""]);
   }
 });
 

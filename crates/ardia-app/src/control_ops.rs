@@ -59,7 +59,7 @@ const MAX_SYMBOL: usize = 64;
 const MAX_EMOJI: usize = 16;
 
 pub const NO_GROUP_ICON: &str = "symbol:square.stack.fill";
-pub const NO_ROW_ICON: &str = "symbol:ardia:no-icon";
+pub use ardia_state::tile_letters::NO_ROW_ICON;
 pub const TINTS: [&str; 9] = [
     "grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange",
 ];

@@ -457,7 +457,7 @@ const OLD: &[Old] = &[
         "sidebar/TileFace.tsx",
         "{title}",
         S::Sidebar,
-        Role::Button,
+        Role::Tab,
         Exactly("Tile Page"),
     ),
     old(

@@ -86,7 +86,8 @@ impl PaneBadges {
                 .a11y(crate::primitives::a11y::Role::Group, "Incognito")
                 .child(icon(
                     Icon::Incognito,
-                    height.min(crate::primitives::tokens::icon_size::L),
+                    height
+                        .min(Icon::Incognito.beside(crate::primitives::tokens::type_size::small())),
                     ink.secondary,
                 ))
                 .into_any_element()

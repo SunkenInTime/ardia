@@ -50,7 +50,7 @@ nonisolated public enum StartPlusMenuItem: Hashable, Sendable {
   public var symbol: String {
     switch self {
     case .newTab: "plus"
-    case .newIncognitoTab: "eyes"
+    case .newIncognitoTab: ArdiaSymbol.eyes
     case .reopenClosedTab: "arrow.uturn.backward"
     }
   }

@@ -18,7 +18,7 @@ utils:
       - has:
           field: function
           kind: scoped_identifier
-          regex: '^(?:[a-z_]+::)*(PushButton::(target|press_target|on_press|surface|choice)|ListRow::surface)$'
+          regex: '^<?(?:[a-z_]+::)*(PushButton>?::(target|press_target|on_press|surface|choice)|ListRow>?::surface)$'
       - has:
           field: function
           kind: field_expression

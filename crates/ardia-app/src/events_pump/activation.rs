@@ -1,4 +1,4 @@
-use ardia_engine::{EXTENSION_ACTIVATION, EngineTabId, EngineWindowId};
+use ardia_engine::{BrowserEngine, EXTENSION_ACTIVATION, EngineTabId, EngineWindowId, TabInfo};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, TabId, WindowId};
@@ -7,6 +7,33 @@ use ardia_ui::UiHost;
 use crate::coordinator::{AppCoordinator, LeaveState, ShellEffect};
 
 impl AppCoordinator {
+    pub(super) fn cli_blank_insert(
+        &self,
+        engine: &dyn BrowserEngine,
+        window: &WindowId,
+        info: &TabInfo,
+        opener: Option<EngineTabId>,
+        disposition: &str,
+    ) -> bool {
+        if !super::is_blank_link(&info.url) || info.tab_id <= 0 || !self.program_control_on() {
+            return false;
+        }
+        let inferred = match disposition {
+            "foreground_tab" | "foreground" => self
+                .store
+                .snapshot()
+                .active_tab(window.as_str())
+                .is_some_and(|tab| crate::new_tab_pages::shows_bare_new_tab(tab)),
+            _ => super::opened_behind(disposition) && opener.is_some(),
+        };
+        if !inferred {
+            return false;
+        }
+        let args = serde_json::json!({ "tab": info.tab_id });
+        let mut reply = engine.call_service("ac_cli_owns_tab", "", &args.to_string());
+        matches!(reply.try_take(), Some(Ok(owner)) if owner["owned"] == true && owner["shown"] == false)
+    }
+
     pub(super) fn on_tab_activated(&self, engine_window: EngineWindowId, tab: EngineTabId) {
         let Some(window) = self.state_window(engine_window) else {
             return;

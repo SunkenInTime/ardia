@@ -97,7 +97,7 @@ export function windowsDeps() {
     },
     listPids(root) {
       const inside = `${root}\\`.replaceAll("'", "''");
-      return powershell(`Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith('${inside}', 'OrdinalIgnoreCase') } | ForEach-Object Id; exit 0`, "listing Ardia's processes")
+      return powershell(`Get-Process | Where-Object { $p = $_.Path; $p -and $p.StartsWith('${inside}', 'OrdinalIgnoreCase') } | ForEach-Object Id; exit 0`, "listing Ardia's processes")
         .split(/\s+/).filter(Boolean).map(Number);
     },
     async launchApp({ appCopy, env, side, actions, windowKind }) {

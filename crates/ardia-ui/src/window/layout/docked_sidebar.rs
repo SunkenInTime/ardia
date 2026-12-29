@@ -7,6 +7,25 @@ pub struct FloatMorph {
     pub peek: f32,
 }
 
+impl ChromeLayout {
+    pub fn floating_surface(&self, panel: Rect) -> Rect {
+        let past_the_window_edge = if self.frame.rounds_frameless_cards() {
+            self.frame.card_radius
+        } else {
+            0.0
+        };
+        Rect {
+            x: if self.trailing {
+                panel.x
+            } else {
+                panel.x - past_the_window_edge
+            },
+            w: panel.w + past_the_window_edge,
+            ..panel
+        }
+    }
+}
+
 pub(super) struct Placed {
     pub sidebar: Option<Rect>,
     pub clip: Option<Rect>,

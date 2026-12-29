@@ -48,6 +48,11 @@ function mount(root: HTMLElement) {
     schedule();
   }
 
+  function finish() {
+    update(beats.length + 1, "done");
+    schedule();
+  }
+
   const picks = document.querySelectorAll<HTMLButtonElement>("[data-agent-pick]");
   for (const pick of picks) {
     pick.addEventListener("click", () => {
@@ -57,11 +62,15 @@ function mount(root: HTMLElement) {
       if (bottom > innerHeight || top < 0) {
         root.scrollIntoView({ block: root.offsetHeight > innerHeight ? "start" : "end", behavior: reduced.matches ? "auto" : "smooth" });
       }
-      restart();
+      if (reduced.matches) finish();
+      else restart();
     });
   }
 
-  update(0, "idle");
+  if (!reduced.matches) update(0, "idle");
+  reduced.addEventListener("change", () => {
+    if (reduced.matches && (root.dataset.state === "idle" || root.dataset.state === "running")) finish();
+  });
   replay.addEventListener("click", restart);
   root.querySelector("[data-agent-stop]")!.addEventListener("click", () => {
     if (root.dataset.state !== "running") return;
@@ -79,7 +88,7 @@ function mount(root: HTMLElement) {
     schedule();
   }).observe(root);
   new IntersectionObserver((entries) => {
-    if (entries[entries.length - 1].isIntersecting && root.dataset.state === "idle") {
+    if (entries[entries.length - 1].isIntersecting && root.dataset.state === "idle" && !reduced.matches) {
       visible = true;
       restart();
     }

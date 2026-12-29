@@ -61,7 +61,10 @@ test("a new test file in no list is reported", () => {
 
 test("a boundary row citing a test CI doesn't run is reported on every platform", () => {
   const crate = "crates/ardia-demo/src/lib.rs";
-  const texts = { [crate]: "#[test]\nfn unlisted() {}\n", "crates/ardia-shell/src/demo.rs": "#[test]\n#[ignore]\nfn skipped() {}\n\n#[test]\nfn kept() {}\n\nfn guard() {}\n" };
+  const vendored = "third_party/gpui/gpui_demo/src/lib.rs";
+  const patched = "third_party/gpui/gpui_wgpu/src/demo.rs";
+  assert.ok(repo.read("Cargo.toml").includes('"third_party/gpui/gpui_wgpu"'), "named in the manifest, but not a member");
+  const texts = { [patched]: "#[test]\nfn unlisted() {}\n", [crate]: "#[test]\nfn unlisted() {}\n", [vendored]: "#[test]\nfn unlisted() {}\n", "third_party/gpui/gpui_windows/src/demo.rs": "#[test]\nfn kept() {}\n", "crates/ardia-shell/src/demo.rs": "#[test]\n#[ignore]\nfn skipped() {}\n\n#[test]\nfn kept() {}\n\nfn guard() {}\n" };
   const unhooked = "packages/phone/ios/Demo/Tests/DemoTests/DemoTests.swift";
   const demo = { ...repo, files: [...repo.files, unhooked], read: (path) => texts[path] ?? repo.read(path) };
   const cited = (check) => boundaryTestsNothingRuns([{ id: "demo:row", checks: [check] }], demo).length === 1;
@@ -70,6 +73,8 @@ test("a boundary row citing a test CI doesn't run is reported on every platform"
     "packages/phone/android/src/androidTest/java/com/ardia/logins/PageLoginsWorldTest.kt#a",
     `${unhooked}#a`,
     `${crate}#unlisted`,
+    `${vendored}#unlisted`,
+    `${patched}#unlisted`,
     "crates/ardia-shell/src/demo.rs#skipped",
     "scripts/windows/engine/tests/webui_policy_test.cc#a",
     "engine/ardiacore-linux/tests/nobody_names_this_test.cc",
@@ -79,6 +84,7 @@ test("a boundary row citing a test CI doesn't run is reported on every platform"
     `${LOGIN_TEST}#hostileRecordsNeverReachTheIndex`,
     "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/MediaReporterTests.swift#a",
     "crates/ardia-shell/src/demo.rs#kept",
+    "third_party/gpui/gpui_windows/src/demo.rs#kept",
     "crates/ardia-shell/src/demo.rs#guard",
     "scripts/windows/engine/tests/profile_op_policy_test.cc",
     "engine/ardiacore-linux/tests/test_hand_off.py#a",

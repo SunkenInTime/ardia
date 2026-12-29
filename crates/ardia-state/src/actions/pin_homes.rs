@@ -61,6 +61,10 @@ pub fn away_from_home(tab: &Tab) -> bool {
     })
 }
 
+pub fn went_on_in(tab: &Tab) -> bool {
+    away_from_home(tab) && super::pin_mirror::dropped_copies::was_opened(tab)
+}
+
 pub(super) fn is_new_home(tab: &Tab, home: &str) -> bool {
     tab.pinned_url
         .as_deref()

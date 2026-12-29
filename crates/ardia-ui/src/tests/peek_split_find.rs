@@ -299,10 +299,13 @@ fn flat_items(entries: &[MenuEntry]) -> Vec<MenuItem> {
 fn peek_page_shape(
     cx: &mut TestAppContext,
     frame: u8,
+    rounded: bool,
 ) -> (gpui::Corners<Pixels>, gpui::Corners<Pixels>) {
     let mut h = Harness::open(cx);
     h.act(Action::UpdateSettings {
-        patch: SettingsPatch::new().set("pageFrame", frame),
+        patch: SettingsPatch::new()
+            .set("pageFrame", frame)
+            .set("roundedCorners", rounded),
         from_sync: false,
     });
     let src = h.active();
@@ -866,7 +869,7 @@ fn peek_bar_scrim_corners_and_click_origin_work_end_to_end(cx: &mut TestAppConte
     let peeked = h.active();
     assert!(split.pane_count() == 2 && peeked != source && split.contains(peeked.as_str()));
 
-    let (c, hole) = peek_page_shape(cx, 0);
+    let (c, hole) = peek_page_shape(cx, 0, false);
     let r = px(crate::little_ardia::small_chrome::SMALL_WINDOW_RADIUS);
     let z = px(0.);
     assert_eq!((c.bottom_left, c.bottom_right, c.top_left), (r, r, z));
@@ -879,8 +882,18 @@ fn peek_bar_scrim_corners_and_click_origin_work_end_to_end(cx: &mut TestAppConte
         ),
         (r, r, z, z)
     );
+    let (rounded, rounded_hole) = peek_page_shape(cx, 0, true);
+    let under_fillet = r * crate::content::peek_overlay::NATIVE_CORNER_INSIDE_FILLET;
+    assert_eq!(
+        (rounded.top_left, rounded.top_right),
+        (under_fillet, under_fillet)
+    );
+    assert_eq!((rounded.bottom_left, rounded.bottom_right), (r, r));
+    assert_eq!(rounded_hole, hole);
     for frame in [4, 9] {
-        assert_eq!(peek_page_shape(cx, frame).1, gpui::Corners::default());
+        let shape = peek_page_shape(cx, frame, false);
+        assert_eq!(shape.1, gpui::Corners::default());
+        assert_eq!(peek_page_shape(cx, frame, true), shape);
     }
 
     let mut h = Harness::open(cx);

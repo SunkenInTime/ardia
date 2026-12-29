@@ -15,8 +15,8 @@ use ardia_state::windows::{
 use ardia_state::{Action, DownloadId, NewTab, TabId};
 use ardia_theme::{ProfileColor, layout, tokens};
 use gpui::{
-    App, BackdropAppearance, Bounds, Context, Corners, Modifiers, MouseButton, MouseDownEvent,
-    Pixels, TestAppContext, Window, point, px,
+    App, AppContext as _, BackdropAppearance, Bounds, Context, Corners, Modifiers, MouseButton,
+    MouseDownEvent, Pixels, TestAppContext, Window, point, px,
 };
 
 use super::support::{Browser, OpenWindow, SteppedClock, handle_of, profile_of};
@@ -1461,6 +1461,225 @@ fn toast_focus_pointer_holds_and_stacking_timers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_reaches_the_buttons_of_every_two_button_toast(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let b = H::open(cx);
+    let make = |id: u64| {
+        let now = motion_clock::now_ms();
+        let mut toast = mk_toast(id, format!("toast {id}"), now, Some(60_000));
+        toast.action = Some(format!("busyTab:{id}"));
+        toast
+    };
+    let on = |cx: &mut TestAppContext| b.update(cx, |v, window, _| v.toast_focus.focused(window));
+    let dismiss = |cx: &mut TestAppContext, id| {
+        let window = b.window.clone();
+        b.act(cx, Action::DismissToast { window, id });
+    };
+    b.push_toast(cx, make(1));
+    arrive(&b, cx);
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    for (key, chip) in [("tab", 0), ("tab", 1), ("tab", 0), ("shift-tab", 1)] {
+        b.keys(cx, key);
+        assert_eq!(on(cx), Some((Some(1), chip)), "one toast: {key}");
+    }
+    b.push_toast(cx, make(2));
+    arrive(&b, cx);
+    assert_eq!(on(cx), Some((Some(1), 1)), "a newer toast takes nothing");
+    for (key, stop) in [
+        ("tab", (Some(2), 0)),
+        ("tab", (Some(2), 1)),
+        ("tab", (Some(1), 0)),
+        ("shift-tab", (Some(2), 1)),
+        ("shift-tab", (Some(2), 0)),
+        ("shift-tab", (Some(1), 1)),
+    ] {
+        b.keys(cx, key);
+        assert_eq!(on(cx), Some(stop), "two toasts: {key}");
+        assert_eq!(b.view(cx, |v| v.ui().toast_hold.focused), stop.0);
+    }
+    dismiss(cx, 1);
+    assert_eq!(on(cx), Some((Some(2), 1)), "the one left takes the focus");
+    dismiss(cx, 2);
+    b.push_toast(cx, make(3));
+    assert_eq!(on(cx), None, "a later toast takes nothing by itself");
+    b.push_toast(cx, make(4));
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    b.keys(cx, "tab");
+    assert_eq!(on(cx), Some((Some(4), 0)), "Tab starts at the newest");
+    b.push_toast(cx, make(5));
+    arrive(&b, cx);
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    let ring = [5, 4, 3].map(|id| [(Some(id), 0), (Some(id), 1)]).concat();
+    for stop in ring.iter().chain(&ring[..1]) {
+        b.keys(cx, "tab");
+        assert_eq!(on(cx), Some(*stop), "three toasts, newest to oldest");
+    }
+    for stop in ring.iter().rev() {
+        b.keys(cx, "shift-tab");
+        assert_eq!(on(cx), Some(*stop), "three toasts, back again");
+    }
+}
+
+#[gpui::test]
+fn tab_reaches_a_message_from_the_browsers_own_buttons(cx: &mut TestAppContext) {
+    use crate::platform::Platform;
+    let _clock = SteppedClock::start();
+    for (platform, key, chip) in [
+        (Platform::Windows, "tab", 0),
+        (Platform::Windows, "shift-tab", 1),
+        (Platform::Linux, "tab", 0),
+        (Platform::Linux, "shift-tab", 1),
+    ] {
+        let b = H(Browser::open_on(cx, platform));
+        b.redraw(cx);
+        b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+        cx.run_until_parked();
+        assert!(b.tab_to_app_menu(cx, key), "{platform:?}: {key}");
+        for id in [1, 2] {
+            let now = motion_clock::now_ms();
+            let mut toast = mk_toast(id, format!("toast {id}"), now, Some(60_000));
+            toast.action = Some(format!("busyTab:{id}"));
+            b.push_toast(cx, toast);
+        }
+        arrive(&b, cx);
+        let on =
+            |cx: &mut TestAppContext| b.update(cx, |v, window, _| v.toast_focus.focused(window));
+        assert_eq!(on(cx), None, "{platform:?}: the messages take nothing");
+        let reached = (0..40).any(|_| {
+            b.keys(cx, key);
+            on(cx).is_some()
+        });
+        assert!(reached, "{platform:?}: {key} walks past the messages");
+        assert_eq!(on(cx), Some((Some(2), chip)), "{platform:?}: {key}");
+        assert_eq!(b.view(cx, |v| v.ui().toast_hold.focused), Some(2));
+    }
+}
+
+#[gpui::test]
+fn a_toast_tab_reaches_stays_from_the_same_key_press_on(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let b = H::open(cx);
+    for id in [1, 2] {
+        let now = motion_clock::now_ms();
+        let mut toast = mk_toast(id, format!("toast {id}"), now, Some(60_000));
+        toast.action = Some(format!("busyTab:{id}"));
+        b.push_toast(cx, toast);
+    }
+    arrive(&b, cx);
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    for held in [2, 2, 1] {
+        let hold = cx
+            .update_window(b.handle.into(), |view, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("tab").expect("a key"), cx);
+                let view = view.downcast::<BrowserWindowView>().expect("the window");
+                view.read(cx).ui().toast_hold.focused
+            })
+            .expect("the window is open");
+        assert_eq!(hold, Some(held), "before the next frame");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn a_toast_tab_reaches_as_its_fade_ends_stays(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let b = H::open(cx);
+    let now = motion_clock::now_ms();
+    let mut toast = mk_toast(1, "toast 1".to_owned(), now, Some(5_000));
+    toast.action = Some("busyTab:1".to_owned());
+    b.push_toast(cx, toast);
+    arrive(&b, cx);
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    let fading = (0..1_000).any(|_| {
+        advance(cx, 16);
+        b.redraw(cx);
+        b.view(cx, |v| v.toast_leaving_since(1)).is_some()
+    });
+    assert!(fading, "the message starts to fade");
+    motion_clock::advance(Duration::from_millis(LEAVE_MS as u64));
+    cx.update_window(b.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.dispatch_keystroke(gpui::Keystroke::parse("tab").expect("a key"), cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(b.toast_ids(), [1]);
+    assert_eq!(b.view(cx, |v| v.ui().toast_hold.focused), Some(1));
+    assert_eq!(b.view(cx, |v| v.toast_leaving_since(1)), None);
+}
+
+#[gpui::test]
+fn enter_and_space_press_the_button_of_an_older_toast(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for key in ["enter", "space"] {
+        for (tabs, command) in [(3, "busyTabKeep:1"), (4, "busyTabSleep:1")] {
+            let b = H::open(cx);
+            for id in [1, 2] {
+                let now = motion_clock::now_ms();
+                let mut toast = mk_toast(id, format!("toast {id}"), now, Some(60_000));
+                toast.action = Some(format!("busyTab:{id}"));
+                b.push_toast(cx, toast);
+            }
+            arrive(&b, cx);
+            b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+            for _ in 0..tabs {
+                b.keys(cx, "tab");
+            }
+            b.keys(cx, key);
+            assert_eq!(b.host.toast_commands(), [command], "{key}");
+            assert_eq!(b.toast_ids(), [2], "{key} leaves the newer toast");
+            let on = b.update(cx, |v, window, _| v.toast_focus.focused(window));
+            assert_eq!(on, None, "{key} hands the keyboard back");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_toast_that_takes_over_a_focused_button_waits_like_the_one_before(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let b = H::open(cx);
+    let make = |id: u64| {
+        let mut toast = mk_toast(
+            id,
+            format!("toast {id}"),
+            motion_clock::now_ms(),
+            Some(5_000),
+        );
+        toast.action = Some(format!("busyTab:{id}"));
+        toast
+    };
+    b.push_toast(cx, make(1));
+    b.redraw(cx);
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    b.keys(cx, "tab");
+    let window = b.window.clone();
+    b.host.dispatch(Action::DismissToast {
+        window: window.clone(),
+        id: 1,
+    });
+    b.host.dispatch(Action::PushToast {
+        window,
+        toast: make(2),
+    });
+    cx.run_until_parked();
+    b.redraw(cx);
+    let on = b.update(cx, |v, window, _| v.toast_focus.focused(window));
+    assert_eq!(on, Some((Some(2), 0)));
+    assert_eq!(b.view(cx, |v| v.ui().toast_hold.focused), Some(2));
+    expire(cx, 20_000);
+    b.redraw(cx);
+    expire(cx, 1_000);
+    assert_eq!(b.toast_ids(), [2], "its button has the keyboard");
+    b.update(cx, |v, window, cx| window.focus(&v.focus, cx));
+    b.redraw(cx);
+    for _ in 0..3 {
+        expire(cx, 5_000);
+        b.redraw(cx);
+    }
+    assert!(b.toast_ids().is_empty(), "it leaves once focus has left");
+}
+
+#[gpui::test]
 fn pins_groups_and_splits_reshape_the_sidebar(cx: &mut TestAppContext) {
     let b = H::open(cx);
     let first = b.active();
@@ -1952,6 +2171,31 @@ fn shift_ranges_and_grouped_tab_drop(cx: &mut TestAppContext) {
         at(&c) + 1 == at(&f) && state.group_of(c.as_str()).is_none(),
         "{order:?}"
     );
+}
+
+#[gpui::test]
+fn backspace_removes_one_thai_mark_in_the_command_bar_find_and_rename(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let tab = b.active();
+    b.keys(cx, "cmd-l");
+    b.typed(cx, "ที่");
+    b.keys(cx, "backspace");
+    assert_eq!(
+        b.read(cx, |v, cx| v.panel().input.read(cx).typed().to_owned()),
+        "ที"
+    );
+    b.keys_all(cx, "escape cmd-f");
+    b.typed(cx, "น้ำ");
+    b.keys(cx, "backspace");
+    assert_eq!(
+        b.read(cx, |v, cx| v.find_input.read(cx).text().to_owned()),
+        "น้"
+    );
+    b.keys(cx, "escape");
+    b.start_rename(cx, &tab);
+    b.typed(cx, "เพื่อ");
+    b.keys_all(cx, "backspace backspace enter");
+    assert_eq!(b.tab(&tab).custom_title.as_deref(), Some("เพื"));
 }
 
 #[gpui::test]

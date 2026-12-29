@@ -372,7 +372,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("macwindow")
         .keys(&["⌘N"]),
     spec(Command::NewIncognitoWindow, "New Incognito Window")
-        .symbol("eyeglasses")
+        .symbol("ardia.eyes")
         .keys(&["⇧⌘N"]),
     spec(Command::NewLittleArdia, "New Little Ardia Window").keys(&["⌥⌘N"]),
     spec(

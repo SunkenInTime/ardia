@@ -245,7 +245,10 @@ the window hands `sync` its pages, each hidden or shown at a size:
 - A hidden page keeps its view and surface, so it is on screen again at once. It isn't sized and takes no new surface.
 - A page with no current surface (its engine was replaced or stopped, or its tab closed) loses the old one at once, also
   while hidden. `native_view` is then `None`, so the shell can draw its snapshot there.
-- A page that leaves the window loses its view. A window that refuses external surfaces is asked once per engine.
+- A page that leaves the window loses its view. A window reporting `UnsupportedExternalSurface` is asked once per engine.
+  A transient creation or presentation failure retries the newest showable frame on the window executor, even if the
+  page is idle. The delay doubles from 16 ms to 1024 ms. Hiding the page or retiring the engine cancels the retry.
+  The slot rejects sequences below the newest offered, but only a successful presentation suppresses duplicates.
 - Only a `CAContext` is shown. A Windows handle or DMA-BUF is refused until it is passed into this process: until then
   its number means nothing here, or names something else.
 
@@ -262,8 +265,9 @@ and scale. A new context id adds its layer before the old one leaves, in one tra
 On Wayland the host is `gpui_linux/src/linux/wayland/external_surface.rs`: a `wl_surface` of its own that the native view
 hosting makes a subsurface. It binds `zwp_linux_dmabuf_v1` only when the first surface is made. The format, modifier and
 layout are checked first, since the compositor may end the whole connection over a bad one, and the import uses `create`
-instead of `create_immed`, so a failed import is an event. An import that finishes after its engine was replaced is
-destroyed, and a replaced buffer is destroyed once the compositor releases it.
+instead of `create_immed`, so a failed import is an event. The host retains a duplicate descriptor for the newest
+pending import and retries a rejection with the same backoff while its serial is current. An import that finishes
+after its engine was replaced is destroyed, and a replaced buffer is destroyed once the compositor releases it.
 
 On Windows the host is `gpui_windows/src/external_surface.rs`: a child window with its own DirectComposition device, so it
 never touches the renderer's. The handle has to be a composition surface. A shared texture (`CreateSharedHandle` and
@@ -359,8 +363,13 @@ The UI never learns about a hang by blocking on it. The sequence on a hang:
 
 The live test `crates/ardia-engine-ipc/tests/sigstop_engine_freeze_immunity.rs` proves this on a real child process:
 it runs a 120 Hz loop (8.33 ms cadence) that submits two commands and polls events every tick, `SIGSTOP`s the engine
-for over 300 ms, and requires p99 tick work under 1 ms, zero ticks over 8.33 ms, backpressure observed, the frozen
-process and its group gone with no zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order.
+for at least 300 ms, and requires every tick's client calls to finish in under 75 ms, the client calls made during the
+freeze to add up to less than a fifth of it, backpressure observed, the frozen process and its group gone with no
+zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order. During the freeze each tick submits
+64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. Fewer
+than 64 may be accepted over the whole freeze, because a host that dropped commands instead of stalling would also
+return `Full`. The test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are
+late even when nothing holds the UI (#15505).
 
 ## Formal verification
 

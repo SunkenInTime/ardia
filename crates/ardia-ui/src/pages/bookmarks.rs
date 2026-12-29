@@ -28,13 +28,14 @@ use crate::bookmarks_bar::{BarCtx, popup};
 use crate::host::{UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::Emit;
+use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{IconButton, PushButton};
 use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 use crate::primitives::list;
 use crate::primitives::text_input::TextInput;
-use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, band, outside_band, virtual_list};
 use crate::window::chrome::Chrome;
 
 pub const MENU_WIDTH: f32 = 240.0;
@@ -602,16 +603,7 @@ fn row_data(
         BookmarkNode::Url { url, favicon, .. } => (Some(url.clone()), favicon.clone(), false),
         BookmarkNode::Folder { .. } => (None, None, true),
     };
-    let detail = if searching {
-        let mut path = edits::ancestor_titles(tree, id.as_str());
-        path.reverse();
-        path.join(" › ")
-    } else {
-        match node {
-            BookmarkNode::Url { url, .. } => model::host_label(url),
-            BookmarkNode::Folder { children, .. } => model::plural(children.len(), "item"),
-        }
-    };
+    let detail = model::row_detail(tree, node, id, searching);
     let (line, into) = match drop {
         Some(Drop::At { index, .. }) => (Some(*index), None),
         Some(Drop::Into(id)) => (None, Some(id)),
@@ -740,7 +732,7 @@ impl RenderOnce for BookmarksPage {
                 window,
             );
         }
-        let undo_count = state.undo.as_ref().map(|u| u.count);
+        let undo_shown = state.undo.as_ref().map(|u| (u.count, u.generation));
 
         let header = header(&ctx, &search, selected_count, &listing.ids);
         let tree_view = folder_tree(
@@ -787,8 +779,8 @@ impl RenderOnce for BookmarksPage {
                     .child(list),
             )
             .child(cover.marker())
-            .when_some(undo_count, |this, count| {
-                this.child(undo_toast(&ctx, count))
+            .when_some(undo_shown, |this, (count, generation)| {
+                this.child(undo_toast(&ctx, count, generation))
             })
             .when_some(menu, |this, menu| {
                 this.child(menu_view(
@@ -1239,6 +1231,7 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
     div()
         .id("bookmarks-list")
         .debug_selector(|| "bookmarks-list".into())
+        .a11y(Role::ListBox, "Bookmarks")
         .size_full()
         .track_focus(&state.focus)
         .child(measure_width(&keys.ui))
@@ -1264,13 +1257,14 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                 .track_scroll(&scroll)
                 .p(px(space::S))
                 .child(
-                    virtual_list(key, &scroll)
+                    virtual_list(key.clone(), &scroll)
                         .items_with(listing.revision, listed.len(), |index| {
                             VirtualItem::new(item_key(&listed[index]), model::ROW)
                         })
                         .small_list_rows(0)
-                        .render(|index, _| {
-                            let row = row_data(
+                        .keep(state.selection.current.as_ref().map(item_key))
+                        .render(|index, item| {
+                            match row_data(
                                 tree,
                                 &listed[index],
                                 index,
@@ -1278,9 +1272,12 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                                 &state.selection,
                                 state.drop.as_ref(),
                                 view.searching,
-                            );
-                            match row {
-                                Some(row) => bookmark_row(ctx, &row, listed, width),
+                            ) {
+                                Some(row) => {
+                                    let current = state.selection.current.as_ref() == Some(&row.id);
+                                    let far = outside_band(band(&key, &item.key), 0.0, model::ROW);
+                                    bookmark_row(ctx, &row, listed, width, current, far)
+                                }
                                 None => div().flex_none().h(px(model::ROW)).into_any_element(),
                             }
                         }),
@@ -1294,6 +1291,8 @@ fn bookmark_row(
     row: &RowData,
     listed: &Rc<Vec<BookmarkId>>,
     width: f32,
+    current: bool,
+    far: bool,
 ) -> AnyElement {
     let p = ctx.p;
     let index = row.index;
@@ -1360,6 +1359,7 @@ fn bookmark_row(
     list::ListRow::new(("bookmark-row", row.index), &p)
         .label(row.title.clone())
         .selected(selected)
+        .when(current, |this| this.aria_active_descendant())
         .drop_target(row.highlighted)
         .density(list::ListRowDensity::Option)
         .trailing_icon_layout(model::ROW, space::ML, more_size)
@@ -1421,7 +1421,7 @@ fn bookmark_row(
             div()
                 .flex_none()
                 .size(px(more_size.box_size))
-                .when(state.selected || state.hovered, |slot| {
+                .when(!far && (state.selected || state.hovered), |slot| {
                     slot.child(
                         IconButton::new(("bookmark-more", index), Icon::Ellipsis, &p)
                             .selector(format!("bookmark-more-{index}"))
@@ -1519,7 +1519,7 @@ fn row_target(
     })
 }
 
-fn undo_toast(ctx: &PageCtx, count: usize) -> AnyElement {
+fn undo_toast(ctx: &PageCtx, count: usize, generation: u64) -> AnyElement {
     let p = ctx.p;
     let undo = ctx.clone();
     div()
@@ -1530,12 +1530,10 @@ fn undo_toast(ctx: &PageCtx, count: usize) -> AnyElement {
         .flex()
         .justify_center()
         .child(
-            crate::primitives::toasts::toast_card(
+            crate::primitives::toasts::status_card(
+                ("bookmarks-undo", generation),
                 &p,
                 format!("{} deleted", model::plural(count, "item")),
-                None,
-                None,
-                None,
                 vec![
                     div()
                         .debug_selector(|| "bookmarks-undo-action".into())

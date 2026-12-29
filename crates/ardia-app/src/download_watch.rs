@@ -61,6 +61,14 @@ fn panel_window(state: &BrowserState) -> Option<&WindowId> {
     })
 }
 
+fn little_ardia_in_front(state: &BrowserState) -> bool {
+    state
+        .focus_order
+        .first()
+        .and_then(|window| state.window(window.as_str()))
+        .is_some_and(|window| window.kind == WindowKind::LittleArdia)
+}
+
 pub fn downloads_panel_opens_for(
     state: &BrowserState,
     before: Option<&Download>,
@@ -69,7 +77,7 @@ pub fn downloads_panel_opens_for(
     let listed = state.downloads.get(incoming.id.as_str())?;
     let held = ardia_ui::popovers::downloads::awaits_keep(incoming)
         && !before.is_some_and(ardia_ui::popovers::downloads::awaits_keep);
-    if before.is_some() && !held {
+    if !held && (before.is_some() || little_ardia_in_front(state)) {
         return None;
     }
     let window = panel_window(state)?;
@@ -774,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn the_downloads_panel_skips_a_focused_little_ardia_window() {
+    fn a_download_behind_a_focused_little_ardia_opens_the_panel_only_to_ask_for_keep() {
         let (app, window, profile) = panel_app();
         let little = app
             .dispatch_action(Action::OpenWindow {
@@ -792,7 +800,19 @@ mod tests {
         .expect("focused");
         see(&app, row("one", &profile, json!({})));
         assert_eq!(popover(&app, &little), None);
-        assert_eq!(popover(&app, &window), Some(Popover::Downloads));
+        assert_eq!(
+            popover(&app, &window),
+            None,
+            "the main window doesn't show it later"
+        );
+        let held = json!({ "url": "http://dl.example/one", "dangerous": true });
+        see(&app, row("one", &profile, held));
+        assert_eq!(popover(&app, &little), None);
+        assert_eq!(
+            popover(&app, &window),
+            Some(Popover::Downloads),
+            "a file that needs Keep or Discard still asks"
+        );
     }
 
     #[test]

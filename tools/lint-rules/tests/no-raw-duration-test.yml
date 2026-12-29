@@ -11,6 +11,8 @@ valid:
   - "fn later(now: Instant) -> Instant { now + Duration::from_secs(5) }"
   - "fn spin() -> Animation { Animation::new(Duration::from_millis(SPINNER_PERIOD_MS)) }"
   - "#[cfg(test)] mod tests { const GLIDE: Duration = Duration::from_millis(180); }"
+  - "const FADE: Duration = Wrapper::<Duration>::from_millis(180);"
+  - "const FADE: Duration = <OtherDuration>::from_millis(180);"
 invalid:
   - "pub const GLIDE: Duration = Duration::from_millis(180);"
   - "const DOCK_MOVE: std::time::Duration = std::time::Duration::from_millis(560);"
@@ -19,3 +21,5 @@ invalid:
   - "static SLIDE: Duration = Duration::from_secs_f32(0.25);"
   - "fn glow() -> Animation { gpui::Animation::new(Duration::from_millis(180)) }"
   - "async fn frame(executor: Executor) { executor.timer(std::time::Duration::from_millis(16)).await; }"
+  - "const GLIDE: Duration = <Duration>::from_millis(180);"
+  - "fn glow() -> Animation { Animation::new(<std::time::Duration>::from_millis(180)) }"

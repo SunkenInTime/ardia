@@ -102,7 +102,7 @@ struct CoreClientTests {
         try await client.close()
     }
 
-    @Test("Omnibox suggestWarm returns the same suggestions as suggest once warm")
+    @Test("Omnibox suggestWarm matches suggest for a visited page after its tab closes")
     func omniboxSuggestWarm() async throws {
         let (client, directory) = try await openClient()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -129,6 +129,7 @@ struct CoreClientTests {
             canGoForward: false,
             committedMs: now
         ))
+        _ = try client.apply(.close(id: opened.id))
         try await client.close()
         let reopened = try await CoreClient.open(CoreConfig.standard(
             dataDirectory: directory.appending(path: "Core", directoryHint: .isDirectory),
@@ -145,7 +146,10 @@ struct CoreClientTests {
             remote: RemoteSuggestions(queries: [], sites: [])
         )
         let result = try await reopened.suggest("swif", options: options)
-        #expect(result.items.contains { if case .page(_, let url, _, _, _, _, _) = $0 { url == "https://swift.org/" } else { false } })
+        #expect(result.items.contains { item in
+            guard case .page(_, let url, _, _, nil, _, let visited) = item else { return false }
+            return visited && url == "https://swift.org/"
+        })
         let warm = try #require(reopened.suggestWarm("swif", options: options))
         #expect(warm == result)
         #expect(try await reopened.suggest("swif", options: options) == result)

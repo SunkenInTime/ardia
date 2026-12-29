@@ -31,7 +31,7 @@ workflow code. Takes about 10 minutes and two runners. Needs ffmpeg here to stit
 
 --after-engine and --before-engine give that side the unpublished engine of an Engine CI run, by its number, instead of
 the one its commit pins. Such a run is started by hand on a branch that changes the engine, with
-gh workflow run engine-ci.yml --ref BRANCH, and keeps its engine for 3 days.
+scripts/agent/start-workflow engine-ci.yml --ref BRANCH, and keeps its engine for 3 days.
 --extension loads an unpacked extension into both sides' fresh profiles. Its files go on a temporary branch of this
 public repository and can still be found by commit after the branch is gone, so never pass a private one. Names that start
 with a dot stay out. Only file types a browser extension is made of are taken, and a file that is named like a secret or
@@ -182,7 +182,7 @@ def pick(after, before):
     chosen = next(built(sha=after), None)
     if not chosen:
         fail(f"no Windows run of {after[:10]} has {BINS}. windows.yml builds the app only when a packaging file changed; "
-             f"for a branch whose last commit this is, start one: gh workflow run windows.yml -R {REPO} --ref BRANCH -f build=x64-app "
+             f"for a branch whose last commit this is, start one: scripts/agent/start-workflow windows.yml -R {REPO} --ref BRANCH -f build=x64-app "
              "(if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
     if before:
         base = next(built(sha=before), None)

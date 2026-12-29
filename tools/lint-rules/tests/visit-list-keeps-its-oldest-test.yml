@@ -1,0 +1,7 @@
+id: visit-list-keeps-its-oldest
+valid:
+  - "fn f(entry: &mut HistoryEntry) { entry.keep_newest_visits(); }"
+  - "fn f(n: usize) -> usize { n.saturating_sub(MAX_ENTRIES) }"
+invalid:
+  - "fn f(times: &mut Vec<i64>) { let over = times.len().saturating_sub(MAX_VISIT_TIMES); times.drain(..over); }"
+  - "fn f(times: Vec<i64>) -> Vec<i64> { times.split_off(times.len().saturating_sub(MAX_VISIT_TIMES)) }"

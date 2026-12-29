@@ -15,21 +15,23 @@ use gpui::{
 use crate::msg::Msg;
 use crate::popovers::toast_keys::{self, keycap_chars};
 use crate::popovers::toast_motion::{self, IconMotion, Pose};
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::{Icon, IconElement, symbol_icon};
 use crate::primitives::presence::inert;
 use crate::primitives::toasts::{
-    TOAST_ICON, TOAST_ICON_BOX, chip_button, chip_button_focusable, toast_capsule,
-    toast_card_lines as sheet_toast, toast_glyph,
+    TOAST_ICON, TOAST_ICON_BOX, announced, chip_button, chip_button_focusable, chip_face,
+    toast_capsule, toast_card_lines as sheet_toast, toast_glyph,
 };
 use crate::primitives::tokens::{duration, opacity, space, toast_layout};
 use crate::sidebar::motion_clock;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod focus;
 mod stack;
 
 pub use ardia_state::windows::{TOAST_ACTION_MS, next_toast_id};
+pub use focus::{ToastFocus, plain_tab};
 pub use stack::{MAX_FRAME_STEP_MS, ToastStack};
 pub const TOAST_MS: i64 = 2_600;
 
@@ -591,30 +593,16 @@ impl ToastTimers {
             let left = started + toast_motion::LEAVE_MS - motion_clock::now_ms();
             if left > 0 {
                 self.arm_leave(window, id, left, on_left, cx);
-                return;
+            } else {
+                host.dispatch(ardia_state::Action::DismissToast { window, id });
             }
-            host.dispatch(ardia_state::Action::DismissToast { window, id });
-        } else {
-            stack.stop_leaving(id);
-            self.armed.remove(&id);
-            self.schedule(state, host, &window, &toasts, hold, stack, on_deadline, cx);
+            return;
         }
+        stack.stop_leaving(id);
+        self.armed.remove(&id);
+        self.schedule(state, host, &window, &toasts, hold, stack, on_deadline, cx);
         cx.notify();
     }
-}
-
-pub fn focus_owner<'a>(
-    shown: impl IntoIterator<Item = &'a Toast>,
-    hold: &ToastHold,
-) -> Option<u64> {
-    let two_buttons: Vec<u64> = shown
-        .into_iter()
-        .filter(|toast| has_two_buttons(toast))
-        .map(|toast| toast.id)
-        .collect();
-    hold.focused
-        .filter(|focused| two_buttons.contains(focused))
-        .or_else(|| two_buttons.last().copied())
 }
 
 pub fn has_two_buttons(toast: &Toast) -> bool {
@@ -708,7 +696,7 @@ fn motion_span_ms(toast: &Toast) -> i64 {
     icon_motion(toast).map_or(arrive, |motion| (motion.settled_ms() as i64).max(arrive))
 }
 
-fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyElement> {
+fn chips(c: &Chrome, toast: &Toast, leaving: bool) -> Vec<AnyElement> {
     let p = *c.p;
     let buttons: Vec<(&'static str, String)> = toast
         .action
@@ -731,11 +719,11 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyEl
             let emit = c.emit.clone();
             let id = toast.id;
             let command = SharedString::from(action);
-            let element_id = if index == 0 {
+            let element_id = SharedString::from(if index == 0 {
                 format!("toast-action:{id}")
             } else {
                 format!("toast-action:{id}:{index}")
-            };
+            });
             let send = move |window: &mut Window, cx: &mut App| {
                 emit.send(
                     Msg::ToastAction {
@@ -748,25 +736,16 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyEl
             };
             let focus = c
                 .toast_focus
-                .filter(|_| two_buttons && focusable)
-                .and_then(|f| f.get(index));
+                .filter(|_| two_buttons && !leaving)
+                .and_then(|focus| focus.chips(id)?.get(index));
             let chip = match focus {
-                Some(handle) => chip_button_focusable(
-                    SharedString::from(element_id),
-                    title,
-                    &p,
-                    handle,
-                    index as isize,
-                    send,
-                )
-                .into_any_element(),
-                None => chip_button(
-                    SharedString::from(element_id),
-                    title,
-                    &p,
-                    move |_, window, cx| send(window, cx),
-                )
-                .into_any_element(),
+                _ if leaving => chip_face(element_id, title, &p).into_any_element(),
+                Some(handle) => {
+                    chip_button_focusable(element_id, title, &p, handle, index as isize, send)
+                        .into_any_element()
+                }
+                None => chip_button(element_id, title, &p, move |_, window, cx| send(window, cx))
+                    .into_any_element(),
             };
             div()
                 .debug_selector(move || ["toast-action", "toast-faded"][leaving as usize].into())
@@ -931,13 +910,7 @@ struct CardMotion {
     departing: Option<Pose>,
 }
 
-fn toast_card(
-    c: &Chrome,
-    toast: &Toast,
-    room: f32,
-    focusable: bool,
-    motion: CardMotion,
-) -> AnyElement {
+fn toast_card(c: &Chrome, toast: &Toast, room: f32, motion: CardMotion) -> AnyElement {
     let CardMotion {
         late,
         arrived,
@@ -948,7 +921,7 @@ fn toast_card(
         departing,
     } = motion;
     let p = *c.p;
-    let actions = chips(c, toast, focusable, departing.is_some());
+    let actions = chips(c, toast, departing.is_some());
     let hold = c.ui.toast_hold;
     let pose = departing.unwrap_or_else(|| {
         let base = toast_pose_late(toast, late, arrived, &hold, now, still, leave_start);
@@ -1017,10 +990,11 @@ fn toast_card(
                 )
             })
         })
-        .when_some(
-            keys.map(|keys| format!("{} {keys}", toast.message)),
-            |card, label| card.a11y_raw(Role::Status, label),
-        )
+        .when(opened.is_none() && departing.is_none(), |card| {
+            let keys = keys.map(|keys| format!(" {keys}")).unwrap_or_default();
+            let message = format!("{}{keys}", toast.message);
+            announced(card, toast.kind == ToastKind::Error, message)
+        })
         .when_some(opened, |card, tab| {
             let command = SharedString::from(format!("{NEW_TAB_ACTION}{tab}"));
             card.a11y_button(NEW_TAB_LABEL)
@@ -1065,7 +1039,6 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<gpui::Statef
     if shown.is_empty() && departures.is_empty() {
         return None;
     }
-    let focus_owner = focus_owner(shown.iter().copied(), &c.ui.toast_hold);
     let still = motion_clock::still();
     let now = motion_clock::now();
     let now_ms = stack.frame_ms();
@@ -1112,7 +1085,6 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<gpui::Statef
                         c,
                         toast,
                         page.w,
-                        focus_owner == Some(toast.id),
                         motion(
                             late,
                             stack.carried(toast),
@@ -1139,7 +1111,6 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<gpui::Statef
                         c,
                         &departure.toast,
                         page.w,
-                        false,
                         motion(0, 0, None, Pose::REST, Some(faded)),
                     )))
             })),
@@ -1696,33 +1667,6 @@ mod tests {
         );
         assert_eq!(hinted_keys(&shortcut_hint(COPY_URL_HINT, "", 0)), None);
         assert_eq!(hinted_keys(&copied("Copied Current URL", 0)), None);
-    }
-
-    #[test]
-    fn the_focused_two_button_toast_keeps_the_keyboard_when_another_arrives() {
-        let older = timed(1, 0, 20_000, Some("busyTab:1"));
-        let newer = timed(2, 0, 20_000, Some("busyTab:2"));
-        let plain = timed(3, 0, 4_000, None);
-        let shown = [older, newer.clone(), plain.clone()];
-        let mut hold = ToastHold::default();
-        assert_eq!(
-            focus_owner(shown.iter(), &hold),
-            Some(2),
-            "nothing focused: the newest"
-        );
-        hold.press(1, HoldBy::Focus, true, 1_000);
-        assert_eq!(
-            focus_owner(shown.iter(), &hold),
-            Some(1),
-            "a newer two-button toast doesn't take the focused buttons"
-        );
-        assert_eq!(
-            focus_owner([newer, plain].iter(), &hold),
-            Some(2),
-            "once the focused one is gone, the newest takes them"
-        );
-        hold.press(3, HoldBy::Focus, true, 2_000);
-        assert_eq!(focus_owner(shown.iter(), &hold), Some(2));
     }
 
     #[test]

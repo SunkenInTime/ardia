@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { chooseShards, CONVENTIONS_OWNED_TESTS, fileWeight, fillsARunner, globToRegExp, knownIssueNotices, macSkipLeftOut, macTestFiles, namedPaths, namesFile, needsMac, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected, testUnits, testSource } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import { isAlive } from "../lib/pid.mjs";
+import { STUCK } from "../lib/stuck.mjs";
 import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
@@ -376,6 +377,12 @@ test("a pull request that changes a file gpui-invariants scans without naming ru
   assert.deepEqual(gaps, []);
 });
 
+test("a pull request that changes any PowerShell script runs the check that a process's path is read once (#19146)", () => {
+  const scripts = trackedFiles().filter((file) => file.endsWith(".ps1"));
+  assert.ok(scripts.includes("scripts/windows/keep-in-front.ps1") && scripts.some((file) => file.startsWith("scripts/test-lab/")));
+  assert.deepEqual([...scripts, "scripts/agent/new.ps1", "tools/new.psm1"].filter((file) => !picksFor(file)("scripts/gpui-invariants.test.mjs")), []);
+});
+
 test("a pull request that changes anything the privacy host scan reads runs it", () => {
   const scan = readFileSync("scripts/privacy-endpoints.test.mjs", "utf8").match(/const SCANNED = \[([\s\S]*?)\];/)[1];
   const roots = [...scan.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
@@ -694,15 +701,43 @@ test("--run prints every skipped test, and in CI fails on one that skips for a r
   assert.equal(skipExpected("needs a Mac, whose host features it compares, with cargo and a filled registry cache", "darwin"), true, "no job fills that cache");
 });
 
-test("a test file that hangs is stopped and named", (t) => {
+const untilExec = (command) => `(until ps -o args= -p $$ | grep -q "^${command}"; do sleep 0.02; done; : > ready) & exec ${command}`;
+
+function hangingRun(t, name, source, run = ["--run"]) {
   const cwd = mkdtempSync(join(tmpdir(), "checks-hang-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "hangs.test.mjs"), 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => new Promise(() => setInterval(() => {}, 1000)));');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  writeFileSync(join(cwd, `${name}.test.mjs`), source);
+  const env = { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "100", ROOT_TEST_FILE_TIMEOUT_STARTS_WITH: join(cwd, "ready") };
+  return { cwd, ...spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), ...run], { cwd, env, encoding: "utf8", timeout: STUCK }) };
+}
+
+test("a hung test is named in a run of listed files too (#19050)", (t) => {
+  const { status, stderr } = hangingRun(t, "stuck", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("stuck", () => { spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 604"))}]); });`, ["--files", "stuck.test.mjs"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /stuck\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
+  assert.match(stderr, /Still running: "stuck" \(1 finished\)/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 604\n/);
+  assert.match(stderr, /Failed files: stuck\.test\.mjs/);
+});
+
+test("Conventions stops a test that hangs well before its step runs out of time (#19050)", () => {
+  const { steps } = YAML.parse(readFileSync(".github/workflows/conventions.yml", "utf8")).jobs.conventions;
+  const step = steps.find(({ name }) => name?.startsWith("Repository conventions"));
+  const limit = Number(step.run.match(/^limit=(\d+)$/m)[1]);
+  assert.ok(limit * 2 <= step["timeout-minutes"] * 60, `${limit} s leaves time to say what hangs`);
+  assert.match(step.run, /ROOT_TEST_FILE_TIMEOUT_MS="\$\{limit\}000" node scripts\/ci\/select-root-tests\.mjs --files \\\n/);
+  const started = step.run.split("\n").filter((line) => /\b(?:node|python3)\b.*&\s*$/.test(line));
+  assert.equal(started.length, 2);
+  for (const line of started) assert.match(line, /^timeout -k 5 "\$limit" /, line);
+  assert.doesNotMatch(step.run, /node [^\n]*--test\b/, "node --test prints nothing about a file that hangs");
+});
+
+test("a test file that hangs is stopped and named", (t) => {
+  const { cwd, status, stderr } = hangingRun(t, "hangs", 'import { writeFileSync } from "node:fs"; import { test } from "node:test"; writeFileSync("pid", String(process.pid)); test("ends", () => {}); test("hangs", () => { writeFileSync("ready", ""); return new Promise(() => setInterval(() => {}, 1000)); });');
   assert.equal(status, 1);
   assert.match(stderr, /FAIL hangs\.test\.mjs .*signal=SIGKILL/);
-  assert.match(stderr, /hangs\.test\.mjs didn't finish within 1\.5 s, so it was stopped/);
+  assert.match(stderr, /hangs\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
   assert.match(stderr, /Still running: "hangs" \(1 finished\)/);
   assert.match(stderr, /\n  \d+ \S+ \S*node .*hangs\.test\.mjs\n    \d+ \S+ \S*node .*hangs\.test\.mjs\n/);
   assert.match(stderr, /Failed files: hangs\.test\.mjs/);
@@ -710,47 +745,31 @@ test("a test file that hangs is stopped and named", (t) => {
 });
 
 test("a test file that hangs while it loads says so and shows the command it waits for", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-load-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "loads.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sleep", ["61"]); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "loads", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 601"))}]); test("never starts", () => {});`);
   assert.equal(status, 1);
   assert.match(stderr, /No test had started, so the file itself hangs while it loads \(0 finished\)/);
-  assert.match(stderr, /\n      \d+ \S+ sleep 61\n/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 601\n/);
 });
 
 test("a test that blocks its whole process is still named, with the command it waits for", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-block-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "blocks.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sleep", ["62"]); }); test("never starts", () => {});');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "blocks", `import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("ends", () => {}); test("blocks", () => { spawnSync("sh", ["-c", ${JSON.stringify(untilExec("sleep 602"))}]); }); test("never starts", () => {});`);
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "blocks" \(1 finished\)/);
-  assert.match(stderr, /\n      \d+ \S+ sleep 62\n/);
+  assert.match(stderr, /\n      \d+ \S+ sleep 602\n/);
 });
 
 test("a hung test is named with its group when an earlier test with the same name has finished", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-same-name-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "same.test.mjs"), 'import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => new Promise(() => setInterval(() => {}, 1000))); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "1500" }, encoding: "utf8", timeout: 30_000 });
+  const { status, stderr } = hangingRun(t, "same", 'import { writeFileSync } from "node:fs"; import { describe, test } from "node:test"; describe("iPhone", () => { test("opens", () => {}); }); describe("Android", () => { test("opens", () => { writeFileSync("ready", ""); return new Promise(() => setInterval(() => {}, 1000)); }); });');
   assert.equal(status, 1);
   assert.match(stderr, /Still running: "Android > opens" \(1 finished\)/);
 });
 
 test("a file whose test ends but leaves a process holding its output fails, and that process is stopped", (t) => {
-  const cwd = mkdtempSync(join(tmpdir(), "checks-left-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), JSON.stringify({ scripts: { "test:root": 'node --test "*.test.mjs"' } }));
-  writeFileSync(join(cwd, "leaves.test.mjs"), 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 60 & echo $! >pid"], { stdio: "inherit" }); });');
-  const { status, stderr } = spawnSync(process.execPath, [resolve("scripts/ci/select-root-tests.mjs"), "--run"], { cwd, env: { PATH: process.env.PATH, ROOT_TEST_FILE_TIMEOUT_MS: "2500" }, encoding: "utf8", timeout: 30_000 });
+  const { cwd, status, stderr } = hangingRun(t, "leaves", 'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("leaves", () => { spawnSync("sh", ["-c", "sleep 603 & echo $! >pid; (while kill -0 $PPID; do sleep 0.02; done 2>/dev/null; : > ready) &"], { stdio: "inherit" }); });');
   const left = Number(readFileSync(join(cwd, "pid"), "utf8"));
   t.after(() => isAlive(left) && process.kill(left, "SIGKILL"));
   assert.equal(status, 1, stderr);
-  assert.match(stderr, /leaves\.test\.mjs didn't finish within 2\.5 s, so it was stopped/);
+  assert.match(stderr, /leaves\.test\.mjs didn't finish within 0\.1 s, so it was stopped/);
   assert.equal(isAlive(left), false, "a process whose launcher has exited is stopped too");
 });
 

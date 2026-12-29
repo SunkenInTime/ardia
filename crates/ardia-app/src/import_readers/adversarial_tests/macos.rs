@@ -209,6 +209,51 @@ fn build_deep_safari_bookmarks_plist(depth: usize) -> Vec<u8> {
 }
 
 #[test]
+fn dia_group_icons_survive_import_into_pinned_and_open_groups() {
+    use crate::import_readers::{dia_sidebar, sqlite::Snapshot};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(dia_sidebar::FILE_NAME);
+    sqlite_fixtures::create_db(
+        &path,
+        r#"CREATE TABLE nodes (id, kind, entity_id, parent_id, space_id, "order", deleted_at);
+           CREATE TABLE tab_groups (node_id, title, icon);
+           CREATE TABLE content_panes (id, node_id);
+           CREATE TABLE web_contents (id, content_pane_id, url, title);
+           INSERT INTO nodes VALUES (1, 'pinned_container', NULL, NULL, 'home', 1, NULL),
+                                    (2, 'window', NULL, NULL, 'home', 2, NULL);
+           INSERT INTO tab_groups VALUES (3, 'Family', '{"emoji":"👨‍👩‍👧‍👦"}'),
+                                         (4, 'England', '{"emoji":"🏴󠁧󠁢󠁥󠁮󠁧󠁿"}'),
+                                         (5, 'Pair', '{"emoji":"😀😀"}'),
+                                         (6, 'Oversized', printf('%5000s', '{"emoji":"🚀"}'));
+           INSERT INTO nodes SELECT node_id, 'group', NULL, CASE node_id WHEN 3 THEN 1 ELSE 2 END,
+                                    'home', node_id, NULL FROM tab_groups;
+           INSERT INTO nodes SELECT node_id + 10, 'tab', NULL, node_id, 'home', 1, NULL FROM tab_groups;
+           INSERT INTO nodes SELECT node_id + 20, 'content_pane', NULL, node_id + 10, 'home', 1, NULL FROM tab_groups;
+           INSERT INTO content_panes SELECT node_id, node_id + 20 FROM tab_groups;
+           INSERT INTO web_contents SELECT node_id, node_id, 'https://example.org/' || node_id, title FROM tab_groups;"#,
+    );
+    let sidebar = dia_sidebar::read(&Snapshot::copying(&path).unwrap(), "Default").unwrap();
+    let app = crate::import_run::tests::coordinator(|_| {});
+    let profile = app.store().snapshot().last_active_profile();
+    assert_eq!(app.import_space(&profile, &sidebar.spaces[0]), (4, 0));
+    let state = app.store().snapshot();
+    for (name, pinned, icon) in [
+        ("Family", true, Some("👨‍👩‍👧‍👦")),
+        ("England", false, Some("🏴󠁧󠁢󠁥󠁮󠁧󠁿")),
+        ("Pair", false, None),
+        ("Oversized", false, None),
+    ] {
+        let group = state.groups.values().find(|g| g.name == name).unwrap();
+        assert_eq!(
+            (group.pinned, group.icon.as_deref()),
+            (pinned, icon),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn adversarial_sqlite_and_plist_importers_cover_all_five_browsers_without_leaks() {
     use crate::import_readers::{chromium_history, dia_sidebar, safari, sqlite, sqlite::Snapshot};
 

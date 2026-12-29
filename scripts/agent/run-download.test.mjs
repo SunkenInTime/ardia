@@ -28,6 +28,12 @@ writeFileSync(
 echo "$*" >> "${ghLog}"
 case "$*" in
   "auth token") ;;
+  *"/artifacts?per_page=100 "*)
+    all=$*; id=\${all#*actions/runs/}; id=\${id%%/*}
+    [ -z "$FAKE_LIST_FAILS" ] || { echo "$FAKE_LIST_FAILS" >&2; exit 1; }
+    [ -z "$FAKE_LIST_HANGS" ] || exec sleep 30
+    [ -f "${scratch}/artifacts-$id" ] || { printf '{"message":"Not Found","status":"404"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    cat "${scratch}/artifacts-$id" ;;
   "run download 5150 "*) bash -c "$FAKE_DOWNLOAD" download "\${!#}" ;;
   "run download"*) ;;
   *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
@@ -142,13 +148,18 @@ function agentRun(...args) {
     env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0", ...extra }),
   });
   const calls = existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n") : [];
-  return { ...result, downloads: calls.filter((line) => line.startsWith("run download 5150 ")).map((line) => line.split(" ").at(-1)), dispatch: calls.find((line) => line.includes("dispatches")) };
+  return { ...result, asked: calls.filter((line) => line.includes("/artifacts?")), downloads: calls.filter((line) => line.startsWith("run download 5150 ")).map((line) => line.split(" ").at(-1)), dispatch: calls.find((line) => line.includes("dispatches")) };
 }
+
+const listing = (run, ...lines) => writeFileSync(join(scratch, `artifacts-${run}`), lines.map((line) => `${line}\n`).join(""));
+listing(11, "expired=false bins", "expired=false other");
+listing(22, "expired=false bins");
 
 test("--download sends every artifact to CI, and a run without it still suits a workflow that has no such input", notWindows, () => {
   const both = agentRun("--runner", "ubuntu", "--download", "11/bins", "--download", "22/bins", "--", "true");
   assert.equal(both.status, 0, both.stderr);
   assert.match(both.dispatch, /inputs\[downloads\]=11\/bins 22\/bins /);
+  assert.doesNotMatch(both.stderr, /couldn't check|isn't there/);
   const auto = agentRun("--download", "11/bins", "--", "echo", "RAN_HERE");
   assert.equal(auto.status, 0, auto.stderr);
   assert.doesNotMatch(auto.stdout, /RAN_HERE/);
@@ -156,6 +167,66 @@ test("--download sends every artifact to CI, and a run without it still suits a 
   const without = agentRun("--runner", "ubuntu", "--", "true");
   assert.equal(without.status, 0, without.stderr);
   assert.doesNotMatch(without.dispatch, /downloads/);
+  assert.deepEqual(without.asked, []);
+});
+
+const agentBranches = () => execFileSync("git", ["-C", join(scratch, "origin.git"), "for-each-ref", "--format=%(refname)", "refs/heads/agent-check"], { encoding: "utf8" });
+const stopped = (...args) => {
+  const before = agentBranches();
+  const result = agentRun(...args, "--", "true");
+  assert.equal(result.status, 66, result.stderr);
+  assert.match(result.stderr, /not sent to CI: an artifact it needs isn't there\. Nothing was pushed/);
+  assert.equal(result.dispatch, undefined);
+  assert.equal(agentBranches(), before);
+  return result;
+};
+
+test("a missing or expired artifact stops the run before it is pushed, and says what the run does have", notWindows, () => {
+  listing(31, "expired=false linux-ci-bins-x64", "expired=true old-bins", "expired=false twice", "expired=true twice");
+  const { stderr, asked } = stopped("--download", "31/linux-ci-bin-x64", "--download", "31/old-bins", "--download", "31/twice", "--download", "31/old-bins", "--download", "11/bins");
+  assert.match(stderr, /--download 31\/linux-ci-bin-x64: run 31 has none of that name: it expired, was never made, or that run is still going\. It has: linux-ci-bins-x64, twice\n/);
+  assert.equal(stderr.match(/--download 31\/old-bins: it has expired, so GitHub deleted it\. It has: linux-ci-bins-x64, twice\n/g).length, 1);
+  assert.doesNotMatch(stderr, /31\/twice|11\/bins/);
+  assert.deepEqual(asked.map((line) => line.match(/runs\/(\d+)\/artifacts/)[1]), ["31", "11"], "one question per run");
+  for (const line of asked) assert.match(line, /^api --paginate .* --jq \.artifacts\[\] \| "expired=\\\(\.expired\) \\\(\.name\)"$/);
+  assert.match(stopped("--download", "404/bins").stderr, /--download 404\/bins: this repository has no run 404\n/);
+});
+
+test("a name matches whole, and a long or hostile list of names stays readable", notWindows, () => {
+  listing(32, "expired=false bins-x64", "expired=false my bins", "expired=false a\u001b[31mb", ...Array.from({ length: 10 }, (_, at) => `expired=false n${at}`));
+  const { stderr } = stopped("--download", "32/bins", "--download", "32/n.");
+  assert.match(stderr, /--download 32\/bins: .*It has: bins-x64, my bins, a\[31mb, n0, n1, n2, n3, n4, n5, n6 and 3 more\n/);
+  assert.match(stderr, /--download 32\/n\.: run 32 has none of that name/);
+  assert.ok(!stderr.includes("\u001b"));
+  listing(33);
+  assert.match(stopped("--download", "33/bins").stderr, /--download 33\/bins: run 33 has none of that name: it expired, was never made, or that run is still going\n/);
+});
+
+test("a kept app the film scripts build again may be gone, as in the workflow", notWindows, () => {
+  const tolerated = [...download.run.matchAll(/"\$1" == \*\/([\w-]+-)\*/g)].map(([, prefix]) => prefix);
+  assert.deepEqual(tolerated, ["film-linux-app-", "film-macos-app-"]);
+  listing(34, "expired=true film-linux-app-x64-a");
+  const wanted = ["34/film-linux-app-x64-a", "404/film-macos-app-arm64-b"];
+  const { status, stderr, dispatch } = agentRun(...wanted.flatMap((one) => ["--download", one]), "--", "true");
+  assert.equal(status, 0, stderr);
+  assert.ok(dispatch.includes(`inputs[downloads]=${wanted.join(" ")} `));
+  assert.match(stderr, /34\/film-linux-app-x64-a is gone \(it has expired.*\); going on/);
+  assert.match(stderr, /404\/film-macos-app-arm64-b is gone \(this repository has no run 404\); going on/);
+});
+
+test("when GitHub can't say, the run goes on, and a spent limit isn't asked again", notWindows, () => {
+  const both = ["--download", "31/nope", "--download", "11/nope", "--", "true"];
+  for (const [extra, why, questions] of [
+    [{ FAKE_LIST_FAILS: "gh: Server Error (HTTP 502)" }, "gh: Server Error (HTTP 502)", 2],
+    [{ FAKE_LIST_FAILS: "gh: API rate limit exceeded for user ID 1. (HTTP 403)" }, "gh: API rate limit exceeded for user ID 1. (HTTP 403)", 1],
+    [{ FAKE_LIST_HANGS: "1", AC_RUN_LOOKUP_TIMEOUT: "1" }, "no answer in time", 2],
+  ]) {
+    const { status, stderr, dispatch, asked } = agentRun(extra, ...both);
+    assert.equal(status, 0, stderr);
+    assert.ok(dispatch.includes("inputs[downloads]=31/nope 11/nope "), dispatch);
+    assert.ok(stderr.includes(`couldn't check whether the artifacts of run 31 are there (${why}); going on`), stderr);
+    assert.equal(asked.length, questions, why);
+  }
 });
 
 test("--download refuses other places to run and anything but RUN_ID/NAME", notWindows, () => {

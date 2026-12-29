@@ -1710,6 +1710,34 @@ const fireMedia = (env, media, type) => {
   env.flushTimers();
 };
 
+test("pausing keeps volume and resume on the audible track alongside a silent track", () => {
+  for (const silentFirst of [false, true]) {
+    for (const startSilentFirst of [false, true]) {
+      const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
+      const audio = (volume) => Object.assign(new env.sandbox.HTMLMediaElement(), { tagName: "AUDIO", _connected: true, muted: false, volume, duration: 90 });
+      const a = audio(0.35);
+      const b = audio(0);
+      env.setPageMedia(silentFirst ? [b, a] : [a, b]);
+      for (const track of startSilentFirst ? [b, a] : [a, b]) {
+        track.play();
+        fireMedia(env, track, "playing");
+      }
+      const command = (action, seconds) => env.receive("media", JSON.stringify({ action, seconds }));
+      assert.equal(latestNowPlaying(env).volume, 0.35);
+      command("pause");
+      fireMedia(env, a, "pause");
+      assert.equal(latestNowPlaying(env).volume, 0.35);
+      assert.equal(latestNowPlaying(env).playbackState, "paused");
+      command("volume", 0.65);
+      command("play");
+      fireMedia(env, a, "playing");
+      assert.equal(a.paused, false);
+      assert.equal(a.volume, 0.65);
+      assert.equal(b.volume, 0);
+    }
+  }
+});
+
 const removeMedia = (env, media, event, remaining = []) => {
   media._paused = true;
   if (event === "emptied") Object.assign(media, { currentTime: 0, duration: NaN, readyState: 0 });
@@ -1832,7 +1860,7 @@ test("the top frame reports its theme right after its first paint and watches th
   );
   assert.ok(env.layoutReads() > 0);
   const head = env.observed.find((o) => o.target === env.document.head);
-  assert.equal(head.options.attributeFilter.includes("content"), false, "theme-color is not watched");
+  assert.ok(head.options.attributeFilter.includes("content"));
   assert.ok(env.observed.some((o) => o.target === env.document.body && o.options.attributes));
   assert.ok(env.listenerTypes(env.document).includes("selectionchange"));
 });
@@ -2204,6 +2232,38 @@ function styledPage(scriptPath, prepare) {
 }
 
 for (const platform of ["Mac", "Linux"]) {
+  test(`${platform}: late theme-color mutations coalesce and sample the page, ignoring unrelated metadata`, () => {
+    const { env, element, changed, settle, head } = styledPage(scriptOf(platform));
+    const meta = element("meta");
+    const attribute = (attributeName, oldValue) => changed(head, { type: "attributes", target: meta, attributeName, oldValue });
+    meta.setAttribute("name", "description");
+    attribute("content", "old");
+    assert.deepEqual(env.pendingDelays(), []);
+    let shade = 0;
+    const sample = (notify) => {
+      const reads = env.layoutReads();
+      env.setPageColor(`rgb(${++shade}, 2, 3)`);
+      notify();
+      assert.equal(settle(), `#0${shade}0203`);
+      assert.equal(env.layoutReads(), reads + 4);
+    };
+    meta.setAttribute("name", "THEME-COLOR");
+    sample(() => changed(head, { addedNodes: [meta] }));
+    sample(() => {
+      for (let i = 0; i < 20; i++) {
+        meta.setAttribute("content", `rgb(100, 100, ${i})`);
+        attribute("content", String(i));
+      }
+    });
+    meta.setAttribute("media", "screen");
+    sample(() => attribute("media", "print"));
+    meta.setAttribute("name", "description");
+    sample(() => attribute("name", "THEME-COLOR"));
+    meta.setAttribute("name", "theme-color");
+    sample(() => attribute("name", "description"));
+    sample(() => changed(head, { removedNodes: [meta] }));
+  });
+
   test(`${platform}: a stylesheet added, edited or removed after the page settled gives the toolbar its new color, as Stylus does`, () => {
     const { env, element, changed, settle, root, head } = styledPage(scriptOf(platform));
     const text = (style) => ({ nodeType: 3, parentNode: style });
@@ -2492,6 +2552,107 @@ test("a sticky header that changes colour as the page scrolls is followed once i
   page.env.runFrames();
   page.env.flushTimers();
   assert.deepEqual(page.themes().at(-1), { color: "#FFFFFF", source: "background" }, "a previously sampled header that slides above the viewport resamples");
+});
+
+test("a late hero load or video readiness refreshes a stable picture once after paint", () => {
+  for (const [tag, type] of [["img", "load"], ["video", "loadeddata"]]) {
+    for (const trusted of [false, true]) {
+      for (const inBand of [false, true]) {
+        const page = bandPage();
+        const { env } = page;
+        const hero = page.band({ tag });
+        hero.currentSrc = "https://example.test/hero";
+        env.paintFirstFrame();
+        page.settle();
+        assert.equal(page.themes().at(-1).picture, true);
+        const target = inBand ? hero : page.band({ tag, top: 500 });
+        const sent = page.themes().length;
+        for (let i = 0; i < 2; i++) {
+          env.dispatchAlong([env.sandbox, env.document, target], new env.sandbox.Event(type, { target, isTrusted: trusted }));
+        }
+        env.runFrames();
+        assert.equal(page.themes().length, sent);
+        page.settle();
+        assert.equal(page.themes().length, sent + Number(trusted && inBand), tag);
+        assert.equal(page.themes().at(-1).picture, true);
+        page.resample();
+        page.settle();
+        assert.equal(page.themes().length, sent + Number(trusted && inBand));
+        assert.equal(env.frames.length, 0);
+        assert.deepEqual(env.pendingDelays(), []);
+      }
+    }
+  }
+});
+
+test("rapid hero readiness events share a time limit and the final frame still refreshes", () => {
+  const { env, settle } = scrollingPage();
+  const hero = new env.sandbox.HTMLElement({ localName: "img" });
+  hero.getBoundingClientRect = () => ({ left: 0, right: 1280, top: 0, bottom: 400, width: 1280, height: 400 });
+  env.document.elementsFromPoint = () => [hero, env.document.body, env.document.documentElement];
+  env.sandbox.dispatchEvent(new env.sandbox.Event("resize"));
+  settle(500);
+  const captures = () => env.messages.filter((m) => m.kind === "theme" && m.data.picture).length;
+  assert.equal(captures(), 1);
+  const load = () => {
+    env.dispatchAlong([env.sandbox, env.document, hero], new env.sandbox.Event("load", { target: hero }));
+    settle(0);
+  };
+  load();
+  assert.equal(captures(), 2);
+  for (let i = 0; i < 3; i++) {
+    for (let ms = 1; ms < 250; ms++) {
+      settle(1);
+      hero.currentSrc = `https://example.test/hero-${ms}`;
+      load();
+      assert.equal(captures(), 2 + i);
+    }
+    settle(1);
+    assert.equal(captures(), 3 + i);
+  }
+  settle(2000);
+  assert.equal(captures(), 5);
+});
+
+test("the first presented video frame replaces the poster even if loadeddata preceded sampling", () => {
+  for (const loadedEarly of [false, true]) {
+    const page = bandPage();
+    const { env } = page;
+    const video = page.band({ tag: "video" });
+    const frames = [];
+    video.currentSrc = "https://example.test/hero";
+    video.requestVideoFrameCallback = (fn) => frames.push(fn);
+    const fire = (type) => env.dispatchAlong([env.sandbox, env.document, video], new env.sandbox.Event(type, { target: video }));
+    if (loadedEarly) fire("loadeddata");
+    env.paintFirstFrame();
+    page.settle();
+    if (!loadedEarly) fire("loadeddata");
+    env.runFrames();
+    page.settle();
+    fire("playing");
+    assert.equal(frames.length, 1);
+    const sent = page.themes().length;
+    frames.shift()();
+    env.flushTimers();
+    env.runFrames();
+    page.settle();
+    assert.equal(page.themes().length, sent + 1);
+    assert.equal(page.themes().at(-1).picture, true);
+    fire("playing");
+    assert.equal(frames.length, 0);
+    assert.equal(env.frames.length, 0);
+  }
+});
+
+test("Linux acknowledges a native theme refresh even when the visible band stayed the same", () => {
+  const { env, settle } = styledPage(linuxScriptPath);
+  const count = () => env.messages.filter((message) => message.kind === "theme").length;
+  const before = count();
+  env.receive("resampleTheme", "{}");
+  env.receive("resampleTheme", "{}");
+  assert.equal(settle(), "#FFFFFF");
+  assert.equal(count(), before + 1);
+  assert.deepEqual(env.pendingDelays(), []);
 });
 
 test("a picture or gradient at the top shows the page background and asks for its pixels, and a coloured band under an image keeps its colour", () => {

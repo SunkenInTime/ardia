@@ -170,6 +170,7 @@ pub struct FloatingCard {
     pub backdrop_id: &'static str,
     pub window: [f32; 2],
     pub rect: Rect,
+    pub surface: Rect,
     pub radius: f32,
     pub keep_active: bool,
     pub painted: Option<PanelFallback>,
@@ -186,6 +187,7 @@ pub fn floating_card(
         backdrop_id,
         window,
         rect,
+        surface,
         radius,
         keep_active,
         painted,
@@ -193,24 +195,35 @@ pub fn floating_card(
     } = card;
     let elevation = elevation.clamp(0.0, 1.0);
     let radius = radius * elevation;
+    let over_surface = || {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(surface.x - rect.x))
+            .right(px(rect.right() - surface.right()))
+    };
     shell
         .place_at(rect)
-        .rounded(px(radius))
         .occlude()
-        .child(crate::content::web_slot::page_hole(radius))
-        .shadow(raised_shadow(look, elevation))
-        .shadow_outside_only()
         .child(
-            div().absolute().inset_0().opacity(elevation).child(
-                SidebarBackdrop::new(backdrop_id, look, window, rect, radius)
-                    .circular_corners()
-                    .sidebar_tint(look.glass)
-                    .keep_active(keep_active)
-                    .painted(painted),
-            ),
+            over_surface()
+                .rounded(px(radius))
+                .child(crate::content::web_slot::page_hole(radius))
+                .shadow(raised_shadow(look, elevation))
+                .shadow_outside_only()
+                .child(
+                    div().absolute().inset_0().opacity(elevation).child(
+                        SidebarBackdrop::new(backdrop_id, look, window, surface, radius)
+                            .circular_corners()
+                            .sidebar_tint(look.glass)
+                            .keep_active(keep_active)
+                            .painted(painted),
+                    ),
+                ),
         )
         .child(body)
-        .child(raised_rim(look, radius, elevation))
+        .child(over_surface().child(raised_rim(look, radius, elevation)))
 }
 
 pub const UNMEASURED_HEIGHT: f32 = 120.0;

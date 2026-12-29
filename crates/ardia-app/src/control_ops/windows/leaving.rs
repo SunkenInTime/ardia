@@ -13,7 +13,9 @@ use crate::close_warnings::{Warning, without_warnings};
 use crate::control_ops::kit::refused;
 use crate::control_ops::table::Done;
 use crate::control_ops::targets::{Serving, timer};
-use crate::coordinator::leaving::{Answer, ask_page, document_of, end_silent_pages};
+use crate::coordinator::leaving::{
+    Answer, Decision, ask_page, document_of, end_silent_pages, needs_question,
+};
 use crate::coordinator::{AppCoordinator, LeaveState};
 use crate::ipc::ControlError;
 
@@ -254,16 +256,16 @@ async fn asked_to_leave(
         said_yes,
     };
     let answer = ask_page(me, &engine, &tab, page, left).await;
-    let stays = matches!(answer, Answer::Stays);
+    let stays = matches!(answer, Answer::Replied(Decision::Stays));
     let Some(c) = me.upgrade() else {
         return true;
     };
     match answer {
-        Answer::Leaves => leaving.agreed.push(Asked {
+        Answer::Replied(Decision::Leaves) => leaving.agreed.push(Asked {
             said_yes: true,
             ..asked
         }),
-        Answer::Stays => {}
+        Answer::Replied(Decision::Stays | Decision::Gone) => {}
         Answer::Silent(silent) => {
             leaving.silent.push(asked);
             c.keep_open_questions(vec![silent]);
@@ -344,12 +346,7 @@ fn next_step(c: &AppCoordinator, window: &WindowId, leaving: &mut Leaving) -> Ne
             .filter_map(|tab| bridge.tabs.by_left(&tab).map(|page| (tab.clone(), *page)))
             .collect()
     };
-    let asks = |page: EngineTabId| {
-        !holds(&leaving.agreed, page)
-            && engine
-                .tab_info(page)
-                .is_ok_and(|info| info.asks_before_leaving)
-    };
+    let asks = |page: EngineTabId| !holds(&leaving.agreed, page) && needs_question(&engine, page);
     let (silent, asking): (Vec<_>, Vec<_>) = pages
         .into_iter()
         .filter(|(_, page)| asks(*page))

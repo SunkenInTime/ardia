@@ -6,7 +6,7 @@ use ardia_state::tabs::Tab;
 use ardia_state::windows::BrowserWindow;
 use ardia_state::{BrowserState, ProfileId, TabId};
 use gpui::{
-    AnyElement, App, Bounds, Context, Element, Entity, EntityId, FocusHandle, GlobalElementId,
+    AnyElement, App, Bounds, Context, Element, Entity, EntityId, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render, StyleRefinement,
     Styled, Window, div, prelude::*,
 };
@@ -43,7 +43,7 @@ pub(crate) struct DragSource {
     ui: ChromeUi,
     profile: Option<ProfileId>,
     rename_input: Entity<TextInput>,
-    toast_focus: Option<[FocusHandle; 2]>,
+    toast_focus: Option<crate::popovers::toast::ToastFocus>,
 }
 
 type PageDetailsVerdict = (Weak<BrowserState>, Weak<BrowserState>, bool);

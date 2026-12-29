@@ -403,9 +403,9 @@ Widevine video as a new user gets it. Under Xvfb with a scratch data folder it:
    `_platform_specific/linux_x64/libwidevinecdm.so`;
 2. quits and launches Ardia again on the same data folder, because Chromium loads a CDM that arrived while it ran
    only after a restart;
-3. opens [`widevine-check.html`](widevine-check.html) from a loopback server. The page plays Shaka's Widevine stream
-   "Angel One" (`cwip-shaka-proxy` licence) muted, with Shaka pinned by version and SRI hash. It titles itself
-   `drm: pass ...` once a licence arrived and `currentTime` advanced 5 s, or `drm: fail ...` with Shaka's error
+3. waits for the first frame, then opens [`widevine-check.html`](widevine-check.html) from a loopback server. The
+   page plays Shaka's Widevine stream "Angel One" (`cwip-shaka-proxy` licence) muted, with Shaka pinned by version and SRI hash. It
+   titles itself `drm: pass ...` once a licence arrived and `currentTime` advanced 5 s, or `drm: fail ...` with Shaka's error
    (6001: no Widevine; 6002: the CDM didn't load);
 4. quits and requires exit code 0.
 

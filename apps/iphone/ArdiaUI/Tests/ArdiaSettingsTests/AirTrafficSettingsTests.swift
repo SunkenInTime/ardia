@@ -100,7 +100,7 @@ struct AirTrafficSettingsTests {
     #expect(AirTrafficCopy.targetTitle(.space(id: "work"), spaces: spaces) == "Work")
     #expect(AirTrafficCopy.targetTitle(.space(id: "gone"), spaces: spaces) == "Missing Space")
     #expect(AirTrafficCopy.targetTitle(.incognito, spaces: spaces) == "Incognito")
-    #expect(AirTrafficCopy.targetSymbol(.incognito) == "eyes")
+    #expect(AirTrafficCopy.targetSymbol(.incognito) == ArdiaSymbol.eyes)
     #expect(AirTrafficCopy.countLine(3) == "3 of 100 rules")
   }
 

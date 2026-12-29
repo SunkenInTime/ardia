@@ -189,6 +189,9 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<Prepared> {
             config.data_dir.display()
         ),
     };
+    if crate::earlier_config::is_first_start(config, &instance) {
+        crate::earlier_config::bring_over_for_start(config);
+    }
     let env = |name: &str| std::env::var(name).ok();
     let adopts = crate::adopt::adopts(
         config.scratch,

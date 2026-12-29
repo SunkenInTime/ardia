@@ -22,7 +22,11 @@ pub fn clean_link_title(title: &str, url: &str) -> Option<String> {
         let same = shown.trim_end_matches('/') == one_line.trim_end_matches('/');
         same.then(|| clean.trim().split_once(start))?
     });
-    Some(label.map_or_else(|| clean_url(&one_line), |(_, label)| label.to_owned()))
+    Some(match label {
+        Some((_, label)) => label.to_owned(),
+        None if one_line.contains(char::is_whitespace) => one_line,
+        None => clean_url(&one_line),
+    })
 }
 
 #[must_use]
@@ -100,7 +104,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_title_that_is_the_address_without_its_scheme_loses_its_trackers() {
+    fn only_a_title_that_is_an_address_loses_its_trackers() {
         for (title, url, label) in [
             (
                 "menu.example/?utm_source=mail",
@@ -131,6 +135,21 @@ mod tests {
                 "other.example",
                 "https://menu.example/?utm_source=mail",
                 "other.example",
+            ),
+            (
+                "https://news.example/?utm_source=mail - Breaking news",
+                "https://news.example/a",
+                "https://news.example/?utm_source=mail - Breaking news",
+            ),
+            (
+                "https://news.example/?utm_source=mail\nBreaking news",
+                "https://news.example/a",
+                "https://news.example/?utm_source=mail Breaking news",
+            ),
+            (
+                "https://news.example/?id=1&utm_source=mail",
+                "https://menu.example/",
+                "https://news.example/?id=1",
             ),
         ] {
             assert_eq!(

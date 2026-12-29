@@ -183,6 +183,12 @@ pub fn markdown_link(title: String, url: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn clean_link_title(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::clean_link_title(&title, &url).unwrap_or_default()
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_title(title: String) -> String {
     safety::clean_title(&title)
 }

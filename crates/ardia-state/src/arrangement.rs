@@ -111,6 +111,7 @@ impl Arrangement {
                 .filter(|(_, profile)| profile == target),
             Action::AddToGroup { group: id, .. }
             | Action::DropIntoGroup { group: id, .. }
+            | Action::MoveIntoFolder { group: id, .. }
             | Action::Ungroup { group: id }
             | Action::MoveGroup { group: id, .. } => group(id),
             _ => None,

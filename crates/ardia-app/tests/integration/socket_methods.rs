@@ -2587,27 +2587,27 @@ fn queued_and_staying(r: &Running, method: &'static str, params: Value) -> Stayi
     let (go, on_go) = std::sync::mpsc::channel::<()>();
     let staying = staying(r.path.clone(), move |client| {
         let _ = client.call("profile", json!({}));
-        let _ = connected.send(());
-        let _ = on_go.recv_timeout(Duration::from_secs(20));
+        let _ = connected.send(client.id + 1);
+        on_go
+            .recv_timeout(Duration::from_secs(20))
+            .expect("start request");
         client.call(method, params)
     });
     let deadline = Instant::now() + Duration::from_secs(10);
-    while on_connect.try_recv().is_err() {
+    let id = loop {
+        if let Ok(id) = on_connect.try_recv() {
+            break id;
+        }
         assert!(Instant::now() < deadline, "the client never connected");
         pump(&r.app);
         std::thread::sleep(Duration::from_millis(2));
-    }
+    };
     pump(&r.app);
-    let before = r.app.queued_jobs();
+    let queued = ardia_app::control_scope::watch_queued_request(id);
     go.send(()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while r.app.queued_jobs() <= before {
-        assert!(
-            Instant::now() < deadline,
-            "the request never reached the queue"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    queued
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the request never reached the queue");
     staying
 }
 
@@ -2846,6 +2846,30 @@ fn a_reconnect_while_a_window_is_closing_defers_its_closes_until_devtools_leaves
         None,
         "the first window still finishes closing"
     );
+}
+
+#[test]
+fn only_the_watched_request_in_this_scope_signals_that_it_is_queued() {
+    let r = running();
+    let queued = ardia_app::control_scope::watch_queued_request(2);
+    r.app.post(|_| {});
+    assert_eq!(queued.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    {
+        let other = running();
+        other.talk(|client| {
+            for _ in 0..2 {
+                assert!(client.call("windows", json!({})).get("result").is_some());
+            }
+        });
+    }
+    r.talk(move |client| {
+        assert!(client.call("windows", json!({})).get("result").is_some());
+        assert_eq!(queued.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert!(client.call("windows", json!({})).get("result").is_some());
+        queued
+            .try_recv()
+            .expect("request 2 was queued before its reply");
+    });
 }
 
 #[test]

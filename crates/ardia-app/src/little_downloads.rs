@@ -277,7 +277,9 @@ impl AppCoordinator {
                     last_closes_window: true,
                 });
             }
-            if let Place::Decided(download) = place {
+            if let Place::Decided(download) = place
+                && ardia_ui::popovers::downloads::awaits_keep(&download)
+            {
                 self.open_downloads_panel_for(None, &download);
             }
         });
@@ -492,6 +494,28 @@ mod tests {
         let s = scene();
         s.download("d1", "/tmp/file.pdf", "downloading", now());
         s.became_download();
+        assert!(!s.little_is_open());
+        assert_eq!(s.popover(), None, "the main window doesn't show it later");
+    }
+
+    #[test]
+    fn a_little_ardia_download_that_needs_keep_opens_the_panel_in_the_main_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        s.became_download();
+        s.engine.emit(EngineEvent::Download(DownloadEvent::Changed {
+            profile: None,
+            item: Box::new(DownloadItem {
+                id: "d1".into(),
+                url: LINK.into(),
+                path: "/tmp/file.dmg".into(),
+                state: "downloading".into(),
+                start_time: now(),
+                dangerous: true,
+                ..DownloadItem::default()
+            }),
+        }));
+        s.app.pump();
         assert!(!s.little_is_open());
         assert_eq!(s.popover(), Some(Popover::Downloads));
     }

@@ -23,9 +23,13 @@ private func encode(_ value: Any) -> String {
   return text
 }
 
+private func explain(_ error: Error) -> String {
+  let told = error as? LocalizedError
+  return told?.failureReason ?? told?.errorDescription ?? error.localizedDescription
+}
+
 private func failure(_ error: Error) -> String {
-  let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-  return encode(["error": message])
+  encode(["error": explain(error)])
 }
 
 private func decode(_ text: UnsafePointer<CChar>?) -> [String: Any] {
@@ -111,6 +115,8 @@ private func run(_ op: String, _ input: [String: Any]) async -> String {
     case .supported: return encode("supported")
     default: return encode("unsupported")
     }
+  case "ready":
+    return encode(await TranslationSessions.ready(source: source, target: target))
   case "supportedLanguages":
     return encode(await LanguageAvailability().supportedLanguages.map { $0.minimalIdentifier })
   case "prepare":
@@ -123,7 +129,12 @@ private func run(_ op: String, _ input: [String: Any]) async -> String {
   case "translateBlocks":
     let blocks = (input["blocks"] as? [[String]]) ?? []
     let answers = await TranslationSessions.translateBlocks(source: source, target: target, owner: owner, blocks)
-    return encode(answers.map { $0.map { $0 as Any } ?? NSNull() })
+    var reply: [String: Any] = ["blocks": answers.blocks.map { $0.map { $0 as Any } ?? NSNull() }]
+    if let problem = answers.problem {
+      reply["problem"] = explain(problem)
+      reply["notInstalled"] = TranslationError.notInstalled ~= problem
+    }
+    return encode(reply)
   case "open":
     TranslationSessions.open(owner: owner)
     return encode(true)

@@ -1053,6 +1053,95 @@ test("a fixture load during the first title check wakes the next check without a
   assert.match(verdict.detail, /ms to fixture, .* ms for requests/);
 });
 
+function retryPages(t) {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (done, ms) => { now += ms; done(); });
+  const out = mkdtempSync(join(tmpdir(), "features-out-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  return (steps) => {
+    const deadline = now + 60_000;
+    let attempts = 0;
+    const open = async () => {
+      const step = steps[attempts++];
+      const session = new EventEmitter();
+      session.send = async () => ({ data: "" });
+      session.eval = async () => {
+        if (step === "blocked") {
+          session.emit("Network.loadingFailed", { errorText: "net::ERR_BLOCKED_BY_CLIENT" });
+          return ["loaded", "failed"];
+        }
+        return [step === "broken" ? "failed" : "loaded", "loaded"];
+      };
+      return {
+        session,
+        async navigate() {
+          if (attempts >= steps.length) now = deadline - 100;
+          if (step === "throw") throw new Error("lost connection");
+        },
+        async evaluate() {
+          if (step === "unloaded") {
+            now = Math.min(deadline, now + 15_000);
+            return false;
+          }
+          return typeof step === "string" ? FIXTURE_TITLE : step;
+        },
+        async close() {},
+      };
+    };
+    return { open, out, deadline, attempts: () => attempts };
+  };
+}
+
+test("ad blocking keeps the latest answer across unanswered retries until a real block wins", async (t) => {
+  const pages = retryPages(t);
+  const gaps = knownGaps("linux", { extra: ["adblock.blocks"] });
+  const outcomes = ["loaded", "broken", "unloaded", "throw", "blocked"];
+  for (const first of outcomes) for (const second of outcomes) for (const third of outcomes) {
+    const steps = [first, second, third];
+    const options = pages(steps);
+    const result = await checkBlocking({
+      ...options, cdpPort: 1, fixture: { url: "fixture" }, load: async () => ({ uboReady: async () => "ready" }),
+    });
+    const label = steps.join(" → ");
+    const passed = steps.includes("blocked");
+    assert.equal(options.attempts(), passed ? steps.indexOf("blocked") + 1 : steps.length, label);
+    assert.equal(result.ok, passed, label);
+    if (passed) continue;
+    const answer = steps.findLast((step) => step === "loaded" || step === "broken");
+    const [row] = classify([{ ...result, id: "adblock.blocks", status: "FAIL" }], gaps);
+    assert.equal(row.status, answer === "loaded" ? "XFAIL" : "FAIL", label);
+    assert.equal(result.symptom, answer === "loaded" ? "not-blocked" : null, label);
+    assert.equal(result.screenshot, answer && join(options.out, "features-adblock.blocks.png"), label);
+    if (answer) assert.match(result.detail, answer === "loaded" ? /first-party loaded, ad loaded/ : /first-party failed, ad loaded/, label);
+    const error = { unloaded: "the fixture page never loaded (false)", throw: "lost connection" }[third];
+    if (!error) assert.doesNotMatch(result.detail, /last retry/, label);
+    else if (answer) assert.ok(result.detail.endsWith(`; last retry: ${error}`), label);
+    else assert.equal(result.detail, error, label);
+  }
+});
+
+for (const [host, check] of [["settings", checkSettingsPage], ["extensions", checkExtensionsPage]]) {
+  test(`${host} keeps a loading page across a lost retry but accepts a later error page`, async (t) => {
+    const pages = retryPages(t);
+    const loading = { url: `chrome://${host}/`, readyState: "interactive" };
+    for (const last of [undefined, null, "throw", { ...loading, errorPage: true }]) {
+      const options = pages([loading, last]);
+      const result = await check({ ...options, cdpPort: 1, attemptMs: 200 });
+      assert.equal(options.attempts(), 2);
+      assert.equal(result.ok, false);
+      assert.equal(result.screenshot, join(options.out, `features-${host}.page.png`));
+      assert.equal(result.final, Boolean(last?.errorPage));
+      if (last?.errorPage) assert.doesNotMatch(result.detail, /last retry/);
+      else {
+        assert.match(result.detail, /readyState interactive/);
+        const reason = last === "throw" ? "lost connection" : `chrome://${host} never answered DevTools`;
+        assert.ok(result.detail.endsWith(`; last retry: ${reason}`), result.detail);
+      }
+    }
+  });
+}
+
 test("uBlock startup releases the WebUI probes before the long readiness wait and preserves the extension clock", async (t) => {
   const events = [];
   const timers = [];

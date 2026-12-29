@@ -1026,7 +1026,7 @@ impl Tx<'_> {
             .collect();
         let demoted: Vec<TabId> = leaving
             .iter()
-            .filter(|t| dropped_copies::outlives_its_pin(&w, t))
+            .filter(|t| dropped_copies::stays_open(&w, t, spec))
             .map(|t| t.id.clone())
             .collect();
         let gone: Vec<TabId> = leaving

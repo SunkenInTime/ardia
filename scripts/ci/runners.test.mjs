@@ -16,7 +16,7 @@ const GITHUB_MAC_JOBS = {
   "ios-release.yml": ["upload"],
   "mac-keyboard.yml": ["test"],
   "macos-scripts.yml": ["test"],
-  "release.yml": ["macos-tests", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-sign-package", "intel-appcast-deltas"],
+  "release.yml": ["macos-tests", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke", "intel-sign-package", "intel-appcast-deltas"],
 };
 const BLACKSMITH_ALLOWED = {
   "agent-check.yml": { run: ["blacksmith-8vcpu-ubuntu-2404", "blacksmith-8vcpu-windows-2025", "blacksmith-6vcpu-macos-27"] },
@@ -33,6 +33,7 @@ const BLACKSMITH_ALLOWED = {
     "linux-update-helper": "blacksmith-4vcpu-ubuntu-2404",
   },
   "android-release.yml": { release: "blacksmith-16vcpu-ubuntu-2404" },
+  "engine-android.yml": { chromium: "blacksmith-32vcpu-ubuntu-2404" },
   "engine-ci.yml": {
     "pr-tree": "blacksmith-32vcpu-ubuntu-2404",
     "pr-mac": "blacksmith-12vcpu-macos-27",
@@ -217,6 +218,53 @@ test("Mac release signing and packaging stay on free GitHub macOS runners", () =
   for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas"]) assert.deepEqual(runnerLabels(jobs[id]), ["macos-26"]);
 });
 
+test("SignPath builds and signs exclusively on GitHub-hosted Windows runners", () => {
+  const doc = YAML.parse(readFileSync(join(WORKFLOWS, "windows-signpath.yml"), "utf8"));
+  assert.deepEqual(Object.keys(doc.on), ["workflow_dispatch"]);
+  assert.equal(doc.on.workflow_dispatch.inputs.signing_policy.default, "test-signing");
+  assert.equal(doc.on.workflow_dispatch.inputs.cpu.default, "x64");
+  for (const [id, job] of jobsOf(doc)) {
+    assert.deepEqual(runnerLabels(job).sort(), ["windows-11-arm", "windows-latest"], id);
+    for (const step of job.steps) {
+      if (step.uses && !step.uses.startsWith("./")) assert.match(step.uses, /@[a-f0-9]{40}$/);
+      if (step.uses?.startsWith("actions/checkout@")) assert.equal(step.with["persist-credentials"], false);
+    }
+  }
+  const { steps } = doc.jobs.sign;
+  const requests = steps.filter((step) => step.uses?.startsWith("signpath/github-action-submit-signing-request@"));
+  assert.deepEqual(requests.map((step) => step.with["artifact-configuration-slug"]), ["windows-binaries", "windows-installer"]);
+  assert.equal(JSON.stringify(doc).match(/SIGNPATH_API_TOKEN/g)?.length, 2);
+  for (const request of requests) {
+    assert.equal(request.with["api-token"], "${{ secrets.SIGNPATH_API_TOKEN }}");
+    assert.equal(request.with["signing-policy-slug"], "${{ inputs.signing_policy }}");
+    assert.equal(request.with["wait-for-completion"], true);
+    const upload = steps[steps.indexOf(request) - 1];
+    assert.match(upload.uses, /^actions\/upload-artifact@/);
+    assert.equal(request.with["github-artifact-id"], "${{ steps." + upload.id + ".outputs.artifact-id }}");
+    assert.match(steps[steps.indexOf(request) + 1].run, /verify-authenticode\.ps1 .* -ExpectedSubject \$env:RELEASE_SUBJECT -ExpectedThumbprint \$env:RELEASE_THUMBPRINT/);
+  }
+});
+
+test("SignPath preserves symbols matched to the signed app and update verifier", () => {
+  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "windows-signpath.yml"), "utf8"));
+  const { steps } = jobs.sign;
+  const pack = steps.findIndex((step) => step.run?.includes("app-symbols.mjs pack"));
+  assert.ok(pack > steps.findIndex((step) => step.id === "sign-binaries"));
+  assert.match(steps[pack].run, /ArdiaApp\.dll.*ardia_app_host\.pdb.*ardia-update-verify\.exe.*ardia_update_verify\.pdb/);
+  const upload = steps.find((step) => step.with?.name === "windows-signpath-symbols-${{ matrix.cpu }}");
+  assert.ok(steps.indexOf(upload) > pack);
+  assert.match(upload.uses, /^actions\/upload-artifact@/);
+  assert.equal(upload.with["if-no-files-found"], "error");
+  assert.equal(upload.with.path, "${{ runner.temp }}/${{ env.SYMBOLS }}");
+  assert.ok(steps[pack].run.includes('"$env:RUNNER_TEMP/$env:SYMBOLS"'));
+});
+
+test("Windows PR checks run the Authenticode tests", () => {
+  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "windows.yml"), "utf8"));
+  const prep = jobs["gpui-x64"].steps.find((step) => step.id === "prep");
+  assert.match(prep.run, /"scripts\/windows\/verify-authenticode\.test\.ps1"/);
+});
+
 test("a release job that reads a secret runs only on GitHub's runners", () => {
   const readers = [];
   for (const name of ["release.yml", "linux.yml", "windows.yml"]) {
@@ -226,7 +274,7 @@ test("a release job that reads a secret runs only on GitHub's runners", () => {
       for (const label of runnerLabels(job)) assert.ok(GITHUB_FREE.has(label), `${name} job ${id} reads a secret, so it can't run on ${label}`);
     }
   }
-  for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas", "gpui-smoke", "gpui-update-smoke", "linux-sign", "linux-rpm-sign", "linux-arm64-sign", "windows-sign", "publish", "aur"]) {
+  for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas", "gpui-smoke", "gpui-smoke-rn", "gpui-update-smoke", "linux-sign", "linux-rpm-sign", "linux-arm64-sign", "windows-sign", "publish", "aur"]) {
     assert.ok(readers.includes(id), `${id} reads a secret`);
   }
 });

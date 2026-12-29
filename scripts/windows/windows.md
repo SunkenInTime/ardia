@@ -20,7 +20,8 @@ Logic is written once. Only code that calls the OS is written per platform.
 ## Status (#5416)
 
 Windows ships the GPUI app: `make-installer.ps1` and `smoke-gpui.ps1` refuse a folder without `ArdiaApp.dll`, so no
-installed build opens the WebUI shell on its own. The WebUI shell this document describes (Chromium's
+installed build opens the WebUI shell, not even when an old shortcut or registration still passes `--ardia-shell=webui`
+(#18837): the engine chooses that shell only where `ArdiaApp.dll` is missing. The WebUI shell this document describes (Chromium's
 `chrome.exe` as `Ardia.exe`, serving the shared desktop UI from `apps/desktop` at `chrome://ardia/`) was removed with
 its packaging, installer, `windows-alpha` feed and `windows.yml`; the last tree that had them is `da91d83d26`. The
 Windows engine still builds (x64 on CI's engine workflows, ARM64 on `mini`, `spec/engine/build-windows.md`) from
@@ -44,6 +45,30 @@ key and the move is not counted as done. A new name that exists but can't be ope
 old one, and a scratch folder never opens a real instance's file. Turning sync off removes both names. A device name
 shaped like a new name (`x` or `h` followed only by hex digits) is not looked up under the old name, so it can't be
 mistaken for another device's file.
+
+## Data from the web-based versions (0.2.49 to 0.2.50-nightly.1)
+
+Those versions kept everything in `%LOCALAPPDATA%\Ardia WebUI`. The first normal start of the GPUI app takes it over (#18882):
+
+- **Browser profile**: before Chromium starts, `main.cc` `BringBackWebUIProfile` asks `ArdiaApp.dll`
+  (`webui_return.rs`) to copy `Chromium` to `%LOCALAPPDATA%\Ardia\User Data` with `ardia-shell-migration`. The
+  web version's `Ardia default` becomes `Default`. What `User Data` already held is kept in `webui-return-kept`, and
+  `webui-return.json` is written last. The next start finishes a stopped copy from its own
+  staged files, without reading the web version's folder again. If that fails, everything is put back as it was before
+  the copy, so Ardia opens with all of the profiles or none of them (#19035). Should that fail too, the next start goes on.
+  `main.cc` only asks while `Ardia WebUI\Chromium\Local State` exists, so a stopped copy isn't finished if that whole
+  folder is deleted in between (#19084).
+- **Documents**: tabs, bookmarks, settings, the sync key and connected accounts follow through the import Linux uses
+  (`webui_import.rs`, `scripts/linux/linux-port.md`), once the profile is there. The marker is
+  `windows-webui-imported.json`, and what was in the way goes to `Backups\before-windows-webui-import-<ms>`.
+- Nothing in `Ardia WebUI` is changed, so an older version still finds its data. While the profile is copied, Ardia holds
+  that folder's `lockfile`, so the older version can't start in between.
+- Someone who already used the GPUI app (`ardia.lock` exists) keeps what they have: nothing is taken over by itself.
+- A copy that fails, or waits 30 seconds for an earlier Ardia that is still open, is tried on at most 5 starts, and Ardia
+  opens without the data each time. What was done in between is kept aside too once the copy works. Only a copy that
+  stopped with a profile half swapped goes on after that. The documents have the same limit.
+- Files written by hand (`config.json`, `hooks.json`, themes) are copied by the very first start only, with their own rules:
+  `spec/config.md`, Files from earlier Windows versions.
 
 ## Updates (GPUI)
 
@@ -85,10 +110,28 @@ files setup can't unpack), and the next
 launch explains it. An update only installs after the user asks for it, so a blocked one isn't retried on its own. The
 automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
-staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
-Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release
+staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install.
+The updater still checks the pinned Ed25519 key and SHA-256 only (#7402, #2109). The Release
 workflow's `windows-sign` job signs the feed and `publish.sh` uploads it (the release skill, step 5e). Watch
 `windows_update_checks`, `_check_failures`, `_downloads`, `_download_failures`, `_installs` and `_install_failures`.
+
+## Windows Authenticode signing
+
+The owner runs [Windows SignPath](../../.github/workflows/windows-signpath.yml) from Actions on the reviewed revision.
+Leave `version` blank for `ARDIA_VERSION` or override it. The build number always comes from `ARDIA_BUILD` in
+`version.env`. Start with `test-signing` and `x64`. The workflow checks the embedded signatures against Ardia's
+self-signed **Test certificate 2026** without installing it. Share the successful run and both signing request
+links in its summary with SignPath Foundation for review. Never distribute test-signed installers.
+
+Release signing stops before submitting a request until the production certificate is pinned. Once the Foundation
+imports **Release certificate 2026**, verify its public certificate in SignPath. In a reviewed change to
+`windows-signpath.yml`, set `RELEASE_SUBJECT` to its full Windows subject and `RELEASE_THUMBPRINT` to its
+40-digit hexadecimal thumbprint without spaces. Then select `release-signing` and `both`. The
+[approver](../../SECURITY.md#code-signing-policy) checks each architecture's `windows-binaries` request, then
+its `windows-installer` request in SignPath. Release signatures must pass `signtool verify /pa`.
+Download `windows-<policy>-<cpu>` for the signed installer and its SHA-256 file and
+`windows-signpath-symbols-<cpu>` for the matching app and update verifier symbols. This workflow publishes
+neither a release nor an update feed.
 
 ## The engine in the app
 
@@ -97,13 +140,17 @@ is one folder: Chromium's launcher as `Ardia.exe`, `chrome.dll` and the engine's
 `ardia-ui\` (`pnpm -C apps/desktop build:win`, served from `chrome://ardia/`), `ardia-webui-migrate.exe`,
 `ardia-update-verify.exe` with the pinned `windows-update.pem`, and `Ardia.build.json`. `scripts/windows/assemble-webui.ps1`
 puts an engine and that UI build together and gives the launcher Ardia's icon and name ("Packaging, installing and
-upgrading the WebUI shell" below has its switches). A browser process started without `--ardia-shell` or `--headless` opens the
-WebUI shell in the WebUI profile (`%LOCALAPPDATA%\Ardia WebUI\Chromium`), as `--ardia-shell=webui` does, and a child
+upgrading the WebUI shell" below has its switches). Without `ArdiaApp.dll` beside the launcher, a browser process started without `--ardia-shell` or `--headless` opens the
+WebUI shell in the WebUI profile (`%LOCALAPPDATA%\Ardia WebUI\Chromium`), as `--ardia-shell=webui` does. Beside
+`ArdiaApp.dll` neither does, and `--headless --ardia-shell=webui` runs as plain `--headless` (#18837). A child
 process (`--type=` with a value) is no shell ("Selecting the shell and keeping real data out" below). The engine's
 app path (named after the React Native app it first loaded), taken with `--ardia-shell=rnw` or with `ArdiaApp.dll` beside
 the launcher, is the one every GPUI install uses.
 The bullets below that name the React Native app describe what it did, for an upgrade from it.
 
+- Both Windows launch paths keep native window occlusion off (#18918). A rectangle can cover a page while the page
+  still shows through it. A window can also change its backdrop or opacity without moving. Keep drawing until the
+  engine can prove the page is invisible and resume with a correctly sized frame.
 - Features the engine turns off at launch (`AddLaunchSwitches` in `scripts/windows/engine/src/ardia/win/main.cc`,
   appended to any `--disable-features` the launcher passed, which a launcher's `--enable-features` can't undo):
   `CalculateNativeWinOcclusion`, and `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326). The latter
@@ -117,7 +164,9 @@ The bullets below that name the React Native app describe what it did, for an up
   `--enable-features=MemoryMeasurementInFreezingPolicy` override. They turn `DevToolsAcceptDebuggingConnections`
   (`kApprovalDebugging`, #11702) off the same way, as the Mac does; Linux turns it off even when a launcher asks for
   it. The remote debugging switch in chrome://inspect would replace the process's one DevTools handler, the `ardia`
-  command's control server.
+  command's control server. The same two functions turn off Chromium's hang watcher (`EnableHangWatcher`,
+  `EnableHangWatcherOnGpuProcess`, unless `--enable-features` names them) and its stack sampler
+  (`--disable-stack-profiler`) through `ac_desktop_launch_policy.h`, which Linux shares (#11701).
 - Features the engine turns on at launch, in both the GPUI host's `AddLaunchSwitches` and the WebUI shell's
   `BeforeWebUIChromeMain`: `WebContentsDiscard` (GPUI host only) and V8's concurrent Sparkplug with high-priority
   Sparkplug, Maglev and marking threads (`launch_features.h` `kV8HighPriorityThreads`, #9679), the same four the Mac
@@ -578,13 +627,22 @@ A test instance needs all of:
   React Native app's `%LOCALAPPDATA%\Ardia` and `%APPDATA%\Ardia` an upgraded install may still hold);
 - a test build: an `Ardia.test-build` file beside `Ardia.exe`.
 
-Windows builds are not signed yet, and the alpha publishes the exact installer CI built and tested, so no build flag
+The alpha publishes the exact installer CI built and tested, so no build flag
 can tell a published build from a tested one. The marker does instead: CI's tour step writes it into a copy of the
 assembled build before `tour-webui.ps1` runs it, `smoke-gpui.ps1` runs its packaged feature checks on a marked
 hard-link copy (`New-GpuiTestCopy`) so the engine opens `ARDIA_REMOTE_DEBUGGING_PORT` while the shippable folder
 stays unmarked, `assemble-webui.ps1` writes it only with `-TestBuild` and refuses it
 with `-Shippable`, `make-installer.ps1` refuses a folder that holds it and `installer-check.ps1` fails when an install
-carries it. So a build installed from the alpha, or updated to by the
+carries it. The smoke's own uBlock Origin check needs no test key, so it also runs on an unmarked build
+(`smoke-gpui.ps1 -NoFeatures -App <installed folder> -Out <report folder>`): it waits for `features.status` to report uBlock Origin loaded,
+ready and on, then opens a local page and requires that its `/ads/cbr.js` script never reaches the server while its
+`/own.js` does, and writes the status row and both request counts to `content-blocker.json` in `-Out`.
+CI runs both in one step: the marked copy first, then the assembled folder itself with `-NoFeatures`, which refuses a
+folder that holds the marker. Both give `scratch-data` an access list of its own (the user, SYSTEM and Administrators): the
+engine turns program control off when anyone else can write to its data folder, and CI's `RUNNER_TEMP` passes on such a
+rule. The unmarked run's report is in `smoke-gpui-unmarked` in the `smoke-gpui-windows-x64` artifact (`testBuild` must read `false`).
+`installer-check.ps1` requires the same status row (`adblock.settings`) of the installed copy. So a build installed
+from the alpha, or updated to by the
 app, ignores test keys. A VM script that tests an installed build with test keys writes the marker into the install
 folder first. That folder is the user's to write, like the Mac's app bundle: anyone who can drop the marker can also
 replace `chrome.dll`, and on the Mac a changed bundle is likewise no longer signed for distribution.
@@ -679,7 +737,8 @@ the page agent's browser interface for watched tabs. Other hooks and guards vary
 | --- | --- |
 | `-private-links`, `-navigation-hold-hook`, `-devtools-open-tab`, `-pip-in-window`, `-web-store-uninstall`, `-media-player-pip`, `-geolocation`, `-document-close` (its GN deps) | guards widened to `IS_LINUX \|\| IS_WIN` (`is_linux \|\| is_win`); null hooks, so stock until set |
 | `-page-agent` | `//ardia/win:page_agent` uses the shared browser-side binder and `ISOLATED_WORLD_ID_ARDIA_PAGE` for links and theme sampling |
-| `-shell-above-input`, `-companion-browsers`, `-window-minimum-size`, `-page-prompts`, `-page-status`, `-wheel-zoom`, `-unhandled-key`, `-action-popup-hook`, `-thin-scroll-bars` | no guards: null hooks |
+| `-shell-above-input`, `-companion-browsers`, `-window-minimum-size`, `-page-prompts`, `-page-status`, `-wheel-zoom`, `-unhandled-key`, `-thin-scroll-bars` | no guards: null hooks |
+| `-action-popup-hook` | no guards; the Windows host sets the hook, so an extension can open its own popup |
 | `-background-windows` | taken without its launch-config half, now `chromium-linux-launch-config.patch` (`linux`); its `--ardia-background` check stays Linux |
 | `-auto-pip` | hooks taken; the feature switches it adds in `BasicStartupComplete` stay Linux |
 | `-document-close` | every path it changes asks `ardia::LinuxCloseHooksActive()`: always true on Linux, true on Windows only once a host sets `g_ardia_linux_close_hooks.defer`. Until then none of its Linux close code runs: `BrowserCloseManager` runs Chromium's own bodies (no deferred success callback, no confirmed-browser rescan, Chromium's own downloads callback), `UnloadController` registers no close client, builds no close continuation, touches no pending-unload map or close flag and keeps Chromium's state transitions and repeat `OnWindowCloseComplete`, and `RenderFrameHostImpl` starts no close dispatch for any `beforeunload`, navigations included, and posts Chromium's own ACK |
@@ -707,4 +766,4 @@ links) and the `ac_linux_content_hooks.h` header
    cookies, and HTML and CSV files; what is left is listed under Import from another browser.
 6. An installer exists (`scripts/windows/make-installer.ps1`, Inno Setup, per user, no admin prompt; CI builds
    `Ardia-Setup-<cpu>.exe` and installs and uninstalls it), every release ships them and refreshes the feed, and the
-   app updates itself from it (Updates, below). Left: signing both.
+   app updates itself from it (Updates, above). Production Authenticode signing and updater verification are tracked in #7402.

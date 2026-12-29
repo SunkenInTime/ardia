@@ -31,7 +31,7 @@ struct IncognitoTabControl: ControlWidget {
   var body: some ControlWidgetConfiguration {
     StaticControlConfiguration(kind: AppIdentity.current.identifier("control.incognito")) {
       ControlWidgetButton(action: IncognitoControlIntent()) {
-        Label("Incognito Tab", systemImage: "eyes")
+        Label("Incognito Tab", image: ArdiaSymbol.eyes)
       }
     }
     .displayName("New Incognito Tab")

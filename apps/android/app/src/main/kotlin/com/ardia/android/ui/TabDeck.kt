@@ -933,7 +933,7 @@ private fun DeckHeader(tab: Tab, title: String, visible: () -> Float, width: Dp,
         ) {
             if (tab.isPrivate) {
                 Box(Modifier.size(16.dp).clip(CircleShape).background(scheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-                    IncognitoMark(12.dp, scheme.onSurface, closed = true)
+                    IncognitoMark(12.dp, scheme.onSurface)
                 }
             } else {
                 Favicon(tab.faviconUrl, tab.url, 16.dp, isPrivate = tab.isPrivate)

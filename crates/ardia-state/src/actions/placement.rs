@@ -253,7 +253,12 @@ impl Tx<'_> {
                 continue;
             }
             if tab.pin.is_some() {
-                let _ = self.set_pin(id, None);
+                match &group {
+                    Some(group) => self.unpin_into(group, std::slice::from_ref(id)),
+                    None => {
+                        let _ = self.set_pin(id, None);
+                    }
+                }
             }
             if self.s.group_of(id.as_str()).map(|g| g.id.clone()) != group {
                 let mut next = groups::leave_groups(&self.s.groups, &HashSet::from([id.clone()]));

@@ -45,3 +45,18 @@ pub unsafe extern "C" fn ArdiaAppPreTranslateMessage(message: *const std::ffi::c
     }))
     .map_or(0, i32::from)
 }
+
+pub const PROFILE_READY: i32 = 0;
+pub const PROFILE_FAILED: i32 = 1;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ArdiaAppBringBackProfile() -> i32 {
+    catch_unwind(|| {
+        let ready = std::env::var_os("LOCALAPPDATA").is_none_or(|local| {
+            let sealer = ardia_shell_migration::windows::Dpapi;
+            ardia_app::webui_return::ready(local.as_ref(), &sealer)
+        });
+        if ready { PROFILE_READY } else { PROFILE_FAILED }
+    })
+    .unwrap_or(PROFILE_FAILED)
+}

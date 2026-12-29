@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import ArdiaRuntime
 
-@Suite(.serialized) struct SyncFolderWatcherTests {
+@Suite(.serialized, .timeLimit(.minutes(5))) struct SyncFolderWatcherTests {
   nonisolated private final class Counter: Sendable {
     private let count = Mutex(0)
     func bump() { count.withLock { $0 += 1 } }
@@ -20,23 +20,17 @@ import Testing
     if let thrown { throw thrown }
   }
 
-  private func settle(until done: () -> Bool) async {
-    for _ in 0..<40 where !done() {
-      try? await Task.sleep(for: .milliseconds(50))
-    }
-  }
-
   @Test("A file another process writes into the folder wakes the watcher")
   func externalWriteWakes() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let folder = CoordinatedSyncFolder(root: scratch.root, securityScoped: false)
-    let changes = Counter()
-    folder.watcher.start { changes.bump() }
+    let (changes, change) = AsyncStream.makeStream(of: Void.self)
+    folder.watcher.start { change.yield() }
     defer { folder.watcher.stop() }
     try externalWrite(Data("from the Mac".utf8), to: scratch.root.appending(path: "manifest.json"))
-    await settle { changes.value > 0 }
-    #expect(changes.value > 0)
+    var wakes = changes.makeAsyncIterator()
+    #expect(await wakes.next() != nil)
   }
 
   @Test("The phone's own sync writes never wake its watcher")

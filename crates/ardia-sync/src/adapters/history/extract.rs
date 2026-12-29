@@ -266,6 +266,7 @@ mod tests {
             visits: times.len() as u32,
             last_visit: *times.last().unwrap(),
             visit_times: times.to_vec(),
+            earlier_visit: None,
         }
     }
 

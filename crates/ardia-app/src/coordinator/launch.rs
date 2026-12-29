@@ -139,6 +139,9 @@ impl AppCoordinator {
         self.load_app_icon();
         self.after_first_windows(AppCoordinator::restore_app_icon);
         self.after_first_windows(|_| crate::system_probe::prewarm_login_item());
+        self.after_first_windows(|app| {
+            ardia_ui::host::UiHost::prepare_native_popovers(app);
+        });
         let launch_consent = crate::counted::token();
         self.after_first_windows(move |_| {
             crate::system_probe::prewarm_default_browser_then(move |is_default| {

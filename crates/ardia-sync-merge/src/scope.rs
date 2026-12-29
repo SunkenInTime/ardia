@@ -140,6 +140,7 @@ pub struct ScopeRuntime {
     pub(crate) owed: Vec<super::apply_batches::ApplyBatch>,
     pub(crate) steps_dropped: u64,
     pub(crate) applies_waited: u64,
+    has_pulled: bool,
     session_writes_at_start: Option<(Vec<String>, Vec<u64>)>,
     rebases_finished: u64,
     stamps_refused: u64,
@@ -793,6 +794,10 @@ impl<'a> ExtractContext<'a> {
 
     pub fn state(&self) -> &ScopeState {
         self.state
+    }
+
+    pub fn has_pulled(&self) -> bool {
+        self.state.runtime.has_pulled
     }
 
     pub fn has_overrides(&self) -> bool {
@@ -1921,6 +1926,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
         .collect();
     state.runtime.session_writes_at_start = Some((session_prefixes, before));
     let mut published = 0usize;
+    state.runtime.has_pulled = false;
     let mut stamps: HashMap<usize, Stamps> = HashMap::new();
     for (i, adapter) in adapters.iter_mut().enumerate() {
         if publishes_late(state, adapter.as_ref()) {
@@ -1935,6 +1941,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
     }
     flush(state, transport, scope, device, now, &mut options)?;
     let changed = pull(state, transport, scope, clock, now(), &options)?;
+    state.runtime.has_pulled = true;
     let held = holds_back(state, waits_now(), options.damaged_give_up);
     let mut keys: IndexSet<String> = state
         .unapplied

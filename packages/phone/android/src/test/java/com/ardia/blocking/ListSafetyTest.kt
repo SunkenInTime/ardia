@@ -509,6 +509,11 @@ class ListSafetyTest {
             fun readCache() = CompiledListFile.read(cache, "easylist", source.length(), source.lastModified())
             val goodList = readCache()!!
 
+            val beforeAppContextFix = good.copyOf()
+            java.nio.ByteBuffer.wrap(beforeAppContextFix).putInt(4, 10)
+            cache.writeBytes(resealed(beforeAppContextFix))
+            assertNull(readCache())
+
             cache.writeBytes(good.copyOf(good.size / 2))
             assertNull(readCache())
             cache.writeBytes(good.copyOf().also { it[it.size / 2] = (it[it.size / 2] + 1).toByte() })

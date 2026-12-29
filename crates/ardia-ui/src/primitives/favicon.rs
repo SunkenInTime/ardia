@@ -735,6 +735,7 @@ pub fn render_favicon(favicon: &Favicon, side: f32, p: &Palette) -> AnyElement {
             .child(icon(*glyph, (side - 2.0).max(1.0), p.text_secondary).fit_within(side, side))
             .into_any_element(),
         Favicon::Emoji(emoji) => div()
+            .debug_selector(|| format!("favicon-emoji:{emoji}"))
             .flex_none()
             .size(px(side))
             .flex()
@@ -745,6 +746,7 @@ pub fn render_favicon(favicon: &Favicon, side: f32, p: &Palette) -> AnyElement {
             .child(emoji.clone())
             .into_any_element(),
         Favicon::Symbol(name) => div()
+            .debug_selector(|| format!("favicon-symbol:{name}"))
             .flex_none()
             .size(px(side))
             .flex()

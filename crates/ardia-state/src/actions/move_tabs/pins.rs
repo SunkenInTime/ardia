@@ -78,6 +78,28 @@ impl Tx<'_> {
                 e.close_return_to = back.or(e.close_return_to.take());
             });
         }
+        let gathered: Vec<_> = self
+            .s
+            .groups
+            .values()
+            .filter_map(|g| Some((g.id.clone(), swapped(&g.window_id, &g.pinned_opener_id)?)))
+            .collect();
+        if gathered.is_empty() {
+            return;
+        }
+        let mut groups = (*self.s.groups).clone();
+        for (id, opener) in gathered {
+            Arc::make_mut(&mut groups[&id]).pinned_opener_id = Some(opener);
+        }
+        self.set_groups(groups);
+    }
+
+    fn page_sleeps_in(&self, tab: &Tab, copy: &TabId) -> bool {
+        let unshared = |id: &TabId| crate::pin_share::holder_of(self.s, id).is_none();
+        crate::actions::away_from_home(tab)
+            && self.s.tabs.get(copy).is_some_and(|c| !c.holds_page())
+            && unshared(&tab.id)
+            && unshared(copy)
     }
 
     pub(super) fn place_pins(
@@ -159,7 +181,8 @@ impl Tx<'_> {
         let next = (source.active_tab_ids.get(&tab.profile_id) == Some(id))
             .then(|| self.successor(&source, &tab.profile_id, id, &gone))
             .flatten();
-        if tab.page.has_page() && self.s.split_of(copy.as_str()).is_some() {
+        let live_pane = tab.page.has_page() && self.s.split_of(copy.as_str()).is_some();
+        if live_pane || self.page_sleeps_in(&tab, &copy) {
             self.swap_with_openers(id, &copy);
             self.activate(id);
         } else {

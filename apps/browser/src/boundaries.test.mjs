@@ -49,7 +49,7 @@ function listenerPatterns(text) {
 const CRATES = "crates";
 const RUST_SCRIPT_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*userContentController\s*:\s*didReceiveScriptMessage\s*:/g;
 const RUST_SCHEME_HANDLER = /\b(?:method_id|method|sel!)\s*\(\s*webView\s*:\s*startURLSchemeTask\s*:/g;
-const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b/g;
+const RUST_EXTERNAL_DROP = /\bExternal(?:Paths|Items)\b|\.on_dropped_(?:files|links|items)\b/g;
 const RUST_TOKEN = /->|=>|::|[A-Za-z_][A-Za-z0-9_]*|'[A-Za-z_][A-Za-z0-9_]*|\S/g;
 
 function rustAdapterImpls(text) {
@@ -252,6 +252,9 @@ const PROMISED_FORMS = {
     { form: "a URL scheme handler with whitespace in its selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( webView : startURLSchemeTask: ))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
     { form: "a file drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |paths: &gpui::ExternalPaths, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
     { form: "a link or text drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |items: &gpui::ExternalItems, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "a file drop that names no type", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_dropped_files(move |paths, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "a link drop that names no type", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_dropped_links(open_links(c)); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
+    { form: "a drop with its own check that names no type", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_dropped_items(has_web_link, move |items, _, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
     { form: "one more drop in a file with a row", file: "crates/ardia-ui/src/window/file_drop.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ardia-ui/src/window/file_drop.rs" },
     { form: "a sync adapter", file: "crates/ardia-sync/src/adapters/tabs.rs", code: "impl Adapter for FixtureAdapter {}", missing: "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#FixtureAdapter" },
     { form: "an indented sync adapter inside a module", file: "crates/ardia-sync/src/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#IndentedAdapter" },

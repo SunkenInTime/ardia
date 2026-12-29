@@ -46,12 +46,31 @@ impl MockBrowserEngine {
         self.state.lock().keep_alive = Some("trying_to_quit=1");
     }
 
+    pub fn silent_page_requests(&self) -> Vec<(EngineTabId, i32)> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                super::MockCall::Tab(tab, crate::TabCommand::EndSilentPage { document }) => {
+                    Some((tab, document))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn agreed_closes(&self) -> Vec<(EngineTabId, i32)> {
         self.state.lock().agreed_closes.clone()
     }
 
     pub fn leave_prompts(&self) -> Vec<EngineTabId> {
         self.state.lock().leave_prompts.keys().copied().collect()
+    }
+
+    pub fn fail_leave_prompt(&self, tab: EngineTabId, error: crate::EngineError) {
+        let Some(LeaveAsker::Tab(asked)) = self.state.lock().leave_prompts.remove(&tab) else {
+            panic!("{tab} has no pending page question");
+        };
+        asked.responder.send(Err(error));
     }
 
     pub fn answer_leave_prompt(&self, tab: EngineTabId, leave: bool) -> bool {

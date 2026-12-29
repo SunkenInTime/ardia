@@ -44,6 +44,7 @@ use crate::primitives::presence::Presences;
 use crate::primitives::tokens::space;
 use crate::window::chrome::{Chrome, TabDrag};
 use crate::window::layout::{ChromeLayout, Rect};
+use crate::window::outside_drop::{OutsideDrop, has_web_link, name_of_only_link, web_links};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -991,7 +992,7 @@ pub struct BarView {
     tree: Option<Arc<BookmarkTree>>,
     width: f32,
     ink: ToolbarInk,
-    top_radius: f32,
+    top_corners: gpui::Corners<f32>,
     import_dismissed: bool,
     window_handle: AnyWindowHandle,
 }
@@ -1007,7 +1008,8 @@ impl RenderOnce for BarView {
         let bar_root = tree.bar();
         let other_root = tree.other();
         let has_other = !tree.children(other_root.as_str()).is_empty();
-        if !cx.has_active_drag() && ctx.ui.read(cx).dragging.is_some() {
+        let ui = ctx.ui.read(cx);
+        if !cx.has_active_drag() && (ui.dragging.is_some() || ui.spot.is_some()) {
             finish_stray_drag(&ctx, &tree, cx);
         }
         let ui = ctx.ui.read(cx);
@@ -1329,7 +1331,7 @@ impl RenderOnce for BarView {
             .w_full()
             .h(px(fit::HEIGHT))
             .when_some(ink.fill, |this, fill| {
-                top_band(this, fit::HEIGHT, self.top_radius, fill)
+                top_band(this, fit::HEIGHT, self.top_corners, fill)
             })
             .flex()
             .items_center()
@@ -1362,7 +1364,7 @@ impl RenderOnce for BarView {
                     && link_probe.uncovered_at(event.event.position, window);
                 track_bar(&link_mover, inside, event.event.position, None, cx);
             })
-            .on_drop::<gpui::ExternalItems>(move |items, _, cx| {
+            .on_dropped_items(has_web_link, move |items, _, cx| {
                 drop_links(&link_dropper, items, cx)
             })
             .on_drop::<BarDrag>(move |drag, _, cx| drop_bookmark(&dropper, &drag.id, cx))
@@ -1854,18 +1856,10 @@ pub fn drop_links(ctx: &BarCtx, items: &gpui::ExternalItems, cx: &mut App) {
     let Some(spot) = end_drag(ctx, cx) else {
         return;
     };
-    let usable: Vec<&String> = items
-        .urls()
-        .iter()
-        .filter(|url| {
-            let lower = url.to_ascii_lowercase();
-            lower.starts_with("https://") || lower.starts_with("http://")
-        })
-        .collect();
-    let text = items.text().filter(|_| usable.len() == 1);
-    let links: Vec<(String, String)> = usable
+    let name = name_of_only_link(items);
+    let links: Vec<(String, String)> = web_links(items)
         .into_iter()
-        .map(|url| (url.clone(), fit::link_title(url, text)))
+        .map(|url| (url.clone(), fit::link_title(url, name)))
         .collect();
     if links.is_empty() {
         return;

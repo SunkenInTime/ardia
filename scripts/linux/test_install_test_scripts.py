@@ -853,16 +853,17 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("syntax error near unexpected token `}'", result.stdout + result.stderr)
 
-    def test_flatpak_control_driver_retries_transient_startup_timeouts(self):
+    def run_flatpak_driver(self, name, *args, title, reports):
         script = (HERE / 'flatpak-install-test.sh').read_text()
-        match = re.search(r'cat >"\$box/control\.py" <<"PY"\n(.*?)\nPY\n', script, re.S)
+        match = re.search(rf'cat >"\$\w+/{name}\.py" <<"PY"\n(.*?)\nPY\n', script, re.S)
         self.assertIsNotNone(match)
         control_source = match.group(1).replace('\'"\'"\'', "'")
         with tempfile.TemporaryDirectory() as scratch:
             box = pathlib.Path(scratch)
-            control = box / 'control.py'
+            control = box / f'{name}.py'
             control.write_text(control_source)
-            sock_path = box / 'ArdiaControl.sock'
+            sock_path = box / 'data/ArdiaControl.sock'
+            sock_path.parent.mkdir()
             server = socket.socket(socket.AF_UNIX)
             server.bind(str(sock_path))
             server.listen(1)
@@ -871,7 +872,7 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
             def serve():
                 conn, _ = server.accept()
                 with conn, conn.makefile('r') as reader:
-                    counts = {'hello': 0, 'status': 0}
+                    counts = {'hello': 0, 'status': 0, 'debug.windows': 0}
                     for line in reader:
                         req = json.loads(line)
                         method = req['method']
@@ -882,13 +883,15 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
                                 reply = {'id': req['id'], 'error': {'code': 'failed', 'message': "Ardia didn't answer in time; the request may still run."}}
                             elif method == 'hello':
                                 reply = {'id': req['id'], 'result': {'app': 'Ardia', 'version': '0.2.51', 'protocol': 4}}
+                            elif method == 'debug.windows':
+                                reply = {'id': req['id'], 'result': {'windows': [{'category': 'main', 'first_frame_drawn': counts[method] > 2}]}}
                             else:
                                 reply = {'id': req['id'], 'result': {'started': True, 'windows': 1}}
                         elif method == 'new_tab':
                             reply = {'id': req['id'], 'result': {'tab': 'tab-1'}}
                         elif method == 'list_tabs':
                             tabs = [
-                                {'id': 'tab-1', 'url': 'file://' + str(box / 'page.html'), 'title': 'ardia', 'loading': False},
+                                {'id': 'tab-1', 'url': 'file://' + str(box / 'page.html'), 'title': title, 'loading': False},
                                 {'id': 'tab-2', 'url': 'file://' + str(box / 'second.html'), 'title': 'second', 'loading': False},
                             ]
                             reply = {'id': req['id'], 'result': tabs}
@@ -905,13 +908,17 @@ sys.exit(int(os.environ['FAIL'] == 'bundle'))
             worker.start()
             (box / 'second').write_text('')
             (box / 'quit').write_text('')
-            result = subprocess.run(['python3', str(control), str(box), str(sock_path)], capture_output=True, text=True, timeout=30)
+            result = subprocess.run(['python3', str(control), *(arg.format(box=box) for arg in args)], capture_output=True, text=True, timeout=30)
             worker.join(timeout=5)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr + (box / 'failed').read_text() if (box / 'failed').exists() else result.stdout + result.stderr)
-            self.assertEqual(seen.count('hello'), 2)
-            self.assertEqual(seen.count('status'), 2)
-            self.assertTrue((box / 'loaded').exists())
-            self.assertTrue((box / 'quitting').exists())
+            self.assertEqual(seen[:8], ['hello'] * 2 + ['status'] * 2 + ['debug.windows'] * 3 + ['new_tab'])
+            self.assertEqual(seen.count('new_tab'), 1)
+            for report in reports:
+                self.assertTrue((box / report).exists())
+
+    def test_flatpak_drivers_open_a_tab_only_after_a_late_first_frame(self):
+        self.run_flatpak_driver('control', '{box}', '{box}/data/ArdiaControl.sock', title='ardia', reports=('loaded', 'quitting'))
+        self.run_flatpak_driver('drm', 'play', '{box}', title='drm: pass played', reports=('play.ok',))
 
 
 if __name__ == '__main__':

@@ -91,13 +91,13 @@ for (const candidate of ["/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash",
 const bash = shells[0].path;
 const shellsLabel = shells.map((shell) => `bash ${shell.major}`).join(", ");
 
-const PART = "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar";
+const PART = "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_inner_folds_in_the_sidebar";
 const OTHER = "tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_top_strip";
 
 const nocapturePassing = [
   "running 2 tests",
-  `test ${PART} ... MATRIX fast Folds sidebar: 18 cases, 2 finding(s)`,
-  "MATRIX\tfold outer group, active tab inside\trows rebuilt\tlayout=sidebar sidebar=docked\t40 rows",
+  `test ${PART} ... MATRIX fast InnerFolds sidebar: 6 cases, 1 finding(s)`,
+  "MATRIX\tfold inner group, active tab inside\trows rebuilt\tlayout=sidebar sidebar=docked\t40 rows",
   "ok",
   `test ${OTHER} ... MATRIX fast Keys top: 9 cases, 0 finding(s)`,
   "ok",
@@ -160,7 +160,7 @@ test("a passing fast run passes even though --nocapture prints ok on its own lin
 test("a fast run whose cargo test fails fails, even when an earlier part printed ok", () => {
   const failing = [
     "running 2 tests",
-    `test ${PART} ... MATRIX fast Folds sidebar: 18 cases, 1 finding(s)`,
+    `test ${PART} ... MATRIX fast InnerFolds sidebar: 6 cases, 1 finding(s)`,
     "ok",
     `test ${OTHER} ... MATRIX fast Keys top: 9 cases, 1 finding(s)`,
     "FAILED",

@@ -40,12 +40,12 @@ impl AppCoordinator {
 
     pub(crate) fn ask_for_files_to_open(
         &self,
-        window: Option<WindowId>,
+        ask: crate::path_picker::OpenFileAsk,
         private: bool,
     ) -> Result<(), String> {
         let engine = self.engine().ok_or("there's no engine")?;
-        let parent = window
-            .as_ref()
+        let parent = ask
+            .window()
             .filter(|_| self.config.hosts_native_windows)
             .and_then(|id| self.engine_window(id));
         let reply = engine.choose_files_to_open(parent);
@@ -56,9 +56,9 @@ impl AppCoordinator {
                 return;
             };
             match answer {
-                Ok(paths) => me.open_chosen_files(window.as_ref(), private, paths),
+                Ok(paths) => me.open_chosen_files(ask.window(), private, paths),
                 Err(problem) => {
-                    me.say_the_file_picker_failed(window.as_ref(), &problem.to_string());
+                    me.say_the_file_picker_failed(ask.window(), &problem.to_string());
                 }
             }
         });
@@ -227,6 +227,39 @@ mod tests {
     use ardia_state::ids::IdGen;
 
     use crate::coordinator::{AppCoordinator, CoordinatorConfig};
+
+    #[test]
+    fn open_file_again_waits_for_the_open_dialog_and_works_after_its_answer() {
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "open-file-again",
+        )));
+        let engine = Arc::new(MockBrowserEngine::started());
+        let shared: Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
+        app.start();
+        app.poll_parked();
+        let asked = || {
+            let calls = engine.take_calls();
+            calls
+                .iter()
+                .filter(|call| matches!(call, MockCall::ChooseFilesToOpen(_)))
+                .count()
+        };
+        for ending in ["cancelled", "failed"] {
+            let answer = engine.hold_chosen_files();
+            for _ in 0..3 {
+                app.run_command("openFile", None).unwrap();
+            }
+            assert_eq!(asked(), 1, "one dialog, however often it is asked for");
+            match ending {
+                "cancelled" => answer.send(Ok(Vec::new())),
+                _ => answer.send(Err(ardia_engine::EngineError::failed("no panel"))),
+            }
+            app.poll_parked();
+        }
+        app.run_command("openFile", None).unwrap();
+        assert_eq!(asked(), 1, "it can be asked for again");
+    }
 
     #[test]
     fn open_file_asks_the_engine_and_opens_what_was_chosen() {

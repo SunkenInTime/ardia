@@ -358,6 +358,9 @@ impl AppCoordinator {
             .is_some_and(|listed| shows_another_page(&listed.url, url));
         let checking = {
             let book = &mut self.bridge.lock().translate;
+            if elsewhere {
+                book.waiting.remove(tab);
+            }
             if !elsewhere || book.loading.contains(tab) {
                 return;
             }

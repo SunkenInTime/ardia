@@ -569,6 +569,19 @@ async function attempt(deadline, everyMs, run) {
   }
 }
 
+function retryPageProbe(deadline, everyMs, probe) {
+  let answered;
+  return attempt(deadline, everyMs, async () => {
+    try {
+      answered = await probe();
+      return answered;
+    } catch (error) {
+      if (!answered) throw error;
+      return { ...answered, detail: `${answered.detail}; last retry: ${error.message}` };
+    }
+  });
+}
+
 export function uboTargets(targets) {
   return (Array.isArray(targets) ? targets : []).filter((target) => String(target.url).startsWith(`chrome-extension://${UBO_ID}/`));
 }
@@ -612,7 +625,7 @@ export async function checkBlocking({ cdpPort, fixture, out, deadline, open = op
     ? `, extension start offset ${timing.origin - started} ms, ${readyAt - timing.resolved} ms from promise callback to observation` : "";
   onReady?.();
   let first = await opening;
-  return attempt(deadline, 1000, async () => {
+  return retryPageProbe(deadline, 1000, async () => {
     const { page, failures } = first ?? await prepare();
     first = null;
     try {
@@ -629,7 +642,7 @@ export async function checkBlocking({ cdpPort, fixture, out, deadline, open = op
           woke = loadEvent.signal.aborted;
         },
       });
-      if (loaded.value !== FIXTURE_TITLE) return unanswered(`the fixture page never loaded (${loaded.error?.message ?? JSON.stringify(loaded.value)})`);
+      if (loaded.value !== FIXTURE_TITLE) throw new Error(`the fixture page never loaded (${loaded.error?.message ?? JSON.stringify(loaded.value)})`);
       const loadedAt = Date.now();
       const answer = await page.session.eval(
         `Promise.all([fetch("/first-party.json", { cache: "no-store" }).then((r) => r.ok ? "loaded" : "status " + r.status, () => "failed"), fetch(${JSON.stringify(AD_URL)}, { mode: "no-cors", cache: "no-store" }).then(() => "loaded", () => "failed")])`,
@@ -718,7 +731,7 @@ export function checkSettingsPage(options) {
 
 async function checkWebUIPage({ cdpPort, out, deadline, open = openPage, attemptMs = WEBUI_ATTEMPT_MS, retryMs = 1000 }, host, expression, judge) {
   const url = `chrome://${host}`;
-  return attempt(deadline, retryMs, async () => {
+  return retryPageProbe(deadline, retryMs, async () => {
     const page = await open(cdpPort, deadline);
     let crash = null;
     let navigating = false;
@@ -739,7 +752,7 @@ async function checkWebUIPage({ cdpPort, out, deadline, open = openPage, attempt
         fatal: () => Boolean(crash),
       });
       if (crash) return crash;
-      if (probe.value === undefined) return unanswered(`${url} ${probe.error ? `lost DevTools: ${probe.error.message}` : "never answered DevTools"}`);
+      if (!probe.value) throw new Error(`${url} ${probe.error ? `lost DevTools: ${probe.error.message}` : "never answered DevTools"}`);
       const verdict = judge(probe.value);
       if (verdict.ok) return verdict;
       const file = await screenshot(page.session, join(out, `features-${host}.page.png`), deadline);

@@ -240,6 +240,10 @@ pub fn home_dir() -> Option<PathBuf> {
         .or_else(account_home)
 }
 
+pub fn earlier_config_folders() -> Vec<PathBuf> {
+    platform::earlier_config_folders()
+}
+
 pub fn config_dir_for(data_dir: &Path, scratch: bool) -> PathBuf {
     let config_home = platform::config_home();
     config_dir_in(

@@ -727,6 +727,30 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("Regular downloads keep their failure reason through the store and show its localized detail")
+  func downloadFailureReasons() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(await runtime.openedClient())
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: nil)
+    for reason in DownloadFailureReason.allCases {
+      let item = DownloadCenter.Item(id: UUID(), name: "report.pdf", isPrivate: false, startedAt: 1, phase: .failed(reason))
+      let record = try #require(recorder.record(for: item))
+      let saved = try await client.downloads.put(record: record)
+      let row = try #require(LiveLibrarySource.items([saved], savedIn: nil).first)
+      if reason == .cancelled {
+        #expect(saved.state == .cancelled)
+        #expect(saved.failure == nil)
+        #expect(DownloadText.detail(row) == String(localized: "Cancelled"))
+      } else {
+        #expect(saved.failure == reason.rawValue)
+        #expect(DownloadText.detail(row) == reason.detail)
+      }
+    }
+    await runtime.close()
+  }
+
   @Test("Retry opens a failed download's address in a normal tab, and refuses one saved without an address")
   func retryNormalDownload() async throws {
     let scratch = try Scratch()
@@ -997,6 +1021,23 @@ struct AdapterRuleTests {
     #expect(await written.states == [.running, .running, .finished])
   }
 
+  @Test("A download keeps its first start time when the phone sleeps")
+  func downloadStartSurvivesSleep() {
+    var uptime: TimeInterval = 100
+    var wallClock = Date(timeIntervalSince1970: 1_000)
+    let recorder = DownloadRecorder(runtime: CoreRuntime(), forwardingTo: nil, uptime: { uptime }, wallClock: { wallClock })
+    func startedMs(_ id: UUID, _ phase: DownloadCenter.Item.Phase) -> Int64? {
+      recorder.record(for: DownloadCenter.Item(id: id, name: "report.pdf", isPrivate: false, startedAt: 90, phase: phase))?.startedMs
+    }
+    let slept = UUID()
+    #expect(startedMs(slept, .running) == 990_000)
+    #expect(startedMs(UUID(), .failed(.network)) == 990_000)
+    uptime += 3
+    wallClock += 600
+    #expect(startedMs(slept, .running) == 990_000)
+    #expect(startedMs(slept, .failed(.network)) == 990_000)
+  }
+
   @Test("A retried download's old row goes only after the new one is saved")
   func replacedRowOutlivesAFailedSave() async throws {
     let steps = SavedSteps(failures: 2, failedRemovals: 1)
@@ -1145,6 +1186,16 @@ struct AdapterRuleTests {
     #expect(shared.last as? NSObject === page)
     let tabs = [false, true].map { CoreTab(id: "\($0)", url: link, title: "", isPrivate: $0, lastActiveMs: 1) }
     #expect(LiveServices.exportedTabs(tabs, core: runtime) == clean)
+  }
+
+  @Test("A shared summary's title loses its trackers only when the title is an address", arguments: [
+    ("https://news.example/?utm_source=mail", "https://news.example/"),
+    ("https://news.example/?utm_source=mail - Breaking news", "https://news.example/?utm_source=mail - Breaking news"),
+  ])
+  func cleanSummaryTitle(title: String, clean: String) {
+    let summary = PageSummaryResult(text: "Bread rises.", writer: .onDevice, note: "")
+    let shared = summary.sharedText(title: CoreRuntime().cleanLinkTitle(title, url: "https://news.example/?utm_source=mail"))
+    #expect(shared.components(separatedBy: "\n").first == clean)
   }
 
   @Test("Transient folder unavailability maps to notConnected while a missing folder stays folderUnreadable")

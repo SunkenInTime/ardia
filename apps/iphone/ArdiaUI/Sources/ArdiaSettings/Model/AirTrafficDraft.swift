@@ -1,3 +1,4 @@
+import ArdiaDesign
 import ArdiaShell
 import Foundation
 
@@ -85,7 +86,7 @@ nonisolated public enum AirTrafficCopy {
 
   public static func targetSymbol(_ target: AirTrafficTarget) -> String {
     switch target {
-    case .incognito: "eyes"
+    case .incognito: ArdiaSymbol.eyes
     case .space: "square.stack.3d.up"
     }
   }

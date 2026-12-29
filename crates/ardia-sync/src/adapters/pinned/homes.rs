@@ -1,10 +1,10 @@
 use ardia_state::ProfileId;
-use ardia_state::sync_engine::scope::ApplyRecords;
+use ardia_state::sync_engine::scope::{ApplyRecords, ExtractContext};
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_state::tabs::{is_blank_address, pin_address, pin_home_address};
 use serde_json::Value;
 
-use super::{PIN_HOME, home_window, offered_home, pinned_members, windows_home_first};
+use super::{PIN_HOME, PIN_TAB, home_window, offered_home, pinned_members, windows_home_first};
 use crate::adapters::CycleContext;
 
 pub(super) fn is_syncable(home: &str) -> bool {
@@ -50,6 +50,11 @@ pub(super) fn local_homes(
         }
     }
     Some(homes)
+}
+
+pub(super) fn came_back_without(cx: &ExtractContext, key: &str) -> bool {
+    let is_there = |prefix: &str| cx.remote(&format!("{prefix}{key}")).map(|v| !v.is_null());
+    is_there(PIN_TAB) == Some(true) && is_there(PIN_HOME) == Some(false)
 }
 
 pub(super) fn keep_own_over_refused(
