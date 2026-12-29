@@ -7,7 +7,7 @@ delete", of [out-of-process-architecture.md](out-of-process-architecture.md#roll
 
 ## Where we are
 
-On 2026-12-27, on Chromium 159, `engine/patches/series` lists 214 patches and `scripts/windows/engine/series-win` lists 25.
+On 2026-12-27, on Chromium 159, `engine/patches/series` lists 214 patches and `engine/windows/series-win` lists 25.
 A patch for several OSes counts once under Patches and once for each OS it applies to.
 
 | Class | Patches | macOS | Linux | Windows | Meaning |
@@ -20,7 +20,7 @@ A patch for several OSes counts once under Patches and once for each OS it appli
 Deleting the 41 removes 3,573 of the 18,541 lines our patches add. Of the 107 Chromium files they change, 98 are then
 free of Ardia's changes, 31 of them in `ui/ozone/platform/wayland`. The other nine are also changed by a patch that stays.
 
-`python3 scripts/engine/patch-lifecycle-check.py --report` prints today's counts and every Chromium file each
+`python3 engine/scripts/patch-lifecycle-check.py --report` prints today's counts and every Chromium file each
 `retire-phase-4` patch changes.
 
 ## What goes at Phase 4
@@ -65,7 +65,7 @@ is gone.
 
 ## The check
 
-The Conventions workflow runs `scripts/engine/patch-lifecycle-check.py`. It refuses:
+The Conventions workflow runs `engine/scripts/patch-lifecycle-check.py`. It refuses:
 
 - a patch in either series with no entry in the manifest;
 - an entry whose patch is in no series;

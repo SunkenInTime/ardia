@@ -82,13 +82,12 @@ const PYTHON_HELPER = /^(?:import scratch_git|from scratch_git import SCRATCH_GI
 const NO_UPKEEP = {
   "engine/patches/build/tests/test_linux_distro_packages.py": "runs no git",
   "engine/patches/build/tests/test_platform_tooling.py": "its git calls start no maintenance",
-  "scripts/linux/test_install_test_scripts.py": "only looks for the word in a log",
-  "scripts/windows/engine/prebuilt_test.py": "commits with commit-tree, which starts no maintenance",
+  "engine/windows/prebuilt_test.py": "commits with commit-tree, which starts no maintenance",
 };
 const OWN_CONFIG = {
-  "apps/browser/src/conventions.test.mjs": "copies itself elsewhere, so it clears git's variables itself and passes maintenance.auto=false to its git calls",
-  "scripts/agent/git-upkeep.test.mjs": "tests git's maintenance itself, and passes maintenance.auto=false to its other git calls",
-  "scripts/agent/guard-git.test.mjs": "tests a global config file, in two calls that write to no repository",
+  "tools/checks/conventions/conventions.test.mjs": "copies itself elsewhere, so it clears git's variables itself and passes maintenance.auto=false to its git calls",
+  "scripts/dev/agent/git-upkeep.test.mjs": "tests git's maintenance itself, and passes maintenance.auto=false to its other git calls",
+  "scripts/dev/agent/guard-git.test.mjs": "tests a global config file, in two calls that write to no repository",
   "scripts/lib/scratch-git.test.mjs": "measures git with and without the helper",
 };
 
@@ -132,5 +131,5 @@ test("every Python test that writes to a git repository in a scratch folder uses
   assert.ok(!pythonWithoutTheHelper(`from scratch_git import SCRATCH_GIT_CONFIG\n${body.replace("os.devnull", "SCRATCH_GIT_CONFIG")}`));
   const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "*test*.py"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && existsSync(join(repo, file)));
   const unusual = files.filter((file) => pythonWithoutTheHelper(readFileSync(join(repo, file), "utf8")));
-  assert.deepEqual(unusual, Object.keys(NO_UPKEEP), "import scripts/lib/scratch_git.py, or say here why git never starts its maintenance");
+  assert.deepEqual(unusual, Object.keys(NO_UPKEEP).sort(), "import scripts/lib/scratch_git.py, or say here why git never starts its maintenance");
 });

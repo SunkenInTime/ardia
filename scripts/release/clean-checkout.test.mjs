@@ -1,21 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
 import "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 
-const { jobs } = YAML.parse(readFileSync(fileURLToPath(new URL("../../.github/workflows/release.yml", import.meta.url)), "utf8"));
-const checkFor = (name) => {
-  const found = jobs[name].steps.find((step) => step.name === "Checkout untouched");
-  assert.ok(found, `${name} has no Checkout untouched step`);
-  return found.run;
-};
+const { jobs } = YAML.parse(readFileSync(new URL("../../.github/workflows/_os-macos.yml", import.meta.url), "utf8"));
+const cache = YAML.parse(readFileSync(new URL("../../.github/actions/rust-cache-save/action.yml", import.meta.url), "utf8"));
+const root = fileURLToPath(new URL("../../", import.meta.url));
 
 const git = (cwd, ...args) => {
   const result = spawnSync("git", ["-c", "user.name=release", "-c", "user.email=release@example.invalid", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8" });
@@ -28,85 +25,43 @@ const repo = (dir) => {
   git(dir, "add", ".");
   git(dir, "commit", "-q", "-m", "port");
 };
-const runCheck = (script, setup) => {
-  const workspace = mkdtempSync(join(tmpdir(), "release-clean-checkout-"));
-  try {
-    repo(workspace);
-    setup(workspace);
-    return spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", script], { cwd: workspace, encoding: "utf8" });
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
+
+test("release jobs use the dispatched checkout and transfer only the staged archives", () => {
+  for (const { steps } of Object.values(jobs)) {
+    const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+    assert.equal(checkouts.length, 1);
+    assert.equal(checkouts[0].with["persist-credentials"], false);
+    assert.equal(checkouts[0].with.ref, undefined);
+    assert.equal(checkouts[0].with.path, undefined);
   }
-};
+  const uploads = (job) => job.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@") && !step.if?.includes("inputs.mode == 'ci'")).map((step) => step.with.path);
+  assert.deepEqual(uploads(jobs.build), ["${{ runner.temp }}/archive.tar"]);
+  assert.deepEqual(uploads(jobs.sign), ["assets/"]);
+  assert.match(jobs.build.steps.find((step) => step.name === "Unsigned application").run, /COPYFILE_DISABLE=1 tar --no-mac-metadata -cf "\$RUNNER_TEMP\/archive\.tar" -C "\$DIST" Ardia\.xcarchive provenance\.txt/);
+});
 
-for (const name of ["build", "intel-build", "sign-package", "appcast-deltas", "intel-sign-package", "intel-appcast-deltas"]) {
-  test(`${name} passes the clean-tree check with an explicit gpui_ref checked out into gpui/`, () => {
-    const result = runCheck(checkFor(name), (workspace) => {
-      repo(join(workspace, "gpui"));
-      mkdirSync(join(workspace, "dist"));
-      writeFileSync(join(workspace, "dist", "Ardia.dmg"), "");
-    });
-    assert.equal(result.status, 0, result.stdout + result.stderr);
+test("the Mac release cache prunes transient files and leaves the checkout clean", () => {
+  const workspace = testFolder("release-cache-");
+  repo(workspace);
+  mkdirSync(join(workspace, "scripts/ci"), { recursive: true });
+  writeFileSync(join(workspace, "scripts/ci/cache-times.py"), readFileSync(join(root, "scripts/ci/cache-times.py")));
+  writeFileSync(join(workspace, ".gitignore"), "/target\n");
+  git(workspace, "add", ".");
+  git(workspace, "commit", "-qm", "cache recorder");
+  const drop = ["debug/doc/index.html", "debug/incremental/state", "debug/build/helper/out/helper.dSYM/file"];
+  const keep = ["debug/build/app/hash/out/ardia", "debug/.fingerprint/hash/dep-bin-ardia", "debug/deps/libtest.rlib"];
+  for (const file of [...drop, ...keep]) {
+    const path = join(workspace, "target", file);
+    mkdirSync(join(path, ".."), { recursive: true });
+    writeFileSync(path, "data");
+  }
+  const script = cache.runs.steps.find((step) => step.name === "Prune transient Cargo artifacts").run;
+  const result = spawnSync("bash", ["-ec", script], {
+    cwd: workspace, env: { ...process.env, RUNNER_OS: "macOS", TIMES_FILE: cache.inputs.times_file.default, METAL_STAMP: "", XCODE: "" }, encoding: "utf8",
   });
-
-  test(`${name} still fails when the release changes the port checkout`, () => {
-    const result = runCheck(checkFor(name), (workspace) => {
-      repo(join(workspace, "gpui"));
-      writeFileSync(join(workspace, "gpui", "Cargo.toml"), "changed\n");
-      writeFileSync(join(workspace, "gpui", "stray.txt"), "");
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stdout, /release changed files in the checkout:/);
-    assert.match(result.stdout, /gpui\/Cargo\.toml/);
-    assert.match(result.stdout, /gpui\/stray\.txt/);
-  });
-
-  test(`${name} still fails on changes to the release checkout, including a gpui/ that is not a port checkout`, () => {
-    const result = runCheck(checkFor(name), (workspace) => {
-      writeFileSync(join(workspace, "Cargo.toml"), "changed\n");
-      mkdirSync(join(workspace, "gpui"));
-      writeFileSync(join(workspace, "gpui", "stray.txt"), "");
-    });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stdout, /Cargo\.toml/);
-    assert.match(result.stdout, /gpui\/stray\.txt/);
-  });
-}
-
-for (const name of ["build", "intel-build"]) {
-  test(`${name} prunes only transient target files and leaves both checkouts clean`, (t) => {
-    const workspace = mkdtempSync(join(tmpdir(), "release-cache-"));
-    t.after(() => rmSync(workspace, { recursive: true, force: true }));
-    repo(workspace);
-    const tree = join(workspace, "gpui");
-    repo(tree);
-    const target = join(workspace, ".gpui-target");
-    const profile = jobs[name].env.METAL_PROFILE;
-    const drop = ["ardia", "libardia_app.rlib", "doc/index.html", "incremental/state", "deps/test.d", "build/helper/out/helper.dSYM/file", "test.rcgu.o"];
-    const keep = ["build/ardia-app/hash/out/ardia", "build/ardia-app/hash/out/libardia_app-hash.rlib", "build/ardia/hash/out/ardia.dSYM/file", ".fingerprint/hash/dep-bin-ardia", ".fingerprint/hash/keep.d", "deps/libtest.rlib"];
-    for (const file of [...drop, ...keep]) {
-      const path = join(target, profile, file);
-      mkdirSync(join(path, ".."), { recursive: true });
-      writeFileSync(path, "data");
-    }
-    const uboSeed = join(target, "gpui-ubo/ubo/ext/manifest.json");
-    mkdirSync(join(uboSeed, ".."), { recursive: true });
-    writeFileSync(uboSeed, "{}");
-    const ubolKeep = join(target, "gpui-ubol-webkit/keep.d");
-    mkdirSync(join(ubolKeep, ".."), { recursive: true });
-    writeFileSync(ubolKeep, "data");
-    const script = jobs[name].steps.find((step) => step.id === "prepare-cache").run;
-    const result = spawnSync("bash", ["-ec", 'PORT_SHA=$(git -C "$GPUI_TREE" rev-parse HEAD)\n' + script], {
-      env: { ...process.env, GPUI_TREE: tree, GPUI_TARGET_DIR: target, METAL_PROFILE: profile, GITHUB_WORKSPACE: process.cwd(), XCODE: "27A" },
-      encoding: "utf8",
-    });
-    assert.equal(result.status, 0, result.stderr);
-    for (const file of drop) assert.ok(!existsSync(join(target, profile, file)), file);
-    for (const file of keep) assert.ok(existsSync(join(target, profile, file)), file);
-    assert.ok(!existsSync(join(target, "gpui-ubo/ubo")));
-    assert.ok(existsSync(ubolKeep));
-    assert.ok(existsSync(join(target, "gpui-source-times.json")));
-    const clean = spawnSync("bash", ["-ec", checkFor(name)], { cwd: workspace, encoding: "utf8" });
-    assert.equal(clean.status, 0, clean.stdout + clean.stderr);
-  });
-}
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const file of drop) assert.ok(!existsSync(join(workspace, "target", file)), file);
+  for (const file of keep) assert.ok(existsSync(join(workspace, "target", file)), file);
+  assert.ok(existsSync(join(workspace, cache.inputs.times_file.default)));
+  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: workspace, encoding: "utf8" }).stdout, "");
+});

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../packages/ardiacore/tests/headless-dom.mjs";
+import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "../engine/tests/headless-dom.mjs";
 import { CHROMIUM, CHROMIUM_MISSING } from "./lib/test-chromium.mjs";
 
 const STYLES = new URL("../apps/site/src/styles/", import.meta.url);

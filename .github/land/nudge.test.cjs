@@ -54,7 +54,7 @@ test("a stale board with a shepherd run from the last 5 minutes makes only the l
   const core = fakeCore();
   const result = await nudgeWith(generatedAgo(30), github, core);
   assert.equal(result.action, "running");
-  assert.deepEqual(github.calls, [{ kind: "list", params: { owner: "o", repo: "r", workflow_id: "pr-shepherd.yml", created: `>=${new Date(NOW - 5 * 60000).toISOString()}`, per_page: 1 } }]);
+  assert.deepEqual(github.calls, [{ kind: "list", params: { owner: "o", repo: "r", workflow_id: "maintenance.yml", created: `>=${new Date(NOW - 5 * 60000).toISOString()}`, per_page: 1 } }]);
   assert.match(core.lines.join("\n"), /42/);
 });
 
@@ -64,7 +64,7 @@ test("a stale board with no recent shepherd run dispatches only the shepherd, on
   const result = await nudgeWith(generatedAgo(1167), github, core);
   assert.equal(result.action, "dispatched");
   assert.deepEqual(github.calls.map((call) => call.kind), ["list", "dispatch"]);
-  assert.deepEqual(github.calls[1].params, { owner: "o", repo: "r", workflow_id: "pr-shepherd.yml", ref: "main" });
+  assert.deepEqual(github.calls[1].params, { owner: "o", repo: "r", workflow_id: "maintenance.yml", ref: "main" });
   assert.match(core.lines.join("\n"), /1167 min/);
 });
 
@@ -77,7 +77,7 @@ test("a missing or unreadable generatedAt counts as stale", async () => {
   }
 });
 
-test("a generatedAt that scripts/agent/land can't read counts as stale, and one it can is read the way land reads it", async () => {
+test("a generatedAt that scripts/dev/land can't read counts as stale, and one it can is read the way land reads it", async () => {
   for (const boardGeneratedAt of ["2026-12-04T11:59Z", "2026-12-04 11:59:00Z", "2026-12-04"]) {
     const github = fakeGithub();
     assert.equal((await nudgeWith(boardGeneratedAt, github)).action, "dispatched", boardGeneratedAt);
@@ -116,11 +116,11 @@ test("a failed dispatch fails the run", async () => {
   await assert.rejects(nudgeWith(null, github), /Server Error/);
 });
 
-const land = () => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+const land = () => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
 
 test("the nudge job holds only actions: write and contents: read, and lets a started nudge finish", () => {
   const job = land().jobs.nudge;
-  assert.ok(job, "land.yml has a nudge job");
+  assert.ok(job, "pr-gate.yml has a nudge job");
   assert.deepEqual(job.permissions, { actions: "write", contents: "read" });
   assert.deepEqual(job.concurrency, { group: "land-nudge", "cancel-in-progress": false });
 });

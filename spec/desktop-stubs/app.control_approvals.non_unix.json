@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/control_approvals/non_unix.rs",
+  "stubs": {
+    "stamp_of": "desktop-only:the-cache-only-saves-a-read"
+  }
+}

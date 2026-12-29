@@ -11,6 +11,15 @@ pnpm dev
 Open [localhost:4321](http://localhost:4321/). Check changes with `pnpm test`, `pnpm check` and `pnpm typecheck`.
 `pnpm build` writes static files to `dist/`. Inspect them with `pnpm preview`. `SITE_URL` sets the canonical origin.
 
+## Feedback, donations and sponsors
+
+Run `pnpm test:server` from this directory. For local feedback testing, run
+`node server/server.mjs --local .local` and point the app or CLI at `http://127.0.0.1:4319`.
+See [the feedback contract](../../spec/feedback.md) for the endpoints and storage layout.
+
+The deployment artifact in `infra/site/dist` contains separate `html/` and `server/` directories.
+Only `html/` goes into the nginx document root. The container stops if either nginx or Node exits.
+
 ## Local previews
 
 | View | URL |
@@ -37,9 +46,9 @@ The still is `src/assets/demo/story-sidebar-*.webp` and the first note comes fro
 tabs, folders or row positions change, or the sidebar will jump as the demo starts.
 With reduced motion or without JavaScript, the page keeps its normal document flow.
 
-The [GPUI web demo](../../crates/ardia-web-demo/README.md) builds the browser
+The [GPUI web demo](../../crates/web-demo/README.md) builds the browser
 from pinned Ardia sources for the dev server. Its profiles and sidebar layout
-come from the [Rust seed](../../crates/ardia-web-demo/src/seed.rs).
+come from the [Rust seed](../../crates/web-demo/src/seed.rs).
 GPUI measures each visible page. On the dev server, the host opens original
 URLs directly or runs them in isolated local Chromium sessions. Install the
 headless browser with `pnpm exec playwright-core install chromium --only-shell`
@@ -89,7 +98,7 @@ Shared spacing comes from [the platform tokens](../../spec/design-tokens/tokens.
 | Control | Use `--control-height` or `--control-height-small`, `--radius-control` and `--surface-ring`. Use `--radius-pill` for fully rounded ends. |
 | Keyboard focus | The default outline follows the focused element’s radius. For an enlarged hit target, put `outline: var(--control-focus)` on its visible face with `outline-offset: var(--focus-gap)`. Use `--focus-inset` inside clipped controls. Set `--focus-color` on inverse surfaces. |
 | Navbar | [Header](src/components/Header.astro) stays transparent at every scroll position. For artwork behind the navbar, use `.navbar-underlay` on the opening section and add `var(--navbar-height)` to its top padding. Use `.paint.dark` on dark sections for light navigation text. |
-| Navbar mark | The site uses Painted Default and switches to Painted Midnight with `:root[data-nightly]`. The two 80px PNGs in [site assets](src/assets/) come from the matching [desktop icons](../../crates/ardia-app/resources/app-icons/). The press kit keeps the official winter tile. |
+| Navbar mark | The site uses Painted Default and switches to Painted Midnight with `:root[data-nightly]`. The two 80px PNGs in [site assets](src/assets/) come from the matching [desktop icons](../../crates/app/resources/app-icons/). The press kit keeps the official winter tile. |
 | Navbar actions | Use [Button](src/components/Button.astro) with `variant="ghost"` for quiet actions. The group sets the gap, radius and inset. Buttons keep a 44px target even when the visible surface is smaller. |
 | Download | Use `variant="download"` with [DownloadLabel](src/components/DownloadLabel.astro) for a compact action that follows the selected channel. The `--download-*` tokens define its size, texture and colors. Use [DownloadButton](src/components/DownloadButton.astro) for a specific installer so its color follows its own release channel. |
 | Interaction | Use `--control-wash` for a light tint, `--control-hover` for stronger emphasis and `--control-motion` for transitions that respect reduced motion. |

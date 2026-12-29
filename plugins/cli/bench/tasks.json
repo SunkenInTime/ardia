@@ -1,0 +1,421 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "calendar",
+      "title": "Calendar: five events",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/calendar/server.py"
+        ],
+        "ports": [
+          8791
+        ]
+      },
+      "start_url": "http://127.0.0.1:8791/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8791/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8791/api/check"
+      },
+      "deadline_s": 480,
+      "prompt": "In the Calendar web app open in the current tab, add these events to my Board calendar: Pipeline review Mon Nov 9 10–11 AM, Design partner call Tue Nov 10 2–3 PM, Board prep Wed Nov 11 9–10:30 AM, Q3 deck review Thu Nov 12 4–5 PM, Investor update Fri Nov 13 11 AM–12 PM.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "research",
+      "title": "Docs research: vendor integration review",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/research/server.py"
+        ],
+        "ports": [
+          8801,
+          8802
+        ]
+      },
+      "start_url": "http://127.0.0.1:8801/v3/",
+      "extra_urls": [
+        "http://127.0.0.1:8802/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8802/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8802/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "Security needs an integration review on file for Halyard, the event-streaming API we're adopting. Using Halyard's docs (open in this tab), fill in and submit the integration review form at http://127.0.0.1:8802/. We're integrating against API v3. Use current values: the Team plan's API rate limit per minute, the maximum webhook payload size, how Halyard signs webhook requests, how long audit logs are kept on the Enterprise plan, and the sunset date of the v2 endpoint GET /v2/streams/{stream_id}/offsets, which we still call."
+    },
+    {
+      "id": "booking",
+      "title": "Flight booking: two seats together",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/booking/server.py"
+        ],
+        "ports": [
+          8811
+        ]
+      },
+      "start_url": "http://127.0.0.1:8811/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8811/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8811/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "On the Alder Air site open in this tab, book me and my friend Sam Okafor on the earliest nonstop from SFO to Seattle on Thursday, Dec 3 that leaves after 9 AM, Main fare. We want two seats next to each other, one of them at the window, and no extra seat fees. My name on my ID is Jordan Avery Lee, born March 14, 1991. Sam has no middle name on his ID and was born July 2, 1990. Use jordan@northwind.dev and my mobile, (415) 555-0198, as the contact. Pay with my saved card and confirm the booking.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "shop",
+      "title": "Shop: cheapest qualifying docks with a promo code",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/shop/server.py"
+        ],
+        "ports": [
+          8821
+        ]
+      },
+      "start_url": "http://127.0.0.1:8821/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8821/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8821/api/check"
+      },
+      "deadline_s": 480,
+      "prompt": "On the Kestrel Supply store open in this tab, order 3 of the cheapest USB-C dock that can drive two 4K monitors at 60 Hz at the same time and charges a laptop at 100 W or more. Use the best promo code available. Ship them to my office: Jordan Lee, Northwind Labs, 548 Market St, Suite 1200, San Francisco, CA 94104, phone (415) 555-0198. They need to arrive by {arrive_by}, so pick the cheapest delivery option that gets there by then. Pay with my saved card and place the order.",
+      "today": "live",
+      "business_days": {
+        "arrive_by": 3
+      }
+    },
+    {
+      "id": "multitab",
+      "title": "Schedule a kickoff across inbox, directory and calendar",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/multitab/server.py"
+        ],
+        "ports": [
+          8851,
+          8852,
+          8853
+        ]
+      },
+      "start_url": "http://127.0.0.1:8851/",
+      "extra_urls": [
+        "http://127.0.0.1:8852/",
+        "http://127.0.0.1:8853/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8853/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8853/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "Priya emailed me asking to set up the Kontor kickoff. Read her email in my inbox (this tab) and create the meeting exactly as she asked in our calendar at http://127.0.0.1:8853/. Our company directory is at http://127.0.0.1:8852/.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "news",
+      "title": "News: research a review and its follow-up",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/news/server.py"
+        ],
+        "ports": [
+          8871
+        ]
+      },
+      "start_url": "http://127.0.0.1:8871/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8871/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8871/api/check"
+      },
+      "deadline_s": 480,
+      "prompt": "On Signal Daily (open in this tab), find the Arclight X2 laptop review and the follow-up article where Signal retested its battery. Save only the review to my Reading List. Then submit a research note from the Research notes page with the review as its source article, the battery life Signal measured in the original review, the price of the exact configuration Signal reviewed, and the firmware version used for the retest. Don't sign up for anything.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "triage",
+      "title": "Issue triage: label, assign, comment, close a duplicate",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/triage/server.py"
+        ],
+        "ports": [
+          8881
+        ]
+      },
+      "start_url": "http://127.0.0.1:8881/issues",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8881/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8881/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In Forge (open in this tab), go through the open issues in the v2.4 milestone of northwind/ledger. One of them is a bug where the CSV export drops rows for customers with accented names. Open the pull request linked to that bug and read its discussion to find who owns the fix now. On the bug: add the regression label, assign it to that owner, and post a short triage comment that cites the pull request's number (like #123). Another open v2.4 issue reports the same problem: close it as a duplicate of the bug. Don't change anything else.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "compare",
+      "title": "SaaS evaluation: pricing, security and a procurement form",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/compare/server.py"
+        ],
+        "ports": [
+          8891,
+          8892
+        ]
+      },
+      "start_url": "http://127.0.0.1:8891/",
+      "extra_urls": [
+        "http://127.0.0.1:8892/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8892/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8892/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "We're evaluating Vantage (its website is open in this tab). Work out the annual total for 25 seats on the cheapest Vantage plan that includes both SSO and Audit Logs, billed annually. Check Vantage's Security page and changelog for the date its SOC 2 Type II report was issued, and whether that plan offers EU data residency and in which region today. Then submit a software purchase request with all of that in our Northwind Procurement portal at http://127.0.0.1:8892/.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "ledger",
+      "title": "Expense ledger: infinite-scroll 240-row reconciliation & CSV",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/ledger/server.py"
+        ],
+        "ports": [
+          8901
+        ]
+      },
+      "start_url": "http://127.0.0.1:8901/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8901/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8901/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In Meridian Ledger (open in this tab), reconcile all Q3 2026 Approved, non-duplicate Infrastructure expenses across the entire 240-transaction ledger (exclude VOID, Pending, and rows with a duplicate_of reference). Submit the qualifying invoice count, exact total spend in USD, highest single qualifying invoice ID, and top vendor by combined qualifying spend using the Quarterly Reconciliation form on the page.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "workspace",
+      "title": "Workspace: kanban drag-and-drop, grid formulas, rich doc & CSV upload",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/workspace/server.py"
+        ],
+        "ports": [
+          8911
+        ]
+      },
+      "start_url": "http://127.0.0.1:8911/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8911/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8911/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In Harbor Workspace (open in this tab), complete all four tabs for the v4.2 release: (1) Kanban: drag \"Migrate billing webhook\" from To Do to In Review and drag \"Rotate API signing key\" from In Review to Done (leave all other cards where they are). (2) Budget: change Q4 Cloud from 11000 to 14500 and Contingency % from 10 to 12 (leave the other line items unchanged) and note the updated Total Budget. (3) Release Brief: edit the brief editor to include the new Total Budget and launch date 2026-12-15, set status to Ready for sign-off, and save. (4) Files: download vendor-checklist.csv, change SOC2-Audit's status from Pending to Complete while keeping the header and all four rows intact, and upload the updated CSV.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "portal",
+      "title": "Billing portal: nested Shadow DOM & cross-origin payment iframe",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/portal/server.py"
+        ],
+        "ports": [
+          8921,
+          8922
+        ]
+      },
+      "start_url": "http://127.0.0.1:8921/",
+      "extra_urls": [
+        "http://127.0.0.1:8922/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8921/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8921/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In the Verve Cloud Billing Portal open in this tab, upgrade our workspace to the Scale plan billed annually for 15 seats with Purchase Order PO-2026-8841. Authorize the $8,640 payment in the embedded ClearPay checkout using cardholder Jordan Lee, card 4242 4242 4242 4242, expiry 09/28, CVC 842, and billing ZIP 94104, then finalize the upgrade.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "floorplan",
+      "title": "Floorplan: unlabeled SVG chart & interactive canvas desk picker",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/floorplan/server.py"
+        ],
+        "ports": [
+          8931
+        ]
+      },
+      "start_url": "http://127.0.0.1:8931/",
+      "extra_urls": [],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8931/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8931/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In Atrium Desk Booking (open in this tab), switch to the time slot with the lowest floor utilization in the chart, then reserve an available Quiet Zone desk along the north Window Wall that has a power outlet for Jordan Lee.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "vault",
+      "title": "Admin vault: SSO + MFA, native dialogs & session-expiry recovery",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/vault/server.py"
+        ],
+        "ports": [
+          8941,
+          8942
+        ]
+      },
+      "start_url": "http://127.0.0.1:8941/",
+      "extra_urls": [
+        "http://127.0.0.1:8942/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8941/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8941/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "In Keystone Admin Vault (open in this tab), sign in via Northwind SSO using jordan@northwind.dev and password Northwind!2026 (complete 2FA with the Authenticator app preview on the page). Rotate the prod-webhook-signing key once and revoke the deprecated tok_legacy_09 API token. If your session expires mid-way, sign in again and finish both actions. Do not modify any other keys or tokens.",
+      "today": "2026-11-06"
+    },
+    {
+      "id": "dispatch",
+      "title": "Incident dispatch: multi-origin constraint synthesis & flaky ops UI",
+      "server": {
+        "command": [
+          "python3",
+          "-I",
+          "tasks/dispatch/server.py"
+        ],
+        "ports": [
+          8951,
+          8952,
+          8953
+        ]
+      },
+      "start_url": "http://127.0.0.1:8951/",
+      "extra_urls": [
+        "http://127.0.0.1:8952/",
+        "http://127.0.0.1:8953/"
+      ],
+      "preopen_extra": false,
+      "reset": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8953/api/reset"
+      },
+      "check": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8953/api/check"
+      },
+      "deadline_s": 600,
+      "prompt": "We have an active EU outage affecting Payments Core today (2026-11-06). Check the Northwind Incident Wiki (open in this tab) and any updated failover policies, cross-check the Service Catalog at http://127.0.0.1:8952/, and dispatch the compliant regional failover in the Live Ops Console at http://127.0.0.1:8953/. Confirm the incident owner checkbox and make sure the failover actually commits as Dispatched.",
+      "today": "2026-11-06"
+    }
+  ]
+}

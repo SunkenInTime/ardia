@@ -10,8 +10,8 @@ TESTS = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS.parent
 REPO = ROOT.parents[5]
 SCENARIOS = TESTS / "load_signals" / "scenarios.cc"
-CORE = REPO / "engine/ardiacore/src/ardia/core"
-LINUX = REPO / "engine/ardiacore-linux/src/ardia/linux"
+CORE = REPO / "engine/core/src/ardia/core"
+LINUX = REPO / "engine/linux/src/ardia/linux"
 
 
 def body(text, signature):
@@ -114,7 +114,7 @@ class LinuxTabBindingWiringTests(unittest.TestCase):
         self.host = (LINUX / "ac_linux_host.cc").read_text()
         self.app_host = (LINUX / "ac_linux_app_host.cc").read_text()
         self.desktop_observer = (
-            LINUX.parents[3] / "ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc"
+            LINUX.parents[3] / "desktop/src/ardia/desktop/ac_desktop_tab_observer.cc"
         ).read_text()
 
     def test_navigation_reports_chrome_throbber_loading(self):

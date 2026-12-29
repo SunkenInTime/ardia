@@ -2,15 +2,15 @@
 import { createPublicKey, verify } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_PUBLIC_KEY, DEFAULT_PUBLISHED_UNDER, MAX_MANIFEST_BYTES, openWindowsEnvelope, rawPublicKey } from "../windows/sign-update.mjs";
+import { DEFAULT_PUBLIC_KEY, DEFAULT_PUBLISHED_UNDER, MAX_MANIFEST_BYTES, openWindowsEnvelope, rawPublicKey } from "../build/windows/sign-update.mjs";
 
 const USAGE = `usage: node scripts/release/windows-feed-check.mjs <windows-update feed> [--channel stable|nightly] [--key PEM]
 
 Reads one windows-update feed ("ardia-windows-update 1", a newline, the 64-byte
 Ed25519 signature, the manifest) and exits 0 printing "<version> <build>" only
 when installed Windows apps would trust it: the signature verifies against --key
-(default scripts/windows/windows-update.pem), the manifest passes the strict
-schema ardia-update-core enforces (only version, build, x64 and arm64; each
+(default scripts/build/windows/windows-update.pem), the manifest passes the strict
+schema update-core enforces (only version, build, x64 and arm64; each
 installer only url, sha256 and bytes; installer URLs under the GitHub releases
 prefix), it lists at least one installer, its version is one installed apps
 can compare (major.minor.patch, up to 9 digits each, and -nightly.N on a
@@ -264,7 +264,8 @@ function main() {
     options = parseArguments(process.argv.slice(2));
   } catch (error) {
     console.error(`windows-feed-check.mjs: ${error.message}\n\n${USAGE}`);
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   if (options.help) {
     console.log(USAGE);
@@ -275,7 +276,7 @@ function main() {
     console.log(`${parsed.version} ${parsed.build}`);
   } catch (error) {
     console.error(`${options.feedPath}: ${error.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 

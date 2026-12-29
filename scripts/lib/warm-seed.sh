@@ -29,7 +29,7 @@ ardia_warm_seed() {
   profile=${ARDIA_WARM_PROFILE:-test}
   root=${ARDIA_WARM_ROOT:-$HOME/ardia/target/warm-main}
   if [[ -f "$root/$profile/.warm-main.json" ]] && [[ ! -e "$target" || -z "$(ls -A "$target" 2>/dev/null)" ]]; then
-    node "$lib/../agent/warm-main" --seed "$target" --profile "$profile" --worktree "$top" --quiet || true
+    node "$lib/../dev/agent/warm-main" --seed "$target" --profile "$profile" --worktree "$top" --quiet || true
   fi
   if [[ -z "$wrapper_forced" && -f "$target/.warm-main.json" ]]; then
     export RUSTC_WRAPPER=""
@@ -52,7 +52,7 @@ ardia_tidy_target() {
   find "$stamp" -maxdepth 0 ! -type d -mmin +1439 -delete 2>/dev/null
   (set -C && : >"$stamp") 2>/dev/null || return 0
   lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-  said=$(node "$lib/../agent/build-folders" --tidy "$target" 2>&1 >/dev/null) || status=$?
+  said=$(node "$lib/../dev/agent/build-folders" --tidy "$target" 2>&1 >/dev/null) || status=$?
   if [[ $status == 75 ]]; then /usr/bin/touch -h -A -230000 "$stamp" 2>/dev/null || true
   elif [[ -n "$said" ]]; then printf '%s\n' "$said" >&2; fi
   return 0
