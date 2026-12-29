@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
 
 $prebuilt = Get-Content -LiteralPath (Join-Path $PSScriptRoot "..\..\..\engine\windows\prebuilt.json") -Raw | ConvertFrom-Json
 $entry = $prebuilt.$Cpu

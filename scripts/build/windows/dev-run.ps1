@@ -12,6 +12,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
 
 $usage = @'
 Usage: scripts/build/windows/dev-run.ps1 [options]
@@ -19,10 +20,10 @@ Usage: scripts/build/windows/dev-run.ps1 [options]
 Builds the dev Ardia for Windows and runs it from a persistent app folder, <target>\dev-app\Ardia, that is
 assembled once per engine and then only has ArdiaApp.dll swapped:
   cold (no folder, or its key is stale): fetches the prebuilt engine pinned in engine/windows/prebuilt.json
-       into <target>\dev-engine (one per pin) and assembles it with assemble-gpui.ps1 -TestBuild
-  warm (every run): builds ardia-app-host, quits the dev Ardia running from that folder, copies the new
+       into <target>\dev-engine (one per pin) and assembles it with assemble.ps1 -TestBuild
+  warm (every run): builds app-host, quits the dev Ardia running from that folder, copies the new
        ardia_app_host.dll over ArdiaApp.dll and starts it again on a scratch profile
-The key changes with the engine pin and with assemble-gpui.ps1, gpui-layout.ps1, launcher-identity.ps1 or
+The key changes with the engine pin and with assemble.ps1, layout.ps1, launcher-identity.ps1 or
 Ardia.ico, or with -Rebundle.
 
 Dev builds start with ARDIA_HOT_RELOAD=1, so a dev-tokens.json saved in the profile folder restyles the running
@@ -52,8 +53,8 @@ if ($Help) {
 
 function Say([string]$text) { [Console]::Error.WriteLine("dev-run: $text") }
 
-$repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-. (Join-Path $PSScriptRoot "gpui-layout.ps1")
+$repo = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
+. (Join-Path $PSScriptRoot "layout.ps1")
 
 function Resolve-Full([string]$path, [string]$base) {
   if (-not [System.IO.Path]::IsPathRooted($path)) { $path = Join-Path $base $path }
@@ -68,6 +69,9 @@ $launcher = Join-Path $app $GpuiLayout.Launcher
 $appDll = Join-Path $app $GpuiLayout.AppLibrary
 $keyFile = Join-Path $Out ".dev-app-key"
 $dllFile = Join-Path $Out ".dev-app-dll"
+if ((Test-Path -LiteralPath $app) -and -not (Test-Path -LiteralPath (Join-Path $app $GpuiLayout.TestMarker) -PathType Leaf)) {
+  throw "'$app' isn't a dev build, so it stays; pick another folder with -Out"
+}
 
 $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 switch ($arch) {
@@ -78,17 +82,17 @@ switch ($arch) {
 $profileFolder = if ($CargoProfile -eq "dev") { "debug" } else { $CargoProfile }
 $builtDll = Join-Path $targetDir "$profileFolder\ardia_app_host.dll"
 
-$prebuilt = Get-Content -LiteralPath (Join-Path $PSScriptRoot "engine\prebuilt.json") -Raw | ConvertFrom-Json
+$prebuilt = Get-Content -LiteralPath (Join-Path $repo "engine\windows\prebuilt.json") -Raw | ConvertFrom-Json
 if (-not $prebuilt.key -or -not $prebuilt.$cpu) { throw "engine/windows/prebuilt.json names no $cpu engine" }
 $engineCache = Join-Path $targetDir "dev-engine"
 $engineDir = Join-Path $engineCache ("{0}-{1}" -f $prebuilt.key.Substring(0, 12), $cpu)
 
 function Get-AppKey {
   $inputs = @(
-    (Join-Path $PSScriptRoot "assemble-gpui.ps1"),
-    (Join-Path $PSScriptRoot "gpui-layout.ps1"),
+    (Join-Path $PSScriptRoot "assemble.ps1"),
+    (Join-Path $PSScriptRoot "layout.ps1"),
     (Join-Path $PSScriptRoot "launcher-identity.ps1"),
-    (Join-Path $PSScriptRoot "engine\inputs\Ardia.ico")
+    (Join-Path $repo "engine\windows\inputs\Ardia.ico")
   )
   $hashes = foreach ($file in $inputs) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.Substring(0, 16) }
   return "$($prebuilt.key):${cpu}:$($hashes -join ':')"
@@ -179,19 +183,19 @@ function Get-Engine {
 }
 
 function Invoke-Build {
-  $cargo = @("build", "-p", "ardia-app-host", "--profile", $CargoProfile, "--manifest-path", (Join-Path $repo "Cargo.toml"),
+  $cargo = @("build", "-p", "app-host", "--profile", $CargoProfile, "--manifest-path", (Join-Path $repo "Cargo.toml"),
     "--config", "profile.$CargoProfile.split-debuginfo='packed'")
   $previousTarget = $env:CARGO_TARGET_DIR
   $env:CARGO_TARGET_DIR = $targetDir
   try {
     $started = Get-Date
-    & cargo @cargo
+    & cargo @cargo | Out-Host
     $code = $LASTEXITCODE
   } finally {
     $env:CARGO_TARGET_DIR = $previousTarget
   }
   if ($code -ne 0) { return $false }
-  Say ("built ardia-app-host ($CargoProfile) in {0:N1} s" -f ((Get-Date) - $started).TotalSeconds)
+  Say ("built app-host ($CargoProfile) in {0:N1} s" -f ((Get-Date) - $started).TotalSeconds)
   return $true
 }
 
@@ -204,9 +208,10 @@ function Update-App {
     $partial = "$app.partial"
     if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Recurse -Force }
     Say "assembling $app once"
-    & (Join-Path $PSScriptRoot "assemble-gpui.ps1") -Engine $engineDir -AppDll $builtDll -Out $partial -TestBuild -LauncherName $GpuiLayout.Launcher | Out-Null
+    & (Join-Path $PSScriptRoot "assemble.ps1") -Engine $engineDir -AppDll $builtDll -Out $partial -TestBuild -LauncherName $GpuiLayout.Launcher | Out-Null
     Stop-DevArdia
-    if (Test-Path -LiteralPath $app) { Remove-Item -LiteralPath $app -Recurse -Force }
+    if (Test-Path -LiteralPath $keyFile) { Remove-Item -LiteralPath $keyFile -Force }
+    Remove-GpuiTestCopy $app
     Rename-Item -LiteralPath $partial -NewName (Split-Path -Leaf $app)
     [System.IO.File]::WriteAllText($keyFile, $wantedKey)
     if (Test-Path -LiteralPath $dllFile) { Remove-Item -LiteralPath $dllFile -Force }
@@ -255,7 +260,7 @@ if (-not $Watch) {
 }
 
 $watched = @("crates", "third_party") | ForEach-Object { Join-Path $repo $_ } | Where-Object { Test-Path -LiteralPath $_ }
-$pattern = '\.(rs|toml|json|svg|png|webp|wgsl|hlsl|ttf|otf)$'
+$pattern = '\.(rs|toml|json|js|mjs|html|tsv|svg|png|jpg|avif|webp|wgsl|hlsl|ttf|otf)$'
 $sources = [System.Collections.Generic.List[string]]::new()
 $watchers = foreach ($folder in $watched) {
   $watcher = [System.IO.FileSystemWatcher]::new($folder)
