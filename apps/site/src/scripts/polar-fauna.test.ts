@@ -55,7 +55,7 @@ test("waddling birds stay on the snow as the shoreline moves", () => {
       if (step === 40) assert.equal(mobs.contactCount, 2);
       if (count && Math.abs(mobs.data[15]) > 0.05) waddled = true;
       for (let i = 0; i < mobs.contactCount; i++) {
-        const u = (mobs.contacts[4 * i] - x - (mobs.contacts[4 * i + 1] - z) * (lake.skew ?? 0)) / rx;
+        const u: number = (mobs.contacts[4 * i] - x - (mobs.contacts[4 * i + 1] - z) * (lake.skew ?? 0)) / rx;
         const v = (mobs.contacts[4 * i + 1] - z) / rz;
         assert.ok(u * u + v * v > 1);
       }

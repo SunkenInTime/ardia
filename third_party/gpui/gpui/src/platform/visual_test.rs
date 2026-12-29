@@ -230,8 +230,9 @@ impl Platform for VisualTestPlatform {
         self.clipboard.lock().clone()
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         *self.clipboard.lock() = Some(item);
+        true
     }
 
     #[cfg(target_os = "macos")]

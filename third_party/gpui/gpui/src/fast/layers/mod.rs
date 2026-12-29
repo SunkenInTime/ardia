@@ -55,6 +55,7 @@ pub(crate) struct WindowLayers {
     pub(crate) scrolls: invalidate::ScrollLog,
     /// The layer being painted, if any.
     pub(crate) painting: Option<paint::Painting>,
+    pub(crate) replay_scrolls: bool,
     /// What every scroll container decides, in tests of one stream that
     /// cannot wait for the policy to decide it.
     #[cfg(any(test, feature = "test-support"))]
@@ -102,6 +103,7 @@ impl Default for WindowLayers {
                 && std::env::var("GPUI_SCROLL_LAYERS").map_or(true, |value| value != "0"),
             scrolls: invalidate::ScrollLog::default(),
             painting: None,
+            replay_scrolls: false,
             #[cfg(any(test, feature = "test-support"))]
             forced_decision: None,
             frame: 0,

@@ -1,0 +1,23 @@
+Mac only. The check for covered windows no longer asks the window server for the order of all windows when nothing
+uses it (#16765).
+`-[WindowOcclusionCheckerMac performOcclusionStateUpdates]` calls `-[NSApplication orderedWindows]`, a synchronous
+question, on every pass. The order matters only to Chromium's own calculation of which window covers another. Ardia
+turns that calculation off on macOS 26 and later (`MacOcclusionForceShutoff`), where macOS's own answer is used and
+`isWindowOccluded:` returns before it looks at the list. The windows then come from `-[NSApplication windows]`, which
+asks nobody. It also lists AppKit's helper windows; the checker doesn't track those and leaves them alone.
+macOS 14 and 15, where the calculation is on, still ask for the order.
+
+--- a/components/remote_cocoa/app_shim/window_occlusion_checker_mac.mm
++++ b/components/remote_cocoa/app_shim/window_occlusion_checker_mac.mm
+@@ -559,8 +559,10 @@
+ 
+   _updatingOcclusionStates = YES;
+ 
++  NSApplication* application = [NSApplication sharedApplication];
+   NSArray<NSWindow*>* windowsFromFrontToBack =
+-      [[[NSApplication sharedApplication] orderedWindows] copy];
++      [([self isManualOcclusionDetectionEnabled] ? [application orderedWindows]
++                                                 : [application windows]) copy];
+ 
+   NSWindow* activeRootWindow = nil;
+   for (NSWindow* window in windowsFromFrontToBack) {

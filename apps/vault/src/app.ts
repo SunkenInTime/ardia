@@ -136,5 +136,3 @@ export function createApp(options: AppOptions) {
 
   return { fetch, app };
 }
-
-export type VaultApp = ReturnType<typeof createApp>;

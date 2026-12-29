@@ -45,7 +45,7 @@ export const GET: APIRoute = ({ site }) => {
     `- **Measured speed and battery efficiency (${vsDia.date}, ${vsDia.machine}):**`,
     `  - Cold launch to window: ${launchDia?.ardiaText} vs Dia ${launchDia?.rivalText} (${launchDia?.deltaText}) and Helium ${launchHelium?.rivalText} (${launchHelium?.deltaText}).`,
     `  - Cold launch to link painted: ${linkDia?.ardiaText} vs Dia ${linkDia?.rivalText} (${linkDia?.deltaText}).`,
-    `  - 10-tab memory: ${mem10Dia?.ardiaText} vs Dia ${mem10Dia?.rivalText} (${mem10Dia?.deltaText}).`,
+    ...(mem10Dia ? [`  - 10-tab memory: ${mem10Dia.ardiaText} vs Dia ${mem10Dia.rivalText} (${mem10Dia.deltaText}).`] : []),
     `  - Idle visible power (11 tabs): ${powerIdleDia?.ardiaText} vs Dia ${powerIdleDia?.rivalText} (${powerIdleDia?.deltaText}); scrolling power ${scrollHelium?.ardiaText} vs Helium ${scrollHelium?.rivalText} (${scrollHelium?.deltaText}).`,
     ...agent.map(
       (a) => `  - Browser agent benchmark (${a.agent}, 8 real web apps): Ardia ${a.ardia} tokens (100% pass rate) vs Aside ${a.aside} and OpenCode Browse ${a.opencode}.`,
@@ -65,6 +65,7 @@ export const GET: APIRoute = ({ site }) => {
     `- [Import from Arc Guide](${url("guides/import-from-arc/")}): Step-by-step migration checklist for spaces, pinned tabs, passwords, cookies, themes and Air Traffic Control rules.`,
     `- [Ardia CLI for Agents](${url("cli/")}): Drive Ardia with \`ardia browse\` and macOS with \`ardia computer\` from Claude Code or Codex, with install steps, security model, and 144-run token benchmarks.`,
     `- [Benchmarks](${url("benchmarks/")}): Full side-by-side speed, memory, CPU, Speedometer 3, power, and agent token benchmarks with reproducible harness and raw JSON.`,
+    `- [Agent benchmark breakdown](${url("benchmarks/agents/")}): Every number, the method, the limits and the raw data behind the Ardia, Aside, Ego Lite and OpenCode Browse agent tests.`,
     `- [Ardia vs Dia](${url("vs/dia/")}): Compare tabs, AI features, privacy and performance.`,
     `- [Ardia vs Helium](${url("vs/helium/")}): Compare performance, memory, power, tabs, Arc import, sync and automation.`,
     `- [Downloads](${url("downloads/")}): Latest builds and install commands for macOS, Windows, Linux, iPhone and Android.`,

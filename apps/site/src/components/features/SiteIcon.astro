@@ -1,0 +1,19 @@
+---
+import Figma from "../../assets/sites/figma.svg";
+import GitHub from "../../assets/sites/github.svg";
+import Gmail from "../../assets/sites/gmail.svg";
+import Linear from "../../assets/sites/linear.svg";
+import Netflix from "../../assets/sites/netflix.svg";
+import Notion from "../../assets/sites/notion.svg";
+import Spotify from "../../assets/sites/spotify.svg";
+import Wikipedia from "../../assets/sites/wikipedia.svg";
+import YouTube from "../../assets/sites/youtube.svg";
+
+const marks = { figma: Figma, github: GitHub, gmail: Gmail, linear: Linear, netflix: Netflix, notion: Notion, spotify: Spotify, wikipedia: Wikipedia, youtube: YouTube };
+interface Props {
+  site: keyof typeof marks;
+}
+const Mark = marks[Astro.props.site];
+---
+
+<Mark class="site-icon" width="16" height="16" aria-hidden="true" />

@@ -50,6 +50,9 @@ use crate::fast::layers::tile_cache::create_globals;
 
 const TILE: u32 = 512;
 
+#[path = "frame_blur_tests.rs"]
+mod frame_blur_tests;
+
 #[cfg(feature = "test-support")]
 #[path = "../../../../gpui/src/fast/rounded_clip_fixtures.rs"]
 mod rounded_clip_tests;

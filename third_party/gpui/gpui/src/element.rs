@@ -153,6 +153,12 @@ pub trait Element: 'static + Sized {
         true
     }
 
+    #[doc(hidden)]
+    #[inline(always)]
+    fn fast_cached_style(&self) -> Option<&crate::StyleRefinement> {
+        None
+    }
+
     /// Convert this element into a dynamically-typed [`AnyElement`].
     fn into_any(self) -> AnyElement {
         AnyElement::new_please_call_into_any_to_avoid_double_box(self)
@@ -374,6 +380,8 @@ pub(crate) trait ElementObject {
 
     fn fast_element_id(&self) -> Option<ElementId>;
 
+    fn fast_cached_style(&self) -> Option<&crate::StyleRefinement>;
+
     fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> LayoutId;
 
     fn prepaint(&mut self, window: &mut Window, cx: &mut App);
@@ -525,6 +533,7 @@ impl<E: Element> Drawable<E> {
                 }
 
                 let bounds = window.layout_bounds(layout_id);
+                let parent_layout_id = window.replace_prepaint_layout_id(Some(layout_id));
                 let mut pushed_a11y_node = false;
                 if window.a11y.is_active() {
                     if let Some(global_id) = global_id.as_ref() {
@@ -625,6 +634,7 @@ impl<E: Element> Drawable<E> {
                     crate::fast::layout_key::exit_prepaint_scope(window, scope);
                     (None, prepaint)
                 };
+                window.replace_prepaint_layout_id(parent_layout_id);
 
                 if pushed_a11y_node {
                     if let Some(global_id) = global_id.as_ref() {
@@ -783,6 +793,10 @@ where
 
     fn fast_element_id(&self) -> Option<ElementId> {
         self.element.id()
+    }
+
+    fn fast_cached_style(&self) -> Option<&crate::StyleRefinement> {
+        self.element.fast_cached_style()
     }
 
     #[inline]

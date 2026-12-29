@@ -145,7 +145,7 @@ static void install(void) {
 }
 - (void)engineQuitCancelled {
 }
-- (id)engineWindowForNewBrowserOfProfile:(id)p type:(id)t {
+- (id)engineWindowForNewBrowserOfProfile:(id)p type:(id)t frame:(NSRect)f {
   return nil;
 }
 @end

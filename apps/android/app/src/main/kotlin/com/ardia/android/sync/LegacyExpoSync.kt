@@ -79,7 +79,7 @@ sealed interface LegacyExpoSync {
             if (File(phone, "inbox.json.problem").exists()) return Unreadable
             val inbox = File(phone, "inbox.json")
             if (inbox.exists()) {
-                val bytes = DurableFile.read(inbox, LARGEST) ?: return Unreadable
+                val bytes = DurableFile.read(inbox, LARGEST).bytes ?: return Unreadable
                 val entries = try {
                     val parser = JSONTokener(String(bytes, Charsets.UTF_8))
                     val list = when (val root = parser.nextValue()) {
@@ -119,8 +119,8 @@ sealed interface LegacyExpoSync {
 
         fun localFile(noBackup: File, name: String): File = File(File(noBackup, SYNC_DIRECTORY), name)
 
-        fun keyBox(noBackup: File, deviceId: String): ByteArray? {
-            if (!SyncPairing.isDeviceId(deviceId)) return null
+        fun keyBox(noBackup: File, deviceId: String): FileRead {
+            if (!SyncPairing.isDeviceId(deviceId)) return FileRead.Missing
             return DurableFile.read(File(File(File(noBackup, SYNC_DIRECTORY), KEYS_DIRECTORY), KEY_PREFIX + deviceId), LARGEST_KEY_BOX)
         }
 
@@ -183,7 +183,7 @@ sealed interface LegacyExpoSync {
         }
 
         private fun readJson(file: File): JSONObject? {
-            val bytes = DurableFile.read(file, LARGEST) ?: return null
+            val bytes = DurableFile.read(file, LARGEST).bytes ?: return null
             return try {
                 JSONObject(String(bytes, Charsets.UTF_8))
             } catch (error: JSONException) {

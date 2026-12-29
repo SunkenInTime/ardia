@@ -1,0 +1,52 @@
+Moving the mouse over a page no longer waits for the window server on every event. In full screen, macOS keeps an
+invisible toolbar window at the top of the screen and resets the cursor to the arrow when the mouse leaves it.
+Chromium (3975a5b23cd8, crbug.com/430116472) puts the page's cursor back by comparing it with
+`+[NSCursor currentSystemCursor]` in `-[RenderWidgetHostViewCocoa mouseEvent:]`. That call is a synchronous message to
+the window server, made for every move and drag in every window, so a busy window server stopped the browser.
+That toolbar window exists only in full screen, so the comparison now runs only while the page's window, or the window
+it is attached to, is in full screen, and once more after leaving it: on the first move at which the page may change the
+cursor. A move at which it may not, because typing hid the cursor or the mouse is outside the page, doesn't use that up.
+
+--- a/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
++++ b/content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm
+@@ -283,6 +283,7 @@ @implementation RenderWidgetHostViewCocoa {
+ 
+   // The cursor for the page. This is passed up from the renderer.
+   NSCursor* __strong _currentCursor;
++  BOOL _fullScreenMayHaveResetCursor;
+ 
+   // Is YES if the cursor is hidden by key events.
+   BOOL _cursorHidden;
+@@ -1229,7 +1230,7 @@ - (void)mouseEvent:(NSEvent*)theEvent {
+   if (type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDragged ||
+       type == NSEventTypeRightMouseDragged ||
+       type == NSEventTypeOtherMouseDragged) {
+-    if ([self shouldChangeCurrentCursor] &&
++    if ([self macOSMayHaveResetCursor] &&
+         [NSCursor currentSystemCursor] != _currentCursor) {
+       [_currentCursor set];
+     }
+@@ -3146,6 +3147,23 @@ - (BOOL)canChangeCurrentCursor {
+   return YES;
+ }
+ 
++- (BOOL)macOSMayHaveResetCursor {
++  NSWindow* window = self.window;
++  while (window.parentWindow) {
++    window = window.parentWindow;
++  }
++  const BOOL fullScreen =
++      (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
++  if (fullScreen) {
++    _fullScreenMayHaveResetCursor = YES;
++  }
++  if (!_fullScreenMayHaveResetCursor || ![self shouldChangeCurrentCursor]) {
++    return NO;
++  }
++  _fullScreenMayHaveResetCursor = fullScreen;
++  return YES;
++}
++
+ - (BOOL)shouldChangeCurrentCursor {
+   // |updateCursor:| might be called outside the view bounds. Check the mouse
+   // location before setting the cursor. Also, do not set cursor if it's not a

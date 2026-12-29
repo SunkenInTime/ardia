@@ -5,11 +5,13 @@ use core_foundation::uuid::{CFUUIDGetUUIDBytes, CFUUIDRef};
 use core_graphics::display::{
     CGDirectDisplayID, CGDisplay, CGDisplayBounds, CGGetActiveDisplayList,
 };
-use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
-use objc2::{msg_send, rc::Retained, sel};
-use objc2_app_kit::NSScreen;
-use objc2_foundation::{NSObjectProtocol, ns_string};
-use std::time::Duration;
+use gpui::{
+    Bounds, DisplayId, Pixels, PlatformDisplay, Point, point, px, refresh_interval_from_hz, size,
+};
+use objc2::{msg_send, rc::Retained};
+use objc2_app_kit::{NSEvent, NSScreen};
+use objc2_foundation::ns_string;
+use std::{cell::RefCell, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -21,6 +23,30 @@ impl MacDisplay {
     /// Get the screen with the given [`DisplayId`].
     pub fn find_by_id(id: DisplayId) -> Option<Self> {
         Self::all().find(|screen| screen.id() == id)
+    }
+
+    pub fn known(id: DisplayId) -> Option<Self> {
+        let generation = crate::window::display_generation();
+        let search = |listed: &[CGDirectDisplayID]| {
+            listed
+                .iter()
+                .copied()
+                .map(Self)
+                .find(|screen| screen.id() == id)
+        };
+        let kept = LISTED_DISPLAYS.with_borrow(|(listed_at, listed)| {
+            if *listed_at == generation {
+                search(listed)
+            } else {
+                None
+            }
+        });
+        kept.or_else(|| {
+            let listed: Vec<_> = Self::all().map(|screen| screen.0).collect();
+            let found = search(&listed);
+            LISTED_DISPLAYS.set((generation, listed));
+            found
+        })
     }
 
     /// Get the primary screen - the one with the menu bar, and whose bottom left
@@ -42,6 +68,18 @@ impl MacDisplay {
             .map(|number| unsafe { msg_send![&*number, unsignedIntValue] })
             .unwrap_or_default();
         Self(screen_number)
+    }
+
+    pub fn under_pointer() -> Option<(DisplayId, Point<Pixels>)> {
+        let pointer = NSEvent::mouseLocation();
+        Self::all().find_map(|display| {
+            let frame = display.get_nsscreen()?.frame();
+            let x = pointer.x - frame.origin.x;
+            let y = frame.origin.y + frame.size.height - pointer.y;
+            let inside =
+                (0.0..frame.size.width).contains(&x) && (0.0..=frame.size.height).contains(&y);
+            inside.then(|| (display.id(), point(px(x as f32), px(y as f32))))
+        })
     }
 
     /// Obtains an iterator over all currently active system displays.
@@ -70,6 +108,11 @@ impl MacDisplay {
         }
         displays.into_iter().map(MacDisplay)
     }
+}
+
+thread_local! {
+    static LISTED_DISPLAYS: RefCell<(u64, Vec<CGDirectDisplayID>)> =
+        const { RefCell::new((0, Vec::new())) };
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -150,13 +193,7 @@ impl PlatformDisplay for MacDisplay {
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
-        // `maximumFramesPerSecond` is the ProMotion maximum, where the
-        // display mode's rate is 0 on built-in panels.
-        let screen_hertz = self
-            .get_nsscreen()
-            .filter(|screen| screen.respondsToSelector(sel!(maximumFramesPerSecond)))
-            .map_or(0.0, |screen| screen.maximumFramesPerSecond() as f64);
-        refresh_interval_from_hz(screen_hertz).or_else(|| {
+        refresh_interval_from_hz(crate::screen_rates::rate_of(self.0).highest_hertz).or_else(|| {
             CGDisplay::new(self.0)
                 .display_mode()
                 .and_then(|mode| refresh_interval_from_hz(mode.refresh_rate()))
@@ -166,7 +203,7 @@ impl PlatformDisplay for MacDisplay {
 
 impl MacDisplay {
     /// Find the NSScreen corresponding to this display
-    fn get_nsscreen(&self) -> Option<Retained<NSScreen>> {
+    pub(crate) fn get_nsscreen(&self) -> Option<Retained<NSScreen>> {
         let main_thread = main_thread_marker().expect("displays require the main thread");
         NSScreen::screens(main_thread).into_iter().find(|screen| {
             screen

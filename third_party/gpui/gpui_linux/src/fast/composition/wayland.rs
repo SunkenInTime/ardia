@@ -44,7 +44,7 @@ use super::whole_scene_layer;
 #[derive(Default)]
 pub(crate) struct InputSurfaces {
     surfaces: HashMap<ObjectId, InputSurface>,
-    focused: Option<ObjectId>,
+    pub(crate) focused: Option<ObjectId>,
 }
 struct InputSurface {
     window: WaylandWindowStatePtr,
@@ -117,6 +117,20 @@ pub(crate) fn get_pointer_window(
     })
 }
 
+pub(crate) fn touch_target(
+    state: &mut RefMut<WaylandClientState>,
+    surface_id: &ObjectId,
+    position: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    let window = get_pointer_window(state, surface_id)?;
+    let position = state
+        .fast_composition_input_surfaces
+        .surfaces
+        .get(surface_id)
+        .map_or(position, |surface| window_position(surface, position));
+    Some((window, position))
+}
+
 /// Translate native-subsurface coordinates into the window coordinate space.
 pub(crate) fn pointer_position(
     state: &mut WaylandClientState,
@@ -130,6 +144,28 @@ pub(crate) fn pointer_position(
     let Some(surface) = input.focused.as_ref().and_then(|id| input.surfaces.get(id)) else {
         return position;
     };
+    window_position(surface, position)
+}
+
+pub(crate) fn tab_target(
+    state: &WaylandClientState,
+    handle: usize,
+    position: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    let (_, surface) = state
+        .fast_composition_input_surfaces
+        .surfaces
+        .iter()
+        .find(|(id, _)| id.as_ptr() as usize == handle)?;
+    if let Some(native) = &surface.native
+        && !native.upgrade()?.borrow().visible
+    {
+        return None;
+    }
+    Some((surface.window.clone(), window_position(surface, position)))
+}
+
+fn window_position(surface: &InputSurface, position: Point<Pixels>) -> Point<Pixels> {
     surface
         .native
         .as_ref()
@@ -669,7 +705,7 @@ impl SurfaceScene<'_> {
 /// `PlatformWindow::draw_composed`: draws each GPUI overlay on its
 /// subsurface, then the base content on the window surface, whose commit
 /// makes the synchronized overlays' frames appear with it.
-pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) -> bool {
     let state = window.borrow();
     let composition = state.fast_composition.0.clone();
     let mut composition_ref = composition.borrow_mut();
@@ -677,8 +713,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
     let Some(base_surface) = composition.base_surface else {
         drop(composition_ref);
         drop(state);
-        window.draw(scene.scene());
-        return;
+        return window.draw(scene.scene());
     };
 
     if composition.renderers_need_recreation
@@ -722,7 +757,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
                 Ok(surface_scene) => SurfaceScene::Replayed(surface_scene),
                 Err(error) => {
                     log::error!("replaying Wayland composition scene: {error:#}");
-                    return;
+                    return false;
                 }
             },
         };
@@ -765,7 +800,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
         }
     }
     drop(composition_ref);
-    window.draw(base_scene.as_scene());
+    window.draw(base_scene.as_scene())
 }
 
 /// `PlatformWindow::enable_window_composition`: composition needs

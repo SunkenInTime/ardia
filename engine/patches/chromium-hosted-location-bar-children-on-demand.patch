@@ -1,0 +1,146 @@
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.h
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.h
+@@ -374,6 +374,8 @@
+   // changed.
+   bool RefreshContentSettingViews();
+ 
++  void BuildContentSettingViews();
++
+   // Updates the visibility state of the PageActionIconViews to reflect what
+   // actions are available on the current page.
+   void RefreshPageActionIconViews();
+@@ -601,6 +603,9 @@
+   // Our delegate.
+   raw_ptr<Delegate> delegate_;
+ 
++  std::vector<std::unique_ptr<ContentSettingImageModel>>
++      unbuilt_content_setting_models_;
++
+   std::unique_ptr<PermissionDashboardController>
+       permission_dashboard_controller_;
+   raw_ptr<PermissionDashboardView> permission_dashboard_view_;
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -97,6 +97,7 @@
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/webui/cr_components/composebox/composebox_handler.h"
+ #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
++#include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+ #include "chrome/browser/web_applications/link_capturing_features.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/grit/generated_resources.h"
+@@ -528,14 +529,14 @@
+   selected_keyword_view_ = AddChildView(std::make_unique<SelectedKeywordView>(
+       this, profile_, omnibox_controller_.get(), font_list));
+ 
+-  std::vector<std::unique_ptr<ContentSettingImageModel>> models =
++  unbuilt_content_setting_models_ =
+       ContentSettingImageModel::GenerateContentSettingImageModels();
+-  for (auto& model : models) {
+-    auto image_view = std::make_unique<ContentSettingImageView>(
+-        std::move(model), this, this, browser_, page_action_font_list);
+-    image_view->SetIconColor(kColorOmniboxActionIcon);
+-    image_view->SetVisible(false);
+-    content_setting_views_.push_back(AddChildView(std::move(image_view)));
++  if (!browser_ ||
++      browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
++      WindowFeatureController::From(browser_.get())
++          ->CanSupportWindowFeature(
++              WindowFeatureController::WindowFeature::kFeatureLocationBar)) {
++    BuildContentSettingViews();
+   }
+ 
+   std::vector<actions::ActionItem*> page_action_items = {};
+@@ -607,6 +608,21 @@
+   is_initialized_ = true;
+ }
+ 
++void LocationBarView::BuildContentSettingViews() {
++  const gfx::FontList& font_list = views::TypographyProvider::Get().GetFont(
++      CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);
++  size_t index = GetIndexOf(selected_keyword_view_.get()).value() + 1;
++  for (auto& model : unbuilt_content_setting_models_) {
++    auto image_view = std::make_unique<ContentSettingImageView>(
++        std::move(model), this, this, browser_, font_list);
++    image_view->SetIconColor(kColorOmniboxActionIcon);
++    image_view->SetVisible(false);
++    content_setting_views_.push_back(
++        AddChildViewAt(std::move(image_view), index++));
++  }
++  unbuilt_content_setting_models_.clear();
++}
++
+ bool LocationBarView::IsInitialized() const {
+   return is_initialized_;
+ }
+@@ -1654,6 +1670,35 @@
+   bool visibility_changed = false;
+   bool dashboard_updated = false;
+ 
++  if (!unbuilt_content_setting_models_.empty()) {
++    content::WebContents* contents = ShouldHideContentSettingImage()
++                                         ? nullptr
++                                         : GetContentSettingWebContents();
++    bool any_visible = false;
++    for (auto& model : unbuilt_content_setting_models_) {
++      if (!ContentSettingImageModel::IsLeftHandSideIndicatorEnabled(
++              model->image_type())) {
++        model->Update(contents);
++        any_visible |= model->is_visible();
++      } else if (!dashboard_updated) {
++        visibility_changed |=
++            GetPermissionDashboardController()->Update(model.get());
++        dashboard_updated = model->is_visible();
++      }
++    }
++    if (any_visible) {
++      BuildContentSettingViews();
++      for (ContentSettingImageView* v : content_setting_views_) {
++        if (!ContentSettingImageModel::IsLeftHandSideIndicatorEnabled(
++                v->GetType())) {
++          v->UpdateFromModel();
++          visibility_changed |= v->GetVisible();
++        }
++      }
++    }
++    return visibility_changed;
++  }
++
+   for (ContentSettingImageView* v : content_setting_views_) {
+     const bool was_visible = v->GetVisible();
+ 
+--- a/chrome/browser/ui/views/location_bar/content_setting_image_view.h
++++ b/chrome/browser/ui/views/location_bar/content_setting_image_view.h
+@@ -56,6 +56,7 @@
+ 
+   // Updates the decoration from the shown WebContents.
+   void Update();
++  void UpdateFromModel();
+ 
+   // Set the color of the button icon. Based on the text color by default.
+   void SetIconColor(std::optional<ui::ColorVariant> color);
+--- a/chrome/browser/ui/views/location_bar/content_setting_image_view.cc
++++ b/chrome/browser/ui/views/location_bar/content_setting_image_view.cc
+@@ -141,6 +141,12 @@
+ 
+   bool force_hide = delegate_->ShouldHideContentSettingImage();
+   content_setting_image_model_->Update(force_hide ? nullptr : web_contents);
++  UpdateFromModel();
++}
++
++void ContentSettingImageView::UpdateFromModel() {
++  content::WebContents* web_contents =
++      delegate_->GetContentSettingWebContents();
+   SetTooltipText(content_setting_image_model_->get_tooltip());
+ 
+   if (!content_setting_image_model_->is_visible()) {
+--- a/chrome/browser/ui/views/location_bar/BUILD.gn
++++ b/chrome/browser/ui/views/location_bar/BUILD.gn
+@@ -167,6 +167,7 @@
+       "//chrome/browser/ui/webui:webui_util",
+       "//chrome/browser/ui/webui/cr_components/composebox",
+       "//chrome/browser/ui/webui/omnibox_popup",
++      "//chrome/browser/ui/window_feature_controller",
+       "//chrome/browser/ui/window_metadata",
+       "//chrome/browser/web_applications",
+       "//chrome/browser/web_applications:features",

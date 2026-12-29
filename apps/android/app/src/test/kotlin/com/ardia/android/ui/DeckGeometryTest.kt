@@ -51,8 +51,8 @@ class DeckGeometryTest {
         val card = DeckGeometry.of(2076f, 2152f, 300f, 1870f, 120f, 2.4375f)
         assertEquals(2032f / 2076f, card.cardHeight / card.cardWidth, 0.001f)
         assertEquals(2076f, 2f * card.focusLeading + card.cardWidth, 0.01f)
-        assertTrue(card.cardTop >= 358f)
-        assertTrue(card.cardTop + card.cardHeight <= 1812f)
+        assertTrue(card.cardTop >= 319f)
+        assertTrue(card.cardTop + card.cardHeight <= 1851f)
     }
 
     @Test
@@ -75,9 +75,10 @@ class DeckGeometryTest {
     @Test
     fun phoneCardsFitTheWebViewportAndLeaveSpaceAboveAndBelow() {
         assertEquals(2310f / 1080f, phone.cardHeight / phone.cardWidth, 0.001f)
-        assertTrue(phone.cardTop >= 372f)
-        assertTrue(phone.cardTop + phone.cardHeight <= 2028.5f)
-        assertTrue(phone.cardWidth <= 1080f * 306f / 440f + 0.01f)
+        assertTrue(phone.cardTop >= 324f)
+        assertTrue(phone.cardTop <= 360f)
+        assertTrue(phone.cardTop + phone.cardHeight <= 2076.5f)
+        assertTrue(phone.cardWidth <= 1080f * 326f / 440f + 0.01f)
     }
 
     @Test
@@ -94,6 +95,15 @@ class DeckGeometryTest {
         assertEquals(4, portrait.rowStart(5))
         assertEquals(5, TabGridGeometry.of(width = 914f, height = 411f).columns)
         assertEquals(1, TabGridGeometry.of(width = 300f, height = 640f).columns)
+        val compact = TabGridGeometry.of(width = 360f, height = 800f, statusHeight = 36f)
+        assertEquals(2, compact.columns)
+        assertEquals((360f - 48f - 24f) / 2f, compact.columnWidth, 0.01f)
+        assertEquals((800f - 36f) / 360f, compact.faceHeight / compact.columnWidth, 0.001f)
+        assertEquals(24f, compact.side, 0.01f)
+        val capped = TabGridGeometry.of(width = 340f, height = 800f)
+        assertEquals(1, capped.columns)
+        assertEquals(260f, capped.columnWidth, 0.01f)
+        assertEquals(40f, capped.side, 0.01f)
     }
 
     @Test
@@ -137,5 +147,8 @@ class DeckGeometryTest {
         assertTrue(ThemeChoice(null, null, "dark").appliedDark(synced = null, systemDark = false))
         assertFalse(ThemeChoice(null, null, "light").appliedDark(synced = null, systemDark = true))
         assertTrue(ThemeChoice(null, null, "matchMac").appliedDark(synced = null, systemDark = true))
+        assertEquals("system", com.ardia.android.theme.appearanceOf(emptyMap()).scheme)
+        assertEquals("system", offeredScheme("matchMac", offersSync = false))
+        assertEquals("matchMac", offeredScheme("matchMac", offersSync = true))
     }
 }

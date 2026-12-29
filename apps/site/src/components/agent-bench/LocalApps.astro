@@ -1,0 +1,373 @@
+---
+import "../../styles/benchmarks.css";
+import { computerUse as cu } from "../../data/computerUse";
+
+const pct = (value: number, max: number) => `${((value / max) * 100).toFixed(2)}%`;
+const runsText = (passes: number, runs: number) => (passes === runs ? `all ${runs} passed` : `passed ${passes} of ${runs}`);
+---
+
+<div class="local-apps">
+      <div class="archive-head">
+      {!cu.complete && <p class="label benchmark-status">Testing in progress · {cu.runs} of {cu.planned} runs so far</p>}
+      <ul class="key" role="list" aria-label="Chart legend">
+        {
+          cu.sides.map((s) => (
+            <li class="label">
+              <span class:list={["swatch", s.side]} aria-hidden="true" />
+              {s.side === "opencode" ? "OpenCode Browse" : s.name}
+            </li>
+          ))
+        }
+      </ul>
+      </div>
+    <ul class="charts benchmark-grid" role="list">
+      {
+        cu.charts.map((c) => (
+          <li class="card chart">
+            <h3 class="card-title">
+              {c.title} <span class="agent">· {c.agent}</span>
+            </h3>
+            <p class="totals">
+              {cu.taskCount} tasks:{" "}
+              {c.series.map((s, i) => (
+                <>
+                  {i > 0 && " · "}
+                  <span class:list={{ us: s.side === "ardia" }}>
+                    {s.name} <b>{s.total}</b>
+                  </span>
+                </>
+              ))}
+            </p>
+            <div class="plot" aria-hidden="true">
+              <div class="grid">
+                {c.ticks.map((t) => (
+                  <span class="tick" style={`bottom:${t.at}%`}>
+                    <span class="tick-text">{t.text}</span>
+                  </span>
+                ))}
+              </div>
+              <div class="groups">
+                {cu.tasks.map((task, ti) => (
+                  <div class="group">
+                    <div class="bars" style={`--series: ${c.series.length}`}>
+                      {c.series.map((s) => {
+                        const b = s.bars[ti];
+                        return b ? (
+                          <span
+                            class:list={["bar", s.side, { partial: b.partial }]}
+                            style={`height:${pct(b.value, c.max)}`}
+                            data-hint={`${task} · ${s.name}: ${b.text}, ${runsText(b.passes, b.runs)}`}
+                          />
+                        ) : (
+                          <span class="bar none" />
+                        );
+                      })}
+                    </div>
+                    <span class="task">{task}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </li>
+        ))
+      }
+    </ul>
+
+      <div class="tables">
+        {cu.breakdown.map((model) => (
+          <div class="table-scroll" tabindex="0" role="region" aria-label={`Every result with ${model.name}`}>
+            <table>
+              <caption>{model.name}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Task</th>
+                  {model.sides.map((side) => <th scope="col" colspan="3">{side}</th>)}
+                </tr>
+                <tr>
+                  <td />
+                  {model.sides.map(() => <><th scope="col">Tokens</th><th scope="col">Time</th><th scope="col">Passed</th></>)}
+                </tr>
+              </thead>
+              <tbody>
+                {model.rows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.task}</th>
+                    {row.cells.map((cell) => <><td>{cell.tokens}</td><td>{cell.time}</td><td>{cell.passed}</td></>)}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">All eight</th>
+                  {model.totals.map((cell) => <><td>{cell.tokens}</td><td>{cell.time}</td><td>{cell.passed}</td></>)}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        ))}
+      </div>
+            <ul class="fine" role="list">
+              <li>
+                {cu.taskCount} local web apps, the same prompt for every agent, graded by a checker on each app’s own server.
+                Medians of {cu.repeats} runs{!cu.complete && ` (${cu.runs} of ${cu.planned} done)`}, {cu.dates}. Tokens count every run, passing or
+                not. Lower is better. The “All eight” rows add up the medians.
+              </li>
+              <li>
+                {cu.passes} of {cu.runs} runs passed.{" "}
+                {cu.partial.length ? `Striped: ${cu.partial.join("; ")}.` : "Every bar passed every run."}
+              </li>
+              <li>
+                Your own Claude Code or Codex drives Ardia through the <code>ardia</code> command, as shipped in 0.2.45-nightly.3. Nothing in
+                Ardia calls a model.
+              </li>
+              <li>OpenCode Browse {cu.opencodeVersion}: the same Claude Code and Codex, through its extension and MCP server.</li>
+              <li>Aside {cu.asideVersion}: its in-browser agent, not its desktop Computer Use, on its own subscription providers.</li>
+              <li>
+                Cold every run: Ardia’s site notes wiped, Aside’s memory off and its bench chats deleted. High effort everywhere. Ardia ran
+                hidden. Aside’s window sat behind other windows, but came to the front during {cu.asideFront.front} of its {cu.asideFront.runs} runs.
+              </li>
+              <li>On docs research the shell agents can read pages with curl; Aside’s agent can’t.</li>
+            </ul>
+</div>
+
+<style>
+  .local-apps {
+    --c-ardia: var(--forest);
+    --plot-h: clamp(170px, 18vw, 230px);
+    --axis-w: 44px;
+  }
+  .archive-head {
+    margin-bottom: var(--ardia-space-small);
+  }
+  .key {
+    list-style: none;
+    margin: 0;
+    padding: 0 0 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ardia-space-tight) var(--ardia-space-medium);
+  }
+  .key li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ardia-space-tight);
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .swatch {
+    width: 14px;
+    height: 14px;
+    border: 1.5px solid var(--ink);
+    border-radius: var(--radius-mark);
+  }
+  .swatch.ardia,
+  .bar.ardia {
+    background-color: var(--c-ardia);
+  }
+  .swatch.aside,
+  .bar.aside {
+    background-color: var(--c-aside);
+  }
+  .swatch.opencode,
+  .bar.opencode {
+    background-color: var(--c-opencode);
+  }
+  .agent {
+    color: var(--ink-2);
+  }
+  .totals {
+    margin-top: var(--ardia-space-hairline);
+    font-size: var(--t-fine);
+    line-height: 1.35;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .totals span {
+    white-space: nowrap;
+  }
+  .totals b {
+    color: var(--ink);
+    font-weight: 700;
+  }
+  .totals .us b {
+    color: var(--figure);
+  }
+
+  .plot {
+    position: relative;
+    margin-top: clamp(var(--ardia-space-page), 1.8vw, 22px);
+    padding-left: var(--axis-w);
+  }
+  .grid {
+    position: absolute;
+    top: 0;
+    right: 0;
+    left: var(--axis-w);
+    height: var(--plot-h);
+    pointer-events: none;
+  }
+  .tick {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .tick:first-child {
+    border-top: 1.5px solid var(--ink);
+  }
+  .tick-text {
+    position: absolute;
+    right: calc(100% + var(--ardia-space-tight));
+    top: -0.62em;
+    font-family: var(--mono);
+    font-stretch: 87.5%;
+    font-size: 0.72rem;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .groups {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+  .group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 0;
+  }
+  .bars {
+    display: grid;
+    grid-template-columns: repeat(var(--series, 3), minmax(4px, 15px));
+    align-items: end;
+    justify-content: center;
+    gap: var(--ardia-space-micro);
+    width: 100%;
+    height: var(--plot-h);
+  }
+  .bar {
+    width: 100%;
+    border: 1.5px solid var(--ink);
+    border-bottom: 0;
+    border-radius: var(--radius-mark) var(--radius-mark) 0 0;
+  }
+  .bar.none {
+    border: 0;
+  }
+  .bar.partial {
+    background-image: repeating-linear-gradient(45deg, transparent 0 3px, var(--chart-paper) 3px 5px);
+  }
+  .bar:hover {
+    filter: brightness(1.15);
+  }
+  .task {
+    margin-top: var(--ardia-space-tight);
+    font-size: 0.76rem;
+    font-weight: 560;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+
+  .tables {
+    display: grid;
+    gap: 40px;
+    margin-block: 48px 40px;
+  }
+  .table-scroll {
+    overflow-x: auto;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  caption {
+    padding-bottom: var(--ardia-space-small);
+    text-align: left;
+    font-size: 1.1rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  th,
+  td {
+    padding: 9px 0 9px 18px;
+    text-align: right;
+    font-weight: 400;
+  }
+  tr > :first-child {
+    padding-left: 0;
+    text-align: left;
+  }
+  thead tr:first-child th {
+    font-weight: 600;
+  }
+  thead tr:last-child {
+    color: var(--ink-2);
+    font-size: 0.8rem;
+  }
+  tbody tr,
+  tfoot tr {
+    border-top: 1px solid var(--rule);
+  }
+  tfoot :is(th, td) {
+    font-weight: 600;
+  }
+  .fine {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    columns: 2 22em;
+    column-gap: clamp(var(--ardia-space-medium), 3vw, 44px);
+  }
+  .fine li {
+    break-inside: avoid;
+    padding-left: 10px;
+    margin-bottom: var(--ardia-space-tight);
+    border-left: 1px solid var(--rule);
+    color: var(--ink-2);
+  }
+  .colophon .link {
+    display: inline-block;
+    margin-top: 6px;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.86em;
+  }
+  @media (max-width: 1100px) {
+    .task {
+      font-size: var(--t-label);
+    }
+  }
+  @media (max-width: 860px) {
+    .charts {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 600px) {
+    tr > :first-child {
+      min-width: 8.5em;
+      white-space: normal;
+    }
+    .local-apps {
+      --plot-h: 160px;
+      --axis-w: 36px;
+    }
+    .bars {
+      gap: 1px;
+    }
+    .bar {
+      border-width: 1px;
+      border-radius: 3px 3px 0 0;
+    }
+    .task {
+      margin-top: 6px;
+      font-size: 0.64rem;
+      writing-mode: vertical-rl;
+      transform: rotate(180deg);
+    }
+  }
+</style>

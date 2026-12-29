@@ -1,0 +1,261 @@
+---
+import { Image } from "astro:assets";
+import Waveform from "../../assets/voices/wvfrm.svg";
+import { VOICES } from "../../data/voices";
+import { avatars } from "./avatars";
+---
+
+<div class="wrap posts">
+  <script is:inline>
+    if (document.fonts.check('16px "Geist"')) {
+      document.currentScript.parentElement.setAttribute("data-geist", "");
+    }
+  </script>
+  <h2 class="poster" id="voices-posts-title">What people say about Ardia</h2>
+  <ul role="list" data-posts>
+    <script is:inline>
+      {
+        const grid = document.currentScript.parentElement;
+        const cards = grid.getElementsByTagName("li");
+        const columns = matchMedia("(width > 670px)");
+        const pack = () => {
+          if (!columns.matches || !grid.clientWidth) return;
+          const gap = parseFloat(getComputedStyle(grid).columnGap);
+          const spans = Array.from(cards, card => Math.ceil(card.getBoundingClientRect().height + gap));
+          spans.forEach((rows, i) => cards[i].style.setProperty("--rows", String(rows)));
+          grid.toggleAttribute("data-packed", true);
+        };
+        const sizes = new ResizeObserver(pack);
+        const incoming = new MutationObserver(records => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (node.nodeName === "LI") sizes.observe(node, { box: "border-box" });
+            }
+          }
+          pack();
+        });
+        incoming.observe(grid, { childList: true, subtree: true });
+        document.addEventListener("DOMContentLoaded", () => incoming.disconnect(), { once: true });
+        columns.addEventListener("change", pack);
+      }
+    </script>
+    {VOICES.map((voice) => (
+      <li>
+        <a href={voice.href} rel="noopener">
+          <div class="author">
+            <Image class="portrait" src={avatars[voice.avatar]} width={40} height={40} densities={[1, 2]} alt="" />
+            <div class="identity">
+              <strong>
+                {voice.name}
+                {voice.verifiedOnX && (
+                  <svg class="verified" width="17" height="17" viewBox="0 0 24 24" role="img" aria-label="Verified on X">
+                    <path fill="currentColor" d="M22.5 12c0-1.58-.88-2.96-2.17-3.67.41-1.42.06-3.02-1.06-4.14s-2.72-1.47-4.14-1.06C14.42 1.84 13.04 1 11.5 1S8.58 1.84 7.87 3.13c-1.42-.41-3.02-.06-4.14 1.06S2.26 6.91 2.67 8.33C1.38 9.04.5 10.42.5 12s.88 2.96 2.17 3.67c-.41 1.42-.06 3.02 1.06 4.14s2.72 1.47 4.14 1.06C8.58 22.16 9.96 23 11.5 23s2.92-.84 3.63-2.13c1.42.41 3.02.06 4.14-1.06s1.47-2.72 1.06-4.14A4.18 4.18 0 0 0 22.5 12Z" />
+                    <path d="m6.6 12 3.3 3.3 6.6-6.8" fill="none" stroke="white" stroke-width="2.4" />
+                  </svg>
+                )}
+              </strong>
+              <span>{voice.handle}</span>
+            </div>
+            {voice.source === "x" ? (
+              <span class="source">
+                <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="currentColor">
+                  <path fill-rule="evenodd" d="M2 2h6.4l5.1 6.9 6-6.9h2.2l-7.2 8.2L23 22h-6.4l-5.7-7.8L4.1 22H1.9l8-9.1L2 2Zm3.2 1.6 12.3 16.8h2.3L7.5 3.6H5.2Z" />
+                </svg>
+                <span class="visually-hidden">{voice.sourceLabel}</span>
+              </span>
+            ) : voice.source === "youtube" ? (
+              <Waveform class="waveform" width="48" height="20" role="img" aria-label="WVFRM Podcast" />
+            ) : <span class="source">{voice.sourceLabel}</span>}
+          </div>
+          <blockquote cite={voice.href}>{voice.quote}</blockquote>
+        </a>
+      </li>
+    ))}
+  </ul>
+  <div class="post-fade" aria-hidden="true">
+    <span></span>
+    <span></span>
+    <span></span>
+    <span></span>
+  </div>
+</div>
+
+<style>
+  :global(:root[data-look="ink"]) .posts {
+    --poster: "Geist Fallback", sans-serif;
+    font-family: var(--poster);
+  }
+
+  :global(:root[data-look="ink"]) .posts[data-geist] {
+    --poster: "Geist", "Geist Fallback", sans-serif;
+  }
+
+  .posts {
+    position: relative;
+    display: flow-root;
+    --gap: var(--ardia-space-small);
+    --secondary: #62676d;
+  }
+
+  h2 {
+    font-size: var(--t-h2);
+    margin-bottom: var(--section-head);
+    text-wrap: balance;
+  }
+
+  ul {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--gap);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  @media (width > 670px) {
+    ul[data-packed] {
+      grid-auto-rows: 1px;
+      row-gap: 0;
+      margin-bottom: calc(-1 * var(--gap));
+    }
+
+    [data-packed] li {
+      grid-row-end: span var(--rows);
+    }
+  }
+
+  a {
+    display: block;
+    border: 1px solid #e4e4e3;
+    border-radius: var(--radius-tray);
+    background: white;
+    padding: 14px var(--ardia-space-page);
+    color: #17191b;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+    transition: border-color var(--control-motion), box-shadow var(--control-motion);
+  }
+
+  .author {
+    display: flex;
+    align-items: center;
+    gap: var(--ardia-space-small);
+    color: var(--secondary);
+    font-size: 0.875rem;
+    line-height: 1.3;
+  }
+
+  .author :global(.portrait) {
+    flex: none;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .author :global(.waveform) {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .identity {
+    min-width: 0;
+    min-height: calc(1.3rem + 1lh);
+  }
+
+  strong {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: #17191b;
+    font-size: 1rem;
+    font-weight: 650;
+    letter-spacing: -0.012em;
+  }
+
+  .verified {
+    flex: none;
+    color: #1d9bf0;
+  }
+
+  .source {
+    margin-left: auto;
+    align-self: flex-start;
+    flex: none;
+    padding-top: 2px;
+  }
+
+  blockquote {
+    margin: 10px 0 0;
+    font-size: 1rem;
+    line-height: 1.42;
+    letter-spacing: -0.008em;
+    text-wrap: pretty;
+  }
+
+  .post-fade {
+    position: absolute;
+    inset: auto -16px 0;
+    height: 170px;
+    pointer-events: none;
+  }
+
+  .post-fade span,
+  .post-fade::after {
+    position: absolute;
+    inset: 0;
+  }
+
+  .post-fade span {
+    backdrop-filter: blur(var(--radius));
+    mask-image: linear-gradient(transparent var(--from), black var(--to));
+  }
+
+  .post-fade span:nth-child(1) { --radius: 0.7px; --from: 0%; --to: 40%; }
+  .post-fade span:nth-child(2) { --radius: 1.5px; --from: 26%; --to: 55%; }
+  .post-fade span:nth-child(3) { --radius: 3px; --from: 42%; --to: 66%; }
+  .post-fade span:nth-child(4) { --radius: 8px; --from: 55%; --to: 80%; }
+
+  .post-fade::after {
+    content: "";
+    background: linear-gradient(transparent 8%, var(--surface, #f8f8f7) 88%);
+    mask-image: linear-gradient(transparent, #0006 35%, black 73%);
+  }
+
+  a:focus-visible {
+    position: relative;
+    z-index: 1;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .posts a:hover {
+      border-color: color-mix(in srgb, var(--ink) 32%, transparent);
+      box-shadow: 0 3px 10px color-mix(in srgb, var(--ink) 9%, transparent);
+    }
+    a:hover .source {
+      color: var(--ink);
+    }
+  }
+
+  @media (max-width: 1020px) {
+    ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .post-fade { height: 104px; }
+  }
+
+  @media (max-width: 670px) {
+    .posts {
+      max-width: 480px;
+      --gap: var(--ardia-space-small);
+    }
+    ul { grid-template-columns: minmax(0, 1fr); }
+    a { padding: 14px; }
+    .post-fade { height: 72px; }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .post-fade { height: 28px; }
+  }
+
+  @media (prefers-reduced-transparency: reduce), print {
+    .post-fade { display: none; }
+  }
+</style>

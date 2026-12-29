@@ -1,9 +1,3 @@
 *
 !Dockerfile
-!app/
-!app/**
-app/node_modules
-app/nextjs-app
-app/.next
-app/.env
-app/.env.*
+!app.tar

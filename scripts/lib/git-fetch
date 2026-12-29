@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run git fetch, and wait while another git holds one of the repository's locks instead of failing at once.
+#
+#   scripts/lib/git-fetch [--wait SECS] [--each SECS] [-C DIR] <what git fetch takes…>
+#   scripts/lib/git-fetch -h | --help
+#
+# A fetch with --depth, --deepen or --unshallow holds shallow.lock until its download is done, and every other such fetch in
+# that repository ends at once. This tries again until the lock is free, for up to SECS seconds (120 without --wait), and does
+# the same when another fetch moved a branch or the shallow history in between. Any other error ends it right away with git's
+# message and exit code. It never removes a lock: one that a dead git left behind ends with git's message after the wait.
+# --each stops a single git that runs longer than SECS, with timeout and its exit code 124; waiting for the lock doesn't count.
+set -uo pipefail
+
+limit=120
+each=()
+dir=.
+while :; do
+  case "${1:-}" in
+    -h | --help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
+    --wait) limit=${2:-}; shift 2 || exit 64 ;;
+    --each) each=(timeout -k 5 "${2:-}"); shift 2 || exit 64 ;;
+    -C) dir=${2:-}; shift 2 || exit 64 ;;
+    *) break ;;
+  esac
+done
+[[ "$limit" =~ ^[0-9]{1,5}$ ]] || { echo "git-fetch: --wait takes whole seconds, not '$limit'" >&2; exit 64; }
+
+busy="Unable to create '.*\.lock': File exists|shallow file has changed since we read it|cannot lock ref '.*': is at [0-9a-f]+ but expected"
+said=$(mktemp "${TMPDIR:-/tmp}/git-fetch.XXXXXX") || exit 1
+trap 'rm -f "$said"' EXIT
+end=$((SECONDS + limit))
+told=0
+while :; do
+  code=0
+  LC_ALL=C ${each[@]+"${each[@]}"} git -C "$dir" fetch "$@" 2>"$said" || code=$?
+  if ((code == 0)) || ! grep -qE "$busy" "$said"; then
+    cat "$said" >&2
+    exit "$code"
+  fi
+  ((SECONDS < end)) || { cat "$said" >&2; echo "git-fetch: gave up after waiting $limit s for the other git" >&2; exit "$code"; }
+  ((told)) || echo "git-fetch: another git is working in this repository; waiting for it, up to $limit s" >&2
+  told=1
+  sleep 0.5
+done

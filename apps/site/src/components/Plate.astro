@@ -38,8 +38,8 @@ const { hour = "morning", flip = false, sun = { x: 0.72, y: 0.2 }, still = false
     --sky-low: #f7e5c2;
     --orb: var(--sun);
     --glow: rgb(255 207 124 / 0.55);
-    --hill-back: #a6b96c;
-    --hill-front: #1e5141;
+    --hill-back: var(--sage);
+    --hill-front: var(--forest);
     position: relative;
     isolation: isolate;
     padding: clamp(18px, 5.5%, 72px) clamp(14px, 6%, 84px) clamp(16px, 4.5%, 60px);
@@ -145,7 +145,7 @@ const { hour = "morning", flip = false, sun = { x: 0.72, y: 0.2 }, still = false
     --grass-filter: sepia(0.25) saturate(1.1) brightness(0.97);
   }
   .dusk {
-    --sky-top: #5d5281;
+    --sky-top: var(--twilight);
     --sky-mid: #b36871;
     --sky-low: #ef9070;
     --orb: #ff8a5c;
@@ -156,8 +156,8 @@ const { hour = "morning", flip = false, sun = { x: 0.72, y: 0.2 }, still = false
   }
   .night {
     --sky-top: #111b38;
-    --sky-mid: #1b2a50;
-    --sky-low: #2c416c;
+    --sky-mid: var(--night-2);
+    --sky-low: var(--evening);
     --orb: #efe7cf;
     --glow: rgb(150 170 220 / 0.35);
     --hill-back: #3a5552;

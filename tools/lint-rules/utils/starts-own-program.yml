@@ -1,0 +1,97 @@
+id: starts-own-program
+language: rust
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: ^((std::)?process::)?Command::new$
+    - not:
+        has:
+          field: arguments
+          has:
+            any:
+              - kind: string_literal
+              - kind: raw_string_literal
+    - not:
+        has:
+          field: arguments
+          regex: \bcurrent_exe\(
+    - not:
+        inside:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: (^|::)(spawn::spawn|spawn::spawn_pausing|retry_busy|run_helper)$
+    - not:
+        inside:
+          stopBy: end
+          kind: let_declaration
+          all:
+            - has:
+                field: pattern
+                pattern: $COMMAND
+            - inside:
+                kind: block
+                all:
+                  - has:
+                      stopBy: end
+                      kind: call_expression
+                      all:
+                        - has:
+                            field: function
+                            regex: (^|::)(spawn::spawn|spawn::spawn_pausing|retry_busy|run_helper)$
+                        - has:
+                            field: arguments
+                            has:
+                              stopBy: end
+                              pattern: $COMMAND
+                  - not:
+                      has:
+                        stopBy: end
+                        any:
+                          - pattern: $COMMAND.spawn()
+                          - pattern: $COMMAND.status()
+                          - pattern: $COMMAND.output()
+                        not:
+                          inside:
+                            stopBy: end
+                            kind: call_expression
+                            has:
+                              field: function
+                              regex: (^|::)(spawn::spawn|spawn::spawn_pausing|retry_busy|run_helper)$
+    - not:
+        all:
+          - has:
+              field: arguments
+              has:
+                stopBy: end
+                kind: identifier
+                pattern: $EXE
+          - inside:
+              stopBy: end
+              kind: function_item
+              all:
+                - has:
+                    stopBy: end
+                    kind: let_declaration
+                    all:
+                      - has:
+                          field: pattern
+                          pattern: $EXE
+                      - has:
+                          field: value
+                          regex: \bcurrent_exe\(
+                - not:
+                    has:
+                      stopBy: end
+                      kind: let_declaration
+                      all:
+                        - has:
+                            field: pattern
+                            pattern: $EXE
+                        - not:
+                            has:
+                              field: value
+                              regex: \bcurrent_exe\(

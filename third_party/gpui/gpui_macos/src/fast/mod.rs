@@ -9,6 +9,8 @@
 
 pub(crate) mod anchored_popup;
 pub(crate) mod composition;
+pub(crate) mod ime_key;
+pub(crate) mod input_mode_key;
 pub(crate) mod marked_text;
 pub(crate) mod menu;
 pub(crate) mod popup_host;

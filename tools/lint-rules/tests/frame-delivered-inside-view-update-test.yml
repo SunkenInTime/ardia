@@ -1,0 +1,10 @@
+id: frame-delivered-inside-view-update
+valid:
+  - "fn frame(b: &Browser, cx: &mut TestAppContext) { cx.update_window(b.handle.into(), |_, window, cx| window.simulate_next_frame(cx)).unwrap(); }"
+  - "fn frame(b: &Browser, cx: &mut TestAppContext) { cx.in_window(b.handle.into(), |_, window, cx| window.simulate_next_frame(cx)); }"
+  - "fn frame(cx: &mut VisualTestContext) { cx.update(|window, cx| window.simulate_next_frame(cx)); }"
+  - "fn redraw(b: &Browser, cx: &mut TestAppContext) { b.update(cx, |_, window, _| window.refresh()); }"
+invalid:
+  - "fn frame(b: &Browser, cx: &mut TestAppContext) { b.update(cx, |_, window, cx| window.simulate_next_frame(cx)); }"
+  - "fn frame(b: &Browser, cx: &mut TestAppContext) { b.update(cx, |_, window, cx| { window.refresh(); window.simulate_next_frame(cx) }); }"
+  - "fn frame(b: &Browser, cx: &mut TestAppContext) { b.handle.with_view(cx, |_, window, cx| window.simulate_next_frame(cx)); }"

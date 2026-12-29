@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.ardia.android.core.CoreStore
 import com.ardia.research.ListeningOutput
 import com.ardia.talk.Phonon
 import com.ardia.talk.TalkAudioRoute
@@ -38,11 +39,11 @@ import com.ardia.talk.TalkVoicePack
 import java.io.File
 import java.util.concurrent.Executors
 
-class TalkToMeHost(context: Context, private val report: (name: String, fields: Map<String, Any?>) -> Unit) : TalkToMe.Seams {
+class TalkToMeHost(context: Context, settings: CoreStore, private val report: (name: String, fields: Map<String, Any?>) -> Unit) : TalkToMe.Seams {
     private val app = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "talk-to-me").apply { isDaemon = true } }
-    private val prefs = app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val choices = TalkToMePreferences(settings, app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE))
     private val audio = app.getSystemService(AudioManager::class.java)
     private val sensors = app.getSystemService(SensorManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
@@ -82,11 +83,9 @@ class TalkToMeHost(context: Context, private val report: (name: String, fields: 
         report(ENABLED_EVENT, mapOf("on" to on))
     }
 
-    override fun flag(key: String) = prefs.getBoolean(key, false)
-    override fun text(key: String): String? = runCatching { prefs.getString(key, null) }.getOrNull()
-    override fun save(key: String, value: Any) {
-        prefs.edit().apply { if (value is Boolean) putBoolean(key, value) else putString(key, value.toString()) }.apply()
-    }
+    override fun flag(key: String) = choices.flag(key)
+    override fun text(key: String): String? = choices.text(key)
+    override fun save(key: String, value: Any) = choices.save(key, value)
 
     override fun loadSpeaker(voice: String, done: (Result<TalkToMe.Speaker>) -> Unit) {
         worker.execute {

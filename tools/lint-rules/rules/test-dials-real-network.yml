@@ -1,0 +1,63 @@
+id: test-dials-real-network
+language: rust
+severity: error
+message: "A network test depends on the machine's routing or DNS"
+note: "Use loopback for local peers and inject the connector to simulate a stalled or failed connection."
+files:
+  - crates/**/*.rs
+utils:
+  network-call:
+    regex: '(^|::|\.)(dial|connect|connect_timeout|to_socket_addrs)$'
+  host-with-domain-or-port:
+    regex: '^\(\s*&?\s*\(?\s*(r#*)?"([^"]*[.:]|[\w-]+"#*\s*,\s*(\d|port\b))'
+rule:
+  all:
+    - any:
+        - kind: arguments
+          inside:
+            kind: call_expression
+            has:
+              field: function
+              matches: network-call
+        - kind: token_tree
+          follows:
+            kind: identifier
+            matches: network-call
+        - matches: host-with-domain-or-port
+          any:
+            - kind: arguments
+              inside:
+                kind: call_expression
+                has:
+                  field: function
+                  regex: '(^|::|\.)resolve$'
+            - kind: token_tree
+              follows:
+                kind: identifier
+                regex: '^resolve$'
+        - any:
+            - kind: string_literal
+            - kind: raw_string_literal
+            - kind: tuple_expression
+            - kind: parenthesized_expression
+          inside:
+            kind: field_expression
+            field: value
+            has:
+              field: field
+              regex: '^to_socket_addrs$'
+        - any:
+            - kind: string_literal
+            - kind: raw_string_literal
+            - kind: token_tree
+          inside:
+            kind: token_tree
+          precedes:
+            regex: '^\.$'
+            precedes:
+              kind: identifier
+              regex: '^to_socket_addrs$'
+    - regex: '^\(?\s*&?\s*\(?\s*(r#*)?"([a-z][\w+.-]*://)?([^"/@]*@)?[\w.:\[\]-]+([/?#][^"]*)?"'
+    - not:
+        regex: '(?i)^\(?\s*&?\s*\(?\s*(r#*)?"([a-z][\w+.-]*://)?([^"/@]*@)?(127(\.\d{1,3}){3}|localhost\.?|::1|\[::1\]|0\.0\.0\.0)(:\d+)?([/?#][^"]*)?"'
+    - matches: in-test-code

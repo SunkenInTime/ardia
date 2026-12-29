@@ -1,0 +1,195 @@
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+
+pub use browsing::settings::{
+    LONGEST_SITE_SEARCHES, SettingError, SettingKey, SettingValue, Settings,
+    adaptive_dark_sites_from, clamp_number, custom_site_searches_of, engine_id, format_number,
+    host_list, id_list, keyboard_heights, language_code,
+};
+
+use crate::error::StoreResult;
+
+pub fn load(conn: &Connection) -> StoreResult<Settings> {
+    let mut statement = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut pairs = Vec::new();
+    for row in rows {
+        pairs.push(row?);
+    }
+    Ok(Settings::from_pairs(pairs))
+}
+
+pub fn write_setting(
+    tx: &Transaction<'_>,
+    key: SettingKey,
+    stored: Option<&str>,
+) -> StoreResult<()> {
+    match stored {
+        Some(raw) => tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key.key(), raw],
+        )?,
+        None => tx.execute("DELETE FROM settings WHERE key = ?1", params![key.key()])?,
+    };
+    Ok(())
+}
+
+pub fn read_meta(conn: &Connection, key: &str) -> StoreResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+pub fn write_meta(tx: &Transaction<'_>, key: &str, value: &str) -> StoreResult<()> {
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_key_is_unique_and_its_default_validates() {
+        let mut seen = std::collections::HashSet::new();
+        for key in SettingKey::ALL {
+            assert!(seen.insert(key.key()), "{}", key.key());
+            assert!(key.validate(&key.default_value()).is_ok(), "{}", key.key());
+        }
+    }
+
+    #[test]
+    fn auto_archive_defaults_to_never() {
+        assert_eq!(
+            Settings::default().get(SettingKey::AutoArchiveInterval),
+            SettingValue::Text("never".into())
+        );
+    }
+
+    #[test]
+    fn numbers_are_clamped_and_stepped() {
+        assert_eq!(
+            SettingKey::PageCornerRadius.parse("99"),
+            Some(SettingValue::Number(24.0))
+        );
+        assert_eq!(
+            SettingKey::GlassClarity.parse("0.333"),
+            Some(SettingValue::Number(0.33))
+        );
+        assert_eq!(SettingKey::GlassClarity.parse("NaN"), None);
+        assert_eq!(SettingKey::ReaderSizeStep.parse("1e3"), None);
+    }
+
+    #[test]
+    fn invalid_values_are_refused() {
+        let mut settings = Settings::default();
+        assert!(
+            settings
+                .set(
+                    SettingKey::NightShade,
+                    &SettingValue::Text("sometimes".into())
+                )
+                .is_err()
+        );
+        assert!(
+            settings
+                .set(
+                    SettingKey::KeyboardHeights,
+                    &SettingValue::Text("1x1=1;2x2=2;3x3=3;4x4=4;5x5=5".into())
+                )
+                .is_err()
+        );
+        assert!(
+            settings
+                .set(
+                    SettingKey::BlockingExemptHosts,
+                    &SettingValue::Text("[\"a\u{0}\"]".into())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            settings
+                .set(
+                    SettingKey::KeyboardHeights,
+                    &SettingValue::Text("390x844=336".into())
+                )
+                .unwrap()
+                .as_deref(),
+            Some("390x844=336")
+        );
+    }
+
+    #[test]
+    fn adaptive_dark_sites_and_site_searches_only_take_clean_lists() {
+        assert_eq!(
+            SettingKey::AdaptiveDarkSites.parse(r#"{"a.example":true,"b.example":false}"#),
+            Some(SettingValue::Text(
+                r#"{"a.example":true,"b.example":false}"#.into()
+            ))
+        );
+        assert_eq!(
+            SettingKey::AdaptiveDarkSites.parse(r#"{"A.example":true}"#),
+            None
+        );
+        assert_eq!(SettingKey::AdaptiveDarkSites.parse(r#"{"a b":true}"#), None);
+        assert_eq!(
+            SettingKey::AdaptiveDarkSites.parse(r#"{"a.example":1}"#),
+            None
+        );
+        let good =
+            r#"[{"id":"s1","name":"Docs","keyword":"docs","url":"https://docs.example/?q=%s"}]"#;
+        assert!(SettingKey::CustomSiteSearches.parse(good).is_some());
+        let shouting = good.replace("\"docs\"", "\"DOCS\"");
+        assert_eq!(SettingKey::CustomSiteSearches.parse(&shouting), None);
+        let script = good.replace("https://docs.example/?q=%s", "javascript:%s");
+        assert_eq!(SettingKey::CustomSiteSearches.parse(&script), None);
+        assert_eq!(SettingKey::CustomSiteSearches.parse("{}"), None);
+    }
+
+    #[test]
+    fn unset_returns_the_default() {
+        let mut settings = Settings::default();
+        settings
+            .set(SettingKey::NightShade, &SettingValue::Text("always".into()))
+            .unwrap();
+        assert!(settings.is_explicit(SettingKey::NightShade));
+        settings
+            .set(SettingKey::NightShade, &SettingValue::Unset)
+            .unwrap();
+        assert_eq!(
+            settings.get(SettingKey::NightShade),
+            SettingValue::Text("disabled".into())
+        );
+    }
+
+    #[test]
+    fn switch_to_open_tab_defaults_on_and_toggles_off() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(true)
+        );
+        settings
+            .set(SettingKey::SwitchToOpenTab, &SettingValue::Bool(false))
+            .unwrap();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(false)
+        );
+        settings
+            .set(SettingKey::SwitchToOpenTab, &SettingValue::Unset)
+            .unwrap();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(true)
+        );
+    }
+}

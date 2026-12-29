@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
 import { PageHeader, Panel, Stat } from "@/components/blocks";
 import { OTHER_COLOR, SERIES_COLORS, StackedAreaChart } from "@/components/charts";
-import { DataTable } from "@/components/data-table";
+import { DataTable, VersionCell } from "@/components/data-table";
 import { SparkChart } from "@/components/ruixen/spark-chart";
 import { ChartSkeleton, Loaded, StatsSkeleton, TableSkeleton, useRange, useSection } from "@/components/section";
 import { Badge } from "@/components/ui/badge";
@@ -257,15 +257,9 @@ function Detail({ o, settingKey, onClose }: { o: Overview; settingKey: string | 
               header: "Version",
               sort: (r) => r.version,
               cell: (r) => (
-                <span className="flex items-center gap-1.5 font-mono text-[12px] whitespace-nowrap">
-                  {r.version}
-                  {r.nightly ? (
-                    <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                      nightly
-                    </Badge>
-                  ) : null}
+                <VersionCell version={r.version} nightly={r.nightly}>
                   {r.defaultChanged ? <Badge className="h-4 bg-[var(--chart-5)] px-1 text-[10px] text-white">new default</Badge> : null}
-                </span>
+                </VersionCell>
               ),
             },
             { key: "default", header: "Default", sort: (r) => r.default, cell: (r) => <ValueChip value={r.default} isDefault /> },

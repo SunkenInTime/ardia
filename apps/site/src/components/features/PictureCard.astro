@@ -1,0 +1,330 @@
+---
+import clip from "../../assets/features/aurora.mp4?url";
+import poster from "../../assets/features/aurora.webp";
+import AppWindow from "./AppWindow.astro";
+import Hand from "./Hand.astro";
+import PageBar from "./PageBar.astro";
+import SiteIcon from "./SiteIcon.astro";
+
+const pinned = ["gmail", "github", "spotify"] as const;
+const tabs = [
+  { page: "video", site: "youtube", title: "Aurora from the Space Station" },
+  { page: "notes", site: "notion", title: "Aurora notes" },
+] as const;
+const notes = [
+  { done: true, text: "Red is oxygen, above 200 km" },
+  { done: true, text: "Green is oxygen too, but lower" },
+  { done: false, text: "What makes the purple edge?" },
+  { done: false, text: "Best month to see it in Iceland" },
+];
+---
+
+<article class="feature wide picture" aria-labelledby="picture-title" data-picture>
+  <div class="words">
+    <h3 id="picture-title">Picture in Picture</h3>
+    <p>Switch tabs and your video comes with you. Switch back and it returns to the page.</p>
+  </div>
+  <div class="stage" data-picture-stage aria-hidden="true">
+    <AppWindow theme="winter" layout="sidebar">
+      <Fragment slot="tabs">
+        <div class="tiles">{pinned.map((site) => <span><SiteIcon site={site} /></span>)}</div>
+        {tabs.map(({ page, site, title }) => (
+          <div class="row" data-picture-tab={page} data-current={page === "notes" ? "" : undefined}><SiteIcon site={site} /><span class="name">{title}</span></div>
+        ))}
+        <div class="row new"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg><span class="name">New Tab</span></div>
+      </Fragment>
+      <div class="page night" data-page="video" hidden>
+        <PageBar address="youtube.com" rail />
+        <div class="watch">
+          <div class="slot" data-picture-slot></div>
+          <b>Aurora from the Space Station</b>
+          <div class="channel"><i>N</i><span>NASA</span><em>Subscribe</em></div>
+        </div>
+      </div>
+      <div class="page paper" data-page="notes">
+        <PageBar address="notion.so" rail />
+        <div class="cover" style={`background-image: url(${poster.src})`}></div>
+        <div class="notes">
+          <b>Aurora notes</b>
+          <ul>{notes.map(({ done, text }) => <li><i class:list={{ done }}>{done && <svg viewBox="0 0 12 12" width="9" height="9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 6.4 2.7 2.7L10 3.4" /></svg>}</i>{text}</li>)}</ul>
+        </div>
+      </div>
+    </AppWindow>
+    <div class="film" data-picture-film>
+      <video src={clip} poster={poster.src} width="960" height="540" muted loop playsinline preload="none"></video>
+      <div class="controls">
+        <button class="back" type="button" tabindex="-1" data-film="back"><svg viewBox="0 0 16 16" width="12" height="12"><path d="M2 8.5V12a1.7 1.7 0 0 0 1.7 1.7h8.6A1.7 1.7 0 0 0 14 12V4a1.7 1.7 0 0 0-1.7-1.7H8.5M5.5 9.6V6.2H9M5.6 6.3 2 2.4" /></svg></button>
+        <button class="play" type="button" tabindex="-1" data-film="play"><svg viewBox="0 0 16 16" width="15" height="15"><path class="go" d="M5 2.9v10.2L13 8Z" /><path class="stop" d="M4.4 3h2.4v10H4.4ZM9.2 3h2.4v10H9.2Z" /></svg></button>
+        <div class="time"><span data-film-elapsed>0:00</span><span data-film-left>−0:12</span><i><i data-film-track></i></i></div>
+      </div>
+    </div>
+    <Hand />
+  </div>
+</article>
+
+<style>
+  .stage {
+    --past: 40px;
+    position: relative;
+    margin: 0 calc(-1 * var(--pad)) calc(-1 * var(--pad)) 0;
+  }
+  .stage > :global(.app) {
+    right: calc(-1 * var(--past));
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: calc(6 * var(--u));
+    margin-bottom: calc(6 * var(--u));
+  }
+  .tiles span {
+    display: grid;
+    place-items: center;
+    height: calc(38 * var(--u));
+    border-radius: calc(10 * var(--u));
+    background: rgb(84 122 164 / 0.24);
+    box-shadow: inset 0 0 0 0.5px rgb(20 38 74 / 0.24);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: calc(7 * var(--u));
+    height: calc(34 * var(--u));
+    margin-bottom: calc(3 * var(--u));
+    padding: 0 calc(8 * var(--u));
+    border-radius: calc(10 * var(--u));
+    color: rgb(20 38 74 / 0.78);
+    cursor: default;
+  }
+  .row[data-current] {
+    background: rgb(255 255 255 / 0.76);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.9), 0 1px 5px rgb(20 38 74 / 0.16);
+    color: #0c1830;
+  }
+  .row.new {
+    background: rgb(84 122 164 / 0.13);
+    color: rgb(20 38 74 / 0.6);
+  }
+  .page {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: calc(9 * var(--u)) calc(9 * var(--u)) 0 0;
+    container-type: inline-size;
+  }
+  .page[hidden] {
+    display: none;
+  }
+  .paper {
+    background: #fff;
+    color: #1f1e1b;
+  }
+  .watch {
+    display: grid;
+    gap: calc(7 * var(--u));
+    padding: calc(10 * var(--u));
+    padding-right: calc(var(--past) + 6 * var(--u));
+  }
+  .slot {
+    aspect-ratio: 16 / 9;
+    border-radius: calc(8 * var(--u));
+    background: #000;
+  }
+  .watch b {
+    margin-top: calc(3 * var(--u));
+    font-size: 1.16em;
+    font-weight: 600;
+  }
+  .channel {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--u));
+  }
+  .channel i {
+    display: grid;
+    place-items: center;
+    width: calc(24 * var(--u));
+    height: calc(24 * var(--u));
+    border-radius: 50%;
+    background: #1d4fa3;
+    font-size: 0.8em;
+    font-style: normal;
+    font-weight: 700;
+  }
+  .channel em {
+    margin-left: calc(4 * var(--u));
+    padding: calc(5 * var(--u)) calc(11 * var(--u));
+    border-radius: 99px;
+    background: #f1f1f1;
+    color: #0f0f0f;
+    font-size: 0.92em;
+    font-style: normal;
+    font-weight: 500;
+  }
+  .cover {
+    height: calc(58 * var(--u));
+    background-position: 50% 38%;
+    background-size: cover;
+  }
+  .notes {
+    display: grid;
+    gap: calc(12 * var(--u));
+    padding: calc(16 * var(--u)) calc(24 * var(--u));
+  }
+  .notes b {
+    font-size: 1.7em;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1;
+  }
+  .notes ul {
+    display: grid;
+    gap: calc(9 * var(--u));
+    list-style: none;
+  }
+  .notes li {
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--u));
+    white-space: nowrap;
+  }
+  .notes i {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: calc(15 * var(--u));
+    height: calc(15 * var(--u));
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1.4px #37352f;
+  }
+  .notes .done {
+    background: #2383e2;
+    box-shadow: none;
+  }
+
+  .film {
+    --w: 206px;
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 2;
+    width: var(--w);
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-radius: 16px;
+    background: #0b0c0f;
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.5), 0 14px 32px -8px rgb(8 14 30 / 0.55);
+    transform-origin: 0 0;
+    cursor: grab;
+    touch-action: pan-y;
+  }
+  .film[data-placed] {
+    top: 0;
+    right: auto;
+    bottom: auto;
+    left: 0;
+  }
+  .film[data-held] {
+    cursor: grabbing;
+  }
+  .film[data-home] {
+    box-shadow: none;
+    cursor: default;
+  }
+  video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+  }
+  .controls {
+    position: absolute;
+    inset: 0;
+    background: rgb(0 0 0 / 0.4);
+    color: #fff;
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+  .film[data-home] .controls {
+    visibility: hidden;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .film:hover .controls {
+      opacity: 1;
+    }
+  }
+  .controls button {
+    --d: 24px;
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: var(--d);
+    height: var(--d);
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.2);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.32);
+    color: inherit;
+    cursor: pointer;
+  }
+  .controls .back {
+    top: 9px;
+    left: 9px;
+  }
+  .controls .play {
+    --d: 32px;
+    top: calc(50% - 16px);
+    left: calc(50% - 16px);
+  }
+  .controls path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .controls .play path {
+    fill: currentColor;
+    stroke-width: 1;
+  }
+  .film[data-playing] .go,
+  .film:not([data-playing]) .stop {
+    display: none;
+  }
+  .time {
+    position: absolute;
+    right: 13px;
+    bottom: 11px;
+    left: 13px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 0;
+    font: 500 10px/1 "Inter", "Inter Fallback", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .time > i {
+    flex: 0 0 100%;
+    height: 3px;
+    overflow: hidden;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.32);
+  }
+  .time i i {
+    display: block;
+    height: 100%;
+    background: #fff;
+    transform: scaleX(0);
+    transform-origin: 0 50%;
+  }
+  @media (max-width: 480px) {
+    .film {
+      --w: 176px;
+    }
+    .stage :global(.app.sidebar) {
+      --rail: calc(132 * var(--u));
+    }
+  }
+</style>

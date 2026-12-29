@@ -1,16 +1,20 @@
 ---
+import "../styles/hero-takeover.css";
 import { homeUrl, TAGLINE } from "../data/site";
 import Base from "../layouts/Base.astro";
 import Header from "../components/Header.astro";
 import Hero from "../components/Hero.astro";
+import SegmentedControl from "../components/SegmentedControl.astro";
 import Showcase from "../components/Showcase.astro";
 import UsedBy from "../components/UsedBy.astro";
-import Bench from "../components/Bench.astro";
+import Speed from "../components/speed/Speed.astro";
 import Faq from "../components/Faq.astro";
+import MoreFeatures from "../components/MoreFeatures.astro";
 import Voices from "../components/Voices.astro";
 import Closing from "../components/Closing.astro";
 import Contributors from "../components/Contributors.astro";
 import Sponsors from "../components/Sponsors.astro";
+import AgentSection from "../components/agents/AgentSection.astro";
 import ComputerUse from "../components/ComputerUse.astro";
 import Footer from "../components/Footer.astro";
 import { HERO_POSTERS } from "../data/heroPoster";
@@ -49,21 +53,53 @@ const jsonLd = [
   }
   <Header />
   <main id="main">
-    <Hero />
-    <Showcase />
+    <div class="scene-track">
+      <div class="scene-stage">
+        <div class="site-window">
+          <Hero />
+        </div>
+        <Showcase />
+      </div>
+    </div>
+    <MoreFeatures />
+    <AgentSection />
     <ComputerUse />
-    <Bench />
+    <Speed />
     <Voices />
     <UsedBy />
-    <Closing />
     <Sponsors />
     <Contributors />
+    <Closing />
     <Faq />
   </main>
   <Footer />
+  {import.meta.env.DEV && (
+    <div class="paper-panel" data-demo-themes hidden>
+      <SegmentedControl
+        name="surface"
+        legend="Preview colors"
+        shape="pill"
+        size="small"
+        value="chrome"
+        options={[{ key: "chrome", label: "Browser" }, { key: "theme", label: "Backdrop" }]}
+      />
+      <button type="button" aria-controls="demo-themes" aria-expanded="true" aria-label="Toggle demo themes">
+        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 8h10" /><path d="M8 3v10" />
+        </svg>
+        <output></output>
+      </button>
+      <div id="demo-themes" role="radiogroup" aria-label="Browser colors"></div>
+    </div>
+  )}
 </Base>
 
 <script>
+  import "../scripts/heroTakeover";
   import "../scripts/motion";
   import "../scripts/tilt";
+
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has("palette")) {
+    void import("../scripts/demoThemes");
+  }
 </script>

@@ -61,7 +61,7 @@ const rules = [
 <Base title={title} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} />
   <main id="main" class="press">
-    <section class="wrap intro">
+    <section class="intro">
       <h1 class="poster">Ardia <br />press kit</h1>
       <p class="lede">
         Download the artwork, screenshots and product descriptions below. For interviews or other requests,
@@ -82,7 +82,7 @@ const rules = [
       </nav>
     </section>
 
-    <section class="wrap block" id="logo" aria-labelledby="logo-title">
+    <section class="block page-grid" id="logo" aria-labelledby="logo-title">
       <header class="block-head">
         <h2 class="poster" id="logo-title">Logo</h2>
         <p>The winter mark pairs a gold sun with two alpine ridges. Set Ardia in your own typeface beside the mark.</p>
@@ -125,7 +125,7 @@ const rules = [
       </div>
     </section>
 
-    <section class="wrap block" id="screenshots" aria-labelledby="screenshots-title">
+    <section class="block page-grid" id="screenshots" aria-labelledby="screenshots-title">
       <header class="block-head">
         <h2 class="poster" id="screenshots-title">Screenshots</h2>
         <p>Real 2× window captures. Click any shot to download the JPG.</p>
@@ -165,7 +165,7 @@ const rules = [
       </ul>
     </section>
 
-    <section class="wrap block" id="about" aria-labelledby="about-title">
+    <section class="block page-grid" id="about" aria-labelledby="about-title">
       <header class="block-head">
         <h2 class="poster" id="about-title">About</h2>
         <p>Choose a short description or a longer overview.</p>
@@ -208,7 +208,7 @@ const rules = [
       </div>
     </section>
 
-    <section class="wrap block" id="colors" aria-labelledby="colors-title">
+    <section class="block page-grid" id="colors" aria-labelledby="colors-title">
       <header class="block-head">
         <h2 class="poster" id="colors-title">Colors</h2>
         <p>The logo’s four, and the two the site is printed in. Click a value to copy it.</p>
@@ -234,7 +234,7 @@ const rules = [
       </ul>
     </section>
 
-    <section class="wrap block" id="type" aria-labelledby="type-title">
+    <section class="block page-grid" id="type" aria-labelledby="type-title">
       <header class="block-head">
         <h2 class="poster" id="type-title">Type</h2>
         <p>Both free under the SIL Open Font License.</p>
@@ -262,7 +262,7 @@ const rules = [
       </ul>
     </section>
 
-    <section class="wrap block" id="rules" aria-labelledby="rules-title">
+    <section class="block page-grid" id="rules" aria-labelledby="rules-title">
       <header class="block-head">
         <h2 class="poster" id="rules-title">Rules</h2>
         <p>Few, and short.</p>
@@ -276,16 +276,9 @@ const rules = [
 </Base>
 
 <style>
-  .press {
-    padding-bottom: clamp(24px, 4vw, 64px);
-  }
-  .intro {
-    padding-top: clamp(72px, 10vw, 140px);
-    padding-bottom: clamp(56px, 7vw, 96px);
-  }
   h1 {
     font-size: var(--t-mega);
-    margin: 0 0 32px;
+    margin: 0 0 var(--section-stack);
   }
   .lede {
     font-size: var(--t-lede);
@@ -297,41 +290,35 @@ const rules = [
     color: var(--ink);
   }
   .intro-cta {
-    margin-top: 36px;
+    margin-top: var(--section-stack);
   }
   .toc {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 24px;
-    margin-top: 48px;
+    gap: 6px var(--ardia-space-large);
+    margin-top: var(--section-head);
   }
   .toc a {
     color: var(--ink-2);
     text-decoration: none;
-    min-height: 32px;
+    min-height: var(--control-height-small);
     display: inline-flex;
     align-items: center;
-    transition: color 150ms;
+    transition: color var(--control-motion);
   }
   .toc a:hover {
     color: var(--ink);
   }
 
   .block {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--gutter);
-    row-gap: 28px;
-    padding-top: 28px;
-    padding-bottom: clamp(64px, 8vw, 120px);
+    row-gap: var(--section-head);
     position: relative;
   }
   .block::before {
     content: "";
     position: absolute;
     top: 0;
-    left: var(--gutter);
-    right: var(--gutter);
+    inset-inline: var(--page-inset);
     border-top: 1px solid var(--rule-strong);
   }
   .block-head {
@@ -339,7 +326,7 @@ const rules = [
   }
   .block-head h2 {
     font-size: clamp(2.2rem, 1.4rem + 2.6vw, 4rem);
-    margin-bottom: 16px;
+    margin-bottom: var(--ardia-space-page);
   }
   .block-head p {
     color: var(--ink-2);
@@ -370,26 +357,24 @@ const rules = [
 
   .chips {
     display: flex;
-    gap: 8px;
+    gap: var(--ardia-space-tight);
     margin-top: 14px;
   }
   .chip {
     display: inline-flex;
     align-items: center;
-    min-height: 32px;
-    padding: 0 12px;
+    min-height: var(--control-height-small);
+    padding: 0 var(--ardia-space-small);
     border: 1px solid var(--rule-strong);
-    border-radius: 3px;
+    border-radius: var(--radius-control);
     background: none;
     color: var(--ink);
     text-decoration: none;
     cursor: pointer;
-    transition:
-      background-color 150ms,
-      color 150ms;
+    transition: background-color var(--control-motion), color var(--control-motion);
     touch-action: manipulation;
   }
-  .chip:hover {
+  .chip:hover:not([data-copied]) {
     background: var(--ink);
     color: var(--paper);
   }
@@ -397,20 +382,23 @@ const rules = [
   .logos {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 28px var(--gutter);
+    gap: 28px var(--column-gap);
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+  .ground,
+  .shot-link {
+    border-radius: var(--radius-tray);
+    background-color: var(--paper-deep);
+    background-image: var(--impasto-soft);
+    background-size: 480px;
+    background-blend-mode: soft-light;
   }
   .ground {
     display: grid;
     place-items: center;
     aspect-ratio: 4 / 3;
-    border-radius: 6px;
-    background-color: var(--paper-deep);
-    background-image: var(--impasto-soft);
-    background-size: 480px;
-    background-blend-mode: soft-light;
   }
   .ground.night {
     background-color: var(--night);
@@ -436,7 +424,7 @@ const rules = [
     height: auto;
   }
   .card-text {
-    padding-top: 16px;
+    padding-top: var(--ardia-space-page);
   }
   .card-text p {
     margin-top: 6px;
@@ -456,18 +444,13 @@ const rules = [
   .shots {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 36px var(--gutter);
+    gap: 36px var(--column-gap);
   }
   .shot-link {
     display: block;
     position: relative;
     aspect-ratio: 16 / 11;
-    border-radius: 6px;
-    background-color: var(--paper-deep);
-    background-image: var(--impasto-soft);
-    background-size: 480px;
-    background-blend-mode: soft-light;
-    transition: background-color 200ms;
+    transition: background-color var(--control-motion);
   }
   .shot-link:hover {
     background-color: color-mix(in srgb, var(--paper-deep) 80%, var(--sage));
@@ -483,7 +466,7 @@ const rules = [
     display: flex;
     justify-content: space-between;
     align-items: baseline;
-    gap: 12px;
+    gap: var(--ardia-space-small);
     padding-top: 14px;
   }
   .dims {
@@ -500,7 +483,7 @@ const rules = [
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding-bottom: 12px;
+    padding-bottom: var(--ardia-space-small);
     margin-bottom: 14px;
     border-bottom: 1px solid var(--rule);
     color: var(--ink-2);
@@ -520,8 +503,8 @@ const rules = [
   .fact {
     display: grid;
     grid-template-columns: minmax(120px, 1fr) 3fr;
-    gap: var(--gutter);
-    padding: 12px 0;
+    gap: var(--column-gap);
+    padding: var(--ardia-space-small) 0;
     border-bottom: 1px solid var(--rule);
     align-items: baseline;
   }
@@ -535,16 +518,16 @@ const rules = [
   .swatches {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 28px var(--gutter);
+    gap: 28px var(--column-gap);
   }
   .swatch-paint {
     aspect-ratio: 3 / 2;
-    border-radius: 6px;
+    border-radius: var(--radius-control);
     background-color: var(--swatch);
     background-image: var(--impasto);
     background-size: 360px;
     background-blend-mode: soft-light;
-    box-shadow: inset 0 0 0 1px var(--rule);
+    box-shadow: var(--surface-ring);
   }
   .swatch-text {
     padding-top: 14px;
@@ -553,7 +536,7 @@ const rules = [
     align-items: flex-start;
   }
   .swatch-text p {
-    margin: 4px 0 8px;
+    margin: var(--ardia-space-hairline) 0 var(--ardia-space-tight);
     color: var(--ink-2);
     font-size: var(--t-small);
   }
@@ -569,7 +552,7 @@ const rules = [
     text-decoration-thickness: 1px;
     text-underline-offset: 0.25em;
     text-decoration-color: transparent;
-    transition: text-decoration-color 150ms;
+    transition: text-decoration-color var(--control-motion);
     touch-action: manipulation;
   }
   .value + .value {
@@ -600,7 +583,7 @@ const rules = [
     letter-spacing: 0.04em;
   }
   .font-text p {
-    margin-top: 4px;
+    margin-top: var(--ardia-space-hairline);
     color: var(--ink-2);
     font-size: var(--t-small);
   }
@@ -628,8 +611,8 @@ const rules = [
     padding-top: 0.3em;
   }
 
-  [data-copied] {
-    color: var(--accent) !important;
+  .press [data-copied] {
+    color: var(--accent);
   }
 
   @media (max-width: 1100px) {
@@ -658,16 +641,16 @@ const rules = [
       width: 46%;
     }
     .chip {
-      min-height: 44px;
-      padding: 0 16px;
+      min-height: var(--control-height);
+      padding: 0 var(--ardia-space-page);
     }
     .toc a,
     .value {
-      min-height: 44px;
+      min-height: var(--control-height);
     }
     .fact {
       grid-template-columns: 1fr;
-      gap: 2px;
+      gap: var(--ardia-space-micro);
     }
     .intro-cta :global(.btn) {
       width: 100%;

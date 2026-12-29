@@ -1,0 +1,461 @@
+Mac only. At every screen change, `ScreenMac` asked the window server several questions about every screen on the browser's
+main thread. When macOS answered late, the whole browser stood still, for up to 11 seconds in reports (#14361).
+macOS makes new `NSScreen` objects at each change, so a screen counts as known if its number, frame, scale and
+`deviceDescription` are the same as before. Those four never ask the window server. For a known screen, the free area,
+refresh rate, rotation, built-in flag and name are the last known ones, and one worker asks again:
+- `CGDisplayRotation` and `CGDisplayIsBuiltin` are safe there. `visibleFrame`, `minimumRefreshInterval` and
+  `localizedName` are AppKit's, which doesn't promise that, so the worker is used only on the macOS versions in
+  `kMacOSVersionsWithScreensOffMainTested`. Add a version there once the come-and-go test has passed on it.
+- The name is asked again too: macOS numbers identical monitors, so one's name changes when the other goes.
+- `CGDisplayCopyDisplayMode` and `CGDisplayUsesForceToGray` must stay off the worker: while one waits there, display links
+  or new windows wait on the main thread.
+An answer that a newer change has overtaken is dropped, and the worker asks again.
+When all screens are known, the list of online displays isn't asked for either. The last 16 unplugged screens stay known,
+so one that leaves and returns, as a monitor can when the Mac wakes, isn't asked directly. A connected one is never dropped.
+A new or changed screen is asked directly, as before, and so is one whose answer makes no sense or takes over 10 seconds. `--ardia-ask-screens-directly` turns the worker off for one launch.
+
+--- a/ui/display/mac/screen_mac.mm
++++ b/ui/display/mac/screen_mac.mm
+@@ -10,8 +10,12 @@
+ #include <QuartzCore/CVDisplayLink.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
+ #include <map>
+ #include <memory>
++#include <optional>
++#include <string>
++#include <vector>
+ 
+ #include "base/apple/bridging.h"
+ #include "base/apple/foundation_util.h"
+@@ -24,6 +28,9 @@
+ #include "base/mac/mac_util.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/sys_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/scoped_blocking_call.h"
+ #include "base/timer/timer.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+@@ -81,15 +88,216 @@
+   return displays;
+ }
+ 
+-DisplayMac BuildDisplayForScreen(NSScreen* screen) {
++constexpr int kMacOSVersionsWithScreensOffMainTested[] = {15, 26, 27};
++constexpr base::TimeDelta kScreenAnswerTimeout = base::Seconds(10);
++constexpr size_t kMostUnpluggedScreensKept = 16;
++
++struct ScreenKey {
++  CGDirectDisplayID number;
++  NSRect frame;
++  CGFloat scale;
++  NSDictionary* __strong description;
++
++  bool operator==(const ScreenKey& other) const {
++    return number == other.number && NSEqualRects(frame, other.frame) &&
++           scale == other.scale && [description isEqual:other.description];
++  }
++};
++
++struct ScreenDetails {
++  NSRect visible_frame;
++  float refresh_rate;
++  double rotation;
++  bool built_in;
++  std::string name;
++
++  bool Plausible(const ScreenKey& key) const {
++    return !NSIsEmptyRect(visible_frame) &&
++           NSContainsRect(key.frame, visible_frame) && refresh_rate > 0;
++  }
++};
++
++struct ScreenAnswer {
++  NSScreen* __strong screen;
++  ScreenKey key;
++  ScreenDetails details;
++};
++
++class KnownScreens {
++ public:
++  struct Outcome {
++    bool changed;
++    bool ask_again;
++  };
++
++  explicit KnownScreens(bool enabled) : enabled_(enabled) {}
++
++  bool enabled() const { return enabled_; }
++
++  const ScreenDetails* Find(const ScreenKey& key) const {
++    if (!enabled_ || overdue_) {
++      return nullptr;
++    }
++    const auto entry = std::ranges::find(entries_, key, &Entry::key);
++    return entry == entries_.end() ? nullptr : &entry->details;
++  }
++
++  void Learn(const ScreenKey& key, const ScreenDetails& details) {
++    const auto entry = std::ranges::find(entries_, key, &Entry::key);
++    if (entry == entries_.end()) {
++      entries_.push_back({key, details, false});
++    } else {
++      entry->details = details;
++    }
++  }
++
++  std::vector<ScreenKey> EverListed() const {
++    std::vector<ScreenKey> keys;
++    if (overdue_) {
++      return keys;
++    }
++    for (const Entry& entry : entries_) {
++      if (entry.listed) {
++        keys.push_back(entry.key);
++      }
++    }
++    return keys;
++  }
++
++  void SetListed(const std::vector<ScreenKey>& keys) {
++    std::vector<Entry> kept;
++    std::vector<Entry> unplugged;
++    for (const Entry& entry : entries_) {
++      if (entry.listed && unplugged.size() < kMostUnpluggedScreensKept &&
++          std::ranges::find(keys, entry.key) == keys.end()) {
++        unplugged.push_back(entry);
++      }
++    }
++    for (const ScreenKey& key : keys) {
++      const auto entry = std::ranges::find(entries_, key, &Entry::key);
++      if (entry != entries_.end()) {
++        entry->listed = true;
++        kept.push_back(*entry);
++      }
++    }
++    kept.insert(kept.end(), unplugged.begin(), unplugged.end());
++    entries_ = std::move(kept);
++  }
++
++  bool Ask() {
++    if (asking_) {
++      ask_again_ = true;
++      return false;
++    }
++    asking_ = true;
++    return true;
++  }
++
++  bool GiveUpWaiting() {
++    overdue_ = asking_;
++    return overdue_;
++  }
++
++  Outcome Answer(const std::vector<ScreenAnswer>& answers) {
++    asking_ = false;
++    if (ask_again_) {
++      ask_again_ = false;
++      return {.changed = false, .ask_again = true};
++    }
++    overdue_ = false;
++    bool changed = false;
++    for (const ScreenAnswer& answer : answers) {
++      const auto entry = std::ranges::find(entries_, answer.key, &Entry::key);
++      if (entry == entries_.end()) {
++        continue;
++      }
++      const ScreenDetails& known = entry->details;
++      const ScreenDetails& fresh = answer.details;
++      if (!fresh.Plausible(answer.key)) {
++        entries_.erase(entry);
++        changed = true;
++        continue;
++      }
++      changed |= !NSEqualRects(fresh.visible_frame, known.visible_frame) ||
++                 fresh.refresh_rate != known.refresh_rate ||
++                 fresh.rotation != known.rotation ||
++                 fresh.built_in != known.built_in || fresh.name != known.name;
++      entry->details = fresh;
++    }
++    return {.changed = changed, .ask_again = false};
++  }
++
++ private:
++  struct Entry {
++    ScreenKey key;
++    ScreenDetails details;
++    bool listed;
++  };
++
++  const bool enabled_;
++  std::vector<Entry> entries_;
++  bool asking_ = false;
++  bool ask_again_ = false;
++  bool overdue_ = false;
++};
++
++bool MayAskAboutScreensOffMain() {
++  return std::ranges::find(kMacOSVersionsWithScreensOffMainTested,
++                           base::mac::MacOSMajorVersion()) !=
++             std::end(kMacOSVersionsWithScreensOffMainTested) &&
++         !base::CommandLine::ForCurrentProcess()->HasSwitch(
++             "ardia-ask-screens-directly");
++}
++
++ScreenKey KeyForScreen(NSScreen* screen) {
++  NSDictionary* description = screen.deviceDescription;
++  return {[description[@"NSScreenNumber"] unsignedIntValue], screen.frame,
++          screen.backingScaleFactor, description};
++}
++
++ScreenDetails AskAboutScreen(NSScreen* screen, CGDirectDisplayID number) {
++  const NSTimeInterval interval = screen.minimumRefreshInterval;
++  return {.visible_frame = screen.visibleFrame,
++          .refresh_rate = static_cast<float>(
++              interval > 0 ? 1.0 / interval : screen.maximumFramesPerSecond),
++          .rotation = CGDisplayRotation(number),
++          .built_in = CGDisplayIsBuiltin(number) == YES,
++          .name = base::SysNSStringToUTF8(screen.localizedName)};
++}
++
++std::vector<ScreenAnswer> AskAboutScreens(std::vector<ScreenAnswer> screens) {
++  base::ScopedBlockingCall scoped_blocking_call(FROM_HERE,
++                                                base::BlockingType::MAY_BLOCK);
++  @autoreleasepool {
++    for (ScreenAnswer& each : screens) {
++      each.details = AskAboutScreen(each.screen, each.key.number);
++    }
++  }
++  return screens;
++}
++
++ScreenDetails DetailsForScreen(NSScreen* screen, KnownScreens& known) {
++  const ScreenKey key = KeyForScreen(screen);
++  if (const ScreenDetails* details = known.Find(key)) {
++    return *details;
++  }
++  const ScreenDetails details = AskAboutScreen(screen, key.number);
++  if (screen && known.enabled()) {
++    known.Learn(key, details);
++  }
++  return details;
++}
++
++DisplayMac BuildDisplayForScreen(NSScreen* screen, KnownScreens& known) {
+   TRACE_EVENT0("ui", "BuildDisplayForScreen");
+   NSRect frame = screen.frame;
++  const ScreenDetails details = DetailsForScreen(screen, known);
+ 
+   CGDirectDisplayID display_id =
+       [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+ 
+   Display display(display_id, gfx::Rect(frame));
+-  NSRect visible_frame = screen.visibleFrame;
++  NSRect visible_frame = details.visible_frame;
+   NSScreen* primary = NSScreen.screens.firstObject;
+ 
+   // Convert work area's coordinate systems.
+@@ -122,7 +330,7 @@
+     // Disable HDR on Intel laptop screens because performance is unacceptably
+     // bad.
+     // https://crbug.com/1402882
+-    if (CGDisplayIsBuiltin(display_id) && max_potential_edr_value <= 2.f) {
++    if (details.built_in && max_potential_edr_value <= 2.f) {
+       enable_hdr = false;
+     }
+ #endif
+@@ -183,35 +391,54 @@
+   }
+   display.set_is_monochrome(CGDisplayUsesForceToGray());
+ 
+-  // Query the display's refresh rate. To get a float number such as 59.95Hz,
+-  // use 1.0/screen.minimumRefreshInterval instead of
+-  // screen.maximumFramesPerSecond, which is an integer.
+-  float refresh_rate = (screen.minimumRefreshInterval > 0)
+-                           ? (1.0 / screen.minimumRefreshInterval)
+-                           : screen.maximumFramesPerSecond;
+-  display.set_display_frequency(refresh_rate);
++  display.set_display_frequency(details.refresh_rate);
+ 
+   // CGDisplayRotation returns a double. Display::SetRotationAsDegree will
+   // handle the unexpected situations were the angle is not a multiple of 90.
+-  display.SetRotationAsDegree(static_cast<int>(CGDisplayRotation(display_id)));
++  display.SetRotationAsDegree(static_cast<int>(details.rotation));
+ 
+   // TODO(crbug.com/40129700): Support multiple internal displays.
+   // CGDisplayIsBuiltin may return -1 on [dis]connect; see crbug.com/1457025.
+-  if (CGDisplayIsBuiltin(display_id) == YES) {
++  if (details.built_in) {
+     SetInternalDisplayIds({display_id});
+   }
+ 
+-  display.set_label(base::SysNSStringToUTF8(screen.localizedName));
++  display.set_label(details.name);
+ 
+   return DisplayMac{display, screen};
+ }
+ 
+-DisplayMac BuildPrimaryDisplay() {
+-  return BuildDisplayForScreen(NSScreen.screens.firstObject);
++DisplayMac BuildPrimaryDisplay(KnownScreens& known) {
++  return BuildDisplayForScreen(NSScreen.screens.firstObject, known);
+ }
+ 
+-std::vector<DisplayMac> BuildDisplaysFromQuartz() {
++std::vector<DisplayMac> BuildKnownDisplays(KnownScreens& known) {
++  NSArray<NSScreen*>* screens = NSScreen.screens;
++  std::vector<NSScreen*> in_order;
++  for (const ScreenKey& key : known.EverListed()) {
++    for (NSScreen* screen in screens) {
++      if (KeyForScreen(screen) == key) {
++        in_order.push_back(screen);
++        break;
++      }
++    }
++  }
++  if (in_order.size() != screens.count) {
++    return {};
++  }
++  std::vector<DisplayMac> displays;
++  for (NSScreen* screen : in_order) {
++    displays.push_back(BuildDisplayForScreen(screen, known));
++  }
++  return displays;
++}
++
++std::vector<DisplayMac> BuildDisplaysFromQuartz(KnownScreens& known) {
+   TRACE_EVENT0("ui", "BuildDisplaysFromQuartz");
++  if (std::vector<DisplayMac> displays = BuildKnownDisplays(known);
++      !displays.empty()) {
++    return displays;
++  }
+ 
+   // Don't just return all online displays.  This would include displays
+   // that mirror other displays, which are not desired in this list.  It's
+@@ -225,7 +452,7 @@
+   CGDisplayCount online_display_count = 0;
+   if (CGGetOnlineDisplayList(online_displays.size(), online_displays.data(),
+                              &online_display_count) != kCGErrorSuccess) {
+-    return std::vector<DisplayMac>(1, BuildPrimaryDisplay());
++    return std::vector<DisplayMac>(1, BuildPrimaryDisplay(known));
+   }
+ 
+   using ScreenIdsToScreensMap = std::map<CGDirectDisplayID, NSScreen*>;
+@@ -238,6 +465,7 @@
+   }
+ 
+   std::vector<DisplayMac> displays_mac;
++  std::vector<ScreenKey> listed;
+ 
+   auto online_span = base::span(online_displays).first(online_display_count);
+   for (CGDirectDisplayID online_display : online_span) {
+@@ -247,13 +475,17 @@
+       // mirror it will not be.
+       auto foundScreen = screen_ids_to_screens.find(online_display);
+       if (foundScreen != screen_ids_to_screens.end()) {
+-        displays_mac.push_back(BuildDisplayForScreen(foundScreen->second));
++        displays_mac.push_back(
++            BuildDisplayForScreen(foundScreen->second, known));
++        listed.push_back(KeyForScreen(foundScreen->second));
+       }
+     }
+   }
+ 
++  known.SetListed(listed);
++
+   return displays_mac.empty()
+-             ? std::vector<DisplayMac>(1, BuildPrimaryDisplay())
++             ? std::vector<DisplayMac>(1, BuildPrimaryDisplay(known))
+              : displays_mac;
+ }
+ 
+@@ -282,6 +514,7 @@
+ 
+     auto update_block = ^(NSNotification* notification) {
+       OnNSScreensMayHaveChanged();
++      AskAboutKnownScreens();
+     };
+ 
+     NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+@@ -449,12 +682,13 @@
+                                              void* userInfo) {
+     ScreenMac* screen_mac = static_cast<ScreenMac*>(userInfo);
+     screen_mac->OnNSScreensMayHaveChanged();
++    screen_mac->AskAboutKnownScreens();
+   }
+ 
+  private:
+   // Updates the display data structures.
+   void UpdateDisplays() {
+-    displays_mac_ = BuildDisplaysFromQuartz();
++    displays_mac_ = BuildDisplaysFromQuartz(known_screens_);
+ 
+     std::vector<Display> displays = DisplaysFromDisplaysMac(displays_mac_);
+     if (displays != displays_) {
+@@ -483,9 +717,51 @@
+     // has been observed that -[NSScreen screens] changes before any
+     // notifications are received. See crbug.com/1021340 and crbug.com/1352564
+     DISPLAY_LOG(DEBUG) << "-[NSScreen screens] changed before notification.";
+-    return BuildDisplayForScreen(screen).display;
++    return BuildDisplayForScreen(screen, known_screens_).display;
++  }
++
++  void AskAboutKnownScreens() {
++    if (!known_screens_.enabled() || !known_screens_.Ask()) {
++      return;
++    }
++    if (!screen_questions_) {
++      screen_questions_ = base::ThreadPool::CreateSequencedTaskRunner(
++          {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN});
++    }
++    std::vector<ScreenAnswer> screens;
++    for (NSScreen* screen in NSScreen.screens) {
++      screens.push_back({screen, KeyForScreen(screen), {}});
++    }
++    if (!screen_answer_timer_.IsRunning()) {
++      screen_answer_timer_.Start(
++          FROM_HERE, kScreenAnswerTimeout,
++          base::BindOnce(&ScreenMac::OnScreenAnswerOverdue,
++                         weak_factory_.GetWeakPtr()));
++    }
++    screen_questions_->PostTaskAndReplyWithResult(
++        FROM_HERE, base::BindOnce(&AskAboutScreens, std::move(screens)),
++        base::BindOnce(&ScreenMac::OnScreenAnswer, weak_factory_.GetWeakPtr()));
+   }
+ 
++  void OnScreenAnswer(std::vector<ScreenAnswer> answers) {
++    const KnownScreens::Outcome outcome = known_screens_.Answer(answers);
++    if (outcome.ask_again) {
++      AskAboutKnownScreens();
++      return;
++    }
++    screen_answer_timer_.Stop();
++    if (outcome.changed) {
++      OnNSScreensMayHaveChanged();
++    }
++  }
++
++  void OnScreenAnswerOverdue() {
++    if (known_screens_.GiveUpWaiting()) {
++      OnNSScreensMayHaveChanged();
++    }
++  }
++
+   void OnDelayedNotification() {
+     // This can only be called `delayed_notification_new_displays_` is identical
+     // to `displays_` except for HDR headroom.
+@@ -579,6 +855,10 @@
+   // OnNSScreensMayHaveChanged.
+   std::vector<DisplayMac> displays_mac_;
+ 
++  mutable KnownScreens known_screens_{MayAskAboutScreensOffMain()};
++  scoped_refptr<base::SequencedTaskRunner> screen_questions_;
++  base::OneShotTimer screen_answer_timer_;
++
+   std::vector<Display> displays_;
+ 
+   NSScreen* __weak primary_ns_screen_ = nil;

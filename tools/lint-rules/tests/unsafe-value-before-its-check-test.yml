@@ -1,0 +1,10 @@
+id: unsafe-value-before-its-check
+valid:
+  - 'fn first(p: *const u8) -> Option<u8> { (!p.is_null()).then(|| unsafe { *p }) }'
+  - 'fn kept(p: *const u8) -> Option<*const u8> { (!p.is_null()).then_some(p) }'
+  - 'fn later(p: *const u8) -> Option<impl Fn() -> u8> { (!p.is_null()).then_some(move || unsafe { *p }) }'
+  - 'fn found(p: *const u8) -> Option<u8> { unsafe { ready(p) }.then_some(1) }'
+invalid:
+  - 'fn first(p: *const u8) -> Option<u8> { (!p.is_null()).then_some(unsafe { *p }) }'
+  - 'fn named(p: *const u8) -> Option<Name> { (!p.is_null()).then_some(Name { length: unsafe { length(p) } }) }'
+  - 'fn wrapped(p: Ref) -> Option<Held> { (!p.is_null()).then_some(Held::new(unsafe { retain(p) })) }'

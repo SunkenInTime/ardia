@@ -6,15 +6,24 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 
+sealed interface FileRead {
+    val bytes: ByteArray? get() = null
+
+    class Found(override val bytes: ByteArray) : FileRead
+    data object Missing : FileRead
+    data object Oversized : FileRead
+    data object Failed : FileRead
+}
+
 internal object DurableFile {
-    fun read(file: File, limit: Int): ByteArray? {
-        if (!file.isFile) return null
+    fun read(file: File, limit: Int): FileRead {
         return try {
-            FileInputStream(file).use { input ->
+            Files.newInputStream(file.toPath()).use { input ->
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(8 * 1024)
                 var total = 0
@@ -22,13 +31,15 @@ internal object DurableFile {
                     val count = input.read(buffer)
                     if (count < 0) break
                     total += count
-                    if (total > limit) return null
+                    if (total > limit) return FileRead.Oversized
                     out.write(buffer, 0, count)
                 }
-                out.toByteArray()
+                FileRead.Found(out.toByteArray())
             }
+        } catch (missing: NoSuchFileException) {
+            FileRead.Missing
         } catch (error: IOException) {
-            null
+            FileRead.Failed
         }
     }
 

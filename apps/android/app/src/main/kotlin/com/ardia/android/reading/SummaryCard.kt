@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -40,6 +39,8 @@ import com.ardia.android.theme.MaterialType
 import com.ardia.android.ui.Bar
 import com.ardia.android.ui.BarIconButton
 import com.ardia.android.ui.Symbol
+import com.ardia.android.ui.cleanSharedTitle
+import com.ardia.android.ui.lifted
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
 
@@ -48,11 +49,11 @@ fun copyText(context: Context, label: String, text: String) {
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-fun shareText(context: Context, text: String, subject: String?) {
+fun shareText(context: Context, text: String, subject: String?, url: String = "") {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
-        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(subject, url))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
@@ -67,7 +68,7 @@ fun SummaryCard(session: PageSummary, onClose: () -> Unit, modifier: Modifier = 
             Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .shadow(8.dp, Corners.panel)
+                .lifted(8.dp, Corners.panel)
                 .clip(Corners.panel)
                 .background(scheme.surfaceContainerHigh)
                 .semantics { paneTitle = "Page Summary" }
@@ -105,7 +106,7 @@ fun SummaryCard(session: PageSummary, onClose: () -> Unit, modifier: Modifier = 
                     }
                     if (session.text.isNotBlank()) {
                         TextButton(onClick = { copyText(context, "Summary", session.shareText()) }) { Text("Copy") }
-                        TextButton(onClick = { shareText(context, session.shareText(), session.title) }) { Text("Share") }
+                        TextButton(onClick = { shareText(context, session.shareText(), session.title, session.url) }) { Text("Share") }
                     }
                     if (session.canUseChatGPTOnPrivate) {
                         TextButton(onClick = session::useChatGPTOnPrivate) { Text("Use ChatGPT") }

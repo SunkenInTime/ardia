@@ -1,0 +1,11 @@
+id: control-queue-without-byte-limit
+valid:
+  - 'struct HeldEvents { limits: Limits, events: Vec<HeldEvent>, bytes: usize, lost: bool }'
+  - 'struct Watched { profile: String, events: HeldEvents }'
+  - 'struct Room { text: Vec<u8>, left: usize }'
+  - 'fn read() { let (send, receive) = futures::channel::oneshot::channel(); }'
+invalid:
+  - 'struct Watched { profile: String, events: Vec<(String, Value)> }'
+  - 'struct Queue { lines: Mutex<VecDeque<String>>, count: usize }'
+  - 'fn queue() { let (sender, receiver) = sync_channel::<Counted<String>>(1024); }'
+  - 'fn queue() { let (sender, receiver) = futures::channel::mpsc::channel(8); }'

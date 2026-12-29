@@ -7,6 +7,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -18,14 +19,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,8 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.AirTrafficRule
 import com.ardia.android.browse.AirTrafficRules
 import com.ardia.android.browse.AirTrafficStore
@@ -101,6 +105,7 @@ data class RuleDraft(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun AirTrafficPane(browser: Browser, onClose: () -> Unit) {
     val store = browser.airTraffic
@@ -110,7 +115,7 @@ fun AirTrafficPane(browser: Browser, onClose: () -> Unit) {
     var draft by remember { mutableStateOf<RuleDraft?>(null) }
     BackHandler { if (draft != null) draft = null else onClose() }
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().background(scheme.surface).windowInsetsPadding(WindowInsets.statusBars)) {
+    Column(Modifier.fillMaxSize().background(scheme.surfaceContainer).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(Modifier.fillMaxWidth().height(Bar.topAppBar).padding(horizontal = Spacing.hairline), verticalAlignment = Alignment.CenterVertically) {
             BarIconButton(ArdiaSymbols.arrowRight, "Back", onClose, flipped = true, tint = scheme.onSurface)
             Text("Air Traffic Control", Modifier.weight(1f).padding(horizontal = Spacing.tight), style = MaterialType.titleLarge, color = scheme.onSurface, maxLines = 1)
@@ -128,9 +133,19 @@ fun AirTrafficPane(browser: Browser, onClose: () -> Unit) {
                     FilledTonalButton(onClick = { draft = RuleDraft.blank() }) { Text("Add Rule") }
                 }
             } else {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
-                    items(rules, key = { it.id }) { rule ->
-                        RuleRow(rule, spaceNames, onEdit = { draft = RuleDraft.of(rule) }, onToggle = { store.setEnabled(rule.id, it) })
+                LazyColumn(
+                    Modifier.fillMaxSize().settingsMargins(),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                    contentPadding = WindowInsets.navigationBars.asPaddingValues(),
+                ) {
+                    itemsIndexed(rules, key = { _, rule -> rule.id }) { index, rule ->
+                        RuleRow(
+                            rule,
+                            spaceNames,
+                            SegmentPosition(index, rules.size),
+                            onEdit = { draft = RuleDraft.of(rule) },
+                            onToggle = { store.setEnabled(rule.id, it) },
+                        )
                     }
                 }
             }
@@ -154,21 +169,28 @@ private fun save(store: AirTrafficStore, draft: RuleDraft): Boolean {
     return if (draft.id == null) store.add(rule.condition, rule.spaceId, rule.incognito) != null else store.update(rule)
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun RuleRow(rule: AirTrafficRule, spaceNames: Map<String, String>, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
+private fun RuleRow(rule: AirTrafficRule, spaceNames: Map<String, String>, position: SegmentPosition, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onEdit).padding(horizontal = Spacing.page, vertical = Spacing.small),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.page),
-    ) {
-        Symbol(if (rule.incognito) ArdiaSymbols.eyes else ArdiaSymbols.squareOnSquare, tint = scheme.onSurfaceVariant)
-        Column(Modifier.weight(1f)) {
-            Text(AirTrafficWords.condition(rule), style = MaterialType.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(AirTrafficWords.target(rule, spaceNames), style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Switch(checked = rule.enabled, onCheckedChange = onToggle)
-    }
+    SegmentedListItem(
+        onClick = onEdit,
+        shapes = settingsSegmentShapes(position),
+        colors = ListItemDefaults.segmentedColors(containerColor = scheme.surfaceBright),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        content = {
+            Text(AirTrafficWords.condition(rule), style = MaterialType.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        supportingContent = {
+            Text(AirTrafficWords.target(rule, spaceNames), style = MaterialType.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+        leadingContent = {
+            Symbol(if (rule.incognito) ArdiaSymbols.eyes else ArdiaSymbols.squareOnSquare, tint = scheme.onSurfaceVariant)
+        },
+        trailingContent = {
+            Switch(checked = rule.enabled, onCheckedChange = onToggle)
+        },
+    )
 }
 
 @Composable

@@ -1,4 +1,4 @@
-import { anonymousIdentity } from "../../../../packages/core/src/anonymousIdentity.ts";
+import { anonymousIdentity } from "../../../../spec/data/anonymousIdentity.ts";
 
 export type Identity = ReturnType<typeof anonymousIdentity>;
 
@@ -15,5 +15,3 @@ export function identityOf(id: string): Identity {
 }
 
 export const shortId = (id: string) => id.slice(0, 8);
-
-export const INSTALL_ID = /^[0-9a-zA-Z][0-9a-zA-Z_-]{5,63}$/;

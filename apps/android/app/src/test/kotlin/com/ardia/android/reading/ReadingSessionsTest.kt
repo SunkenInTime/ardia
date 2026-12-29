@@ -114,6 +114,21 @@ class ReadingSessionsTest {
     }
 
     @Test
+    fun sharedSummariesAndAnswersCarryCleanAddresses() = runTest {
+        val tracked = "https://bread.example/a?utm_source=mail"
+        val summary = PageSummary(PageSummary.Trigger.Menu, "p", 0, false, "", tracked, SummaryWriterChoice.OnDevice, FakeModel(missing), null, { content(tracked).copy(title = tracked) }, { true }, StandardTestDispatcher(testScheduler))
+        summary.start()
+        val web = object : ResearchWeb by FakeWeb() {
+            override suspend fun search(query: String) = listOf(ResearchLink(tracked, "Bread"))
+        }
+        val answer = BrowseForMe("why does sourdough rise", false, web, FakeModel(missing), null, StandardTestDispatcher(testScheduler))
+        answer.start()
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("https://bread.example/a", "https://bread.example/a"), summary.shareText().lines().let { listOf(it.first(), it.last()) })
+        assertEquals("[1] https://bread.example/a", answer.shareText().lines().last())
+    }
+
+    @Test
     fun excerptsSkipDuplicatesAndShortLines() {
         val lines = PageExcerpts.lines(content("https://bread.example/a").copy(excerpt = article[0], paragraphs = listOf("Short.") + article))
         assertEquals(4, lines.lines().size)

@@ -67,6 +67,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.ardia.android.browse.SearchOrigin
 import com.ardia.android.theme.LocalBarLook
+import com.ardia.android.theme.LocalMaterialDesign
 import com.ardia.android.theme.MaterialType
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
@@ -94,12 +95,21 @@ fun BoxScope.BarPlace(modifier: Modifier = Modifier, content: @Composable BoxSco
 }
 
 @Composable
-fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @Composable RowScope.() -> Unit) {
+fun BarSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    if (!LocalMaterialDesign.current) {
+        Row(
+            modifier = modifier.fillMaxWidth().height(Bar.height).padding(horizontal = Bar.pieceEdge),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Bar.pieceGap),
+            content = content,
+        )
+        return
+    }
     Surface(
         modifier = modifier.fillMaxWidth().height(Bar.height),
         shape = CircleShape,
-        color = if (plain) Color.Transparent else barFill(),
-        shadowElevation = if (plain) 0.dp else 2.dp,
+        color = barFill(),
+        shadowElevation = liftOf(2.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxHeight().padding(horizontal = Bar.pad),
@@ -112,6 +122,34 @@ fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @
 
 @Composable
 fun barFill(): Color = MaterialTheme.colorScheme.surfaceContainer.let { fill -> LocalBarLook.current.tint?.compositeOver(fill) ?: fill }
+
+@Composable
+fun barPiece(): Modifier =
+    if (LocalMaterialDesign.current) {
+        Modifier
+    } else {
+        Modifier
+            .lifted(2.dp, CircleShape)
+            .clip(CircleShape)
+            .background(barFill())
+    }
+
+@Composable
+fun barFieldFill(): Color = if (LocalMaterialDesign.current) MaterialTheme.colorScheme.surfaceContainerHigh else barFill()
+
+@Composable
+fun barFieldHeight(): Dp = if (LocalMaterialDesign.current) Bar.field else Bar.touchTarget
+
+@Composable
+fun barIconInk(): Color = MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
+fun newTabPlate(): Modifier = LocalBarLook.current.plusTint?.let { Modifier.background(it, CircleShape) } ?: Modifier
+
+@Composable
+fun PageBarTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = LocalBarLook.current.scheme ?: MaterialTheme.colorScheme, content = content)
+}
 
 @Composable
 fun plusMenuFill(): Color = MenuDefaults.groupStandardContainerColor.let { fill -> LocalBarLook.current.menuTint?.compositeOver(fill) ?: fill }
@@ -130,15 +168,13 @@ data class PageBarModel(
     val isPrivate: Boolean,
     val insecure: Boolean,
     val tabCount: Int,
-    val canGoBack: Boolean,
-    val canGoForward: Boolean,
     val progress: Float,
     val loading: Boolean,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PageBar(
+internal fun PageBar(
     model: PageBarModel,
     recentTabs: List<Pair<String, String>>,
     onTabs: () -> Unit,
@@ -147,10 +183,8 @@ fun PageBar(
     onCloseTab: () -> Unit,
     onAddress: () -> Unit,
     onMenu: () -> Unit,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
     onStep: (Int) -> Unit,
-    onSwipeUp: () -> Unit,
+    pull: DeckPull? = null,
     pager: TabSwipeController? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -159,14 +193,13 @@ fun PageBar(
     val density = LocalDensity.current
     var tabsMenu by remember { mutableStateOf(false) }
     val swipeAt = with(density) { 72.dp.toPx() }
-    val upAt = with(density) { 36.dp.toPx() }
     BarSurface(
-        modifier = modifier.pointerInput(Unit) {
-            var travelled = 0f
+        modifier = modifier.pointerInput(pull) {
             detectVerticalDragGestures(
-                onDragStart = { travelled = 0f },
-                onVerticalDrag = { _, amount -> travelled += amount },
-                onDragEnd = { if (travelled < -upAt) onSwipeUp() },
+                onDragStart = { pull?.begin() },
+                onVerticalDrag = { _, amount -> pull?.by(-amount) },
+                onDragEnd = { pull?.end() },
+                onDragCancel = { pull?.cancel() },
             )
         },
     ) {
@@ -174,6 +207,7 @@ fun PageBar(
             Box(
                 modifier = Modifier
                     .size(Bar.touchTarget)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .combinedClickable(
                         onClick = {
@@ -222,13 +256,14 @@ fun PageBar(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .height(Bar.field)
+                .height(barFieldHeight())
                 .searchAnchor(SearchOrigin.Page)
+                .then(barPiece())
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
+                .background(barFieldFill())
                 .then(
                     if (pager != null) {
-                        Modifier.tabSwipeGesture(pager, onStep, onSwipeUp)
+                        Modifier.tabSwipeGesture(pager, onStep, pull)
                     } else {
                         Modifier.pointerInput(Unit) {
                             var travelled = 0f
@@ -260,6 +295,10 @@ fun PageBar(
                 .semantics { contentDescription = "Address, ${model.host}" },
         ) {
             LoadWash(model.progress, model.loading, Modifier.matchParentSize())
+            if (!LocalMaterialDesign.current) {
+                CenteredAddress(model, onMenu)
+                return@Box
+            }
             Row(
                 modifier = Modifier.fillMaxHeight().padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -277,10 +316,37 @@ fun PageBar(
                 BarIconButton(ArdiaSymbols.ellipsis, "Page Menu", onMenu, size = Bar.fieldIcon, modifier = Modifier.rotate(90f), width = 40.dp)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BarIconButton(ArdiaSymbols.chevronLeft, "Back", onBack, enabled = model.canGoBack, width = if (model.canGoForward) 40.dp else Bar.touchTarget)
-            if (model.canGoForward) BarIconButton(ArdiaSymbols.chevronRight, "Forward", onForward, width = 40.dp)
+        BarIconButton(
+            ArdiaSymbols.plus,
+            if (model.isPrivate) "New Incognito Tab" else "New Tab",
+            onNewTab,
+            modifier = barPiece().then(newTabPlate()),
+        )
+    }
+}
+
+@Composable
+private fun CenteredAddress(model: PageBarModel, onMenu: () -> Unit) {
+    Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(Bar.touchTarget), contentAlignment = Alignment.Center) {
+            Symbol(ArdiaSymbols.magnifyingglass, size = Bar.fieldIcon, tint = barIconInk())
         }
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            if (model.isPrivate || model.insecure) AddressGlyph(model)
+            Text(
+                model.host,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialType.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BarIconButton(ArdiaSymbols.ellipsis, "Page Menu", onMenu, size = Bar.fieldIcon)
     }
 }
 
@@ -288,7 +354,7 @@ fun PageBar(
 fun AddressGlyph(model: PageBarModel, size: androidx.compose.ui.unit.Dp = Bar.fieldIcon) {
     val scheme = MaterialTheme.colorScheme
     when {
-        model.isPrivate -> Symbol(ArdiaSymbols.eyes, size = size + 4.dp, tint = scheme.onSurfaceVariant)
+        model.isPrivate -> IncognitoMark(size + 4.dp, scheme.onSurfaceVariant)
         model.insecure -> Symbol(ArdiaSymbols.lockOpenFill, size = size, tint = scheme.error)
         model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size, isPrivate = model.isPrivate)
         else -> Symbol(ArdiaSymbols.magnifyingglass, tint = scheme.onSurfaceVariant)
@@ -310,7 +376,8 @@ fun BarPill(
         modifier = modifier.height(Bar.pillHeight).widthIn(max = Bar.pillMaxWidth),
         shape = CircleShape,
         color = barFill(),
-        shadowElevation = 2.dp,
+        shadowElevation = liftOf(2.dp),
+        border = flatEdge(),
     ) {
         Box(
             Modifier
@@ -411,6 +478,7 @@ fun DeckBar(
     onIncognito: () -> Unit,
     onCloseIncognito: () -> Unit,
     onNewTab: () -> Unit,
+    onNewRegularTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onReopen: () -> Unit,
     onCloseAll: () -> Unit,
@@ -426,6 +494,7 @@ fun DeckBar(
             Box(
                 Modifier
                     .size(Bar.touchTarget)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .combinedClickable(
                         onClick = onIncognito,
@@ -437,7 +506,7 @@ fun DeckBar(
                     .semantics { contentDescription = "Incognito, ${if (incognito) "On" else "Off"}" },
                 contentAlignment = Alignment.Center,
             ) {
-                IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant, closed = incognito)
+                IncognitoMark(Bar.icon, if (incognito) scheme.primary else scheme.onSurfaceVariant)
             }
             ExpressiveMenu(expanded = incognitoMenu, onDismissRequest = { incognitoMenu = false }) {
                 menuItem(text = { Text("Close Incognito Tabs", color = scheme.error) }, leadingIcon = { Symbol(ArdiaSymbols.xmark, tint = scheme.error) }, onClick = {
@@ -449,9 +518,10 @@ fun DeckBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(Bar.field)
+                .height(barFieldHeight())
+                .then(barPiece())
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
+                .background(barFieldFill())
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,16 +529,19 @@ fun DeckBar(
             Symbol(ArdiaSymbols.magnifyingglass, tint = scheme.onSurfaceVariant)
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) Text("Search Tabs", style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQuery,
-                    singleLine = true,
-                    textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface),
-                    cursorBrush = SolidColor(scheme.secondary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { }),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search Tabs" },
-                )
+                NoPersonalizedLearning(incognito) {
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQuery,
+                        singleLine = true,
+                        textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface),
+                        cursorBrush = SolidColor(scheme.secondary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { }),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = fieldLabel("Search Tabs"),
+                    )
+                }
             }
             if (query.isNotEmpty()) BarIconButton(ArdiaSymbols.xmark, "Clear Text", { onQuery("") }, width = 40.dp)
         }
@@ -477,6 +550,7 @@ fun DeckBar(
                 Modifier
                     .size(Bar.touchTarget)
                     .searchAnchor(SearchOrigin.Deck)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .then(barLook.plusTint?.let { Modifier.background(it) } ?: Modifier)
                     .combinedClickable(onClick = onNewTab, onLongClick = {
@@ -494,7 +568,7 @@ fun DeckBar(
                 containerColor = plusMenuFill(),
             ) {
                 if (incognito) {
-                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewTab() })
+                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewRegularTab() })
                 } else {
                     menuItem(text = { Text("New Incognito Tab") }, leadingIcon = { Symbol(ArdiaSymbols.eyes) }, onClick = { plusMenu = false; onNewIncognitoTab() })
                 }

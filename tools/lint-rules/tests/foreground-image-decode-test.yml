@@ -24,7 +24,7 @@ invalid:
   - 'fn picture() { let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| { let tiff = image.TIFFRepresentation(); }); }'
   - 'fn snapshot_pixels(image: &NSImage) { let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &pixels); bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &NSDictionary::new()); }'
   - 'fn picture() { NSBitmapImageRep::imageRepWithData(&tiff); }'
-  - 'fn build_extension_list() { with_action_states(&visible, &states); }'
+  - 'fn build_extension_list() { parse_list(&value, false); }'
   - 'fn prepare_action_icons() { state.icon.as_deref().and_then(image_of); }'
   - 'async fn fetch() { parse_list(&value, false); }'
   - 'fn dock() { DispatchQueue::main().exec_async(move || { image_from_png(bytes); }); }'

@@ -3,7 +3,7 @@
   "knownWireMismatches": {},
   "ops": {
     "actionStates": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:extension_action_states",
+      "rustSource": "crates/engine/src/desktop.rs:extension_action_states",
       "wireOp": "actionStates",
       "desktop": {
         "verb": "tab.op",
@@ -27,7 +27,7 @@
       }
     },
     "askBeforeLeaving": {
-      "rustSource": "crates/ardia-engine/src/desktop_ops.rs:ask_before_leaving_op",
+      "rustSource": "crates/engine/src/desktop_ops.rs:ask_before_leaving_op",
       "wireOp": "askBeforeLeaving",
       "desktop": {
         "verb": "tab.op",
@@ -46,7 +46,7 @@
       }
     },
     "autofillPrompt": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:autofill_prompt",
+      "rustSource": "crates/engine/src/desktop.rs:autofill_prompt",
       "wireOp": "autofillPrompt",
       "desktop": {
         "verb": "tab.op",
@@ -174,7 +174,7 @@
       }
     },
     "coverPage": {
-      "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:cover_page",
+      "rustSource": "crates/engine/src/wire_engine/mod.rs:cover_page",
       "wireOp": "coverPage",
       "desktop": {
         "verb": "tab.op",
@@ -216,7 +216,7 @@
       }
     },
     "devToolsCall": {
-      "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:devtools_call",
+      "rustSource": "crates/engine/src/wire_engine/mod.rs:devtools_call",
       "wireOp": "devToolsCall",
       "desktop": {
         "verb": "tab.op",
@@ -243,7 +243,7 @@
       }
     },
     "devToolsLayout": {
-      "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:devtools_layout",
+      "rustSource": "crates/engine/src/wire_engine/mod.rs:devtools_layout",
       "wireOp": "devToolsLayout",
       "desktop": {
         "verb": "tab.op",
@@ -291,8 +291,31 @@
         "windows": "supported"
       }
     },
+    "endSilentPage": {
+      "rustSource": "TabCommand::EndSilentPage",
+      "wireOp": "endSilentPage",
+      "desktop": {
+        "verb": "tab.op",
+        "wireOp": "endSilentPage",
+        "payloadKeys": [
+          "document"
+        ]
+      },
+      "macos": {
+        "dispatch": "TabOps",
+        "wireOp": "endSilentPage",
+        "payloadKeys": [
+          "document"
+        ]
+      },
+      "platforms": {
+        "macos": "supported",
+        "linux": "tracked",
+        "windows": "tracked"
+      }
+    },
     "enterPip": {
-      "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:enter_pip",
+      "rustSource": "crates/engine/src/wire_engine/mod.rs:enter_pip",
       "wireOp": "enterPip",
       "desktop": {
         "verb": "tab.op",
@@ -318,7 +341,7 @@
       }
     },
     "evaluate": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:evaluate_js",
+      "rustSource": "crates/engine/src/desktop.rs:evaluate_js",
       "wireOp": "evaluate",
       "desktop": {
         "verb": "tab.call",
@@ -367,7 +390,7 @@
       }
     },
     "executeExtensionAction": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:execute_extension_action",
+      "rustSource": "crates/engine/src/desktop.rs:execute_extension_action",
       "wireOp": "executeExtensionAction",
       "desktop": {
         "verb": "tab.op",
@@ -699,7 +722,7 @@
       }
     },
     "mediaCommand": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:tab_method",
+      "rustSource": "crates/engine/src/desktop.rs:tab_method",
       "wireOp": "mediaCommand",
       "desktop": {
         "verb": "tab.call",
@@ -723,7 +746,7 @@
       }
     },
     "nativeView": {
-      "rustSource": "crates/ardia-engine/src/desktop_ops.rs:native_view_op",
+      "rustSource": "crates/engine/src/desktop_ops.rs:native_view_op",
       "wireOp": "nativeView",
       "desktop": {
         "verb": "tab.op",
@@ -744,7 +767,7 @@
       }
     },
     "navigationEntries": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:navigation_entries",
+      "rustSource": "crates/engine/src/desktop.rs:navigation_entries",
       "wireOp": "navigationEntries",
       "desktop": {
         "verb": "tab.call",
@@ -793,6 +816,7 @@
         "optionalPayloadKeys": [
           "height",
           "holes",
+          "radii",
           "radius",
           "unit",
           "width",
@@ -864,7 +888,7 @@
       }
     },
     "passwordPrompt": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:password_prompt",
+      "rustSource": "crates/engine/src/desktop.rs:password_prompt",
       "wireOp": "passwordPrompt",
       "desktop": {
         "verb": "tab.op",
@@ -991,7 +1015,7 @@
       }
     },
     "securityInfo": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:security_info",
+      "rustSource": "crates/engine/src/desktop.rs:security_info",
       "wireOp": "securityInfo",
       "desktop": {
         "verb": "tab.call",
@@ -1076,6 +1100,29 @@
         "macos": "supported",
         "linux": "macOS-only",
         "windows": "macOS-only"
+      }
+    },
+    "setPopupMaxHeight": {
+      "rustSource": "TabCommand::SetPopupMaxHeight",
+      "wireOp": "setPopupMaxHeight",
+      "desktop": {
+        "verb": "tab.op",
+        "wireOp": "setPopupMaxHeight",
+        "payloadKeys": [
+          "height"
+        ]
+      },
+      "macos": {
+        "dispatch": "TabOps",
+        "wireOp": "setPopupMaxHeight",
+        "payloadKeys": [
+          "height"
+        ]
+      },
+      "platforms": {
+        "macos": "supported",
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "setTemporary": {
@@ -1258,7 +1305,7 @@
       }
     },
     "sidePanelUrl": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:side_panel_url",
+      "rustSource": "crates/engine/src/desktop.rs:side_panel_url",
       "wireOp": "sidePanelUrl",
       "desktop": {
         "verb": "tab.op",
@@ -1282,7 +1329,7 @@
       }
     },
     "sleepIfHidden": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:sleep_if_hidden",
+      "rustSource": "crates/engine/src/desktop.rs:sleep_if_hidden",
       "wireOp": "sleepIfHidden",
       "desktop": {
         "verb": "tab.call",
@@ -1305,7 +1352,7 @@
       }
     },
     "sleepIfUnused": {
-      "rustSource": "crates/ardia-engine/src/desktop_ops.rs:sleep_if_unused_op",
+      "rustSource": "crates/engine/src/desktop_ops.rs:sleep_if_unused_op",
       "wireOp": "sleepIfUnused",
       "desktop": {
         "verb": "tab.op",
@@ -1387,7 +1434,7 @@
       }
     },
     "uncoverPage": {
-      "rustSource": "crates/ardia-engine/src/wire_engine/mod.rs:uncover_page",
+      "rustSource": "crates/engine/src/wire_engine/mod.rs:uncover_page",
       "wireOp": "uncoverPage",
       "desktop": {
         "verb": "tab.op",
@@ -1436,7 +1483,7 @@
       }
     },
     "wakeIfSleeping": {
-      "rustSource": "crates/ardia-engine/src/desktop.rs:wake_if_sleeping",
+      "rustSource": "crates/engine/src/desktop.rs:wake_if_sleeping",
       "wireOp": "wakeIfSleeping",
       "desktop": {
         "verb": "tab.op",

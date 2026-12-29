@@ -56,7 +56,7 @@ fun appearanceOf(values: Map<SettingKey, SettingValue>): ThemeChoice {
     return ThemeChoice(
         color = text(SettingKey.COLOR),
         wallpaperColors = flag(SettingKey.DYNAMIC_COLORS),
-        scheme = text(SettingKey.SCHEME_CHOICE) ?: "matchMac",
+        scheme = text(SettingKey.SCHEME_CHOICE) ?: "system",
         material = materialYouOn(values),
         customTheme = text(SettingKey.CUSTOM_THEME),
         presetThemes = text(SettingKey.PRESET_THEMES),
@@ -307,7 +307,7 @@ private fun readableOn(fill: LookRgb): LookRgb = if (fill.contrast(LookRgb.white
 
 fun classicScheme(accentHex: String, look: ProfileLook, dark: Boolean): ColorScheme {
     val base = if (dark) darkColorScheme() else lightColorScheme()
-    val canvas = look.windowTint(dark).first().lookRgb()
+    val canvas = look.windowTint(dark).first().lookRgb().let { if (look.isNeutral) it.greyed else it }
     val label = if (dark) LookRgb.white else LookRgb.black
     val toward = if (dark) LookRgb.white else LookRgb.black
     val accent = LookRgb.parse(accentHex) ?: canvas

@@ -14,7 +14,7 @@ import { REPOSITORY } from "./repository.js";
 import { recordReleaseStatusRefresh, recordReleaseStatusUpdate } from "./telemetry.js";
 
 const RELEASE_NOTES = "https://ardia.dev/release-notes";
-const WORKFLOWS = ["release.yml", "ios-release.yml", "android-release.yml"] as const;
+const WORKFLOWS = ["release.yml", "release-mobile.yml"] as const;
 const PUBLIC_VERSION = /^v?(\d{1,3}\.\d{1,3}\.\d{1,4}(?:-nightly\.\d{1,4})?)$/;
 const QUEUED_STATUSES = new Set(["queued", "requested", "pending", "waiting"]);
 const NO_JOBS_YET_STATUSES = new Set(["queued", "requested", "pending"]);
@@ -38,61 +38,60 @@ export interface ReleaseKind {
   stages: readonly Stage[];
 }
 
+const matrix = (job: string, shards = [""]) => ["arm64", "x64"].flatMap((cpu) =>
+  shards.map((shard) => [`${job} (${shard ? `${cpu}, ${shard}` : cpu})`] as const));
+const testFlight: readonly Stage[] = [
+  ["Preflight", ["release", "Build number and certificate snapshot"]],
+  ["Build, Sign & Upload", ["release", "Archive, sign, export"], ["upload"]],
+  ["Verification", ["wait-upload"]],
+];
+const appStore: readonly Stage[] = [
+  ["Preflight", ["app-store", "Preflight"]],
+  ["Submission", ["app-store", "Submit for App Review"]],
+];
+const android: readonly Stage[] = [
+  ["Preflight", ["android", "Commit, version and tag (above every published android-v tag)"]],
+  ["Build", ["android", "Build the native release artifact (unsigned)"]],
+  ["Signing", ["android", "Sign with the release key"]],
+  ["Verification", ["android", "Check the signed artifact"]],
+];
+const draft: Stage = ["Prepare Draft", ["android", "Attach to a draft prerelease (never published here)"]];
+const play: Stage = ["Prepare Bundle", ["android", "Report manual Google Play Console upload requirement"]];
+
+function mobile(marker: string, title: string, success: string, stages: readonly Stage[]): ReleaseKind {
+  return { workflow: "release-mobile.yml", marker, title, success, stages };
+}
+
 export const RELEASE_KINDS: readonly ReleaseKind[] = [
   {
     workflow: "release.yml",
-    marker: "Publish macOS release",
-    title: "macOS Release",
+    marker: "Release",
+    title: "Desktop Release",
     success: "Release live",
     stages: [
-      ["Preflight", ["preflight"]],
-      ["Build & Checks", ["build"], ["checks"], ["checks-macos"]],
-      ["Sign & Notarize", ["port-sign"], ["sign"], ["dmg"]],
-      ["Verification", ["gpui-smoke"], ["gpui-update-smoke"]],
+      ["Checks", ["generalized-tests"]],
+      ["Build", ...matrix("macos / build"), ...matrix("linux / build"), ...matrix("windows / build")],
+      ["Sign & Package", ...matrix("macos / sign"), ...matrix("linux / package"), ...matrix("linux / sign"), ["windows / package"], ["windows / sign"]],
+      ["Verification", ...matrix("macos / test"), ...matrix("linux / test"), ...matrix("windows / test", ["1,6,7", "2", "5", "3,4"]), ["perf-gate"]],
       ["Publish", ["publish"]],
     ],
   },
-  {
-    workflow: "ios-release.yml",
-    marker: "Upload iOS TestFlight build",
-    title: "iOS TestFlight Release",
-    success: "TestFlight build ready",
-    stages: [
-      ["Preflight", ["release", "Build number"]],
-      ["Build, Sign & Upload", ["release", "Archive, sign, upload"]],
-      ["Verification", ["release", "Wait for App Store Connect to process the build"]],
-    ],
-  },
-  {
-    workflow: "ios-release.yml",
-    marker: "Submit iOS App Store release",
-    title: "iOS App Store Release",
-    success: "Submitted for review",
-    stages: [
-      ["Preflight", ["app-store", "Preflight"]],
-      ["Submission", ["app-store", "Submit for App Review"]],
-    ],
-  },
-  {
-    workflow: "ios-release.yml",
-    marker: "Submit iOS TestFlight build for beta review",
-    title: "iOS TestFlight Beta",
-    success: "Submitted for beta review",
-    stages: [["Submission", ["public-link", "Public test link"]]],
-  },
-  {
-    workflow: "android-release.yml",
-    marker: "Prepare Android release draft",
-    title: "Android Release",
-    success: "Draft ready",
-    stages: [
-      ["Preflight", ["release", "Commit, version and tag"]],
-      ["Build", ["release", "Build the release APK (lab off, sync not offered)"]],
-      ["Signing", ["release", "Sign with the release key"]],
-      ["Verification", ["release", "Check the signed APK"]],
-      ["Prepare Draft", ["release", "Attach to a draft prerelease (never published here)"]],
-    ],
-  },
+  ...["Mobile beta release (ios)", "Mobile stable release (ios)", "iOS upload"].map((marker) =>
+    mobile(marker, "iOS TestFlight Release", "TestFlight build ready", testFlight)),
+  ...["Mobile stable release (ios, app-store)", "iOS app-store"].map((marker) =>
+    mobile(marker, "iOS App Store Release", "Submitted for review", appStore)),
+  mobile("iOS public-link", "iOS TestFlight Beta", "Submitted for beta review", [["Submission", ["public-link", "Public test link"]]]),
+  mobile("Mobile beta release (android)", "Android Release", "Draft ready", [...android, draft]),
+  mobile("Mobile stable release (android)", "Android Play Release", "Bundle ready for manual upload", [...android, play]),
+  mobile("Mobile beta release (both)", "Mobile Beta Release", "TestFlight build and Android draft ready", [
+    ["TestFlight", ["release"], ["upload"], ["wait-upload"]], ["Android draft", ["android"]],
+  ]),
+  mobile("Mobile stable release (both)", "Mobile Release", "TestFlight build and Play bundle ready", [
+    ["TestFlight", ["release"], ["upload"], ["wait-upload"]], ["Android bundle", ["android"]],
+  ]),
+  mobile("Mobile stable release (both, app-store)", "Mobile Release", "Submitted for App Review and Play bundle ready", [
+    ["App Review", ["app-store"]], ["Android bundle", ["android"]],
+  ]),
 ];
 
 const workflowRun = z.object({
@@ -106,7 +105,7 @@ const workflowRun = z.object({
   run_attempt: z.int().positive().optional(),
 });
 const workflowRuns = z.object({ workflow_runs: z.array(workflowRun) });
-type Run = z.infer<typeof workflowRun>;
+export type Run = z.infer<typeof workflowRun>;
 
 const checkStatus = z.object({
   status: z.string(),
@@ -119,20 +118,21 @@ const workflowJobs = z.object({
     steps: z.array(checkStatus.extend({ name: z.string() })).nullish(),
   })),
 });
-type Jobs = z.infer<typeof workflowJobs>["jobs"];
+export type Jobs = z.infer<typeof workflowJobs>["jobs"];
 
 interface MatchedRelease {
   kind: ReleaseKind;
   version?: string;
 }
 
-function matchRelease(workflow: Workflow, run: Run): MatchedRelease | undefined {
+export function matchRelease(workflow: Workflow, run: Run): MatchedRelease | undefined {
   if (run.event !== "workflow_dispatch") return;
   const title = run.display_title.trim();
+  if (title.endsWith("(dry run)")) return;
   for (const kind of RELEASE_KINDS) {
     if (kind.workflow !== workflow) continue;
     if (title === kind.marker) return { kind };
-    if (title.startsWith(`${kind.marker} `)) {
+    if (workflow === "release.yml" && title.startsWith(`${kind.marker} `)) {
       const matched = PUBLIC_VERSION.exec(title.slice(kind.marker.length + 1).trim());
       return { kind, version: matched?.[1] };
     }
@@ -159,7 +159,8 @@ function extractRunMarker(embed: ReleaseMessage["embeds"][number]): string | und
 
 function stageState(stage: Stage, jobs: Jobs): "done" | "active" | "waiting" {
   const [, ...checks] = stage;
-  const states = checks.map(([jobName, stepName]) => {
+  const skipPerf = jobs.some((job) => job.name === "perf-gate" && job.conclusion === "skipped");
+  const states = checks.filter(([name]) => !skipPerf || name !== "perf-gate").map(([jobName, stepName]) => {
     const job = jobs.find(({ name }) => name === jobName);
     return stepName ? job?.steps?.find(({ name }) => name === stepName) : job;
   });
@@ -170,15 +171,27 @@ function stageState(stage: Stage, jobs: Jobs): "done" | "active" | "waiting" {
   return "waiting";
 }
 
-function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: string; state: "done" | "active" | "waiting" }> {
-  const resolved = kind.stages.map((stage) => ({ label: stage[0], state: stageState(stage, jobs) }));
+function isSkipped([, ...checks]: Stage, jobs: Jobs): boolean {
+  return checks.every(([jobName]) => {
+    const parent = jobName.split(" / ")[0];
+    const job = jobs.find(({ name }) => name === jobName) ?? jobs.find(({ name }) => name === parent);
+    return job?.conclusion === "skipped";
+  });
+}
+
+export function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: string; state: "done" | "active" | "waiting" }> {
+  const resolved: Array<{ label: string; state: "done" | "active" | "waiting" }> = [];
+  kind.stages.forEach((stage, index) => {
+    const notNeeded = index < kind.stages.length - 1 && resolved[index - 1]?.state === "done" && isSkipped(stage, jobs);
+    resolved.push({ label: stage[0], state: notNeeded ? "done" : stageState(stage, jobs) });
+  });
   if (run.status !== "in_progress") return resolved;
   const activeJobs = new Set(jobs.filter((job) => job.status === "in_progress").map((job) => job.name));
   for (const jobName of activeJobs) {
     const indices: number[] = [];
     kind.stages.forEach((stage, index) => {
       const [, ...checks] = stage;
-      if (checks.every(([job, step]) => job === jobName && step !== undefined)) {
+      if (checks.some(([job, step]) => job === jobName && step !== undefined)) {
         indices.push(index);
       }
     });
@@ -192,7 +205,7 @@ function resolveStages(kind: ReleaseKind, run: Run, jobs: Jobs): Array<{ label: 
   return resolved;
 }
 
-function releaseSnapshot(
+export function releaseSnapshot(
   matched: MatchedRelease,
   run: Run,
   measured: Jobs | undefined,
@@ -335,30 +348,13 @@ class GitHubReleases {
   }
 
   async listStartedAt(workflow: Workflow, second: number): Promise<Run[] | undefined> {
-    if (this.signal.aborted || this.remainingBackoff > 0) return;
-    const headers = this.requestHeaders();
-    this.requestsInPoll++;
     const at = new Date(second * 1_000).toISOString().replace(".000Z", "Z");
     const query = new URLSearchParams({
       event: "workflow_dispatch",
       created: `${at}..${at}`,
       per_page: String(LOOKUP_PAGE_SIZE),
     });
-    try {
-      const response = await this.fetcher(
-        `https://api.github.com/repos/${REPOSITORY}/actions/workflows/${workflow}/runs?${query}`,
-        {
-          headers,
-          redirect: "error",
-          signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
-        },
-      );
-      if (response.status === 403 || response.status === 429) {
-        this.hadErrorInPoll = true;
-        this.backOff(response.headers);
-        await response.body?.cancel();
-        return;
-      }
+    return this.request(`/actions/workflows/${workflow}/runs?${query}`, undefined, async (response) => {
       if (!response.ok) {
         this.hadErrorInPoll = true;
         await response.body?.cancel();
@@ -367,37 +363,18 @@ class GitHubReleases {
       this.consecutiveLimits = 0;
       this.noteRateLimit(response.headers);
       return workflowRuns.parse(await response.json()).workflow_runs;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   async getRun(id: number): Promise<Run | "not_found" | undefined> {
-    if (this.signal.aborted || this.remainingBackoff > 0) return;
     const cached = this.runById.get(id);
-    const headers = this.requestHeaders(cached?.etag);
-    this.requestsInPoll++;
-    try {
-      const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}/actions/runs/${id}`, {
-        headers,
-        redirect: "error",
-        signal: AbortSignal.any([this.signal, AbortSignal.timeout(8_000)]),
-      });
+    return this.request<Run | "not_found">(`/actions/runs/${id}`, cached?.etag, async (response) => {
       if (response.status === 404) {
         this.consecutiveLimits = 0;
         this.noteRateLimit(response.headers);
         await response.body?.cancel();
         this.runById.delete(id);
         return "not_found";
-      }
-      if (response.status === 403 || response.status === 429) {
-        this.hadErrorInPoll = true;
-        this.backOff(response.headers);
-        await response.body?.cancel();
-        return;
       }
       if (response.status === 304) {
         this.consecutiveLimits = 0;
@@ -415,12 +392,7 @@ class GitHubReleases {
       const value = workflowRun.parse(await response.json());
       this.runById.set(id, { value, etag: response.headers.get("ETag") });
       return value;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   listJobs(id: number): Promise<Jobs | undefined> {
@@ -455,17 +427,14 @@ class GitHubReleases {
     return headers;
   }
 
-  private async read<K, T>(
-    key: K,
+  private async request<T>(
     path: string,
-    cache: Map<K, CacheEntry<T>>,
-    parse: (body: unknown) => T,
+    etag: string | null | undefined,
+    onResponse: (response: Response) => Promise<T | undefined>,
   ): Promise<T | undefined> {
     if (this.signal.aborted || this.remainingBackoff > 0) return;
-    const cached = cache.get(key);
-    const headers = this.requestHeaders(cached?.etag);
+    const headers = this.requestHeaders(etag);
     this.requestsInPoll++;
-
     try {
       const response = await this.fetcher(`https://api.github.com/repos/${REPOSITORY}${path}`, {
         headers,
@@ -478,6 +447,23 @@ class GitHubReleases {
         await response.body?.cancel();
         return;
       }
+      return await onResponse(response);
+    } catch {
+      if (!this.signal.aborted) {
+        this.hadErrorInPoll = true;
+        console.warn("Could not refresh release status from GitHub");
+      }
+    }
+  }
+
+  private async read<K, T>(
+    key: K,
+    path: string,
+    cache: Map<K, CacheEntry<T>>,
+    parse: (body: unknown) => T,
+  ): Promise<T | undefined> {
+    const cached = cache.get(key);
+    return this.request(path, cached?.etag, async (response) => {
       if (response.status === 304) {
         this.consecutiveLimits = 0;
         this.noteRateLimit(response.headers);
@@ -494,12 +480,7 @@ class GitHubReleases {
       const value = parse(await response.json());
       cache.set(key, { value, etag: response.headers.get("ETag") });
       return value;
-    } catch {
-      if (!this.signal.aborted) {
-        this.hadErrorInPoll = true;
-        console.warn("Could not refresh release status from GitHub");
-      }
-    }
+    });
   }
 
   private noteRateLimit(headers: Headers): void {

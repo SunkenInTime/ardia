@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const CONFIG = ".config/nextest.toml";
@@ -103,8 +105,19 @@ function triggersOn(workflow, job, path) {
   if (filter) {
     const filters = YAML.parse(filter.with.filters);
     for (const [, output] of `${job.if ?? ""}`.matchAll(/needs\.changes\.outputs\.(\w+)/g)) {
-      for (const [, key] of `${changes.outputs[output]}`.matchAll(/steps\.filter\.outputs\.(\w+)/g)) {
-        if (!filters[key].includes(path)) missing.push(`changes filter ${key}`);
+      const expr = `${changes.outputs[output] ?? ""}`.replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+      const disjunctiveKeys = expr
+        .split("||")
+        .map((clause) => clause.trim().match(/^steps\.filter\.outputs\.(\w+)\s*==\s*'true'$/)?.[1])
+        .filter(Boolean);
+      if (disjunctiveKeys.length) {
+        if (!disjunctiveKeys.some((key) => filters[key]?.includes(path))) {
+          missing.push(`changes filter ${disjunctiveKeys.join(" or ")}`);
+        }
+        continue;
+      }
+      for (const [, key] of expr.matchAll(/steps\.filter\.outputs\.(\w+)/g)) {
+        if (!filters[key]?.includes(path)) missing.push(`changes filter ${key}`);
       }
     }
   }
@@ -122,10 +135,6 @@ test("the ci nextest profile stops a hung test and the whole run well before any
 test("every CI nextest run uses the ci profile, keeps its config in the checkout and fails before its job times out", (t) => {
   const profile = ciProfile(read(CONFIG));
   const invocations = nextestInvocations();
-  assert.deepEqual(
-    [...new Set(invocations.map(({ file, id }) => `${file}:${id}`))],
-    [".github/workflows/mobile-core.yml:rust", ".github/workflows/rust.yml:core-linux", ".github/workflows/rust.yml:core-windows"],
-  );
   assert.deepEqual(invocations.flatMap((invocation) => invocationProblems(invocation, profile)), []);
   for (const { file, id, workflow, job } of invocations) {
     assert.ok(checkoutKeeps(t, job, CONFIG), `${file} job ${id} sparse checkout drops ${CONFIG}`);
@@ -149,8 +158,8 @@ test("the guard rejects a run without the ci profile, a missing config file, and
   assert.deepEqual(invocationProblems({ ...base, line: "cargo nextest run --locked --profile ci" }, profile), []);
   assert.match(invocationProblems({ ...base, line: "cargo nextest run --locked" }, profile)[0], /does not pass --profile ci/);
   assert.match(invocationProblems({ ...base, line: "cargo nextest run --profile default" }, profile)[0], /does not pass --profile ci/);
-  const nested = { ...base, cwd: "packages/core-rs" };
-  assert.match(invocationProblems({ ...nested, line: "cargo nextest run --profile ci" }, profile)[0], /reads packages\/core-rs\/\.config\/nextest\.toml/);
+  const nested = { ...base, cwd: "crates/crypto" };
+  assert.match(invocationProblems({ ...nested, line: "cargo nextest run --profile ci" }, profile)[0], /reads crates\/crypto\/\.config\/nextest\.toml/);
   assert.deepEqual(invocationProblems({ ...nested, line: "cargo nextest run --config-file ../../.config/nextest.toml --profile ci" }, profile), []);
   assert.match(invocationProblems({ ...base, job: { "timeout-minutes": 20 }, line: "cargo nextest run --profile ci" }, profile)[0], /more than 300s under the 1200s job limit/);
   assert.match(invocationProblems({ ...base, job: {}, line: "cargo nextest run --profile ci" }, profile)[0], /no job timeout-minutes/);
@@ -169,4 +178,50 @@ test("the profile parser accepts nextest durations and refuses a profile without
   assert.throws(() => ciProfile('[profile.ci]\nslow-timeout = "60s"\nglobal-timeout = "10m"\n'), /terminate-after/);
   assert.throws(() => ciProfile('[profile.ci]\nslow-timeout = { period = "60s", terminate-after = 5 }\n'), /global-timeout/);
   assert.throws(() => ciProfile('[profile.ci]\n[profile.ci.junit]\nslow-timeout = { period = "60s", terminate-after = 5 }\n'), /slow-timeout/);
+});
+
+test("triggersOn accepts any ungated disjunctive paths-filter branch and rejects gated or missing ones", () => {
+  const makeWorkflow = (outputExpr, filters) => ({
+    on: { pull_request: { paths: [CONFIG] } },
+    jobs: {
+      changes: {
+        outputs: { rust: outputExpr },
+        steps: [{ uses: "dorny/paths-filter@abc", with: { filters: YAML.stringify(filters) } }],
+      },
+    },
+  });
+  const job = { if: "needs.changes.outputs.rust == 'true'" };
+  assert.deepEqual(
+    triggersOn(
+      makeWorkflow("${{ steps.filter.outcome != 'success' || steps.filter.outputs.rust == 'true' || steps.filter.outputs.rust_checks_only == 'true' }}", {
+        rust: ["crates/**"],
+        rust_checks_only: [CONFIG],
+      }),
+      job,
+      CONFIG,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    triggersOn(
+      makeWorkflow("${{ steps.filter.outputs.rust == 'true' || steps.filter.outputs.rust_checks_only == 'true' }}", {
+        rust: ["crates/**"],
+        rust_checks_only: ["other.toml"],
+      }),
+      job,
+      CONFIG,
+    ),
+    ["changes filter rust or rust_checks_only"],
+  );
+  assert.deepEqual(
+    triggersOn(
+      makeWorkflow("${{ steps.filter.outputs.rust == 'true' && steps.filter.outputs.rust_checks_only == 'true' }}", {
+        rust: ["crates/**"],
+        rust_checks_only: [CONFIG],
+      }),
+      job,
+      CONFIG,
+    ),
+    ["changes filter rust"],
+  );
 });

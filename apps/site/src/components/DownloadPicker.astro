@@ -2,7 +2,11 @@
 import { systems, type DesktopOS } from "../data/desktopDownloads";
 import { pagePath } from "../data/site";
 import { driftWidth } from "../scripts/meadow/drift";
+import Button from "./Button.astro";
+import DownloadLabel from "./DownloadLabel.astro";
 import DesktopIcon from "./DesktopIcon.astro";
+import SegmentedControl from "./SegmentedControl.astro";
+import ProcessorMarks from "./ProcessorMarks.astro";
 
 const platforms = Object.keys(systems) as DesktopOS[];
 const downloads = pagePath("downloads");
@@ -21,44 +25,31 @@ const downloads = pagePath("downloads");
       <path fill="url(#tray-snow)" />
       <path data-spill fill="url(#tray-snow)" />
     </svg>
-    <div class="options" data-options hidden>
-      <div class="systems" role="radiogroup" aria-label="Operating system">
-        {platforms.map((os) => (
-          <label title={systems[os]}>
-            <input type="radio" name="download-os" value={os} aria-label={systems[os]} autocomplete="off" />
-            <DesktopIcon os={os} />
-            <span aria-hidden="true">{systems[os]}</span>
-          </label>
-        ))}
-      </div>
+    <div class="options choice-track inverse" data-options hidden>
+      <SegmentedControl
+        class="systems"
+        name="download-os"
+        legend="Operating system"
+        options={platforms.map((os) => ({ key: os, label: systems[os] }))}
+        expanding
+      >
+        {(os: DesktopOS) => <DesktopIcon os={os} />}
+      </SegmentedControl>
       <button type="button" class="arch" data-arch-toggle>
-        <span data-arch-name></span>
+        <ProcessorMarks />
         <span class="switch" aria-hidden="true"></span>
       </button>
     </div>
-    <a class="download" href={downloads} data-primary>
-      <span class="arrow" aria-hidden="true">
-        <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10 2v12m-6-6 6 6 6-6M3 18h14" />
+    <div class="action choice-track inverse">
+      <Button class="download" href={downloads} data-primary variant="download">
+        <DownloadLabel installer />
+      </Button>
+      <button class="channel" type="button" role="switch" aria-checked="false" aria-label="Nightly builds" disabled>
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m3 5.5 5 5 5-5" />
         </svg>
-      </span>
-      Download
-    </a>
-  </div>
-  <div class="links" data-options hidden>
-    <a data-nightly data-track="download_clicked" data-track-location="hero" data-track-channel="nightly" data-track-version="nightly">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
-        <path d="M14.5 9.7A6.6 6.6 0 0 1 6.3 1.5a6.6 6.6 0 1 0 8.2 8.2Z" />
-      </svg>
-      Get Nightly
-    </a>
-    <span data-version hidden></span>
-    <a href={downloads} aria-label="See all downloads">
-      See all
-      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M2 8h12M9 3l5 5-5 5" />
-      </svg>
-    </a>
+      </button>
+    </div>
   </div>
   <span class="visually-hidden" aria-live="polite" data-selection></span>
 </div>
@@ -70,53 +61,66 @@ const downloads = pagePath("downloads");
   for (const picker of document.querySelectorAll<HTMLElement>("[data-download-picker]")) {
     if (root.dataset.device === "phone") continue;
     const main = picker.querySelector<HTMLAnchorElement>("[data-primary]")!;
-    const nightly = picker.querySelector<HTMLAnchorElement>("[data-nightly]")!;
-    const version = picker.querySelector<HTMLElement>("[data-version]")!;
+    const channel = picker.querySelector<HTMLButtonElement>(".channel")!;
+    let feedbackTimer = 0;
+    let prefersNightly = false;
     const toggle = picker.querySelector<HTMLButtonElement>("[data-arch-toggle]")!;
-    const archName = toggle.querySelector<HTMLElement>("[data-arch-name]")!;
+    const archMarks = toggle.querySelectorAll<HTMLElement>("[data-arch-name]");
     const selection = picker.querySelector<HTMLElement>("[data-selection]")!;
     const rail = picker.querySelector<HTMLElement>(".systems")!;
     const radios = [...picker.querySelectorAll<HTMLInputElement>('input[name="download-os"]')];
     const initial = () => desktopSelection(root.dataset.os, root.dataset.arch);
     const choice = initial();
 
-    function render() {
+    function render(downloading = false) {
+      window.clearTimeout(feedbackTimer);
       const os = choice.platform;
       const index = choice.indices[os];
       const build = selectedBuild(choice);
       const alternate = builds[os][index < 0 ? 0 : 1 - index];
-      const preview = build.version.includes("-nightly.");
-      const device = systems[os] + " " + (build.label === "Silicon" ? "Apple Silicon" : build.label);
+      const optionalNightly = prefersNightly && build.arch ? build.nightly : undefined;
+      const preview = Boolean(optionalNightly) || build.version.includes("-nightly.");
+      const processor = build.label === "Silicon" ? "Apple Silicon" : build.label;
+      const device = systems[os] + " " + processor;
       const target = device + (preview ? " Nightly" : "");
       for (const [i, radio] of radios.entries()) {
         radio.checked = radio.value === os;
-        if (radio.checked) picker.style.setProperty("--index", String(i));
+        if (radio.checked) rail.style.setProperty("--index", String(i));
       }
-      archName.textContent = build.label;
+      for (const mark of archMarks) mark.toggleAttribute("data-current", mark.dataset.archName === build.label);
       toggle.disabled = !alternate;
       toggle.dataset.position = String(index);
-      toggle.title = alternate ? "Switch to " + alternate.label : "Only " + build.label + " available";
-      toggle.setAttribute("aria-label", build.arch ? build.label + " processor. " + toggle.title : "Choose a Mac chip. Switch to Apple Silicon");
-      main.href = build.href;
-      main.setAttribute("aria-label", build.arch ? "Download Ardia for " + target : "Choose a Mac download");
-      for (const link of [main, nightly]) {
-        if (build.arch) link.dataset.track = "download_clicked";
-        else delete link.dataset.track;
-      }
-      Object.assign(main.dataset, { trackLocation: "hero", trackPlatform: os, trackArch: build.arch, trackVersion: build.version });
+      const nextProcessor = alternate?.label === "Silicon" ? "Apple Silicon" : alternate?.label;
+      const switchLabel = nextProcessor ? "Switch to " + nextProcessor : "Only " + processor + " available";
+      toggle.setAttribute("aria-label", build.arch ? processor + " processor. " + switchLabel : "Choose a Mac chip. Switch to Apple Silicon");
+      channel.disabled = !build.arch || !build.nightly;
+      channel.setAttribute("aria-checked", String(preview));
+      root.toggleAttribute("data-nightly", preview);
+      main.href = optionalNightly || build.href;
+      const action = downloading ? "Downloading" : "Download";
+      const label = build.arch ? action + " Ardia for " + target : "Choose a Mac download";
+      main.setAttribute("aria-label", label);
+      main.setAttribute("aria-busy", String(downloading));
+      if (build.arch) main.dataset.track = "download_clicked";
+      else delete main.dataset.track;
+      Object.assign(main.dataset, {
+        trackLocation: "hero", trackPlatform: os, trackArch: build.arch, trackVersion: optionalNightly ? "nightly" : build.version,
+      });
       if (preview) main.dataset.trackChannel = "nightly";
       else delete main.dataset.trackChannel;
-      nightly.hidden = !build.nightly;
-      version.hidden = !!build.nightly;
-      version.textContent = preview ? "Nightly build" : "v" + build.version;
-      if (build.nightly) {
-        nightly.href = build.nightly;
-        nightly.setAttribute("aria-label", build.arch ? "Get Nightly for " + device : "Choose a Mac nightly download");
-        nightly.dataset.trackPlatform = os;
-        nightly.dataset.trackArch = build.arch;
-      } else nightly.removeAttribute("href");
-      selection.textContent = build.arch ? target : "Choose Apple Silicon or Intel";
+      selection.textContent = downloading ? label : build.arch ? target : "Choose Apple Silicon or Intel";
     }
+
+    channel.addEventListener("click", () => {
+      prefersNightly = !prefersNightly;
+      render();
+    });
+
+    main.addEventListener("click", () => {
+      if (!selectedBuild(choice).arch) return;
+      render(true);
+      feedbackTimer = window.setTimeout(render, 1800);
+    });
 
     const detection = new MutationObserver(() => {
       Object.assign(choice, initial());
@@ -133,22 +137,6 @@ const downloads = pagePath("downloads");
         render();
       });
     }
-    rail.addEventListener("pointerdown", (event) => {
-      if (!event.isPrimary || event.button !== 0 || !(event.target instanceof HTMLInputElement) || !event.target.checked) return;
-      const origin = radios.indexOf(event.target);
-      const step = (rail.clientWidth - event.target.clientWidth) / (radios.length - 1);
-      if (step <= 0) return;
-      const move = (next: PointerEvent) => {
-        if (event.pointerId !== next.pointerId) return;
-        const index = Math.max(0, Math.min(radios.length - 1, origin + Math.round((next.clientX - event.clientX) / step)));
-        if (radios[index].checked) return;
-        radios[index].click();
-        radios[index].focus({ preventScroll: true });
-      };
-      rail.setPointerCapture(event.pointerId);
-      rail.addEventListener("pointermove", move);
-      rail.addEventListener("lostpointercapture", () => rail.removeEventListener("pointermove", move), { once: true });
-    });
     toggle.addEventListener("click", () => {
       detection.disconnect();
       choice.indices[choice.platform] = (choice.indices[choice.platform] + 1) % builds[choice.platform].length;
@@ -163,12 +151,10 @@ const downloads = pagePath("downloads");
   .picker {
     container-type: inline-size;
     width: 100%;
-    --cell: 40px;
-    --selected: 104px;
-    --duration: 220ms;
+    --duration: var(--download-duration);
   }
   [hidden] { display: none !important; }
-  .tray, .download, .arrow, .options, .systems, label, .arch, .links, .links a, .links span {
+  .tray, .options, .arch, .channel, .action {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -176,119 +162,108 @@ const downloads = pagePath("downloads");
   [data-drift] {
     display: none;
     overflow: visible;
+    clip-path: inset(-100vh -100vw 0);
     z-index: 1;
     pointer-events: none;
     position: absolute;
-    width: calc(100% - 14px);
+    width: calc(100% - 2 * var(--radius-tray));
     height: 18px;
-    left: 7px;
+    left: var(--radius-tray);
     bottom: calc(100% - 4px);
   }
   :global(html[data-winter]) [data-drift] {
     display: block;
   }
   .tray {
+    --inset: 7px;
+    width: fit-content;
+    gap: var(--ardia-space-tight);
     position: relative;
-    padding: 7px;
-    border-radius: 17px;
+    padding: var(--inset);
+    border-radius: var(--radius-tray);
     background: var(--day-ink);
     color: var(--paper);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--paper) 25%, transparent);
   }
+  @media (prefers-reduced-motion: no-preference) {
+    :global(html[data-winter]) .tray {
+      padding-top: calc(var(--inset) + 2px);
+    }
+  }
+  .options, .action {
+    --choice-radius: calc(var(--radius-tray) - var(--inset) + var(--ardia-space-micro));
+    --segment-radius: calc(var(--choice-radius) - var(--control-inset));
+    --segment-height: var(--download-height, 38px);
+    flex: none;
+    min-height: calc(var(--segment-height) + 2 * var(--control-inset));
+  }
+  .action {
+    padding: 0;
+  }
   .download {
-    gap: 11px;
-    padding-inline: 15px 1px;
-    min-height: 46px;
-    flex: 1;
-    font-weight: 640;
-    font-size: 1.02rem;
-    letter-spacing: -0.015em;
+    --download-inset: var(--control-inset);
+    --button-radius: var(--segment-radius);
+    --download-padding: var(--ardia-space-tight);
+    align-self: stretch;
+    min-width: calc(var(--download-width, 116px) + 2 * var(--control-inset));
+    letter-spacing: normal;
   }
-  a { text-decoration: none; }
-  .arrow {
-    width: 39px;
-    height: 39px;
-    border-radius: 11px;
-    background: color-mix(in srgb, currentColor 13%, transparent);
-    transition: background var(--duration), color var(--duration);
-  }
-  .download:hover .arrow, .download:focus-visible .arrow {
-    background: var(--paper);
-    color: var(--day-ink);
-  }
-  .options {
-    padding: 4px;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--paper) 11%, transparent);
-  }
-  .systems {
-    width: calc(var(--selected) + 2 * var(--cell));
-    touch-action: pan-y;
-    isolation: isolate;
+  .channel {
     position: relative;
+    align-self: stretch;
+    width: var(--control-height-small);
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    transition: width var(--duration) var(--ease-out), opacity var(--control-motion);
   }
-  .systems::before {
+  .channel:disabled {
+    visibility: hidden;
+    width: 0;
+    opacity: 0;
+  }
+  .channel svg { margin-inline-end: var(--control-inset); }
+  .channel::before {
     content: "";
     position: absolute;
-    z-index: -1;
-    left: 0;
-    inset-block: 0;
-    width: var(--selected);
-    border-radius: 9px;
-    transform: translateX(calc(var(--index) * var(--cell)));
-    background: var(--paper);
-    transition: transform var(--duration) var(--ease-out);
+    inset: var(--control-inset) var(--control-inset) var(--control-inset) 0;
+    border-radius: var(--segment-radius);
+    transition: background-color var(--control-motion);
   }
-  label {
-    width: var(--cell);
-    height: 38px;
-    position: relative;
-    transition: width var(--duration) var(--ease-out), color var(--duration);
+  .channel:focus-visible {
+    outline: none;
+    overflow: visible;
   }
-  label:has(:checked) {
-    width: var(--selected);
-    color: var(--day-ink);
+  .channel:focus-visible::before {
+    outline: var(--control-focus);
+    outline-offset: var(--focus-gap);
   }
-  input {
-    z-index: 1;
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    opacity: 0;
-    margin: 0;
-    cursor: pointer;
-  }
-  label :global(svg) {
-    width: 18px;
-    height: 18px;
-    flex: none;
-    transition: transform var(--duration) var(--ease-out);
-  }
-  label:hover :global(svg) { transform: translateY(-1px); }
-  label span {
-    overflow: hidden;
-    white-space: nowrap;
-    font-size: 0.84rem;
-    font-weight: 620;
-    max-width: 0;
-    opacity: 0;
-    transition: max-width var(--duration) var(--ease-out), opacity var(--duration);
-  }
-  :checked ~ span {
-    max-width: 72px;
-    padding-left: 6px;
-    opacity: 1;
+  .channel:hover::before { background: color-mix(in srgb, currentColor 9%, transparent); }
+  .channel:active::before { background: color-mix(in srgb, currentColor 16%, transparent); }
+  .channel[aria-checked="true"] svg { transform: rotate(180deg); }
+  .download, .channel { touch-action: manipulation; }
+  @media (prefers-reduced-motion: no-preference) {
+    .channel svg {
+      transition: transform 340ms cubic-bezier(.22, 1.45, .4, 1), scale var(--control-motion);
+    }
+    .channel:active svg { scale: .72; }
   }
   .arch {
-    height: 38px;
+    --switch-width: 14px;
+    --switch-gap: var(--ardia-space-tight);
+    height: var(--segment-height);
     width: 81px;
     background: none;
     color: inherit;
     font: 540 0.81rem var(--sans);
     padding: 0 3px 0 7px;
-    gap: 8px;
+    gap: var(--switch-gap);
     border: 0;
+    border-radius: var(--segment-radius);
     cursor: pointer;
     position: relative;
   }
@@ -299,14 +274,14 @@ const downloads = pagePath("downloads");
     height: 20px;
     border-left: 1px solid color-mix(in srgb, currentColor 23%, transparent);
   }
-  [data-arch-name] { min-width: 40px; }
   .switch {
     flex: none;
-    width: 14px;
+    width: var(--switch-width);
     height: 25px;
-    border-radius: 8px;
+    border-radius: var(--radius-small);
     background: color-mix(in srgb, currentColor 23%, transparent);
-    padding: 2px;
+    padding: var(--ardia-space-micro);
+    transition: opacity var(--control-motion), transform var(--duration) var(--ease-out);
   }
   .switch::before {
     content: "";
@@ -319,53 +294,31 @@ const downloads = pagePath("downloads");
   }
   .arch[data-position="-1"] .switch::before { transform: translateY(5.5px); }
   .arch[data-position="1"] .switch::before { transform: translateY(11px); }
-  .arch:disabled { cursor: default; }
+  .arch:disabled {
+    --mark-offset: calc((var(--switch-width) + var(--switch-gap)) / 2);
+    cursor: default;
+  }
   .arch:enabled:active .switch::before { scale: 0.85; }
-  .arch:disabled .switch { display: none; }
+  .arch:disabled .switch {
+    opacity: 0;
+    transform: scale(.75);
+  }
   .arch:enabled:hover .switch { background: color-mix(in srgb, currentColor 42%, transparent); }
-  .tray :is(a, button):focus-visible, label:has(:focus-visible) {
-    outline: 2px solid var(--sun);
-    outline-offset: 1px;
-    border-radius: 9px;
-  }
-  .links {
-    margin-top: 6px;
-    justify-content: space-between;
-    font-size: 0.85rem;
-    font-weight: 590;
-  }
-  .links a, .links span {
-    min-height: 28px;
-    gap: 6px;
-    padding-inline: 9px;
-    color: var(--day-ink);
-    background: color-mix(in srgb, var(--paper) 88%, transparent);
-    border-radius: 8px;
-  }
-  .links a:hover { text-decoration: underline; text-underline-offset: 3px; }
-  @container (max-width: 428px) {
+  @container (354px < width <= 390px) {
     .tray {
-      --selected: 40px;
-      --cell: 40px;
+      gap: var(--button-gap);
     }
-    label span { display: none; }
-    .download { padding-inline: 10px 0; }
+    .arch { width: 77px; }
+    .download { --download-width: 110px; }
   }
-  @container (max-width: 360px) {
-    .tray { --cell: 34px; --selected: 34px; padding: 5px; }
-    .arch { width: 74px; }
-    .download { gap: 5px; font-size: 0.92rem; }
-    .arrow { width: 26px; background: none; }
-  }
-  @container (max-width: 315px) {
-    .tray { flex-wrap: wrap; --cell: 40px; --selected: 40px; }
+  @container (max-width: 354px) {
+    .tray { flex-wrap: wrap; }
     .options { width: 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
     .picker { --duration: 0ms; }
   }
   @media (forced-colors: active) {
-    label:has(:checked) { outline: 2px solid Highlight; }
     .switch { border: 1px solid ButtonText; }
     .switch::before { background: ButtonText; }
   }

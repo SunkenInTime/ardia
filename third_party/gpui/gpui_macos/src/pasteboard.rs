@@ -222,10 +222,9 @@ impl Pasteboard {
         self.inner.dataForType(kind).map(|data| data.to_vec())
     }
 
-    pub fn write(&self, item: ClipboardItem) {
+    pub fn write(&self, item: ClipboardItem) -> bool {
         if let [ClipboardEntry::Image(image)] = item.entries.as_slice() {
-            self.write_image(image);
-            return;
+            return self.write_image(image);
         }
 
         let mut filenames = Vec::new();
@@ -235,7 +234,7 @@ impl Pasteboard {
                 ClipboardEntry::ExternalPaths(paths) => {
                     for path in paths.paths() {
                         let Some(path) = path.to_str().filter(|path| !path.contains('\0')) else {
-                            return;
+                            return false;
                         };
                         filenames.push(NSString::from_str(path));
                     }
@@ -255,15 +254,15 @@ impl Pasteboard {
         }
 
         self.inner.clearContents();
-        if !filenames.is_empty() {
-            self.write_files(&filenames);
+        if filenames.is_empty() && text.is_none() {
+            return false;
         }
-        if let Some(text) = text {
-            self.write_plaintext(&text);
-        }
+        let files_written = filenames.is_empty() || self.write_files(&filenames);
+        let text_written = text.is_none_or(|text| self.write_plaintext(&text));
+        files_written && text_written
     }
 
-    fn write_files(&self, filenames: &[Retained<NSString>]) {
+    fn write_files(&self, filenames: &[Retained<NSString>]) -> bool {
         let paths_array = NSArray::from_retained_slice(filenames);
         #[expect(
             deprecated,
@@ -271,14 +270,15 @@ impl Pasteboard {
         )]
         unsafe {
             self.inner
-                .setPropertyList_forType(&paths_array, NSFilenamesPboardType);
+                .setPropertyList_forType(&paths_array, NSFilenamesPboardType)
         }
     }
 
-    fn write_plaintext(&self, string: &ClipboardString) {
+    fn write_plaintext(&self, string: &ClipboardString) -> bool {
         unsafe {
             let text_bytes = NSData::with_bytes(string.text.as_bytes());
-            self.inner
+            let written = self
+                .inner
                 .setData_forType(Some(&text_bytes), NSPasteboardTypeString);
 
             if let Some(metadata) = string.metadata.as_ref() {
@@ -291,16 +291,17 @@ impl Pasteboard {
                 self.inner
                     .setData_forType(Some(&metadata_bytes), &self.metadata_type);
             }
+            written
         }
     }
 
-    fn write_image(&self, image: &Image) {
+    fn write_image(&self, image: &Image) -> bool {
         self.inner.clearContents();
 
         let bytes = NSData::with_bytes(&image.bytes);
 
         self.inner
-            .setData_forType(Some(&bytes), UTType::from(image.format).inner());
+            .setData_forType(Some(&bytes), UTType::from(image.format).inner())
     }
 }
 

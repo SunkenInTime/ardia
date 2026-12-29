@@ -44,6 +44,14 @@ function worktreeConfigReady(worktree) {
   return { ready: false, reason: `git config extensions.worktreeConfig failed: ${enabled.err}` };
 }
 
+const DETACHED_MAINTENANCE_LOCKS_SINCE = [2, 55];
+
+function keepMaintenanceLocked(worktree) {
+  if (gitVersionAtLeast(gitIn(worktree, ["--version"]).out, DETACHED_MAINTENANCE_LOCKS_SINCE)) return false;
+  if (["maintenance.autoDetach", "gc.autoDetach"].some((key) => gitIn(worktree, ["config", "--get", key]).ok)) return false;
+  return gitIn(worktree, ["config", "--local", "maintenance.autoDetach", "false"]).ok;
+}
+
 function configureWorktree(worktree) {
   const readiness = worktreeConfigReady(worktree);
   if (!readiness.ready) return { configured: false, reason: readiness.reason };
@@ -58,14 +66,25 @@ function configureWorktree(worktree) {
   return { configured: true, enabledExtension: readiness.enabled === true };
 }
 
-function clearMainUpstream(worktree) {
+function mainUpstream(worktree) {
   const branch = gitIn(worktree, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (!branch.ok || !branch.out || branch.out === "main") return null;
   const merge = gitIn(worktree, ["config", "--get", `branch.${branch.out}.merge`]).out;
   if (merge !== MAIN_REF && merge !== "main") return null;
-  const remote = gitIn(worktree, ["config", "--get", `branch.${branch.out}.remote`]).out || "origin";
+  return { branch: branch.out, remote: gitIn(worktree, ["config", "--get", `branch.${branch.out}.remote`]).out || "origin" };
+}
+
+function clearMainUpstream(worktree) {
+  const upstream = mainUpstream(worktree);
+  if (!upstream) return null;
   const unset = gitIn(worktree, ["branch", "--unset-upstream"]);
-  return unset.ok ? { branch: branch.out, remote } : { branch: branch.out, remote, failed: unset.err };
+  return unset.ok ? upstream : { ...upstream, failed: unset.err };
+}
+
+export function warnMainUpstream(worktree, { log = console.error } = {}) {
+  const upstream = mainUpstream(worktree);
+  if (upstream) log(`worktree-setup: warning: ${upstream.branch} tracks ${upstream.remote}/main, so a bare git push can land on main. Run git branch --unset-upstream, then push with git push -u ${upstream.remote} HEAD:${upstream.branch}`);
+  return upstream;
 }
 
 export function guardPushes(worktreeArg, { log = console.log } = {}) {
@@ -78,6 +97,7 @@ export function guardPushes(worktreeArg, { log = console.log } = {}) {
   const upstream = linked ? clearMainUpstream(worktree) : null;
   const cleared = upstream && !upstream.failed ? upstream : null;
   const settings = WORKTREE_PUSH_CONFIG.map(([key, value]) => `${key}=${value}`).join(", ");
+  if (linked && keepMaintenanceLocked(worktree)) log("worktree-setup: set maintenance.autoDetach=false for this clone; before git 2.55 a background maintenance run loses its lock, and every fetch can start another repack");
   if (config.configured) log(`worktree-setup: pushes from this worktree go to a same-named branch (${settings} in its own config${config.enabledExtension ? "; turned on extensions.worktreeConfig" : ""})`);
   else if (linked) log(`worktree-setup: left push config alone: ${config.reason}`);
   if (upstream?.failed) log(`worktree-setup: warning: ${upstream.branch} tracks ${upstream.remote}/main, so a bare git push would land on main, and git branch --unset-upstream failed (${upstream.failed}). Run it yourself, then push with git push -u ${upstream.remote} HEAD:${upstream.branch}`);

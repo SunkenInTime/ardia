@@ -75,7 +75,7 @@ fn after_dispatch(window_state: &Rc<Mutex<MacWindowState>>, phase: GesturePhase)
         let refresh_interval = refresh_interval(&lock);
         metal_frames.enter_gesture_mode(&mut lock.renderer, refresh_interval);
     }
-    present_if_due(window_state, &metal_frames);
+    present_for(window_state, &metal_frames, Asker::Motion);
 }
 
 pub(super) fn present_resize(
@@ -104,42 +104,111 @@ pub(super) fn present_resize(
     schedule_tick(window_state, &frames);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asker {
+    Motion,
+    Key,
+    BeforeCommit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Now,
+    AfterCommit,
+    AfterFinishedFrame,
+}
+
+fn turn_for(asker: Asker, finished_frame_waits: bool) -> Turn {
+    match asker {
+        Asker::BeforeCommit => Turn::AfterCommit,
+        Asker::Motion if finished_frame_waits => Turn::AfterFinishedFrame,
+        Asker::Motion | Asker::Key => Turn::Now,
+    }
+}
+
 pub(super) fn present_if_due(
     window_state: &Rc<Mutex<MacWindowState>>,
     metal_frames: &Rc<MetalFrames>,
 ) {
+    present_for(window_state, metal_frames, Asker::BeforeCommit);
+}
+
+fn present_for(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    metal_frames: &Rc<MetalFrames>,
+    asker: Asker,
+) {
     if !metal_frames.is_in_gesture_mode() {
         return;
     }
-    {
+    let turn = {
         let mut lock = window_state.lock();
         if lock.closed.load(Ordering::Acquire) || lock.keeps_drawables_parked() {
             lock.exit_gesture_mode();
             return;
         }
-    }
+        turn_for(asker, lock.deferred_presents.has_ready())
+    };
     if !layout_writes::in_layout_or_display_callback() && metal_frames.gesture_frame_due() {
-        draw(window_state, metal_frames);
+        match turn {
+            Turn::Now => draw(window_state, metal_frames),
+            Turn::AfterCommit => schedule_immediate(window_state, metal_frames),
+            Turn::AfterFinishedFrame => {}
+        }
     }
     schedule_tick(window_state, metal_frames);
+}
+
+pub(super) fn answer_key<R>(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    dispatch: impl FnOnce() -> R,
+) -> R {
+    let wakes = window_state.lock().frame_wakes;
+    let result = dispatch();
+    let asked_for_a_frame = window_state.lock().frame_wakes != wakes;
+    if asked_for_a_frame {
+        present_key(window_state);
+    }
+    result
+}
+
+fn present_key(window_state: &Rc<Mutex<MacWindowState>>) {
+    let mut lock = window_state.lock();
+    let Some(frames) = metal_frames(&lock).filter(|frames| frames.supports_gesture_present())
+    else {
+        return;
+    };
+    if lock.closed.load(Ordering::Acquire)
+        || lock.in_frame_callback
+        || lock.in_commit_frame
+        || lock.keeps_drawables_parked()
+        || !(frames.is_attached() || frames.is_in_gesture_mode())
+    {
+        return;
+    }
+    if frames.is_attached() {
+        lock.stop_display_link();
+    }
+    let interval = refresh_interval(&lock);
+    frames.enter_key_mode(&mut lock.renderer, interval);
+    drop(lock);
+    frames.mark_gesture_wanted();
+    present_for(window_state, &frames, Asker::Key);
 }
 
 pub(super) fn schedule_immediate(
     window_state: &Rc<Mutex<MacWindowState>>,
     metal_frames: &Rc<MetalFrames>,
 ) {
-    let lock = window_state.lock();
-    let foreground_executor = lock.foreground_executor.clone();
-    drop(lock);
-    let window_state = Rc::downgrade(window_state);
-    let metal_frames = Rc::clone(metal_frames);
-    foreground_executor
-        .spawn(async move {
-            if let Some(window_state) = window_state.upgrade() {
-                present_if_due(&window_state, &metal_frames);
+    let window = Rc::downgrade(window_state);
+    metal_frames.schedule_immediate(
+        || window_state.lock().foreground_executor.clone(),
+        move |metal_frames| {
+            if let Some(window_state) = window.upgrade() {
+                present_for(&window_state, &metal_frames, Asker::Motion);
             }
-        })
-        .detach();
+        },
+    );
 }
 
 pub(super) fn refresh_interval(state: &MacWindowState) -> f64 {
@@ -284,14 +353,157 @@ fn tick(window_state: &Rc<Mutex<MacWindowState>>) {
         }
         return;
     }
-    present_if_due(window_state, &metal_frames);
+    present_for(window_state, &metal_frames, Asker::Motion);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::deferred_presents::{DeferredPresents, Pending, Supersedes};
     use super::*;
     use futures::FutureExt;
-    use std::time::Duration;
+    use std::{cell::Cell, collections::VecDeque, time::Duration};
+
+    struct GpuFrame(Rc<Cell<bool>>);
+
+    impl Pending for GpuFrame {
+        fn is_ready(&self) -> bool {
+            self.0.get()
+        }
+
+        fn is_stale(&self) -> bool {
+            false
+        }
+    }
+
+    struct Contents(Vec<usize>);
+
+    impl Supersedes for Contents {
+        fn over(self, older: Self) -> Self {
+            Contents(older.0.into_iter().chain(self.0).collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct SwipedWindow {
+        queue: DeferredPresents<GpuFrame, Contents>,
+        with_gpu: VecDeque<Rc<Cell<bool>>>,
+        notified: bool,
+        observing_commit: bool,
+        uncommitted: Option<usize>,
+        after_commit: bool,
+        wanted: bool,
+        drawn: usize,
+        shown: usize,
+        draws_over_finished: usize,
+        draws_before_commit: usize,
+    }
+
+    impl SwipedWindow {
+        fn present(&mut self, asker: Asker, turn: impl Fn(Asker, bool, bool) -> Turn) {
+            let finished = self.queue.has_ready();
+            if !self.wanted {
+                return;
+            }
+            match turn(asker, finished, self.observing_commit) {
+                Turn::Now if self.queue.len() < 2 => {}
+                Turn::AfterCommit => {
+                    self.after_commit = true;
+                    return;
+                }
+                Turn::Now | Turn::AfterFinishedFrame => return,
+            }
+            self.draws_over_finished += usize::from(finished);
+            self.draws_before_commit += usize::from(self.uncommitted.is_some());
+            self.wanted = false;
+            self.drawn += 1;
+            let ready = Rc::new(Cell::new(false));
+            self.with_gpu.push_back(ready.clone());
+            self.queue.push(GpuFrame(ready), Contents(vec![self.drawn]));
+        }
+
+        fn gpu_finishes(&mut self) {
+            if let Some(ready) = self.with_gpu.pop_front() {
+                ready.set(true);
+                self.notified = true;
+            }
+        }
+
+        fn main_queue_hears(&mut self) {
+            self.observing_commit |= std::mem::take(&mut self.notified);
+        }
+
+        fn run_loop_waits(&mut self, turn: impl Fn(Asker, bool, bool) -> Turn) {
+            if std::mem::take(&mut self.observing_commit)
+                && let Some((_, Contents(frames))) = self.queue.take_ready()
+            {
+                self.uncommitted = frames.last().copied();
+                self.present(Asker::BeforeCommit, &turn);
+            }
+            self.shown = self.uncommitted.take().unwrap_or(self.shown);
+            if std::mem::take(&mut self.after_commit) {
+                self.present(Asker::Motion, &turn);
+            }
+        }
+
+        fn run(mut code: u32, steps: u32, turn: impl Fn(Asker, bool, bool) -> Turn) -> Self {
+            let mut window = Self::default();
+            for _ in 0..steps {
+                match code % 5 {
+                    0 => window.wanted = true,
+                    1 => window.present(Asker::Motion, &turn),
+                    2 => window.gpu_finishes(),
+                    3 => window.main_queue_hears(),
+                    _ => window.run_loop_waits(&turn),
+                }
+                code /= 5;
+            }
+            for _ in 0..4 {
+                window.gpu_finishes();
+                window.main_queue_hears();
+                window.run_loop_waits(&turn);
+                window.present(Asker::Motion, &turn);
+            }
+            window
+        }
+    }
+
+    #[test]
+    fn a_finished_frame_is_on_screen_before_motion_draws_the_next_one() {
+        const STEPS: u32 = 7;
+        let (mut over_finished, mut before_commit, mut before_the_main_queue_hears) = (0, 0, 0);
+        for code in 0..5u32.pow(STEPS) {
+            let window = SwipedWindow::run(code, STEPS, |asker, ready, _| turn_for(asker, ready));
+            assert_eq!(window.draws_over_finished, 0, "sequence {code}");
+            assert_eq!(window.draws_before_commit, 0, "sequence {code}");
+            assert!(!window.wanted, "sequence {code} left a frame undrawn");
+            assert_eq!(
+                window.shown, window.drawn,
+                "sequence {code} never showed its newest frame"
+            );
+            let unguarded = SwipedWindow::run(code, STEPS, |_, _, _| Turn::Now);
+            over_finished += unguarded.draws_over_finished;
+            before_commit += unguarded.draws_before_commit;
+            before_the_main_queue_hears += SwipedWindow::run(code, STEPS, |asker, _, observing| {
+                turn_for(asker, observing)
+            })
+            .draws_over_finished;
+        }
+        assert!(
+            over_finished > 0 && before_commit > 0,
+            "drawing at once does both"
+        );
+        assert!(
+            before_the_main_queue_hears > 0,
+            "waiting only for the commit observer misses a frame the GPU just finished"
+        );
+    }
+
+    #[test]
+    fn a_key_press_draws_at_once_even_over_a_finished_frame() {
+        assert_eq!(turn_for(Asker::Key, true), Turn::Now);
+        assert_eq!(turn_for(Asker::Key, false), Turn::Now);
+        assert_eq!(turn_for(Asker::Motion, false), Turn::Now);
+    }
 
     #[gpui::test]
     fn a_busy_main_turn_does_not_delay_the_next_refresh(cx: &mut gpui::TestAppContext) {

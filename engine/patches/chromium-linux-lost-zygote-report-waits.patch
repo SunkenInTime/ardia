@@ -1,0 +1,89 @@
+A lost zygote is reported only if the browser is still running 10 seconds later (#16163).
+
+ZygoteCommunication::GetTerminationStatus() wrote a crash report as soon as a zygote couldn't be reached. When the
+session ends, all of Ardia's processes are ended at once, and the zygotes are often gone before the browser process has
+handled its own signal. An ordinary end then started a crash report, so asking whether the browser is shutting down isn't
+enough. The report now waits 10 seconds and is written at most once in a run. By then an ending browser is gone; one that
+keeps running still reports the lost zygote. The stack is the one of the delayed task, so the crash key
+zygote-send_error_10s_ago names the reason and holds the error number of the failed send. The log line and the returned
+status stay as they were.
+
+--- a/content/common/zygote/zygote_communication_linux.cc
++++ b/content/common/zygote/zygote_communication_linux.cc
+@@ -4,16 +4,20 @@
+ 
+ #include "content/common/zygote/zygote_communication_linux.h"
+ 
++#include <errno.h>
+ #include <sys/socket.h>
+ 
+ #include <array>
++#include <atomic>
+ 
+ #include "base/base_switches.h"
+ #include "base/command_line.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
++#include "base/debug/crash_logging.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/files/platform_file.h"
++#include "base/functional/bind.h"
+ #include "base/i18n/unicodestring.h"
+ #include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -22,6 +26,8 @@
+ #include "base/pickle.h"
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/posix/unix_domain_socket.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "content/common/zygote/zygote_commands_linux.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/public/common/result_codes.h"
+@@ -30,6 +36,31 @@
+ 
+ namespace content {
+ 
++namespace {
++
++constexpr base::TimeDelta kLostZygoteReportDelay = base::Seconds(10);
++
++void ReportLostZygote(int send_error) {
++  SCOPED_CRASH_KEY_NUMBER("zygote", "send_error_10s_ago", send_error);
++  base::debug::DumpWithoutCrashing();
++}
++
++void ReportLostZygoteIfStillRunning(int send_error) {
++  static std::atomic_flag scheduled = ATOMIC_FLAG_INIT;
++  if (scheduled.test_and_set()) {
++    return;
++  }
++  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
++    ReportLostZygote(send_error);
++    return;
++  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&ReportLostZygote, send_error),
++      kLostZygoteReportDelay);
++}
++
++}  // namespace
++
+ ZygoteCommunication::ZygoteCommunication(ZygoteType type)
+     : type_(type),
+       pid_(),
+@@ -317,12 +348,13 @@
+     if (sent) {
+       len = ReadReply(buf, sizeof(buf));
+     } else {
++      const int send_error = errno;
+       PLOG(ERROR) << "Failed to send GetTerminationStatus message to zygote";
+       // SendMessage() should very rarely fail, but if it does we return
+       // TERMINATION_STATUS_NORMAL_TERMINATION. If there are many dumps,
+       // investigate why SendMessage() is failing, and consider adding a
+       // TERMINATION_STATUS_UNKNOWN or similar.
+-      base::debug::DumpWithoutCrashing();
++      ReportLostZygoteIfStillRunning(send_error);
+     }
+   }
+ 

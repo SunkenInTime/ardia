@@ -1,0 +1,5 @@
+node_modules
+nextjs-app
+.next
+.env
+.env.*

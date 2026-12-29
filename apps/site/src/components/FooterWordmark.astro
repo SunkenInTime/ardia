@@ -1,0 +1,85 @@
+---
+import { getImage } from "astro:assets";
+import spring from "../assets/seasons/spring.webp";
+import winter from "../assets/winter/ink-dawn.webp";
+
+const [meadow, snow] = await Promise.all(
+  [spring, winter].map(src => getImage({ src, width: 708, format: "webp" })),
+);
+---
+
+<svg viewBox="0 0 338 166" role="img" aria-label="Ardia">
+  <defs>
+    <clipPath id="footer-letters">
+      <text x="5" y="132" textLength="316" lengthAdjust="spacingAndGlyphs">Ardia</text>
+    </clipPath>
+    <path id="footer-swift" d="M0 2Q7 -1 14 5Q19 -3 31 -3Q19 0 15 10L13 10Q9 4 0 2Z" />
+    <linearGradient id="footer-ink" x2="0" y2="1">
+      <stop stop-color="#153459" stop-opacity=".68" />
+      <stop offset=".56" stop-color="#214242" stop-opacity=".33" />
+      <stop offset="1" stop-color="#11372a" stop-opacity=".3" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#footer-letters)">
+    <rect x="0" y="20" width="338" height="120" fill="#23465e" />
+    <image data-meadow-src={meadow.src} data-snow-src={snow.src} x="-16" width="354" height="166" preserveAspectRatio="xMidYMid slice" />
+    <rect x="0" y="24" width="338" height="114" fill="url(#footer-ink)" />
+    <rect x="226" y="36" width="27" height="27" fill="#efb341" />
+  </g>
+  <g fill="#213c54" class="swifts">
+    <use href="#footer-swift" transform="translate(86 30) rotate(14) scale(.92)" />
+    <use href="#footer-swift" transform="translate(128 19) rotate(-12) scale(.66)" />
+    <use href="#footer-swift" transform="translate(139 41) rotate(3) scale(.45)" />
+  </g>
+</svg>
+
+<script>
+  import { onSeason } from "../scripts/siteSeason";
+
+  const painting = document.querySelector<SVGImageElement>("#footer [data-meadow-src]")!;
+  onSeason(({ snow }) => {
+    const src = snow > 0 ? painting.dataset.snowSrc : painting.dataset.meadowSrc;
+    painting.setAttribute("href", src!);
+  });
+</script>
+
+<style>
+  svg {
+    display: block;
+    width: min(100%, 326px);
+    align-self: center;
+    margin-block: -8px;
+  }
+  :global(html[data-winter]) image {
+    transform: translate(7px, -6px);
+  }
+  :global(html[data-winter]) stop:first-child {
+    stop-color: #102c57;
+  }
+  :global(html[data-winter]) stop:nth-child(2) {
+    stop-color: #1a3862;
+    stop-opacity: .32;
+  }
+  :global(html[data-winter]) stop:last-child {
+    stop-color: #102e56;
+    stop-opacity: .65;
+  }
+  @media (max-width: 800px) {
+    svg {
+      width: min(100%, 280px);
+      margin: 0 auto 24px;
+    }
+  }
+  text {
+    font: 740 124px var(--brand-font, var(--poster));
+    letter-spacing: -.045em;
+  }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .swifts {
+      transition: transform 700ms var(--ease-out);
+    }
+    svg:hover .swifts {
+      transform: translate(12px, -6px);
+    }
+  }
+</style>

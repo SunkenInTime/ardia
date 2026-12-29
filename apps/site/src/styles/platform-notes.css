@@ -1,0 +1,10 @@
+.platform-note {
+  margin-top: var(--ardia-space-small);
+  font-size: var(--t-small);
+  color: var(--ink-2);
+}
+
+.platform-note .how {
+  margin-top: var(--ardia-space-hairline);
+  color: var(--ink-3);
+}

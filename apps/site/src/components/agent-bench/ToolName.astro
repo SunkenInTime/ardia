@@ -1,0 +1,58 @@
+---
+import Ardia from "../../assets/ardia-mark.svg";
+import Aside from "../../assets/rivals/aside.svg";
+import Ego from "../../assets/rivals/ego.svg";
+import type { Tool } from "../../data/matchups";
+
+interface Props {
+  tool: Tool;
+  name: string;
+}
+const { tool, name } = Astro.props;
+---
+
+<span class:list={["tool-name", tool]}>
+  <span class="visually-hidden">{name}</span>
+  <span class="lockup" aria-hidden="true">
+    {tool === "ardia" && <><Ardia width="100%" height="100%" />Ardia</>}
+    {tool === "aside" && <Aside width="100%" height="100%" />}
+    {tool === "ego" && <Ego width="100%" height="100%" />}
+  </span>
+</span>
+
+<style>
+  .tool-name {
+    --size: var(--tool-size, 1rem);
+    display: inline-block;
+    font-size: var(--size);
+    color: var(--ink);
+  }
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 0.44em;
+    height: 1.9em;
+    white-space: nowrap;
+  }
+  .ardia .lockup {
+    font-family: var(--sans);
+    font-size: 1.36em;
+    font-weight: 650;
+    letter-spacing: -0.022em;
+    line-height: 1;
+    height: calc(1.9em / 1.36);
+  }
+  .ardia svg {
+    width: 1.34em;
+    height: 1.34em;
+    flex: none;
+  }
+  .aside svg {
+    width: calc(1.75em * 528 / 138);
+    height: 1.75em;
+  }
+  .ego svg {
+    width: calc(1.45em * 120.407 / 24);
+    height: 1.45em;
+  }
+</style>

@@ -73,7 +73,7 @@ class TabOp : public content::WebContentsObserver {
   int ScopeRoot() const;
   void StartOcclusion();
   void OcclusionHit(int item, int hit);
-  void HitAt(gfx::PointF point, HitDone done);
+  void HitAt(gfx::PointF point, int target, HitDone done);
 
   void LocateTarget();
   void Scrolled(CdpResult result);
@@ -95,8 +95,16 @@ class TabOp : public content::WebContentsObserver {
   void QuickHit(int hit);
   void QuickAxRead(CdpResult result);
   void QuickRechecked();
+  using Node = std::pair<std::string, int>;
+  Node NodeOf(int item) const;
+  Node ControlAt(int item) const;
+  void PressFirst(int hit);
+  void RepeatHit(int hit);
+  void RepeatRead();
   void RepeatChecked(int hit);
-  void StopRepeat();
+  void PressAgain(int hit);
+  bool FirstFrameLeft();
+  void StopRepeat(bool refused = false);
 
   bool ModelFrameRefused();
   bool RetakeIfStale();
@@ -147,6 +155,9 @@ class TabOp : public content::WebContentsObserver {
   int recheck_dom_ = 0;
   std::string first_hit_frame_;
   int first_hit_dom_ = 0;
+  Node first_control_;
+  bool first_document_left_ = false;
+  bool repeating_ = false;
   std::optional<int> quick_hit_;
   std::optional<bool> quick_ax_live_;
   std::unique_ptr<PageReader> reader_;

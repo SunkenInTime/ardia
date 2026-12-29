@@ -1,0 +1,38 @@
+usage: ardia-update-verify version <V>
+       ardia-update-verify manifest <flags>
+       ardia-update-verify package <flags> --package <file>
+       ardia-update-verify windows-manifest <win-flags>
+       ardia-update-verify windows-package <win-flags> --package <file>
+
+Checks a signed Ardia update manifest and package with ardia-update-core.
+
+  version <V>       exits 0 when <V> is an Ardia version (<major>.<minor>.<patch>
+                    or <major>.<minor>.<patch>-nightly.<n>, each part 1 to 9 digits)
+  manifest          verifies the Linux manifest's Ed25519 signature against the key,
+                    then that it is a canonical format 1 manifest for --version,
+                    that --version is newer than --installed, and that it lists a
+                    package for --kind
+  package           does what manifest does, then checks that --package is a
+                    regular file of the listed size whose SHA-256 is the listed one
+  windows-manifest  verifies the Windows JSON manifest's Ed25519 signature against
+                    --key, then its schema, allowed --published-under URL prefix,
+                    build > --current-build and installer entry for --cpu
+  windows-package   does what windows-manifest does, then checks that --package is
+                    a regular file of the listed size whose SHA-256 is the listed one
+
+  --key <pem>              the Ed25519 public key (SubjectPublicKeyInfo PEM)
+  --manifest <file>        manifest file (at most 4096 bytes for Linux, 65536 for Windows)
+  --signature <file>       its 64-byte raw Ed25519 signature
+  --version <V>            Linux: the version the manifest's file name gives
+  --installed <V>          Linux: the version installed now
+  --kind <kind>            Linux: deb, tarball or appimage
+  --published-under <url>  Windows: allowed installer URL prefix
+  --cpu <cpu>              x64 or arm64 (Linux defaults to x64)
+  --current-build <n>      Windows: installed build number (0 to accept any build >= 1)
+  --channel <channel>      stable refuses a nightly manifest; nightly (the default)
+                           takes both
+
+Paths are absolute and never followed through a symbolic link or reparse point.
+The last line on stdout is "ok ..." (exit 0) or "failed <reason>" (exit 1;
+exit 2 for usage), with reason one of usage, missing, manifest, signature,
+notNewer, kind, checksum or version.

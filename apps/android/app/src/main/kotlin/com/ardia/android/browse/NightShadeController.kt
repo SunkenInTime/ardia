@@ -24,8 +24,8 @@ interface AdaptiveDarkSites {
 object NightShadeScript {
     const val MARKER = "__ardiaNightShade"
     const val STYLE_ID = "ardia-night-shade"
-    const val CSS = "html{filter:invert(0.87) hue-rotate(180deg) contrast(0.92)!important;background-color:#fff!important}" +
-        "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
+    const val CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.7241) brightness(1.16)!important;background-color:#fff!important}" +
+        "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]:not([style*=\"background-image:none\"]):not([style*=\"background-image: none\"]){filter:invert(1) hue-rotate(180deg) brightness(1.05)!important}" +
         "picture img{filter:none!important}"
 
     fun apply(mode: NightShadeMode): String = "window.$MARKER && window.$MARKER(\"${mode.raw}\")"

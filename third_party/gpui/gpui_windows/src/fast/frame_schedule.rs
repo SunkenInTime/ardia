@@ -46,9 +46,34 @@ const CONTACT_POLL: Duration = Duration::from_secs(1);
 pub(crate) struct FrameWake {
     pending: parking_lot::Mutex<bool>,
     changed: parking_lot::Condvar,
+    pace: parking_lot::Mutex<Pace>,
+}
+
+const IDLE_GAP: Duration = Duration::from_micros(16_667);
+
+#[derive(Clone, Copy, Default)]
+struct Pace {
+    drawing: bool,
+    queued_paint: Option<Instant>,
+    last_frame: Option<Instant>,
+}
+
+impl Pace {
+    fn waits_for_vsync(&self, shown_demand: bool, now: Instant) -> bool {
+        let recent =
+            |at: Option<Instant>| at.is_some_and(|at| now.saturating_duration_since(at) < IDLE_GAP);
+        shown_demand && (self.drawing || recent(self.queued_paint) || recent(self.last_frame))
+    }
 }
 
 impl FrameWake {
+    fn note_request(&self) {
+        let mut pace = self.pace.lock();
+        if pace.drawing {
+            pace.last_frame = Some(Instant::now());
+        }
+    }
+
     pub(crate) fn request(&self) {
         *self.pending.lock() = true;
         // A replacement GPU thread may start before the previous one exits.
@@ -91,6 +116,7 @@ impl FrameRequest {
     }
 
     pub(crate) fn request(&self) {
+        self.wake.note_request();
         // A request already pending has woken the worker, which has yet to take it.
         if !self.pending.swap(true, Ordering::AcqRel) {
             self.wake.request();
@@ -130,6 +156,10 @@ impl Worker {
         self.wake.wait(stopped, self.device_wake.is_some())
     }
 
+    pub(crate) fn release_device(&mut self) {
+        self.device_wake = None;
+    }
+
     /// Registers for removal of the device that replaced a lost one.
     pub(crate) fn watch(&mut self, device: &ID3D11Device) {
         self.device_wake = DeviceWake::start(device, &self.wake);
@@ -146,14 +176,21 @@ pub(crate) fn take_request(hwnd: HWND, request: &FrameRequest) -> bool {
     crate::fast::native_tests::before_frame_request(hwnd);
     // The main thread may destroy a window while the VSync thread still holds its handle;
     // skip it instead of letting the caller call RedrawWindow on an invalid HWND.
-    request.take() && unsafe { IsWindow(Some(hwnd)) }.as_bool()
+    let taken = request.take() && unsafe { IsWindow(Some(hwnd)) }.as_bool();
+    if taken && crate::window::is_shown_and_not_minimized(hwnd) {
+        request.wake.pace.lock().queued_paint = Some(Instant::now());
+    }
+    taken
 }
 
-/// A gap longer than this between frames means the worker woke from idle.
-const IDLE_GAP: std::time::Duration = std::time::Duration::from_millis(40);
+pub(crate) fn begin_draw(coordinator: &DrawCoordinator) {
+    let mut pace = coordinator.fast_frame_wake.pace.lock();
+    pace.drawing = true;
+    pace.queued_paint = None;
+}
 
-thread_local! {
-    static LAST_FRAME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+pub(crate) fn end_draw(coordinator: &DrawCoordinator) {
+    coordinator.fast_frame_wake.pace.lock().drawing = false;
 }
 
 /// Waits for the VSync that paces the next frame on the VSync worker thread.
@@ -163,30 +200,16 @@ thread_local! {
 /// to return early and fall back to sleeping a full interval. Frames that follow closely stay
 /// on VSync, so continuous animation cannot spin.
 pub(crate) fn next(
+    worker: &Worker,
     vsync: &crate::vsync::VSyncProvider,
     shown_demand: bool,
 ) -> gpui::FrameRequestSource {
-    pace(shown_demand, Instant::now, || vsync.wait_for_vsync())
-}
-
-fn pace(
-    shown_demand: bool,
-    now: impl Fn() -> Instant,
-    wait_for_vsync: impl FnOnce() -> gpui::FrameRequestSource,
-) -> gpui::FrameRequestSource {
-    if !shown_demand {
-        return gpui::FrameRequestSource::LocalSchedule;
-    }
-    let idle = LAST_FRAME
-        .get()
-        .is_none_or(|at| now().saturating_duration_since(at) > IDLE_GAP);
-    let source = if idle {
-        gpui::FrameRequestSource::LocalSchedule
+    let pace = *worker.wake.pace.lock();
+    if pace.waits_for_vsync(shown_demand, Instant::now()) {
+        vsync.wait_for_vsync()
     } else {
-        wait_for_vsync()
-    };
-    LAST_FRAME.set(Some(now()));
-    source
+        gpui::FrameRequestSource::LocalSchedule
+    }
 }
 
 pub(crate) fn shown_demand<'a>(
@@ -295,8 +318,10 @@ pub(crate) fn update_manipulation(handler: &DirectManipulationHandler) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameRequest, FrameWake, pace, shown_demand};
-    use gpui::FrameRequestSource::{LocalSchedule, NativeCallback};
+    use super::{
+        FrameRequest, FrameWake, IDLE_GAP, Pace, begin_draw, end_draw, shown_demand, take_request,
+    };
+    use crate::DrawCoordinator;
     use std::{
         sync::{
             Arc,
@@ -309,16 +334,97 @@ mod tests {
     use windows::Win32::Foundation::HWND;
 
     #[test]
-    fn demand_from_only_hidden_or_minimized_windows_never_waits_for_vsync() {
+    fn frames_wait_for_vsync_until_idle() {
         let start = Instant::now();
-        let at = |offset: u64| move || start + Duration::from_millis(offset);
-        for offset in [0, 1, 2] {
-            assert_eq!(pace(false, at(offset), || unreachable!()), LocalSchedule);
+        let waits = |pace: Pace, after: Duration| pace.waits_for_vsync(true, start + after);
+
+        assert!(!waits(Pace::default(), Duration::ZERO));
+        for pace in [
+            Pace {
+                queued_paint: Some(start),
+                ..Pace::default()
+            },
+            Pace {
+                last_frame: Some(start),
+                ..Pace::default()
+            },
+        ] {
+            assert!(waits(pace, Duration::ZERO));
+            assert!(waits(pace, IDLE_GAP - Duration::from_micros(1)));
+            assert!(!waits(pace, IDLE_GAP));
         }
-        assert_eq!(pace(true, at(3), || unreachable!()), LocalSchedule);
-        assert_eq!(pace(false, at(4), || unreachable!()), LocalSchedule);
-        assert_eq!(pace(true, at(5), || NativeCallback), NativeCallback);
-        assert_eq!(pace(true, at(500), || unreachable!()), LocalSchedule);
+        let drawing = Pace {
+            drawing: true,
+            ..Pace::default()
+        };
+        assert!(waits(drawing, IDLE_GAP * 10));
+    }
+
+    #[test]
+    fn demand_from_only_hidden_or_minimized_windows_never_waits_for_vsync() {
+        let now = Instant::now();
+        let busy = Pace {
+            drawing: true,
+            queued_paint: Some(now),
+            last_frame: Some(now),
+        };
+        assert!(busy.waits_for_vsync(true, now));
+        assert!(!busy.waits_for_vsync(false, now));
+    }
+
+    #[test]
+    fn only_a_draw_that_asks_again_keeps_the_next_frame_on_vsync() {
+        let coordinator = DrawCoordinator::new();
+        let wake = &coordinator.fast_frame_wake;
+        let request = FrameRequest::new(wake.clone());
+
+        request.request();
+        assert!(wake.pace.lock().last_frame.is_none());
+
+        wake.pace.lock().queued_paint = Some(Instant::now());
+        begin_draw(&coordinator);
+        assert!(wake.pace.lock().drawing);
+        assert!(wake.pace.lock().queued_paint.is_none());
+        end_draw(&coordinator);
+        assert!(!wake.pace.lock().waits_for_vsync(true, Instant::now()));
+
+        begin_draw(&coordinator);
+        request.request();
+        end_draw(&coordinator);
+        assert!(!wake.pace.lock().drawing);
+        assert!(wake.pace.lock().last_frame.is_some());
+    }
+
+    #[test]
+    fn a_hidden_windows_request_does_not_hold_the_next_frame_on_vsync() {
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow},
+            core::w,
+        };
+
+        let hwnd = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("gpui_hidden_pace"),
+                Default::default(),
+                0,
+                0,
+                100,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let wake = Arc::new(FrameWake::default());
+        let request = FrameRequest::new(wake.clone());
+        request.request();
+        assert!(take_request(hwnd, &request));
+        assert!(wake.pace.lock().queued_paint.is_none());
+        unsafe { DestroyWindow(hwnd).unwrap() };
     }
 
     #[test]

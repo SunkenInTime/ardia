@@ -1,8 +1,19 @@
 #!/usr/bin/env node
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const KEYS = new Set(["date", "headline", "video"]);
+
+function trackedVideoExists(rel, repoRoot = REPO_ROOT) {
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: "1" };
+  const tree = spawnSync("git", ["-C", repoRoot, "ls-tree", "--name-only", "HEAD", "--", rel], { encoding: "utf8", env });
+  if (tree.status !== 0 || tree.stdout.trim() !== rel) return false;
+  const deleted = spawnSync("git", ["-C", repoRoot, "ls-files", "-d", "--", rel], { encoding: "utf8", env });
+  return deleted.status === 0 && deleted.stdout.trim() === "";
+}
 
 function scalar(raw, where) {
   const text = raw.trim();
@@ -20,7 +31,7 @@ function scalar(raw, where) {
   return text;
 }
 
-export function releaseNote(path) {
+export function releaseNote(path, { checkVideo = true, repoRoot = REPO_ROOT } = {}) {
   const text = readFileSync(path, "utf8");
   const block = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!block) throw new Error(`${path} has no --- frontmatter block`);
@@ -36,22 +47,28 @@ export function releaseNote(path) {
   if (!meta.headline) throw new Error(`${path} needs a headline`);
   if (meta.video !== undefined) {
     if (!/^[a-z0-9-]+$/.test(meta.video)) throw new Error(`${path}: video is a file name like fixes-0243n1`);
-    const film = new URL(`../../apps/site/public/release-videos/${meta.video}.mp4`, import.meta.url);
-    if (!existsSync(film)) throw new Error(`${path}: no apps/site/public/release-videos/${meta.video}.mp4`);
+    if (checkVideo) {
+      const rel = `apps/site/public/release-videos/${meta.video}.mp4`;
+      const film = join(repoRoot, rel);
+      if (!existsSync(film) && !trackedVideoExists(rel, repoRoot)) throw new Error(`${path}: no ${rel}`);
+    }
   }
   return { date: meta.date, headline: meta.headline, video: meta.video ?? "", body: text.slice(block[0].length).replace(/^\n+/, "") };
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+function main() {
   const [path, field] = process.argv.slice(2);
   if (!path || !["date", "headline", "video", "body"].includes(field)) {
     console.error("usage: release-note.mjs <notes.md> date|headline|video|body");
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   try {
     process.stdout.write(`${releaseNote(path)[field]}${field === "body" ? "" : "\n"}`);
   } catch (e) {
     console.error(`error: ${e.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

@@ -36,8 +36,10 @@ class SyncInboxLedger private constructor(private val file: File, handled: List<
         const val MEMORY = 2_000
         private const val LARGEST = 1024 * 1024
 
-        fun load(file: File): SyncInboxLedger {
-            val bytes = DurableFile.read(file, LARGEST) ?: return SyncInboxLedger(file, emptyList())
+        fun load(file: File): SyncInboxLedger? {
+            val read = DurableFile.read(file, LARGEST)
+            if (read == FileRead.Failed) return null
+            val bytes = read.bytes ?: return SyncInboxLedger(file, emptyList())
             val handled = try {
                 val array = JSONObject(String(bytes, Charsets.UTF_8)).optJSONArray("handled")
                 if (array == null) emptyList() else (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotEmpty) }

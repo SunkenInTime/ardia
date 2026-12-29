@@ -1,0 +1,20 @@
+chrome.windows.create always gives the new window's parameters some bounds: Chromium's default where the extension
+asked for nothing. On the Mac Ardia hosts a normal window itself and follows these bounds, so without this every new
+window would get Chromium's default place. A normal window's bounds are now left empty when the extension gave no left,
+top, width or height. A popup is Chromium's own window there and keeps them.
+--- a/chrome/browser/extensions/api/tabs/windows_api.cc
++++ b/chrome/browser/extensions/api/tabs/windows_api.cc
+@@ -694,6 +694,13 @@
+     initialized_type = true;
+   }
+   create_params.initial_bounds = window_bounds;
++#if BUILDFLAG(IS_MAC)
++  if (create_params.type == BrowserWindowInterface::TYPE_NORMAL &&
++      !(create_data_ && (create_data_->left || create_data_->top ||
++                         create_data_->width || create_data_->height))) {
++    create_params.initial_bounds = gfx::Rect();
++  }
++#endif
+   create_params.initial_show_state = ui::mojom::WindowShowState::kNormal;
+ 
+   if (create_data_ && create_data_->state != windows::WindowState::kNone) {

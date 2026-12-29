@@ -1,0 +1,11 @@
+id: maximized-read-outside-buttons
+valid:
+  - "pub fn maximized_for_buttons(platform: Platform, window: &Window) -> bool { platform != Platform::Mac && window.is_maximized() }"
+  - "fn open_edges(window: &Window) -> Option<Tiling> { if platform() != Platform::Linux || window.is_maximized() { return None; } None }"
+  - "fn render_root(window: &mut Window) { let maximized = maximized_for_buttons(control_platform, window); }"
+  - "#[cfg(test)] mod tests { fn t() { assert_eq!(state, window.is_maximized()); let m = window.is_maximized(); } }"
+invalid:
+  - "fn render_root(window: &mut Window) { let maximized = window.is_maximized(); }"
+  - "fn render_root(window: &mut Window) { root.children(caption_buttons(platform(), window.is_maximized(), frame)); }"
+  - "fn nav_top(window: &Window) -> f32 { let m = Window::is_maximized(window); 0.0 }"
+  - "fn nav_top(window: &Window) -> f32 { let m = gpui::Window::is_maximized(window); 0.0 }"

@@ -1,9 +1,12 @@
 import { DATA_START_MS, windowFor, type RangeKey } from "../../lib/range";
 import { UTC } from "../../lib/zone";
 import { num, query, str } from "../clickhouse";
+import { buildVersions } from "../build-versions";
 import { frameNames } from "../frame-symbols";
+import { versionThatRan } from "../../lib/crash-version";
 import { frameName } from "../../lib/native-frames";
 import { frameLines, framesOf } from "./error-frames";
+import { memoryCauses } from "./memory-causes";
 import { classifyNoise } from "../noise";
 import { OTEL_APP_SOURCE, OTEL_SITE, otelDateSpan, otelLogs } from "../sql";
 import { windowInfo } from "../series";
@@ -35,7 +38,8 @@ function hashId(text: string) {
 
 export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zone = UTC) {
   const w = windowFor(range, zone);
-  const [recent, history] = await Promise.all([
+  const [{ builds, problem: buildsProblem }, recent, history] = await Promise.all([
+    buildVersions(),
     query(
       `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), ${WHERE}, DistinctId, ${TYPE}, ${MESSAGE},
          multiIf(${OTEL_SITE}, LogAttributes['release_version'], ${CLI}, LogAttributes['cli_version'], LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion)),
@@ -58,7 +62,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
   ]);
 
   const historyByKey = new Map(history.map((r) => [`${str(r[0])}|${str(r[1])}|${str(r[2])}`, { total: num(r[3]), firstSeen: num(r[4]), lastSeen: num(r[5]) }]));
-  type Row = { id: string; at: number; where: Where; person: string; type: string; message: string; version: string; list: string; ua: string; url: string; platform: string; level: string; crashSignal: string; images: string };
+  type Row = { id: string; at: number; where: Where; person: string; type: string; message: string; version: string; reported: string; list: string; ua: string; url: string; platform: string; level: string; crashSignal: string; images: string };
   const rows: Row[] = recent.map((r) => ({
     id: str(r[0]),
     at: num(r[1]),
@@ -66,7 +70,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
     person: str(r[3]),
     type: str(r[4]),
     message: str(r[5]),
-    version: str(r[6]),
+    ...versionThatRan(builds, str(r[13]), str(r[6])),
     list: str(r[7]),
     ua: str(r[8]),
     url: str(r[9]),
@@ -76,9 +80,14 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
     images: str(r[13]),
   }));
 
+  const stacks = new Map(rows.filter((row) => row.images).map((row) => [row.id, framesOf(row.list, row.images)]));
+  const causes = await memoryCauses(stacks, (frames) => frameNames(frames, signal));
+
   const groups = new Map<string, Row[]>();
+  const kindOf = (row: Row) => `${row.where}|${row.type}|${row.message}`;
   for (const row of rows) {
-    const key = `${row.where}|${row.type}|${row.message}`;
+    const cause = causes.get(row.id);
+    const key = cause ? `${kindOf(row)}|${cause}` : kindOf(row);
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
 
@@ -92,12 +101,14 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
     }
     const versions = new Map<string, number>();
     for (const r of list) versions.set(r.version || "unknown", (versions.get(r.version || "unknown") ?? 0) + 1);
-    const past = historyByKey.get(key);
+    const past = historyByKey.get(kindOf(head));
+    const cause = causes.get(head.id) ?? "";
     return {
       id: hashId(key),
       where: head.where,
       type: head.type,
-      message: head.message,
+      message: cause ? `Out of memory in ${cause}` : head.message,
+      cause,
       noise,
       count: list.length,
       people: new Set(list.map((r) => r.person)).size,
@@ -105,7 +116,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
       firstSeen: past?.firstSeen ?? Math.min(...list.map((r) => r.at)),
       lastSeen: past?.lastSeen ?? head.at,
       versions: [...versions].map(([version, count]) => ({ version, count })).sort((a, b) => b.count - a.count),
-      recent: list.slice(0, 8).map((r) => ({ id: r.id, at: r.at, person: r.person, version: r.version, url: r.url, platform: r.platform, level: r.level, crashSignal: r.crashSignal, stack: framesOf(r.list, r.images) })),
+      recent: list.slice(0, 8).map((r) => ({ id: r.id, at: r.at, person: r.person, version: r.version, reported: r.reported, url: r.url, platform: r.platform, level: r.level, crashSignal: r.crashSignal, stack: stacks.get(r.id) ?? framesOf(r.list, r.images) })),
     };
   });
   const names = await frameNames(out.flatMap((g) => g.recent.flatMap((o) => o.stack.flatMap((f) => (f.native ? [f.native] : [])))), signal);
@@ -116,6 +127,7 @@ export async function errorsExceptions(range: RangeKey, signal?: AbortSignal, zo
 
   return {
     window: windowInfo(w),
+    buildsProblem,
     groups: named.sort((a, b) => b.count - a.count || b.lastSeen - a.lastSeen),
     series: [
       { key: "app", label: "App", values: series.app },

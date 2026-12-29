@@ -1,0 +1,9 @@
+id: control-lines-without-byte-limit
+valid:
+  - 'struct Held { lines: VecDeque<Waiting>, events: usize, bytes: usize, dropped: u64 }'
+  - 'struct Book { queues: HashMap<u64, Queue>, window_order: Arc<Vec<WindowId>> }'
+invalid:
+  - 'struct Held { lines: VecDeque<Waiting>, events: usize }'
+  - 'struct Queue { lines: Mutex<Vec<crate::counted::Counted<String>>> }'
+  - 'fn queue_for() { let (sender, receiver) = sync_channel::<crate::counted::Counted<String>>(QUEUE); }'
+  - 'fn queue_for() { let (sender, receiver) = std::sync::mpsc::channel(); }'

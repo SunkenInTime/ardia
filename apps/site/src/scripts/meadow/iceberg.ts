@@ -173,9 +173,21 @@ function pursue(whale: ReturnType<typeof sample>, t: number) {
 }
 
 export class BayHunt {
-  time = 0;
+  time: number;
   private fallAt = Infinity;
   private fallPhase = 0;
+
+  constructor(time = 0) {
+    this.time = time;
+  }
+
+  ambientRate(stir: number) {
+    if (this.tipped) return 1;
+    const phase = this.time % period;
+    const resting = smooth(3.1, 3.3, phase) * (1 - smooth(4, 4.32, phase));
+    const rate = 0.62 - 0.6 * resting;
+    return rate + (1.75 - rate) * stir;
+  }
 
   get tipped() {
     return this.fallAt !== Infinity;

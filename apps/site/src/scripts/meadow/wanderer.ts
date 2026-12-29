@@ -38,15 +38,15 @@ export class Wanderer {
     return z * (this.from + (this.to - this.from) * (t + this.curve * Math.sin(Math.PI * t)));
   }
 
-  step(mobs: Mobs, dt: number) {
-    if (!mobs.walkerStopped) this.seconds += dt;
+  step(mobs: Mobs, dt: number, presence = 1) {
+    if (!mobs.walkerStopped && presence > 0) this.seconds += dt;
     if (this.seconds >= 72) {
       this.seconds %= 72;
       mobs.setWalker(0, this.start, 0, this.scale, 0);
     }
     const walk = this.seconds / 72;
     this.z = this.start + walk * (this.end - this.start);
-    this.fade = Math.min(1, walk * 36, (1 - walk) * 12);
+    this.fade = presence * Math.min(1, walk * 36, (1 - walk) * 12);
     const x = this.xAt(this.z);
     const yaw = Math.atan2(this.xAt(this.z + 0.01) - x, 0.01);
     mobs.setWalker(x, this.z, yaw, this.scale, this.fade);

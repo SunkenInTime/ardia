@@ -1,0 +1,44 @@
+id: wait-for-any-queued-job
+language: rust
+severity: error
+message: "Any background job can increase queued_jobs() and end this wait early"
+note: "Background work posts to the same queue, so a stray job ends the wait before the awaited one arrives (#15553, #15980, #16088). Wait for a signal only the awaited work can give: a channel it sends on, the state it sets or the count it records. Draining with `while app.queued_jobs() > 0` and checking `queued_jobs() == 0` once everything has settled are fine."
+files:
+  - crates/**/*.rs
+rule:
+  any:
+    - kind: while_expression
+      has:
+        field: condition
+        any:
+          - matches: queue-not-grown
+          - pattern: $LEFT && $RIGHT
+            has:
+              matches: queue-not-grown
+          - matches: queue-still-empty
+          - has:
+              stopBy: end
+              matches: queue-still-empty
+    - pattern: poll_until(|| $APP.queued_jobs() > $BEFORE)
+    - kind: token_tree
+      follows:
+        kind: identifier
+        regex: ^poll_until$
+      regex: '^\(\s*\|\|\s*[\w.]+\.queued_jobs\(\)\s*>\s*\w+\s*\)$'
+utils:
+  queue-not-grown:
+    any:
+      - pattern: $APP.queued_jobs() <= $BEFORE
+      - pattern: $BEFORE >= $APP.queued_jobs()
+  queue-still-empty:
+    all:
+      - any:
+          - pattern: $APP.queued_jobs() == 0
+          - pattern: 0 == $APP.queued_jobs()
+          - pattern: $APP.queued_jobs() < 1
+      - not:
+          inside:
+            stopBy:
+              kind: while_expression
+            kind: unary_expression
+            regex: ^!

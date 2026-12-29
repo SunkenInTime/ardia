@@ -1,9 +1,11 @@
 name: Rust build environment
-description: Restores Cargo artifacts while rustup installs missing components, preferring main's matching lockfile over a PR cache. Supports Linux dev packages, mold, lld, Metal, cargo-nextest and source timestamps.
+description: Restores Cargo artifacts while rustup installs missing components, preferring main's matching lockfile over a PR cache. Supports mold, lld, Metal, cargo-nextest and source timestamps.
 inputs:
   cache_prefix:
     required: true
   cache_window_hours:
+    default: ""
+  main_scope_suffix:
     default: ""
   fallback_cache_prefix:
     default: ""
@@ -23,8 +25,6 @@ inputs:
     default: ""
   nextest:
     default: "false"
-  linux_packages:
-    default: "false"
   use_lld:
     default: "false"
   use_mold:
@@ -43,14 +43,20 @@ inputs:
   restore_times:
     default: "true"
   times_file:
-    default: "target/gpui-source-times.json"
+    default: "target/source-times.json"
+  fallback_artifact:
+    description: "A packed Windows Cargo cache that main uploads as an unzipped artifact, restored only when no cache matches. Needs actions: read."
+    default: ""
+  fallback_workflow:
+    description: "The only workflow whose push or dispatch runs on main may supply fallback_artifact."
+    default: ".github/workflows/ci.yml"
 outputs:
   cache_hit:
     value: ${{ steps.cache.outputs.cache-hit || steps.main-cache.outputs.cache-hit }}
   matched_key:
     value: ${{ steps.main-cache.outputs.cache-matched-key || steps.cache.outputs.cache-matched-key }}
   metal_stamp:
-    value: ${{ runner.os == 'macOS' && inputs.metal == 'if-needed' && 'target/gpui-metal-inputs.sha256' || '' }}
+    value: ${{ runner.os == 'macOS' && inputs.metal == 'if-needed' && 'target/desktop-metal-inputs.sha256' || '' }}
   xcode_build:
     value: ${{ steps.xcode.outputs.build }}
   cache_suffix:
@@ -78,8 +84,8 @@ runs:
       shell: bash
       env:
         PREFIX: ${{ inputs.cache_prefix }}
-        COMPONENTS: ${{ inputs.components }}
         CACHE_WINDOW_HOURS: ${{ inputs.cache_window_hours }}
+        MAIN_SCOPE_SUFFIX: ${{ inputs.main_scope_suffix }}
         FALLBACK_PREFIX: ${{ inputs.fallback_cache_prefix }}
         XCODE: ${{ steps.xcode.outputs.build }}
         LOCK: ${{ inputs.lock_hash }}
@@ -90,7 +96,8 @@ runs:
         if [ -z "$channel" ] && [ -f rust-toolchain.toml ]; then
           channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)
         fi
-        suffix="${XCODE:+-$XCODE}-rust-${channel:-default}"
+        suffix="-rust-${channel:-default}"
+        xcode_prefix="${XCODE:+$XCODE-}"
         if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || [ -n "${CACHE_WINDOW_HOURS:-}" ]; then
           window=${CACHE_WINDOW_HOURS:-24}
           case "$window" in
@@ -98,15 +105,14 @@ runs:
             *) echo "::error::cache_window_hours must be a positive divisor of 24" >&2; exit 1 ;;
           esac
           stamp=$(date -u +%Y%m%d%H)
-          main_scope="main-$LOCK-${stamp:0:8}"
+          main_scope="main-$LOCK-${xcode_prefix}${stamp:0:8}"
           if [ "$window" != 24 ]; then
             hour=$((10#${stamp:8:2} / window * window))
             main_scope+="-$(printf '%02d' "$hour")"
           fi
-        fi
-        if [[ ( "${RUNNER_ENVIRONMENT:-}" != github-hosted && -z "${CACHE_WINDOW_HOURS:-}" ) || " ${COMPONENTS:-} " == *" clippy "* ]]; then
+        else
           tree_oids=""
-          for path in crates third_party/gpui packages/core-rs Cargo.toml Cargo.lock rust-toolchain.toml; do
+          for path in crates third_party Cargo.toml Cargo.lock rust-toolchain.toml; do
             oid=$(git rev-parse --verify -q "HEAD:$path" 2>/dev/null || true)
             if [ -n "$oid" ]; then
               tree_oids+="$path=$oid"$'\n'
@@ -118,17 +124,31 @@ runs:
             else
               src_hash=$(printf '%s' "$tree_oids" | shasum -a 256 | cut -c1-12)
             fi
-            main_scope="main-$LOCK-$src_hash"
-          elif [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] && [ -z "${CACHE_WINDOW_HOURS:-}" ]; then
-            main_scope="main-$LOCK-$(date -u +%Y%m%d)-$((10#$(date -u +%H) / 6))"
+            main_scope="main-$LOCK-${xcode_prefix}$src_hash"
+          else
+            main_scope="main-$LOCK-${xcode_prefix}$(date -u +%Y%m%d)-$((10#$(date -u +%H) / 6))"
           fi
         fi
+        if [ -n "${MAIN_SCOPE_SUFFIX:-}" ]; then
+          if [[ ! "$MAIN_SCOPE_SUFFIX" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::main_scope_suffix must contain only letters, digits, dots, underscores, or hyphens" >&2
+            exit 1
+          fi
+          main_scope+="-$MAIN_SCOPE_SUFFIX"
+        fi
         {
-          echo "suffix=$suffix"
-          echo "base=$PREFIX$suffix"
+          if [[ ${RUNNER_OS:-} == Windows ]]; then
+            echo "previous_base=$PREFIX$suffix-tar-v1"
+            suffix+="-tar-zstd-v2"
+          elif [ -n "${XCODE:-}" ]; then
+            echo "previous_base=$PREFIX-$XCODE$suffix"
+          fi
           if [ -n "${FALLBACK_PREFIX:-}" ]; then
             echo "fallback_base=$FALLBACK_PREFIX$suffix"
           fi
+          echo "xcode_prefix=$xcode_prefix"
+          echo "suffix=$suffix"
+          echo "base=$PREFIX$suffix"
           echo "legacy=$PREFIX${XCODE:+-$XCODE}-$LOCK"
           echo "main_scope=$main_scope"
         } >> "$GITHUB_OUTPUT"
@@ -165,6 +185,9 @@ runs:
           if bash "$GITHUB_ACTION_PATH/toolchain.sh" --check; then
             echo "Rust $channel with all requested components and targets is already installed on the runner"
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [ -z "$TOOLCHAIN" ]; then
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           home=${RUSTUP_HOME:-}
@@ -201,7 +224,7 @@ runs:
         path: ${{ steps.rustup-key.outputs.path }}
         key: ${{ steps.rustup-key.outputs.key }}-${{ hashFiles('rust-toolchain.toml') }}
     - name: Start the Rust toolchain install
-      if: inputs.toolchain_started != 'true'
+      if: inputs.toolchain_started != 'true' && steps.rustup-key.outputs.ready != 'true'
       shell: bash
       env:
         TOOLCHAIN: ${{ inputs.toolchain }}
@@ -223,29 +246,68 @@ runs:
           printf "%s\n" "$rc" >"$2.part"
           mv "$2.part" "$2"
         ' metal-toolchain "$log" "$status" >/dev/null 2>&1 </dev/null &
+    - name: Enable native Windows Cargo cache extraction
+      if: runner.os == 'Windows' && inputs.restore_cargo_cache == 'true'
+      shell: bash
+      run: |
+        if command -v zstd.exe >/dev/null && [[ -x "$(cygpath -u "${SYSTEMROOT:-C:/Windows}")/System32/tar.exe" ]]; then
+          bin="$RUNNER_TEMP/cargo-cache-restore"
+          mkdir -p "$bin"
+          tr -d '\r' < "$GITHUB_ACTION_PATH/windows/zstd" > "$bin/zstd"
+          chmod +x "$bin/zstd"
+          echo "$bin" >> "$GITHUB_PATH"
+        fi
     - id: main-cache
       if: inputs.restore_cargo_cache == 'true' && github.event_name == 'pull_request'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      env:
+        ARDIA_WINDOWS_CACHE_RESTORE: ${{ runner.os == 'Windows' && runner.debug != '1' }}
+        ARDIA_PACKED_CACHE: "true"
       with:
         path: ${{ inputs.cache_path }}
-        key: ${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-latest
-        restore-keys: ${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-
+        key: ${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-${{ steps.key.outputs.xcode_prefix }}latest
+        restore-keys: |
+          ${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-${{ steps.key.outputs.xcode_prefix }}
+          ${{ steps.key.outputs.xcode_prefix && steps.key.outputs.previous_base && format('{0}-main-{1}-', steps.key.outputs.previous_base, inputs.lock_hash) || '' }}
     - id: cache
       if: inputs.restore_cargo_cache == 'true' && steps.main-cache.outputs.cache-matched-key == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      env:
+        ARDIA_WINDOWS_CACHE_RESTORE: ${{ runner.os == 'Windows' && runner.debug != '1' }}
+        ARDIA_PACKED_CACHE: ${{ contains(steps.key.outputs.base, '-tar-') }}
       with:
         path: ${{ inputs.cache_path }}
         key: ${{ steps.key.outputs.base }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock_hash) || steps.key.outputs.main_scope }}
         restore-keys: |
-          ${{ github.event_name != 'pull_request' && format('{0}-main-{1}-', steps.key.outputs.base, inputs.lock_hash) || '' }}
+          ${{ github.event_name != 'pull_request' && format('{0}-main-{1}-{2}', steps.key.outputs.base, inputs.lock_hash, steps.key.outputs.xcode_prefix) || '' }}
+          ${{ steps.key.outputs.xcode_prefix && format('{0}-main-{1}-', steps.key.outputs.base, inputs.lock_hash) || '' }}
           ${{ steps.key.outputs.base }}-main-
           ${{ steps.key.outputs.legacy }}-main-
-          ${{ steps.key.outputs.fallback_base && format('{0}-main-{1}-', steps.key.outputs.fallback_base, inputs.lock_hash) || '' }}
+          ${{ steps.key.outputs.previous_base && format('{0}-main-{1}-', steps.key.outputs.previous_base, inputs.lock_hash) || '' }}
+          ${{ steps.key.outputs.previous_base && format('{0}-main-', steps.key.outputs.previous_base) || '' }}
+          ${{ steps.key.outputs.fallback_base && format('{0}-main-{1}-{2}', steps.key.outputs.fallback_base, inputs.lock_hash, steps.key.outputs.xcode_prefix) || '' }}
+          ${{ steps.key.outputs.fallback_base && steps.key.outputs.xcode_prefix && format('{0}-main-{1}-', steps.key.outputs.fallback_base, inputs.lock_hash) || '' }}
           ${{ steps.key.outputs.fallback_base && format('{0}-main-', steps.key.outputs.fallback_base) || '' }}
+    - name: Restore main's copy of a missing Windows Cargo cache
+      if: runner.os == 'Windows' && inputs.restore_cargo_cache == 'true' && inputs.fallback_artifact != '' && steps.main-cache.outputs.cache-matched-key == '' && steps.cache.outputs.cache-matched-key == ''
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.fallback_artifact }}
+        WORKFLOW_PATH: ${{ inputs.fallback_workflow }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/windows-cache.sh" fetch || echo "::warning::Could not restore main's copy of the Cargo cache, so this build starts cold"
+    - name: Unpack Windows Cargo cache
+      if: runner.os == 'Windows' && inputs.restore_cargo_cache == 'true'
+      shell: bash
+      env:
+        CACHE_PATHS: ${{ inputs.cache_path }}
+      run: bash "$GITHUB_ACTION_PATH/windows-cache.sh" unpack
     - id: policy
       shell: bash
       env:
         BASE: ${{ steps.key.outputs.base }}
+        XCODE_PREFIX: ${{ steps.key.outputs.xcode_prefix }}
+        PREVIOUS_BASE: ${{ steps.key.outputs.previous_base }}
         CACHE_WINDOW_HOURS: ${{ inputs.cache_window_hours }}
         FALLBACK_BASE: ${{ steps.key.outputs.fallback_base }}
         LOCK: ${{ inputs.lock_hash }}
@@ -261,9 +323,9 @@ runs:
         if [ "$RESTORE_CARGO_CACHE" != true ]; then
           if [ -z "$LOCK" ]; then
             why="empty lock hash"
-          elif [ -z "${CARGO_TARGET_DIR:-}" ] || [ ! -s "$CARGO_TARGET_DIR/gpui-lock-hash" ]; then
+          elif [ -z "${CARGO_TARGET_DIR:-}" ] || [ ! -s "$CARGO_TARGET_DIR/desktop-lock-hash" ]; then
             why="no main lock stamp"
-          elif printf '%s\n' "$LOCK" | cmp -s - "$CARGO_TARGET_DIR/gpui-lock-hash"; then
+          elif printf '%s\n' "$LOCK" | cmp -s - "$CARGO_TARGET_DIR/desktop-lock-hash"; then
             main_lock_hit=true
             why="main lock and toolchain match"
           else
@@ -274,9 +336,13 @@ runs:
           echo "main_lock_hit=$main_lock_hit" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-        if [[ -n "$LOCK" && "$MATCHED" == "$BASE-main-$LOCK-"* ]]; then
+        if [[ -n "$LOCK" && "$MATCHED" == "$BASE-main-$LOCK-${XCODE_PREFIX:-}"* ]]; then
           main_lock_hit=true
-        elif [[ -n "$LOCK" && -n "${FALLBACK_BASE:-}" && "$MATCHED" == "$FALLBACK_BASE-main-$LOCK-"* ]]; then
+        elif [[ -n "$LOCK" && -n "${PREVIOUS_BASE:-}" && "$MATCHED" == "$PREVIOUS_BASE-main-$LOCK-"* ]]; then
+          main_lock_hit=true
+        elif [[ -n "$LOCK" && -n "${FALLBACK_BASE:-}" && "$MATCHED" == "$FALLBACK_BASE-main-$LOCK-${XCODE_PREFIX:-}"* ]]; then
+          echo "fallback_lock_hit=true" >> "$GITHUB_OUTPUT"
+        elif [[ -n "$LOCK" && -z "$MATCHED" && -s target/desktop-lock-hash && "$(<target/desktop-lock-hash)" == "$LOCK" ]]; then
           echo "fallback_lock_hit=true" >> "$GITHUB_OUTPUT"
         fi
         why="the exact key is already saved"
@@ -313,42 +379,29 @@ runs:
         echo "Cargo cache: restored ${MATCHED:-nothing}; save=$save ($why)"
         echo "save=$save" >> "$GITHUB_OUTPUT"
         echo "main_lock_hit=$main_lock_hit" >> "$GITHUB_OUTPUT"
-    - id: packages
-      if: runner.os == 'Linux' && inputs.linux_packages == 'true'
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ runner.temp }}/gpui-apt/*.deb
-        key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
-        restore-keys: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-main
-    - name: System packages
-      if: runner.os == 'Linux' && inputs.linux_packages == 'true'
-      shell: bash
-      run: scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
-    - if: ${{ runner.os == 'Linux' && inputs.linux_packages == 'true' && steps.packages.outputs.cache-hit != 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-      with:
-        path: ${{ runner.temp }}/gpui-apt/*.deb
-        key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('scripts/ci/gpui-linux-dev-packages.sh') }}-main
     - name: Rust toolchain
       shell: bash
       env:
         USE_LLD: ${{ inputs.use_lld }}
         USE_MOLD: ${{ inputs.use_mold }}
+        TOOLCHAIN_READY: ${{ steps.rustup-key.outputs.ready }}
       run: |
         set -euo pipefail
-        log="$RUNNER_TEMP/rust-toolchain.log"
-        status="$RUNNER_TEMP/rust-toolchain.status"
-        deadline=$((SECONDS + 900))
-        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 1; done
-        [ -f "$log" ] && cat "$log"
-        if [ ! -f "$status" ]; then
-          echo "::error::The Rust toolchain install did not finish in 15 minutes"
-          exit 1
-        fi
-        rc=$(cat "$status")
-        if [ "$rc" != 0 ]; then
-          echo "::error::The Rust toolchain install failed with exit code $rc"
-          exit 1
+        if [ "${TOOLCHAIN_READY:-}" != true ]; then
+          log="$RUNNER_TEMP/rust-toolchain.log"
+          status="$RUNNER_TEMP/rust-toolchain.status"
+          deadline=$((SECONDS + 900))
+          until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.2; done
+          [ -f "$log" ] && cat "$log"
+          if [ ! -f "$status" ]; then
+            echo "::error::The Rust toolchain install did not finish in 15 minutes"
+            exit 1
+          fi
+          rc=$(cat "$status")
+          if [ "$rc" != 0 ]; then
+            echo "::error::The Rust toolchain install failed with exit code $rc"
+            exit 1
+          fi
         fi
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         export PATH="$HOME/.cargo/bin:$PATH"
@@ -358,7 +411,7 @@ runs:
         fi
         linker=""
         if [ "$RUNNER_OS" = Linux ] && [ "$USE_MOLD" = true ]; then
-          command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; pass linux_packages: \"true\""; exit 1; }
+          command -v mold >/dev/null || { echo "::error::use_mold is set but mold isn't installed; run scripts/ci/linux-dev-packages.sh first"; exit 1; }
           linker=mold
         elif [ "$RUNNER_OS" = Linux ] && [ "$USE_LLD" = true ] && command -v ld.lld >/dev/null; then
           linker=lld
@@ -404,7 +457,7 @@ runs:
         log="$RUNNER_TEMP/metal-toolchain.log"
         status="$RUNNER_TEMP/metal-toolchain.status"
         deadline=$((SECONDS + 900))
-        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 1; done
+        until [ -f "$status" ] || (( SECONDS > deadline )); do sleep 0.2; done
         [ -f "$log" ] && cat "$log"
         if [ ! -f "$status" ]; then
           echo "::error::The Metal toolchain install did not finish in 15 minutes"
@@ -453,5 +506,6 @@ runs:
         TIMES_FILE: ${{ inputs.times_file }}
       run: |
         python_cmd=python3
-        if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-        "$python_cmd" -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$TIMES_FILE"
+        if [ "${RUNNER_OS:-}" = Windows ]; then python_cmd=python; fi
+        head_sha=$(git rev-parse HEAD 2>/dev/null || printf '%s' "${GITHUB_SHA:-}")
+        "$python_cmd" -I scripts/ci/cache-times.py restore "$head_sha" "$TIMES_FILE"

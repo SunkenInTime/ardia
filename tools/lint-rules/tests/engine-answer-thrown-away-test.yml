@@ -1,0 +1,7 @@
+id: engine-answer-thrown-away
+valid:
+  - 'fn clear(&self) -> Reply<()> { self.wire_async(target, request, |answer| acknowledged("clear", &answer)) }'
+  - "fn cover(&self) -> EngineResult<()> { self.wire_sync(target, request).map(|_| ()) }"
+invalid:
+  - "fn clear(&self) -> Reply<()> { self.wire_async(target, request, |_| Ok(())) }"
+  - "fn clear(&self) -> Reply<()> { self.later(verb, target, move |_| Ok(())) }"

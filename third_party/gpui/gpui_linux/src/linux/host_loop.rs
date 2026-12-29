@@ -36,19 +36,49 @@ pub trait HostLoop {
 
     fn set_display_dispatch(&self, _dispatch: Option<Box<dyn FnMut()>>) {}
 
+    fn start_tab_drag(
+        &self,
+        _window: u64,
+        _origin: u64,
+        _serial: u32,
+        _drop: Box<dyn FnOnce(u64, f32, f32)>,
+    ) -> bool {
+        false
+    }
+
+    fn cancel_tab_drag(&self) -> bool {
+        false
+    }
+
     fn set_native_keyboard(&self, _window: u64, _view: Option<u64>) {}
 
     fn claim_native_key(&self, _time: u32, _key: u32) {}
 
-    fn place_native_view(&self, _window: u64, _view: u64, _placement: NativeViewFrame, _seq: u64) {}
+    fn place_native_view(
+        &self,
+        _window: u64,
+        _view: u64,
+        _placement: NativeViewFrame,
+        _seq: u64,
+        _shown_now: bool,
+    ) {
+    }
+
+    fn rounds_page_corners(&self) -> bool {
+        false
+    }
 
     fn watch_native_views(&self, _notice: Box<dyn FnMut(NativeViewNotice)>) {}
+
+    fn settle_native_view_notices(&self) {}
 
     fn window_closing(&self, _window: u64) {}
 
     fn native_view_attached(&self, _window: u64, _view: u64, _generation: u64, _attached: bool) {}
 
-    fn write_clipboard_text(&self, _text: String) {}
+    fn write_clipboard_text(&self, _text: String) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +100,7 @@ pub struct NativeViewFrame {
     pub frame: gpui::Bounds<i32>,
     pub visible: gpui::Bounds<i32>,
     pub scale: f32,
+    pub radii: gpui::Corners<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +108,13 @@ pub enum NativeViewNotice {
     Focused(u64),
     Gone(u64),
     Committed(u64, u64),
+    PointerLock(u64, bool),
 }
 
 pub const ATTACHED_NEEDS_X11: &str =
     "attached mode needs X11 or a host Wayland display: set DISPLAY (XWayland works)";
+
+pub fn settle_native_view_notices() {
+    #[cfg(feature = "wayland")]
+    super::wayland::settle_attached_host();
+}

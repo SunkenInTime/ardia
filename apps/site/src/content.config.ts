@@ -20,4 +20,19 @@ const releaseNotes = defineCollection({
   }),
 });
 
-export const collections = { releaseNotes };
+const phoneNotes = defineCollection({
+  loader: glob({
+    pattern: "{iphone,android}-*.md",
+    base: "src/content/phone-notes",
+    generateId: ({ entry }) => entry.replace(/\.md$/, ""),
+  }),
+  schema: z.object({
+    platform: z.enum(["iphone", "android"]),
+    version: z.string().min(1),
+    build: z.number().int().optional(),
+    date: z.coerce.date(),
+    headline: z.string().min(1),
+  }),
+});
+
+export const collections = { releaseNotes, phoneNotes };

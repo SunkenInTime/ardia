@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="40" height="40" viewBox="0 0 40 40">
+  <defs>
+    <linearGradient id="tile" x2="0" y2="1">
+      <stop stop-color="#958aff"/>
+      <stop offset=".55" stop-color="#6555f3"/>
+      <stop offset="1" stop-color="#4032c9"/>
+    </linearGradient>
+    <linearGradient id="face" x2="0" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#ddd8ff"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="white" stop-opacity=".65"/>
+      <stop offset=".45" stop-color="white" stop-opacity="0"/>
+      <stop offset="1" stop-color="#251882" stop-opacity=".28"/>
+    </linearGradient>
+    <filter id="shade" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation=".75"/>
+    </filter>
+    <path id="glyph" d="M20 6C12 6 5.5 12 5.5 20.1 5.5 28 12 34 19.6 34c3.8 0 5.5-2.5 3.5-5.7-1.7-2.8 0-4.7 3.4-4.2 5.3.8 8-1.9 8-6.1C34.5 11.3 27.4 6 20 6Z"/>
+  </defs>
+  <rect width="40" height="40" rx="9.5" fill="url(#tile)"/>
+  <rect x=".5" y=".5" width="39" height="39" rx="9" stroke="url(#edge)" stroke-width="1" fill="none"/>
+  <use xlink:href="#glyph" y="1.5" fill="#251882" opacity=".42" filter="url(#shade)"/>
+  <use xlink:href="#glyph" fill="url(#face)"/>
+  <circle cx="11.5" cy="20" r="2.5" fill="#6043e8"/>
+  <circle cx="15.5" cy="13.5" r="2.5" fill="#167bff"/>
+  <circle cx="23" cy="12" r="2.5" fill="#00bfa4"/>
+  <circle cx="29" cy="17" r="2.5" fill="#ff7753"/>
+  <circle cx="16.5" cy="27" r="2.8" fill="#5541df"/>
+</svg>

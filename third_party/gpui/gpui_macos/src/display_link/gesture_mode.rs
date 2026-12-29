@@ -221,8 +221,12 @@ impl GesturePresenter {
 
     pub fn enter_for_material_motion(&mut self, now: f64) -> GestureTransition {
         self.last_material_motion = Some(now);
+        self.enter_for_key(now)
+    }
+
+    pub fn enter_for_key(&mut self, now: f64) -> GestureTransition {
         if self.active {
-            self.note_material_motion(now);
+            self.continue_motion(now);
             return GestureTransition::Stay;
         }
         self.active = true;
@@ -577,6 +581,57 @@ mod tests {
             presenter.after_event(1.2 + MATERIAL_MEMORY, GesturePhase::Moving, true),
             GestureTransition::Stay
         );
+    }
+
+    #[test]
+    fn a_key_draws_at_once_in_every_order_and_always_gives_the_display_link_back() {
+        const EVENTS: u32 = 6;
+        const STEPS: u32 = 7;
+        for sequence in 0..EVENTS.pow(STEPS) {
+            let events = (0..STEPS)
+                .map(|step| sequence / EVENTS.pow(step) % EVENTS)
+                .collect::<Vec<_>>();
+            let mut presenter = GesturePresenter::deferring_to_material_motion();
+            let (mut now, mut moved_materials) = (1., false);
+            let mut presented: Option<f64> = None;
+            for event in &events {
+                match event {
+                    0 => {
+                        presenter.enter_for_key(now);
+                        assert!(presenter.is_active(), "{events:?}");
+                    }
+                    1 => {
+                        moved_materials = true;
+                        presenter.enter_for_material_motion(now);
+                    }
+                    2 => {
+                        let entered = presenter.after_event(now, GesturePhase::Moving, true);
+                        assert!(
+                            moved_materials || entered == GestureTransition::Stay,
+                            "{events:?} let a key change how a scroll presents"
+                        );
+                    }
+                    3 => {
+                        presenter.after_event(now, GesturePhase::Finished, false);
+                    }
+                    4 => {
+                        now += REFRESH / 2.;
+                        presenter.tick(now);
+                    }
+                    _ if presenter.may_present(now, REFRESH) => {
+                        assert!(
+                            presented.is_none_or(|last| now - last > REFRESH - 2. * REFRESH_SLACK),
+                            "{events:?} presented twice in one refresh"
+                        );
+                        presented = Some(now);
+                        presenter.presented(now, now);
+                    }
+                    _ => {}
+                }
+            }
+            presenter.tick(now + IDLE_TIMEOUT + REFRESH);
+            assert!(!presenter.is_active(), "{events:?} kept the display link");
+        }
     }
 
     #[test]

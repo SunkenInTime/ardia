@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, chmodSync, existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const lib = join(dirname(fileURLToPath(import.meta.url)), "engine-checks.sh");
 const onMac = process.platform === "darwin";
-const dir = mkdtempSync(join(tmpdir(), "engine-checks-"));
+const dir = testFolder("engine-checks-");
 const KEY = "a".repeat(40);
 const OTHER_KEY = "b".repeat(40);
 
@@ -61,7 +62,7 @@ test("the framework's Chromium must be the one the port checkout names, when a b
 });
 
 function releaseWithPortCommit() {
-  const repo = mkdtempSync(join(tmpdir(), "engine-checks-release-"));
+  const repo = testFolder("engine-checks-release-");
   const git = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
   const ran = join(repo, "..", `${repo.split("/").pop()}-port-code-ran`);
   mkdirSync(join(repo, "engine", "patches", "build"), { recursive: true });
@@ -125,17 +126,17 @@ test("signing compares the framework's binary with the pinned engine's, not just
   const sha = spawnSync("shasum", ["-a", "256", archive], { encoding: "utf8" }).stdout.split(" ")[0];
   const resigned = engineFramework("resigned", "/usr/bin/true");
   spawnSync("codesign", ["--force", "--sign", "-", "--identifier", "com.ardia.resigned", join(resigned, "Versions", "C", "Chromium Framework")]);
-  const same = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${sha}`);
+  const same = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${sha} || exit 1`);
   assert.equal(same.status, 0, `the same engine, signed again: ${same.stderr}`);
   const other = engineFramework("other", "/usr/bin/false");
-  const swapped = run(`framework_is_published_engine ${JSON.stringify(other)} ${JSON.stringify(archive)} ${sha}`);
+  const swapped = run(`framework_is_published_engine ${JSON.stringify(other)} ${JSON.stringify(archive)} ${sha} || exit 1`);
   assert.notEqual(swapped.status, 0);
   assert.match(swapped.stderr, /code isn't the published engine's/);
   const otherHelper = engineFramework("other-helper", "/usr/bin/true", "/usr/bin/false");
-  const helperSwapped = run(`framework_is_published_engine ${JSON.stringify(otherHelper)} ${JSON.stringify(archive)} ${sha}`);
+  const helperSwapped = run(`framework_is_published_engine ${JSON.stringify(otherHelper)} ${JSON.stringify(archive)} ${sha} || exit 1`);
   assert.notEqual(helperSwapped.status, 0, "a helper that isn't the published engine's");
   assert.match(helperSwapped.stderr, /Helpers\/chrome_crashpad_handler/);
-  const wrongSum = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${"0".repeat(64)}`);
+  const wrongSum = run(`framework_is_published_engine ${JSON.stringify(resigned)} ${JSON.stringify(archive)} ${"0".repeat(64)} || exit 1`);
   assert.notEqual(wrongSum.status, 0);
   assert.match(wrongSum.stderr, /not the 0{64} its table row pins/);
   assert.ok(published);

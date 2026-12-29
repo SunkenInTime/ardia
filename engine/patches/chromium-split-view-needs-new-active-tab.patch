@@ -1,0 +1,29 @@
+Chromium's split view pairs a tab it has just opened with the tab that was active before. It now does so only when
+the new tab really became the active one. When the host keeps the new tab in the background, the tab opens as an
+ordinary one and no split view is made. Removable when MultiContentsViewDelegateImpl checks this itself.
+
+--- a/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc
++++ b/chrome/browser/ui/views/frame/multi_contents_view_delegate.cc
+@@ -129,18 +129,22 @@
+   if (active_tab->GetGroup()) {
+     params.group = active_tab->GetGroup().value();
+   }
+ 
+   // If the navigation failed, don't try to create a split view.
+   if (!Navigate(&params)) {
+     return;
+   }
+ 
++  if (tab_strip_model_->GetActiveTab() == active_tab) {
++    return;
++  }
++
+   // Create a split with the previously active tab, which should be before or
+   // after the newly created tab.
+   tab_strip_model_->AddToNewSplit(
+       {new_tab_idx +
+        (side == MultiContentsDropTargetView::DropSide::START ? 1 : -1)},
+       split_data, split_tabs::SplitTabCreatedSource::kDragAndDropLink);
+ }
+ 
+ void MultiContentsViewDelegateImpl::HandleTabDrop(

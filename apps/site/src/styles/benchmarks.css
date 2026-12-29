@@ -1,0 +1,129 @@
+.benchmark {
+  --chart-paper: color-mix(in srgb, var(--bg) 36%, white);
+  --chart-radius: 7px 12px 8px 14px / 11px 7px 13px 8px;
+  --chart-shadow: 0 16px 28px -22px rgb(90 50 20 / 0.55);
+  --chart-gap: var(--ardia-space-small);
+  --chart-inset: clamp(14px, 1.4vw, var(--ardia-space-page));
+}
+
+:root:not([data-look])[data-winter] .benchmark {
+  --ink: var(--day-ink);
+}
+
+:root:not([data-look])[data-winter] .benchmark[data-paint="noon"] {
+  --bg: var(--noon);
+  --bg-top: var(--noon-start);
+  --wash: linear-gradient(180deg, var(--bg-top), var(--bg) 45%, var(--noon-end));
+}
+
+:root:not([data-look])[data-winter] .benchmark[data-paint="golden"] {
+  --bg: var(--golden);
+  --bg-top: var(--noon-end);
+  --wash: linear-gradient(180deg, var(--bg-top), var(--bg) 40%, var(--golden-late));
+}
+
+.benchmark-heading {
+  font-size: var(--t-h2);
+}
+
+.benchmark-status {
+  display: inline-block;
+  margin-top: var(--ardia-space-medium);
+  padding: var(--ardia-space-hairline) 10px;
+  color: var(--stamp);
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-mark);
+  transform: rotate(-1.5deg);
+}
+
+.benchmark-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--chart-gap);
+}
+
+:where(.benchmark) .card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--chart-inset);
+  border: 1.5px solid var(--rule-strong);
+  border-radius: var(--chart-radius);
+  background: var(--chart-paper) var(--impasto-soft) 0 0 / 520px;
+  background-blend-mode: soft-light;
+  box-shadow: var(--chart-shadow);
+}
+
+:where(.benchmark) .card-title {
+  font-family: var(--poster);
+  font-weight: 740;
+  font-stretch: 85%;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  font-size: 0.98rem;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+:where(.benchmark) .colophon {
+  grid-column: 1 / -1;
+  border-top: 1.5px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--t-fine);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.benchmark .colophon-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ardia-space-small);
+  min-height: var(--control-height);
+  padding: var(--ardia-space-tight) var(--ardia-space-micro);
+  color: var(--ink);
+  list-style: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.benchmark .colophon-title::-webkit-details-marker {
+  display: none;
+}
+
+.benchmark .colophon-title .chev {
+  flex: none;
+  transition: transform var(--control-motion);
+}
+
+.benchmark .colophon-fold[open] .chev {
+  transform: rotate(180deg);
+}
+
+.benchmark .colophon-body {
+  padding: var(--ardia-space-hairline) var(--ardia-space-micro) var(--ardia-space-page);
+}
+
+.benchmark .colophon .link {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.benchmark .colophon .link::after {
+  content: " →";
+}
+
+@media (max-width: 600px) {
+  .benchmark {
+    --chart-radius: 5px 9px 6px 10px / 8px 5px 9px 6px;
+    --chart-gap: var(--ardia-space-tight);
+    --chart-inset: var(--ardia-space-small);
+  }
+  .benchmark .card-title,
+  .benchmark .colophon {
+    font-size: var(--t-caption);
+  }
+}

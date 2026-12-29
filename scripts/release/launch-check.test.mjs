@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -21,11 +21,11 @@ function walk(dir) {
 }
 
 test("release scripts and workflows only invoke local scripts that exist", () => {
-  const rootRefPattern = /(?:\$root|\$harness_root|\$REPO)\/((?:scripts|\.github|\.claude|packages|apps|crates|engine|infra)\/[\w./-]+)/g;
+  const rootRefPattern = /(?:\$root|\$harness_root|\$REPO)\/((?:scripts|packaging|\.github|\.agents|packages|apps|crates|engine|infra)\/[\w./-]+)/g;
   const relRefPattern = /(\$(?:here|stages))\/([\w./-]+)/g;
   const optional = new Set(["scripts/.notary.env"]);
   const missing = [];
-  for (const folder of ["scripts/release", ".github/release", ".github/workflows", ".claude/skills/release/scripts"]) {
+  for (const folder of ["scripts/release", ".github/workflows"]) {
     for (const file of walk(join(root, folder))) {
       const lines = readFileSync(file, "utf8").split("\n");
       lines.forEach((line, index) => {
@@ -64,9 +64,10 @@ export function seedControlApproval(data, client) {
 `;
 
 test("launch-check.sh launches, runs the packaged feature checks, quits cleanly, and verifies codesign", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "ac-launch-check-"));
+  const fixture = testFolder("ac-launch-check-");
   mkdirSync(join(fixture, "scripts/release"), { recursive: true });
   mkdirSync(join(fixture, "scripts/lib"), { recursive: true });
+  mkdirSync(join(fixture, "scripts/dev"), { recursive: true });
   mkdirSync(join(fixture, "bin"), { recursive: true });
   mkdirSync(join(fixture, "Ardia.app"), { recursive: true });
   copyFileSync(join(root, "scripts/release/launch-check.sh"), join(fixture, "scripts/release/launch-check.sh"));
@@ -81,7 +82,7 @@ import { join } from "node:path";
 const events = ${JSON.stringify(events)};
 export async function launch(app, opts) {
   if (!existsSync(join(opts.data, "approval"))) throw new Error("approval missing before launch");
-  appendFileSync(events, \`launch:\${app}:\${opts.js}:\${opts.ready}\\n\`);
+  appendFileSync(events, \`launch:\${app}\\n\`);
   writeFileSync(join(opts.data, "instance.json"), JSON.stringify({ pid: 4242, port: 49152 }));
   return { pid: 4242, port: 49152, data: opts.data, log: join(opts.data, "app.out.log") };
 }
@@ -97,7 +98,7 @@ export function attach(dir) {
   };
 }
 `);
-  writeFileSync(join(fixture, "scripts/verify-packaged-features.mjs"), `
+  writeFileSync(join(fixture, "scripts/dev/verify-packaged-features.mjs"), `
 ${fakeClient}
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -115,7 +116,7 @@ export async function main(args, client) {
   return process.env.FAKE_FEATURES_FAIL === "1" ? 1 : 0;
 }
 `);
-  writeFileSync(join(fixture, "scripts/release/gpui-premain-dylibs.mjs"), `
+  writeFileSync(join(fixture, "scripts/release/premain-dylibs.mjs"), `
 import { appendFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(events)}, \`premain:\${process.argv[2]}\\n\`);
 process.exit(process.env.FAKE_PREMAIN_FAIL === "1" ? 1 : 0);
@@ -142,13 +143,22 @@ process.exit(process.env.FAKE_PREMAIN_FAIL === "1" ? 1 : 0);
   assert.deepEqual(log.slice(0, 6), [
     `premain:${join(fixture, "Ardia.app")}`,
     "seed",
-    `launch:${join(fixture, "Ardia.app")}:none:false`,
+    `launch:${join(fixture, "Ardia.app")}`,
     "features:49152:macos:90:true",
     "quit:true",
     `codesign:--verify --deep --strict ${join(fixture, "Ardia.app")}`,
   ]);
   assert.ok(!log.some((entry) => entry.startsWith("sleep:")));
   assert.deepEqual(log.slice(-2), [`lsregister:-u ${join(fixture, "Ardia.app")}`, `lsregister:-f ${installed}`]);
+
+  const prep = join(fixture, "prep");
+  mkdirSync(prep);
+  const prepared = spawnSync("bash", [join(fixture, "scripts/release/launch-check.sh"), "--prepare-client", prep]);
+  assert.equal(prepared.status, 0, prepared.stderr.toString());
+  writeFileSync(events, "");
+  const reused = runCheck({ LAUNCH_CHECK_PREP: prep, FAKE_CLIENT_FAIL: "1" });
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.deepEqual(readFileSync(events, "utf8").trim().split("\n"), log);
 
   writeFileSync(events, "");
   const gone = runCheck({ FAKE_APP_GONE: "1" });
@@ -178,8 +188,8 @@ process.exit(process.env.FAKE_PREMAIN_FAIL === "1" ? 1 : 0);
 });
 
 test("launch-check.sh runs an Intel app under Rosetta, and without Rosetta checks its x86_64 slice instead of launching", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "ac-launch-intel-"));
-  for (const dir of ["scripts/release", "scripts/lib", "bin", "Ardia.app/Contents/MacOS"]) mkdirSync(join(fixture, dir), { recursive: true });
+  const fixture = testFolder("ac-launch-intel-");
+  for (const dir of ["scripts/release", "scripts/lib", "scripts/dev", "bin", "Ardia.app/Contents/MacOS"]) mkdirSync(join(fixture, dir), { recursive: true });
   copyFileSync(join(root, "scripts/release/launch-check.sh"), join(fixture, "scripts/release/launch-check.sh"));
   copyFileSync(join(root, "scripts/release/lib.sh"), join(fixture, "scripts/release/lib.sh"));
   copyFileSync(join(root, "scripts/lib/releases.sh"), join(fixture, "scripts/lib/releases.sh"));
@@ -199,7 +209,7 @@ export async function launch(app, opts) {
 }
 export function attach() { return { async quit() { appendFileSync(${JSON.stringify(events)}, "quit\\n"); } }; }
 `);
-  writeFileSync(join(fixture, "scripts/verify-packaged-features.mjs"), `
+  writeFileSync(join(fixture, "scripts/dev/verify-packaged-features.mjs"), `
 import { appendFileSync } from "node:fs";
 ${fakeClient}
 export function seedSession() {}
@@ -208,7 +218,7 @@ export async function main(args) {
   return 0;
 }
 `);
-  writeFileSync(join(fixture, "scripts/release/gpui-premain-dylibs.mjs"), "");
+  writeFileSync(join(fixture, "scripts/release/premain-dylibs.mjs"), "");
   const stub = (name, body) => {
     writeFileSync(join(fixture, "bin", name), `#!/usr/bin/env bash\n${body}\n`);
     chmodSync(join(fixture, "bin", name), 0o755);

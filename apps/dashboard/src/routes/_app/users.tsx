@@ -3,9 +3,8 @@ import { Info } from "lucide-react";
 import { BarList } from "@/components/bar-list";
 import { Delta, PageHeader, Panel, Stat } from "@/components/blocks";
 import { CoverageChart, OTHER_COLOR, SERIES_COLORS, StackedAreaChart, TimeSeriesChart } from "@/components/charts";
-import { DataTable } from "@/components/data-table";
+import { DataTable, VersionCell } from "@/components/data-table";
 import { ChartSkeleton, ListSkeleton, Loaded, StatsSkeleton, TableSkeleton, useRange, useSection } from "@/components/section";
-import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { compareLabel, rangeSentence } from "@/lib/compare";
 import { formatAgo, formatDate, formatExact, formatPercent } from "@/lib/format";
@@ -266,16 +265,7 @@ function ReleasesTable({ data }: { data: SectionData<"users.versions"> }) {
             key: "version",
             header: "Version",
             sort: (r) => r.version,
-            cell: (r) => (
-              <span className="flex items-center gap-1.5 font-mono text-[12px] whitespace-nowrap">
-                {r.version}
-                {r.nightly ? (
-                  <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                    nightly
-                  </Badge>
-                ) : null}
-              </span>
-            ),
+            cell: (r) => <VersionCell version={r.version} nightly={r.nightly} />,
           },
           { key: "published", header: "Published", sort: (r) => r.published ?? "", cell: (r) => <span className="whitespace-nowrap text-muted-foreground">{r.published ? formatDate(r.published) : "–"}</span> },
           { key: "dmg", header: "DMG", align: "right", sort: (r) => r.dmg ?? -1, cell: (r) => (r.dmg === null ? "–" : formatExact(r.dmg)) },

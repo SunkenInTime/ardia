@@ -1,8 +1,10 @@
+const { requirePackage } = require("../../scripts/lib/packages.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const YAML = require("yaml");
+const YAML = requirePackage("yaml");
+const { PATIENCE_MS } = require("../quota/quota.cjs");
 const gate = require("./gate.cjs");
 
 const WORKFLOWS = path.resolve(__dirname, "..", "workflows");
@@ -12,110 +14,181 @@ function run(workflow, name, { app = "github-actions", status = "COMPLETED", con
   return { kind: "check", id, suiteId, app, workflow, event, runId, name, status, conclusion, title };
 }
 
-const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
+const conventions = (options = {}) => run("CI", "checks", options);
 const greptile = (options = {}) => run("", "Greptile Review", { app: "greptile-apps", ...options });
-const coderabbit = (options = {}) => run("", "CodeRabbit", { app: "coderabbitai", ...options });
+const coderabbit = (options = {}) => run("", "CodeRabbit", { app: "coderabbitai", title: "Finished", ...options });
 const HEAD = "a".repeat(40);
 const CODEX_BOT = { __typename: "Bot", login: gate.CODEX_APP };
+const CODERABBIT_BOT = { __typename: "Bot", login: gate.CODERABBIT_APP };
 const codexState = (head, review = {}) => `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify({ code_review: { commit_sha: head, has_any_findings: false, has_unresolved_findings: false, status: "completed", ...review }, security_review: { commit_sha: head, has_any_findings: null, has_unresolved_findings: null, status: "completed" } })} -->\n<details><summary>Codex Review Summary</summary></details>`;
 const codexComment = (head, review, author = CODEX_BOT) => ({ author, body: codexState(head, review) });
 const codexOf = (comments, head = HEAD, totalCount = comments.length) => gate.codexFacts({ headRefOid: head, comments: { totalCount, nodes: comments } });
 const CODEX_PASSED = codexOf([codexComment(HEAD)]);
+const crThread = ({ isResolved = false, author = CODERABBIT_BOT, comments } = {}) => ({ isResolved, comments: comments !== undefined ? comments : { nodes: [{ author }] } });
+const coderabbitOf = (threads, totalCount = threads.length) => gate.coderabbitFacts({ reviewThreads: { totalCount, nodes: threads } });
+const CODERABBIT_CLEAN = coderabbitOf([]);
 const LINKED = { state: "linked", numbers: [12] };
 const NOT_UI = { state: "unneeded" };
-const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, visual = NOT_UI, uiSurface = NOT_UI, codex = CODEX_PASSED, ...options }) => gate.evaluate({ ...options, issue, visual, uiSurface, codex, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])] });
-const green = () => [conventions(), run("Checks", "repository, vouch and stale tests")];
+const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, visual = NOT_UI, uiSurface = NOT_UI, codex = null, coderabbit: cr = CODERABBIT_CLEAN, ...options }) => gate.evaluate({ ...options, issue, visual, uiSurface, codex, coderabbit: cr, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])] });
+const mergeCheck = (options = {}) => run("Merge check", "rule tests on today's main", options);
+const green = () => [conventions(), coderabbit(), run("Checks", "repository, vouch and stale tests")];
 
-test("a head whose checks passed, that Codex reviewed and nothing holds is ready", () => {
+test("a head whose checks passed, that CodeRabbit reviewed cleanly and nothing holds is ready", () => {
   assert.deepEqual(evalGate({ contexts: green() }), { state: "success", reasons: [] });
+  assert.deepEqual(evalGate({ contexts: [conventions(), coderabbit({ conclusion: "NEUTRAL", title: "" })] }), { state: "success", reasons: [] });
+  assert.deepEqual(evalGate({ contexts: [conventions(), coderabbit({ conclusion: "SKIPPED", title: "No files to review" })] }), { state: "success", reasons: [] });
 });
 
-test("Codex passing on the head lands it while CodeRabbit is pending, running, failed or rate limited and Greptile never ran", () => {
+test("an unauthenticated legacy CodeRabbit commit status can never satisfy the AI review requirement", () => {
+  for (const state of ["SUCCESS", "PENDING", "FAILURE", "ERROR"]) {
+    const verdict = evalGate({ contexts: [conventions(), { kind: "status", name: "CodeRabbit", state }] });
+    assert.equal(verdict.state, "pending", state);
+    assert.ok(verdict.reasons.some((reason) => reason.startsWith(gate.CODERABBIT_UNFINISHED)), state);
+  }
+});
+
+test("an already-completed clean Codex review on the head still lands it while CodeRabbit is missing, running, failed or has threads, and Greptile is advisory", () => {
   const advisory = [
-    coderabbit({ status: "QUEUED", conclusion: "" }),
-    coderabbit({ status: "IN_PROGRESS", conclusion: "" }),
+    coderabbit({ status: "QUEUED", conclusion: "", title: "Review queued" }),
+    coderabbit({ status: "IN_PROGRESS", conclusion: "", title: "Review in progress" }),
     coderabbit({ conclusion: "FAILURE", title: "Review limit reached" }),
     coderabbit({ conclusion: "ACTION_REQUIRED" }),
-    coderabbit({ conclusion: "SKIPPED" }),
+    coderabbit({ conclusion: "SKIPPED", title: "Review paused" }),
     greptile({ status: "IN_PROGRESS", conclusion: "" }),
     greptile({ conclusion: "FAILURE" }),
     { kind: "status", name: "CodeRabbit", state: "PENDING" },
     { kind: "status", name: "CodeRabbit", state: "FAILURE" },
   ];
-  for (const context of advisory) assert.deepEqual(evalGate({ contexts: [...green(), context] }), { state: "success", reasons: [] }, JSON.stringify(context));
-  assert.deepEqual(evalGate({ contexts: [...green(), ...advisory] }), { state: "success", reasons: [] });
+  for (const context of advisory) assert.deepEqual(evalGate({ contexts: [conventions(), context], codex: CODEX_PASSED, coderabbit: coderabbitOf([crThread()]) }), { state: "success", reasons: [] }, JSON.stringify(context));
+  assert.deepEqual(evalGate({ contexts: [conventions(), ...advisory], codex: CODEX_PASSED }), { state: "success", reasons: [] });
+  assert.deepEqual(evalGate({ contexts: [...green(), greptile({ status: "IN_PROGRESS", conclusion: "" }), greptile({ conclusion: "FAILURE" })] }), { state: "success", reasons: [] });
 });
 
-test("a check from an app that isn't a review bot still blocks, even beside an ignored CodeRabbit check", () => {
-  assert.equal(evalGate({ contexts: [...green(), coderabbit({ status: "IN_PROGRESS", conclusion: "" }), run("", "CodeRabbit", { app: "someone-else", conclusion: "FAILURE" })] }).state, "failure");
+test("a check from an app that isn't a review bot still blocks, even beside a CodeRabbit check", () => {
+  assert.equal(evalGate({ contexts: [...green(), run("", "CodeRabbit", { app: "someone-else", conclusion: "FAILURE" })] }).state, "failure");
   assert.equal(evalGate({ contexts: [...green(), run("", "Macroscope", { app: "macroscopeapp", status: "IN_PROGRESS", conclusion: "" })] }).state, "pending");
 });
 
-test("a head Codex hasn't reviewed waits, and so does one it is still reviewing or reviewed at an older commit", () => {
+test("a head CodeRabbit hasn't finished reviewing waits while missing, queued, pending or in progress, and passes when waived", () => {
   const cases = {
-    missing: codexOf([]),
-    unread: null,
-    reset: codexOf([codexComment(null, { status: null, has_any_findings: null, has_unresolved_findings: null })]),
-    running: codexOf([codexComment(HEAD, { status: "running", has_any_findings: null, has_unresolved_findings: null })]),
-    queued: codexOf([codexComment(HEAD, { status: "queued", has_any_findings: null, has_unresolved_findings: null })]),
-    stale: codexOf([codexComment("b".repeat(40))]),
-    summaryPastFirstPage: codexOf([], HEAD, gate.COMMENT_PAGE + 1),
+    missing: [conventions()],
+    queued: [conventions(), coderabbit({ status: "QUEUED", conclusion: "", title: "Review queued" })],
+    inProgress: [conventions(), coderabbit({ status: "IN_PROGRESS", conclusion: "", title: "Review in progress" })],
+    pending: [conventions(), coderabbit({ status: "PENDING", conclusion: "" })],
   };
-  for (const [name, codex] of Object.entries(cases)) {
-    const verdict = evalGate({ contexts: green(), codex });
+  for (const [name, contexts] of Object.entries(cases)) {
+    const verdict = evalGate({ contexts });
     assert.equal(verdict.state, "pending", name);
-    assert.ok(verdict.reasons.some((reason) => reason.startsWith(gate.CODEX_UNFINISHED)), name);
-    assert.equal(evalGate({ contexts: green(), codex, labels: [gate.CODEX_WAIVED] }).state, "success", name);
+    assert.ok(verdict.reasons.some((reason) => reason.startsWith(gate.CODERABBIT_UNFINISHED)), name);
+    assert.equal(evalGate({ contexts, labels: [gate.AI_REVIEW_WAIVED] }).state, "success", name);
+    assert.equal(evalGate({ contexts, labels: [gate.CODEX_WAIVED] }).state, "success", name);
   }
-  assert.match(evalGate({ contexts: green(), codex: cases.stale }).reasons.join("\n"), /last review was of `bbbbbbbbb`/);
 });
 
-test("Codex findings left unresolved on the head, or a review that ended without completing, block until fixed or waived", () => {
-  const cases = {
-    unresolved: codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: true })]),
-    failed: codexOf([codexComment(HEAD, { status: "failed", has_any_findings: null, has_unresolved_findings: null })]),
-    cancelled: codexOf([codexComment(HEAD, { status: "cancelled", has_any_findings: null, has_unresolved_findings: null })]),
+test("CodeRabbit paused, config-skipped, cancelled, failed, rate-limited or with unresolved threads fails with an actionable message until fixed or waived", () => {
+  const badChecks = {
+    paused: coderabbit({ conclusion: "SKIPPED", title: "Review paused" }),
+    autoDisabled: coderabbit({ conclusion: "SKIPPED", title: "Review skipped: automatic reviews are disabled" }),
+    excludedLabel: coderabbit({ conclusion: "SKIPPED", title: "Review skipped: excluded by label configuration" }),
+    blankSkipped: coderabbit({ conclusion: "SKIPPED", title: "" }),
+    neutralPaused: coderabbit({ conclusion: "NEUTRAL", title: "Review paused" }),
+    neutralRateLimited: coderabbit({ conclusion: "NEUTRAL", title: "Review rate limited" }),
+    neutralHyphenRateLimited: coderabbit({ conclusion: "NEUTRAL", title: "Rate-limited" }),
+    neutralLimits: coderabbit({ conclusion: "NEUTRAL", title: "Review limits reached" }),
+    cancelled: coderabbit({ conclusion: "CANCELLED", title: "Review cancelled" }),
+    rateLimited: coderabbit({ conclusion: "FAILURE", title: "Review limit reached" }),
+    timedOut: coderabbit({ conclusion: "TIMED_OUT", title: "" }),
+    actionRequired: coderabbit({ conclusion: "ACTION_REQUIRED", title: "" }),
   };
-  for (const [name, codex] of Object.entries(cases)) {
-    assert.equal(evalGate({ contexts: green(), codex }).state, "failure", name);
-    assert.equal(evalGate({ contexts: green(), codex, labels: [gate.CODEX_WAIVED] }).state, "success", name);
+  for (const [name, check] of Object.entries(badChecks)) {
+    const verdict = evalGate({ contexts: [conventions(), check] });
+    assert.equal(verdict.state, "failure", name);
+    assert.match(verdict.reasons.join("\n"), /@coderabbitai review.*ai-review-waived.*codex-waived/, name);
+    assert.equal(evalGate({ contexts: [conventions(), check], labels: [gate.AI_REVIEW_WAIVED] }).state, "success", name);
+    assert.equal(evalGate({ contexts: [conventions(), check], labels: [gate.CODEX_WAIVED] }).state, "success", name);
   }
-  assert.match(evalGate({ contexts: green(), codex: cases.unresolved }).reasons.join("\n"), /Codex left unresolved findings/);
-  const resolved = codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: false })]);
-  assert.equal(evalGate({ contexts: green(), codex: resolved }).state, "success");
-  const undecided = codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: null })]);
-  assert.equal(evalGate({ contexts: green(), codex: undecided }).state, "pending");
+  assert.match(evalGate({ contexts: [conventions(), badChecks.paused] }).reasons.join("\n"), /`Review paused`/);
+  assert.match(evalGate({ contexts: [conventions(), badChecks.neutralRateLimited] }).reasons.join("\n"), /`Review rate limited`/);
+  assert.match(evalGate({ contexts: [conventions(), badChecks.rateLimited] }).reasons.join("\n"), /`Review limit reached`/);
 });
 
-test("only Codex's own bot comment counts, and its review of the head wins over an older summary", () => {
-  const impostors = [
-    codexComment(HEAD, {}, { __typename: "User", login: gate.CODEX_APP }),
-    codexComment(HEAD, {}, { __typename: "Bot", login: "coderabbitai" }),
-    codexComment(HEAD, {}, null),
-    { author: CODEX_BOT, body: "<!-- codex-review-state:v1 {not json} -->" },
-    { author: CODEX_BOT, body: "Codex Review Summary" },
+test("a newer CodeRabbit check run in the same suite supersedes an older paused or completed run", () => {
+  const paused = coderabbit({ id: 100, suiteId: 42, conclusion: "SKIPPED", title: "Review paused" });
+  const finished = coderabbit({ id: 200, suiteId: 42, conclusion: "SUCCESS", title: "Finished" });
+  const rerun = coderabbit({ id: 300, suiteId: 42, status: "IN_PROGRESS", conclusion: "", title: "Review in progress" });
+  assert.equal(evalGate({ contexts: [conventions(), paused, finished] }).state, "success");
+  assert.equal(evalGate({ contexts: [conventions(), finished, paused] }).state, "success");
+  assert.equal(evalGate({ contexts: [conventions(), finished, rerun] }).state, "pending");
+});
+
+test("unresolved CodeRabbit review threads block even when the CodeRabbit check succeeded, while resolved, non-CodeRabbit or impostor threads do not", () => {
+  const oneUnresolved = coderabbitOf([crThread({ isResolved: false })]);
+  const verdict = evalGate({ contexts: green(), coderabbit: oneUnresolved });
+  assert.equal(verdict.state, "failure");
+  assert.match(verdict.reasons.join("\n"), /CodeRabbit left 1 unresolved review thread: fix and resolve it, or add `ai-review-waived` \/ `codex-waived`/);
+  assert.equal(evalGate({ contexts: green(), coderabbit: oneUnresolved, labels: [gate.AI_REVIEW_WAIVED] }).state, "success");
+  assert.equal(evalGate({ contexts: green(), coderabbit: oneUnresolved, labels: [gate.CODEX_WAIVED] }).state, "success");
+
+  const twoUnresolved = coderabbitOf([crThread({ isResolved: false }), crThread({ isResolved: false })]);
+  assert.match(evalGate({ contexts: green(), coderabbit: twoUnresolved }).reasons.join("\n"), /CodeRabbit left 2 unresolved review threads: fix and resolve them/);
+
+  const nonBlocking = coderabbitOf([
+    crThread({ isResolved: true }),
+    crThread({ isResolved: false, author: { __typename: "User", login: "someone" } }),
+    crThread({ isResolved: false, author: { __typename: "User", login: gate.CODERABBIT_APP } }),
+    crThread({ isResolved: false, author: CODEX_BOT }),
+    crThread({ isResolved: false, author: null }),
+  ]);
+  assert.equal(evalGate({ contexts: green(), coderabbit: nonBlocking }).state, "success");
+
+  assert.equal(evalGate({ contexts: green(), coderabbit: null }).state, "pending");
+  assert.equal(evalGate({ contexts: green(), coderabbit: coderabbitOf([], gate.THREAD_PAGE + 1) }).state, "pending");
+  assert.equal(evalGate({ contexts: green(), coderabbit: coderabbitOf([null]) }).state, "pending");
+  assert.equal(evalGate({ contexts: green(), coderabbit: coderabbitOf([crThread({ isResolved: false, comments: null })]) }).state, "pending");
+  assert.equal(evalGate({ contexts: green(), coderabbit: coderabbitOf([crThread({ isResolved: false, comments: { nodes: [null] } })]) }).state, "pending");
+  assert.equal(evalGate({ contexts: green(), coderabbit: coderabbitOf([crThread({ isResolved: false }), null]) }).state, "failure");
+});
+
+test("a failed or stale Codex summary never blocks when CodeRabbit reviewed the head cleanly, and only a completed clean Codex review on this head stands in for CodeRabbit", () => {
+  const codexQuotaFailed = codexOf([codexComment(HEAD, { status: "failed", has_any_findings: true, has_unresolved_findings: true })]);
+  assert.equal(evalGate({ contexts: green(), codex: codexQuotaFailed }).state, "success");
+
+  const notClean = [
+    codexOf([]),
     null,
+    codexOf([codexComment(HEAD, { status: "running", has_any_findings: null, has_unresolved_findings: null })]),
+    codexOf([codexComment("b".repeat(40))]),
+    codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: true })]),
+    codexOf([codexComment(HEAD, { status: "failed", has_any_findings: null, has_unresolved_findings: null })]),
+    codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: null })]),
+    codexOf([codexComment(HEAD, {}, { __typename: "User", login: gate.CODEX_APP })]),
+    codexOf([codexComment(HEAD, {}, { __typename: "Bot", login: gate.CODERABBIT_APP })]),
   ];
-  for (const comment of impostors) assert.equal(evalGate({ contexts: green(), codex: codexOf([comment]) }).state, "pending", JSON.stringify(comment));
+  for (const codex of notClean) {
+    assert.equal(gate.codexPassedOnHead(codex), false, JSON.stringify(codex));
+    assert.equal(evalGate({ contexts: [conventions()], codex }).state, "pending", JSON.stringify(codex));
+  }
   const older = codexComment("b".repeat(40));
-  assert.equal(evalGate({ contexts: green(), codex: codexOf([codexComment(HEAD), older]) }).state, "success");
-  assert.equal(evalGate({ contexts: green(), codex: codexOf([older, codexComment(HEAD, { has_unresolved_findings: true })]) }).state, "failure");
+  assert.equal(evalGate({ contexts: [conventions()], codex: codexOf([codexComment(HEAD), older]) }).state, "success");
+  assert.equal(evalGate({ contexts: [conventions()], codex: codexOf([codexComment(HEAD, { has_any_findings: true, has_unresolved_findings: false })]) }).state, "success");
 });
 
-test("a waived Codex review never waives a failed check", () => {
-  assert.equal(evalGate({ contexts: [...green(), run("Mac", "build", { conclusion: "FAILURE" })], codex: codexOf([]), labels: [gate.CODEX_WAIVED] }).state, "failure");
+test("a waived AI review never waives a failed check", () => {
+  assert.equal(evalGate({ contexts: [conventions(), run("Mac", "build", { conclusion: "FAILURE" })], labels: [gate.AI_REVIEW_WAIVED] }).state, "failure");
+  assert.equal(evalGate({ contexts: [conventions(), run("Mac", "build", { conclusion: "FAILURE" })], labels: [gate.CODEX_WAIVED] }).state, "failure");
+  assert.ok(gate.LABEL_SPECS.some((spec) => spec.name === gate.AI_REVIEW_WAIVED));
   assert.ok(gate.LABEL_SPECS.some((spec) => spec.name === gate.CODEX_WAIVED));
   assert.ok(!gate.LABEL_SPECS.some((spec) => spec.name === "greptile-waived"));
 });
 
-test("a stale greptile-waived label is harmless: it neither blocks nor waives Codex", () => {
+test("a stale greptile-waived label is harmless: it neither blocks nor waives CodeRabbit", () => {
   assert.equal(evalGate({ contexts: green(), labels: ["greptile-waived"] }).state, "success");
-  assert.equal(evalGate({ contexts: green(), codex: codexOf([]), labels: ["greptile-waived"] }).state, "pending");
+  assert.equal(evalGate({ contexts: [conventions()], labels: ["greptile-waived"] }).state, "pending");
 });
 
 test("Land evaluates every repository shard in the same Checks suite", () => {
-  const shards = [1, 2, 3, 4].map((n) => run("Checks", `repository, vouch and stale tests (${n}/4)`, { suiteId: 1 }));
-  const contexts = [conventions(), greptile(), ...shards];
+  const shards = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => run("Checks", `repository, vouch and stale tests (${n}/10)`, { suiteId: 1 }));
+  const contexts = [conventions(), coderabbit(), greptile(), ...shards];
   assert.equal(evalGate({ contexts }).state, "success");
   for (const shard of shards) {
     shard.conclusion = "FAILURE";
@@ -150,9 +223,9 @@ test("a workflow whose jobs haven't all appeared yet keeps the gate waiting", ()
   assert.equal(evalGate({ contexts: green(), suitesComplete: false }).state, "pending");
 });
 
-test("Conventions counts only from a pull_request run", () => {
+test("CI counts only from a pull_request run", () => {
   assert.equal(evalGate({ contexts: [conventions({ event: "push" }), greptile()] }).state, "pending");
-  assert.equal(evalGate({ contexts: [run("Other", "x"), greptile(), { ...conventions(), workflow: "Conventions lookalike" }] }).state, "pending");
+  assert.equal(evalGate({ contexts: [run("Other", "x"), greptile(), { ...conventions(), workflow: "CI lookalike" }] }).state, "pending");
 });
 
 test("labels that couldn't all be read never read as green", () => {
@@ -163,32 +236,69 @@ test("a draft waits", () => {
   assert.equal(evalGate({ contexts: green(), isDraft: true }).state, "pending");
 });
 
+test("a run that started as a draft counts only while the PR is a draft", () => {
+  const draft = run("Linux", `identity${gate.DRAFT_RUN}`);
+  const skipped = run("Linux", "Linux Desktop verify (x64)", { suiteId: draft.suiteId, conclusion: "SKIPPED" });
+  const only = evalGate({ contexts: [...green(), draft, skipped] });
+  assert.equal(only.state, "pending");
+  assert.match(only.reasons.join("\n"), /Ran only as a draft: Linux/);
+  assert.doesNotMatch(evalGate({ contexts: [...green(), draft, skipped], isDraft: true }).reasons.join("\n"), /Ran only as a draft/);
+  const ready = run("Linux", "identity", { id: draft.id - 500 });
+  assert.equal(evalGate({ contexts: [...green(), draft, skipped, ready] }).state, "success");
+  const manual = run("Linux", "identity", { event: "workflow_dispatch" });
+  const suiteOf = (context) => ({ id: context.suiteId, status: "COMPLETED", conclusion: "SUCCESS", app: context.app, workflow: context.workflow, event: context.event, hasRun: true });
+  const besideManual = evalGate({ contexts: [...green(), draft, skipped, manual], suites: [suiteOf(draft), suiteOf(manual)] });
+  assert.equal(besideManual.state, "pending", "a manual run on the same commit isn't the ready pull request run");
+  assert.match(besideManual.reasons.join("\n"), /Ran only as a draft: Linux/);
+  const failed = run("Linux", "Linux Desktop verify (x64)", { id: draft.id - 499, suiteId: ready.suiteId, conclusion: "FAILURE" });
+  assert.equal(evalGate({ contexts: [...green(), draft, skipped, ready, failed] }).state, "failure");
+});
+
 test("a head whose workflows haven't started waits instead of passing on an empty list", () => {
   const verdict = evalGate({ contexts: [greptile()] });
   assert.equal(verdict.state, "pending");
-  assert.match(verdict.reasons.join("\n"), /Conventions hasn't started/);
+  assert.match(verdict.reasons.join("\n"), /CI hasn't started/);
 });
 
 test("a failed or cancelled check fails the gate, a skipped one doesn't", () => {
   for (const conclusion of ["FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]) {
-    const verdict = evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion })] });
+    const verdict = evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion })] });
     assert.equal(verdict.state, "failure", conclusion);
-    assert.match(verdict.reasons.join("\n"), /GPUI \/ GPUI crates/);
+    assert.match(verdict.reasons.join("\n"), /Desktop \/ Desktop crates/);
   }
-  assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "SKIPPED" })] }).state, "success");
-  assert.equal(evalGate({ contexts: [...green(), run("GPUI", "GPUI crates", { conclusion: "NEUTRAL" })] }).state, "success");
+  assert.equal(evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion: "SKIPPED" })] }).state, "success");
+  assert.equal(evalGate({ contexts: [...green(), run("Desktop", "Desktop crates", { conclusion: "NEUTRAL" })] }).state, "success");
+});
+
+test("platform builds that are out of scope may be skipped, but not when the scope or a build failed", () => {
+  const builds = [["Linux", "Linux Desktop (x64)", 70], ["Windows", "Windows Desktop (x64 build)", 60], ["Windows", "Windows Desktop (x64)", 60], ["Windows", "Windows Desktop (arm64 build)", 60], ["Windows", "Windows Desktop (arm64)", 60]];
+  const contexts = [
+    ...green(),
+    run("Linux", "identity", { suiteId: 70 }),
+    run("Windows", "identity", { suiteId: 60 }),
+    ...builds.map(([workflow, name, suiteId]) => run(workflow, name, { suiteId, conclusion: "SKIPPED" })),
+  ];
+  assert.equal(evalGate({ contexts }).state, "success");
+  for (const [workflow, name] of [["Linux", "identity"], ["Windows", "identity"], ["Windows", "Windows Desktop (x64 build)"]]) {
+    for (const conclusion of ["FAILURE", "CANCELLED"]) {
+      const broken = contexts.map((check) => (check.workflow === workflow && check.name === name ? { ...check, conclusion } : check));
+      const verdict = evalGate({ contexts: broken });
+      assert.equal(verdict.state, "failure", `${workflow} / ${name} ${conclusion}`);
+      assert.ok(verdict.reasons.join("\n").includes(name));
+    }
+  }
 });
 
 test("scoped desktop checks accept planned skips but every aggregate must pass", () => {
-  const aggregates = ["GPUI crates", "GPUI Linux shards", "GPUI Windows shards"];
-  const skipped = ["GPUI macOS bundle", "GPUI macOS (native)", "GPUI Windows (x64) shard 1", "GPUI lint (Windows)"];
+  const aggregates = ["Desktop crates", "Desktop Linux shards"];
+  const skipped = ["Desktop macOS bundle", "Desktop macOS (native)", "Desktop Windows (x64)", "Desktop lint (Windows)"];
   const contexts = [
     ...green(),
-    ...aggregates.map((name) => run("GPUI", name, { suiteId: 50 })),
-    ...skipped.map((name) => run("GPUI", name, { suiteId: 50, conclusion: "SKIPPED" })),
-    run("Linux", "Linux GPUI (x64)"),
-    run("Windows", "Windows GPUI (x64)", { suiteId: 60 }),
-    run("Windows", "Windows GPUI (arm64)", { suiteId: 60 }),
+    ...aggregates.map((name) => run("Desktop", name, { suiteId: 50 })),
+    ...skipped.map((name) => run("Desktop", name, { suiteId: 50, conclusion: "SKIPPED" })),
+    run("Linux", "Linux Desktop (x64)"),
+    run("Windows", "Windows Desktop (x64)", { suiteId: 60 }),
+    run("Windows", "Windows Desktop (arm64)", { suiteId: 60 }),
   ];
   assert.equal(evalGate({ contexts }).state, "success");
   for (const name of aggregates) {
@@ -206,8 +316,8 @@ test("a running check waits, and a failure outranks it", () => {
 });
 
 test("only the latest run of a check counts, so a re-run that passed clears an old failure", () => {
-  const failed = run("GPUI", "GPUI crates", { conclusion: "FAILURE", id: 10 });
-  const passed = run("GPUI", "GPUI crates", { conclusion: "SUCCESS", id: 11 });
+  const failed = run("Desktop", "Desktop crates", { conclusion: "FAILURE", id: 10 });
+  const passed = run("Desktop", "Desktop crates", { conclusion: "SUCCESS", id: 11 });
   assert.equal(evalGate({ contexts: [...green(), passed, failed] }).state, "success");
   assert.equal(evalGate({ contexts: [...green(), { ...failed, id: 12, suiteId: 12 }, passed] }).state, "failure");
 });
@@ -220,7 +330,7 @@ test("jobs sharing a name inside one run all count, so a matrix leg's failure is
 });
 
 test("checks with the same name in different workflows are kept apart", () => {
-  const verdict = evalGate({ contexts: [...green(), run("GPUI", "gate", { conclusion: "SUCCESS", id: 50 }), run("iOS", "gate", { conclusion: "FAILURE", id: 40 })] });
+  const verdict = evalGate({ contexts: [...green(), run("Desktop", "gate", { conclusion: "SUCCESS", id: 50 }), run("iOS", "gate", { conclusion: "FAILURE", id: 40 })] });
   assert.equal(verdict.state, "failure");
 });
 
@@ -269,13 +379,13 @@ test("GraphQL nodes normalize to contexts", () => {
   const check = gate.normalizeContext({
     __typename: "CheckRun",
     databaseId: 4,
-    name: "GPUI crates",
+    name: "Desktop crates",
     status: "COMPLETED",
     conclusion: "SUCCESS",
     title: null,
-    checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "GPUI" } } },
+    checkSuite: { app: { slug: "github-actions" }, workflowRun: { workflow: { name: "Desktop" } } },
   });
-  assert.deepEqual(check, { kind: "check", id: 4, suiteId: 0, app: "github-actions", workflow: "GPUI", event: "", runId: 0, name: "GPUI crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
+  assert.deepEqual(check, { kind: "check", id: 4, suiteId: 0, app: "github-actions", workflow: "Desktop", event: "", runId: 0, name: "Desktop crates", status: "COMPLETED", conclusion: "SUCCESS", title: "" });
   assert.deepEqual(gate.normalizeContext({ __typename: "StatusContext", context: "bug-fix-only", state: "SUCCESS" }), { kind: "status", name: "bug-fix-only", state: "SUCCESS" });
   assert.equal(gate.normalizeContext({ __typename: "Other" }), null);
   assert.equal(gate.normalizeContext(null), null);
@@ -285,69 +395,108 @@ function workflowName(text) {
   return /^name: (.+)$/m.exec(text)[1].trim();
 }
 
-test("the gate re-runs when any pull request workflow finishes", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  const listed = [.../workflow_run:\n[\s\S]*?workflows:\n((?:\s+- .+\n)+)/.exec(land)[1].matchAll(/- (.+)/g)].map(([, name]) => name.trim()).sort();
-  const expected = fs
+test("the Land workflow avoids per-check trigger storms and relies on PR events, schedule, and dispatch", () => {
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
+  const doc = YAML.parse(land);
+  assert.deepEqual(Object.keys(doc.on).sort(), ["issue_comment", "issues", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]);
+  assert.deepEqual(doc.on.workflow_run, { workflows: ["Engine CI"], types: ["completed"] });
+  assert.equal(doc.on.check_run, undefined);
+  assert.deepEqual(doc.on.issue_comment.types, ["created"]);
+  const workflows = fs
     .readdirSync(WORKFLOWS)
-    .filter((name) => name.endsWith(".yml") && name !== "land.yml" && name !== "stale.yml")
+    .filter((name) => name.endsWith(".yml") && name !== "pr-gate.yml" && name !== "pr-gate.yml")
     .map((name) => fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))
     .filter((text) => /^ {2}(pull_request|pull_request_target):/m.test(text))
-    .map(workflowName)
-    .sort();
-  assert.deepEqual(listed, expected);
-  assert.ok(!listed.includes("Stale pull requests"));
-  assert.ok(expected.includes(gate.ANCHOR_WORKFLOW));
+    .map(workflowName);
+  assert.ok(workflows.includes(gate.ANCHOR_WORKFLOW));
 });
 
 test("the anchor workflow runs on every pull request, with no path filter", () => {
-  const text = fs.readFileSync(path.join(WORKFLOWS, "conventions.yml"), "utf8");
+  const text = fs.readFileSync(path.join(WORKFLOWS, "ci.yml"), "utf8");
   assert.equal(workflowName(text), gate.ANCHOR_WORKFLOW);
   assert.match(text, /^ {2}pull_request:\s*$/m);
   const block = /^ {2}pull_request:\n((?: {4}.+\n)*)/m.exec(text);
-  assert.ok(!block || !/paths/.test(block[1]), "Conventions must run on every pull request");
+  assert.ok(!block || !/paths/.test(block[1]), "CI must run on every pull request");
+});
+
+test("a merge check left on an open PR never holds the gate, whether it is missing, skipped, running, failed or never started", () => {
+  const leftovers = [
+    [],
+    [mergeCheck({ conclusion: "SKIPPED" })],
+    [mergeCheck({ conclusion: "FAILURE" })],
+    [mergeCheck({ conclusion: "CANCELLED" })],
+    [mergeCheck({ status: "IN_PROGRESS", conclusion: "" })],
+    [run("Merge check", "gate", { conclusion: "FAILURE" })],
+  ];
+  for (const checks of leftovers) assert.deepEqual(evalGate({ contexts: [...green(), ...checks] }), { state: "success", reasons: [] }, JSON.stringify(checks));
+  const suite = (workflow, extra) => ({ id: 70, runId: 7, app: "github-actions", workflow, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "", ...extra });
+  for (const extra of [{ conclusion: "STARTUP_FAILURE" }, { conclusion: "FAILURE" }, { status: "QUEUED" }]) {
+    assert.equal(evalGate({ contexts: green(), suites: [suite("Merge check", extra)] }).state, "success", JSON.stringify(extra));
+    assert.notEqual(evalGate({ contexts: green(), suites: [suite("Mac", extra)] }).state, "success", JSON.stringify(extra));
+  }
+  assert.equal(evalGate({ contexts: [...green(), { ...mergeCheck({ conclusion: "FAILURE" }), app: "someone-else" }] }).state, "failure");
+});
+
+test("the merge check gives a pull request's code no secret, no write access and no cache others read", () => {
+  const text = fs.readFileSync(path.join(WORKFLOWS, "maintenance.yml"), "utf8");
+  const doc = YAML.parse(text);
+  assert.match(doc.jobs.merged.if, /github.event_name == 'workflow_dispatch' && inputs.task == 'merge'/);
+  assert.deepEqual(doc.permissions, { contents: "read" });
+  assert.doesNotMatch(JSON.stringify(doc.jobs.merged), /\bsecrets\b|github\.token|GITHUB_TOKEN/);
+  for (const job of [doc.jobs.merged]) {
+    assert.equal(job["runs-on"], "ubuntu-24.04");
+    for (const access of Object.values(job.permissions || {})) assert.equal(access, "read");
+    for (const { uses = "", with: inputs = {} } of job.steps) {
+      if (uses.startsWith("actions/checkout@")) assert.equal(inputs["persist-credentials"], false);
+      assert.doesNotMatch(uses, /^actions\/cache(\/save)?@/);
+    }
+  }
 });
 
 test("the Land workflow never checks out or runs pull request code", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.match(land, /ref: \$\{\{ github\.event\.repository\.default_branch \}\}/);
   assert.match(land, /persist-credentials: false/);
-  assert.doesNotMatch(land, /head\.ref|head_branch|github\.head_ref|pull_request\.head\.sha \}\}\n\s+persist/);
+  for (const job of Object.values(YAML.parse(land).jobs)) for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) assert.equal(step.with.ref, DEFAULT_BRANCH_REF);
   assert.match(land, /^permissions: \{\}$/m);
   const evaluateJob = /^ {2}evaluate:\n([\s\S]*?)\n {2}sweep:/m.exec(land)[1];
-  const sweepJob = /^ {2}sweep:\n([\s\S]*)$/m.exec(land)[1];
-  assert.doesNotMatch(evaluateJob, /contents: write|actions: write|pull-requests: write|issues: write/);
-  assert.match(evaluateJob, /checks: write/);
-  assert.match(sweepJob, /if: \$\{\{ github\.event_name == 'schedule' \|\| \(github\.event_name == 'workflow_dispatch' && inputs\.sha == ''\) \}\}/);
-  assert.doesNotMatch(sweepJob, /checks: write|contents: write/);
+  const sweepJob = /^ {2}sweep:\n([\s\S]*?)\n {2}labels:/m.exec(land)[1];
+  const labelsJob = /^ {2}labels:\n([\s\S]*?)\n {2}nudge:/m.exec(land)[1];
+  for (const job of [evaluateJob, sweepJob]) {
+    assert.doesNotMatch(job, /contents: write|actions: write|pull-requests: write|issues: write/);
+    assert.match(job, /checks: write/);
+  }
+  assert.match(labelsJob, /inputs.task == 'land'.*inputs.sha == ''/);
+  assert.doesNotMatch(labelsJob, /checks: write|contents: write/);
   assert.equal(workflowName(land), gate.GATE_WORKFLOW);
 });
 
-test("the gate runs on workflow reruns and completions, and on non-advisory external check restarts and completions", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+test("the gate filters label events to gate labels while polling checks and Codex inside serve()", () => {
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   const doc = YAML.parse(land);
-  assert.match(land, /workflow_run:\n {4}types: \[in_progress, completed\]/);
-  assert.match(land, /check_run:\n {4}types: \[rerequested, completed\]/);
+  assert.deepEqual(doc.on.pull_request_target, { types: ["opened", "edited", "reopened", "synchronize", "ready_for_review", "converted_to_draft", "labeled", "unlabeled", "closed"] });
+  assert.deepEqual(doc.on.workflow_run, { workflows: ["Engine CI"], types: ["completed"] });
+  assert.equal(doc.on.check_run, undefined);
+  assert.deepEqual(doc.on.issue_comment.types, ["created"]);
   const condition = doc.jobs.evaluate.if;
-  assert.match(condition, /\(github\.event\.action != 'in_progress' \|\| github\.event\.workflow_run\.run_attempt > 1\)/);
-  assert.match(condition, /!contains\(fromJSON\('\["github-actions","coderabbitai","greptile-apps","blacksmith-sh"\]'\), github\.event\.check_run\.app\.slug\)/);
-});
-
-test("Codex creating or editing its review summary re-runs the gate, and no one else's PR comment does", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  const doc = YAML.parse(land);
-  assert.deepEqual(doc.on.issue_comment, { types: ["created", "edited"] });
-  const condition = doc.jobs.evaluate.if;
-  assert.match(condition, /\(github\.event_name != 'issue_comment' \|\|\s+\(github\.event\.issue\.pull_request && github\.event\.comment\.user\.login == 'chatgpt-codex-connector\[bot\]'\)\)/);
+  assert.match(condition, /^github\.event_name == 'pull_request_target' &&/);
+  assert.match(doc.jobs.sweep.if, /inputs.task == 'land'.*github.event.schedule/);
+  assert.match(condition, /github\.event\.action != 'labeled' && github\.event\.action != 'unlabeled'/);
   assert.ok(`${gate.CODEX_APP}[bot]` === "chatgpt-codex-connector[bot]");
-  assert.match(doc.jobs.evaluate.concurrency.group, /format\('pr-\{0\}', github\.event\.issue\.number\)/);
-  assert.doesNotMatch(String(doc.jobs.sweep.if), /issue_comment/);
+  assert.doesNotMatch(String(doc.jobs.labels.if), /issue_comment/);
   assert.equal(doc.jobs.nudge.if, "github.event_name == 'pull_request_target' && contains(fromJSON('[\"opened\",\"synchronize\",\"reopened\",\"ready_for_review\"]'), github.event.action)");
 });
 
 test("the labels the gate reads are the ones that re-run it", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  for (const name of [gate.HOLD, gate.CODEX_WAIVED, gate.UI_APPROVED, "vouch:trusted", "vouch:unvouched", "vouch:denounced"]) assert.ok(land.includes(`"${name}"`), name);
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
+  for (const name of [gate.HOLD, gate.AI_REVIEW_WAIVED, gate.CODEX_WAIVED, gate.UI_APPROVED, "vouch:trusted", "vouch:unvouched", "vouch:denounced"]) assert.ok(land.includes(`"${name}"`), name);
+});
+
+test(".coderabbit.yaml enables automatic reviews for non-draft vouched or run-ci PRs", () => {
+  const config = YAML.parse(fs.readFileSync(path.resolve(__dirname, "..", "..", ".coderabbit.yaml"), "utf8"));
+  assert.equal(config.reviews?.auto_review?.enabled, true);
+  assert.equal(config.reviews?.auto_review?.drafts, false);
+  assert.deepEqual(config.reviews?.auto_review?.labels, ["vouch:trusted", "run-ci"]);
 });
 
 
@@ -362,13 +511,14 @@ test("events map to the head and the pull requests they name", () => {
 });
 
 const sha = (n) => String(n).repeat(40).slice(0, 40);
-const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "conventions", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 300, event: "pull_request", workflow: { name: "Conventions" } } } };
+const conventionsNode = { __typename: "CheckRun", databaseId: 3, name: "checks", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 30, app: { slug: "github-actions" }, workflowRun: { databaseId: 300, event: "pull_request", workflow: { name: "CI" } } } };
+const coderabbitNode = { __typename: "CheckRun", databaseId: 5, name: "CodeRabbit", status: "COMPLETED", conclusion: "SUCCESS", title: "Finished", checkSuite: { databaseId: 25, app: { slug: "coderabbitai" }, workflowRun: null } };
 const greptileNode = { __typename: "CheckRun", databaseId: 2, name: "Greptile Review", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 20, app: { slug: "greptile-apps" }, workflowRun: null } };
 const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue", status: "COMPLETED", conclusion: "SUCCESS", checkSuite: { databaseId: 31, app: { slug: "github-actions" }, workflowRun: { databaseId: 301, event: "pull_request_target", workflow: { name: "Linked issue" } } } };
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), baseOid = sha(9), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", bodyHTML = `<p>${body}</p>`, closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], fileTotal, moreFiles = false, fileCursor = "f1", codex = {}, comments } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), baseOid = sha(9), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, coderabbitNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", bodyHTML = `<p>${body}</p>`, closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/state/src/lib.rs"], fileTotal, moreFiles = false, fileCursor = "f1", codex = null, comments, reviewThreads = { totalCount: 0, nodes: [] } } = {}) {
   const allLabels = [...defaultLabels, ...labels];
   return {
     number,
@@ -387,15 +537,21 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
     labels: { totalCount: allLabels.length, nodes: allLabels.map((name) => ({ name })) },
     comments: comments || { totalCount: codex ? 1 : 0, nodes: codex ? [codexComment(head, codex)] : [] },
+    reviewThreads,
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
   };
 }
 
-function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null, filePages = {}, prFiles = {}, prFilesError = null, revisions = {} } = {}) {
+function fakeGithub({ pulls = {}, search = {}, queue = [], sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null, filePages = {}, threadPages = {}, threadError = null, prFiles = {}, prFilesError = null, revisions = {}, budget = () => ({ remaining: 5000, resetAt: "2026-12-22T02:00:00Z" }) } = {}) {
   const calls = [];
   const sweepQueue = [...sweepPages];
   const listQueue = [...listPages];
   const knownSweep = new Map();
+  const rows = new Map();
+  const listed = (nodes) => {
+    for (const node of nodes) if (node && node.commits) rows.set(node.number, node);
+    return nodes;
+  };
   for (const page of sweepPages || []) {
     for (const item of (page && page.nodes) || []) if (item && item.number) knownSweep.set(item.number, item);
   }
@@ -418,7 +574,8 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
       },
     },
   };
-  return {
+  const answer = (query, variables) => fake.answer(query, variables);
+  const fake = {
     calls,
     paginate: async (method, params, mapFn) => {
       const results = [];
@@ -437,7 +594,8 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
       }
       return results;
     },
-    graphql: async (query, variables) => {
+    graphql: async (query, variables) => ({ rateLimit: budget(), ...(await answer(query, variables)) }),
+    answer: async (query, variables) => {
       calls.push({ kind: "graphql", query, variables });
       if (query.includes("issueOrPullRequest")) {
         if (issueError) throw issueError;
@@ -454,6 +612,16 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
       if (query.includes("associatedPullRequests")) {
         return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
       }
+      if (query.includes("headRefOid reviewThreads(first:")) {
+        if (threadError) throw threadError;
+        const [head, nodes, more, pageInfo, totalCount] = (threadPages[variables.number] || {})[variables.after] || [null, null, false];
+        if (!nodes) throw new Error(`no thread page after ${variables.after}`);
+        const reviewThreads = { nodes };
+        if (totalCount !== undefined) reviewThreads.totalCount = totalCount;
+        if (pageInfo === undefined) reviewThreads.pageInfo = { hasNextPage: more, endCursor: more ? `${variables.after}+` : null };
+        else if (pageInfo !== null) reviewThreads.pageInfo = pageInfo;
+        return { repository: { pullRequest: { headRefOid: head, reviewThreads } } };
+      }
       if (query.includes("headRefOid baseRefOid files(")) {
         const [head, paths, more, pageInfo, baseOid = sha(9), totalCount] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
         if (!paths) throw new Error(`no file page after ${variables.after}`);
@@ -469,33 +637,42 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
         const known = value !== undefined ? value : pulls[variables.number] || knownSweep.get(variables.number) || null;
         return { repository: { pullRequest: known ? { headRefOid: known.headRefOid, baseRefOid: known.baseRefOid } : null } };
       }
+      if (/p\d+: pullRequest\(number: \d+\)/.test(query)) {
+        if (pullError) throw pullError;
+        const numbers = [...query.matchAll(/p(\d+): pullRequest\(/g)].map(([, number]) => Number(number));
+        return { repository: Object.fromEntries(numbers.map((number) => [`p${number}`, rows.get(number) || pulls[number] || null])) };
+      }
       if (query.includes("pullRequest(number")) {
         if (pullError) throw pullError;
         if (variables.after && pages[variables.number]) return { repository: { pullRequest: pages[variables.number] } };
         return { repository: { pullRequest: pulls[variables.number] || null } };
       }
-      if (query.includes("autoMergeRequest { enabledAt } }")) {
-        const nodes = listQueue.shift() || [];
-        return { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } };
+      if (query.includes('labels: ["land"]')) {
+        return { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: listed(typeof queue === "function" ? queue() : queue) } } };
       }
-      const page = sweepQueue.shift();
-      if (!page) throw new Error("unexpected sweep query");
-      return { repository: { pullRequests: { pageInfo: { hasNextPage: page.more || false, endCursor: "p" }, nodes: page.nodes } } };
+      if (query.includes("autoMergeRequest { enabledAt } }")) {
+        const page = sweepQueue.shift() || { nodes: [] };
+        const nodes = listed([...page.nodes, ...(page.more ? [] : listQueue.shift() || [])]);
+        return { repository: { pullRequests: { pageInfo: { hasNextPage: page.more || false, endCursor: "p" }, nodes } } };
+      }
+      throw new Error("unexpected query");
     },
+    hook: { after: () => {} },
     rest,
   };
+  return fake;
 }
 
 const REPO = { owner: "o", repo: "r" };
 const writes = (github) => github.calls.filter((call) => call.kind === "create" || call.kind === "update");
 
-test("Codex editing its summary on a PR gates that PR's current head, and a comment on an issue gates nothing", async () => {
+test("a comment on a PR gates that PR's current head, and a comment on an issue gates nothing", async () => {
   const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) } });
   await gate.run({ github, context: { repo: REPO, eventName: "issue_comment", payload: { issue: { number: 5, pull_request: { url: "u" } }, comment: { user: { login: "chatgpt-codex-connector[bot]" } } } }, core: null });
   const [create] = writes(github);
   assert.equal(create.params.head_sha, sha(5));
   assert.equal(create.params.conclusion, "success");
-  const blocked = fakeGithub({ pulls: { 6: graphNode({ number: 6, codex: { has_any_findings: true, has_unresolved_findings: true } }) } });
+  const blocked = fakeGithub({ pulls: { 6: graphNode({ number: 6, reviewThreads: { totalCount: 1, nodes: [crThread({ isResolved: false })] } }) } });
   await gate.run({ github: blocked, context: { repo: REPO, eventName: "issue_comment", payload: { issue: { number: 6, pull_request: { url: "u" } } } }, core: null });
   assert.equal(writes(blocked)[0].params.conclusion, "failure");
   const issue = fakeGithub();
@@ -503,12 +680,12 @@ test("Codex editing its summary on a PR gates that PR's current head, and a comm
   assert.deepEqual(issue.calls, []);
 });
 
-test("a PR whose Codex summary reviewed an older head waits for Codex on the new one", async () => {
-  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, comments: { totalCount: 1, nodes: [codexComment(sha(4))] } }) } });
+test("a PR with no CodeRabbit check and only an older Codex summary waits for CodeRabbit on the new head", async () => {
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode], comments: { totalCount: 1, nodes: [codexComment(sha(4))] } }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   const [create] = writes(github);
   assert.equal(create.params.status, "in_progress");
-  assert.match(create.params.output.title, /^Waiting: Codex hasn't finished reviewing this head/);
+  assert.match(create.params.output.title, /^Waiting: CodeRabbit hasn't finished reviewing this head/);
 });
 
 test("a pull request event writes the gate on its head", async () => {
@@ -545,7 +722,7 @@ test("a pending verdict updates the open gate run instead of adding one", async 
 });
 
 test("an unchanged verdict writes nothing, which keeps the token's budget", async () => {
-  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } });
+  const github = fakeGithub({ pulls: { 1: graphNode({ contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) } });
   await gate.gateHead(github, REPO, sha(1), [1], null);
   assert.deepEqual(writes(github), []);
 });
@@ -577,13 +754,13 @@ test("a fork's run, which lists no pull requests, is found by its head", async (
   assert.deepEqual(await gate.openPullsAtHead(github, REPO, "not-a-sha"), []);
 });
 
-test("the sweep writes nothing itself: it hands each changed head to a run serialized with that head's events", async () => {
+test("the sweep hands on only the heads whose verdict changed", async () => {
   const github = fakeGithub({
-    sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
+    sweepPages: [{ nodes: [graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }), graphNode({ number: 2, labels: ["hold"] }), graphNode({ number: 3, hasNextPage: true })] }],
   });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
-  assert.deepEqual(dispatched, [sha(2), sha(3)]);
+  const changed = [];
+  await gate.sweep(github, REPO, null, { write: async (head) => { changed.push(head); } });
+  assert.deepEqual(changed, [sha(2), sha(3)]);
   assert.deepEqual(writes(github), []);
 });
 
@@ -600,21 +777,228 @@ test("the sweep only updates a stale ui-approved description and creates the lab
       return { data: { description } };
     };
     github.rest.issues.updateLabel = async (params) => updates.push(params);
-    await gate.run({ github, context });
+    await gate.labels({ github, context });
     assert.deepEqual(updates, description === "Outdated" ? [{ ...REPO, name: spec.name, description: spec.description }] : []);
     assert.deepEqual(github.calls.filter((call) => call.kind === "label"), description === undefined ? [{ kind: "label", params: { ...REPO, ...spec } }] : []);
   }
 });
 
-test("a scheduled run dispatches land.yml on the default branch with the head, and a dispatched run gates only that head", async () => {
+test("a scheduled run writes changed verdicts itself, and a dispatched run gates the head it names", async () => {
   const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 2, labels: ["hold"] })] }], pulls: { 2: graphNode({ number: 2, labels: ["hold"] }) }, search: { [sha(2)]: [2] } });
-  const dispatches = [];
-  github.rest.actions = { createWorkflowDispatch: async (params) => dispatches.push(params) };
-  await gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: { repository: { default_branch: "main" } } }, core: null });
-  assert.deepEqual(dispatches, [{ owner: "o", repo: "r", workflow_id: "land.yml", ref: "main", inputs: { sha: sha(2), numbers: "2" } }]);
+  await gate.sweep(github, REPO, null, { write: (head, numbers) => gate.gateHead(github, REPO, head, numbers, null) });
+  assert.deepEqual(writes(github).map(({ params }) => [params.head_sha, params.conclusion]), [[sha(2), "failure"]]);
+  await assert.rejects(gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: {} }, core: null }), /serve it/);
   await gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: sha(2) });
   assert.equal(writes(github)[0].params.head_sha, sha(2));
   await assert.rejects(gate.run({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: "main; echo" }), /isn't a commit id/);
+});
+
+const serveClock = () => {
+  let at = Date.parse("2026-12-22T01:00:00Z");
+  const start = at;
+  return { now: () => at, sleep: async (ms) => { at += ms; }, minutes: () => (at - start) / 60_000 };
+};
+const written = (github) => writes(github).map(({ params }) => `${(params.head_sha || "").slice(0, 1)}:${params.conclusion || params.status}`);
+const greenGate = () => gateNode("COMPLETED", "SUCCESS", "Ready to land");
+const runningNode = { ...failedNode, status: "IN_PROGRESS", conclusion: null };
+const waitingGate = () => gateNode("IN_PROGRESS", null, "Waiting: Running: Mac / late");
+const finishedElsewhere = { repo: REPO, eventName: "workflow_run", payload: { workflow_run: { head_sha: sha(8), pull_requests: [] } } };
+
+test("each PR's events are judged on their own while one sweep reads all the PRs an event could have changed", async () => {
+  const doc = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
+  assert.deepEqual(doc.jobs.evaluate.concurrency, { group: "land-gate-pr-${{ github.event.pull_request.number }}", "cancel-in-progress": true });
+  assert.deepEqual(doc.jobs.sweep.concurrency, { group: "land-gate-sweep", "cancel-in-progress": false });
+  const release = fs.readFileSync(path.join(WORKFLOWS, "release.yml"), "utf8");
+  assert.deepEqual(YAML.parse(release).jobs.publish.needs, ["generalized-tests", "macos", "linux", "windows", "perf-gate"]);
+  assert.deepEqual(Object.entries(doc.jobs).filter(([, job]) => job.permissions.checks === "write").map(([name]) => name), ["evaluate", "sweep"]);
+  assert.ok(doc.jobs.sweep["timeout-minutes"] * 60_000 > gate.PASS_LIMIT_MS);
+  const clock = serveClock();
+  const updatedAt = new Date(clock.now() - 15 * 60_000).toISOString();
+  const ready = graphNode({ number: 1 });
+  const unlabelled = graphNode({ number: 2, defaultLabels: ["vouch:trusted"], updatedAt, contexts: [conventionsNode, greenGate()] });
+  const github = fakeGithub({ queue: [ready], sweepPages: [{ nodes: [unlabelled] }, { nodes: [] }, { nodes: [] }], pulls: { 1: ready, 2: unlabelled } });
+  github.rest.checks.create = async (params) => {
+    github.calls.push({ kind: "create", params });
+    if (params.head_sha === sha(1)) ready.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(greenGate());
+  };
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.deepEqual(written(github), ["1:success", "2:failure"]);
+});
+
+test("a green written from a read that a hold overtook is replaced, even when the hold's own verdict isn't listed yet", async () => {
+  const before = graphNode({ number: 5 });
+  const after = graphNode({ number: 5, labels: ["hold"], contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "FAILURE", "Blocked: On hold: remove the `hold` label to land")] });
+  const pulls = { 5: before };
+  const github = fakeGithub({ pulls });
+  github.rest.checks.create = async (params) => {
+    github.calls.push({ kind: "create", params });
+    pulls[5] = after;
+  };
+  const plan = await gate.gateHead(github, REPO, sha(5), [5], null);
+  assert.deepEqual(written(github), ["5:success", "5:failure"]);
+  assert.equal(plan.conclusion, "failure");
+});
+
+test("a waiting PR is read again every minute until its checks finish, without another run", async () => {
+  const clock = serveClock();
+  const pull = graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()] });
+  const github = fakeGithub({ queue: () => {
+    if (clock.minutes() >= 7) pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [conventionsNode, coderabbitNode, { ...failedNode, conclusion: "SUCCESS" }, writes(github).length ? greenGate() : waitingGate()];
+    return [pull];
+  }, sweepPages: Array.from({ length: 20 }, () => ({ nodes: [] })), pulls: { 1: pull } });
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.deepEqual(writes(github).map(({ kind, params }) => [kind, params.conclusion]), [["update", "success"]]);
+  assert.equal(clock.minutes(), 8);
+});
+
+test("serve() turns a PR green within two minutes after its last check and Codex review finish, with no workflow_run or issue_comment trigger", async () => {
+  const clock = serveClock();
+  const pull = graphNode({
+    number: 11,
+    head: sha(11),
+    codex: { status: "running", has_any_findings: null, has_unresolved_findings: null },
+    contexts: [conventionsNode, runningNode],
+  });
+  let gateWritten = null;
+  let greenAtMinute = null;
+  const syncContexts = () => {
+    const check = clock.minutes() >= 4 ? { ...failedNode, conclusion: "SUCCESS" } : runningNode;
+    pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = gateWritten ? [conventionsNode, check, gateWritten] : [conventionsNode, check];
+    if (clock.minutes() >= 6) {
+      pull.comments = { totalCount: 1, nodes: [codexComment(sha(11), { status: "completed", has_any_findings: false, has_unresolved_findings: false })] };
+    }
+  };
+  const github = fakeGithub({
+    queue: () => {
+      syncContexts();
+      return [pull];
+    },
+    sweepPages: Array.from({ length: 20 }, () => ({ nodes: [] })),
+    pulls: { 11: pull },
+  });
+  const recordGate = (kind) => async (params) => {
+    github.calls.push({ kind, params });
+    gateWritten = gateNode(params.status === "completed" ? "COMPLETED" : "IN_PROGRESS", params.conclusion ? params.conclusion.toUpperCase() : null, params.output.title, 77);
+    if (params.conclusion === "success") greenAtMinute = clock.minutes();
+  };
+  github.rest.checks.create = recordGate("create");
+  github.rest.checks.update = recordGate("update");
+  const prContext = { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 11, head: { sha: sha(11) }, updated_at: new Date(clock.now()).toISOString() } } };
+  await gate.serve({ github, context: prContext, core: null, ...clock });
+  assert.equal(greenAtMinute, 6);
+  assert.ok(greenAtMinute - 6 <= 2);
+  assert.equal(writes(github).at(-1).params.conclusion, "success");
+});
+
+test("a shepherd wake dispatch gates both fork PRs (missing from associatedPullRequests) and reruns of failed jobs", async () => {
+  const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  const forkHead = sha(42);
+  const forkPull = graphNode({ number: 42, head: forkHead, contexts: [conventionsNode, coderabbitNode, waitingGate()] });
+  const forkGithub = fakeGithub({ pulls: { 42: forkPull }, search: { [forkHead]: [] }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  await gate.serve({ github: forkGithub, context: dispatch, core: null, sha: forkHead, numbers: "42", ...serveClock() });
+  assert.deepEqual(writes(forkGithub).map(({ kind, params }) => [kind, params.conclusion]), [["update", "success"]]);
+
+  const rerunHead = sha(43);
+  const passedRerun = { ...failedNode, databaseId: 90, checkSuite: { ...failedNode.checkSuite, databaseId: 91 }, conclusion: "SUCCESS" };
+  const rerunPull = graphNode({ number: 43, head: rerunHead, contexts: [conventionsNode, coderabbitNode, failedNode, passedRerun, gateNode("COMPLETED", "FAILURE", "Blocked: Failed: Mac / late")] });
+  const rerunGithub = fakeGithub({ pulls: { 43: rerunPull }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  await gate.serve({ github: rerunGithub, context: dispatch, core: null, sha: rerunHead, numbers: "43", ...serveClock() });
+  assert.deepEqual(writes(rerunGithub).map(({ kind, params }) => [kind, params.conclusion]), [["create", "success"]]);
+});
+
+test("a hold added between passes turns a green head red, and a stale read never turns it green again", async () => {
+  const clock = serveClock();
+  const before = graphNode({ number: 1 });
+  const held = graphNode({ number: 1, labels: ["hold"] });
+  const github = fakeGithub({ queue: [before], sweepPages: [{ nodes: [] }, { nodes: [] }, { nodes: [] }], pulls: { 1: held } });
+  await gate.sweep(github, REPO, null, { autoMerge: false, now: clock.now(), write: (head, numbers) => gate.gateHead(github, REPO, head, numbers, null) });
+  assert.deepEqual(written(github), ["1:failure"]);
+});
+
+test("a request that hangs ends the whole run, so a late answer can't write after the next run has started", async () => {
+  const armed = [];
+  const clock = { ...serveClock(), watchdog: (ms) => { const timer = { ms, on: true }; armed.push(timer); return () => { timer.on = false; }; } };
+  await gate.serve({ github: fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }] }), context: finishedElsewhere, core: null, ...clock });
+  assert.equal(armed.length, 3);
+  assert.deepEqual(armed.filter(({ ms, on }) => on || ms !== gate.SILENCE_LIMIT_MS), []);
+  const script = `const gate = require(${JSON.stringify(path.join(__dirname, "gate.cjs"))});
+    const keepAlive = setInterval(() => {}, 1000);
+    const { setTimeout: real } = globalThis;
+    globalThis.setTimeout = (run, ms) => real(run, ms / 1_000);
+    gate.serve({ github: { hook: { after: () => {} }, graphql: () => new Promise(() => {}) }, context: { repo: { owner: "o", repo: "r" }, eventName: "schedule", payload: {} }, core: null });`;
+  const hung = require("node:child_process").spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 20_000 });
+  assert.equal(hung.status, 1);
+  assert.match(hung.stdout, /::error::GitHub answered nothing for 2 minutes/);
+});
+
+test("two PRs on one settled head count as nothing changed, still wait when it waits, and a bad dispatch input fails", async () => {
+  for (const [contexts, waits] of [[[conventionsNode, coderabbitNode, greenGate()], false], [[conventionsNode, coderabbitNode, runningNode, waitingGate()], true]]) {
+    const pair = [5, 6].map((number) => graphNode({ number, head: sha(7), contexts }));
+    const title = waits ? "Waiting: #5: Running: Mac / late (+1 more)" : "Ready to land";
+    for (const pull of pair) pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = contexts.map((node) => (node.name === gate.GATE ? { ...node, title } : node));
+    const github = fakeGithub({ queue: pair, sweepPages: [{ nodes: [] }], pulls: { 5: pair[0], 6: pair[1] }, search: { [sha(7)]: [5, 6] } });
+    const result = await gate.sweep(github, REPO, null, { autoMerge: false, write: (head, numbers) => gate.gateHead(github, REPO, head, numbers, null) });
+    assert.deepEqual([result, writes(github)], [{ changed: [], waiting: waits }, []]);
+  }
+  const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  const unread = fakeGithub({ sweepPages: [{ nodes: [] }, { nodes: [] }], pullError: new Error("Server Error") });
+  await assert.rejects(gate.serve({ github: unread, context: dispatch, core: null, sha: sha(4), numbers: "4", ...serveClock() }), /Server Error/);
+  assert.deepEqual(written(unread), ["4:in_progress"]);
+  await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: "main; echo", ...serveClock() }), /isn't a commit id/);
+  await assert.rejects(gate.serve({ github: fakeGithub(), context: dispatch, core: null, sha: sha(1), numbers: "x", ...serveClock() }), /isn't a list of PR numbers/);
+});
+
+test("every answer from GitHub, REST or GraphQL, restarts the watchdog, and none does between passes", async () => {
+  let answered;
+  let running = 0;
+  const armed = [];
+  const watchdog = () => { running += 1; armed.push(running); return () => { running -= 1; }; };
+  const github = fakeGithub({ queue: () => { answered(); answered(); return []; }, sweepPages: [{ nodes: [] }, { nodes: [] }] });
+  github.hook = { after: (name, run) => { assert.equal(name, "request"); answered = run; } };
+  const clock = serveClock();
+  const sleep = async (ms) => { assert.equal(running, 0); answered(); assert.equal(running, 0); await clock.sleep(ms); };
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock, sleep, watchdog });
+  assert.deepEqual([running, armed.length, Math.max(...armed)], [0, 7, 1]);
+});
+
+test("a run that waited hours for a runner still reads a PR that lost its land label while it waited", async () => {
+  const hours = 60 * 60_000;
+  for (const [name, payload] of [["workflow_run", (at) => ({ workflow_run: { ...finishedElsewhere.payload.workflow_run, updated_at: at } })], ["check_run", (at) => ({ check_run: { head_sha: sha(8), completed_at: at } })], ["issue_comment", (at) => ({ issue: { number: 9 }, comment: { updated_at: at } })], ["pull_request_target", (at) => ({ pull_request: { number: 8, head: { sha: sha(8) }, updated_at: at } })]]) {
+    const clock = serveClock();
+    const unlabelled = graphNode({ number: 2, defaultLabels: ["vouch:trusted"], updatedAt: new Date(clock.now() - 3 * hours - 5 * 60_000).toISOString(), contexts: [conventionsNode, greenGate()] });
+    const github = fakeGithub({ sweepPages: [{ nodes: [unlabelled] }, { nodes: [] }, { nodes: [] }], pulls: { 2: unlabelled, 8: graphNode({ number: 8, state: "CLOSED" }) } });
+    await gate.serve({ github, context: { repo: REPO, eventName: name, payload: payload(new Date(clock.now() - 3 * hours).toISOString()) }, core: null, ...clock });
+    assert.deepEqual(written(github), ["2:failure"], name);
+  }
+});
+
+test("only a scheduled or manual run looks back three days, once, and events look back twenty minutes", async () => {
+  const day = 24 * 60 * 60_000;
+  for (const [eventName, found] of [["schedule", true], ["workflow_dispatch", true], ["workflow_run", false]]) {
+    const clock = serveClock();
+    const at = (age) => new Date(clock.now() - age).toISOString();
+    const settled = { defaultLabels: ["vouch:trusted"], contexts: [conventionsNode, greenGate()] };
+    const old = graphNode({ number: 2, updatedAt: at(2 * day), ...settled });
+    const github = fakeGithub({ sweepPages: [{ nodes: [old] }, { nodes: [old] }, { nodes: [old] }], pulls: { 2: old } });
+    await gate.serve({ github, context: { ...finishedElsewhere, eventName }, core: null, ...clock });
+    assert.deepEqual(written(github), found ? ["2:failure"] : [], eventName);
+  }
+});
+
+test("a run stops at its limit while a PR still waits, and a pass that failed is tried again", async () => {
+  const clock = serveClock();
+  const stuck = graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()] });
+  let reads = 0;
+  const github = fakeGithub({ queue: () => {
+    reads += 1;
+    if (reads === 2) throw new Error("Server Error");
+    return [stuck];
+  }, sweepPages: Array.from({ length: 80 }, () => ({ nodes: [] })), listPages: Array.from({ length: 5 }, () => []), pulls: { 1: stuck } });
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.deepEqual(writes(github), []);
+  assert.equal(clock.minutes(), gate.PASS_LIMIT_MS / 60_000);
+  const down = fakeGithub({ queue: () => { throw new Error("Server Error"); } });
+  await assert.rejects(gate.serve({ github: down, context: finishedElsewhere, core: null, ...serveClock() }), /Server Error/);
 });
 
 test("the sweep reads a sweep row's rollup only when it belongs to the head", () => {
@@ -625,13 +1009,13 @@ test("the sweep reads a sweep row's rollup only when it belongs to the head", ()
 
 test("one head the sweep can't hand off doesn't stop the rest, and the run still fails", async () => {
   const github = fakeGithub({ sweepPages: [{ nodes: [graphNode({ number: 1, labels: ["hold"] }), graphNode({ number: 2, labels: ["hold"] })] }] });
-  const dispatched = [];
-  const dispatch = async (head) => {
+  const changed = [];
+  const write = async (head) => {
     if (head === sha(1)) throw new Error("boom");
-    dispatched.push(head);
+    changed.push(head);
   };
-  await assert.rejects(gate.sweep(github, REPO, null, { dispatch }), /#1: boom/);
-  assert.deepEqual(dispatched, [sha(2)]);
+  await assert.rejects(gate.sweep(github, REPO, null, { write }), /#1: boom/);
+  assert.deepEqual(changed, [sha(2)]);
 });
 
 test("the sweep stops at PRs quiet for days but still gates any with auto-merge on", async () => {
@@ -640,11 +1024,11 @@ test("the sweep stops at PRs quiet for days but still gates any with auto-merge 
   const github = fakeGithub({
     sweepPages: [{ more: true, nodes: [graphNode({ number: 1, labels: ["hold"], updatedAt: new Date(now).toISOString() }), graphNode({ number: 2, labels: ["hold"], updatedAt: old })] }],
     listPages: [[{ number: 1, headRefOid: sha(1), autoMergeRequest: { enabledAt: old } }, { number: 2, headRefOid: sha(2), autoMergeRequest: null }, { number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }, { number: 7, headRefOid: sha(7), autoMergeRequest: { enabledAt: old } }]],
-    pulls: { 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }), 7: graphNode({ number: 7, updatedAt: old, contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) },
+    pulls: { 6: graphNode({ number: 6, labels: ["hold"], updatedAt: old }), 7: graphNode({ number: 7, updatedAt: old, contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] }) },
   });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { now, dispatch: async (head) => dispatched.push(head) });
-  assert.deepEqual(dispatched, [sha(1), sha(6)]);
+  const changed = [];
+  await gate.sweep(github, REPO, null, { now, write: async (head) => { changed.push(head); } });
+  assert.deepEqual(changed, [sha(1), sha(6)]);
 });
 
 test("a head waits until Vouch has labelled its author, and until the gate has read which issue it closes", () => {
@@ -655,32 +1039,43 @@ test("a head waits until Vouch has labelled its author, and until the gate has r
   assert.match(unread.reasons.join("\n"), /Couldn't check which issue it closes/);
 });
 
-test("a skipped Conventions run never stands in for one that passed", () => {
-  const verdict = evalGate({ contexts: [conventions({ conclusion: "SKIPPED" }), greptile()] });
-  assert.equal(verdict.state, "failure");
-  assert.match(verdict.reasons.join("\n"), /Conventions didn't run/);
+test("a manual run that skips a job never hides what that job said on the pull request", () => {
+  const job = (event, conclusion, id) => run("Windows", "Windows Desktop (x64)", { event, conclusion, id, status: conclusion ? "COMPLETED" : "IN_PROGRESS" });
+  const verdict = (...checks) => evalGate({ contexts: [...green(), ...checks] }).state;
+  assert.equal(verdict(job("pull_request", "FAILURE", 10), job("workflow_dispatch", "SKIPPED", 20)), "failure");
+  assert.equal(verdict(job("pull_request", "", 10), job("workflow_dispatch", "SKIPPED", 20)), "pending");
+  assert.equal(verdict(job("pull_request", "SUCCESS", 10), job("workflow_dispatch", "SKIPPED", 20)), "success");
+  assert.equal(verdict(job("pull_request", "FAILURE", 10), job("workflow_dispatch", "SUCCESS", 20)), "success");
+  assert.equal(verdict(job("pull_request", "SKIPPED", 10), job("workflow_dispatch", "SKIPPED", 20)), "success");
+  assert.equal(verdict(job("pull_request", "FAILURE", 10), job("pull_request", "SKIPPED", 20)), "success");
 });
 
-test("a Conventions vouch gate that passed never stands in for the conventions it held back", () => {
-  const vouchGate = (conclusion) => run("Conventions", gate.ANCHOR_VOUCH_JOB, { conclusion });
-  const heldBack = [vouchGate("SUCCESS"), conventions({ conclusion: "SKIPPED" }), run("Conventions", "Cloud Vault plugin and service", { conclusion: "SKIPPED" }), greptile()];
+test("a skipped CI run never stands in for one that passed", () => {
+  const verdict = evalGate({ contexts: [conventions({ conclusion: "SKIPPED" }), greptile()] });
+  assert.equal(verdict.state, "failure");
+  assert.match(verdict.reasons.join("\n"), /CI didn't run/);
+});
+
+test("a CI vouch gate that passed never stands in for the conventions it held back", () => {
+  const vouchGate = (conclusion) => run("CI", gate.ANCHOR_VOUCH_JOB, { conclusion });
+  const heldBack = [{ ...vouchGate("SUCCESS"), suiteId: 4001 }, conventions({ conclusion: "SKIPPED", suiteId: 4001 }), run("CI", "web (vault)", { conclusion: "SKIPPED", suiteId: 4001 }), greptile()];
   const unvouched = evalGate({ trusted: false, labels: ["vouch:unvouched"], contexts: heldBack });
   assert.equal(unvouched.state, "failure");
   assert.match(unvouched.reasons.join("\n"), /An unvouched author's PR lands only by a maintainer's hand/);
-  assert.match(unvouched.reasons.join("\n"), /Conventions didn't run on this head/);
+  assert.match(unvouched.reasons.join("\n"), /CI didn't run on this head/);
   const vouchedLater = evalGate({ contexts: heldBack });
   assert.equal(vouchedLater.state, "failure");
-  assert.match(vouchedLater.reasons.join("\n"), /Conventions didn't run on this head/);
+  assert.match(vouchedLater.reasons.join("\n"), /CI didn't run on this head/);
   const gateOnly = evalGate({ contexts: [vouchGate("SUCCESS"), greptile()] });
   assert.equal(gateOnly.state, "pending");
-  assert.match(gateOnly.reasons.join("\n"), /Conventions hasn't started/);
+  assert.match(gateOnly.reasons.join("\n"), /CI hasn't started/);
   assert.deepEqual(evalGate({ contexts: [vouchGate("SKIPPED"), ...green()] }), { state: "success", reasons: [] });
   assert.deepEqual(evalGate({ contexts: [vouchGate("SUCCESS"), ...green()] }), { state: "success", reasons: [] });
 });
 
-test("the anchor's vouch job is the gate job conventions.yml declares", () => {
-  const jobs = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "conventions.yml"), "utf8")).jobs;
-  assert.ok(jobs[gate.ANCHOR_VOUCH_JOB], "conventions.yml has the vouch gate job");
+test("the anchor's vouch job is the gate job ci.yml declares", () => {
+  const jobs = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "ci.yml"), "utf8")).jobs;
+  assert.ok(jobs[gate.ANCHOR_VOUCH_JOB], "ci.yml has the vouch gate job");
   assert.ok(jobs[gate.ANCHOR_VOUCH_JOB].steps.some((step) => String((step.with && step.with.script) || "").includes("vouch.gate(")));
   assert.equal(jobs[gate.ANCHOR_VOUCH_JOB].name, undefined, "the gate's check run is named by its job id");
   for (const [id, job] of Object.entries(jobs)) {
@@ -706,16 +1101,15 @@ test("only the newest run of each workflow counts, so a job renamed in a re-run 
 });
 
 test("PRs sharing a head on different sweep pages are judged together", async () => {
-  const github = fakeGithub({ sweepPages: [{ more: true, nodes: [graphNode({ number: 1, head: sha(9), contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] })] }, { nodes: [graphNode({ number: 2, head: sha(9), labels: ["hold"] })] }] });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
-  assert.deepEqual(dispatched, [sha(9)]);
+  const github = fakeGithub({ sweepPages: [{ more: true, nodes: [graphNode({ number: 1, head: sha(9), contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] })] }, { nodes: [graphNode({ number: 2, head: sha(9), labels: ["hold"] })] }] });
+  const changed = [];
+  await gate.sweep(github, REPO, null, { write: async (head) => { changed.push(head); } });
+  assert.deepEqual(changed, [sha(9)]);
 });
 
 test("an edited description, title or base re-runs the gate, which checks the closing issue itself", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
-  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bedited\b[^\]]*\]/);
-  assert.match(land, /pull_request_target:\n {4}types: \[[^\]]*\bsynchronize\b[^\]]*\]/);
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
+  for (const action of ["edited", "synchronize"]) assert.ok(YAML.parse(land).on.pull_request_target.types.includes(action));
   assert.ok(!fs.existsSync(path.join(WORKFLOWS, "linked-issue.yml")), "the gate replaced the Linked issue workflow");
 });
 
@@ -729,7 +1123,7 @@ test("a dispatched run gates the PRs the sweep named, so a fork PR the commit lo
 });
 
 test("a Land gate check is recognised whichever suite GitHub put it in", () => {
-  const inSuite = run("Conventions", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
+  const inSuite = run("CI", gate.GATE, { id: 900, status: "IN_PROGRESS", conclusion: "", title: "Waiting: x" });
   assert.equal(gate.latestGateRun([inSuite]).id, 900);
   assert.equal(evalGate({ contexts: [...green(), inSuite] }).state, "success");
 });
@@ -744,7 +1138,7 @@ test("a PR lands only after its author opts in with the land label, and hold sti
 });
 
 test("adding or removing the land label re-runs the gate", () => {
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.ok(land.includes(`"${gate.LAND}"`));
 });
 
@@ -759,7 +1153,7 @@ test("the gate checks the closing issue itself on every run, so a description th
 test("the retired Linked issue workflow's old runs on a head, failed or never started, no longer hold the gate", async () => {
   const suites = [{ databaseId: 77, status: "COMPLETED", conclusion: "STARTUP_FAILURE", app: { slug: "github-actions" }, workflowRun: { databaseId: 4242, event: "pull_request_target", workflow: { name: "Linked issue" } } }];
   const failedCheck = { ...linkedNode, conclusion: "FAILURE" };
-  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, greptileNode, failedCheck], suites }) } });
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, contexts: [conventionsNode, coderabbitNode, greptileNode, failedCheck], suites }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   assert.equal(writes(github)[0].params.conclusion, "success");
   const other = [{ ...suites[0], workflowRun: { ...suites[0].workflowRun, workflow: { name: "Vouch" } } }];
@@ -823,9 +1217,9 @@ test("a queued PR the sweep can't read is handed to its own run anyway, which ma
   const now = Date.parse("2026-11-30T12:00:00Z");
   const old = new Date(now - (gate.SWEEP_DAYS + 1) * 24 * 60 * 60 * 1000).toISOString();
   const github = fakeGithub({ sweepPages: [{ nodes: [] }], listPages: [[{ number: 6, headRefOid: sha(6), autoMergeRequest: { enabledAt: old } }]], pullError: Object.assign(new Error("Server Error"), { status: 502 }) });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { now, dispatch: async (head, numbers) => dispatched.push([head, numbers]) });
-  assert.deepEqual(dispatched, [[sha(6), [6]]]);
+  const changed = [];
+  await gate.sweep(github, REPO, null, { now, write: async (head, numbers) => { changed.push([head, numbers]); } });
+  assert.deepEqual(changed, [[sha(6), [6]]]);
 });
 
 test("a verdict is confirmed only once the Land gate wrote success on the head, so nothing reports a head greener than its check", () => {
@@ -893,15 +1287,15 @@ test("closing references GitHub counts but the gate can't read never pass, and a
 });
 
 test("the sweep judges a stacked PR's closing references the way its own run does, so it doesn't re-dispatch an unchanged head", async () => {
-  const done = graphNode({ number: 5, base: "stack/a", closing: [], body: "Closes #12", contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] });
+  const done = graphNode({ number: 5, base: "stack/a", closing: [], body: "Closes #12", contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "SUCCESS", "Ready to land")] });
   const github = fakeGithub({ sweepPages: [{ nodes: [done] }], issues: { 12: "Issue" } });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
-  assert.deepEqual(dispatched, []);
+  const changed = [];
+  await gate.sweep(github, REPO, null, { write: async (head) => { changed.push(head); } });
+  assert.deepEqual(changed, []);
 });
 
 test("checking the closing issue costs a PR into the default branch no extra query", async () => {
-  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) } });
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, labels: ["hold"] }) } });
   await gate.gateHead(github, REPO, sha(5), [5], null);
   assert.equal(github.calls.filter((call) => call.kind === "graphql" && call.query.includes("pullRequest(number")).length, 1);
   assert.equal(github.calls.filter((call) => call.kind === "graphql" && call.query.includes("issueOrPullRequest")).length, 0);
@@ -913,7 +1307,7 @@ const isPrivileged = (doc) => triggersOf(doc).some((trigger) => PRIVILEGED_TRIGG
 const ACTION_PINS = {
   "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/github-script": "3a2844b7e9c422d3c10d287c895573f7108da1b3",
-  "actions/create-github-app-token": "f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
+  "actions/create-github-app-token": "acaece7d8da19e4b5d04e168913c70a76932682e",
   "mitchellh/vouch/action/manage-by-issue": "d66fa29a64600490892131ad87597c30c91fcac4",
 };
 const DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}";
@@ -923,17 +1317,17 @@ const LAND_INPUTS = { LAND_SHA: "${{ inputs.sha }}", LAND_NUMBERS: "${{ inputs.n
 const VOUCH_MANAGE_INPUTS = { "issue-id": "${{ github.event.issue.number }}", "comment-id": "${{ github.event.comment.id }}", "vouched-file": ".github/VOUCHED.td" };
 const VOUCH_MANAGE_ENV = { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" };
 const METADATA_SCRIPTS = {
-  "land.yml": {
-    evaluate: [[metadataScript("gate", "land/gate", "run", ", sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS"), LAND_INPUTS]],
-    sweep: [[metadataScript("gate", "land/gate", "run")]],
+  "pr-gate.yml": {
+    evaluate: [[metadataScript("gate", "land/gate", "runWhenAllowed")]],
+    sweep: [[metadataScript("gate", "land/gate", "serve", ", sha: process.env.LAND_SHA, numbers: process.env.LAND_NUMBERS"), LAND_INPUTS]],
+    labels: [[metadataScript("gate", "land/gate", "labels")]],
     nudge: [[metadataScript("nudge", "land/nudge", "run", ", boardGeneratedAt: process.env.BOARD_GENERATED_AT"), { BOARD_GENERATED_AT: "${{ steps.board.outputs.generated_at }}" }]],
-  },
-  "cla.yml": { cla: [[metadataScript("cla", "cla/cla", "run")]] },
-  "stale.yml": { stale: [[metadataScript("stale", "stale/stale", "run")]] },
-  "vouch-check-pr.yml": { vouch: [[metadataScript("vouch", "vouch/vouch", "run")]] },
-  "vouch-manage.yml": { manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]] },
-  "engine-command.yml": { engine: [[metadataScript("engine", "vouch/engine", "engineCommand")]] },
-  "engine-store.yml": {
+    verify: [[metadataScript("tables", "land/engine-tables", "run")]],
+    cla: [[metadataScript("cla", "cla/cla", "run")]], "cla-comment": [[metadataScript("cla", "cla/cla", "run")]],
+    stale: [[metadataScript("stale", "stale/stale", "run")]],
+    vouch: [[metadataScript("vouch", "vouch/vouch", "run")]],
+    manage: [[metadataScript("vouch", "vouch/vouch", "listChanged")]],
+    engine: [[metadataScript("engine", "vouch/engine", "engineCommand")]],
     store: [
       [metadataScript("engine", "vouch/engine", "engineStoreTarget")],
       [metadataScript("engine", "vouch/engine", "engineStoredComment"), { PR: "${{ steps.who.outputs.pr }}", STORED: "${{ runner.temp }}/store/stored.json" }],
@@ -947,7 +1341,7 @@ const ENGINE_TOKEN_INPUTS = {
   repositories: "${{ vars.ENGINES_REPO_NAME || 'engines' }}",
   "permission-contents": "write",
 };
-const ENGINE_STORE_RUN = 'scripts/engine/ci/store-pr-engines.sh --run "$RUN_ID" --attempt "$ATTEMPT" --pr "$PR" --head "$HEAD" --engines "$ENGINES" --work "$RUNNER_TEMP/store"';
+const ENGINE_STORE_RUN = 'engine/scripts/ci/store-pr-engines.sh --run "$RUN_ID" --attempt "$ATTEMPT" --pr "$PR" --head "$HEAD" --engines "$ENGINES" --work "$RUNNER_TEMP/store"';
 const NUDGE_BOARD_RUN = [
   'dir="$RUNNER_TEMP/pr-board"',
   'git -c init.defaultBranch=board init -q "$dir"',
@@ -982,9 +1376,9 @@ function privilegeProblems(file, doc) {
     }
     if (job.permissions !== undefined && !explicit(job.permissions)) flag(name, `permissions ${JSON.stringify(job.permissions)} aren't an explicit list`);
     if (job.container || job.services || job.defaults || job.env || job.strategy || !REVIEWED_RUNNERS.includes(job["runs-on"])) flag(name, "changes the execution environment");
-    const engineStore = file === "engine-store.yml" && name === "store";
-    const vouchManage = file === "vouch-manage.yml" && name === "manage";
-    const landNudge = file === "land.yml" && name === "nudge";
+    const engineStore = file === "pr-gate.yml" && name === "store";
+    const vouchManage = file === "pr-gate.yml" && name === "manage";
+    const landNudge = file === "pr-gate.yml" && name === "nudge";
     let trustedCheckout = false;
     for (const [index, step] of (job.steps || []).entries()) {
       const label = step.name || step.id || `step ${index + 1}`;
@@ -1002,7 +1396,7 @@ function privilegeProblems(file, doc) {
         const paths = String(inputs["sparse-checkout"] || "").trim();
         const forListWriter = vouchManage && hasOnlyKeys(inputs, ["ref"]);
         const withoutCredentials = inputs["persist-credentials"] === false && hasOnlyKeys(inputs, ["ref", "persist-credentials", "sparse-checkout"]) &&
-          ([".github", ".github/land"].includes(paths) || (engineStore && paths === ".github\nscripts/engine/ci"));
+          ([".github", ".github/land"].includes(paths) || (engineStore && paths === ".github\nengine/scripts/ci"));
         trustedCheckout = !step.if && !step.env && inputs.ref === DEFAULT_BRANCH_REF && (forListWriter || withoutCredentials);
         if (!trustedCheckout) flag(name, `${label} doesn't check out the default branch with reviewed inputs`);
       }
@@ -1031,21 +1425,23 @@ test("every job an event from a pull request, comment, issue, check or another r
     .filter((name) => /\.ya?ml$/.test(name))
     .map((file) => ({ file, doc: YAML.parse(fs.readFileSync(path.join(WORKFLOWS, file), "utf8")) }))
     .filter(({ doc }) => isPrivileged(doc));
-  for (const file of ["land.yml", "cla.yml", "stale.yml", "vouch-check-pr.yml", "vouch-manage.yml", "engine-command.yml", "engine-store.yml"]) assert.ok(workflows.some((workflow) => workflow.file === file), file);
+  assert.deepEqual(workflows.map(({ file }) => file), ["pr-gate.yml"]);
   assert.deepEqual(workflows.flatMap(({ file, doc }) => privilegeProblems(file, doc)), []);
   const vouchRules = { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write", checks: "read" };
   const permissions = {
-    "land.yml": {
+    "pr-gate.yml": {
       evaluate: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
-      sweep: { actions: "write", checks: "read", issues: "write", "pull-requests": "read", statuses: "read", contents: "read" },
+      sweep: { checks: "write", issues: "read", "pull-requests": "read", statuses: "read", contents: "read" },
+      labels: { issues: "write", contents: "read" },
       nudge: { actions: "write", contents: "read" },
+      verify: { contents: "read", "pull-requests": "write" },
+      cla: { contents: "write", "pull-requests": "write" }, "cla-comment": { actions: "write", contents: "write", "pull-requests": "write" },
+      stale: { contents: "read", issues: "write", "pull-requests": "write" },
+      vouch: vouchRules,
+      manage: { ...vouchRules, contents: "write" },
+      engine: { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write" },
+      store: { contents: "read", actions: "write", "pull-requests": "write", statuses: "read" },
     },
-    "cla.yml": { cla: { actions: "write", contents: "write", "pull-requests": "write" } },
-    "stale.yml": { stale: { contents: "read", issues: "write", "pull-requests": "write" } },
-    "vouch-check-pr.yml": { vouch: vouchRules },
-    "vouch-manage.yml": { manage: { ...vouchRules, contents: "write" } },
-    "engine-command.yml": { engine: { contents: "read", issues: "write", "pull-requests": "write", actions: "write", statuses: "write" } },
-    "engine-store.yml": { store: { contents: "read", actions: "write", "pull-requests": "write", statuses: "read" } },
   };
   for (const { file, doc } of workflows) {
     const effective = Object.fromEntries(Object.entries(doc.jobs).map(([name, job]) => [name, job.permissions || doc.permissions]));
@@ -1057,7 +1453,7 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
   const job = (steps, extra = {}) => ({ "runs-on": "ubuntu-24.04", permissions: { contents: "read" }, steps, ...extra });
   const checkout = (inputs = {}) => ({ uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", with: { ref: DEFAULT_BRANCH_REF, "persist-credentials": false, "sparse-checkout": ".github", ...inputs } });
   const script = (text) => ({ uses: "actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3", with: { script: text } });
-  const call = script("const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);\nawait gate.run({ github, context, core });");
+  const call = script("const gate = require(`${process.env.GITHUB_WORKSPACE}/.github/land/gate.cjs`);\nawait gate.labels({ github, context, core });");
   const doc = {
     permissions: {},
     jobs: {
@@ -1076,50 +1472,53 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
       broad: job([checkout()], { permissions: "write-all" }),
       runner: job([checkout(), call], { "runs-on": "self-hosted" }),
       labels: job([checkout(), call], { "runs-on": ["self-hosted", "ubuntu-24.04"] }),
-      paid: job([checkout(), call], { "runs-on": "blacksmith-2vcpu-ubuntu-2404" }),
+      paid: job([checkout(), call], { "runs-on": "blacksmith-4vcpu-ubuntu-2404" }),
     },
   };
-  const flagged = new Set(Object.entries(doc.jobs).filter(([, job]) => privilegeProblems("land.yml", { permissions: doc.permissions, jobs: { sweep: job } }).length).map(([name]) => name));
+  const flagged = new Set(Object.entries(doc.jobs).filter(([, job]) => privilegeProblems("pr-gate.yml", { permissions: doc.permissions, jobs: { labels: job } }).length).map(([name]) => name));
   assert.deepEqual([...flagged].sort(), ["artifact", "broad", "early", "env", "head", "injected", "labels", "module", "newPin", "paid", "runner", "skipped", "unknown", "unpinned", "unsafe"]);
   for (const trigger of ["pull_request_target", "discussion", "issues", "fork"]) assert.ok(isPrivileged({ on: { [trigger]: {} } }) && isPrivileged({ on: [trigger] }) && isPrivileged({ on: trigger }), trigger);
   assert.ok(!isPrivileged({ on: { pull_request: {}, push: {} } }));
   assert.match(privilegeProblems("x.yml", { permissions: "read-all", jobs: {} }).join("\n"), /top-level permissions/);
-  const land = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
-  const evaluate = land.jobs.evaluate.steps[1];
-  const original = evaluate.with.script;
-  for (const replacement of [original.replace("/land/gate.cjs", "/cla/cla.cjs"), original.replace("gate.run(", "gate.sweep(")]) {
-    evaluate.with.script = replacement;
-    assert.match(privilegeProblems("land.yml", land).join("\n"), /evaluate.*reviewed inputs/);
+  const land = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
+  for (const [name, entry] of [["evaluate", "gate.runWhenAllowed("], ["sweep", "gate.serve("]]) {
+    const step = land.jobs[name].steps[1];
+    const original = step.with.script;
+    for (const replacement of [original.replace("/land/gate.cjs", "/cla/cla.cjs"), original.replace(entry, "gate.sweep(")]) {
+      assert.notEqual(replacement, original);
+      step.with.script = replacement;
+      assert.match(privilegeProblems("pr-gate.yml", land).join("\n"), new RegExp(`${name}.*reviewed inputs`));
+    }
   }
   for (const inputs of [{ "permission-contents": "read", "permission-actions": "write" }, { repositories: "ardia" }]) {
-    const store = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "engine-store.yml"), "utf8"));
+    const store = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     Object.assign(store.jobs.store.steps.find(({ id }) => id === "token").with, inputs);
-    assert.match(privilegeProblems("engine-store.yml", store).join("\n"), /App token.*scope/);
+    assert.match(privilegeProblems("pr-gate.yml", store).join("\n"), /App token.*scope/);
   }
   for (const change of [(step) => (step.with["vouched-file"] = "other.td"), (step) => (step.uses = `mitchellh/vouch/action/manage-by-issue@${"1".repeat(40)}`)]) {
-    const manage = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
+    const manage = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     change(manage.jobs.manage.steps.find(({ id }) => id === "manage"));
-    assert.notDeepEqual(privilegeProblems("vouch-manage.yml", manage), []);
+    assert.notDeepEqual(privilegeProblems("pr-gate.yml", manage), []);
   }
   for (const change of [(step) => (step.run = step.run.replace("refs/heads/pr-board", "refs/pull/1/head")), (step) => (step.env = { BOARD: "${{ github.event.pull_request.title }}" }), (step) => (step.id = "age")]) {
-    const changed = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8"));
+    const changed = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
     change(changed.jobs.nudge.steps.find(({ run }) => run));
-    assert.match(privilegeProblems("land.yml", changed).join("\n"), /nudge.*unreviewed shell command/);
+    assert.match(privilegeProblems("pr-gate.yml", changed).join("\n"), /nudge.*unreviewed shell command/);
   }
-  const boardStep = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8")).jobs.nudge.steps.find(({ id }) => id === "board");
-  assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { sweep: { "runs-on": "ubuntu-24.04", steps: [boardStep] } } }).join("\n"), /sweep.*unreviewed shell command/);
-  const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
-  assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { sweep: moved.jobs.manage } }).join("\n"), /list writer outside/);
+  const boardStep = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8")).jobs.nudge.steps.find(({ id }) => id === "board");
+  assert.match(privilegeProblems("pr-gate.yml", { permissions: {}, jobs: { labels: { "runs-on": "ubuntu-24.04", steps: [boardStep] } } }).join("\n"), /labels.*unreviewed shell command/);
+  const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
+  assert.match(privilegeProblems("pr-gate.yml", { permissions: {}, jobs: { labels: moved.jobs.manage } }).join("\n"), /list writer outside/);
 });
 
-const UI_FILE = "crates/ardia-ui/src/sidebar/row.rs";
+const UI_FILE = "crates/ui/src/sidebar/row.rs";
 const MEDIA = "https://raw.githubusercontent.com/ardia-browser/ardia/media/6859-sidebar";
 const ATTACHMENT = "https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
 const SHOT = "https://github.com/user-attachments/assets/2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
 const PRIVATE_VIDEO = "https://private-user-images.githubusercontent.com/134207149/730668263-c2394990-5d7d-4994-9d8f-5cd93fbe113b.mp4?jwt=tok";
 const PRIVATE_PNG_A = "https://private-user-images.githubusercontent.com/61931072/1-a.png?jwt=tok1";
 const PRIVATE_PNG_B = "https://private-user-images.githubusercontent.com/61931072/2-b.png?jwt=tok2";
-const uiPull = ({ body = "Closes #12", bodyHTML = `<p>${body}</p>`, files = [UI_FILE], labels = [], author, repoName = "ardia-browser/ardia", uiSurface = { state: "clean" } } = {}) => ({ ...gate.toPull(graphNode({ body, bodyHTML, files, labels, author, repoName }), [conventionsNode, greptileNode].map(gate.normalizeContext), true), uiSurface });
+const uiPull = ({ body = "Closes #12", bodyHTML = `<p>${body}</p>`, files = [UI_FILE], labels = [], author, repoName = "ardia-browser/ardia", uiSurface = { state: "clean" } } = {}) => ({ ...gate.toPull(graphNode({ body, bodyHTML, files, labels, author, repoName }), [conventionsNode, coderabbitNode, greptileNode].map(gate.normalizeContext), true), uiSurface });
 const verdictOf = (pull) => gate.evaluate(pull);
 
 test("a UI PR with no screenshot or video in its description fails the gate and says what to add", () => {
@@ -1129,7 +1528,7 @@ test("a UI PR with no screenshot or video in its description fails the gate and 
     const [reason] = verdict.reasons;
     assert.match(reason, /^Missing before\/after visual proof for UI changes \(attach a before\/after video or screenshots in the PR body\)/);
     assert.doesNotMatch(reason, /waive/i);
-    assert.match(reason, /crates\/ardia-ui\/src\/sidebar\/row\.rs/);
+    assert.match(reason, /crates\/ui\/src\/sidebar\/row\.rs/);
     assert.match(gate.gateTitle(verdict), /^Blocked: Missing before\/after visual proof for UI changes/);
   }
 });
@@ -1189,7 +1588,7 @@ test("no label waives visual proof: a UI PR without before/after media fails wha
   assert.equal(evalGate({ contexts: green(), visual: { state: "waived" }, labels }).state, "failure");
   assert.equal(gate.VISUAL_PROOF_WAIVED, undefined);
   assert.ok(gate.LABEL_SPECS.every((spec) => !/visual|proof|screenshot|video/i.test(`${spec.name} ${spec.description}`)));
-  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  const land = fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8");
   assert.ok(!land.includes("visual-proof-waived"));
 });
 
@@ -1206,11 +1605,10 @@ test("media hidden in comments, pre/code blocks, picture sources, badges and pag
 
 test("test-only, doc-only, CI-only and engine changes need no visual proof", () => {
   const changes = [
-    ["crates/ardia-ui/src/tests/a11y_labels.rs", "crates/ardia-ui/src/onboarding/tests.rs", "crates/ardia-ui/src/sidebar/row_test.rs"],
-    ["crates/ardia-state/src/tabs.rs", "scripts/agent/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
+    ["crates/ui/src/tests/a11y_labels.rs", "crates/ui/src/onboarding/tests.rs", "crates/ui/src/sidebar/row_test.rs"],
+    ["crates/state/src/tabs.rs", "scripts/dev/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
     ["apps/site/src/content/release-notes/1.2.0.md", "apps/site/src/data/release.json", "apps/site/src/data/bench.json", "apps/site/src/pages/llms.txt.ts", "apps/site/src/data/paint.test.ts"],
-    ["apps/browser/src/components/Sidebar.test.tsx", "crates/ardia-ui/src/settings/whats_sent.json", "crates/ardia-theme/src/tests/tokens.rs"],
-    ["packages/shaders/scripts/meadow.mjs", "packages/shaders/package.json", "packages/shaders/src/generated/native.ts", "packages/shaders/assets/meadow/posters.json", "packages/shaders/src/meadow.test.tsx"],
+    ["crates/ui/src/settings/whats_sent.json", "crates/theme/src/tests/tokens.rs"],
   ];
   for (const files of changes) {
     for (const file of files) assert.equal(gate.isUiFile(file), false, file);
@@ -1220,14 +1618,10 @@ test("test-only, doc-only, CI-only and engine changes need no visual proof", () 
 
 test("UI source in every visible surface needs visual proof", () => {
   const files = [
-    "crates/ardia-ui/src/sidebar/row.rs",
-    "crates/ardia-theme/src/tokens.rs",
-    "apps/browser/src/components/Omnibox.tsx",
+    "crates/ui/src/sidebar/row.rs",
+    "crates/theme/src/tokens.rs",
     "apps/site/src/components/Hero.astro",
     "apps/site/src/styles/global.css",
-    "packages/shaders/src/meadow.tsx",
-    "packages/shaders/assets/meadow/dawn-mid-1600.webp",
-    "packages/shaders/windows/meadow/page.ts",
   ];
   for (const file of files) {
     assert.equal(gate.isUiFile(file), true, file);
@@ -1271,16 +1665,17 @@ test("the gate's PR query and the shepherd's read bodyHTML and changed files wit
   assert.match(gate.VISUAL_FIELDS, /bodyHTML files\(first: 100\) \{ totalCount pageInfo \{ hasNextPage endCursor \} nodes \{ path \} \}/);
   assert.ok(gate.FACT_FIELDS.includes(gate.ISSUE_FIELDS) && gate.FACT_FIELDS.includes(gate.VISUAL_FIELDS));
   const shepherd = fs.readFileSync(path.join(__dirname, "shepherd.cjs"), "utf8");
-  assert.equal((shepherd.match(/gate\.FACT_FIELDS/g) || []).length, 2);
+  assert.ok(gate.pullsQuery([1]).includes(gate.FACT_FIELDS));
+  assert.match(shepherd, /gate\.readBatch\(/);
   assert.ok(!/gate\.resolveIssue\(/.test(shepherd));
 });
 
 test("the sweep judges a UI PR's visual proof the way its own run does", async () => {
-  const blocked = graphNode({ number: 4, files: [UI_FILE], contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "FAILURE", gate.gateTitle(verdictOf(uiPull())))] });
+  const blocked = graphNode({ number: 4, files: [UI_FILE], contexts: [conventionsNode, coderabbitNode, greptileNode, gateNode("COMPLETED", "FAILURE", gate.gateTitle(verdictOf(uiPull())))] });
   const github = fakeGithub({ sweepPages: [{ nodes: [blocked] }] });
-  const dispatched = [];
-  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
-  assert.deepEqual(dispatched, []);
+  const changed = [];
+  await gate.sweep(github, REPO, null, { write: async (head) => { changed.push(head); } });
+  assert.deepEqual(changed, []);
 });
 
 test("an empty video tag, a single uploaded screenshot and status badges are never proof", () => {
@@ -1289,7 +1684,7 @@ test("an empty video tag, a single uploaded screenshot and status badges are nev
     "<p>Closes #12</p><video controls width=\"600\"></video>",
     "<p>Closes #12</p><video src=\"\"><source src=\"before.mp4\"></video>",
     "<p>Closes #12</p><img alt=\"tests\" src=\"https://img.shields.io/badge/tests-passing-green.png\"><img alt=\"cov\" src=\"https://codecov.io/gh/o/r/branch/main/graph/badge.png\">",
-    "<p>Closes #12</p><img src=\"https://github.com/ardia-browser/ardia/actions/workflows/checks.yml/badge.svg\"><img src=\"https://badgen.net/badge/a/b.jpg\">",
+    "<p>Closes #12</p><img src=\"https://github.com/ardia-browser/ardia/actions/workflows/ci.yml/badge.svg\"><img src=\"https://badgen.net/badge/a/b.jpg\">",
     "<p>Closes #12</p><a href=\"https://vercel.com/new/clone\"><img alt=\"Deploy\" src=\"https://vercel.com/button\"></a><img alt=\"g\" src=\"https://greptile-static-assets.s3.amazonaws.com/badge.png\"><img alt=\"r\" src=\"https://storage.googleapis.com/coderabbit_public_assets/review.png\"><img alt=\"c\" src=\"https://coveralls.io/repos/github/o/r/badge.png\">",
   ];
   for (const bodyHTML of none) assert.equal(gate.visualProof(bodyHTML, "ardia-browser/ardia"), "none", bodyHTML);
@@ -1376,10 +1771,10 @@ test("a Dependabot PR never pages its changed files, while a PR labelled visual-
 });
 
 test("snapshot images and Android config XML aren't UI changes, while Android resources are", () => {
-  for (const file of ["apps/browser/src/components/__snapshots__/Omnibox.png", "apps/browser/src/components/__snapshots__/Omnibox.tsx.snap", "packages/phone/android/res-system/xml/backup_rules.xml", "packages/phone/android/src/main/java/com/ardia/sync/SyncJoin.kt"]) {
+  for (const file of ["mobile/shared/android/res-system/xml/backup_rules.xml", "mobile/shared/android/src/main/java/com/ardia/sync/SyncJoin.kt"]) {
     assert.equal(gate.isUiFile(file), false, file);
   }
-  for (const file of ["packages/phone/android/res-system/layout/widget_mac_tabs_initial.xml", "packages/phone/android/res-launcher/mipmap-anydpi-v26/ic_launcher.xml", "packages/phone/android/ardia-design/src/main/java/com/ardia/design/Colors.kt", "packages/phone/android/ardia-design/src/main/res/values/strings.xml", "packages/phone/src/materialSchemes.ts"]) {
+  for (const file of ["mobile/shared/android/res-system/layout/widget_mac_tabs_initial.xml", "mobile/shared/android/res-launcher/mipmap-anydpi-v26/ic_launcher.xml", "mobile/shared/android/design/src/main/java/com/ardia/design/Colors.kt", "mobile/shared/android/design/src/main/res/values/strings.xml", "mobile/shared/src/materialSchemes.ts"]) {
     assert.equal(gate.isUiFile(file), true, file);
   }
 });
@@ -1500,7 +1895,7 @@ function hideAppsBehindIpAllowList(github, extraErrors = () => []) {
 
 const cursorRunNode = { __typename: "CheckRun", databaseId: 6, name: "Cursor Bugbot", status: "COMPLETED", conclusion: "NEUTRAL", title: "", checkSuite: { databaseId: 61, app: { slug: "cursor" }, workflowRun: null } };
 const cursorSuiteNode = { databaseId: 61, status: "COMPLETED", conclusion: "NEUTRAL", app: { slug: "cursor" }, workflowRun: null };
-const reviewedByCursor = (options = {}) => graphNode({ contexts: [conventionsNode, greptileNode, cursorRunNode], suites: [cursorSuiteNode], ...options });
+const reviewedByCursor = (options = {}) => graphNode({ contexts: [conventionsNode, coderabbitNode, greptileNode, cursorRunNode], suites: [cursorSuiteNode], ...options });
 
 function recordingCore() {
   const warnings = [];
@@ -1550,11 +1945,10 @@ test("a pull request event still gates a head when another organization's IP all
 
 test("the sweep reads past another organization's IP allow list and skips pull requests GitHub nulled", async () => {
   const github = hideAppsBehindIpAllowList(fakeGithub({ sweepPages: [{ nodes: [null, reviewedByCursor({ number: 2, labels: ["hold"] })] }], listPages: [[null]], issues: { 12: "Issue" } }));
-  const dispatches = [];
-  github.rest.actions = { createWorkflowDispatch: async (params) => dispatches.push(params) };
+  const changed = [];
   const recorder = recordingCore();
-  await gate.run({ github, context: { repo: REPO, eventName: "schedule", payload: { repository: { default_branch: "main" } } }, core: recorder });
-  assert.deepEqual(dispatches.map((params) => params.inputs), [{ sha: sha(2), numbers: "2" }]);
+  await gate.sweep(gate.tolerateIpAllowList(github, recorder.warning), REPO, recorder, { write: async (head, numbers) => { changed.push([head, numbers]); } });
+  assert.deepEqual(changed, [[sha(2), [2]]]);
   assert.match(recorder.warnings.join("\n"), /IP allow list/);
 });
 
@@ -1626,13 +2020,13 @@ const PILL_PATCH = [
 
 test("a desktop UI PR adding visible chrome fails the gate until it has ui-approved, even with a bug label and video", async () => {
   const videoBody = `<p>Closes #9161</p><video src="${PRIVATE_VIDEO}"></video>`;
-  const files = ["crates/ardia-ui/src/omnibox/view.rs"];
+  const files = ["crates/ui/src/omnibox/view.rs"];
   const prFiles = { 5: [{ filename: files[0], patch: PILL_PATCH, changes: 2, additions: 1, deletions: 1 }] };
   const blocked = fakeGithub({ pulls: { 5: graphNode({ number: 5, files, bodyHTML: videoBody, labels: ["bug"] }) }, prFiles });
   await gate.gateHead(blocked, REPO, sha(5), [5], null);
   const [create] = writes(blocked);
   assert.equal(create.params.conclusion, "failure");
-  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label\): adds or moves visible UI chrome or Settings controls in `crates\/ardia-ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
+  assert.match(create.params.output.summary, /Needs human UI sign-off \(`ui-approved` label\): adds or moves visible UI chrome or Settings controls in `crates\/ui\/src\/omnibox\/view\.rs` \(new_element, new_chrome_shape\) — a bug-fix issue or label never waives UI design review/);
   assert.match(create.params.output.summary, /After reviewing before\/after visual proof, any human contributor or maintainer driving this session can approve the change/);
   assert.match(create.params.output.summary, /add ui-approved or explicitly ask their agent in chat to add it/);
   assert.match(create.params.output.summary, /If neither has label access, ask a maintainer who does/);
@@ -1645,7 +2039,7 @@ test("a desktop UI PR adding visible chrome fails the gate until it has ui-appro
 });
 
 test("non-UI PRs, Dependabot, pure desktop UI bug fixes and reverts pass without ui-approved", async () => {
-  const nonUi = fakeGithub({ pulls: { 1: graphNode({ number: 1, files: ["crates/ardia-state/src/tabs.rs"] }) } });
+  const nonUi = fakeGithub({ pulls: { 1: graphNode({ number: 1, files: ["crates/state/src/tabs.rs"] }) } });
   const pullNonUi = await gate.readPull(nonUi, REPO, 1);
   assert.equal(pullNonUi.uiSurface.state, "unneeded");
   assert.equal(gate.evaluate(pullNonUi).state, "success");
@@ -1743,11 +2137,11 @@ test("unvouched, draft, held or unqueued UI PRs never fetch patches, and cached 
 test("UI surface filenames with backticks or newlines cannot inject Markdown into gate output", () => {
   const verdict = evalGate({
     contexts: green(),
-    uiSurface: { state: "needs_approval", files: ["crates/ardia-ui/src/x` [click](https://phish.example)\n.rs"], signals: ["new_element"], more: false },
+    uiSurface: { state: "needs_approval", files: ["crates/ui/src/x` [click](https://phish.example)\n.rs"], signals: ["new_element"], more: false },
   });
   assert.equal(verdict.state, "failure");
   assert.ok(!verdict.reasons[0].includes("\n"));
-  assert.ok(verdict.reasons[0].includes("`crates/ardia-ui/src/x  [click](https://phish.example) .rs`"));
+  assert.ok(verdict.reasons[0].includes("`crates/ui/src/x  [click](https://phish.example) .rs`"));
 });
 
 test("a mid-fetch head or base move is returned as unknown and never cached under the old UI surface key", async () => {
@@ -1772,4 +2166,646 @@ test("a mid-fetch head or base move is returned as unknown and never cached unde
   assert.equal(pullBaseMoved.uiSurface.state, "unknown");
   assert.match(pullBaseMoved.uiSurface.detail, /head or base moved while its UI diff was read/);
   assert.deepEqual(cache, {});
+});
+
+test("serve() reuses issue, visual, and UI surface caches across passes and into gateHead(), while retrying transient issue errors", async () => {
+  const clock = serveClock();
+  const cleanPatch = "@@ -1 +1 @@\n-    .px(px(8.0))\n+    .px(px(10.0))";
+  const uiPull = graphNode({
+    number: 1,
+    base: "stack/a",
+    closing: [],
+    body: "Closes #12",
+    bodyHTML: `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>`,
+    files: [UI_FILE],
+    contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()],
+  });
+  const waitingGate2 = () => gateNode("IN_PROGRESS", null, "Waiting: Running: Mac / late", 10);
+  const pagedPull = graphNode({
+    number: 2,
+    head: sha(2),
+    files: ["crates/state/src/lib.rs"],
+    moreFiles: true,
+    fileTotal: 2,
+    body: "Closes #12",
+    bodyHTML: "<p>Closes #12</p>",
+    contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate2()],
+  });
+  let fileQueries = 0;
+  let issueQueries = 0;
+  const github = fakeGithub({
+    queue: () => {
+      if (clock.minutes() >= 5) {
+        const done = { ...failedNode, conclusion: "SUCCESS" };
+        uiPull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [conventionsNode, coderabbitNode, done, writes(github).some((w) => w.params.head_sha === sha(1) || w.params.check_run_id === 9) ? greenGate() : waitingGate()];
+        pagedPull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [conventionsNode, coderabbitNode, done, writes(github).some((w) => w.params.head_sha === sha(2) || w.params.check_run_id === 10) ? greenGate() : waitingGate2()];
+      }
+      return [uiPull, pagedPull];
+    },
+    sweepPages: Array.from({ length: 20 }, () => ({ nodes: [] })),
+    pulls: { 1: uiPull, 2: pagedPull },
+    issues: { 12: "Issue" },
+    filePages: {
+      2: { f1: [sha(2), ["crates/state/src/other.rs"], false, undefined, sha(9), 2] },
+    },
+    prFiles: {
+      1: [{ filename: UI_FILE, patch: cleanPatch, changes: 2, additions: 1, deletions: 1 }],
+      2: [{ filename: "crates/state/src/lib.rs", patch: "@@ -1 +1 @@\n-a\n+b", changes: 2, additions: 1, deletions: 1 }],
+    },
+  });
+  const rawGraphql = github.graphql;
+  github.graphql = async (query, variables) => {
+    if (query.includes("files(first:") && query.includes("$after: String") && query.includes("$number: Int!") && !query.includes("statusCheckRollup")) fileQueries += 1;
+    if (query.includes("issueOrPullRequest")) issueQueries += 1;
+    return rawGraphql(query, variables);
+  };
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.equal(clock.minutes(), 6);
+  assert.equal(github.calls.filter((call) => call.kind === "listFiles").length, 2);
+  assert.equal(fileQueries, 1);
+  assert.equal(issueQueries, 1);
+
+  const issueCache = new Map();
+  let attempts = 0;
+  const flakyIssue = {
+    graphql: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("502 Bad Gateway");
+      return { repository: { i0: { __typename: "Issue" } } };
+    },
+  };
+  const stacked = { issue: { state: "lookup", base: "stack/a", numbers: [12] } };
+  const firstTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.equal(firstTry.issue.state, "unknown");
+  const secondTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.deepEqual(secondTry.issue, { state: "linked", numbers: [12] });
+  const thirdTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.deepEqual(thirdTry.issue, { state: "linked", numbers: [12] });
+  assert.equal(attempts, 2);
+});
+
+test("serve() does not cache a truncated UI surface patch across passes and settles once GitHub returns the patch", async () => {
+  const clock = serveClock();
+  const cleanPatch = "@@ -1 +1 @@\n-    .px(px(8.0))\n+    .px(px(10.0))";
+  const videoBody = `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>`;
+  let gateWritten = null;
+  const pull = graphNode({
+    number: 1,
+    files: [UI_FILE],
+    bodyHTML: videoBody,
+    contexts: [conventionsNode, coderabbitNode],
+  });
+  let listCalls = 0;
+  const github = fakeGithub({
+    queue: () => {
+      pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = gateWritten ? [conventionsNode, coderabbitNode, gateWritten] : [conventionsNode, coderabbitNode];
+      return [pull];
+    },
+    sweepPages: Array.from({ length: 10 }, () => ({ nodes: [] })),
+    pulls: { 1: pull },
+    prFiles: { 1: [] },
+  });
+  github.paginate = async (fn, params, map) => {
+    github.calls.push({ kind: "listFiles", params });
+    listCalls += 1;
+    const data = listCalls <= 2
+      ? [{ filename: UI_FILE, status: "modified", changes: 2, additions: 1, deletions: 1 }]
+      : [{ filename: UI_FILE, status: "modified", patch: cleanPatch, changes: 2, additions: 1, deletions: 1 }];
+    return map ? map({ data, headers: {} }, () => {}) : data;
+  };
+  const recordGate = (kind) => async (params) => {
+    github.calls.push({ kind, params });
+    gateWritten = gateNode(params.status === "completed" ? "COMPLETED" : "IN_PROGRESS", params.conclusion ? params.conclusion.toUpperCase() : null, params.output.title, 77);
+  };
+  github.rest.checks.create = recordGate("create");
+  github.rest.checks.update = recordGate("update");
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.equal(clock.minutes(), 2);
+  assert.equal(listCalls, 3);
+  assert.deepEqual(
+    writes(github).map(({ kind, params }) => [kind, params.conclusion || params.status]),
+    [["create", "in_progress"], ["update", "success"]],
+  );
+});
+
+function queryCost(query) {
+  const multipliers = [1];
+  let next = 1;
+  let requests = 0;
+  for (const [token, count] of query.slice(query.indexOf("{")).matchAll(/\((?:[^()]*?\b(?:first|last): (\d+))?[^()]*\)|[{}]/g)) {
+    if (token === "{") {
+      multipliers.push(multipliers.at(-1) * next);
+      next = 1;
+    } else if (token === "}") multipliers.pop();
+    else if (count) {
+      requests += multipliers.at(-1);
+      next = Number(count);
+    }
+  }
+  return Math.max(1, Math.round(requests / 100));
+}
+
+const batchReads = (github) => github.calls.filter(({ kind, query }) => kind === "graphql" && /p\d+: pullRequest\(/.test(query)).length;
+const stubWrite = async () => ({ action: "none", status: "completed" });
+
+test("every query the gate sends costs one GraphQL point, and the cost model matches what GitHub charged", () => {
+  const page = (threads) => `query { repository(owner: "o") { pullRequests(first: 20) { nodes { a(first: 100) { x } b(first: 100) { x } c(first: 50) { x } d(first: 100) { nodes { ${threads} } } e(first: 100) { x } commits(last: 1) { nodes { commit { f(first: 100) { x } g(first: 100) { x } } } } } } } }`;
+  assert.equal(queryCost(page("isResolved comments(first: 1) { x }")), 22);
+  assert.equal(queryCost(page("isResolved")), 2);
+  for (const [name, query] of Object.entries(gate.QUERIES)) assert.equal(queryCost(query), 1, name);
+  assert.equal(queryCost(gate.pullsQuery(Array.from({ length: gate.PULL_BATCH }, (_, index) => index + 1))), 1);
+  assert.equal(queryCost(gate.pullsQuery(Array.from({ length: 2 * gate.PULL_BATCH }, (_, index) => index + 1))), 2);
+  assert.ok(!/comments\(/.test(gate.REVIEW_THREAD_FIELDS), "the shepherd reads these fields too");
+  const { BOARD_QUERY, STALLED_QUERY, PAGE } = require("./shepherd.cjs");
+  assert.equal(PAGE, 100);
+  for (const [name, query] of Object.entries({ BOARD_QUERY, STALLED_QUERY })) {
+    assert.equal(queryCost(query), 1, name);
+    assert.ok(query.includes(gate.BUDGET_FIELDS), name);
+  }
+});
+
+test("a queued PR nothing changed on is not read again until ten minutes pass, and any change reads it at once", async () => {
+  const pull = graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()] });
+  const github = fakeGithub({ queue: () => [pull], pulls: { 1: pull } });
+  const judged = new Map();
+  const pass = async (minutes) => {
+    const before = batchReads(github);
+    const result = await gate.sweep(github, REPO, null, { now: minutes * 60_000, autoMerge: false, write: stubWrite, judged });
+    return [batchReads(github) - before, result.waiting];
+  };
+  assert.deepEqual(await pass(0), [1, true]);
+  assert.deepEqual(await pass(1), [0, true]);
+  assert.deepEqual(await pass(9), [0, true]);
+  assert.deepEqual(await pass(10), [1, true]);
+  assert.deepEqual(await pass(11), [0, true]);
+  const changes = [
+    () => { pull.updatedAt = "2026-12-26T00:00:00Z"; },
+    () => { pull.baseRefOid = sha(7); },
+    () => { pull.reviewThreads = { totalCount: 1, nodes: [crThread({ isResolved: true })] }; },
+    () => { pull.commits.nodes[0].commit.checkSuites = { totalCount: 1, nodes: [{ databaseId: 5, status: "COMPLETED", conclusion: "SUCCESS", app: { slug: "github-actions" }, workflowRun: null }] }; },
+  ];
+  for (const field of ["number headRefOid baseRefOid updatedAt", "nodes { updatedAt }", "nodes { isResolved }", "nodes { databaseId status conclusion updatedAt }", "checkRunCountsByState { state count }", "statusContextCountsByState { state count }"]) assert.ok(gate.QUERIES.QUEUE_QUERY.includes(field), field);
+  for (const change of changes) {
+    change();
+    assert.equal((await pass(12))[0], 1, String(change));
+    assert.equal((await pass(12))[0], 0, String(change));
+  }
+});
+
+test("a verdict reached from a partial read is never remembered", async () => {
+  const pull = graphNode({ number: 1, closingTotal: null, contexts: [conventionsNode, coderabbitNode] });
+  const { evaluate, toPull, normalizeContext } = gate;
+  const verdict = evaluate(toPull(pull, [conventionsNode, coderabbitNode].map(normalizeContext), true));
+  assert.equal(verdict.state, "pending");
+  pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(gateNode("IN_PROGRESS", null, gate.gateTitle(verdict)));
+  const github = fakeGithub({ queue: () => [pull] });
+  const judged = new Map();
+  for (let pass = 1; pass <= 2; pass += 1) {
+    await gate.sweep(github, REPO, null, { autoMerge: false, write: stubWrite, judged });
+    assert.deepEqual([batchReads(github), judged.size], [pass, 0]);
+  }
+});
+
+test("a verdict reached without every comment is read again each pass, since the Codex summary could be among the rest", async () => {
+  for (const [totalCount, reads] of [[50, 1], [51, 2]]) {
+    const pull = graphNode({ number: 1, comments: { totalCount, nodes: Array.from({ length: 50 }, () => ({ author: null, body: "x" })) }, contexts: [conventionsNode, coderabbitNode, greenGate()] });
+    const github = fakeGithub({ queue: () => [pull] });
+    const judged = new Map();
+    for (let pass = 0; pass < 2; pass += 1) await gate.sweep(github, REPO, null, { autoMerge: false, write: stubWrite, judged });
+    assert.equal(batchReads(github), reads, `${totalCount} comments`);
+  }
+});
+
+test("the sweep stops asking as soon as any answer shows the budget under the reserve: between list pages, between lists, and between heads", async () => {
+  const resetAt = "2026-12-22T02:00:00.000Z";
+  const held = (number) => graphNode({ number, labels: ["hold"] });
+  const run = async (answersAboveReserve, options) => {
+    let answers = 0;
+    const github = fakeGithub({ ...options, budget: () => ({ remaining: (answers += 1) > answersAboveReserve ? gate.BUDGET_RESERVE - 1 : gate.BUDGET_RESERVE, resetAt }) });
+    const judged = [];
+    const result = await gate.sweep(github, REPO, null, { write: async (head) => { judged.push(head); } });
+    return { asked: github.calls.length, judged, resumeAt: result.resumeAt, waiting: result.waiting };
+  };
+  const pages = () => ({ queue: [held(1)], sweepPages: [{ more: true, nodes: [held(2)] }, { nodes: [held(3)] }] });
+  const paused = { resumeAt: Date.parse(resetAt), waiting: true };
+  assert.deepEqual(await run(0, pages()), { asked: 1, judged: [], ...paused });
+  assert.deepEqual(await run(1, pages()), { asked: 2, judged: [], ...paused });
+  assert.deepEqual(await run(2, pages()), { asked: 3, judged: [], ...paused });
+  assert.deepEqual(await run(3, pages()), { asked: 4, judged: [], ...paused });
+  assert.deepEqual(await run(4, pages()), { asked: 4, judged: [sha(1), sha(2), sha(3)], resumeAt: undefined, waiting: false });
+  for (const [name, query] of Object.entries({ ...gate.QUERIES, batch: gate.pullsQuery([1]) })) assert.ok(query.includes("rateLimit { remaining resetAt }"), name);
+});
+
+test("a head being judged is finished before the sweep pauses, so a green is still confirmed", async () => {
+  const clock = serveClock();
+  const resetAt = clock.now() + 90 * 60_000;
+  const pulls = { 1: graphNode({ number: 1 }), 2: graphNode({ number: 2 }) };
+  const github = fakeGithub({ queue: Object.values(pulls), pulls, budget: () => ({ remaining: writes(github).length ? gate.BUDGET_RESERVE - 1 : 5000, resetAt: new Date(resetAt).toISOString() }) });
+  await gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock });
+  assert.deepEqual(written(github), ["1:success"]);
+  const heads = github.calls.filter(({ query }) => query && query.includes("associatedPullRequests")).map(({ variables }) => variables.sha);
+  assert.deepEqual(heads, [sha(1), sha(1)]);
+  assert.equal(clock.minutes(), 0);
+});
+
+test("a rate limit is recognized as an HTTP refusal or a GraphQL error, and other failures aren't", () => {
+  const now = 1_000_000;
+  const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "5000" };
+  const limit = (fields, message = "API rate limit exceeded") => gate.limitResetAt(Object.assign(new Error(message), fields), now);
+  assert.equal(limit({ status: 403, response: { headers } }), 5_000_000);
+  assert.equal(limit({ status: 429, response: { headers } }, "Forbidden"), 5_000_000);
+  assert.equal(limit({ errors: [{ type: "RATE_LIMIT" }], headers }), 5_000_000);
+  assert.equal(limit({ status: 403, response: { headers: { "retry-after": "30", "x-ratelimit-remaining": "9" } } }), now + 30_000);
+  assert.equal(limit({ status: 403, response: { headers: { "x-ratelimit-remaining": "9", "x-ratelimit-reset": "5000" } } }, "You have exceeded a secondary rate limit"), now + gate.PASS_EVERY_MS);
+  assert.equal(limit({ status: 403, response: { headers: { "x-ratelimit-remaining": "9" } } }, "Resource not accessible by integration"), 0);
+  assert.equal(limit({ status: 502, response: { headers: {} } }, "Server Error"), 0);
+  assert.equal(limit({ errors: [{ type: "FORBIDDEN" }], headers }), 0);
+});
+
+test("a rate limit met while a head is written stops the pass and keeps the reset, whichever way GitHub reports it", async () => {
+  const reset = Date.parse("2026-12-22T01:30:00Z");
+  const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset / 1000) };
+  for (const fields of [{ status: 403, response: { headers } }, { errors: [{ type: "RATE_LIMIT" }], headers }]) {
+    const clock = serveClock();
+    const triedAt = [];
+    const pulls = { 1: graphNode({ number: 1, labels: ["hold"] }), 2: graphNode({ number: 2, labels: ["hold"] }) };
+    const github = fakeGithub({ queue: Object.values(pulls), pulls });
+    const create = github.rest.checks.create;
+    github.rest.checks.create = async (params) => {
+      triedAt.push(clock.minutes());
+      if (clock.now() < reset) throw Object.assign(new Error("API rate limit exceeded"), fields);
+      const blocked = "Blocked: On hold: remove the `hold` label to land";
+      pulls[Number(params.head_sha[0])].commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push(gateNode("COMPLETED", "FAILURE", blocked));
+      return create(params);
+    };
+    await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+    assert.deepEqual(triedAt, [0, 30, 30]);
+    assert.deepEqual(written(github), ["1:failure", "2:failure"]);
+  }
+});
+
+test("901 review threads are all attributed when a person's open thread restarts the read, and 1,001 still wait", async () => {
+  const mine = { __typename: "User", login: "someone" };
+  for (const [total, state] of [[901, "success"], [1001, "pending"]]) {
+    const pages = {};
+    for (let page = 0, after = "null"; page * 100 < total; page += 1, after += "+") {
+      const nodes = Array.from({ length: Math.min(100, total - page * 100) }, (_, index) => crThread({ isResolved: page + index > 0, author: mine }));
+      pages[after] = [sha(5), nodes, (page + 1) * 100 < total, undefined, total];
+    }
+    const first = { totalCount: total, pageInfo: { hasNextPage: true, endCursor: "t1" }, nodes: pages.null[1].map(({ isResolved }) => ({ isResolved })) };
+    const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, reviewThreads: first }) }, threadPages: { 5: pages } });
+    assert.equal(gate.evaluate(await gate.readPull(github, REPO, 5)).state, state, String(total));
+    assert.equal(github.calls.filter(({ query }) => query.includes("headRefOid reviewThreads(")).length, 10);
+  }
+});
+
+test("a low GraphQL budget pauses the sweep before it reads any PR, and it finishes the same look back after the reset", async () => {
+  const clock = serveClock();
+  const resetAt = clock.now() + 17 * 60_000;
+  const old = graphNode({ number: 2, defaultLabels: ["vouch:trusted"], updatedAt: new Date(clock.now() - 24 * 60 * 60_000).toISOString(), contexts: [conventionsNode, greenGate()] });
+  const readAt = [];
+  const github = fakeGithub({ sweepPages: Array.from({ length: 4 }, () => ({ nodes: [old] })), pulls: { 2: old }, budget: () => ({ remaining: clock.now() < resetAt ? gate.BUDGET_RESERVE - 1 : 5000, resetAt: new Date(resetAt).toISOString() }) });
+  const ask = github.graphql;
+  github.graphql = async (query, variables) => {
+    if (/p\d+: pullRequest\(/.test(query)) readAt.push(clock.minutes());
+    return ask(query, variables);
+  };
+  await gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock });
+  assert.equal(readAt[0], 17);
+  assert.deepEqual(written(github), ["2:failure"]);
+});
+
+test("a full look back that pauses for the budget keeps the three-day cutoff it started with", async () => {
+  const clock = serveClock();
+  const resetAt = clock.now() + 17 * 60_000;
+  const cutoff = clock.now() - gate.SWEEP_DAYS * 24 * 60 * 60_000;
+  const at = (number, minutes) => graphNode({ number, defaultLabels: ["vouch:trusted"], updatedAt: new Date(cutoff + minutes * 60_000).toISOString(), contexts: [conventionsNode, greenGate()] });
+  const edge = at(2, 5);
+  const older = at(3, -5);
+  const github = fakeGithub({ sweepPages: Array.from({ length: 4 }, () => ({ nodes: [edge, older] })), pulls: { 2: edge, 3: older }, budget: () => ({ remaining: clock.now() < resetAt ? gate.BUDGET_RESERVE - 1 : 5000, resetAt: new Date(resetAt).toISOString() }) });
+  await gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock });
+  assert.deepEqual(written(github), ["2:failure"]);
+});
+
+test("a used up GraphQL budget is waited out instead of asked every minute, and a reset past the run's end ends the run", async () => {
+  for (const [resetMinutes, asks] of [[20, 2], [55, 1]]) {
+    const clock = serveClock();
+    const resetAt = clock.now() + resetMinutes * 60_000;
+    let asked = 0;
+    const github = fakeGithub({ queue: () => {
+      asked += 1;
+      if (clock.now() < resetAt) throw Object.assign(new Error("API rate limit already exceeded"), { errors: [{ type: "RATE_LIMIT" }], headers: { "x-ratelimit-reset": String(resetAt / 1000) } });
+      return [];
+    } });
+    const done = gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock });
+    if (asks === 1) await assert.rejects(done, /rate limit/);
+    else await done;
+    assert.equal(asked, asks);
+    assert.deepEqual(writes(github), []);
+  }
+});
+
+const refusedUntil = (resetAt) => Object.assign(new Error("API rate limit already exceeded"), { errors: [{ type: "RATE_LIMIT" }], headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetAt / 1000) } });
+const refusing = (github, isRefused) => {
+  const ask = github.graphql;
+  github.graphql = async (query, variables) => {
+    const resetAt = isRefused(query, variables);
+    if (resetAt) throw refusedUntil(resetAt);
+    return ask(query, variables);
+  };
+  return github;
+};
+const quietCore = () => {
+  const lines = [];
+  return { lines, info: (line) => lines.push(line), warning: (line) => lines.push(line) };
+};
+const isHeadLookup = (query) => query.includes("associatedPullRequests");
+const isThreadLookup = (query) => query.includes("headRefOid reviewThreads(first:");
+
+test("evaluate waits for a reset within its patience and then writes the real verdict, and a later reset or another failure is red at once", async () => {
+  const event = { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 5, head: { sha: sha(5) } } } };
+  const threads = { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ isResolved: false }] };
+  const threadPages = { 5: { null: [sha(5), [crThread({ author: { __typename: "User", login: "someone" } })], false, undefined, 1] } };
+  for (const isLimited of [() => true, isThreadLookup]) {
+    const clock = serveClock();
+    const resetAt = clock.now() + 15 * 60_000;
+    const github = refusing(fakeGithub({ pulls: { 5: graphNode({ number: 5, reviewThreads: threads }) }, threadPages }), (query) => isLimited(query) && clock.now() < resetAt && resetAt);
+    await gate.runWhenAllowed({ github, context: event, core: quietCore(), clock: { ...clock, random: () => 0 } });
+    assert.equal(clock.minutes(), 15);
+    assert.deepEqual(written(github), ["5:in_progress", "5:success"]);
+  }
+  const clock = serveClock();
+  const late = refusing(fakeGithub(), () => clock.now() + 40 * 60_000);
+  await assert.rejects(gate.runWhenAllowed({ github: late, context: event, core: quietCore(), clock }), /used up until 01:40 UTC.*re-run the check/);
+  assert.deepEqual([clock.minutes(), written(late)], [0, ["5:in_progress"]]);
+  const down = fakeGithub({ pullError: new Error("Server Error") });
+  await assert.rejects(gate.runWhenAllowed({ github: down, context: event, core: quietCore(), clock }), /Server Error/);
+  assert.equal(clock.minutes(), 0);
+});
+
+test("evaluate's timeout leaves room for the wait, and every job checks out all the metadata code its script loads", () => {
+  const { jobs } = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "pr-gate.yml"), "utf8"));
+  assert.ok(jobs.evaluate["timeout-minutes"] * 60_000 >= PATIENCE_MS + 5 * 60_000);
+  const root = path.resolve(__dirname, "..", "..");
+  const loaded = (file, seen = new Set()) => {
+    if (seen.has(file)) return seen;
+    seen.add(file);
+    for (const [, target] of fs.readFileSync(path.join(root, file), "utf8").matchAll(/require\("(\.[^"]+)"\)/g)) loaded(path.join(path.dirname(file), target), seen);
+    return seen;
+  };
+  const checked = [];
+  for (const name of fs.readdirSync(WORKFLOWS).filter((file) => file.endsWith(".yml"))) {
+    for (const [id, job] of Object.entries(YAML.parse(fs.readFileSync(path.join(WORKFLOWS, name), "utf8")).jobs || {})) {
+      const sparse = (job.steps || []).map((step) => step.with?.["sparse-checkout"]).find(Boolean);
+      if (!sparse) continue;
+      const paths = sparse.trim().split("\n").map((line) => line.trim().replace(/^\/|\/$/g, ""));
+      for (const step of job.steps) {
+        for (const [, entry] of String(step.with?.script || "").matchAll(/GITHUB_WORKSPACE\}\/(\.github\/[\w/-]+\.cjs)/g)) {
+          checked.push(`${name} ${id}`);
+          for (const file of loaded(entry)) assert.ok(paths.some((kept) => file === kept || file.startsWith(`${kept}/`)), `${name} ${id} loads ${file} without checking it out`);
+        }
+      }
+    }
+  }
+  for (const job of ["pr-gate.yml evaluate", "pr-gate.yml sweep", "pr-gate.yml labels", "maintenance.yml shepherd"]) assert.ok(checked.includes(job), job);
+});
+
+test("a dispatched head that met the limit is judged after the reset and leaves the run green, unless the reset is past the run's end", async () => {
+  const dispatch = { repo: REPO, eventName: "workflow_dispatch", payload: {} };
+  const threads = { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ isResolved: false }] };
+  const threadPages = { 5: { null: [sha(5), [crThread({ author: { __typename: "User", login: "someone" } })], false, undefined, 1] } };
+  for (const isLimited of [() => true, isHeadLookup, isThreadLookup]) {
+    for (const resetMinutes of [17, 55]) {
+      const clock = serveClock();
+      const resetAt = clock.now() + resetMinutes * 60_000;
+      const github = refusing(fakeGithub({ pulls: { 5: graphNode({ number: 5, reviewThreads: threads }) }, threadPages }), (query) => isLimited(query) && clock.now() < resetAt && resetAt);
+      const done = gate.serve({ github, context: dispatch, core: null, sha: sha(5), numbers: "5", ...clock });
+      if (resetMinutes === 17) await done;
+      else await assert.rejects(done, /rate limit/);
+      assert.deepEqual(written(github), resetMinutes === 17 ? ["5:in_progress", "5:success"] : ["5:in_progress"]);
+      assert.equal(clock.minutes(), resetMinutes === 17 ? 17 : 0);
+    }
+  }
+});
+
+test("a limit met after a complete pass leaves the rest to the next run with a warning, while any other failure stays red", async () => {
+  for (const [refusal, red] of [[(resetAt) => refusedUntil(resetAt), false], [() => new Error("Server Error"), true]]) {
+    const clock = serveClock();
+    const resetAt = clock.now() + 57 * 60_000;
+    const stuck = graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()] });
+    const github = fakeGithub({ queue: () => {
+      if (clock.minutes() >= 40) throw refusal(resetAt);
+      return [stuck];
+    }, pulls: { 1: stuck } });
+    const core = quietCore();
+    const done = gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core, ...clock });
+    if (red) await assert.rejects(done, /Server Error/);
+    else await done;
+    assert.equal(clock.minutes(), red ? 50 : 40);
+    assert.equal(core.lines.some((line) => /until 01:57 UTC/.test(line)), !red);
+  }
+});
+
+const refusedOverRest = (resetAt) => Object.assign(new Error("API rate limit exceeded"), { status: 403, response: { headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(resetAt / 1000) } } });
+
+test("a dispatched head is judged again at its own reset, though the sweep still waits for a later one", async () => {
+  const clock = serveClock();
+  const [writesAt, readsAt] = [10, 55].map((minutes) => clock.now() + minutes * 60_000);
+  const github = fakeGithub({ pulls: { 5: graphNode({ number: 5 }) }, budget: () => ({ remaining: gate.BUDGET_RESERVE - 1, resetAt: new Date(readsAt).toISOString() }) });
+  const create = github.rest.checks.create;
+  github.rest.checks.create = async (params) => {
+    if (clock.now() < writesAt) throw refusedOverRest(writesAt);
+    return create(params);
+  };
+  await gate.serve({ github, context: { repo: REPO, eventName: "workflow_dispatch", payload: {} }, core: null, sha: sha(5), numbers: "5", ...clock });
+  assert.deepEqual(written(github), ["5:success"]);
+  assert.equal(clock.minutes(), 10);
+});
+
+test("a server error stays red through a later limit or a paused pass, until a complete pass recovers from it", async () => {
+  for (const [passes, red] of [[["ok", "error", "limit"], true], [["ok", "error", "paused"], true], [["ok", "error", "ok", "limit"], false], [["ok", "limit"], false]]) {
+    const clock = serveClock();
+    const resetAt = clock.now() + 55 * 60_000;
+    const stuck = graphNode({ number: 1, contexts: [conventionsNode, coderabbitNode, runningNode, waitingGate()] });
+    let pass = "";
+    const github = fakeGithub({ queue: () => {
+      pass = passes.shift();
+      if (pass === "error") throw new Error("Server Error");
+      if (pass === "limit") throw refusedUntil(resetAt);
+      return [stuck];
+    }, pulls: { 1: stuck }, budget: () => ({ remaining: pass === "paused" ? gate.BUDGET_RESERVE - 1 : 5000, resetAt: new Date(resetAt).toISOString() }) });
+    const name = passes.join(", ");
+    const done = gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock });
+    if (red) await assert.rejects(done, /Server Error/, name);
+    else await done;
+    assert.deepEqual(passes, [], name);
+  }
+});
+
+test("a limit met before any complete pass stays red through a pass that pauses past the run's end", async () => {
+  const clock = serveClock();
+  const [refusedTo, pausedTo] = [10, 70].map((minutes) => clock.now() + minutes * 60_000);
+  let passes = 0;
+  const github = fakeGithub({ queue: () => {
+    passes += 1;
+    if (clock.now() < refusedTo) throw refusedUntil(refusedTo);
+    return [];
+  }, budget: () => ({ remaining: gate.BUDGET_RESERVE - 1, resetAt: new Date(pausedTo).toISOString() }) });
+  await assert.rejects(gate.serve({ github, context: { ...finishedElsewhere, eventName: "schedule" }, core: null, ...clock }), /rate limit/);
+  assert.deepEqual([passes, clock.minutes()], [2, 10]);
+});
+
+test("evaluate waits when GitHub refuses the UI diff over REST, and any other failure there only leaves it unknown", async () => {
+  const event = { repo: REPO, eventName: "pull_request_target", payload: { pull_request: { number: 5, head: { sha: sha(5) } } } };
+  const pull = graphNode({ number: 5, files: [UI_FILE], bodyHTML: `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>` });
+  const patch = { filename: UI_FILE, patch: "@@ -1 +1 @@\n-    .px(px(8.0))\n+    .px(px(10.0))", changes: 2, additions: 1, deletions: 1 };
+  for (const [problem, minutes, verdicts] of [[refusedOverRest, 15, ["5:in_progress", "5:success"]], [() => Object.assign(new Error("Server Error"), { status: 502 }), 0, ["5:in_progress"]]]) {
+    const clock = serveClock();
+    const resetAt = clock.now() + 15 * 60_000;
+    const github = fakeGithub({ pulls: { 5: pull }, prFiles: { 5: () => {
+      if (clock.now() < resetAt) throw problem(resetAt);
+      return { data: [patch] };
+    } } });
+    await gate.runWhenAllowed({ github, context: event, core: quietCore(), clock: { ...clock, random: () => 0 } });
+    assert.deepEqual([clock.minutes(), written(github)], [minutes, verdicts]);
+  }
+});
+
+test("whichever pull request workflow finishes last, the next pass sees it, with no list of workflows to keep in pr-gate.yml", async () => {
+  const names = fs.readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") && name !== "pr-gate.yml").map((name) => YAML.parse(fs.readFileSync(path.join(WORKFLOWS, name), "utf8"))).filter((doc) => doc.on && (typeof doc.on === "string" ? [doc.on] : Array.isArray(doc.on) ? doc.on : Object.keys(doc.on)).some((event) => event === "pull_request" || event === "pull_request_target")).map((doc) => doc.name);
+  for (const name of ["CI", "Engine CI", "Formal verification"]) assert.ok(names.includes(name), name);
+  for (const name of names.filter((item) => item !== gate.ANCHOR_WORKFLOW)) {
+    const suite = { databaseId: 70, status: "IN_PROGRESS", conclusion: null, app: { slug: "github-actions" }, workflowRun: { databaseId: 700, event: "pull_request", workflow: { name } } };
+    const pull = graphNode({ number: 1, suites: [suite], contexts: [conventionsNode, coderabbitNode, gateNode("IN_PROGRESS", null, `Waiting: Running: ${name} (starting)`)] });
+    const github = fakeGithub({ queue: () => [pull], pulls: { 1: pull } });
+    const judged = new Map();
+    const pass = () => gate.sweep(github, REPO, null, { autoMerge: false, judged, write: (head, numbers) => gate.gateHead(github, REPO, head, numbers, null) });
+    assert.deepEqual([(await pass()).waiting, writes(github).length, judged.size], [true, 0, 1], name);
+    Object.assign(suite, { status: "COMPLETED", conclusion: "SUCCESS" });
+    await pass();
+    assert.deepEqual(writes(github).map(({ params }) => params.conclusion), ["success"], name);
+  }
+});
+
+test("101 to 200 checks are read in one query, and a tail from another head or one with a gap is not trusted", async () => {
+  const checks = Array.from({ length: 150 }, (_, index) => ({ ...failedNode, databaseId: 1000 + index, name: `job ${index}`, conclusion: index === 149 ? "FAILURE" : "SUCCESS" }));
+  const node = (oid, totalCount) => ({ ...graphNode({ number: 1, hasNextPage: true, contexts: checks.slice(0, 100) }), tail: { nodes: [{ commit: { oid, statusCheckRollup: { contexts: { totalCount, nodes: checks.slice(50) } } } }] } });
+  const joined = gate.pullFromSweepNode(node(sha(1), 150));
+  assert.deepEqual(joined.contexts.map(({ id }) => id), checks.map(({ databaseId }) => databaseId));
+  assert.equal(gate.pullFromSweepNode(node(sha(2), 150)), null);
+  assert.equal(gate.pullFromSweepNode(node(sha(1), 201)), null);
+  const github = fakeGithub({ pulls: { 1: node(sha(1), 150) } });
+  assert.equal((await gate.readPullContexts(github, REPO, 1)).contexts.length, 150);
+  assert.equal(github.calls.length, 1);
+});
+
+test("who opened an unresolved thread is asked only once CodeRabbit's check passed, and only CodeRabbit's own block", async () => {
+  const open = { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ isResolved: false }] };
+  const verdictFor = async (author, contexts, options = {}) => {
+    const github = fakeGithub({ pulls: { 5: graphNode({ number: 5, reviewThreads: open, contexts, ...options.pull }) }, threadPages: { 5: { null: [sha(5), [crThread({ author })], false, undefined, 1] } }, threadError: options.threadError });
+    const verdict = gate.evaluate(await gate.readPull(github, REPO, 5));
+    return [verdict.state, github.calls.filter(({ query }) => query.includes("headRefOid reviewThreads(")).length];
+  };
+  const reviewed = [conventionsNode, coderabbitNode];
+  assert.deepEqual(await verdictFor(CODERABBIT_BOT, reviewed), ["failure", 1]);
+  assert.deepEqual(await verdictFor({ __typename: "User", login: "someone" }, reviewed), ["success", 1]);
+  assert.deepEqual(await verdictFor(CODERABBIT_BOT, reviewed, { threadError: new Error("Server Error") }), ["pending", 1]);
+  assert.deepEqual(await verdictFor(CODERABBIT_BOT, [conventionsNode]), ["pending", 0]);
+  assert.deepEqual(await verdictFor(CODERABBIT_BOT, reviewed, { pull: { labels: [gate.AI_REVIEW_WAIVED] } }), ["success", 0]);
+});
+
+test("a PR with more than 100 review threads paginates remaining pages before deciding CodeRabbit completeness", async () => {
+  const resolvedPage = Array.from({ length: 100 }, () => crThread({ isResolved: true }));
+  const firstPage = { totalCount: 101, pageInfo: { hasNextPage: true, endCursor: "t1" }, nodes: resolvedPage };
+
+  const allResolved = fakeGithub({
+    pulls: { 5: graphNode({ number: 5, reviewThreads: firstPage }) },
+    threadPages: { 5: { t1: [sha(5), [crThread({ isResolved: true })], false, undefined, 101] } },
+  });
+  await gate.gateHead(allResolved, REPO, sha(5), [5], null);
+  assert.equal(writes(allResolved)[0].params.conclusion, "success");
+
+  const unresolvedOnPage2 = fakeGithub({
+    pulls: { 6: graphNode({ number: 6, reviewThreads: firstPage }) },
+    threadPages: { 6: { t1: [sha(6), [crThread({ isResolved: false })], false, undefined, 101] } },
+  });
+  await gate.gateHead(unresolvedOnPage2, REPO, sha(6), [6], null);
+  assert.equal(writes(unresolvedOnPage2)[0].params.conclusion, "failure");
+  assert.match(writes(unresolvedOnPage2)[0].params.output.summary, /CodeRabbit left 1 unresolved review thread/);
+
+  const pageError = fakeGithub({
+    pulls: { 7: graphNode({ number: 7, reviewThreads: firstPage }) },
+    threadError: Object.assign(new Error("Server Error"), { status: 502 }),
+  });
+  await gate.gateHead(pageError, REPO, sha(7), [7], null);
+  assert.equal(writes(pageError)[0].params.status, "in_progress");
+  assert.match(writes(pageError)[0].params.output.title, /^Waiting: CodeRabbit hasn't finished reviewing this head/);
+
+  const movedHead = fakeGithub({
+    pulls: { 8: graphNode({ number: 8, reviewThreads: firstPage }) },
+    threadPages: { 8: { t1: [sha(9), [crThread({ isResolved: true })], false, undefined, 101] } },
+  });
+  await gate.gateHead(movedHead, REPO, sha(8), [8], null);
+  assert.equal(writes(movedHead)[0].params.status, "in_progress");
+
+  const countChanged = fakeGithub({
+    pulls: { 9: graphNode({ number: 9, reviewThreads: firstPage }) },
+    threadPages: { 9: { t1: [sha(9), [crThread({ isResolved: true })], false, undefined, 102] } },
+  });
+  await gate.gateHead(countChanged, REPO, sha(9), [9], null);
+  assert.equal(writes(countChanged)[0].params.status, "in_progress");
+});
+
+test("an all-skipped labeled run never hides an earlier failed, running, or draft suite of the same pull_request workflow", () => {
+  const skippedSuite = (id, workflow) => ({ id, app: "github-actions", workflow, event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SKIPPED" });
+  const skippedJobs = (suiteId, workflow) => [
+    run(workflow, "gate", { id: suiteId * 10 + 1, suiteId, conclusion: "SKIPPED" }),
+    run(workflow, "identity", { id: suiteId * 10 + 2, suiteId, conclusion: "SKIPPED" }),
+    run(workflow, "Windows Desktop (x64)", { id: suiteId * 10 + 3, suiteId, conclusion: "SKIPPED" }),
+  ];
+
+  const failedRun = [
+    run("Windows", "identity", { id: 101, suiteId: 10, conclusion: "SUCCESS" }),
+    run("Windows", "Windows Desktop (x64)", { id: 102, suiteId: 10, conclusion: "FAILURE" }),
+  ];
+  const failedSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "FAILURE" },
+    skippedSuite(20, "Windows"),
+  ];
+  const failedVerdict = evalGate({ contexts: [...green(), ...failedRun, ...skippedJobs(20, "Windows")], suites: failedSuites });
+  assert.equal(failedVerdict.state, "failure");
+  assert.match(failedVerdict.reasons.join("\n"), /Windows Desktop \(x64\)/);
+
+  const runningSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "IN_PROGRESS", conclusion: "" },
+    skippedSuite(20, "Windows"),
+  ];
+  const runningVerdict = evalGate({ contexts: [...green(), ...skippedJobs(20, "Windows")], suites: runningSuites });
+  assert.equal(runningVerdict.state, "pending");
+  assert.match(runningVerdict.reasons.join("\n"), /Windows \(starting\)/);
+
+  const draftContexts = [run("Windows", "identity (draft)", { id: 101, suiteId: 10, conclusion: "SUCCESS" })];
+  const draftSuites = [
+    { id: 10, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+    skippedSuite(20, "Windows"),
+  ];
+  const draftVerdict = evalGate({ contexts: [...green(), ...draftContexts, ...skippedJobs(20, "Windows")], suites: draftSuites });
+  assert.equal(draftVerdict.state, "pending");
+  assert.match(draftVerdict.reasons.join("\n"), /Ran only as a draft: Windows/);
+
+  const rerun = [
+    run("Windows", "identity", { id: 301, suiteId: 30, conclusion: "SUCCESS" }),
+    run("Windows", "Windows Desktop (x64)", { id: 302, suiteId: 30, conclusion: "SUCCESS" }),
+  ];
+  const rerunSuites = [
+    ...failedSuites,
+    { id: 30, app: "github-actions", workflow: "Windows", event: "pull_request", hasRun: true, status: "COMPLETED", conclusion: "SUCCESS" },
+  ];
+  const rerunVerdict = evalGate({ contexts: [...green(), ...failedRun, ...skippedJobs(20, "Windows"), ...rerun], suites: rerunSuites });
+  assert.equal(rerunVerdict.state, "success");
+
+  const onlySkippedAnchor = [conventions({ id: 501, suiteId: 50, conclusion: "SKIPPED" })];
+  const anchorVerdict = evalGate({ contexts: onlySkippedAnchor, suites: [skippedSuite(50, gate.ANCHOR_WORKFLOW)] });
+  assert.equal(anchorVerdict.state, "failure");
+  assert.match(anchorVerdict.reasons.join("\n"), /CI didn't run/);
 });

@@ -1,0 +1,162 @@
+Ends native messaging hosts that stay after the browser has quit (#15726).
+
+Chromium closes a host's pipes and kills it 2 seconds later if it is still running. That kill is a task in the browser
+itself (a thread on Linux), so a quit drops it, and a host that ignores its closed stdin keeps running for good.
+
+NativeMessageProcessHost now remembers the hosts it started. EndHostsAfterQuit() starts a small shell script if any of
+them still runs: when the thread pool is about to end, and when a SIGTERM ends the session.
+The script waits for the browser's exit, which closes the pipe it reads, then gives the hosts the same 2 seconds and
+kills those that are left. The browser passes each host's number with the time it was born, noted when the host started,
+and the script leaves a process alone whose birth differs. The browser waits for nothing, and a host that is still
+saving can finish. The list and the script are in ac_native_hosts.h.
+
+On macOS the kill task itself held up the quit for up to 2 seconds once it had started. It is now posted with
+CONTINUE_ON_SHUTDOWN, so the thread pool doesn't wait for it. The task owns the process it waits for and touches nothing
+else of the browser.
+
+Windows isn't covered: it has the same gap, but no such script.
+
+Removable when Chromium itself ends the hosts that stay after a quit.
+
+--- a/chrome/browser/chrome_browser_main_posix.cc
++++ b/chrome/browser/chrome_browser_main_posix.cc
+@@ -20,6 +20,7 @@
+ #include "base/notreached.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
++#include "chrome/browser/extensions/api/messaging/native_message_process_host.h"
+ #include "chrome/browser/lifetime/application_lifetime.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+ #include "chrome/browser/lifetime/browser_shutdown.h"
+@@ -113,6 +114,7 @@
+         // `kill` can't be reliably told apart from a logout or shutdown, and
+         // a graceful Exit() during a real session end risks losing data when
+         // SIGKILL follows. SessionEnding() saves state promptly in both cases.
++        extensions::NativeMessageProcessHost::EndHostsAfterQuit();
+         chrome::SessionEnding();
+         break;
+       default:
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -689,6 +689,7 @@
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#include "chrome/browser/extensions/api/messaging/native_message_process_host.h"
+ #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
+ #include "chrome/browser/extensions/chrome_extension_cookies.h"
+ #include "chrome/browser/extensions/extension_util.h"
+@@ -1828,6 +1829,9 @@
+ 
+ void ChromeContentBrowserClient::ThreadPoolWillTerminate() {
+   sampling_profiler_.reset();
++#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  extensions::NativeMessageProcessHost::EndHostsAfterQuit();
++#endif
+ }
+ 
+ content::StoragePartitionConfig
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.cc
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.cc
+@@ -38,6 +38,21 @@
+ #include "net/base/net_errors.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(IS_POSIX)
++#include <unistd.h>
++
++#include <string>
++#include <tuple>
++#include <vector>
++
++#include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
++#include "base/no_destructor.h"
++#include "base/process/launch.h"
++#include "base/synchronization/lock.h"
++#include "chrome/browser/ardia/ac_native_hosts.h"  // nogncheck
++#endif
++
+ namespace {
+ 
+ // Maximum message size in bytes for messages received from Native Messaging
+@@ -60,6 +75,18 @@
+              ? profile->GetPath()
+              : base::FilePath();
+ }
++
++#if BUILDFLAG(IS_POSIX)
++base::Lock& StartedHostsLock() {
++  static base::NoDestructor<base::Lock> lock;
++  return *lock;
++}
++
++ardia::NativeHosts& StartedHosts() {
++  static base::NoDestructor<ardia::NativeHosts> hosts;
++  return *hosts;
++}
++#endif
+ 
+ }  // namespace
+ 
+@@ -93,12 +120,37 @@
+ // block, so we have to post a task on the blocking pool.
+ #if BUILDFLAG(IS_MAC)
+     base::ThreadPool::PostTask(
+-        FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+         base::BindOnce(&base::EnsureProcessTerminated, std::move(process_)));
+ #else
+     base::EnsureProcessTerminated(std::move(process_));
+ #endif
+   }
++}
++
++// static
++void NativeMessageProcessHost::EndHostsAfterQuit() {
++#if BUILDFLAG(IS_POSIX)
++  std::vector<std::string> command;
++  {
++    base::AutoLock lock(StartedHostsLock());
++    command = StartedHosts().CommandToEndThemAfterQuit();
++  }
++  base::ScopedFD quit;
++  base::ScopedFD running;
++  if (command.empty() || !base::CreatePipe(&quit, &running) ||
++      !base::SetCloseOnExec(running.get())) {
++    return;
++  }
++  base::LaunchOptions options;
++  options.fds_to_remap.emplace_back(quit.get(), STDIN_FILENO);
++  options.new_process_group = true;
++  if (base::LaunchProcess(command, options).IsValid()) {
++    std::ignore = running.release();
++  }
++#endif
+ }
+ 
+ // static
+@@ -170,6 +222,10 @@
+ 
+   process_ = std::move(process);
+ #if BUILDFLAG(IS_POSIX)
++  {
++    base::AutoLock lock(StartedHostsLock());
++    StartedHosts().Started({process_.Pid(), ardia::BirthOf(process_.Pid())});
++  }
+   // |read_stream| owns |read_file|, yet the underlying file descript is needed
+   // for FileDescriptorWatcher.
+   read_file_ = read_file;
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.h
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.h
+@@ -44,6 +44,8 @@
+   NativeMessageProcessHost& operator=(const NativeMessageProcessHost&) = delete;
+ 
+   ~NativeMessageProcessHost() override;
++
++  static void EndHostsAfterQuit();
+ 
+   // Create using specified `launcher`. Used in tests.
+   static std::unique_ptr<NativeMessageHost> CreateWithLauncher(

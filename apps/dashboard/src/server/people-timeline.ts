@@ -1,3 +1,5 @@
+import { versionThatRan, type BuildVersions } from "../lib/crash-version.ts";
+
 const SESSION_GAP_MS = 30 * 60_000;
 const HOURLY_BEAT_GAP_MS = 65 * 60_000;
 
@@ -55,7 +57,7 @@ const ms = (value: string | undefined) => {
   return Number.isFinite(n) ? (n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`) : "";
 };
 
-export function describeEvent(event: string, p: Record<string, string>): Pick<TimelineEvent, "title" | "detail" | "tone"> {
+export function describeEvent(event: string, p: Record<string, string>, builds: BuildVersions): Pick<TimelineEvent, "title" | "detail" | "tone"> {
   switch (event) {
     case "app_launched": {
       const unclean = p.previous_session === "unclean";
@@ -72,9 +74,10 @@ export function describeEvent(event: string, p: Record<string, string>): Pick<Ti
     case "$exception": {
       const crash = p.source === "native_crash" || p.source === "helper_crash";
       const where = p.source === "helper_crash" ? `${p.crash_process || "helper"} crash` : p.source === "native_crash" ? "App crash" : "Exception";
+      const { version } = versionThatRan(builds, p.crash_images ?? "", p.crashed_version ?? "");
       return {
         title: `${where}: ${exceptionType(p)}`,
-        detail: [p.crash_signal, p.crashed_version && p.crashed_version !== p.$app_version ? `crashed on ${p.crashed_version}` : "", exceptionValue(p).slice(0, 160)].filter(Boolean).join(" · "),
+        detail: [p.crash_signal, version && version !== p.$app_version ? `crashed on ${version}` : "", exceptionValue(p).slice(0, 160)].filter(Boolean).join(" · "),
         tone: crash ? "bad" : "warn",
       };
     }

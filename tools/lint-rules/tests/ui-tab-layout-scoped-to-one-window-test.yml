@@ -1,0 +1,42 @@
+id: ui-tab-layout-scoped-to-one-window
+valid:
+  - |
+    fn choose(emit: &Emit, kind: TabLayout, w: &mut Window, cx: &mut App) {
+        emit.send(
+            Msg::Store(Action::SetTabLayout {
+                window: None,
+                layout: kind,
+            }),
+            w,
+            cx,
+        );
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn preview(host: &MockUiHost, window: WindowId) {
+            host.dispatch(Action::SetTabLayout {
+                window: Some(window),
+                layout: TabLayout::Top,
+            });
+        }
+    }
+invalid:
+  - |
+    fn choose(emit: &Emit, window: WindowId, kind: TabLayout, w: &mut Window, cx: &mut App) {
+        emit.send(
+            Msg::Store(Action::SetTabLayout {
+                window: Some(window.clone()),
+                layout: kind,
+            }),
+            w,
+            cx,
+        );
+    }
+  - |
+    fn choose(host: &MockUiHost, window: WindowId, layout: TabLayout) {
+        host.dispatch(SetTabLayout {
+            window: Some(window),
+            layout,
+        });
+    }

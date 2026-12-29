@@ -1,0 +1,149 @@
+:root {
+  --radius-mark: 4px;
+  --radius-small: 8px;
+  --radius-brush: 55% 45% 60% 40% / 70% 60% 50% 40%;
+  --radius-control: 11px;
+  --radius-tray: 17px;
+  --radius-panel: 22px;
+  --radius-pill: 999px;
+  --control-height: 44px;
+  --control-height-large: 48px;
+  --control-height-cta: 54px;
+  --control-outline: inset 0 0 0 1.5px currentColor;
+  --button-texture-size: 220px;
+  --button-height: 38px;
+  --button-inset: calc((var(--control-height) - var(--button-height)) / 2);
+  --button-gap: 6px;
+  --button-padding: var(--ardia-space-small);
+  --action-gap: var(--ardia-space-hairline);
+  --ghost-hover: .16;
+  --ghost-pressed: .23;
+  --control-inset: var(--ardia-space-hairline);
+  --control-height-small: calc(var(--control-height) - 2 * var(--control-inset));
+  --focus-width: var(--ardia-space-micro);
+  --focus-gap: var(--ardia-space-micro);
+  --focus-inset: calc(-1 * var(--focus-width));
+  --lavender: #c5bce9;
+  --paper-highlight: rgb(255 255 255 / 28%);
+  --brush-texture: var(--impasto) 0 0 / 120px;
+  --paper-grain: var(--grain) 0 0 / 256px;
+  --surface-ring: inset 0 0 0 1px var(--rule);
+  --surface-floating: var(--surface-ring), 0 2px 3px rgb(45 31 24 / 12%), 0 8px 20px rgb(45 31 24 / 9%);
+  --control-wash: color-mix(in srgb, var(--day-ink) 6%, transparent);
+  --control-hover: color-mix(in srgb, var(--day-ink) 12%, transparent);
+  --control-motion: 140ms var(--ease-out);
+  --choice-expand-duration: 220ms;
+}
+
+.dark {
+  --control-wash: color-mix(in srgb, var(--night-ink) 7%, transparent);
+  --control-hover: color-mix(in srgb, var(--night-ink) 13%, transparent);
+  --focus-color: var(--sun);
+  --surface-ring: inset 0 0 0 1px var(--night-rule);
+  --surface-inset: color-mix(in srgb, var(--night) 40%, transparent);
+  --surface-selected: inset 0 0 0 2px var(--sun);
+  --surface-accent: inset 0 0 0 1.5px color-mix(in srgb, var(--sun) 50%, transparent);
+  --accent-wash: color-mix(in srgb, var(--sun) 10%, transparent);
+}
+
+:where(:focus-visible, label:has(> input:focus-visible)) {
+  --control-focus: var(--focus-width) solid var(--focus-color, var(--ink));
+}
+
+:where(:focus-visible) {
+  outline: var(--control-focus);
+  outline-offset: var(--focus-gap);
+  border-radius: var(--radius-mark);
+}
+
+:is(a, button).site-button[data-variant="ghost"]:focus-visible,
+:is(a, button).site-button[data-variant="download"]:has(> .download-face):focus-visible {
+  outline: none;
+}
+
+.site-button[data-variant="ghost"]:focus-visible::before,
+.site-button[data-variant="download"]:focus-visible > .download-face {
+  outline: var(--control-focus);
+  outline-offset: var(--focus-gap);
+}
+
+.site-button[data-variant="ghost"]:focus-visible::before {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  transition: none;
+}
+
+@media (forced-colors: active) {
+  :where(:focus-visible, label:has(> input:focus-visible)) {
+    --control-focus: var(--focus-width) solid Highlight;
+  }
+}
+
+.surface-card {
+  border-radius: var(--radius-panel);
+  background: var(--control-wash);
+  box-shadow: var(--surface-ring);
+}
+
+.paper-panel {
+  border: 0;
+  border-radius: var(--radius-panel);
+  color: var(--ink);
+  background: var(--paper) var(--paper-grain);
+  background-blend-mode: soft-light;
+  box-shadow: var(--surface-floating);
+}
+
+.choice-track {
+  --choice-radius: calc(var(--radius-control) + var(--control-inset));
+  --choice-fill: var(--ink);
+  --choice-ink: var(--paper);
+  padding: var(--control-inset);
+  border-radius: var(--choice-radius);
+  background: var(--control-wash);
+}
+
+.choice-track.inverse {
+  --choice-fill: var(--paper);
+  --choice-ink: var(--day-ink);
+  --focus-color: var(--paper);
+  background: color-mix(in srgb, var(--paper) 11%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --control-motion: 0ms;
+  }
+}
+
+@media (forced-colors: active) {
+  .paper-panel {
+    border: 1px solid CanvasText;
+  }
+}
+
+:root {
+  --download-width: 116px;
+  --download-height: var(--button-height);
+  --download-pill-padding: var(--ardia-space-medium);
+  --download-stable: var(--sun);
+  --download-stable-hover: var(--sun-pale);
+  --download-nightly: var(--lavender);
+  --download-nightly-hover: color-mix(in srgb, var(--download-nightly) 80%, var(--paper));
+  --download-ink: var(--day-ink);
+  --download-texture: var(--impasto-soft);
+  --download-fill: var(--download-stable);
+  --download-hover: var(--download-stable-hover);
+  --download-duration: 220ms;
+  --download-press: 320ms cubic-bezier(.2, 1.6, .35, 1);
+  --download-radius: var(--radius-control);
+}
+
+:root[data-nightly], [data-track-channel="nightly"] {
+  --download-fill: var(--download-nightly);
+  --download-hover: var(--download-nightly-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --download-duration: 0ms; }
+}

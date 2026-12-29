@@ -7,7 +7,6 @@ import type { SectionData } from "@/server/sections";
 type Freezes = SectionData<"performance.freezes">;
 type Signature = Freezes["signatures"][number];
 
-const THREAD: Record<string, string> = { main: "Main thread", js: "Interface (JS)" };
 
 function Signatures({ data }: { data: Freezes }) {
   if (!data.signatures.length) return <p className="text-sm text-muted-foreground">No freezes reported in the last 7 days.</p>;
@@ -38,7 +37,7 @@ function Signatures({ data }: { data: Freezes }) {
               );
             },
           },
-          { key: "thread", header: "Thread", cell: (s: Signature) => THREAD[s.thread] ?? s.thread },
+          { key: "cause", header: "Cause", cell: (s: Signature) => [s.cause, s.wait].filter(Boolean).join(" · ") || "–" },
           { key: "activity", header: "Job", cell: (s: Signature) => (s.activity && s.activity !== "none" ? s.activity : "–") },
           { key: "people", header: "People", align: "right", sort: (s: Signature) => s.people, cell: (s: Signature) => formatExact(s.people) },
           { key: "freezes", header: "Freezes", align: "right", sort: (s: Signature) => s.freezes, cell: (s: Signature) => formatExact(s.freezes) },
@@ -56,7 +55,7 @@ export function FreezesPanel() {
     <Panel
       source="app"
       title="Freezes"
-      description="app_freeze over the last 7 days, grouped by where Ardia's own code was stuck (the top three frames from Ardia's own files). Frames are named from each build's published symbols (scripts/symbolicate-frames.mjs); hover a place for its top frames and their raw offsets."
+      description="app_freeze over the last 7 days, grouped by where Ardia's own code was stuck (the top three frames from Ardia's own files). Frames are named from each build's published symbols (scripts/dev/symbolicate-frames.mjs); hover a place for its top frames and their raw offsets."
     >
       <Loaded query={freezes} skeleton={<TableSkeleton rows={6} columns={7} />}>
         {(data) => <Signatures data={data} />}

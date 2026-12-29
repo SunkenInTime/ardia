@@ -1,0 +1,9 @@
+id: parse-under-inspection-lock
+valid:
+  - 'fn f() { let taken = with_inspecting(|book| book.get_mut(&1).map(|w| w.events.take())); }'
+  - 'async fn f(taken: Taken) { taken.read().await; }'
+  - 'fn f() { with_inspecting(|book| book.remove(&1)); }'
+invalid:
+  - 'fn f() { with_inspecting(|book| parsed(book.take())); }'
+  - 'fn f() { with_inspecting(|book| { let v: Value = serde_json::from_str(&book.text).unwrap(); v }); }'
+  - 'fn f() { with_inspecting(|book| futures::executor::block_on(book.take().read())); }'

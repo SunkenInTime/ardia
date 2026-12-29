@@ -9,6 +9,11 @@ const list = (entries) =>
 
 export const scratchInstance = (data, instance = {}) => ({ downloadsDir: join(data, "Downloads"), ...instance });
 
+export function testCopyArgs(args = [], { cast = false, env = {} } = {}) {
+  const asksForCast = cast || /(^|,)\s*mediaRouteProvider(=|,|$)/.test(env.ARDIA_TEST ?? "");
+  return asksForCast ? [...args] : ["--disable-features=MediaRouter", ...args];
+}
+
 export function launchVariables({ instance = {}, test = {}, trace = [], switchOverrides = {} } = {}) {
   const env = {};
   const instanceList = list(instance);
@@ -106,6 +111,11 @@ function entriesOf(text, known) {
     last = key;
   }
   return entries;
+}
+
+export function testCopyLaunch(base, { env = {}, args = [], cast = false } = {}) {
+  const merged = mergeLaunchEnv(base, env);
+  return { env: merged, args: testCopyArgs(args, { cast, env: merged }) };
 }
 
 const readsLaunchConfig = new Map();

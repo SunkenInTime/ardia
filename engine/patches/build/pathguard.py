@@ -136,7 +136,7 @@ def require_writable(paths, what):
         hit = reaches(path)
         if hit and not real_lock_held():
             sys.exit(f'{what}: {path} reaches {hit} (the real ~/chromium-build): hold the real chromium lock '
-                     f'(scripts/agent/locked chromium --as <you> -- ...) and leave AC_LOCK_ROOT unset')
+                     f'(scripts/dev/agent/locked chromium --as <you> -- ...) and leave AC_LOCK_ROOT unset')
 
 
 def aliases_under(root, rels=None):

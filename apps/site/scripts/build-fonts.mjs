@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "n
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import subsetFont from "subset-font";
+import { TAGLINE } from "../src/data/site.ts";
 
 const site = fileURLToPath(new URL("..", import.meta.url));
 const styles = join(site, "src/styles");
@@ -52,6 +53,11 @@ const css = [];
 const alloDir = join(site, "node_modules/allo-font/fonts/webfonts");
 const alloFullPath = join(alloDir, "AlloVariableFriendly.woff2");
 const alloFull = readFileSync(alloFullPath);
+const brand = await subsetFont(alloFull, `Ardia ${TAGLINE}`, {
+  targetFormat: "woff2",
+  variationAxes: { wght: 740 },
+});
+writeFileSync(join(out, "allo-brand.woff2"), brand);
 const alloCoreChars = new Set([...chars].filter((c) => c <= 0x27bf));
 const alloSubset = await subsetFont(alloFull, String.fromCodePoint(...alloCoreChars), { targetFormat: "woff2" });
 writeFileSync(join(out, "allo-core.woff2"), alloSubset);

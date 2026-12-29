@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { launch, sleep } from "./lib/instance.mjs";
 
 const app = process.argv[2];
@@ -29,7 +29,7 @@ try {
   writeGpuiAccess(data);
   const session = gpuiSeedSession(`${origin}/form`, { appearance: "light", warnBeforeQuitting: false });
   session.profiles.default.passwordManager = "ardia";
-  instance = await launch(app, { data, js: "none", ready: false, onboarded: true, session });
+  instance = await launch(app, { data, onboarded: true, session });
   control = await GpuiControl.open(data);
   page = await instance.page(t => t.url === `${origin}/form` && t.title === "Sign in");
   await page.eval('document.readyState === "complete" || new Promise(resolve => addEventListener("load", () => resolve(true)))');

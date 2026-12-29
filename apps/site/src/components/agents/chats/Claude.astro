@@ -1,0 +1,412 @@
+---
+import { CHAT } from "../../../data/agentChat";
+
+const { title, prompt, plan, summary, progress } = CHAT;
+const typed = prompt.split(" ").map((word, index, words) => ({
+  word,
+  at: words.slice(0, index).join(" ").length / prompt.length,
+}));
+---
+
+<div class="agent-chat">
+  <div class="bar" aria-hidden="true">
+    <span class="lights"><i></i><i></i><i></i></span>
+    <span class="control"><svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" fill-rule="evenodd"><path d="M14.17 3.01 15.54 3.03 16.07 3.12 16.56 3.28Q17.32 3.68 17.72 4.44L17.88 4.93 17.97 5.46 17.99 6.83V13.17L17.97 14.54 17.88 15.07 17.72 15.56Q17.32 16.32 16.56 16.72L16.07 16.88 15.54 16.97 14.17 16.99H5.83L4.46 16.97 3.93 16.88 3.44 16.72Q2.68 16.32 2.28 15.56L2.12 15.07 2.03 14.54 2.01 13.17V6.83L2.03 5.46 2.12 4.93 2.28 4.44Q2.68 3.68 3.44 3.28L3.93 3.12 4.46 3.03 5.83 3.01ZM14.17 4.24H5.83L4.56 4.26 4.22 4.32 3.99 4.38Q3.59 4.59 3.38 4.99L3.32 5.22 3.26 5.56 3.24 6.83V13.17L3.26 14.44 3.32 14.78 3.38 15.01Q3.61 15.39 3.99 15.6L4.22 15.68 4.56 15.74 5.83 15.76H14.17L15.44 15.74 15.78 15.68 16.01 15.6Q16.39 15.39 16.6 15.01L16.68 14.78 16.74 14.44 16.76 13.17V6.83L16.74 5.56 16.68 5.22 16.6 4.99Q16.39 4.61 16.01 4.38L15.78 4.32 15.44 4.26ZM5.51 7.62Q5.51 7.36 5.7 7.19 5.88 7.01 6.12 7.01 6.39 7.01 6.56 7.19 6.74 7.36 6.74 7.62V12.38Q6.74 12.64 6.56 12.81 6.39 12.99 6.12 12.99 5.88 12.99 5.7 12.81 5.51 12.64 5.51 12.38Z" /></svg></span>
+    <span class="title"><span data-to="2">New session</span><span data-from="2">{title}<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" fill-rule="evenodd"><path d="M4.58 7.92Q4.42 7.75 4.42 7.5 4.42 7.25 4.58 7.08 4.75 6.92 5 6.92 5.25 6.92 5.42 7.08L10 11.67 14.58 7.08Q14.75 6.92 15 6.92 15.25 6.92 15.42 7.08 15.58 7.25 15.58 7.5 15.58 7.75 15.42 7.92L10.42 12.92Q10.25 13.08 10 13.08 9.75 13.08 9.58 12.92Z" /></svg></span></span>
+  </div>
+  <div class="log" data-chat-log>
+    <p class="user" data-from="2">{prompt}</p>
+    <p class="say" data-from="3" data-to="8">{plan}</p>
+    <p class="working" data-from="2" data-chat-status>
+      <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      {progress.map(({ from, to, text }) => <span class="shimmer" data-from={from} data-to={to}>{text}</span>)}
+    </p>
+    <p class="receipt" data-from="8">Used Ardia integration<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M6.56 8.94Q6.39 8.76 6.39 8.5 6.39 8.24 6.56 8.06 6.74 7.89 7 7.89 7.26 7.89 7.44 8.06L10 10.62 12.56 8.06Q12.74 7.89 13 7.89 13.26 7.89 13.44 8.06 13.61 8.24 13.61 8.5 13.61 8.76 13.44 8.94L10.44 11.94Q10.26 12.11 10 12.11 9.74 12.11 9.56 11.94Z" /></svg></p>
+    <p class="say" data-from="8">{summary}</p>
+    <p class="halted" data-chat-halted>Stopped from Ardia.</p>
+  </div>
+  <div class="composer" aria-hidden="true">
+    <span class="control"><svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" fill-rule="evenodd"><path d="M9.39 4.12Q9.39 3.86 9.56 3.69 9.74 3.51 10 3.51 10.26 3.51 10.44 3.69 10.61 3.86 10.61 4.12V9.39H15.88Q16.14 9.39 16.31 9.56 16.49 9.74 16.49 10 16.49 10.26 16.31 10.44 16.14 10.61 15.88 10.61H10.61V15.88Q10.61 16.14 10.44 16.31 10.26 16.49 10 16.49 9.74 16.49 9.56 16.31 9.39 16.14 9.39 15.88V10.61H4.12Q3.86 10.61 3.69 10.44 3.51 10.26 3.51 10 3.51 9.74 3.69 9.56 3.86 9.39 4.12 9.39H9.39Z" /></svg></span>
+    <p class="input">
+      <span class="typed" data-chat-typed>{typed.map(({ word, at }) => <span style={`--at: ${at.toFixed(2)}`}>{word} </span>)}</span>
+      <span class="placeholder" data-chat-placeholder><span class="draft">Describe a task or ask a question</span><span class="queue">⌘⏎ to queue</span><span class="reply">Type / for commands</span></span>
+    </p>
+    <span class="control send"><svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" fill-rule="evenodd"><path d="M9.39 16.38V5.49L5.44 9.44Q5.26 9.61 5 9.61 4.74 9.61 4.56 9.44 4.39 9.26 4.39 9 4.39 8.74 4.56 8.56L9.56 3.56Q9.74 3.39 10 3.39 10.26 3.39 10.44 3.56L15.44 8.56Q15.61 8.74 15.61 9 15.61 9.26 15.44 9.44 15.26 9.61 15 9.61 14.74 9.61 14.56 9.44L10.61 5.49V16.38Q10.61 16.64 10.44 16.81 10.26 16.99 10 16.99 9.74 16.99 9.56 16.81 9.39 16.64 9.39 16.38Z" /></svg></span>
+    <span class="control stop"><svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" fill-rule="evenodd"><path d="M7.83 4.01H12.17L13.54 4.03 14.07 4.12 14.56 4.28Q15.32 4.66 15.72 5.44L15.88 5.93 15.97 6.46 15.99 7.83V12.19L15.97 13.54 15.88 14.07 15.72 14.56Q15.32 15.34 14.56 15.72L14.07 15.88 13.54 15.97 12.17 15.99H7.83L6.46 15.97 5.93 15.88 5.44 15.72Q4.68 15.34 4.28 14.56L4.12 14.07 4.03 13.54 4.01 12.19V7.83L4.03 6.46 4.12 5.93 4.28 5.44Q4.68 4.66 5.44 4.28L5.93 4.12 6.46 4.03Z" /></svg></span>
+    <span class="control"><svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" fill-rule="evenodd"><path d="M10 2.01Q10.82 2.01 11.54 2.31 12.27 2.62 12.82 3.18 13.38 3.73 13.69 4.46 13.99 5.18 13.99 6V8.5Q13.99 9.32 13.69 10.04 13.38 10.77 12.82 11.32 12.27 11.88 11.54 12.19 10.82 12.49 10 12.49 9.18 12.49 8.46 12.19 7.73 11.88 7.18 11.32 6.62 10.77 6.31 10.04 6.01 9.32 6.01 8.5V6Q6.01 5.18 6.31 4.46 6.62 3.73 7.18 3.18 7.73 2.62 8.46 2.31 9.18 2.01 10 2.01ZM10 3.24Q9.24 3.24 8.61 3.61 7.98 3.98 7.61 4.61 7.24 5.24 7.24 6V8.5Q7.24 9.26 7.61 9.89 7.98 10.52 8.61 10.89 9.24 11.26 10 11.26 10.76 11.26 11.39 10.89 12.02 10.52 12.39 9.89 12.76 9.26 12.76 8.5V6Q12.76 5.24 12.39 4.61 12.02 3.98 11.39 3.61 10.76 3.24 10 3.24ZM15.76 8.5Q15.76 8.24 15.94 8.06 16.11 7.89 16.37 7.89 16.64 7.89 16.81 8.06 16.99 8.24 16.99 8.5 16.99 9.96 16.45 11.26 15.9 12.56 14.94 13.53 13.98 14.51 12.71 15.06 11.7 15.5 10.61 15.59V17.38Q10.61 17.64 10.44 17.81 10.26 17.99 10 17.99 9.74 17.99 9.56 17.81 9.39 17.64 9.39 17.38V15.59Q8.3 15.5 7.29 15.06 6.02 14.51 5.06 13.53 4.1 12.56 3.55 11.26 3.01 9.96 3.01 8.5 3.01 8.24 3.19 8.06 3.36 7.89 3.62 7.89 3.89 7.89 4.06 8.06 4.24 8.24 4.24 8.5 4.24 9.72 4.69 10.79 5.13 11.86 5.93 12.67 6.73 13.47 7.76 13.93 8.8 14.39 10 14.39 11.2 14.39 12.24 13.93 13.27 13.47 14.07 12.67 14.87 11.86 15.31 10.79 15.76 9.72 15.76 8.5Z" /></svg></span>
+  </div>
+  <div class="under" aria-hidden="true">
+    <span class="fact"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" fill-rule="evenodd"><path d="M3.88 12.13V7.03L3.91 6 3.98 5.55 4.13 5.12Q4.47 4.47 5.12 4.13L5.54 3.97 5.99 3.91 6.45 3.88H12.99L14.01 3.91 14.46 3.97 14.88 4.13Q15.53 4.47 15.87 5.12L16.03 5.52 16.09 5.99 16.12 6.47V12.13H17.38Q17.69 12.13 17.9 12.35 18.12 12.56 18.12 12.88L18.09 14.78 18.03 15.29 17.85 15.76Q17.47 16.47 16.76 16.85L16.29 17.03 15.78 17.09 14.59 17.12H5.41L4.22 17.09 3.71 17.03 3.24 16.85Q2.53 16.47 2.15 15.76L1.97 15.29 1.91 14.78 1.88 12.88Q1.88 12.56 2.1 12.35 2.31 12.13 2.62 12.13ZM5.37 12.13H14.63L14.61 6.09 14.54 5.78Q14.44 5.56 14.22 5.46L13.91 5.39H6.09L5.78 5.46Q5.56 5.56 5.46 5.78L5.39 6.09ZM3.38 13.62 3.39 14.66 3.42 14.93 3.48 15.07Q3.62 15.38 3.93 15.52L4.07 15.58 4.32 15.61 5.42 15.63 15.66 15.61 15.93 15.58 16.07 15.52Q16.38 15.38 16.52 15.07L16.58 14.93 16.61 14.66 16.62 13.62Z" /></svg></span>
+    <span class="fact"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" fill-rule="evenodd"><path d="M8.38 3.88 9.31 3.93 9.6 4Q10.01 4.13 10.37 4.45L10.75 4.9 11.61 6.33 11.84 6.68 12.12 6.85 16.01 6.91 16.46 6.97 16.88 7.13Q17.53 7.47 17.87 8.12L18.03 8.54 18.09 8.99 18.12 10.01 18.09 15.01 18.03 15.46 17.87 15.88Q17.53 16.53 16.88 16.87L16.46 17.03 16.01 17.09 15.55 17.12H5.01L3.99 17.09 3.52 17.03 3.12 16.87Q2.47 16.53 2.13 15.88L1.97 15.46 1.91 15.01 1.88 14.55V7.01L1.91 5.99 1.97 5.54 2.13 5.12Q2.47 4.47 3.12 4.13L3.54 3.97 3.99 3.91ZM8.38 5.37 4.09 5.39 3.78 5.46Q3.56 5.56 3.46 5.78L3.39 6.09V14.91L3.46 15.22Q3.56 15.44 3.78 15.54L4.09 15.61H15.91L16.22 15.54Q16.44 15.44 16.54 15.22L16.61 14.91V9.09L16.54 8.78Q16.44 8.56 16.22 8.46L15.91 8.39 12.88 8.37 11.94 8.32 11.66 8.25Q11.21 8.12 10.88 7.8L10.5 7.35 9.64 5.92 9.37 5.55 9.12 5.4Z" /></svg></span>
+    <span class="pick model">Opus 5.6<span class="effort"> · High</span><svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" fill-rule="evenodd"><path d="M4.58 7.92Q4.42 7.75 4.42 7.5 4.42 7.25 4.58 7.08 4.75 6.92 5 6.92 5.25 6.92 5.42 7.08L10 11.67 14.58 7.08Q14.75 6.92 15 6.92 15.25 6.92 15.42 7.08 15.58 7.25 15.58 7.5 15.58 7.75 15.42 7.92L10.42 12.92Q10.25 13.08 10 13.08 9.75 13.08 9.58 12.92Z" /></svg></span>
+    <span class="pick">Auto<svg viewBox="0 0 20 20" width="12" height="12" fill="currentColor" fill-rule="evenodd"><path d="M4.58 7.92Q4.42 7.75 4.42 7.5 4.42 7.25 4.58 7.08 4.75 6.92 5 6.92 5.25 6.92 5.42 7.08L10 11.67 14.58 7.08Q14.75 6.92 15 6.92 15.25 6.92 15.42 7.08 15.58 7.25 15.58 7.5 15.58 7.75 15.42 7.92L10.42 12.92Q10.25 13.08 10 13.08 9.75 13.08 9.58 12.92Z" /></svg></span>
+    <span class="meter"><i></i></span>
+  </div>
+</div>
+
+<style>
+  .agent-chat {
+    --bg: #191919;
+    --text: rgb(255 255 255 / 0.93);
+    --dim: rgb(255 255 255 / 0.57);
+    --placeholder: rgb(255 255 255 / 0.455);
+    --bubble: rgb(255 255 255 / 0.05);
+    --box: #303030;
+    --edge: rgb(255 255 255 / 0.08);
+    --clay: #d97757;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/21px "Inter", "Inter Fallback", sans-serif;
+    letter-spacing: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+  .agent-chat svg {
+    display: block;
+    flex: none;
+  }
+  .bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 48px;
+    padding: 0 16px 0 16.5px;
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .control {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+  }
+  .bar .control {
+    margin-left: 7px;
+    color: var(--dim);
+  }
+  .title {
+    min-width: 0;
+    margin-left: 13px;
+    white-space: nowrap;
+  }
+  .title span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .title svg {
+    color: var(--dim);
+  }
+  .log {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: 8px 16px 0;
+  }
+  .user {
+    align-self: flex-end;
+    max-width: 85%;
+    margin-bottom: 24px;
+    padding: 12px 16px;
+    border-radius: 12px;
+    background: var(--bubble);
+  }
+  .say,
+  .working,
+  .receipt,
+  .halted {
+    padding: 0 4px;
+  }
+  .working,
+  .receipt {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    color: var(--dim);
+  }
+  .working {
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .receipt {
+    gap: 3px;
+  }
+  .receipt svg {
+    rotate: -90deg;
+  }
+  .say + .working,
+  .receipt + .say {
+    margin-top: 6px;
+  }
+  .halted {
+    margin-top: 6px;
+    color: var(--dim);
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .mark {
+    position: relative;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin-right: 12px;
+  }
+  .mark i {
+    position: absolute;
+    top: -1px;
+    left: -1px;
+    width: 2px;
+    height: 2px;
+    border-radius: 50%;
+    background: var(--clay);
+  }
+  .mark i:nth-child(1) { transform: translate(4.4px, 10.1px) scale(1.35); }
+  .mark i:nth-child(2) { transform: translate(14.9px, 10.2px) scale(1.35); }
+  .mark i:nth-child(3) { transform: translate(10.5px, 9.9px) scale(2.06); }
+  .working .shimmer {
+    background: linear-gradient(120deg, var(--dim) 37.5%, rgb(255 255 255 / 0.87) 50%, var(--dim) 62.5%) 83.333% 0 / 400% 100% no-repeat;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .composer {
+    display: flex;
+    flex: none;
+    align-items: flex-end;
+    margin: 0 16px;
+    padding: 8px;
+    border-radius: 14px;
+    background: var(--box);
+    box-shadow: inset 0 0 0 1px var(--edge), 0 4px 20px rgb(0 0 0 / 0.035);
+  }
+  .input {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    margin: 0 8px;
+    padding: calc((28px - 1lh) / 2) 0;
+    overflow: hidden;
+  }
+  .placeholder {
+    display: block;
+    overflow: hidden;
+    color: var(--placeholder);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  :global(.demo[data-step="1"]) .input {
+    height: auto;
+  }
+  .send,
+  .stop {
+    margin-right: 8px;
+  }
+  .send,
+  .stop,
+  .queue,
+  .reply {
+    display: none;
+  }
+  :global(.demo[data-step="1"]) .send,
+  :global(.demo[data-state="running"][data-reached~="2"]) .stop {
+    display: grid;
+  }
+  :global(.demo[data-reached~="2"]) .draft,
+  :global(.demo[data-state="running"][data-reached~="2"]) .reply {
+    display: none;
+  }
+  :global(.demo[data-reached~="2"]) .reply,
+  :global(.demo[data-state="running"][data-reached~="2"]) .queue {
+    display: inline;
+  }
+  .under {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    margin: 10px 16px 10px;
+    padding: 0 8px 0 10px;
+    color: var(--dim);
+    font-size: 12px;
+    line-height: 16px;
+    white-space: nowrap;
+  }
+  .fact {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+  }
+  .pick {
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    white-space: pre;
+  }
+  .pick svg {
+    margin-left: 4px;
+  }
+  .model {
+    margin-left: auto;
+  }
+  .meter {
+    flex: none;
+    width: 24px;
+    height: 10px;
+    padding: 2px;
+    border-radius: 5px;
+    background: rgb(255 255 255 / 0.15);
+  }
+  .meter i {
+    display: block;
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: #257de0;
+  }
+
+  @media (max-width: 1000px) {
+    .agent-chat {
+      font-size: 14px;
+      line-height: 20px;
+    }
+    .bar {
+      height: 40px;
+      padding-left: 14px;
+    }
+    .log {
+      padding-top: 0;
+    }
+    .user {
+      max-width: 100%;
+      margin-bottom: 8px;
+      padding: 8px 14px;
+    }
+    .receipt {
+      height: 24px;
+    }
+    .say + .working,
+    .receipt + .say {
+      margin-top: 2px;
+    }
+    .composer {
+      margin-bottom: 14px;
+      padding-block: 6px;
+    }
+    .under {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :global(.demo[data-step="1"] .agent-chat) .typed[data-chat-typed] {
+      animation: none;
+    }
+    :global(.demo[data-step="1"]) .typed span {
+      animation: claude-word 1000ms calc(var(--at) * 1000ms) step-end backwards;
+    }
+    :global(.demo[data-step="1"]) .input {
+      animation: claude-grow 620ms step-end;
+    }
+    .mark i {
+      animation: clay-a 3667ms linear infinite;
+    }
+    .mark i:nth-child(2) { animation-name: clay-b; }
+    .mark i:nth-child(3) { animation-name: clay-c; }
+    .working .shimmer {
+      animation: claude-shine 3s linear infinite;
+    }
+  }
+  @keyframes claude-word {
+    from { opacity: 0; }
+    1%, to { opacity: 1; }
+  }
+  @keyframes claude-grow {
+    from { height: 28px; }
+  }
+  @keyframes claude-shine {
+    0%, 15% {
+      background-position: 83.333% 0;
+      animation-timing-function: cubic-bezier(0.714, 0.121, 0.211, 0.888);
+    }
+    85%, 100% { background-position: 16.667% 0; }
+  }
+  @keyframes clay-a {
+    0% { transform: translate(3.5px, 10px) scale(1.81); }
+    4.5% { transform: translate(5.5px, 10.3px) scale(1.94); }
+    9.1% { transform: translate(8.9px, 10.9px) scale(2.02); }
+    13.6% { transform: translate(13.9px, 12px) scale(1.94); }
+    18.2% { transform: translate(16.8px, 11.6px) scale(1.74); }
+    22.7% { transform: translate(16.2px, 9.2px) scale(1.37); }
+    27.3% { transform: translate(13.3px, 8.4px) scale(1.27); }
+    31.8% { transform: translate(9.5px, 9.3px) scale(1.20); }
+    36.4% { transform: translate(6.2px, 9.8px) scale(1.32); }
+    40.9% { transform: translate(4px, 10px) scale(1.45); }
+    45.5% { transform: translate(2.9px, 10px) scale(1.66); }
+    50% { transform: translate(3.4px, 10.1px) scale(1.74); }
+    54.5% { transform: translate(4.9px, 9.8px) scale(1.91); }
+    59.1% { transform: translate(8.6px, 9.3px) scale(1.99); }
+    63.6% { transform: translate(13.7px, 8.6px) scale(1.94); }
+    68.2% { transform: translate(16.8px, 8.9px) scale(1.68); }
+    72.7% { transform: translate(15.8px, 11.1px) scale(1.43); }
+    77.3% { transform: translate(12.1px, 11.3px) scale(1.29); }
+    81.8% { transform: translate(8.2px, 10.6px) scale(1.13); }
+    86.4% { transform: translate(5px, 10.1px) scale(1.31); }
+    90.9% { transform: translate(3.5px, 10.1px) scale(1.53); }
+    95.5% { transform: translate(3px, 10px) scale(1.73); }
+    100% { transform: translate(3.2px, 10px) scale(1.77); }
+  }
+  @keyframes clay-b {
+    0% { transform: translate(9.3px, 10.1px) scale(1.22); }
+    4.5% { transform: translate(7.4px, 10px) scale(1.29); }
+    9.1% { transform: translate(5.2px, 9.8px) scale(1.41); }
+    13.6% { transform: translate(3.4px, 10.2px) scale(1.55); }
+    18.2% { transform: translate(3.5px, 12.3px) scale(1.77); }
+    22.7% { transform: translate(7.6px, 14.9px) scale(1.97); }
+    27.3% { transform: translate(13.5px, 12.8px) scale(1.99); }
+    31.8% { transform: translate(16.7px, 10.6px) scale(1.74); }
+    36.4% { transform: translate(16px, 10.1px) scale(1.46); }
+    40.9% { transform: translate(13.9px, 10.1px) scale(1.28); }
+    45.5% { transform: translate(11.5px, 10.1px) scale(1.22); }
+    50% { transform: translate(9.5px, 10.1px) scale(1.22); }
+    54.5% { transform: translate(7.9px, 10.2px) scale(1.22); }
+    59.1% { transform: translate(5.5px, 10.4px) scale(1.31); }
+    63.6% { transform: translate(3.4px, 10.1px) scale(1.54); }
+    68.2% { transform: translate(3.5px, 8.4px) scale(1.81); }
+    72.7% { transform: translate(8.5px, 6.2px) scale(1.98); }
+    77.3% { transform: translate(14.9px, 8.4px) scale(1.90); }
+    81.8% { transform: translate(16.9px, 10px) scale(1.59); }
+    86.4% { transform: translate(15.3px, 10.2px) scale(1.37); }
+    90.9% { transform: translate(13px, 10.2px) scale(1.29); }
+    95.5% { transform: translate(10.9px, 10.1px) scale(1.22); }
+    100% { transform: translate(9.8px, 10.1px) scale(1.15); }
+  }
+  @keyframes clay-c {
+    0% { transform: translate(17px, 10px) scale(1.73); }
+    4.5% { transform: translate(16.6px, 10px) scale(1.60); }
+    9.1% { transform: translate(15.6px, 9.8px) scale(1.43); }
+    13.6% { transform: translate(13px, 8.9px) scale(1.26); }
+    18.2% { transform: translate(9.5px, 7.4px) scale(1.24); }
+    22.7% { transform: translate(5.8px, 7.6px) scale(1.33); }
+    27.3% { transform: translate(3.3px, 9.8px) scale(1.54); }
+    31.8% { transform: translate(3.4px, 10.7px) scale(1.82); }
+    36.4% { transform: translate(7.5px, 10.4px) scale(1.99); }
+    40.9% { transform: translate(12.1px, 10.1px) scale(1.98); }
+    45.5% { transform: translate(15.7px, 10px) scale(1.88); }
+    50% { transform: translate(16.9px, 10px) scale(1.71); }
+    54.5% { transform: translate(16.8px, 10.1px) scale(1.63); }
+    59.1% { transform: translate(15.7px, 10.3px) scale(1.40); }
+    63.6% { transform: translate(13.2px, 11px) scale(1.30); }
+    68.2% { transform: translate(9.3px, 12.1px) scale(1.24); }
+    72.7% { transform: translate(5.4px, 11.7px) scale(1.33); }
+    77.3% { transform: translate(3px, 9.8px) scale(1.58); }
+    81.8% { transform: translate(4.3px, 9.4px) scale(1.91); }
+    86.4% { transform: translate(9.5px, 9.8px) scale(2.05); }
+    90.9% { transform: translate(13.5px, 10px) scale(1.95); }
+    95.5% { transform: translate(16.2px, 10px) scale(1.82); }
+    100% { transform: translate(16.7px, 10px) scale(1.73); }
+  }
+</style>

@@ -3,7 +3,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
 export const workflow = (name) => readFileSync(join(REPO, ".github/workflows", name), "utf8").replace(/\r\n/g, "\n");
@@ -326,7 +328,7 @@ function plannedScopes(packages, queries) {
     "plans = [planner.plan(data['packages'], [path]) for path in data['paths']]",
     "print(json.dumps([{key: plan[key] for key in ('crates', 'run_linux_portable', 'run_windows_tests', 'linux_crates_csv', 'windows_test_crates_csv')} for plan in plans]))",
   ].join("\n");
-  const run = spawnSync("python3", ["-I", "-c", script, join(REPO, "scripts/ci/gpui-plan.py")], {
+  const run = spawnSync("python3", ["-I", "-c", script, join(REPO, "scripts/ci/plan.py")], {
     input: JSON.stringify({ packages: Object.fromEntries(Object.entries(packages).map(([dir, { name, dependencies }]) => [dir, { name, dependencies: dependencies.map((dep) => ({ path: join(REPO, dep) })) }])), paths: queries }),
     encoding: "utf8",
   });
@@ -334,7 +336,7 @@ function plannedScopes(packages, queries) {
   return JSON.parse(run.stdout);
 }
 
-export function unwatchedEmbeds({ inputs, members, packages }, workflows = { gpui: triggerPaths(workflow("gpui.yml"), "pull_request"), linux: triggerPaths(workflow("linux.yml"), "pull_request"), windows: triggerPaths(workflow("windows.yml"), "pull_request") }) {
+export function unwatchedEmbeds({ inputs, members, packages }, workflows) {
   const misses = new Set();
   const queries = [...new Set(inputs.flatMap((input) => [input.path, input.file, ...input.reads]))];
   const planned = plannedScopes(packages, queries);
@@ -345,7 +347,7 @@ export function unwatchedEmbeds({ inputs, members, packages }, workflows = { gpu
     if (!matched(workflows.gpui, input.path)) misses.add(`${from}, but a change to it doesn't start gpui.yml`);
     const name = packages[input.crate]?.name;
     if (members.includes(input.crate) ? !byPath.get(input.path).crates.includes(name) : byPath.get(input.path).crates.length !== Object.keys(packages).length) {
-      misses.add(`${from}, but gpui-plan.py doesn't select ${name ?? `every crate that compiles ${input.crate}`} when it changes`);
+      misses.add(`${from}, but plan.py doesn't select ${name ?? `every crate that compiles ${input.crate}`} when it changes`);
     }
     const consumer = byPath.get(input.file);
     const hasCrate = (csv) => !name || csv.split(",").includes(name);
@@ -357,7 +359,7 @@ export function unwatchedEmbeds({ inputs, members, packages }, workflows = { gpu
         return !(scope.run_linux_portable && hasCrate(scope.linux_crates_csv))
           && !(scope.run_windows_tests && hasCrate(scope.windows_test_crates_csv));
       })) {
-        misses.add(`${input.file} reads ${read} on Linux and Windows, but gpui-plan.py skips the Linux and Windows tests when only it changes`);
+        misses.add(`${input.file} reads ${read} on Linux and Windows, but plan.py skips the Linux and Windows tests when only it changes`);
       }
     }
     if (input.test) continue;

@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { deflateSync, inflateSync } from "node:zlib";
 
 const SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -43,8 +42,6 @@ export function decodePng(buf, name = "PNG") {
   return { width, height, channels, data };
 }
 
-export const readPng = (path) => decodePng(readFileSync(path), path);
-
 export function toRgba({ width, height, channels, data }) {
   const rgba = Buffer.alloc(width * height * 4);
   const grey = channels <= 2;
@@ -57,8 +54,6 @@ export function toRgba({ width, height, channels, data }) {
   }
   return { width, height, rgba };
 }
-
-export const readPngRgba = (path) => toRgba(readPng(path));
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   let c = n;

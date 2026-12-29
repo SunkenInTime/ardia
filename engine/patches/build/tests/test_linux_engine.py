@@ -14,20 +14,23 @@ import unittest
 from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[4]
-LINUX = REPO / 'scripts/linux'
-MAC_FETCH = 'packages/ardiacore/scripts/fetch-engine.sh'
+LINUX = REPO / 'scripts/build/linux'
+sys.path.insert(0, str(REPO / 'scripts/lib'))
+from scratch_git import SCRATCH_GIT_CONFIG  # noqa: E402
+
+MAC_FETCH = 'engine/scripts/fetch-engine.sh'
 DISPATCH = '''if [ "${1:-}" = --arch ]; then
   case "${2:-}" in
-    linux-x86_64) shift 2; exec "$root/scripts/linux/fetch-engine.sh" --cpu x64 "$@" ;;
-    linux-arm64|linux-aarch64) shift 2; exec "$root/scripts/linux/fetch-engine.sh" --cpu arm64 "$@" ;;
+    linux-x86_64) shift 2; exec "$root/scripts/build/linux/fetch-engine.sh" --cpu x64 "$@" ;;
+    linux-arm64|linux-aarch64) shift 2; exec "$root/scripts/build/linux/fetch-engine.sh" --cpu arm64 "$@" ;;
     *) die "usage: fetch-engine.sh [--nearest] | fetch-engine.sh --arch linux-x86_64|linux-arm64 [--nearest]" ;;
   esac
 fi
 
 '''
-FIXTURE_FILES = ('engine/engine-key.sh', 'engine/engine-key.py', 'scripts/linux/fetch-engine.sh', 'scripts/linux/runtime_files.py', 'scripts/linux/publish-engine.sh',
-                 'scripts/linux/publish_engine.py', 'scripts/linux/package.py', 'scripts/agent/locked', MAC_FETCH)
-GIT_ENV = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
+FIXTURE_FILES = ('engine/engine-key.sh', 'engine/engine-key.py', 'scripts/build/linux/fetch-engine.sh', 'scripts/build/linux/runtime_files.py', 'scripts/build/linux/publish-engine.sh',
+                 'scripts/build/linux/publish_engine.py', 'scripts/build/linux/package.py', 'scripts/dev/agent/locked', MAC_FETCH)
+GIT_ENV = {'GIT_CONFIG_GLOBAL': SCRATCH_GIT_CONFIG, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
            'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com'}
 ELF = pathlib.Path(shutil.which('true') or '/usr/bin/true')
 
@@ -94,14 +97,15 @@ class Fixture:
             target = self.repo / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO / relative, target)
-        (self.repo / 'packages/ardiacore/prebuilt-engines-linux.tsv').write_text('')
+        (self.repo / 'engine/prebuilt').mkdir(parents=True, exist_ok=True)
+        (self.repo / 'engine/prebuilt/linux-x64.tsv').write_text('')
         (self.repo / '.gitignore').write_text('apps/browser/build-ardiacore/\n')
         build = self.repo / 'engine/patches/build'
         build.mkdir(parents=True)
         (build / 'env.sh').write_text('export CHROMIUM_VERSION=156.0.1.2\n')
         for game in ('offline-game', 'offline-game-pipeline'):
-            (self.repo / 'apps/browser/assets' / game).mkdir(parents=True)
-            (self.repo / 'apps/browser/assets' / game / 'version.txt').write_text('one\n')
+            (self.repo / 'crates/app/assets' / game).mkdir(parents=True)
+            (self.repo / 'crates/app/assets' / game / 'version.txt').write_text('one\n')
         self.git('init', '-q', '-b', 'main')
         self.commit_engine('one')
 
@@ -118,7 +122,7 @@ class Fixture:
         return self.key()
 
     def commit_game(self, content):
-        (self.repo / 'apps/browser/assets/offline-game/version.txt').write_text(content + '\n')
+        (self.repo / 'crates/app/assets/offline-game/version.txt').write_text(content + '\n')
         self.git('add', '-A')
         self.git('commit', '-q', '-m', content)
         return self.key()
@@ -349,8 +353,8 @@ class CpuTests(unittest.TestCase):
         self.assertEqual(runtime.symbols_name(key, 'arm64'), 'ArdiaCore-aaaaaaaaaaaa-linux-arm64-symbols.tar.xz')
         self.assertEqual((runtime.archive_root(), runtime.symbols_root()), (runtime.ARCHIVE_ROOT, runtime.SYMBOLS_ROOT))
         self.assertEqual((runtime.archive_root('arm64'), runtime.symbols_root('arm64')), ('ardiacore-linux-arm64', 'ardiacore-linux-arm64-symbols'))
-        self.assertEqual(publisher.TABLES['x64'].name, 'prebuilt-engines-linux.tsv')
-        self.assertEqual(publisher.TABLES['arm64'].name, 'prebuilt-engines-linux-arm64.tsv')
+        self.assertEqual(publisher.TABLES['x64'].name, 'linux-x64.tsv')
+        self.assertEqual(publisher.TABLES['arm64'].name, 'linux-arm64.tsv')
         self.assertEqual(set(publisher.TABLES), set(runtime.ELF_MACHINES))
         for table in publisher.TABLES.values():
             self.assertTrue(table.is_file(), table)
@@ -463,7 +467,7 @@ class UploadTests(unittest.TestCase):
         self.built = self.fixture.git('rev-parse', 'HEAD')
         self.fixture.commit_other('main moved on')
         self.moved = self.fixture.git('rev-parse', 'HEAD')
-        self.table = self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux-arm64.tsv'
+        self.table = self.fixture.repo / 'engine/prebuilt/linux-arm64.tsv'
         archive, checksum = self.root / 'a.tar.xz', self.root / 'a.tar.xz.sha256'
         archive.write_bytes(b'archive')
         checksum.write_text(f'{"c" * 64}  a.tar.xz\n')
@@ -537,7 +541,7 @@ class PublisherTests(unittest.TestCase):
         self.scratch.cleanup()
 
     def publish(self, source, dest, *extra):
-        return run([self.fixture.repo / 'scripts/linux/publish-engine.sh', '--out', self.out, '--source', source, '--dest', dest, '--cpu', self.cpu, *extra], env=self.fixture.env)
+        return run([self.fixture.repo / 'scripts/build/linux/publish-engine.sh', '--out', self.out, '--source', source, '--dest', dest, '--cpu', self.cpu, *extra], env=self.fixture.env)
 
     def snapshot(self, directory):
         return {str(path.relative_to(directory)): (path.stat().st_mtime_ns, hashlib.sha256(path.read_bytes()).hexdigest())
@@ -556,7 +560,7 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(self.snapshot(self.out), before)
         self.assertTrue((self.root / 'locks/ac-chromium.lockf').exists())
         self.assertFalse((self.root / 'locks/ac-chromium.holder').exists())
-        self.assertEqual((self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux.tsv').read_text(), '')
+        self.assertEqual((self.fixture.repo / 'engine/prebuilt/linux-x64.tsv').read_text(), '')
         with tarfile.open(archive) as packed:
             names = packed.getnames()
             self.assertTrue(all(name == self.engine or name.startswith(f'{self.engine}/') for name in names), names)
@@ -629,7 +633,7 @@ class PublisherTests(unittest.TestCase):
             for prefix in ('aarch64-linux-gnu-', 'x86_64-linux-gnu-'):
                 (tools / f'{prefix}{tool}').symlink_to(shutil.which(tool))
         env = dict(self.fixture.env, PATH=f'{tools}:{self.fixture.env["PATH"]}')
-        publish = lambda dest: run([self.fixture.repo / 'scripts/linux/publish-engine.sh', '--out', self.out, '--source', self.fixture.repo,
+        publish = lambda dest: run([self.fixture.repo / 'scripts/build/linux/publish-engine.sh', '--out', self.out, '--source', self.fixture.repo,
                                     '--dest', dest, '--cpu', 'arm64'], env=env)
         (self.out / 'args.gn').write_text('target_cpu="x64"\ntarget_os="linux"\n')
         result = publish(self.root / 'dest-args')
@@ -645,11 +649,11 @@ class PublisherTests(unittest.TestCase):
         self.assertIn('not built for arm64', result.stderr)
         for dest in ('dest-args', 'dest-elf'):
             self.assertFalse((self.root / dest).exists() and any((self.root / dest).iterdir()), dest)
-        self.assertFalse((self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux-arm64.tsv').exists())
-        self.assertEqual((self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux.tsv').read_text(), '')
+        self.assertFalse((self.fixture.repo / 'engine/prebuilt/linux-arm64.tsv').exists())
+        self.assertEqual((self.fixture.repo / 'engine/prebuilt/linux-x64.tsv').read_text(), '')
 
     def test_dirty_checkout_is_refused(self):
-        for index, relative in enumerate(('engine/version.txt', 'apps/browser/assets/offline-game-pipeline/version.txt')):
+        for index, relative in enumerate(('engine/version.txt', 'crates/app/assets/offline-game-pipeline/version.txt')):
             with self.subTest(path=relative):
                 self.fixture.git('checkout', '-q', '--', '.')
                 (self.fixture.repo / relative).write_text('dirty\n')
@@ -691,7 +695,7 @@ class PublisherTests(unittest.TestCase):
         self.assertNotEqual(manifest['engine_key'], key)
         self.assertIsNone(manifest['source_commit'])
         (copy / 'engine/version.txt').write_text('two\n')
-        (copy / 'apps/browser/assets/offline-game/version.txt').write_text('changed\n')
+        (copy / 'crates/app/assets/offline-game/version.txt').write_text('changed\n')
         result = self.publish(copy, self.root / 'dest-game')
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(result.stdout.splitlines()[0]) as packed:
@@ -701,7 +705,7 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(manifest['engine_key'], self.fixture.commit_game('changed'))
 
     def test_help_and_missing_outputs(self):
-        usage = run([self.fixture.repo / 'scripts/linux/publish-engine.sh', '--help'], env=self.fixture.env)
+        usage = run([self.fixture.repo / 'scripts/build/linux/publish-engine.sh', '--help'], env=self.fixture.env)
         self.assertEqual(usage.returncode, 0)
         self.assertIn('--upload', usage.stdout)
         (self.out / 'icudtl.dat').unlink()
@@ -723,7 +727,7 @@ class FetcherTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def fetch(self, *args, script='scripts/linux/fetch-engine.sh'):
+    def fetch(self, *args, script='scripts/build/linux/fetch-engine.sh'):
         return run([self.fixture.repo / script, *args], env=self.env)
 
     def assert_fetched(self, result, key):
@@ -765,10 +769,10 @@ class FetcherTests(unittest.TestCase):
         again = self.fetch()
         self.assertEqual(again.stdout, f'{engine}\n')
         self.assertIn('cached', again.stderr)
-        self.assertEqual((self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux.tsv').read_text(), '')
-        serves = run([sys.executable, '-I', self.fixture.repo / 'scripts/linux/runtime_files.py', 'serves', '--engine', engine, '--key', key])
+        self.assertEqual((self.fixture.repo / 'engine/prebuilt/linux-x64.tsv').read_text(), '')
+        serves = run([sys.executable, '-I', self.fixture.repo / 'scripts/build/linux/runtime_files.py', 'serves', '--engine', engine, '--key', key])
         self.assertEqual(serves.returncode, 0, serves.stderr)
-        other = run([sys.executable, '-I', self.fixture.repo / 'scripts/linux/runtime_files.py', 'serves', '--engine', engine, '--key', older])
+        other = run([sys.executable, '-I', self.fixture.repo / 'scripts/build/linux/runtime_files.py', 'serves', '--engine', engine, '--key', older])
         self.assertEqual(other.returncode, 0, other.stderr)
 
     def test_a_cached_engine_fetched_through_a_carried_over_row_needs_no_table_again(self):
@@ -845,10 +849,10 @@ class FetcherTests(unittest.TestCase):
         self.assertIn(f'using {engine_only[:12]}, 1 engine commits older', nearest.stderr)
         self.assets.publish(key)
         self.assert_fetched(self.fetch(), key)
-        (self.fixture.repo / 'apps/browser/assets/offline-game/version.txt').write_text('dirty\n')
+        (self.fixture.repo / 'crates/app/assets/offline-game/version.txt').write_text('dirty\n')
         dirty = self.fetch()
         self.assertNotEqual(dirty.returncode, 0)
-        self.assertIn('apps/browser/assets/offline-game', dirty.stderr)
+        self.assertIn('crates/app/assets/offline-game', dirty.stderr)
         self.assertIn('uncommitted', dirty.stderr)
 
     def test_checksum_mismatch_is_rejected_before_unpacking(self):
@@ -923,7 +927,7 @@ class FetcherTests(unittest.TestCase):
         key = self.fixture.key()
         archive = self.assets.publish(key, cpu='arm64')
         self.env.pop('ARDIACORE_PREBUILT_LINUX_TABLE')
-        table = self.assets.table.rename(self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux-arm64.tsv')
+        table = self.assets.table.rename(self.fixture.repo / 'engine/prebuilt/linux-arm64.tsv')
         result = self.fetch('--arch', 'linux-arm64', script=MAC_FETCH)
         self.assertEqual(result.returncode, 0, result.stderr)
         engine = pathlib.Path(result.stdout.strip())

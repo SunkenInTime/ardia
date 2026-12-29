@@ -1,0 +1,19 @@
+{
+  "version": 12,
+  "windows": [
+    { "id": "w-left", "frame": [4, 4, 506, 692] },
+    { "id": "w-right", "frame": [514, 4, 506, 692], "activeTabIds": { "default": "t-new" } }
+  ],
+  "tabs": [
+    { "id": "t-home", "windowId": "w-left", "url": "https://example.com/", "title": "Example Domain" },
+    { "id": "t-page", "windowId": "w-left", "url": "https://example.org/" },
+    { "id": "t-one", "windowId": "w-left", "url": "https://example.net/" },
+    { "id": "t-two", "windowId": "w-left", "url": "https://example.net/two", "profileId": "work" },
+    { "id": "t-new", "windowId": "w-right" },
+    { "id": "t-mail", "windowId": "w-right", "url": "https://example.com/mail", "pin": { "as": "tile" }, "pinnedUrl": "https://mail.example/" }
+  ],
+  "groups": [{ "id": "g-travel", "name": "Travel", "tabIds": ["t-page", "t-one"], "parentId": null }],
+  "splits": [{ "id": "s-pair", "windowId": "w-left", "orientation": "horizontal", "slots": [{ "tabId": "t-page" }, { "tabId": "t-one" }] }],
+  "profiles": { "work": { "name": "Work" } },
+  "settings": { "shareTabsAcrossWindows": true }
+}

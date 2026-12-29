@@ -1,0 +1,46 @@
+---
+import { base } from "../../data/site";
+import type { Stop } from "../../data/live/types";
+import Base from "../../layouts/Base.astro";
+import Header from "../Header.astro";
+import Footer from "../Footer.astro";
+import LiveReel from "./LiveReel.astro";
+
+interface Props {
+  title: string;
+  description: string;
+  heading: string;
+  stops: Stop[];
+  counted?: boolean;
+}
+const { title, description, heading, stops, counted } = Astro.props;
+---
+
+<Base title={title} description={description} noindex>
+  <Header home={`${base}/`} current="notes" />
+  <main id="main">
+    <section class="opening">
+      <h1 class="poster">{heading}</h1>
+      <p class="lede"><slot /></p>
+    </section>
+    <LiveReel stops={stops} counted={counted} />
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  .opening {
+    position: relative;
+    z-index: 1;
+  }
+  h1 {
+    margin-left: -0.04em;
+    font-size: var(--t-mega);
+  }
+  .lede {
+    margin-top: var(--section-stack);
+    max-width: 34em;
+    font-size: var(--t-lede);
+    color: var(--ink-2);
+  }
+</style>

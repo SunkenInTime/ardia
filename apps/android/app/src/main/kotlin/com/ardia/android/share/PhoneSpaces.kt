@@ -12,10 +12,9 @@ sealed interface PhoneSpaceTarget {
     data object Unknown : PhoneSpaceTarget
 
     companion object {
-        fun resolve(requested: String, known: List<Pair<String, String>>, current: String?, default: String?): PhoneSpaceTarget {
+        fun resolve(requested: String, known: List<Pair<String, String>>, current: String?): PhoneSpaceTarget {
             val match = known.firstOrNull { it.first == requested } ?: return Unknown
-            val shown = current ?: default
-            return if (shown == requested) Shown else Other(match.first, match.second)
+            return if (current == requested) Shown else Other(match.first, match.second)
         }
     }
 }
@@ -26,7 +25,7 @@ object PhoneSpaces {
     fun open(browser: Browser, url: String, spaceId: String): Boolean {
         val spaces = browser.store.snapshot.value.spaces
         val known = browser.store.spaces.value.map { it.id to it.name }
-        return when (val target = PhoneSpaceTarget.resolve(spaceId, known, spaces.current, spaces.defaultId)) {
+        return when (val target = PhoneSpaceTarget.resolve(spaceId, known, spaces.current)) {
             PhoneSpaceTarget.Unknown -> false
             PhoneSpaceTarget.Shown -> browser.openTab(url, TabOrigin.SHARE, isPrivate = false) != null
             is PhoneSpaceTarget.Other -> {

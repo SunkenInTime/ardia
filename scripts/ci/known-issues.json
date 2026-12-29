@@ -1,0 +1,99 @@
+{
+  "7219": {
+    "tests": [
+      "hosted_windows_and_download_confirmation_questions"
+    ]
+  },
+  "8218": {
+    "tests": [
+      "a_profile_visit_inside_the_tick_gap_still_resets_its_idle_timer"
+    ]
+  },
+  "8321": {
+    "tests": [
+      "an_upload_redraws_but_a_gpu_write_presents_the_cached_view"
+    ]
+  },
+  "8998": {
+    "tests": [
+      "a_standard_window_snapshots_in_float_at_eight_bits"
+    ]
+  },
+  "10161": {
+    "tests": [
+      "same_site_titles_for_hundreds_of_tabs_take_milliseconds"
+    ]
+  },
+  "11595": {
+    "tests": [
+      "concurrent_readers_always_find_the_launcher_and_both_version_pointers"
+    ]
+  },
+  "12306": {
+    "tests": [
+      "repeated_linux_peer_resolution_hits_digest_cache"
+    ]
+  },
+  "12514": {
+    "tests": [
+      "stop_kills_the_running_prewarm_group_before_returning"
+    ]
+  },
+  "14375": {
+    "output": [
+      "run_main_queue_until(|| in_gesture_mode(&*window))"
+    ]
+  },
+  "15458": {
+    "output": [
+      "the fading frame shows its layer"
+    ]
+  },
+  "15505": {
+    "tests": [
+      "sigstop_engine_freeze_immunity"
+    ]
+  },
+  "15699": {
+    "output": [
+      ", appearance callbacks "
+    ]
+  },
+  "15805": {
+    "tests": [
+      "sync_folder_watch_delivers_external_file_events_to_sync_engine"
+    ]
+  },
+  "15806": {
+    "tests": [
+      "each_pin_backup_is_counted_with_pins_and_beside_writes"
+    ]
+  },
+  "15849": {
+    "output": [
+      "ci-status watchers still run in"
+    ]
+  },
+  "15980": {
+    "tests": [
+      "a_request_still_queued_when_the_socket_gives_up_moves_nothing",
+      "a_request_outside_the_method_table_still_queued_when_the_socket_gives_up_never_reaches_the_engine"
+    ]
+  },
+  "16030": {
+    "tests": [
+      "forwarded_window_waits_for_the_hook_before_replying"
+    ]
+  },
+  "16146": {
+    "output": [
+      "FAIL a stopped Back leaves the history on the page still there",
+      "FAIL Back after a stopped Back goes to the page before"
+    ]
+  },
+  "16376": {
+    "tests": [
+      "half_hour_approvals_expire_and_ask_again"
+    ]
+  }
+}
