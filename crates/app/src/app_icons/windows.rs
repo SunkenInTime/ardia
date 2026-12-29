@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -183,12 +184,13 @@ fn icon_of_its_kind(path: &str, side: i32) -> Option<Icon> {
     } else {
         FILE_ATTRIBUTE_NORMAL
     };
-    let name = wide(path);
+    let kind = Path::new(path).extension().and_then(OsStr::to_str);
+    let no_real_file = wide(&kind.map_or_else(|| "*".to_owned(), |kind| format!("*.{kind}")));
     let ask = |wanted| {
         let mut info = SHFILEINFOW::default();
         let answered = unsafe {
             SHGetFileInfoW(
-                name.as_ptr(),
+                no_real_file.as_ptr(),
                 attributes,
                 &raw mut info,
                 size_of::<SHFILEINFOW>() as u32,
