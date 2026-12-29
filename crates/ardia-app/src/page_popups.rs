@@ -38,7 +38,49 @@ fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
 }
 
 impl AppCoordinator {
-    pub(crate) fn opens_page_popup(
+    pub(crate) fn opens_popup_window(
+        &self,
+        window: EngineWindowId,
+        tab: EngineTabId,
+        opener: Option<EngineTabId>,
+        info: &TabInfo,
+    ) -> bool {
+        let asked = self.bridge.lock().popup_offers.remove(&tab);
+        if self.popups_open_as_tabs() {
+            ardia_telemetry::counts::count("popups_opened_as_tabs");
+            return false;
+        }
+        if let Some(opened) = self.opens_page_popup(tab, asked, window, opener, info) {
+            return opened;
+        }
+        let Some(engine) = self.engine() else {
+            return false;
+        };
+        let action = ardia_engine::TabAction::OpenPopupWindow {
+            home: window,
+            opener,
+        };
+        match engine.tab_action(tab, action) {
+            Ok(true) => {
+                ardia_telemetry::counts::count("popup_windows_opened");
+                self.note_share_popup(tab, window, opener);
+                true
+            }
+            Ok(false) => {
+                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
+                false
+            }
+            Err(problem) => {
+                log::debug!(
+                    "{tab} couldn't open as a popup window, so it opens as a tab: {problem}"
+                );
+                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
+                false
+            }
+        }
+    }
+
+    fn opens_page_popup(
         &self,
         tab: EngineTabId,
         asked: Option<PopupBounds>,

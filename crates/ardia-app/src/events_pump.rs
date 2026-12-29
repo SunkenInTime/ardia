@@ -2173,48 +2173,6 @@ impl AppCoordinator {
         self.warm_spare_renderer_after_insert(profile);
     }
 
-    fn opens_popup_window(
-        &self,
-        window: EngineWindowId,
-        tab: EngineTabId,
-        opener: Option<EngineTabId>,
-        info: &ardia_engine::TabInfo,
-    ) -> bool {
-        let asked = self.bridge.lock().popup_offers.remove(&tab);
-        if self.popups_open_as_tabs() {
-            ardia_telemetry::counts::count("popups_opened_as_tabs");
-            return false;
-        }
-        if let Some(opened) = self.opens_page_popup(tab, asked, window, opener, info) {
-            return opened;
-        }
-        let Some(engine) = self.engine() else {
-            return false;
-        };
-        let action = ardia_engine::TabAction::OpenPopupWindow {
-            home: window,
-            opener,
-        };
-        match engine.tab_action(tab, action) {
-            Ok(true) => {
-                ardia_telemetry::counts::count("popup_windows_opened");
-                self.note_share_popup(tab, window, opener);
-                true
-            }
-            Ok(false) => {
-                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
-                false
-            }
-            Err(problem) => {
-                log::debug!(
-                    "{tab} couldn't open as a popup window, so it opens as a tab: {problem}"
-                );
-                ardia_telemetry::counts::count("popup_windows_listed_as_tabs");
-                false
-            }
-        }
-    }
-
     fn routes_link_in_place(&self, tab: EngineTabId, pending: &PendingLink, url: &str) -> bool {
         pending.opener_is_showing(&self.store.snapshot())
             && self.opens_in_place(
