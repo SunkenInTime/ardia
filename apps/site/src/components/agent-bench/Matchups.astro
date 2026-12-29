@@ -53,20 +53,24 @@ const cards = matchups.map((matchup) => ({ ...matchup, ProtocolIcon: protocolIco
   const cards = [...document.querySelectorAll<HTMLElement>("[data-matchup]")];
   const pair = document.querySelector<HTMLElement>("[data-matchups]");
   const step = 42;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const frames = new Map<HTMLElement, number>();
 
   const play = (card: HTMLElement) => {
+    if (!card.hasAttribute("data-waiting")) return;
     card.removeAttribute("data-waiting");
     const counts = [...card.querySelectorAll<HTMLElement>("[data-count]")].map((node) => ({ node, end: Number(node.dataset.count) }));
     const start = performance.now();
     const tick = (now: number) => {
       const done = Math.max(0, Math.floor((now - start) / step) + 1);
       for (const { node, end } of counts) node.textContent = String(Math.min(end, done));
-      if (counts.some(({ end }) => done < end)) requestAnimationFrame(tick);
+      if (counts.some(({ end }) => done < end)) frames.set(card, requestAnimationFrame(tick));
+      else frames.delete(card);
     };
-    requestAnimationFrame(tick);
+    frames.set(card, requestAnimationFrame(tick));
   };
 
-  if (pair && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (pair && !reduced.matches) {
     pair.style.setProperty("--step", `${step}ms`);
     const seen = new IntersectionObserver(
       (entries) => {
@@ -84,6 +88,16 @@ const cards = matchups.map((matchup) => ({ ...matchup, ProtocolIcon: protocolIco
       for (const node of card.querySelectorAll<HTMLElement>("[data-count]")) node.textContent = "0";
       seen.observe(card);
     }
+    reduced.addEventListener("change", () => {
+      seen.disconnect();
+      for (const frame of frames.values()) cancelAnimationFrame(frame);
+      frames.clear();
+      pair.style.removeProperty("--step");
+      for (const card of cards) {
+        card.removeAttribute("data-waiting");
+        for (const node of card.querySelectorAll<HTMLElement>("[data-count]")) node.textContent = node.dataset.count!;
+      }
+    }, { once: true });
   }
 </script>
 
@@ -250,6 +264,13 @@ const cards = matchups.map((matchup) => ({ ...matchup, ProtocolIcon: protocolIco
   [data-waiting] .ring .on {
     stroke-dasharray: 0 100;
     opacity: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pips .on::after,
+    .dots i,
+    .ring .on {
+      transition: none;
+    }
   }
   @media (max-width: 880px) {
     .pair {

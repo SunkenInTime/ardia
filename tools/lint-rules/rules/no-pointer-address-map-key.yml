@@ -2,7 +2,7 @@ id: no-pointer-address-map-key
 language: rust
 severity: error
 message: "a map keyed by a raw address mixes up two objects once the first is freed and the allocator reuses its address"
-note: "Key side tables by an id the object owns (a window or tab id, or a generation from an AtomicU64), or hold a Weak next to the address and check it on lookup. Ignored on purpose: ardia-shell snapshot.rs keys an Arc it keeps in styles for the whole build, and ardia-ui symbol_glyphs.rs keys &'static PNG bytes, so neither address can be reused while the map holds it; ardia-webkit site_settings/macos.rs and gpui layers/input.rs hold a Weak next to the address and check it; gpui_linux native_views.rs drops an address when its view detaches or its surface is gone."
+note: "Key side tables by an id the object owns (a window or tab id, or a generation from an AtomicU64), or hold a Weak next to the address and check it on lookup. Ignored on purpose: shell snapshot.rs keys an Arc it keeps in styles for the whole build, and ui symbol_glyphs.rs keys &'static PNG bytes, so neither address can be reused while the map holds it; webkit site_settings/macos.rs and gpui layers/input.rs hold a Weak next to the address and check it; gpui_linux native_views.rs drops an address when its view detaches or its surface is gone."
 files:
   - crates/**/*.rs
   - third_party/gpui/**/src/**/*.rs
@@ -12,9 +12,9 @@ ignores:
   - crates/**/*_tests.rs
   - crates/**/test_support.rs
   - third_party/gpui/**/tests/**
-  - crates/ardia-shell/src/snapshot.rs
-  - crates/ardia-ui/src/primitives/symbol_glyphs.rs
-  - crates/ardia-webkit/src/site_settings/macos.rs
+  - crates/shell/src/snapshot.rs
+  - crates/ui/src/primitives/symbol_glyphs.rs
+  - crates/webkit/src/site_settings/macos.rs
   - third_party/gpui/gpui/src/fast/layers/input.rs
   - third_party/gpui/gpui_linux/src/linux/wayland/native_views.rs
 utils:

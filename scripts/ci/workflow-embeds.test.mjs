@@ -1,3 +1,4 @@
+import { plan } from "./plan.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,16 +8,23 @@ import { test } from "node:test";
 import { changeFilters, embeddedInputs, matched, REPO, tracked, triggerPaths, unwatchedEmbeds, workflow, workspaceCrates } from "./workflow-embeds.mjs";
 import "../lib/scratch-git.mjs";
 
-test("every file a GPUI crate embeds at compile time starts gpui.yml, linux.yml and windows.yml like its source does, and gpui-plan.py tests the crate that embeds it", () => {
-  const embeds = embeddedInputs();
-  assert.ok(embeds.inputs.filter((input) => !input.build).length > 100, "the scan still finds the crates' include_str! and include_bytes! files");
-  assert.ok(embeds.inputs.some((input) => input.path === "packages/core/src/tlds.ts" && input.crate === "crates/ardia-omnibox"), "the scan resolves a CARGO_MANIFEST_DIR concat! path");
-  assert.ok(embeds.inputs.some((input) => input.build && input.path === "engine/chromium/src/chrome/browser/ardia/any"), "the scan reads the engine sources ardia-engine's build script registers");
-  for (const name of ["gpui", "linux", "windows"]) assert.match(workflow(`${name}.yml`), new RegExp(`^  push:\\n(?:    .*\\n)*?    paths: \\*${name}$`, "m"), `${name}.yml starts on main on the same paths as on a pull request`);
-  assert.deepEqual(unwatchedEmbeds(embeds), []);
+test("workspace checks run on every embedded Rust input", () => {
+  const { inputs } = embeddedInputs();
+  assert.ok(inputs.length > 100);
+  const paths = new Set(inputs.flatMap(({ reads }) => reads));
+  for (const path of paths) {
+    const name = path
+      .replace("spec/data/", "spec/data/")
+      .replace("packages/ardiacore/", "engine/core/")
+      .replace("scripts/linux/", "scripts/build/linux/")
+      .replace("scripts/windows/", "scripts/build/windows/")
+      .replace("extras/plugins/", "plugins/")
+      .replace("apps/browser/official-plugins.json", "official-plugins.json");
+    assert.ok(plan([name]).rust, name);
+  }
 });
 
-test("the embed check reports a cross-crate embed gpui-plan.py misses, an unwatched out-of-tree embed, and skips test-only embeds for the release builds", (t) => {
+test("the embed check reports a cross-crate embed plan.py misses, an unwatched out-of-tree embed, and skips test-only embeds for the release builds", (t) => {
   const root = mkdtempSync(join(tmpdir(), "gpui-embeds-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, text) => {
@@ -34,14 +42,14 @@ test("the embed check reports a cross-crate embed gpui-plan.py misses, an unwatc
     "mod external_tests;",
     'const SHARED: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../a/fixture.json"));',
     '#[cfg(target_os = "macos")]',
-    'const LIST: &[u8] = include_bytes!("../../../packages/core/src/tlds.ts");',
+    'const LIST: &[u8] = include_bytes!("../../../spec/data/tlds.ts");',
     "#[cfg(test)]",
     "mod tests {",
     "    const BRACE: char = '}';",
     '    const TEXT: &str = "}";',
     '    const ONLY: &str = include_str!("../../../scripts/ci/rustup.sh");',
     "}",
-    'const AFTER: &str = include_str!("../../../packages/core/src/bangList.json");',
+    'const AFTER: &str = include_str!("../../../spec/data/bangList.json");',
     "",
   ].join("\n"));
   spawnSync("git", ["init", "-q"], { cwd: root });
@@ -49,32 +57,32 @@ test("the embed check reports a cross-crate embed gpui-plan.py misses, an unwatc
   assert.deepEqual(embeds.inputs.map(({ file, path, test }) => [file, path, test]), [
     ["crates/a/src/lib.rs", "crates/a/fixture.json", false],
     ["crates/b/src/lib.rs", "crates/a/fixture.json", false],
-    ["crates/b/src/lib.rs", "packages/core/src/tlds.ts", false],
+    ["crates/b/src/lib.rs", "spec/data/tlds.ts", false],
     ["crates/b/src/lib.rs", "scripts/ci/rustup.sh", true],
-    ["crates/b/src/lib.rs", "packages/core/src/bangList.json", false],
+    ["crates/b/src/lib.rs", "spec/data/bangList.json", false],
   ]);
-  assert.deepEqual(unwatchedEmbeds(embeds, { gpui: ["crates/**"], linux: ["crates/**", "!packages/core/src/tlds.ts"], windows: ["crates/a/**"] }), [
-    "crates/b/src/lib.rs embeds crates/a/fixture.json, but gpui-plan.py doesn't select b when it changes",
-    "crates/b/src/lib.rs embeds packages/core/src/bangList.json, but a change to it doesn't start gpui.yml",
-    "crates/b/src/lib.rs embeds packages/core/src/bangList.json, but a change to it doesn't start linux.yml",
-    "crates/b/src/lib.rs embeds packages/core/src/tlds.ts, but a change to it doesn't start gpui.yml",
+  assert.deepEqual(unwatchedEmbeds(embeds, { gpui: ["crates/**"], linux: ["crates/**", "!spec/data/tlds.ts"], windows: ["crates/a/**"] }), [
+    "crates/b/src/lib.rs embeds crates/a/fixture.json, but plan.py doesn't select b when it changes",
     "crates/b/src/lib.rs embeds scripts/ci/rustup.sh, but a change to it doesn't start gpui.yml",
-    "crates/b/src/lib.rs reads crates/a/fixture.json on Linux and Windows, but gpui-plan.py skips the Linux and Windows tests when only it changes",
+    "crates/b/src/lib.rs embeds spec/data/bangList.json, but a change to it doesn't start gpui.yml",
+    "crates/b/src/lib.rs embeds spec/data/bangList.json, but a change to it doesn't start linux.yml",
+    "crates/b/src/lib.rs embeds spec/data/tlds.ts, but a change to it doesn't start gpui.yml",
+    "crates/b/src/lib.rs reads crates/a/fixture.json on Linux and Windows, but plan.py skips the Linux and Windows tests when only it changes",
   ], "a macOS-only read the workflow excludes on purpose stays excluded");
   assert.deepEqual(unwatchedEmbeds(embeds, { gpui: ["crates/**"], linux: ["crates/**"], windows: ["crates/a/**"] }), [
-    "crates/b/src/lib.rs embeds crates/a/fixture.json, but gpui-plan.py doesn't select b when it changes",
-    "crates/b/src/lib.rs embeds packages/core/src/bangList.json, but a change to it doesn't start gpui.yml",
-    "crates/b/src/lib.rs embeds packages/core/src/bangList.json, but a change to it doesn't start linux.yml",
-    "crates/b/src/lib.rs embeds packages/core/src/tlds.ts, but a change to it doesn't start gpui.yml",
-    "crates/b/src/lib.rs embeds packages/core/src/tlds.ts, but a change to it doesn't start linux.yml",
+    "crates/b/src/lib.rs embeds crates/a/fixture.json, but plan.py doesn't select b when it changes",
     "crates/b/src/lib.rs embeds scripts/ci/rustup.sh, but a change to it doesn't start gpui.yml",
-    "crates/b/src/lib.rs reads crates/a/fixture.json on Linux and Windows, but gpui-plan.py skips the Linux and Windows tests when only it changes",
+    "crates/b/src/lib.rs embeds spec/data/bangList.json, but a change to it doesn't start gpui.yml",
+    "crates/b/src/lib.rs embeds spec/data/bangList.json, but a change to it doesn't start linux.yml",
+    "crates/b/src/lib.rs embeds spec/data/tlds.ts, but a change to it doesn't start gpui.yml",
+    "crates/b/src/lib.rs embeds spec/data/tlds.ts, but a change to it doesn't start linux.yml",
+    "crates/b/src/lib.rs reads crates/a/fixture.json on Linux and Windows, but plan.py skips the Linux and Windows tests when only it changes",
   ]);
   writeFileSync(join(root, "Cargo.lock"), 'version = 4\n\n[[package]]\nname = "a"\nversion = "0.1.0"\n\n[[package]]\nname = "b"\nversion = "0.1.0"\ndependencies = [\n "a",\n]\n');
-  assert.deepEqual(unwatchedEmbeds(embeddedInputs(root), { gpui: ["crates/**", "packages/**", "scripts/**"], linux: ["crates/**", "packages/**"], windows: [] }), []);
+  assert.deepEqual(unwatchedEmbeds(embeddedInputs(root), { gpui: ["crates/**", "spec/data/**", "scripts/**"], linux: ["crates/**", "spec/data/**"], windows: [] }), []);
 });
 
-test("the embed check reports a portable test or build script that reads a file gpui-plan.py calls macOS-only, and skips reads behind a macOS gate or a macOS-only module", (t) => {
+test("the embed check reports a portable test or build script that reads a file plan.py calls macOS-only, and skips reads behind a macOS gate or a macOS-only module", (t) => {
   const root = mkdtempSync(join(tmpdir(), "gpui-macos-reads-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, text) => {
@@ -178,7 +186,7 @@ test("the embed check reports a portable test or build script that reads a file 
     ["crates/b/build.rs", "crates/b/swift/kit/any", true],
     ["third_party/gpui/gpui_macos/src/lib.rs", "third_party/gpui/gpui_macos/src/window.mm", false],
   ]);
-  const skipped = (from, read) => `${from} reads ${read} on Linux and Windows, but gpui-plan.py skips the Linux and Windows tests when only it changes`;
+  const skipped = (from, read) => `${from} reads ${read} on Linux and Windows, but plan.py skips the Linux and Windows tests when only it changes`;
   assert.deepEqual(unwatchedEmbeds(embeds, { gpui: ["crates/**", "third_party/**"], linux: [], windows: [] }), [
     skipped("crates/a/build.rs", "crates/a/src/after/after.mm"),
     skipped("crates/a/build.rs", "crates/a/src/either/either.mm"),
@@ -210,11 +218,5 @@ test("Checks and its repository job start on every manifest, lockfile and Rust s
   const { crates } = workspaceCrates(REPO, files);
   const read = ["Cargo.toml", "Cargo.lock", ...crates.map((crate) => `${crate}/Cargo.toml`), ...files.filter((file) => file.endsWith(".rs") && crates.some((crate) => file.startsWith(`${crate}/`)))];
   assert.ok(read.includes("third_party/gpui/gpui/Cargo.toml"), "the embed check still reads the vendored GPUI manifests");
-  const text = workflow("checks.yml");
-  const triggers = triggerPaths(text, "pull_request");
-  const repo = changeFilters(text).repo;
-  assert.deepEqual(read.filter((path) => !matched(triggers, path) || !matched(repo, path)), []);
-  for (const path of ["third_party/gpui/gpui_probe/Cargo.toml", "third_party/gpui/gpui/Cargo.toml"]) {
-    assert.ok(matched(triggers, path) && matched(repo, path), `a manifest-only change to ${path} runs the repository job`);
-  }
+  assert.deepEqual(read.filter((path) => !plan([path.replace("packages/core-rs/crates/", "crates/")]).rust), []);
 });

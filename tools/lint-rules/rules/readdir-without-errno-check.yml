@@ -2,7 +2,7 @@ id: readdir-without-errno-check
 language: rust
 severity: error
 message: "readdir returns NULL for a failed read and for the end of the directory, so an unchecked failure passes for a short listing"
-note: "List names through ardia_fs::atomic::read_dir_names (or read_dir_names_limited, read_dir_names_matching). A raw loop must call posix::clear_errno() right before `let entry = unsafe { libc::readdir(..) };`, then open with `if entry.is_null()` and read io::Error::last_os_error() in that branch's first statement, before another call can change errno."
+note: "List names through fs::atomic::read_dir_names (or read_dir_names_limited, read_dir_names_matching). A raw loop must call posix::clear_errno() right before `let entry = unsafe { libc::readdir(..) };`, then open with `if entry.is_null()` and read io::Error::last_os_error() in that branch's first statement, before another call can change errno."
 files:
   - crates/**/*.rs
 ignores:

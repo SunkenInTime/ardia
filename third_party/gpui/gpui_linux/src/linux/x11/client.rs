@@ -40,7 +40,7 @@ use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
     XimHandler, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
-    drop_target::{Request, Settled, Xdnd},
+    drop_target::{Request, Requests, Settled, Wait, Xdnd},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
     pointer_icons::{self, PointerIcons},
     pressed_button_from_mask, xcb_flush,
@@ -245,6 +245,7 @@ pub struct X11ClientState {
     pub(crate) clipboard: Clipboard,
     pub(crate) clipboard_item: Option<ClipboardItem>,
     pub(crate) xdnd_state: Option<Xdnd>,
+    pub(crate) xdnd_requests: Requests,
     pub(crate) fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut,
 }
 
@@ -650,6 +651,7 @@ impl X11Connection {
                 clipboard,
                 clipboard_item: None,
                 xdnd_state: None,
+                xdnd_requests: Requests::default(),
                 fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut::default(),
             })
         })));
@@ -665,7 +667,49 @@ impl X11Connection {
 pub(crate) struct X11Client(pub(crate) Rc<RefCell<X11ClientState>>);
 
 impl X11Client {
+    fn limit_xdnd_wait(&self) {
+        let state = self.0.borrow();
+        let Some(wait) = state
+            .xdnd_state
+            .as_ref()
+            .and_then(Xdnd::dropped_and_waiting)
+        else {
+            return;
+        };
+        let this = state.this.clone();
+        let common = state.common.borrow();
+        let limit = if wait.last_chance {
+            XDND_LAST_WAIT_AFTER_DROP
+        } else {
+            XDND_WAIT_AFTER_DROP
+        };
+        let timer = common.background_executor.timer(limit);
+        common
+            .foreground_executor
+            .spawn(async move {
+                timer.await;
+                if let Some(client) = this.get_client() {
+                    client.give_up_on_xdnd(wait);
+                }
+            })
+            .detach();
+    }
+
+    fn give_up_on_xdnd(&self, wait: Wait) -> Option<()> {
+        let window = self.get_window(wait.request.window)?;
+        let mut state = self.0.borrow_mut();
+        if !state.xdnd_state.as_mut()?.gives_up(wait) {
+            return None;
+        }
+        log::warn!("a dropped drag never sent its {}", wait.request.kind);
+        let settled = xdnd_go_on(&mut state);
+        drop(state);
+        self.settle_xdnd(&window, settled);
+        Some(())
+    }
+
     fn settle_xdnd(&self, window: &X11WindowStatePtr, settled: Option<Settled>) {
+        self.limit_xdnd_wait();
         let Some(Settled { entered, finished }) = settled else {
             return;
         };
@@ -1345,7 +1389,8 @@ impl X11Client {
                         .collect();
                     state.xdnd_state = Some(Xdnd::new(atom, event.window, &offered));
                 } else if event.type_ == state.atoms.XdndLeave {
-                    let position = state.xdnd_state.take()?.position;
+                    let position = Xdnd::of(&mut state.xdnd_state, atom, event.window)?.position;
+                    state.xdnd_state = None;
                     drop(state);
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
@@ -1363,7 +1408,7 @@ impl X11Client {
                         ),
                     );
                     let scale = state.scale_factor;
-                    let xdnd = state.xdnd_state.as_mut()?;
+                    let xdnd = Xdnd::of(&mut state.xdnd_state, atom, event.window)?;
                     xdnd.moved(arg3);
                     if let Ok(pos) = translated
                         && pos.same_screen
@@ -1379,7 +1424,7 @@ impl X11Client {
                     let taken = window.takes_file_drop(FileDropEvent::Pending { position });
                     self.answer_xdnd(taken, true);
                 } else if event.type_ == state.atoms.XdndDrop {
-                    state.xdnd_state.as_mut()?.drop_here(arg2);
+                    Xdnd::of(&mut state.xdnd_state, atom, event.window)?.drop_here(arg2);
                     let settled = xdnd_go_on(&mut state);
                     drop(state);
                     self.settle_xdnd(&window, settled);
@@ -1391,21 +1436,26 @@ impl X11Client {
                 if event.selection != state.atoms.XdndSelection {
                     return Some(());
                 }
-                let reply = Request {
+                let answer = Request {
                     window: event.requestor,
                     kind: xdnd_type_name(event.target, &state.atoms)?,
                     time: event.time,
+                    property: event.property,
                 };
                 let X11ClientState {
                     xcb_connection,
                     atoms,
                     xdnd_state,
+                    xdnd_requests,
                     ..
                 } = &mut *state;
-                let taken = xdnd_state
-                    .as_mut()?
-                    .takes(reply, || xdnd_take_data(xcb_connection, atoms, &event));
-                if !taken {
+                let answered = xdnd_requests.answered(answer)?;
+                let request = answered.request;
+                let data = (answer == request)
+                    .then(|| xdnd_take_data(xcb_connection, atoms, request))
+                    .flatten();
+                xdnd_requests.read(answered, answer, data.is_some());
+                if !xdnd_state.as_mut()?.takes(request, data.as_deref()) {
                     return Some(());
                 }
                 let settled = xdnd_go_on(&mut state);
@@ -2504,8 +2554,14 @@ impl X11Client {
         std::future::ready(owner.map(WindowIdentifier::from_xid))
     }
 
-    pub(crate) fn picker_opened(&self) -> Option<crate::linux::open_pickers::OpenPicker> {
-        Some(self.focused_window()?.pickers.opened())
+    pub(crate) fn open_picker(
+        &self,
+    ) -> Result<
+        Option<crate::linux::open_pickers::OpenPicker>,
+        crate::linux::open_pickers::PickerIsOpen,
+    > {
+        let window = self.focused_window();
+        window.map(|window| window.pickers.open()).transpose()
     }
 }
 
@@ -3034,6 +3090,9 @@ fn supported_window_manager_atoms(
         .collect()
 }
 
+const XDND_WAIT_AFTER_DROP: Duration = Duration::from_secs(10);
+const XDND_LAST_WAIT_AFTER_DROP: Duration = Duration::from_secs(60);
+
 type XdndType = (&'static str, fn(&XcbAtoms) -> u32);
 
 const XDND_TYPES: [XdndType; 7] = [
@@ -3070,50 +3129,50 @@ fn xdnd_go_on(state: &mut X11ClientState) -> Option<Settled> {
         xcb_connection,
         atoms,
         xdnd_state,
+        xdnd_requests,
         ..
     } = state;
-    xdnd_state.as_mut()?.go_on(|request| {
-        let asked = XDND_TYPES.iter().find(|(kind, _)| *kind == request.kind);
-        asked.is_some_and(|(_, target)| {
-            check_reply(
-                || "Failed to convert selection for drag and drop",
-                xcb_connection.convert_selection(
-                    request.window,
-                    atoms.XdndSelection,
-                    target(atoms),
-                    xdnd_property(request.kind, atoms),
-                    request.time,
-                ),
+    xdnd_state.as_mut()?.go_on(|window, kind, time| {
+        let (_, target) = XDND_TYPES.iter().find(|(known, _)| *known == kind)?;
+        let property = xdnd_requests.next_property(|at| {
+            get_reply(
+                || "Failed to name a property for dragged data",
+                xcb_connection.intern_atom(false, format!("_GPUI_DROP_{at}").as_bytes()),
             )
             .log_err()
-            .is_some()
-        })
+            .map(|named| named.atom)
+        })?;
+        check_reply(
+            || "Failed to convert selection for drag and drop",
+            xcb_connection.convert_selection(
+                window,
+                atoms.XdndSelection,
+                target(atoms),
+                property,
+                time,
+            ),
+        )
+        .log_err()?;
+        Some(xdnd_requests.sent(Request {
+            window,
+            kind,
+            time,
+            property,
+        }))
     })
-}
-
-fn xdnd_property(kind: &str, atoms: &XcbAtoms) -> u32 {
-    if external_drop::LINK_TYPES.contains(&kind) {
-        atoms.XDND_DATA
-    } else {
-        atoms.XDND_TEXT
-    }
 }
 
 fn xdnd_take_data(
     xcb_connection: &XCBConnection,
     atoms: &XcbAtoms,
-    event: &xproto::SelectionNotifyEvent,
+    request: Request,
 ) -> Option<Vec<u8>> {
-    let kind = xdnd_type_name(event.target, atoms)?;
-    if event.property != xdnd_property(kind, atoms) {
-        return None;
-    }
     let reply = get_reply(
         || "Failed to get the dragged data",
         xcb_connection.get_property(
             false,
-            event.requestor,
-            event.property,
+            request.window,
+            request.property,
             AtomEnum::ANY,
             0,
             XDND_DATA_WORDS,
@@ -3126,11 +3185,11 @@ fn xdnd_take_data(
     }
     check_reply(
         || "Failed to delete the dragged data",
-        xcb_connection.delete_property(event.requestor, event.property),
+        xcb_connection.delete_property(request.window, request.property),
     )
     .log_err();
     if reply.bytes_after > 0 {
-        log::warn!("a drag's {kind} is too big to take");
+        log::warn!("a drag's {} is too big to take", request.kind);
         return None;
     }
     Some(reply.value)

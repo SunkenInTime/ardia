@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_PUBLIC_KEY, windowsEnvelope } from "../windows/sign-update.mjs";
+import { DEFAULT_PUBLIC_KEY, windowsEnvelope } from "../build/windows/sign-update.mjs";
 import { checkWindowsFeed, isAppVersion, parseWindowsManifest, verifyWindowsManifest, WindowsFeedError } from "./windows-feed-check.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./windows-feed-check.mjs", import.meta.url));
-const VECTORS = JSON.parse(readFileSync(new URL("../../packages/core-rs/tests/update-vectors.json", import.meta.url), "utf8"));
+const VECTORS = JSON.parse(readFileSync(new URL("../../crates/import-core/tests/update-vectors.json", import.meta.url), "utf8"));
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const PUBLISHED = "https://github.com/ardia-browser/ardia/releases/download/";
 
@@ -50,7 +50,7 @@ function feedOf(key, manifest) {
 
 const refusal = (code) => (error) => error instanceof WindowsFeedError && error.code === code;
 
-test("the feed check agrees with ardia-update-core on every shared Windows vector", () => {
+test("the feed check agrees with update-core on every shared Windows vector", () => {
   assert.ok(VECTORS.windows.length > 60);
   for (const vector of VECTORS.windows) {
     const manifest = Buffer.from(vector.manifest, "utf8");
@@ -99,7 +99,7 @@ test("a signed manifest that installed apps would refuse is refused too, not onl
   }
 });
 
-test("a feed's version must be one installed apps can compare, as ardia-update-core's Version::parse reads it", () => {
+test("a feed's version must be one installed apps can compare, as update-core's Version::parse reads it", () => {
   for (const { version } of VECTORS.versions.valid) assert.ok(isAppVersion(version), version);
   for (const version of VECTORS.versions.ascending) assert.ok(isAppVersion(version), version);
   for (const { version } of VECTORS.versions.invalid) assert.ok(!isAppVersion(version), JSON.stringify(version));

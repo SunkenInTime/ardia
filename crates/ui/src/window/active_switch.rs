@@ -1,0 +1,126 @@
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
+
+use state::windows::BrowserWindow;
+use state::{BrowserState, TabId, WindowId};
+
+use crate::window::chrome::Chrome;
+
+type Verdict = (Weak<BrowserState>, Weak<BrowserState>, WindowId, bool);
+
+thread_local! {
+    static ACTIVE_TAB_ONLY: RefCell<Option<Verdict>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn active_tab_only(
+    before: &Arc<BrowserState>,
+    after: &Arc<BrowserState>,
+    window: &WindowId,
+) -> bool {
+    if Arc::ptr_eq(before, after) {
+        return false;
+    }
+    let known = ACTIVE_TAB_ONLY.with_borrow(|verdict| {
+        verdict.as_ref().and_then(|(old, new, id, same)| {
+            (old.as_ptr() == Arc::as_ptr(before)
+                && new.as_ptr() == Arc::as_ptr(after)
+                && id == window)
+                .then_some(*same)
+        })
+    });
+    if let Some(same) = known {
+        return same;
+    }
+    let same = differs_only_in_active_tab(before, after, window);
+    ACTIVE_TAB_ONLY.with_borrow_mut(|verdict| {
+        *verdict = Some((
+            Arc::downgrade(before),
+            Arc::downgrade(after),
+            window.clone(),
+            same,
+        ));
+    });
+    same
+}
+
+fn differs_only_in_active_tab(
+    before: &BrowserState,
+    after: &BrowserState,
+    window: &WindowId,
+) -> bool {
+    let (Some(old), Some(new)) = (before.windows.get(window), after.windows.get(window)) else {
+        return false;
+    };
+    if old.active_tab_ids == new.active_tab_ids || !new.eq_ignoring_active_tabs(old) {
+        return false;
+    }
+    let others_kept = before.windows.len() == after.windows.len()
+        && after.windows.iter().all(|(id, next)| {
+            id == window
+                || before
+                    .windows
+                    .get(id)
+                    .is_some_and(|previous| Arc::ptr_eq(previous, next))
+        });
+    if !others_kept {
+        return false;
+    }
+    before.same_apart_from_library_tabs_windows_and_deselected(after)
+        && before.tabs_differ_only_in_page_details(after)
+}
+
+pub(crate) fn sections_keep_across(
+    before: &BrowserWindow,
+    after: &BrowserWindow,
+    state: &BrowserState,
+) -> bool {
+    before.tab_ids == after.tab_ids
+        && !moved_active(before, after)
+            .chain(moved_active(after, before))
+            .any(|tab| folded_away(state, tab))
+}
+
+fn moved_active<'a>(
+    from: &'a BrowserWindow,
+    to: &'a BrowserWindow,
+) -> impl Iterator<Item = &'a TabId> {
+    from.active_tab_ids
+        .iter()
+        .filter(|(profile, tab)| to.active_tab_ids.get(*profile) != Some(*tab))
+        .map(|(_, tab)| tab)
+}
+
+fn folded_away(state: &BrowserState, tab: &TabId) -> bool {
+    state
+        .groups
+        .values()
+        .any(|group| group.collapsed && group.tab_ids.contains(tab))
+}
+
+pub(crate) fn picks_on_release(c: &Chrome, tab: &TabId) -> bool {
+    c.active.is_some_and(|active| {
+        let brings_its_page = active.id == *tab && crate::window::frozen_page::is_frozen(active);
+        let split = c.state.split_of(active.id.as_str());
+        brings_its_page || split.is_some_and(|split| !split.contains(tab.as_str()))
+    })
+}
+
+pub(crate) fn row_bits<'a>(c: &Chrome, tabs: impl IntoIterator<Item = &'a TabId>) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for tab in tabs {
+        let active = c.is_active(tab);
+        let on_release = picks_on_release(c, tab);
+        (tab, active, on_release).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+pub(crate) fn cell_bits(c: &Chrome, cell: &crate::sidebar::folders::TileCell) -> u64 {
+    match cell {
+        crate::sidebar::folders::TileCell::Tab(tab) => row_bits(c, [&tab.id]),
+        crate::sidebar::folders::TileCell::Folder { members, .. } => {
+            row_bits(c, members.iter().map(|t| &t.id))
+        }
+    }
+}

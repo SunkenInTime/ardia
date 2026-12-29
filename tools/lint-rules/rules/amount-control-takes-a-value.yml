@@ -4,9 +4,9 @@ severity: error
 message: "A control with a numeric value must also take one: Windows and Linux offer to set it either way, and tell the tool it worked"
 note: "Use .a11y_amount(value, min..=max, show, read, Some(set)) from crate::primitives::a11y, which exposes the value and its text and handles SetValue for both, or None::<fn(f64, &mut Window, &mut App)> for a control that can't change (#18600)."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/a11y.rs
+  - crates/ui/src/primitives/a11y.rs
 rule:
   kind: field_identifier
   regex: '^aria_(min_|max_)?numeric_value$'

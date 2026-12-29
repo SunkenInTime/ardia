@@ -2,7 +2,7 @@ id: random-device-file
 language: rust
 severity: error
 message: "/dev/urandom doesn't exist on Windows, so this read always fails there"
-note: "Use crate::random::{bytes, hex} in ardia-app, or ardia_crypto's fill_random elsewhere; both ask the system on every platform. When it has nothing to give, refuse: never fill in from the clock (#18680)."
+note: "Use crate::random::{bytes, hex} in app, or crypto's fill_random elsewhere; both ask the system on every platform. When it has nothing to give, refuse: never fill in from the clock (#18680)."
 rule:
   any:
     - kind: string_literal

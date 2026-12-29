@@ -4,7 +4,7 @@ severity: error
 message: "UI copy uses three ASCII dots ('...') instead of the typographic ellipsis ('…')"
 note: "Replace '...' with '…' in user-facing copy strings."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

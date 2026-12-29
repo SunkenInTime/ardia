@@ -2,11 +2,11 @@ id: no-local-easing
 language: rust
 severity: error
 message: "a local easing curve copies one the motion tokens already own"
-note: "A PeekSpring takes its response from a named constant, like spring-tokens. Use ardia_theme::motion (ease_out_cubic, Spring::*) or primitives::tokens::Curve; a new curve gets a named constant in ardia_theme::motion, the bezier twin of spring-tokens."
+note: "A PeekSpring takes its response from a named constant, like spring-tokens. Use theme::motion (ease_out_cubic, Spring::*) or primitives::tokens::Curve; a new curve gets a named constant in theme::motion, the bezier twin of spring-tokens."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
@@ -32,7 +32,11 @@ rule:
             - has:
                 field: arguments
                 has:
-                  kind: float_literal
+                  any:
+                    - kind: float_literal
+                    - has:
+                        stopBy: end
+                        kind: float_literal
                   follows:
                     stopBy: end
                     regex: '^,$'

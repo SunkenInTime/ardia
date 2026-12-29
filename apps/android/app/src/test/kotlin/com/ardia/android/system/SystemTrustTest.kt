@@ -55,14 +55,14 @@ class SystemTrustTest {
     fun androidsTrustStoreChangesReachEveryClient() {
         val launch = File("src/main/kotlin/com/ardia/android/ArdiaRustApp.kt").readText().substringAfter("override fun onCreate() {").substringBefore("\n    }\n")
         assertTrue("SystemTrust.watch(this)" in launch)
-        val trust = File("../../../packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt").readText()
+        val trust = File("../../../mobile/shared/android/src/main/java/com/ardia/browser/SystemTrust.kt").readText()
         assertTrue("IntentFilter(KeyChain.ACTION_TRUST_STORE_CHANGED)" in trust)
         assertTrue("override fun onReceive(context: Context, intent: Intent) = system.changed()" in trust)
     }
 
     @Test
     fun noMediaSessionLeavesArtworkToMedia3sOwnClient() {
-        val sessions = File("../../../packages/phone/android/src/main/java").walkTopDown().filter { it.extension == "kt" }
+        val sessions = File("../../../mobile/shared/android/src/main/java").walkTopDown().filter { it.extension == "kt" }
             .flatMap { it.readLines() }.filter { "MediaSession.Builder(" in it }.toList()
         assertTrue(sessions.isNotEmpty())
         for (session in sessions) assertTrue("needs #13304: $session", ".setBitmapLoader(" in session)
@@ -71,7 +71,7 @@ class SystemTrustTest {
     @Test
     fun everyNativeClientIsBuiltBySystemTrust() {
         val builds = Regex("""\bOkHttpClient(?:\.Builder)?\(|\.openConnection\(|\.openStream\(|\bSSLContext\b|\bTrustManagerFactory\b|\bX509TrustManager\b|\bsslSocketFactory\b|\bSSLSocketFactory\b|\bHttpsURLConnection\b|\bSSLCertificateSocketFactory\b""")
-        val phone = File("../../../packages/phone/android/src/main/java")
+        val phone = File("../../../mobile/shared/android/src/main/java")
         val sources = listOf(File("src/main/kotlin"), phone).flatMap { root -> root.walkTopDown().filter { it.extension == "kt" || it.extension == "java" } }
         assertTrue(sources.size > 200)
         assertEquals(listOf(phone.resolve("com/ardia/browser/SystemTrust.kt")), sources.filter { builds.containsMatchIn(it.readText()) })

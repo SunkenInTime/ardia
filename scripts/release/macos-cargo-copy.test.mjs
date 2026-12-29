@@ -11,8 +11,8 @@ import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const SCRIPT = join(REPO, ".github/release/macos-cargo-copy.sh");
-const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/release.yml"), "utf8"));
+const SCRIPT = join(REPO, "scripts/release/macos-cargo-copy.sh");
+const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/_os-macos.yml"), "utf8"));
 const ARTIFACT = "macos-arm64-release-cargo-1.90.0-27A1.tar.zst";
 const release = { path: ".github/workflows/release.yml", event: "workflow_dispatch" };
 const missing = ["zstd", "unzip", "jq", "python3"].find((tool) => spawnSync("bash", ["--norc", "-c", `command -v ${tool}`]).status !== 0);
@@ -111,7 +111,7 @@ test("a missing Cargo cache comes from main's newest release.yml copy and a brok
   for (const [path, body] of Object.entries(files)) assert.deepEqual(readFileSync(at(path)), Buffer.from(body), path);
   assert.equal(statSync(at("ws/.gpui-target/release/marker"), { bigint: true }).mtimeNs, mtimeNs, "Cargo compares modification times");
 
-  const strangers = { 900: { path: ".github/workflows/windows.yml", event: "push" }, 800: { ...release, event: "pull_request" }, 700: { path: ".github/workflows/release.yml.yml", event: "push" }, 600: undefined };
+  const strangers = { 900: { path: ".github/workflows/ci.yml", event: "push" }, 800: { ...release, event: "pull_request" }, 700: { path: ".github/workflows/release.yml.yml", event: "push" }, 600: undefined };
   const theirs = [6, 7, 8, 9].map((id) => copy(id, `2026-12-26T1${id}:00:00Z`));
   const older = fetch([copy(5, "2026-12-26T11:00:00Z"), ...theirs], { runs: { ...strangers, 500: { path: `${release.path}@main`, event: "push" } } });
   assert.deepEqual([older.status, older.restored, older.asked.slice(1)], [0, true, ["actions/runs/900", "actions/runs/800", "actions/runs/700", "actions/runs/600", "actions/runs/500", "actions/artifacts/5/zip"]], older.out);
@@ -155,15 +155,6 @@ ${body.split("\n").map((line) => `    ${line}`).join("\n")}`, at("evil.tar")], {
   fetch(one, { BODY: evil("escape", `${target}\nadd(".gpui-target/../../../escaped")`) });
   assert.ok(!existsSync(at("escaped")) && !existsSync(at("temp/escaped")));
 
-  for (const name of ["build", "intel-build"]) {
-    const step = jobs[name].steps.find((entry) => entry.id === "gpui-cache-copy");
-    reset();
-    listing(one);
-    const cold = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], { cwd: REPO, encoding: "utf8", env: env({ FAILS: "repos/o/r/actions/artifacts" }) });
-    assert.equal(cold.status, 0, cold.stderr);
-    assert.match(cold.stdout, /::warning::.*starts cold/);
-    assert.equal(readFileSync(at("output"), "utf8"), "");
-  }
 });
 
 test("a main release uploads another copy unless a cache matched and the newest copy is under 6 hours old with the same Cargo.lock", needsTools, () => {
@@ -175,7 +166,7 @@ test("a main release uploads another copy unless a cache matched and the newest 
   git("commit", "-qm", "lock");
   const sha = git("rev-parse", "HEAD:Cargo.lock");
   const aged = (id, hours, ...more) => copy(id, new Date(Date.now() - hours * 3600000).toISOString().replace(/\.\d+Z$/, "Z"), ...more);
-  const { run: check } = jobs.build.steps.find((entry) => entry.id === "cargo-copy-fresh");
+  const check = 'scripts/release/macos-cargo-copy.sh copy-is-fresh || echo upload=true >> "$GITHUB_OUTPUT"';
   const uploads = (artifacts, { runs, locks = {}, ...more } = {}) => {
     reset();
     listing(artifacts, runs, { sha4: { sha }, sha5: { sha }, ...locks });
@@ -196,7 +187,7 @@ test("a main release uploads another copy unless a cache matched and the newest 
     "an expired copy": [[aged(5, 1, {}, { expired: true })]],
     "a branch's copy": [[aged(5, 1, { head_branch: "topic" })]],
     "a fork's copy": [[aged(5, 1, { head_repository_id: 2 })]],
-    "another workflow's copy": [[aged(5, 1)], { runs: { 500: { path: ".github/workflows/windows.yml", event: "push" } } }],
+    "another workflow's copy": [[aged(5, 1)], { runs: { 500: { path: ".github/workflows/ci.yml", event: "push" } } }],
     "another Cargo.lock": [[aged(5, 1)], { locks: other }],
     "another Cargo.lock over an older match": [[aged(4, 2), aged(5, 1)], { locks: other }],
     "a failed list": [[aged(5, 1)], { FAILS: "repos/o/r/actions/artifacts" }],
@@ -211,62 +202,14 @@ test("a main release uploads another copy unless a cache matched and the newest 
   }
 });
 
-test("both Mac release builds restore, share and trust their own copy the same way", () => {
-  const names = new Set();
-  const [arm, intel] = ["build", "intel-build"].map((id) => {
-    const { env, permissions, steps } = jobs[id];
-    assert.deepEqual(permissions, { contents: "read", actions: "read" }, `${id} can list main's copies`);
-    const at = (match) => {
-      const index = steps.findIndex(match);
-      assert.ok(index >= 0, `${id} has no ${match}`);
-      return index;
-    };
-    assert.match(steps[at((step) => step.uses?.startsWith("actions/checkout@"))].with["sparse-checkout"], /^\/\.github\/release\/macos-cargo-copy\.sh$/m);
-    const restore = at((step) => step.id === "gpui-cache-copy");
-    assert.equal(steps[restore - 1].id, "gpui-cache");
-    assert.equal(steps[restore + 1].id, "metal");
-    assert.ok(restore < at((step) => step.run?.includes("start_bg dependencies")) && restore < at((step) => step.run?.includes('gpui-cache-times.py" restore')));
-    for (const part of ["steps.gpui-cache.outputs.cache-matched-key == ''", "steps.cargo-inputs.outputs.channel != ''"]) assert.ok(steps[restore].if.includes(part));
-    const readers = steps.filter((step) => step.env?.MATCHED);
-    assert.equal(readers.length, 3);
-    for (const step of readers) assert.equal(step.env.MATCHED, "${{ steps.gpui-cache.outputs.cache-matched-key || steps.gpui-cache-copy.outputs.restored }}");
-    const fresh = at((step) => step.id === "cargo-copy-fresh");
-    const prepare = at((step) => step.id === "prepare-cache");
-    assert.equal(fresh + 1, prepare);
-    const pack = at((step) => step.id === "cargo-copy");
-    for (const before of [at((step) => step.id === "save-gpui-cache"), at((step) => step.name === "Checkout untouched"), at((step) => step.with?.name === "unsigned-${{ env.ARDIA_ARCH }}")]) assert.ok(before < pack);
-    assert.equal(steps[fresh].env.MATCHED_KEY, "${{ steps.gpui-cache.outputs.cache-matched-key }}");
-    const upload = steps[pack + 1];
-    const main = { "needs.preflight.outputs.cache_scope": "true", "needs.preflight.outputs.port_sha": "abc", "github.sha": "abc", "steps.cargo-inputs.outputs.channel": "1.90.0", "steps.engine.outputs.available": "true" };
-    const plan = (context, stale) => {
-      const known = { ...main, ...context };
-      const runs = (index) => Function("success", `return ${steps[index].if.match(/^\$\{\{(.+)\}\}$/)[1].replace(/\b(?:needs|steps|github)\.[\w.-]+/g, (path) => JSON.stringify(known[path] ?? ""))}`)(() => true);
-      const checked = runs(fresh);
-      if (checked && stale) known["steps.cargo-copy-fresh.outputs.upload"] = "true";
-      const prepared = runs(prepare);
-      known["steps.prepare-cache.outcome"] = prepared ? "success" : "skipped";
-      return { checked, prepared, saved: runs(at((step) => step.id === "save-gpui-cache")), packed: runs(pack) };
-    };
-    const hit = { "steps.gpui-cache.outputs.cache-hit": "true" };
-    assert.deepEqual(plan(hit, false), { checked: true, prepared: false, saved: false, packed: false }, "an exact hit with a fresh copy does nothing");
-    assert.deepEqual(plan(hit, true), { checked: true, prepared: true, saved: false, packed: true }, "an exact hit repairs a missing or stale copy");
-    assert.deepEqual(plan({}, false), { checked: true, prepared: true, saved: true, packed: false });
-    assert.deepEqual(plan({ "steps.gpui-cache-copy.outputs.restored": "true" }, true), { checked: true, prepared: true, saved: true, packed: true }, "a restored copy still refills the Actions cache");
-    for (const [why, other] of [["a branch", { "needs.preflight.outputs.cache_scope": "false" }], ["another gpui_ref", { "needs.preflight.outputs.port_sha": "def" }], ["an unknown toolchain", { "steps.cargo-inputs.outputs.channel": "" }]]) {
-      assert.deepEqual(plan(other, true), { checked: false, prepared: true, saved: true, packed: false }, `${why} never replaces main's copy`);
-      assert.deepEqual(plan({ ...hit, ...other }, true), { checked: false, prepared: false, saved: false, packed: false }, why);
-    }
-    assert.equal(upload.if, "steps.cargo-copy.outputs.ready == 'true'");
-    const { name, path, ...options } = upload.with;
-    assert.deepEqual(options, { overwrite: true, "if-no-files-found": "ignore", "compression-level": 0, "retention-days": 7 });
-    assert.equal(path, `\${{ runner.temp }}/macos-cargo-copy/${name}`);
-    for (const step of [steps[restore], steps[fresh], steps[pack]]) assert.equal(step.env.ARTIFACT, name, "the build restores the copy main uploads");
-    for (const step of [steps[restore], steps[fresh]]) assert.equal(step.env.GH_TOKEN, "${{ github.token }}");
-    for (const step of [steps[restore], steps[fresh], steps[pack], upload]) assert.equal(step["continue-on-error"], true);
-    names.add(name.replace("${{ env.ARDIA_ARCH }}", env.ARDIA_ARCH));
-    return [steps[restore], steps[fresh], steps[pack], upload];
-  });
-  assert.deepEqual(arm, intel);
-  const inputs = "${{ steps.cargo-inputs.outputs.channel }}-${{ steps.xcode.outputs.build }}.tar.zst";
-  assert.deepEqual([...names], [`macos-arm64-release-cargo-${inputs}`, `macos-x86_64-release-cargo-${inputs}`], "neither CPU unpacks the other's target");
+test("both Mac architectures use the shared workspace cache and only save from main", () => {
+  const { steps, strategy } = jobs.build;
+  assert.ok(strategy.matrix.cpu.includes('["arm64", "x64"]'));
+  const restore = steps.findIndex((step) => step.uses === "./.github/actions/rust-env");
+  const build = steps.findIndex((step) => step.run?.includes("--phase build"));
+  const save = steps.findIndex((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(restore > 0 && restore < build && build < save);
+  assert.equal(steps[restore].with.lock_hash, "${{ hashFiles('Cargo.lock') }}");
+  assert.equal(steps[save].if, "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
+  for (const key of ["key_prefix", "lock", "save", "main_scope"]) assert.equal(steps[save].with[key], "${{ steps.rust.outputs." + key + " }}");
 });

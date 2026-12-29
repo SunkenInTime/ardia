@@ -1029,7 +1029,7 @@ new file mode 100644
 index 0000000..f5e57ee
 --- /dev/null
 +++ b/chrome/browser/extensions/ardia_app_windows.cc
-@@ -0,0 +1,1577 @@
+@@ -0,0 +1,1581 @@
 +#include "chrome/browser/extensions/ardia_app_windows.h"
 +
 +#include <algorithm>
@@ -1833,6 +1833,10 @@ index 0000000..f5e57ee
 +    GlobalBrowserCollection::GetInstance()->ForEach(
 +        [&](BrowserWindowInterface* browser) {
 +          if (!Hosts(browser) || browser->IsDeleteScheduled()) {
++            return true;
++          }
++          if (g_ardia_hidden_from_extensions &&
++              g_ardia_hidden_from_extensions(browser)) {
 +            return true;
 +          }
 +          TabListInterface* list = TabListInterface::From(browser);

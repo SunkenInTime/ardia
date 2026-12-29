@@ -57,8 +57,6 @@ x11rb::atom_manager! {
         STRING,
         TEXT_PLAIN_UTF8: b"text/plain;charset=utf-8",
         TEXT_PLAIN: b"text/plain",
-        XDND_DATA,
-        XDND_TEXT,
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
         WM_CHANGE_STATE,

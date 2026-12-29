@@ -17,7 +17,7 @@ CHROMIUM_WATCHER_MAKERS = {
     SECURE_ENCLAVE_HELPER: SECURE_ENCLAVE_PATCH,
 }
 SERIES = ENGINE / "patches/series"
-ENGINE_START = ENGINE / "ardiacore/src/ardia/core/ardiacore_engine.mm"
+ENGINE_START = ENGINE / "core/src/ardia/core/ardiacore_engine.mm"
 NEW_WATCHER = re.compile(r"\[\s*\[\s*TKTokenWatcher\s+alloc\s*\]\s+init\s*\]")
 
 
@@ -108,7 +108,7 @@ class TokenWatcherShapeTests(unittest.TestCase):
                 continue
             if any(NEW_WATCHER.search(line) for line in added_lines(patch.read_text(errors="replace"))):
                 makers.append(str(patch.relative_to(ENGINE)))
-        for root in (ENGINE / "ardiacore/src", ENGINE / "chromium/src/chrome/browser/ardia"):
+        for root in (ENGINE / "core/src", ENGINE / "chromium/src/chrome/browser/ardia"):
             for source in sorted(root.rglob("*")):
                 if TESTS in source.parents or source.suffix not in (".mm", ".m", ".cc", ".h"):
                     continue

@@ -7,7 +7,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { androidRelease } from "../../../packages/core/src/androidRelease.ts";
+import { androidRelease } from "./androidRelease.ts";
 
 export type AndroidVersion = { name: string; code: number; channel: "stable" | "nightly" };
 
@@ -40,6 +40,6 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     main(process.argv.slice(2));
   } catch (error) {
     console.error(`error: ${(error as Error).message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }

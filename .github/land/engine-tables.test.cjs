@@ -99,7 +99,7 @@ const REFUSALS = {
   "a tampered SHA-256 in a table": [(s) => (s.after[LINUX] = s.after[LINUX].replace(/[0-9a-f]{64}\n$/, `${"0".repeat(64)}\n`)), /linux-x64 .*the table says SHA-256 0{64}/],
   "a tampered SHA-256 in the Windows pin": [(s) => s.repin({ arm64: { ...s.windows.arm64, sha256: "0".repeat(64) } }), /win-arm64 .*the table says SHA-256 0{64}/],
   "a file outside the five tables": [(s) => s.files.push({ filename: EXTRA, status: "modified", sha: EXTRA }), /"scripts\/release\.sh", which isn't an engine table/],
-  "a new file named like a table": [(s) => s.files.push({ filename: "packages/ardiacore/prebuilt-engines-evil.tsv", status: "added", sha: "x" }), /which isn't an engine table/],
+  "a new file named like a table": [(s) => s.files.push({ filename: "engine/prebuilt-engines-evil.tsv", status: "added", sha: "x" }), /which isn't an engine table/],
   "a deleted table": [(s) => (s.files[0].status = "removed"), /is removed, not modified/],
   "a table renamed onto another": [(s) => (s.files[0].status = "renamed"), /is renamed, not modified/],
   "an empty diff": [(s) => (s.files = []), /changes no engine table/],
@@ -201,21 +201,31 @@ test("an unreadable GitHub answer fails the run instead of passing or labelling"
 });
 
 test("the tables, assets and pin format are the ones Engine CI publishes and main holds", () => {
-  const publisher = fs.readFileSync(path.join(ROOT, "scripts/engine/ci/tables_complete.py"), "utf8");
+  const current = fs.existsSync(path.join(ROOT, "engine/scripts/ci/tables_complete.py"));
+  const sources = {
+    "engine/prebuilt/macos-arm64.tsv": "packages/ardiacore/prebuilt-engines.tsv",
+    "engine/prebuilt/macos-x64.tsv": "packages/ardiacore/prebuilt-engines-mac-x64.tsv",
+    "engine/prebuilt/linux-x64.tsv": "packages/ardiacore/prebuilt-engines-linux.tsv",
+    "engine/prebuilt/linux-arm64.tsv": "packages/ardiacore/prebuilt-engines-linux-arm64.tsv",
+    "engine/windows/prebuilt.json": "scripts/windows/engine/prebuilt.json",
+  };
+  const source = (file) => current ? file : sources[file];
+  const publisher = fs.readFileSync(path.join(ROOT, current ? "engine/scripts/ci/tables_complete.py" : "scripts/engine/ci/tables_complete.py"), "utf8");
   for (const [file, { platform, asset }] of Object.entries(tables.TABLES)) {
-    assert.ok(publisher.includes(`"${platform}": "${file}"`), file);
+    assert.ok(publisher.includes(`"${platform}": "${source(file)}"`), file);
     assert.ok(publisher.includes(`"${platform}": ("engine", "${asset}")`), asset);
   }
   for (const [cpu, asset] of Object.entries(tables.WINDOWS)) assert.ok(publisher.includes(`"win-${cpu}": ("windows-engine", "${asset}")`), asset);
   assert.equal(tables.ALLOWED.size, 5);
-  for (const file of tables.ALLOWED) assert.ok(fs.existsSync(path.join(ROOT, file)), file);
-  const pin = fs.readFileSync(path.join(ROOT, tables.PIN), "utf8").replace(/\r\n/g, "\n");
+  for (const file of tables.ALLOWED) assert.ok(fs.existsSync(path.join(ROOT, source(file))), file);
+  const pin = fs.readFileSync(path.join(ROOT, source(tables.PIN)), "utf8").replace(/\r\n/g, "\n");
   assert.equal(tables.renderPin(JSON.parse(pin)), pin);
 });
 
 test("every push to an engine-tables branch is verified again, in a workflow whose failure the Land gate counts", () => {
-  const doc = YAML.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/land-tables.yml"), "utf8"));
-  assert.notEqual(doc.name, "Land");
-  assert.deepEqual(doc.on, { pull_request_target: { types: ["opened", "reopened", "synchronize", "ready_for_review"] } });
-  assert.equal(doc.jobs.verify.if, "startsWith(github.event.pull_request.head.ref, 'engine-tables/') && github.event.pull_request.head.repo.full_name == github.repository");
+  const doc = YAML.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/pr-gate.yml"), "utf8"));
+  const actions = ["opened", "reopened", "synchronize", "ready_for_review"];
+  for (const action of actions) assert.ok(doc.on.pull_request_target.types.includes(action));
+  assert.ok(doc.jobs.verify.if.includes(JSON.stringify(actions)));
+  assert.ok(doc.jobs.verify.if.includes("startsWith(github.event.pull_request.head.ref, 'engine-tables/') && github.event.pull_request.head.repo.full_name == github.repository"));
 });

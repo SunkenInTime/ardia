@@ -1,4 +1,4 @@
-import { calm, springs, whenSeen } from "./features/spring";
+import { calm, springs, whenSeen } from "./features/spring.ts";
 
 const design = 660;
 const travel = 308;
@@ -16,6 +16,18 @@ function install(root: HTMLElement) {
   const unit = () => root.clientWidth / design;
   let held: { id: number; x: number; y: number; moved: boolean } | undefined;
   let busy = false;
+  let finishMotion: (() => void) | undefined;
+  const waitForMotion = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (calm()) return resolve();
+      const finish = () => {
+        clearTimeout(timer);
+        finishMotion = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      finishMotion = finish;
+    });
 
   const icon = springs({ x: 0, y: 0, size: 1, shown: 1 }, carry, ({ x, y, size, shown }) => {
     const u = unit();
@@ -41,7 +53,7 @@ function install(root: HTMLElement) {
     busy = true;
     over(true);
     icon.to({ x: travel, y: 10, size: 0.42 }, { feel: swallow });
-    await pause(calm() ? 0 : 260);
+    await waitForMotion(260);
     icon.to({ shown: 0 }, { feel: swallow });
     over(false);
     folder.kick({ size: 2.2 });
@@ -56,7 +68,7 @@ function install(root: HTMLElement) {
     busy = true;
     root.setAttribute("data-carrying", "");
     icon.to({ x: travel, y: 0, size: 1.05 }, { feel: { response: 0.5, damping: 1 } });
-    await pause(calm() ? 0 : 340);
+    await waitForMotion(340);
     await drop();
   };
 
@@ -88,9 +100,19 @@ function install(root: HTMLElement) {
   app.addEventListener("pointerup", letGo);
   app.addEventListener("pointercancel", letGo);
 
+  matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
+    if (!calm()) return;
+    root.removeAttribute("data-undrawn");
+    root.removeAttribute("data-drawn");
+    icon.jump(icon.goal);
+    folder.jump(folder.goal);
+    finishMotion?.();
+  });
+
   if (calm()) return;
   root.setAttribute("data-undrawn", "");
   whenSeen(root, () => {
+    if (!root.hasAttribute("data-undrawn") || calm()) return;
     root.removeAttribute("data-undrawn");
     root.setAttribute("data-drawn", "");
   });

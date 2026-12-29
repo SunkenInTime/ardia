@@ -1,0 +1,39 @@
+[package]
+name = "mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ardia_mobile"
+doctest = false
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+flight-recorder.workspace = true
+browsing.workspace = true
+content-rules.workspace = true
+omnibox.workspace = true
+theme.workspace = true
+serde_json.workspace = true
+mobile-store.workspace = true
+mobile-ux.workspace = true
+mobile-sync = { path = "../mobile-sync" }
+engine-ffi = { path = "../engine-ffi", default-features = false, features = ["rustcrypto"] }
+import-ffi = { path = "../import-ffi" }
+uniffi = { version = "=0.33.0", default-features = false, features = ["macro-scaffolding"] }
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "sync", "macros"] }
+thiserror.workspace = true
+sync-core = { workspace = true, features = ["rustcrypto"] }
+zeroize.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+mobile-store = { workspace = true, features = ["wait-probe"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+tempfile = "3"
+tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "sync", "macros", "time"] }
+
+[lints]
+workspace = true
