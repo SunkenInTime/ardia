@@ -10,7 +10,7 @@ PATCH = PATCHES / 'chromium-mac-discard-keeps-pagehide.patch'
 class DiscardPagehideTest(unittest.TestCase):
     def test_every_desktop_engine_applies_the_same_guard_once(self):
         series = runpy.run_path(str(PATCHES / 'series.py'))
-        windows = runpy.run_path(str(REPO / 'scripts/windows/engine/series_win.py'))
+        windows = runpy.run_path(str(REPO / 'engine/windows/series_win.py'))
         for platform in ('mac', 'linux', 'win'):
             with self.subTest(platform=platform):
                 if platform == 'win':

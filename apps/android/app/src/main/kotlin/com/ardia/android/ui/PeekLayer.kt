@@ -210,7 +210,7 @@ private fun PeekHeader(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             BarIconButton(ArdiaSymbols.xmark, PeekWords.CLOSE, onClose, enabled = enabled)
-            if (peek.isPrivate) Symbol(ArdiaSymbols.eyes, size = 18.dp, tint = scheme.onSurfaceVariant)
+            if (peek.isPrivate) IncognitoMark(Bar.icon, scheme.onSurfaceVariant)
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "$title, $host" }) {
                 Text(title, style = MaterialType.titleSmall, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (title != host) Text(host, style = MaterialType.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

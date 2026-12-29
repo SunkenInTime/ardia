@@ -4621,6 +4621,8 @@ impl Dispatch<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1, ObjectId>
     }
 }
 
+const DROP_TYPE_TIME: Duration = Duration::from_millis(500);
+
 fn receive_drop(
     data_offer: &wl_data_offer::WlDataOffer,
     kind: &str,
@@ -4715,10 +4717,11 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                         .is_uri_read_current(uri_read_generation)
                                 })
                             };
-                            let until = Instant::now() + PIPE_READ_TIMEOUT;
+                            let end = Instant::now() + PIPE_READ_TIMEOUT;
                             while still_here()
                                 && let Some(kind) = reader.start_next()
                             {
+                                let until = end - reader.time_kept_for_the_rest(DROP_TYPE_TIME);
                                 let bytes = match receive_drop(&data_offer, kind, &connection) {
                                     Ok(fd) => {
                                         let read = async move {

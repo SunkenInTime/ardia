@@ -284,41 +284,6 @@ test("the toolchain cache key names the runner, the pinned channel and the targe
   assert.deepEqual(keyOutputs({}, '[toolchain]\nchannel = "stable"\n'), { enabled: "false" });
 });
 
-test("GPUI Windows starts retried rustup alongside Cargo without a serial toolchain cache", () => {
-  const workflow = readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8");
-  assert.match(workflow, /cache_prefix: gpui-windows-v5\s+cache_toolchain: "false"/);
-  const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/windows.yml"), "utf8"));
-  for (const cpu of ["x64", "arm64"]) {
-    const rust = jobs[`gpui-${cpu}-build`].steps.find((step) => step.uses === "./.github/actions/rust-env");
-    assert.equal(rust.with.cache_toolchain, "false");
-    assert.match(rust.with.cache_prefix, /^gpui-win-app-v4-/);
-    assert.equal(rust.with.target, cpu === "arm64" ? "aarch64-pc-windows-msvc" : "${{ env.TARGET }}");
-  }
-  assert.match(ACTION, /cache_toolchain:\s+default: "true"/);
-  assert.match(step(/- id: rustup-key\n/).text, /if: inputs.cache_toolchain == 'true'/);
-  assert.doesNotMatch(ACTION, /rust-toolchain\.tar|windows_toolchain_archive/);
-  const start = step(/name: Start the Rust toolchain install\n/);
-  assert.doesNotMatch(start.text, /pwsh|Start-Process/i);
-  assert.match(start.text, /if: inputs.toolchain_started != 'true'/);
-  const builder = YAML.parse(workflow).jobs["windows-build"].steps;
-  const launch = builder.findIndex((step) => step.id === "windows-rust");
-  assert.ok(launch > 0 && launch < builder.findIndex((step) => step.env?.WINDOWS_SOURCES));
-  assert.match(builder[launch].run, /TOOLCHAIN="\$channel" bash \.github\/actions\/rust-env\/toolchain.sh --start/);
-  const settings = builder.find((step) => step.id === "env").with;
-  assert.equal(settings.toolchain_started, "true");
-  assert.equal(settings.toolchain, "${{ steps.windows-rust.outputs.channel }}");
-  assert.match(start.text, /bash "\$GITHUB_ACTION_PATH\/toolchain\.sh" --start/);
-  assert.match(readFileSync(SCRIPT, "utf8"), /nohup bash .* >\/dev\/null 2>&1 <\/dev\/null &$/m);
-  const env = { RUNNER_OS: "Windows" };
-  const cold = run({ env, fails: { install: 1 } });
-  assert.equal(cold.status, "0", cold.log);
-  assert.equal(cold.installs, 2);
-  assert.match(cold.log, /installation completed in \d+s/);
-  const warm = run({ env, installed: true, components: ["rustfmt", "clippy"] });
-  assert.equal(warm.status, "0", warm.log);
-  assert.equal(warm.installs, 0);
-});
-
 test("the Windows launch step releases its pipes before rustup can finish and publishes the worker result", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "rust worker-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -419,7 +384,7 @@ test("the toolchain cache restores before rustup starts, and only a push to main
 
 const RAW_RUSTUP = /\brustup\s+(?:toolchain\s+install|component\s+add|target\s+add|install|update)\b|rustup-init|sh\.rustup\.rs/;
 
-const CI_BUILD_SCRIPTS = ["packages/core-rs/scripts/build-xcframework.sh", "scripts/phonon/build-phonon-android"];
+const CI_BUILD_SCRIPTS = ["scripts/mobile/build-core.sh", "scripts/mobile/phonon/build-phonon-android"];
 
 export function rawRustupInstalls(root) {
   const files = [
@@ -449,7 +414,7 @@ test("the checker catches each way a workflow can download Rust without retries"
     const raw = [
       "rustup toolchain install --profile minimal",
       "rustup component add clippy rustfmt",
-      "(cd packages/core-rs && rustup target add x86_64-unknown-linux-musl)",
+      "(cd crates/crypto && rustup target add x86_64-unknown-linux-musl)",
       'curl -fsSLo "$init" "https://static.rust-lang.org/rustup/dist/$HOST/rustup-init.exe"',
       "curl -fsSL https://sh.rustup.rs | sh -s -- -y",
       "rustup install stable",
@@ -468,14 +433,14 @@ test("the checker catches each way a workflow can download Rust without retries"
     writeFileSync(join(dir, ".github/workflows/ci.yml"), `jobs:\n  build:\n    steps:\n${[...raw, ...retried].map((line) => `      - run: ${line}`).join("\n")}\n`);
     writeFileSync(join(dir, ".github/actions/setup/action.yml"), "runs:\n  steps:\n    - run: rustup target add wasm32-unknown-unknown\n");
     writeFileSync(join(dir, ".github/actions/setup/install.sh"), "with_retries rustup component add clippy\ncurl https://sh.rustup.rs | sh\n");
-    mkdirSync(join(dir, "packages/core-rs/scripts"), { recursive: true });
-    writeFileSync(join(dir, "packages/core-rs/scripts/build-xcframework.sh"), 'rustup target add "${missing[@]}"\n');
+    mkdirSync(join(dir, "scripts/mobile"), { recursive: true });
+    writeFileSync(join(dir, "scripts/mobile/build-core.sh"), 'rustup target add "${missing[@]}"\n');
     const found = rawRustupInstalls(dir);
     assert.deepEqual(found.map((hit) => hit.split(":").slice(0, 2).join(":")), [
       ...raw.map((_, index) => `.github/workflows/ci.yml:${index + 4}`),
       ".github/actions/setup/action.yml:3",
       ".github/actions/setup/install.sh:2",
-      "packages/core-rs/scripts/build-xcframework.sh:1",
+      "scripts/mobile/build-core.sh:1",
     ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -483,7 +448,7 @@ test("the checker catches each way a workflow can download Rust without retries"
 });
 
 test("Phonon's Android build falls back to rustup when the helper script is absent", () => {
-  const phonon = readFileSync(join(REPO, "scripts/phonon/build-phonon-android"), "utf8");
+  const phonon = readFileSync(join(REPO, "scripts/mobile/phonon/build-phonon-android"), "utf8");
   assert.match(phonon, /^\[ -x "\$retriedRustup" \] \|\| retriedRustup=rustup$/m, "an older tools archive without the helper still builds");
 });
 
@@ -625,8 +590,8 @@ test("rust-env rotates default Blacksmith main keys with the Rust workspace and 
     assert.match(clippyDaily.main_scope, /^main-deadbeef-\d{8}$/, "github-hosted clippy defaults to daily UTC window");
     const windowedSelfHosted = mainScopeOutputs(dir, { RUNNER_ENVIRONMENT: "self-hosted", CACHE_WINDOW_HOURS: "2" });
     assert.match(windowedSelfHosted.main_scope, /^main-deadbeef-\d{8}-\d{2}$/, "explicit cache_window_hours throttles Blacksmith inside a git repo");
-    const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/gpui.yml"), "utf8"));
-    const native = jobs.macos.steps.find((step) => step.id === "env").with;
+    const { jobs } = YAML.parse(readFileSync(join(REPO, ".github/workflows/_os-macos.yml"), "utf8"));
+    const native = jobs.build.steps.find((step) => step.id === "rust").with;
     const nativeScope = () => mainScopeOutputs(dir, {
       RUNNER_ENVIRONMENT: "self-hosted", PREFIX: native.cache_prefix,
       CACHE_WINDOW_HOURS: native.cache_window_hours ?? YAML.parse(ACTION).inputs.cache_window_hours.default,
@@ -699,7 +664,7 @@ test("rust-env defaults to native PowerShell for Defender on hosted and self-hos
   assert.doesNotMatch(defender.text, /^ {6}shell: pwsh$/m);
 });
 
-test("gpui-cache-times.py records and restores timestamps cleanly under sparse checkout", () => {
+test("cache-times.py records and restores timestamps cleanly under sparse checkout", () => {
   const dir = mkdtempSync(join(tmpdir(), "gpui-cache-times-sparse-"));
   try {
     const repo = join(dir, "repo");
@@ -720,7 +685,7 @@ test("gpui-cache-times.py records and restores timestamps cleanly under sparse c
     git("add", "-A");
     git("commit", "-qm", "init");
     const sha = git("rev-parse", "HEAD");
-    const script = join(REPO, "scripts/ci/gpui-cache-times.py");
+    const script = join(REPO, "scripts/ci/cache-times.py");
     const fullReceipt = join(dir, "full.json");
     const sparseReceipt = join(dir, "sparse.json");
     const targetTime = 1_700_000_000;

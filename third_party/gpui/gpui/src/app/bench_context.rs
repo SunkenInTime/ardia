@@ -1383,7 +1383,7 @@ mod tests {
     use std::{rc::Rc, sync::Arc};
 
     use super::*;
-    use crate::profiler::journal::install_test_foreground_journal;
+    use crate::profiler::{journal::install_test_foreground_journal, tests::TraceTestGuard};
 
     /// Runs `benchmark` under a wall-time primary with a fake counter as the
     /// secondary metric and returns the per-iteration values the report
@@ -1393,6 +1393,7 @@ mod tests {
         counter: Arc<AtomicU64>,
         benchmark: impl Fn(&mut BenchAppContext, &Arc<AtomicU64>),
     ) -> Vec<u64> {
+        let _trace_test_guard = TraceTestGuard::new();
         let platform = bench_platform(None, Arc::new(crate::NoopTextSystem::new()));
         let report = BenchReport::default();
         let mut criterion = criterion::Criterion::default()
@@ -1469,6 +1470,7 @@ mod tests {
 
     #[test]
     fn foreground_work_reports_long_task_without_window_draw() {
+        let _trace_test_guard = TraceTestGuard::new();
         let (journal, _journal_guard) = install_test_foreground_journal(1024, 64);
         let dispatcher = Arc::new(ThreadedDispatcher::new());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
@@ -1484,8 +1486,11 @@ mod tests {
 
         let events = trace_scope.finish();
         assert!(
-            events.frame_events.is_empty(),
-            "no window was involved, so no frame events should be recorded"
+            !events.foreground_events().any(|event| matches!(
+                event,
+                ForegroundEvent::Draw(_) | ForegroundEvent::Present(_)
+            )),
+            "no window was involved, so no draw or present should be recorded"
         );
 
         let report = BenchReport::default();
@@ -1515,6 +1520,7 @@ mod tests {
 
     #[test]
     fn foreground_work_excludes_setup_before_trace_scope_starts() {
+        let _trace_test_guard = TraceTestGuard::new();
         let (journal, _journal_guard) = install_test_foreground_journal(1024, 64);
         let dispatcher = Arc::new(ThreadedDispatcher::new());
         let foreground_executor = ForegroundExecutor::new(dispatcher);
@@ -1555,6 +1561,7 @@ mod tests {
 
     #[test]
     fn bench_task_reports_long_task_without_window() {
+        let _trace_test_guard = TraceTestGuard::new();
         let platform = bench_platform(None, Arc::new(crate::NoopTextSystem::new()));
         let report = BenchReport::default();
         let name = "bench_task_reports_long_task_without_window";

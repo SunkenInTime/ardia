@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,8 +14,8 @@ const YAML = requirePackage("yaml");
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/preflight.mjs");
 const VERSION_FILE = "version.env";
-const PLIST = "crates/ardia-app/resources/Info.plist";
-const HISTORY = "apps/browser/official-plugins-history.json";
+const PLIST = "crates/app/resources/Info.plist";
+const HISTORY = "spec/data/official-plugins-history.json";
 const MAC_SHA = "a".repeat(64);
 const LINUX_SHA = "b".repeat(64);
 
@@ -33,7 +33,7 @@ function pluginFixture(dir, version) {
     name, [{ release: `v${version}`, version: pinned, artifact: artifacts["macos-arm64"].sha256 }],
   ]));
   mkdirSync(dirname(join(dir, HISTORY)), { recursive: true });
-  writeFileSync(join(dir, "apps/browser/official-plugins.json"), JSON.stringify({ version: 1, plugins }));
+  writeFileSync(join(dir, "spec/data/official-plugins.json"), JSON.stringify({ version: 1, plugins }));
   writeFileSync(join(dir, HISTORY), JSON.stringify({ version: 1, plugins: entries }));
 }
 
@@ -399,116 +399,30 @@ test("already_released says nightly-newest only when a dry run let a released ni
 
 function preflightStep() {
   const workflow = YAML.parse(readFileSync(join(root, ".github/workflows/release.yml"), "utf8"));
-  const step = workflow.jobs.preflight.steps.find((candidate) => candidate.id === "plan");
+  const step = workflow.jobs["generalized-tests"].steps.find((candidate) => candidate.id === "plan");
   assert.ok(step?.run, "release.yml preflight has a plan step");
   return step.run;
 }
 
-function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", nonCommitRuns = {}, runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
+test("release metadata is checked before promotion can select a source commit", () => {
   const dir = testFolder("ac-preflight-step-");
-  const { head: sha, tested: testedMain } = history(dir);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  mkdirSync(join(dir, "scripts/lib"), { recursive: true });
-  copyFileSync(join(root, "scripts/lib/releases.sh"), join(dir, "scripts/lib/releases.sh"));
-  mkdirSync(join(dir, "engine"));
-  const stub = (path, body) => { writeFileSync(path, `#!/usr/bin/env bash\n${body}\n`); chmodSync(path, 0o755); };
-  stub(join(dir, "engine/engine-key.sh"), "echo 0123456789abcdef0123");
-  const checkRunsFile = join(dir, "check-runs.tsv");
-  writeFileSync(checkRunsFile, `${checkRuns}\n`);
-  if (sleepStub !== undefined) stub(join(bin, "sleep"), sleepStub);
-  const nonCommitCases = ["pull_request_target", "issue_comment", "issues", "workflow_run"]
-    .map((ev) => `*actions/runs?head_sha=*event=${ev}*) printf '%s\\n' ${nonCommitRuns[ev] || ""}; exit 0 ;; `)
-    .join("");
-  stub(join(bin, "gh"), ghStub ?? `case "$*" in ${mainPages(testedMain).map((page, index) => `*workflows/gpui.yml/runs?branch=main*page=${index + 1}" "*) echo "${page}"; exit 0 ;; `).join("")}*workflows/gpui.yml/runs?branch=main*) exit 0 ;; *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *workflows/pr-shepherd.yml/runs*) printf '%s\\n' ${shepherdRuns}; exit 0 ;; *actions/runs?head_sha=*event=schedule*) printf '%s\\n' ${scheduledRuns}; exit 0 ;; ${nonCommitCases}*check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
-  stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
-  const waitEnv = {
-    ...(waitBudget === null ? {} : { RELEASE_PREFLIGHT_WAIT_BUDGET: String(waitBudget) }),
-    ...(waitInterval === undefined ? {} : { RELEASE_PREFLIGHT_WAIT_INTERVAL: String(waitInterval) }),
-  };
-  const result = spawnSync("bash", ["-c", preflightStep()], {
-    cwd: dir,
-    timeout: 15_000,
-    encoding: "utf8",
-    env: { ...withoutReleaseInputs(process.env), PATH: `${bin}:${process.env.PATH}`, VERSION: version, DRY_RUN: String(dryRun), IPHONE: "false", RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), GITHUB_STEP_SUMMARY: join(dir, "summary"), GITHUB_REPOSITORY: "ardia-browser/ardia", GITHUB_SHA: sha, ...(runId ? { GITHUB_RUN_ID: runId } : {}), ...waitEnv },
-  });
-  if (result.error) throw result.error;
-  return { status: result.status, output: result.stdout + result.stderr, stderr: result.stderr, dir };
-}
-
-test("release preflight waits for pending API calls before cleanup when the GPUI lookup fails", () => {
-  const result = runPreflightStep({
-    dryRun: true,
-    ghStub: `case "$*" in
-  *workflows/gpui.yml/runs*) echo "API rate limit exceeded for installation." >&2; exit 1 ;;
-  api*) sleep 0.2 ;;
-esac`,
-  });
-  assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /::error::couldn't read the gpui\.yml runs of the port commit [a-f0-9]{40}: API rate limit exceeded for installation\./);
-  assert.equal(result.stderr, "");
-  assert.deepEqual(readdirSync(result.dir).filter((name) => name.startsWith("preflight-api.")), []);
-});
-
-test("release preflight requires a successful full GPUI run even if scoped PR checks passed", () => {
-  const onlyPr = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false });
-  assert.notEqual(onlyPr.status, 0);
-  assert.match(onlyPr.output, /no successful full GPUI run from a main or release-tag push/);
-});
-
-function gpuiHistory(commits) {
-  return (dir) => {
-    const git = (...args) => {
-      const result = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
-      assert.equal(result.status, 0, result.stderr);
-      return result.stdout.trim();
-    };
-    git("init", "-q");
-    mkdirSync(join(dir, ".github/workflows"), { recursive: true });
-    copyFileSync(join(root, ".github/workflows/gpui.yml"), join(dir, ".github/workflows/gpui.yml"));
-    const shas = [];
-    for (const path of commits) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      writeFileSync(join(dir, path), `${shas.length}\n`);
-      git("add", "-A");
-      git("commit", "-qm", path);
-      shas.push(git("rev-parse", "HEAD"));
+  mkdirSync(join(dir, "scripts/release"), { recursive: true });
+  writeFileSync(join(dir, "node"), '#!/bin/bash\necho "$*"\nexit "$CHECK_RESULT"\n', { mode: 0o755 });
+  writeFileSync(join(dir, "scripts/release/promote-source.sh"), '#!/bin/bash\necho "promote $FROM_RUN"\necho tag_sha=promoted > "$1"\n', { mode: 0o755 });
+  writeFileSync(join(dir, "gh"), '#!/bin/bash\nexpected=head\nif [[ -n "$FROM_RUN" ]]; then expected=promoted; fi\n[[ "$2" == *"head_sha=$expected&"* ]] || exit 1\nprintf "1\\tcompleted\\tsuccess\\n"\n', { mode: 0o755 });
+  for (const dry of [true, false]) {
+    for (const from of ["", "42"]) {
+      for (const code of [0, 1]) {
+        const result = spawnSync("bash", ["-c", preflightStep()], {
+          cwd: dir, encoding: "utf8",
+          env: { ...withoutReleaseInputs(process.env), PATH: `${dir}:${process.env.PATH}`, VERSION: "1.2.3", DRY_RUN: String(dry), FROM_RUN: from, GITHUB_SHA: "head", GITHUB_REPOSITORY: "example/test", GITHUB_OUTPUT: "out", CHECK_RESULT: String(code) },
+        });
+        assert.equal(result.status, code, result.stderr);
+        const check = `scripts/release/preflight.mjs 1.2.3 --github --mode ${dry ? "dry-run" : "release"}\n`;
+        assert.equal(result.stdout, check + (code === 0 && from ? "promote 42\n" : ""));
+      }
     }
-    return { head: shas.at(-1), tested: shas[0] };
-  };
-}
-
-test("release preflight takes the full GPUI run of the newest main commit before the port commit when none of gpui.yml's paths changed since", () => {
-  const result = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false, history: gpuiHistory(["crates/ardia-app/src/lib.rs", "version.env", "apps/site/notes.md"]) });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /::notice::gpui\.yml skipped [0-9a-f]{40} because it touches none of its paths; its full GPUI run is [0-9a-f]{40}'s/);
-});
-
-test("release preflight pages through main's successful GPUI runs to find the one to carry over", () => {
-  const result = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false, history: gpuiHistory(["crates/ardia-app/src/lib.rs", "version.env"]), mainPages: (tested) => ["f".repeat(40), tested] });
-  assert.equal(result.status, 0, result.output);
-  assert.match(result.output, /its full GPUI run is [0-9a-f]{40}'s/);
-});
-
-test("release preflight refuses a port commit whose GPUI sources changed after main's newest full GPUI run", () => {
-  const result = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", fullGpui: false, history: gpuiHistory(["version.env", "crates/ardia-app/src/lib.rs", "apps/site/notes.md"]) });
-  assert.notEqual(result.status, 0);
-  assert.match(result.output, /no main commit before it with one leaves gpui.yml's paths as they are/);
-});
-
-test("the preflight job lets a dry run past a published release only for the newest nightly at this build", () => {
-  const ok = runPreflightStep({ dryRun: true, published: true, alreadyReleased: "nightly-newest" });
-  assert.equal(ok.status, 0, ok.output);
-  assert.match(ok.output, /::warning::v1.2.3-nightly.2 is already published, as the newest nightly at this build/);
-  for (const [name, options] of [
-    ["a dry run the preflight didn't confirm (a 404 feed, a stable)", { dryRun: true, published: true, alreadyReleased: "none" }],
-    ["a real release", { dryRun: false, published: true, alreadyReleased: "nightly-newest" }],
-  ]) {
-    const failed = runPreflightStep(options);
-    assert.notEqual(failed.status, 0, name);
-    assert.match(failed.output, /::error::v1.2.3-nightly.2 is already published/, name);
   }
-  assert.equal(runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none" }).status, 0);
 });
 
 test("a feed that isn't well-formed is refused before the item scan, so thousands of unclosed items cost nothing", async () => {
@@ -518,302 +432,10 @@ test("a feed that isn't well-formed is refused before the item scan, so thousand
   assert.deepEqual(parses, [null], "the parser refused the feed, so the item scan never ran");
 });
 
-test("the preflight job stops a stable that isn't above the latest stable tag, even when the feed answered 404", () => {
-  const below = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", version: "1.2.1", latest: "v1.2.2" });
-  assert.notEqual(below.status, 0);
-  assert.match(below.output, /::error::1.2.1 isn't above the latest stable release \(1.2.2\)/);
-  for (const [version, latest] of [["1.2.3", "v1.2.2"], ["1.10.0", "v1.9.9"], ["1.2.1-nightly.1", "v1.2.2"]]) {
-    const ok = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", version, latest });
-    assert.equal(ok.status, 0, `${version} over ${latest}: ${ok.output}`);
-  }
-});
-
 test("a feed that doesn't parse fails the preflight as not a whole appcast, before any item scan", async () => {
   const body = LIVE.replace("</channel>", `${"<item>".repeat(200_000)}</channel>`);
   const result = await run({ version: "1.2.3", root: fixture(), mode: "dry-run", responses: [{ status: 200, body }] });
   assert.match(result.fails.join("\n"), /isn't a whole Sparkle appcast as appcast.py reads one/);
-});
-
-test("a GitHub outage while looking a release up stops the preflight job instead of counting as no release", () => {
-  const tag = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", outage: "*v1.2.3-nightly.2*" });
-  assert.notEqual(tag.status, 0);
-  assert.match(tag.output, /::error::couldn't ask GitHub whether v1.2.3-nightly.2 is published, so this stops rather than guess: HTTP 503/);
-  const latest = runPreflightStep({ dryRun: true, published: false, alreadyReleased: "none", version: "1.2.3", outage: "*--json*" });
-  assert.notEqual(latest.status, 0);
-  assert.match(latest.output, /::error::couldn't ask GitHub for the latest release, so this stops rather than guess: HTTP 503/);
-  const absent = runPreflightStep({ dryRun: false, published: false, alreadyReleased: "none", version: "1.2.3" });
-  assert.equal(absent.status, 0, absent.output);
-});
-
-test("release preflight evaluates only the latest check run per name and ignores Land queue checks", () => {
-  const superseded = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    scheduledRuns: "9302",
-    checkRuns: [
-      "200\tcompleted\tsuccess\tGPUI crates",
-      "100\tcompleted\tfailure\tGPUI crates",
-      "150\tcompleted\tcancelled\tCommand",
-      "250\tcompleted\tsuccess\tCommand",
-      "260\tqueued\tnull\tDelete the scratch branch",
-      "261\tqueued\tnull\tlabels",
-      "300\tcompleted\tcancelled\tevaluate",
-      "301\tin_progress\tnull\tLand gate",
-      "302\tcompleted\tfailure\tstale\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/1",
-      "303\tcompleted\tfailure\tsweep\thttps://github.com/ardia-browser/ardia/actions/runs/9400/job/1",
-    ].join("\n"),
-  });
-  assert.equal(superseded.status, 0, superseded.output);
-
-  const newerFailure = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates",
-      "200\tcompleted\tfailure\tGPUI crates",
-    ].join("\n"),
-  });
-  assert.notEqual(newerFailure.status, 0);
-  assert.match(newerFailure.output, /has failed checks: completed failure GPUI crates/);
-
-  const newerRunning = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates",
-      "200\tin_progress\tnull\tGPUI crates",
-    ].join("\n"),
-  });
-  assert.notEqual(newerRunning.status, 0);
-  assert.match(newerRunning.output, /still has checks running: in_progress null GPUI crates/);
-});
-
-test("release preflight ignores the PR shepherd's check runs on gpui_ref from a dispatched run too, and still fails any other dispatched failure (#9016)", () => {
-  const dispatched = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    shepherdRuns: "9500 9501",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "500\tcompleted\tfailure\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9500/job/2",
-      "501\tin_progress\tnull\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9501/job/3",
-    ].join("\n"),
-  });
-  assert.equal(dispatched.status, 0, dispatched.output);
-
-  const other = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    shepherdRuns: "9500",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "500\tcompleted\tfailure\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9500/job/2",
-      "600\tcompleted\tfailure\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9600/job/4",
-    ].join("\n"),
-  });
-  assert.notEqual(other.status, 0, "a job named shepherd in another workflow's run still counts");
-  assert.match(other.output, /has failed checks: completed failure shepherd/);
-});
-
-test("release preflight ignores every scheduled workflow's check runs on gpui_ref, running or failed, by its run and not its name (#8753)", () => {
-  const scheduled = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    scheduledRuns: "9100 9099 9200 9201 9202 9203",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "200\tin_progress\tnull\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9100/job/2",
-      "199\tcompleted\tfailure\tshepherd\thttps://github.com/ardia-browser/ardia/actions/runs/9099/job/3",
-      "300\tin_progress\tnull\tnudge\thttps://github.com/ardia-browser/ardia/actions/runs/9200/job/4",
-      "301\tcompleted\tfailure\tprune\thttps://github.com/ardia-browser/ardia/actions/runs/9201/job/5",
-      "302\tqueued\tnull\tname-frames\thttps://github.com/ardia-browser/ardia/actions/runs/9202/job/6",
-      "303\tcompleted\tfailure\tmacOS engine\thttps://github.com/ardia-browser/ardia/actions/runs/9203/job/7",
-    ].join("\n"),
-  });
-  assert.equal(scheduled.status, 0, scheduled.output);
-
-  const pushed = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    scheduledRuns: "9203",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "303\tcompleted\tfailure\tmacOS engine\thttps://github.com/ardia-browser/ardia/actions/runs/9203/job/7",
-      "304\tcompleted\tfailure\tmacOS engine\thttps://github.com/ardia-browser/ardia/actions/runs/8004/job/8",
-    ].join("\n"),
-  });
-  assert.notEqual(pushed.status, 0, "a scheduled run of a job masks no run of it from a push");
-  assert.match(pushed.output, /has failed checks: completed failure macOS engine/);
-
-  for (const name of ["shepherd", "nudge", "Shepherd"]) {
-    const lookalike = runPreflightStep({
-      dryRun: true,
-      published: false,
-      alreadyReleased: "none",
-      scheduledRuns: "9099",
-      checkRuns: [
-        "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-        `200\tin_progress\tnull\t${name}\thttps://github.com/ardia-browser/ardia/actions/runs/9100/job/2`,
-      ].join("\n"),
-    });
-    assert.notEqual(lookalike.status, 0, name);
-    assert.match(lookalike.output, new RegExp(`still has checks running: in_progress null ${name}`), name);
-  }
-});
-
-test("release preflight ignores PR/issue/comment/workflow_run bot runs on gpui_ref by run ID without masking push runs", () => {
-  const botRuns = runPreflightStep({
-    dryRun: false,
-    published: false,
-    alreadyReleased: "none",
-    nonCommitRuns: {
-      pull_request_target: "9301 9302",
-      issue_comment: "9303 9304",
-      issues: "9305",
-      workflow_run: "9306",
-    },
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "201\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9301/job/2",
-      "202\tcompleted\tfailure\tcla\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/3",
-      "203\tin_progress\tnull\tstale\thttps://github.com/ardia-browser/ardia/actions/runs/9303/job/4",
-      "204\tcompleted\tfailure\tmanage\thttps://github.com/ardia-browser/ardia/actions/runs/9304/job/5",
-      "205\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9305/job/6",
-      "206\tin_progress\tnull\tstore\thttps://github.com/ardia-browser/ardia/actions/runs/9306/job/7",
-    ].join("\n"),
-  });
-  assert.equal(botRuns.status, 0, botRuns.output);
-
-  const pushedVouch = runPreflightStep({
-    dryRun: false,
-    published: false,
-    alreadyReleased: "none",
-    nonCommitRuns: { pull_request_target: "9301" },
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "201\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9301/job/2",
-      "202\tcompleted\tfailure\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/8009/job/3",
-    ].join("\n"),
-  });
-  assert.notEqual(pushedVouch.status, 0, "a pull_request_target vouch run masks no push vouch run");
-  assert.match(pushedVouch.output, /has failed checks: completed failure vouch/);
-});
-
-test("release preflight ignores release.yml runs on gpui_ref without masking other workflows' checks", () => {
-  const selfAndPrior = runPreflightStep({
-    dryRun: false,
-    published: false,
-    alreadyReleased: "none",
-    releaseRuns: "9001",
-    runId: "9002",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "101\tcompleted\tsuccess\tchecks\thttps://github.com/ardia-browser/ardia/actions/runs/8001/job/2",
-      "200\tcompleted\tfailure\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9001/job/3",
-      "201\tin_progress\tnull\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9002/job/4",
-      "202\tin_progress\tnull\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9003/job/5",
-      "203\tcompleted\tfailure\tCommand\thttps://github.com/ardia-browser/ardia/actions/runs/9004/job/6",
-    ].join("\n"),
-  });
-  assert.equal(selfAndPrior.status, 0, selfAndPrior.output);
-
-  const otherChecksFailed = runPreflightStep({
-    dryRun: false,
-    published: false,
-    alreadyReleased: "none",
-    releaseRuns: "9001",
-    runId: "9002",
-    checkRuns: [
-      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
-      "101\tcompleted\tfailure\tchecks\thttps://github.com/ardia-browser/ardia/actions/runs/8001/job/2",
-      "201\tin_progress\tnull\tpreflight\thttps://github.com/ardia-browser/ardia/actions/runs/9002/job/4",
-    ].join("\n"),
-  });
-  assert.notEqual(otherChecksFailed.status, 0);
-  assert.match(otherChecksFailed.output, /has failed checks: completed failure checks/);
-});
-
-test("release preflight polls in-progress checks on production defaults up to 6 minutes and exits 0 once green", () => {
-  const sleepLog = "sleep.log";
-  const pollCounter = "polls.count";
-  const seqGh = (polls) => `case "$*" in
-    *workflows/gpui.yml/runs*event=push*) echo 1; exit 0 ;;
-    *workflows/release.yml/runs*) echo ""; exit 0 ;;
-    *workflows/pr-shepherd.yml/runs*) echo ""; exit 0 ;;
-    *actions/runs?head_sha=*event=schedule*) echo ""; exit 0 ;;
-    *actions/runs?head_sha=*event=pull_request_target*|*actions/runs?head_sha=*event=issue_comment*|*actions/runs?head_sha=*event=issues*|*actions/runs?head_sha=*event=workflow_run*) echo ""; exit 0 ;;
-    *check-runs*)
-      n=0
-      [ -f "$RUNNER_TEMP/${pollCounter}" ] && n=$(cat "$RUNNER_TEMP/${pollCounter}")
-      n=$((n + 1))
-      echo "$n" > "$RUNNER_TEMP/${pollCounter}"
-      case "$n" in
-${polls}
-      esac
-      exit 0 ;;
-    *--json*) echo "v1.2.2"; exit 0 ;;
-  esac
-  echo "release not found" >&2; exit 1`;
-
-  const turnsGreen = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    waitBudget: null,
-    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
-    ghStub: seqGh(`        1) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tin_progress\\tnull\\tLinux GPUI (arm64)\\n' ;;
-        *) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tcompleted\\tsuccess\\tLinux GPUI (arm64)\\n' ;;`),
-  });
-  assert.equal(turnsGreen.status, 0, turnsGreen.output);
-  assert.deepEqual(readFileSync(join(turnsGreen.dir, sleepLog), "utf8").trim().split("\n"), ["20"]);
-
-  const exhausted = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    waitBudget: null,
-    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
-    checkRuns: "1\tcompleted\tsuccess\tGPUI crates\n2\tin_progress\tnull\tLinux engine fixtures",
-  });
-  assert.notEqual(exhausted.status, 0);
-  assert.match(exhausted.output, /still has checks running: in_progress null Linux engine fixtures/);
-  const sleeps = readFileSync(join(exhausted.dir, sleepLog), "utf8").trim().split("\n");
-  assert.equal(sleeps.length, 18);
-  assert.ok(sleeps.every((s) => s === "20"), sleeps.join(","));
-
-  for (const conclusion of ["failure", "cancelled", "timed_out"]) {
-    const failedDuringWait = runPreflightStep({
-      dryRun: true,
-      published: false,
-      alreadyReleased: "none",
-      waitBudget: null,
-      sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
-      ghStub: seqGh(`        1) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tin_progress\\tnull\\tLinux GPUI install\\n' ;;
-        *) printf '1\\tcompleted\\tsuccess\\tGPUI crates\\n2\\tcompleted\\t${conclusion}\\tLinux GPUI install\\n' ;;`),
-    });
-    assert.notEqual(failedDuringWait.status, 0, conclusion);
-    assert.match(failedDuringWait.output, new RegExp(`has failed checks: completed ${conclusion} Linux GPUI install`), conclusion);
-    assert.deepEqual(readFileSync(join(failedDuringWait.dir, sleepLog), "utf8").trim().split("\n"), ["20"], conclusion);
-  }
-
-  const failedBeforeWait = runPreflightStep({
-    dryRun: true,
-    published: false,
-    alreadyReleased: "none",
-    waitBudget: null,
-    sleepStub: `echo "$1" >> "$RUNNER_TEMP/${sleepLog}"`,
-    checkRuns: "1\tcompleted\tfailure\tGPUI crates\n2\tin_progress\tnull\tLinux GPUI (arm64)",
-  });
-  assert.notEqual(failedBeforeWait.status, 0);
-  assert.match(failedBeforeWait.output, /has failed checks: completed failure GPUI crates/);
-  assert.equal(existsSync(join(failedBeforeWait.dir, sleepLog)), false);
 });
 
 test("preflight skips MP4 existence only when checkVideo is false, and release.sh sets --skip-video-check only for --phase build", async () => {
@@ -831,6 +453,6 @@ test("preflight skips MP4 existence only when checkVideo is false, and release.s
   assert.equal(cliHelp.status, 0);
   assert.match(cliHelp.stdout, /--skip-video-check/);
 
-  const releaseScript = readFileSync(join(root, "scripts/release.sh"), "utf8");
+  const releaseScript = readFileSync(join(root, "scripts/release/release.sh"), "utf8");
   assert.match(releaseScript, /\[ "\$phase" = build \] && preflight_args\+\=\(--skip-video-check\)/);
 });

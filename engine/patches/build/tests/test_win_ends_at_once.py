@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 REPO = Path(__file__).resolve().parents[4]
-WINDOWS = REPO / 'scripts/windows/engine'
+WINDOWS = REPO / 'engine/windows'
 APP = WINDOWS / 'src/ardia/win'
 NAME = 'chromium-win-ends-at-once.patch'
 COMPILER = shutil.which('clang++') or shutil.which('g++')

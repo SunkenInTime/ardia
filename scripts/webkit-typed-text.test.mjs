@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { page } from "../crates/ardia-webkit/tests/form_edits.mjs";
+import { page } from "../crates/webkit/tests/form_edits.mjs";
 
 const input = (type) => ({ tagName: "INPUT", type });
 const fields = [

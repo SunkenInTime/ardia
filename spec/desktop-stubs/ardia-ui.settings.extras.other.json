@@ -1,6 +1,0 @@
-{
-  "source": "crates/ardia-ui/src/settings/extras/other.rs",
-  "stubs": {
-    "read_allowed_browsers": "desktop-only:only-linux-1password-has-this-list"
-  }
-}

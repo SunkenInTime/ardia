@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
-export const MANIFEST = "packages/phone/android/test-modules.json";
-export const SHARED_TESTS = "packages/phone/android/src/test/java/";
+export const SHARED = existsSync(join(REPO, "mobile/shared")) ? "mobile/shared" : "packages/phone";
+export const MANIFEST = SHARED + "/android/test-modules.json";
+export const SHARED_TESTS = SHARED + "/android/src/test/java/";
 const SETTINGS = "apps/android/settings.gradle.kts";
 const GRADLE_ROOT = "apps/android";
 
@@ -23,13 +24,13 @@ export function repository(root = REPO) {
 }
 
 export const isKotlinTest = (path) => /\/src\/(?:test|androidTest)\w*\/.*\.kt$/.test(path);
-export const isSwiftTest = (path) => /\/Tests\/[^/]+\/.*\.swift$|^packages\/sync\/tests\/[^/]+\.swift$/.test(path);
+export const isSwiftTest = (path) => /\/Tests\/[^/]+\/.*\.swift$/.test(path);
 
 const matcher = (glob) => new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*")}$`);
 
 function commandLines({ files, read }) {
   return files
-    .filter((path) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path))
+    .filter((path) => /^\.github\/actions\/[^/]+\/action\.yml$/.test(path) || /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path))
     .flatMap((path) => read(path).replace(/\\\n\s*/g, " ").split("\n"))
     .filter((line) => !/^\s*(?:#|- ")/.test(line));
 }
@@ -66,13 +67,14 @@ function kotlinTestsRun(repo) {
 
 function swiftTestsRun(repo) {
   const packages = new Set();
+  const layout = (dir) => SHARED === "mobile/shared" ? dir : dir.replace("apps/ios/", "apps/iphone/").replace("mobile/core", "packages/mobile-core").replace("mobile/shared", SHARED);
   let dir = "";
   for (const line of commandLines(repo)) {
     const moved = line.match(/^\s*cd (\S+)\s*$/);
     if (moved) dir = moved[1];
     const direct = line.match(/\bswift test\b.*--package-path (\S+)/);
-    if (direct) packages.add(direct[1]);
-    if (/\bxcodebuild test\b/.test(line) && dir) packages.add(dir);
+    if (direct) packages.add(layout(direct[1]));
+    if (/\bxcodebuild test\b/.test(line) && dir) packages.add(layout(dir));
   }
   return repo.files.filter((path) => {
     if (!isSwiftTest(path)) return false;
@@ -110,7 +112,7 @@ function rustTestRuns(path, attributes, { read }) {
   if (/#\[ignore\b/.test(attributes)) return false;
   const crate = path.match(/^(crates\/[^/]+|third_party\/gpui\/[^/]+)\//)?.[1];
   if (crate) return (read("Cargo.toml").match(/^members = \[([^\]]*)\]/m)?.[1] ?? "").includes(`"${crate}"`);
-  return path.startsWith("packages/core-rs/crates/") && /cargo nextest run[^\n]*--all-features/.test(read(".github/workflows/rust.yml"));
+  return false;
 }
 
 function nodeTestRuns(path, repo) {
@@ -122,11 +124,12 @@ function nodeTestRuns(path, repo) {
 function namedByARunner(path, repo) {
   const name = posix.basename(path);
   if (commandLines(repo).some((line) => line.includes(name))) return true;
-  if (/^(?:engine\/(?:ardiacore-linux|ardiacore-desktop|patches\/build)\/tests|engine\/chromium\/src\/chrome\/browser\/ardia\/tests)\/test_\w+\.py$/.test(path)) {
-    return commandLines(repo).some((line) => line.includes("scripts/engine/linux-fixtures.sh"));
+  if (/^(?:engine\/(?:linux|desktop|ardiacore-linux|ardiacore-desktop|patches\/build)\/tests|engine\/chromium\/src\/chrome\/browser\/ardia\/tests)\/test_\w+\.py$/.test(path)) {
+    return commandLines(repo).some((line) => line.includes("engine/scripts/linux-fixtures.sh"));
   }
-  const core = path.match(/^packages\/core-rs\/tests\/([\w-]+)\/test_\w+\.py$/)?.[1];
-  if (core) return new RegExp(`(?:imports|start) ${core}\\b`).test(repo.read("scripts/ci/core-smoke.sh"));
+  const core = path.match(/(?:^|\/)(import-bookmarks|import-netscape)\/test_\w+\.py$/)?.[1];
+  if (core) return commandLines(repo).some((line) => line.includes("scripts/ci/core-smoke.sh")) &&
+    repo.read("scripts/ci/core-smoke.sh").split("\n").some((line) => /^ARDIA_REQUIRE_IMPORT_CROSSCHECK=\S+ python3 -I /.test(line) && line.split(/\s+/).includes(path));
   const folder = path.slice(0, path.indexOf("/tests/") + 7);
   const runners = repo.files.filter((file) => file !== path && file.startsWith(folder) && /(?:\/test_\w+\.py|\.rs)$/.test(file));
   return runners.some((file) => repo.read(file).includes(name) && (file.endsWith(".rs") || namedByARunner(file, repo)));

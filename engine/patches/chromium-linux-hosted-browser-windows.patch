@@ -133,3 +133,16 @@
  
    set_contents_view(multi_contents_view_);
  
+@@ -6273,6 +6308,12 @@
+     }
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++    if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&
++        entry.modifiers != ui::EF_NONE && IsReservedCommand(entry.command_id)) {
++      continue;
++    }
++#endif
+     ui::Accelerator accelerator(entry.keycode, entry.modifiers);
+     const bool already_registered = accelerator_table_.contains(accelerator);
+     accelerator_table_[accelerator] = entry.command_id;

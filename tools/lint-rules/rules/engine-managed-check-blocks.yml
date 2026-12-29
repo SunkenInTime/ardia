@@ -5,8 +5,8 @@ message: "[ardia perf] This starts /usr/bin/profiles on a Mac and waits for it. 
 files:
   - engine/**/*.cc
   - engine/**/*.mm
-  - crates/ardia-engine/src/**/*.mm
-  - crates/ardia-engine/src/**/*.cc
+  - crates/engine/src/**/*.mm
+  - crates/engine/src/**/*.cc
 rule:
   kind: call_expression
   regex: '^(::)?(base::)?(IsManagedDevice|IsManagedOrEnterpriseDevice|IsDeviceRegisteredWithManagement)\s*\('

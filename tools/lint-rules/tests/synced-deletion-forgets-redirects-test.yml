@@ -1,8 +1,8 @@
 id: synced-deletion-forgets-redirects
 valid:
   - "fn f() { forget_deleted_pages(&mut next, profile, &plan.forget, syncs); }"
-  - "fn f() { ardia_state::closed::forget_deleted_pages(&mut next, profile, &plan.forget, syncs); }"
+  - "fn f() { state::closed::forget_deleted_pages(&mut next, profile, &plan.forget, syncs); }"
 invalid:
   - "fn f() { forget_removed_pages(&mut next, profile, Removed::Pages(&plan.forget), syncs); }"
   - "fn f() { closed::forget_removed_pages(&mut next, profile, removed, syncs); }"
-  - "fn f() { ardia_state::closed::forget_removed_pages(&mut next, profile, removed, syncs); }"
+  - "fn f() { state::closed::forget_removed_pages(&mut next, profile, removed, syncs); }"

@@ -1,0 +1,1490 @@
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crypto::RustCrypto;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use ui::host::UpdateChannel;
+use update_core::{
+    Channel, MAX_WINDOWS_BUILD, MAX_WINDOWS_MANIFEST_BYTES, PUBLIC_KEY_BYTES, SHA256_BYTES,
+    SIGNATURE_BYTES, UpdateError, Version, WINDOWS_PUBLISHED_UNDER, WINDOWS_UPDATE_PUBLIC_KEY,
+    WindowsCpu, is_valid_windows_published_under, is_valid_windows_version,
+    verify_windows_manifest, verify_windows_update,
+};
+
+use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
+use crate::net::{NetError, Transport};
+use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
+
+mod at_quit;
+mod blocks;
+#[cfg_attr(unix, path = "windows_updates/unix.rs")]
+#[cfg_attr(windows, path = "windows_updates/windows.rs")]
+mod platform;
+mod settings;
+
+use at_quit::spawn_installer;
+pub use at_quit::{
+    HeldAtQuit, QuitInstall, held_at_quit, install_after_saving, reopens_after, session_ending,
+};
+pub(crate) use at_quit::{START_LIMIT, answer_within};
+pub use blocks::{
+    blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
+};
+use blocks::{launch_failure, note_block};
+#[cfg(windows)]
+pub(crate) use platform::read_current_install;
+use platform::{child_of, open_folder_held, open_held, plain_folder, single_plain_file};
+#[cfg(test)]
+pub(crate) use settings::unreadable;
+pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
+
+pub const RELEASE_FEED: &str = "https://github.com/ardia-browser/ardia/releases/latest/download/";
+pub const STABLE_FEED: &str = "windows-update-stable.feed";
+pub const NIGHTLY_FEED: &str = "windows-update-nightly.feed";
+pub const ENVELOPE_MAGIC: &[u8] = b"ardia-windows-update 1\n";
+pub const MAX_ENVELOPE_BYTES: usize =
+    ENVELOPE_MAGIC.len() + SIGNATURE_BYTES + MAX_WINDOWS_MANIFEST_BYTES;
+pub const RELEASE_HOSTS: [&str; 3] = [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+pub const MAX_REDIRECTS: usize = 5;
+pub const BUILD_IDENTITY: &str = "Ardia.build.json";
+pub const UNINSTALLER: &str = "unins000.exe";
+pub const DOWNLOADS_FOLDER: &str = "Updates";
+pub const PREFS_FILE: &str = "update-settings.json";
+pub const FEED_DEADLINE: Duration = Duration::from_secs(30);
+pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(30 * 60);
+const MAX_IDENTITY_BYTES: u64 = 4096;
+const INSTALLER_PREFIX: &str = "Ardia-Setup-";
+const PARTIAL_SUFFIX: &str = ".partial";
+const HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+pub fn this_cpu() -> WindowsCpu {
+    if cfg!(target_arch = "aarch64") {
+        WindowsCpu::Arm64
+    } else {
+        WindowsCpu::X64
+    }
+}
+
+pub fn feed_name(channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Stable => STABLE_FEED,
+        UpdateChannel::Nightly => NIGHTLY_FEED,
+    }
+}
+
+fn core_channel(channel: UpdateChannel) -> Channel {
+    match channel {
+        UpdateChannel::Stable => Channel::Stable,
+        UpdateChannel::Nightly => Channel::Nightly,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Install {
+    pub folder: PathBuf,
+    pub version: String,
+    pub build: u64,
+    pub cpu: WindowsCpu,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotInstalled {
+    Portable,
+    NoIdentity,
+    BadIdentity,
+    OtherCpu,
+}
+
+pub fn read_install(folder: &Path, cpu: WindowsCpu) -> Result<Install, NotInstalled> {
+    if !folder.join(UNINSTALLER).is_file() {
+        return Err(NotInstalled::Portable);
+    }
+    let identity = read_capped(&folder.join(BUILD_IDENTITY), MAX_IDENTITY_BYTES)
+        .ok_or(NotInstalled::NoIdentity)?;
+    let (version, build) = parse_identity(&identity, cpu)?;
+    Ok(Install {
+        folder: folder.to_path_buf(),
+        version,
+        build,
+        cpu,
+    })
+}
+
+pub fn parse_identity(bytes: &[u8], cpu: WindowsCpu) -> Result<(String, u64), NotInstalled> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| NotInstalled::BadIdentity)?;
+    let version = value
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|version| is_valid_windows_version(version) && Version::parse(version).is_ok())
+        .ok_or(NotInstalled::BadIdentity)?;
+    let build = value
+        .get("build")
+        .and_then(Value::as_u64)
+        .filter(|build| (1..=MAX_WINDOWS_BUILD).contains(build))
+        .ok_or(NotInstalled::BadIdentity)?;
+    if value.get("shell").and_then(Value::as_str) != Some("gpui") {
+        return Err(NotInstalled::BadIdentity);
+    }
+    match value.get("cpu").and_then(Value::as_str) {
+        Some(name) if name == cpu.name() => Ok((version.to_owned(), build)),
+        Some(_) => Err(NotInstalled::OtherCpu),
+        None => Err(NotInstalled::BadIdentity),
+    }
+}
+
+fn read_capped(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Feed {
+    pub base: String,
+    pub published_under: String,
+    pub key: [u8; PUBLIC_KEY_BYTES],
+    pub follows_redirects: bool,
+}
+
+impl Feed {
+    pub fn release(base_override: Option<String>) -> Feed {
+        let base_override = base_override.filter(|base| is_valid_windows_published_under(base));
+        Feed {
+            follows_redirects: base_override.is_none(),
+            base: base_override.unwrap_or_else(|| RELEASE_FEED.to_owned()),
+            published_under: WINDOWS_PUBLISHED_UNDER.to_owned(),
+            key: WINDOWS_UPDATE_PUBLIC_KEY,
+        }
+    }
+
+    pub fn url(&self, channel: UpdateChannel) -> String {
+        format!("{}{}", self.base, feed_name(channel))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub version: String,
+    pub build: u64,
+    pub url: String,
+    pub sha256: [u8; SHA256_BYTES],
+    pub bytes: u64,
+}
+
+pub type Checked = lifecycle::Checked<Offer>;
+pub type Session = lifecycle::Session<Offer, Ready>;
+pub type Backend = DesktopBackend<WindowsInstaller>;
+const UP_TO_DATE: Checked = Checked::UpToDate {
+    newer_than_latest: false,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Unreachable(String),
+    Status(u16),
+    Refused(UpdateError),
+    Redirect(String),
+    Download(String),
+    Checksum,
+    Launch(String),
+    Blocked(i32),
+}
+
+impl Failure {
+    pub fn downloading(&self) -> bool {
+        matches!(self, Failure::Download(_) | Failure::Checksum)
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Failure::Unreachable(problem) => format!("the feed is unreachable ({problem})"),
+            Failure::Status(status) => format!("the server answered {status}"),
+            Failure::Refused(error) => format!("the feed was refused ({})", error.code()),
+            Failure::Redirect(target) => format!("a redirect to {target} was refused"),
+            Failure::Download(problem) => format!("the download failed ({problem})"),
+            Failure::Checksum => {
+                "the installer isn't a single plain file of the signed size and SHA-256".to_owned()
+            }
+            Failure::Launch(problem) => format!("the installer didn't start ({problem})"),
+            Failure::Blocked(code) => format!("Windows blocked the installer (error {code})"),
+        }
+    }
+}
+
+fn feed_unreachable(error: NetError) -> Failure {
+    match error {
+        NetError::Unreachable(problem) => Failure::Unreachable(problem),
+        NetError::TimedOut => Failure::Unreachable("timed out".to_owned()),
+    }
+}
+
+pub fn open_envelope(envelope: &[u8]) -> Result<(&[u8], &[u8]), Failure> {
+    let rest = envelope
+        .strip_prefix(ENVELOPE_MAGIC)
+        .filter(|rest| rest.len() > SIGNATURE_BYTES)
+        .ok_or(Failure::Refused(UpdateError::Manifest))?;
+    let (signature, manifest) = rest.split_at(SIGNATURE_BYTES);
+    Ok((manifest, signature))
+}
+
+fn is_newer(offered: (&str, u64), than: (&str, u64)) -> Result<bool, UpdateError> {
+    Ok(Version::parse(offered.0)? > Version::parse(than.0)? && offered.1 > than.1)
+}
+
+pub fn verify_offer(
+    feed: &Feed,
+    manifest: &[u8],
+    signature: &[u8],
+    install: &Install,
+    channel: UpdateChannel,
+) -> Result<Checked, Failure> {
+    let update = verify_windows_update::<RustCrypto>(
+        &feed.key,
+        manifest,
+        signature,
+        &feed.published_under,
+        install.cpu,
+        install.build,
+        core_channel(channel),
+    );
+    let listed = verify_windows_manifest::<RustCrypto>(
+        &feed.key,
+        manifest,
+        signature,
+        &feed.published_under,
+    );
+    let nothing_newer = match &listed {
+        Ok(listed) if listed.installer(install.cpu).is_none() => Checked::OtherFeed,
+        _ => UP_TO_DATE,
+    };
+    let offered = match &update {
+        Ok(update) => Ok((update.version, update.build)),
+        Err(UpdateError::NotNewer) => return Ok(nothing_newer),
+        Err(UpdateError::Kind) => listed.map(|listed| (listed.version, listed.build)),
+        Err(error) => Err(*error),
+    };
+    let running = (install.version.as_str(), install.build);
+    if !offered
+        .and_then(|offered| is_newer(offered, running))
+        .map_err(Failure::Refused)?
+    {
+        return Ok(nothing_newer);
+    }
+    let update = update.map_err(Failure::Refused)?;
+    Ok(Checked::Offer(Offer {
+        version: update.version.to_owned(),
+        build: update.build,
+        url: update.installer.url.to_owned(),
+        sha256: update.installer.sha256,
+        bytes: update.installer.bytes,
+    }))
+}
+
+pub fn allowed_redirect(target: &url::Url) -> bool {
+    target.scheme() == "https"
+        && target.port().is_none()
+        && target.username().is_empty()
+        && target.password().is_none()
+        && target
+            .host_str()
+            .is_some_and(|host| RELEASE_HOSTS.contains(&host))
+}
+
+pub fn fetch_following(
+    transport: &dyn Transport,
+    follows_redirects: bool,
+    url: &str,
+    deadline: Duration,
+    sink: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<Result<u16, NetError>, Failure> {
+    let mut current = url::Url::parse(url).map_err(|_| Failure::Redirect(url.to_owned()))?;
+    let give_up_at = std::time::Instant::now() + deadline;
+    for _ in 0..=MAX_REDIRECTS {
+        let left = give_up_at.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Ok(Err(NetError::TimedOut));
+        }
+        let fetched = match transport.fetch_into(current.as_str(), left, sink) {
+            Ok(fetched) => fetched,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !fetched.redirected() {
+            return Ok(Ok(fetched.status));
+        }
+        let location = fetched.location.unwrap_or_default();
+        current = current
+            .join(&location)
+            .ok()
+            .filter(|target| follows_redirects && allowed_redirect(target))
+            .ok_or(Failure::Redirect(location))?;
+    }
+    Err(Failure::Redirect("more than five redirects".to_owned()))
+}
+
+pub fn fetch_capped(
+    transport: &dyn Transport,
+    follows_redirects: bool,
+    url: &str,
+    limit: usize,
+) -> Result<(u16, Vec<u8>), Failure> {
+    let mut body = Vec::new();
+    let mut over = false;
+    let status = fetch_following(
+        transport,
+        follows_redirects,
+        url,
+        FEED_DEADLINE,
+        &mut |chunk| {
+            if body.len() + chunk.len() > limit {
+                over = true;
+                return Err(std::io::Error::other("over its size limit"));
+            }
+            body.extend_from_slice(chunk);
+            Ok(())
+        },
+    )?;
+    if over {
+        return Err(Failure::Refused(UpdateError::TooLarge));
+    }
+    Ok((status.map_err(feed_unreachable)?, body))
+}
+
+pub fn check(
+    transport: &dyn Transport,
+    feed: &Feed,
+    install: &Install,
+    channel: UpdateChannel,
+) -> Result<Checked, Failure> {
+    let (status, envelope) = fetch_capped(
+        transport,
+        feed.follows_redirects,
+        &feed.url(channel),
+        MAX_ENVELOPE_BYTES,
+    )?;
+    if status == 404 {
+        return Ok(Checked::Missing);
+    }
+    if !(200..300).contains(&status) {
+        return Err(Failure::Status(status));
+    }
+    let (manifest, signature) = open_envelope(&envelope)?;
+    verify_offer(feed, manifest, signature, install, channel)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub offer: Offer,
+    pub path: PathBuf,
+}
+
+pub fn installer_path(folder: &Path, offer: &Offer) -> PathBuf {
+    folder.join(format!("{INSTALLER_PREFIX}{}.exe", offer.build))
+}
+
+fn hash_matches(file: &mut File, offer: &Offer) -> bool {
+    if file.metadata().map(|info| info.len()).ok() != Some(offer.bytes) {
+        return false;
+    }
+    let mut hasher = Sha256::new();
+    let mut chunk = vec![0u8; HASH_CHUNK_BYTES];
+    loop {
+        match file.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&chunk[..read]),
+            Err(_) => return false,
+        }
+    }
+    hasher.finalize()[..] == offer.sha256
+}
+
+pub fn matches_offer(path: &Path, offer: &Offer) -> bool {
+    open_held(path).is_ok_and(|mut file| single_plain_file(&file) && hash_matches(&mut file, offer))
+}
+
+pub struct Held {
+    folder: File,
+    file: File,
+    ready: Ready,
+    channel: UpdateChannel,
+    run_path: PathBuf,
+}
+
+impl Held {
+    pub fn ready(&self) -> &Ready {
+        &self.ready
+    }
+
+    pub fn channel(&self) -> UpdateChannel {
+        self.channel
+    }
+
+    fn run(self, gave_up: &AtomicBool) -> Result<(), Failure> {
+        let started = spawn_installer(&self.run_path, gave_up);
+        drop(self.file);
+        drop(self.folder);
+        started.map_err(|error| launch_failure(&error))
+    }
+}
+
+pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
+    let parent = ready.path.parent().ok_or(Failure::Checksum)?;
+    let folder = open_folder_held(parent).map_err(|_| Failure::Checksum)?;
+    if !plain_folder(&folder) {
+        return Err(Failure::Checksum);
+    }
+    let mut file = open_held(&ready.path).map_err(|_| Failure::Checksum)?;
+    if !single_plain_file(&file) || !hash_matches(&mut file, &ready.offer) {
+        return Err(Failure::Checksum);
+    }
+    let run_path = child_of(&folder, &file, &ready.path).ok_or(Failure::Checksum)?;
+    Ok(Held {
+        folder,
+        file,
+        ready: ready.clone(),
+        channel,
+        run_path,
+    })
+}
+
+fn prune_installers(folder: &Path, keep: &Path) {
+    prune_entries(folder, Some(keep), false, |name| {
+        name.starts_with(INSTALLER_PREFIX)
+    });
+}
+
+pub fn download(
+    transport: &dyn Transport,
+    feed: &Feed,
+    offer: &Offer,
+    folder: &Path,
+) -> Result<Ready, Failure> {
+    download_with_progress(transport, feed, offer, folder, &mut |_, _| {})
+}
+
+pub fn download_with_progress(
+    transport: &dyn Transport,
+    feed: &Feed,
+    offer: &Offer,
+    folder: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Ready, Failure> {
+    let io = |error: std::io::Error| Failure::Download(error.to_string());
+    std::fs::create_dir_all(folder).map_err(io)?;
+    let path = installer_path(folder, offer);
+    if matches_offer(&path, offer) {
+        prune_installers(folder, &path);
+        let offer = offer.clone();
+        return Ok(Ready { offer, path });
+    }
+    let stem = format!("{INSTALLER_PREFIX}{}-", offer.build);
+    prune_entries(folder, None, false, |name| {
+        name.starts_with(&stem) && name.ends_with(PARTIAL_SUFFIX)
+    });
+    let partial = folder.join(format!(
+        "{stem}{}.exe{PARTIAL_SUFFIX}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let asset = SignedAsset::new(
+        &offer.url,
+        offer.bytes,
+        &offer.sha256,
+        feed.follows_redirects,
+    );
+    download_signed(transport, &asset, &partial, &path, progress)?;
+    prune_installers(folder, &path);
+    let offer = offer.clone();
+    Ok(Ready { offer, path })
+}
+
+pub fn fetch_signed_file(
+    transport: &dyn Transport,
+    follows_redirects: bool,
+    url: &str,
+    bytes: u64,
+    sha256: &[u8; SHA256_BYTES],
+    file: &mut File,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), Failure> {
+    let mut hasher = Sha256::new();
+    let mut written: u64 = 0;
+    let mut over = false;
+    let status = fetch_following(
+        transport,
+        follows_redirects,
+        url,
+        DOWNLOAD_DEADLINE,
+        &mut |chunk| {
+            written += chunk.len() as u64;
+            if written > bytes {
+                over = true;
+                return Err(std::io::Error::other("larger than the signed size"));
+            }
+            hasher.update(chunk);
+            file.write_all(chunk)?;
+            progress(written, bytes);
+            Ok(())
+        },
+    );
+    match status {
+        _ if over => Err(Failure::Checksum),
+        Err(failure) => Err(failure),
+        Ok(Ok(status)) if (200..300).contains(&status) => Ok(()),
+        Ok(Ok(status)) => Err(Failure::Download(format!("status {status}"))),
+        Ok(Err(error)) => Err(Failure::Download(describe_net(&error))),
+    }
+    .and_then(|()| {
+        (written == bytes && hasher.finalize()[..] == *sha256)
+            .then_some(())
+            .ok_or(Failure::Checksum)
+    })
+    .and_then(|()| {
+        file.sync_all()
+            .map_err(|error| Failure::Download(error.to_string()))
+    })
+}
+
+fn describe_net(error: &NetError) -> String {
+    match error {
+        NetError::Unreachable(problem) => problem.clone(),
+        NetError::TimedOut => "timed out".to_owned(),
+    }
+}
+
+#[derive(Clone)]
+pub struct WindowsInstaller {
+    install: Install,
+    feed: Feed,
+}
+
+impl UpdateInstaller for WindowsInstaller {
+    type Install = Install;
+    type Offer = Offer;
+    type Ready = Ready;
+
+    const THREAD: &'static str = "windows-update";
+    const START_FAILURE: &'static str = "couldn't start the Windows update check";
+
+    fn feed_url(&self, channel: UpdateChannel) -> String {
+        self.feed.url(channel)
+    }
+
+    fn install(&self) -> Install {
+        self.install.clone()
+    }
+
+    fn check(
+        &self,
+        transport: &dyn Transport,
+        install: &Install,
+        channel: UpdateChannel,
+    ) -> Result<Checked, Failure> {
+        check(transport, &self.feed, install, channel)
+    }
+
+    fn package_bytes(offer: &Offer) -> Option<u64> {
+        Some(offer.bytes)
+    }
+
+    fn stage(
+        &self,
+        transport: &dyn Transport,
+        offer: &Offer,
+        downloads: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Ready, Failure> {
+        download_with_progress(transport, &self.feed, offer, downloads, progress)
+    }
+
+    fn version(offer: &Offer) -> &str {
+        &offer.version
+    }
+
+    fn staged_offer(ready: &Ready) -> &Offer {
+        &ready.offer
+    }
+
+    fn replaces(offered: &Offer, staged: &Offer) -> bool {
+        let offered = (offered.version.as_str(), offered.build);
+        let staged = (staged.version.as_str(), staged.build);
+        offered == staged || is_newer(offered, staged).unwrap_or(false)
+    }
+}
+
+impl DesktopBackend<WindowsInstaller> {
+    pub fn new(
+        install: Install,
+        feed: Feed,
+        downloads: PathBuf,
+        transport: Arc<dyn Transport>,
+    ) -> Backend {
+        DesktopBackend::with_installer(WindowsInstaller { install, feed }, downloads, transport)
+    }
+
+    pub fn forget_ready_of(&self, channel: UpdateChannel, build: u64) {
+        self.forget_ready_where(channel, |staged| staged.build == build);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::net::Reply;
+    use crate::net::stub::StubTransport;
+    use crate::updater::lifecycle::SessionBackend;
+    use ed25519_dalek::{Signer, SigningKey};
+    use parking_lot::Mutex;
+
+    const SEED: [u8; 32] = [7; 32];
+    const ASSET_HOST: &str = "https://release-assets.githubusercontent.com/asset/";
+
+    fn signer() -> SigningKey {
+        SigningKey::from_bytes(&SEED)
+    }
+
+    fn test_feed() -> Feed {
+        Feed {
+            base: "https://github.com/ardia-browser/ardia/releases/latest/download/".to_owned(),
+            published_under: WINDOWS_PUBLISHED_UNDER.to_owned(),
+            key: signer().verifying_key().to_bytes(),
+            follows_redirects: true,
+        }
+    }
+
+    fn installed_at(version: &str, build: u64) -> Install {
+        Install {
+            folder: PathBuf::from("C:/Ardia"),
+            version: version.to_owned(),
+            build,
+            cpu: WindowsCpu::X64,
+        }
+    }
+
+    pub(crate) fn installed(build: u64) -> Install {
+        installed_at("0.2.51-nightly.3", build)
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn installer_url(version: &str) -> String {
+        format!("{WINDOWS_PUBLISHED_UNDER}v{version}/Ardia-{version}-windows-x64-setup.exe")
+    }
+
+    fn manifest(version: &str, build: u64, installer: &[u8]) -> Vec<u8> {
+        format!(
+            r#"{{"version":"{version}","build":{build},"x64":{{"url":"{}","sha256":"{}","bytes":{}}}}}"#,
+            installer_url(version),
+            hex(&Sha256::digest(installer)),
+            installer.len()
+        )
+        .into_bytes()
+    }
+
+    fn signed(bytes: &[u8]) -> Vec<u8> {
+        signer().sign(bytes).to_bytes().to_vec()
+    }
+
+    fn envelope(manifest: &[u8]) -> Vec<u8> {
+        [ENVELOPE_MAGIC, &signed(manifest)[..], manifest].concat()
+    }
+
+    fn reply(status: u16, body: &[u8]) -> Reply {
+        Reply {
+            status,
+            body: body.to_vec(),
+            ..Reply::default()
+        }
+    }
+
+    fn moved(to: &str) -> Reply {
+        let mut reply = reply(302, b"");
+        reply.headers.insert("location".to_owned(), to.to_owned());
+        reply
+    }
+
+    fn serving(files: Vec<(String, Reply)>) -> Arc<StubTransport> {
+        StubTransport::new(Box::new(move |_, url, _| {
+            files
+                .iter()
+                .find(|(path, _)| path == url)
+                .map_or_else(|| reply(404, b""), |(_, reply)| reply.clone())
+        }))
+    }
+
+    fn release(version: &str, build: u64, installer: &[u8]) -> Vec<(String, Reply)> {
+        let asset = format!("{ASSET_HOST}{build}");
+        vec![
+            (
+                test_feed().url(UpdateChannel::Nightly),
+                reply(200, &envelope(&manifest(version, build, installer))),
+            ),
+            (installer_url(version), moved(&asset)),
+            (asset, reply(200, installer)),
+        ]
+    }
+
+    #[test]
+    fn only_an_installed_gpui_build_for_this_cpu_updates_itself() {
+        let folder = tempfile::tempdir().unwrap();
+        let identity = |cpu: &str| {
+            format!(r#"{{"version":"0.2.51-nightly.3","build":7300,"cpu":"{cpu}","shell":"gpui"}}"#)
+        };
+        std::fs::write(folder.path().join(BUILD_IDENTITY), identity("x64")).unwrap();
+        assert_eq!(
+            read_install(folder.path(), WindowsCpu::X64),
+            Err(NotInstalled::Portable)
+        );
+        std::fs::write(folder.path().join(UNINSTALLER), b"MZ").unwrap();
+        assert_eq!(
+            read_install(folder.path(), WindowsCpu::X64),
+            Ok(Install {
+                folder: folder.path().to_path_buf(),
+                version: "0.2.51-nightly.3".to_owned(),
+                build: 7300,
+                cpu: WindowsCpu::X64,
+            })
+        );
+        assert_eq!(
+            read_install(folder.path(), WindowsCpu::Arm64),
+            Err(NotInstalled::OtherCpu)
+        );
+        for broken in [
+            r#"{"version":"0.2.51","build":0,"cpu":"x64","shell":"gpui"}"#,
+            r#"{"version":"0.2.51","build":7300,"cpu":"x64","shell":"webui"}"#,
+            r#"{"version":"../x","build":7300,"cpu":"x64","shell":"gpui"}"#,
+            r#"{"version":"0.2.51-beta","build":7300,"cpu":"x64","shell":"gpui"}"#,
+            r#"{"version":"0.2.51","build":7300,"shell":"gpui"}"#,
+            "not json",
+        ] {
+            std::fs::write(folder.path().join(BUILD_IDENTITY), broken).unwrap();
+            assert_eq!(
+                read_install(folder.path(), WindowsCpu::X64),
+                Err(NotInstalled::BadIdentity),
+                "{broken}"
+            );
+        }
+        std::fs::remove_file(folder.path().join(BUILD_IDENTITY)).unwrap();
+        assert_eq!(
+            read_install(folder.path(), WindowsCpu::X64),
+            Err(NotInstalled::NoIdentity)
+        );
+    }
+
+    #[test]
+    fn a_signed_feed_offers_only_a_newer_build_on_the_chosen_channel() {
+        let feed = test_feed();
+        let nightly = manifest("0.2.51-nightly.4", 7400, b"installer");
+        let stable = manifest("0.2.52", 7500, b"installer");
+        assert_eq!(
+            verify_offer(
+                &feed,
+                &nightly,
+                &signed(&nightly),
+                &installed(7300),
+                UpdateChannel::Nightly
+            ),
+            Ok(Checked::Offer(Offer {
+                version: "0.2.51-nightly.4".to_owned(),
+                build: 7400,
+                url: installer_url("0.2.51-nightly.4"),
+                sha256: Sha256::digest(b"installer").into(),
+                bytes: 9,
+            }))
+        );
+        assert_eq!(
+            verify_offer(
+                &feed,
+                &nightly,
+                &signed(&nightly),
+                &installed(7400),
+                UpdateChannel::Nightly
+            ),
+            Ok(UP_TO_DATE)
+        );
+        assert_eq!(
+            verify_offer(
+                &feed,
+                &nightly,
+                &signed(&nightly),
+                &installed(7300),
+                UpdateChannel::Stable
+            ),
+            Err(Failure::Refused(UpdateError::Channel))
+        );
+        assert!(matches!(
+            verify_offer(
+                &feed,
+                &stable,
+                &signed(&stable),
+                &installed(7300),
+                UpdateChannel::Stable
+            ),
+            Ok(Checked::Offer(Offer { build: 7500, .. }))
+        ));
+        let mut tampered = nightly.clone();
+        let at = tampered.iter().position(|byte| *byte == b'4').unwrap();
+        tampered[at] = b'5';
+        assert_eq!(
+            verify_offer(
+                &feed,
+                &tampered,
+                &signed(&nightly),
+                &installed(7300),
+                UpdateChannel::Nightly
+            ),
+            Err(Failure::Refused(UpdateError::Signature))
+        );
+        let released = Feed::release(None);
+        assert_eq!(
+            verify_offer(
+                &released,
+                &nightly,
+                &signed(&nightly),
+                &installed(7300),
+                UpdateChannel::Nightly
+            ),
+            Err(Failure::Refused(UpdateError::Signature)),
+            "the shipped key refuses a manifest signed with any other key"
+        );
+    }
+
+    #[test]
+    fn an_offer_needs_both_a_newer_build_and_a_newer_version() {
+        let feed = test_feed();
+        let offered = |version: &str, build: u64, from: &Install| {
+            let manifest = manifest(version, build, b"installer");
+            verify_offer(
+                &feed,
+                &manifest,
+                &signed(&manifest),
+                from,
+                UpdateChannel::Nightly,
+            )
+        };
+        let nightly_3 = installed_at("0.2.51-nightly.3", 7300);
+        let nightly_4 = installed_at("0.2.51-nightly.4", 7400);
+        assert!(matches!(
+            offered("0.2.51-nightly.4", 7400, &nightly_3),
+            Ok(Checked::Offer(Offer { build: 7400, .. }))
+        ));
+        assert!(matches!(
+            offered("0.2.51", 7500, &nightly_4),
+            Ok(Checked::Offer(Offer { build: 7500, .. }))
+        ));
+        assert_eq!(
+            offered("0.2.51-nightly.2", 7500, &nightly_4),
+            Ok(UP_TO_DATE),
+            "a lower version is never offered whatever its build"
+        );
+        assert_eq!(
+            offered("0.2.51-nightly.4", 7500, &nightly_4),
+            Ok(UP_TO_DATE),
+            "the same version under a higher build is never offered"
+        );
+        assert_eq!(
+            offered("0.2.52", 7300, &nightly_4),
+            Ok(UP_TO_DATE),
+            "a newer version under a build that isn't newer is never offered"
+        );
+    }
+
+    #[test]
+    fn a_feed_for_another_cpu_only_fails_the_check_when_its_release_is_newer() {
+        for (cpu, listed) in [(WindowsCpu::Arm64, "x64"), (WindowsCpu::X64, "arm64")] {
+            let running = Install {
+                cpu,
+                ..installed_at("0.2.51-nightly.3", 7300)
+            };
+            for (version, build, expected) in [
+                ("0.2.51-nightly.3", 7400, Ok(Checked::OtherFeed)),
+                ("0.2.51-nightly.3", 7300, Ok(Checked::OtherFeed)),
+                ("0.2.51-nightly.4", 7300, Ok(Checked::OtherFeed)),
+                (
+                    "0.2.51-nightly.4",
+                    7400,
+                    Err(Failure::Refused(UpdateError::Kind)),
+                ),
+            ] {
+                let manifest = String::from_utf8(manifest(version, build, b"installer"))
+                    .unwrap()
+                    .replace("x64", listed)
+                    .into_bytes();
+                assert_eq!(
+                    verify_offer(
+                        &test_feed(),
+                        &manifest,
+                        &signed(&manifest),
+                        &running,
+                        UpdateChannel::Nightly,
+                    ),
+                    expected,
+                    "{version} ({build}) for {listed} only"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_reads_one_signed_envelope_for_its_channel() {
+        let transport = serving(release("0.2.51-nightly.4", 7400, b"installer"));
+        let feed = test_feed();
+        let checked = check(&*transport, &feed, &installed(7300), UpdateChannel::Nightly);
+        assert!(matches!(
+            checked,
+            Ok(Checked::Offer(Offer { build: 7400, .. }))
+        ));
+        let asked: Vec<String> = transport
+            .calls
+            .lock()
+            .iter()
+            .map(|call| call.1.clone())
+            .collect();
+        assert_eq!(
+            asked,
+            vec![
+                "https://github.com/ardia-browser/ardia/releases/latest/download/windows-update-nightly.feed"
+                    .to_owned()
+            ]
+        );
+        assert_eq!(
+            check(&*transport, &feed, &installed(7300), UpdateChannel::Stable),
+            Ok(Checked::Missing)
+        );
+        let failing = StubTransport::new(Box::new(|_, _, _| reply(503, b"")));
+        assert_eq!(
+            check(&*failing, &feed, &installed(7300), UpdateChannel::Nightly),
+            Err(Failure::Status(503))
+        );
+        let huge = StubTransport::new(Box::new(|_, _, _| {
+            reply(200, &vec![b' '; MAX_ENVELOPE_BYTES + 1])
+        }));
+        assert_eq!(
+            check(&*huge, &feed, &installed(7300), UpdateChannel::Nightly),
+            Err(Failure::Refused(UpdateError::TooLarge))
+        );
+        let manifest = manifest("0.2.51-nightly.4", 7400, b"installer");
+        for broken in [
+            manifest.clone(),
+            [ENVELOPE_MAGIC, &manifest[..]].concat(),
+            [ENVELOPE_MAGIC, &signed(&manifest)[..]].concat(),
+            [
+                &b"ardia-windows-update 2\n"[..],
+                &signed(&manifest)[..],
+                &manifest[..],
+            ]
+            .concat(),
+        ] {
+            let served = StubTransport::new(Box::new(move |_, _, _| reply(200, &broken)));
+            assert!(
+                matches!(
+                    check(&*served, &feed, &installed(7300), UpdateChannel::Nightly),
+                    Err(Failure::Refused(_))
+                ),
+                "a feed that isn't one whole signed envelope is refused"
+            );
+        }
+    }
+
+    #[test]
+    fn redirects_are_followed_only_over_https_to_github_release_hosts() {
+        let feed = test_feed();
+        let body = envelope(&manifest("0.2.51-nightly.4", 7400, b"installer"));
+        let hop = format!("{ASSET_HOST}feed");
+        let followed = serving(vec![
+            (feed.url(UpdateChannel::Nightly), moved(&hop)),
+            (hop.clone(), reply(200, &body)),
+        ]);
+        assert!(matches!(
+            check(&*followed, &feed, &installed(7300), UpdateChannel::Nightly),
+            Ok(Checked::Offer(_))
+        ));
+        for target in [
+            "https://evil.test/feed",
+            "http://release-assets.githubusercontent.com/feed",
+            "https://release-assets.githubusercontent.com:8443/feed",
+            "https://user@github.com/feed",
+            "//evil.test/feed",
+        ] {
+            let away = serving(vec![
+                (feed.url(UpdateChannel::Nightly), moved(target)),
+                ("https://evil.test/feed".to_owned(), reply(200, &body)),
+            ]);
+            assert!(
+                matches!(
+                    check(&*away, &feed, &installed(7300), UpdateChannel::Nightly),
+                    Err(Failure::Redirect(_))
+                ),
+                "{target}"
+            );
+        }
+        let looping = StubTransport::new(Box::new(|_, url, _| moved(url)));
+        assert!(matches!(
+            check(&*looping, &feed, &installed(7300), UpdateChannel::Nightly),
+            Err(Failure::Redirect(_))
+        ));
+        let test_feed_override = Feed {
+            follows_redirects: false,
+            ..feed
+        };
+        assert!(matches!(
+            check(
+                &*followed,
+                &test_feed_override,
+                &installed(7300),
+                UpdateChannel::Nightly
+            ),
+            Err(Failure::Redirect(_))
+        ));
+        assert!(!Feed::release(Some("http://127.0.0.1:8080/".to_owned())).follows_redirects);
+        assert!(Feed::release(None).follows_redirects);
+    }
+
+    #[test]
+    fn a_redirect_chain_shares_one_deadline() {
+        let slow = StubTransport::new(Box::new(|_, url, _| {
+            std::thread::sleep(Duration::from_millis(60));
+            moved(&format!("{url}x"))
+        }));
+        let started = test_feed().url(UpdateChannel::Nightly);
+        let mut sink = |_: &[u8]| -> std::io::Result<()> { Ok(()) };
+        assert_eq!(
+            fetch_following(
+                &*slow,
+                test_feed().follows_redirects,
+                &started,
+                Duration::from_millis(100),
+                &mut sink
+            ),
+            Ok(Err(NetError::TimedOut)),
+            "two 60 ms hops overrun a 100 ms budget instead of each getting the whole of it"
+        );
+        assert_eq!(
+            fetch_following(
+                &*slow,
+                test_feed().follows_redirects,
+                &started,
+                Duration::ZERO,
+                &mut sink
+            ),
+            Ok(Err(NetError::TimedOut))
+        );
+    }
+
+    #[test]
+    fn the_feed_names_are_the_ones_the_release_publishes() {
+        let publish = include_str!("../../../scripts/release/windows-feeds.sh");
+        for name in [STABLE_FEED, NIGHTLY_FEED] {
+            assert!(
+                publish.contains(name),
+                "scripts/release/windows-feeds.sh publishes {name}"
+            );
+        }
+        let signer_script = include_str!("../../../scripts/build/windows/sign-update.mjs");
+        assert!(signer_script.contains(&format!(
+            "{:?}",
+            std::str::from_utf8(ENVELOPE_MAGIC).unwrap()
+        )));
+        assert_eq!(
+            Feed::release(None).url(UpdateChannel::Nightly),
+            "https://github.com/ardia-browser/ardia/releases/latest/download/windows-update-nightly.feed"
+        );
+        assert_eq!(
+            Feed::release(Some("ftp://elsewhere/".to_owned())).base,
+            RELEASE_FEED
+        );
+        assert_eq!(
+            Feed::release(Some("http://127.0.0.1:8080/".to_owned())).base,
+            "http://127.0.0.1:8080/"
+        );
+    }
+
+    #[test]
+    fn a_download_is_ready_only_at_the_signed_size_and_sha256() {
+        let folder = tempfile::tempdir().unwrap();
+        let installer = b"the real installer".to_vec();
+        let feed = test_feed();
+        let transport = serving(release("0.2.51-nightly.4", 7400, &installer));
+        let Ok(Checked::Offer(offer)) =
+            check(&*transport, &feed, &installed(7300), UpdateChannel::Nightly)
+        else {
+            panic!("the feed offers 7400");
+        };
+        std::fs::write(folder.path().join("Ardia-Setup-7000.exe"), b"old").unwrap();
+        std::fs::write(folder.path().join("keep.txt"), b"not ours").unwrap();
+        let ready = download(&*transport, &feed, &offer, folder.path()).unwrap();
+        assert_eq!(ready.path, folder.path().join("Ardia-Setup-7400.exe"));
+        assert_eq!(std::fs::read(&ready.path).unwrap(), installer);
+        assert!(!folder.path().join("Ardia-Setup-7000.exe").exists());
+        assert!(folder.path().join("keep.txt").exists());
+
+        let swapped = serving(vec![(offer.url.clone(), reply(200, b"the fake installer"))]);
+        std::fs::remove_file(&ready.path).unwrap();
+        let abandoned = folder
+            .path()
+            .join("Ardia-Setup-7400-0123456789abcdef.exe.partial");
+        std::fs::write(&abandoned, b"half an installer").unwrap();
+        assert_eq!(
+            download(&*swapped, &feed, &offer, folder.path()),
+            Err(Failure::Checksum)
+        );
+        assert!(
+            !abandoned.exists(),
+            "a partial an interrupted download left is reclaimed before the retry"
+        );
+        let longer = serving(vec![(
+            offer.url.clone(),
+            reply(200, b"the real installer, and more"),
+        )]);
+        assert_eq!(
+            download(&*longer, &feed, &offer, folder.path()),
+            Err(Failure::Checksum)
+        );
+        let gone = serving(Vec::new());
+        assert_eq!(
+            download(&*gone, &feed, &offer, folder.path()),
+            Err(Failure::Download("status 404".to_owned()))
+        );
+        let elsewhere = serving(vec![(offer.url.clone(), moved("https://evil.test/x.exe"))]);
+        assert!(matches!(
+            download(&*elsewhere, &feed, &offer, folder.path()),
+            Err(Failure::Redirect(_))
+        ));
+        let left: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("keep.txt")]);
+
+        std::fs::write(installer_path(folder.path(), &offer), &installer).unwrap();
+        let offline = StubTransport::new(Box::new(|_, _, _| {
+            panic!("a verified copy isn't fetched again")
+        }));
+        assert!(download(&*offline, &feed, &offer, folder.path()).is_ok());
+    }
+
+    fn run_session(
+        transport: &dyn Transport,
+        feed: &Feed,
+        install: &Install,
+        downloads: &Path,
+        channel: UpdateChannel,
+        fetch_installer: bool,
+    ) -> Session {
+        run_session_over(
+            None,
+            transport,
+            feed,
+            install,
+            downloads,
+            channel,
+            fetch_installer,
+        )
+    }
+
+    fn run_session_over(
+        staged: Option<&Ready>,
+        transport: &dyn Transport,
+        feed: &Feed,
+        install: &Install,
+        downloads: &Path,
+        channel: UpdateChannel,
+        fetch_installer: bool,
+    ) -> Session {
+        let installer = WindowsInstaller {
+            install: install.clone(),
+            feed: feed.clone(),
+        };
+        lifecycle::run_session(
+            &installer,
+            transport,
+            installer.check(transport, install, channel),
+            staged,
+            downloads,
+            fetch_installer,
+            &mut |_, _, _| {},
+        )
+    }
+
+    fn ready_in(folder: &Path) -> Ready {
+        let transport = serving(release("0.2.51-nightly.4", 7400, b"installer"));
+        let Session::Ready(ready) = run_session(
+            &*transport,
+            &test_feed(),
+            &installed(7300),
+            folder,
+            UpdateChannel::Nightly,
+            true,
+        ) else {
+            panic!("the session downloads the offer");
+        };
+        ready
+    }
+
+    #[test]
+    fn an_offer_replaces_a_staged_installer_only_with_a_newer_build_and_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let staged = ready_in(folder.path());
+        let running = installed_at("0.2.51-nightly.1", 7100);
+        for (version, build, replaces) in [
+            ("0.2.51-nightly.3", 7500, false),
+            ("0.2.51-nightly.4", 7500, false),
+            ("0.2.51-nightly.5", 7300, false),
+            ("0.2.51-nightly.3", 7300, false),
+            ("0.2.51-nightly.4", 7400, true),
+            ("0.2.51-nightly.5", 7500, true),
+        ] {
+            let session = run_session_over(
+                Some(&staged),
+                &*serving(release(version, build, b"installer")),
+                &test_feed(),
+                &running,
+                tempfile::tempdir().unwrap().path(),
+                UpdateChannel::Nightly,
+                true,
+            );
+            let replaced = match session {
+                Session::Ready(ready) => ready.offer.build == build,
+                Session::Found(_) => false,
+                other => panic!("{version} ({build}): {other:?}"),
+            };
+            assert_eq!(replaced, replaces, "{version} ({build})");
+        }
+    }
+
+    #[test]
+    fn only_the_verified_installer_itself_is_held_for_install() {
+        let folder = tempfile::tempdir().unwrap();
+        let ready = ready_in(folder.path());
+        let held = hold(&ready, UpdateChannel::Nightly).unwrap();
+        assert_eq!(held.ready(), &ready);
+        assert_eq!(held.channel(), UpdateChannel::Nightly);
+        drop(held);
+
+        let linked = folder.path().join("linked.exe");
+        std::fs::hard_link(&ready.path, &linked).unwrap();
+        assert!(
+            hold(&ready, UpdateChannel::Nightly).is_err(),
+            "a file with a second link can change under another name"
+        );
+        std::fs::remove_file(&linked).unwrap();
+        assert!(hold(&ready, UpdateChannel::Nightly).is_ok());
+
+        std::fs::write(&ready.path, b"INSTALLER").unwrap();
+        assert_eq!(
+            hold(&ready, UpdateChannel::Nightly).err(),
+            Some(Failure::Checksum)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_installer_is_never_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let ready = ready_in(folder.path());
+        let real = folder.path().join("real.exe");
+        std::fs::rename(&ready.path, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &ready.path).unwrap();
+        assert_eq!(
+            hold(&ready, UpdateChannel::Nightly).err(),
+            Some(Failure::Checksum)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_held_installer_cant_be_changed_or_removed_until_it_runs() {
+        use std::fs::OpenOptions;
+        let folder = tempfile::tempdir().unwrap();
+        let ready = ready_in(folder.path());
+        let held = hold(&ready, UpdateChannel::Nightly).unwrap();
+        assert!(
+            std::fs::rename(folder.path(), folder.path().with_extension("moved")).is_err(),
+            "the Updates folder it sits in can't be renamed away either"
+        );
+        assert!(OpenOptions::new().write(true).open(&ready.path).is_err());
+        assert!(std::fs::remove_file(&ready.path).is_err());
+        assert!(std::fs::rename(&ready.path, folder.path().join("moved.exe")).is_err());
+        assert!(File::open(&ready.path).is_ok(), "reading it stays possible");
+        drop(held);
+        assert!(OpenOptions::new().write(true).open(&ready.path).is_ok());
+    }
+
+    #[test]
+    fn a_session_without_downloads_only_reports_the_offer() {
+        let folder = tempfile::tempdir().unwrap();
+        let transport = serving(release("0.2.51-nightly.4", 7400, b"installer"));
+        let session = run_session(
+            &*transport,
+            &test_feed(),
+            &installed(7300),
+            folder.path(),
+            UpdateChannel::Nightly,
+            false,
+        );
+        assert!(matches!(session, Session::Found(Offer { build: 7400, .. })));
+        assert_eq!(transport.calls.lock().len(), 1);
+        assert!(std::fs::read_dir(folder.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn one_session_runs_at_a_time_and_keeps_its_download() {
+        let folder = tempfile::tempdir().unwrap();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        let files = release("0.2.51-nightly.4", 7400, b"installer");
+        let transport = StubTransport::new(Box::new(move |_, url, _| {
+            if url.ends_with(".feed") {
+                release_rx.lock().recv().ok();
+            }
+            files
+                .iter()
+                .find(|(path, _)| path == url)
+                .map_or_else(|| reply(404, b""), |(_, reply)| reply.clone())
+        }));
+        let backend = Backend::new(
+            installed(7300),
+            test_feed(),
+            folder.path().to_path_buf(),
+            transport,
+        );
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let first = done_tx.clone();
+        assert!(
+            backend.begin(UpdateChannel::Nightly, true, move |_, session| {
+                first.send(session).ok();
+            })
+        );
+        assert!(backend.busy());
+        assert!(
+            !backend.begin(UpdateChannel::Nightly, true, move |_, session| {
+                done_tx.send(session).ok();
+            })
+        );
+        release_tx.send(()).unwrap();
+        let session = done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(session, Session::Ready(_)));
+        assert!(!backend.busy());
+        assert_eq!(
+            backend
+                .ready(UpdateChannel::Nightly)
+                .map(|ready| ready.offer.build),
+            Some(7400)
+        );
+        assert_eq!(
+            backend.ready(UpdateChannel::Stable),
+            None,
+            "a nightly download is never offered on Stable"
+        );
+        backend.forget_ready_of(UpdateChannel::Nightly, 7300);
+        backend.forget_ready_of(UpdateChannel::Stable, 7400);
+        assert_eq!(
+            backend
+                .ready(UpdateChannel::Nightly)
+                .map(|ready| ready.offer.build),
+            Some(7400),
+            "a failure for another build or channel keeps the newer download"
+        );
+        backend.forget_ready_of(UpdateChannel::Nightly, 7400);
+        assert_eq!(backend.ready(UpdateChannel::Nightly), None);
+    }
+
+    #[test]
+    fn only_a_feed_that_can_be_read_withdraws_the_downloaded_installer() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Arc::new(Mutex::new(release("0.2.51-nightly.4", 7400, b"installer")));
+        let served = files.clone();
+        let transport = StubTransport::new(Box::new(move |_, url, _| {
+            served
+                .lock()
+                .iter()
+                .find(|(path, _)| path == url)
+                .map_or_else(|| reply(404, b""), |(_, reply)| reply.clone())
+        }));
+        let backend = Backend::new(
+            installed(7300),
+            test_feed(),
+            folder.path().to_path_buf(),
+            transport,
+        );
+        let run = |channel| {
+            let (done, wait) = std::sync::mpsc::channel();
+            assert!(backend.begin(channel, true, move |_, session| {
+                done.send(session).ok();
+            }));
+            wait.recv_timeout(Duration::from_secs(10)).unwrap()
+        };
+        assert!(matches!(run(UpdateChannel::Nightly), Session::Ready(_)));
+        *files.lock() = release(&installed(7300).version, 7600, b"rebuilt");
+        assert_eq!(
+            run(UpdateChannel::Nightly),
+            Session::UpToDate {
+                newer_than_latest: false
+            },
+            "the running version published again means the newer one was withdrawn"
+        );
+        assert_eq!(backend.ready(UpdateChannel::Nightly), None);
+        *files.lock() = release("0.2.51-nightly.4", 7400, b"installer");
+        assert!(matches!(run(UpdateChannel::Nightly), Session::Ready(_)));
+        for build in [7300, 7600] {
+            let other_cpu = String::from_utf8(manifest(&installed(7300).version, build, b"arm"))
+                .unwrap()
+                .replace("x64", "arm64");
+            let mut wrong = release(&installed(7300).version, build, b"arm");
+            wrong[0].1 = reply(200, &envelope(other_cpu.as_bytes()));
+            *files.lock() = wrong;
+            assert!(
+                matches!(
+                    run(UpdateChannel::Nightly),
+                    Session::Found(Offer { build: 7400, .. })
+                ),
+                "a feed for the other processor never takes back a downloaded update"
+            );
+            assert!(backend.ready(UpdateChannel::Nightly).is_some());
+        }
+        let newer = String::from_utf8(manifest("0.2.51-nightly.5", 7700, b"arm"))
+            .unwrap()
+            .replace("x64", "arm64");
+        let mut wrong = release("0.2.51-nightly.5", 7700, b"arm");
+        wrong[0].1 = reply(200, &envelope(newer.as_bytes()));
+        *files.lock() = wrong;
+        assert_eq!(
+            run(UpdateChannel::Nightly),
+            Session::Failed(Failure::Refused(UpdateError::Kind)),
+            "a newer release without an installer for this processor is never up to date"
+        );
+        assert!(backend.ready(UpdateChannel::Nightly).is_some());
+        files.lock().clear();
+        assert_eq!(
+            run(UpdateChannel::Nightly),
+            Session::Failed(Failure::Status(404))
+        );
+        assert_eq!(
+            backend
+                .ready(UpdateChannel::Nightly)
+                .map(|ready| ready.offer.build),
+            Some(7400)
+        );
+        assert_eq!(
+            run(UpdateChannel::Stable),
+            Session::UpToDate {
+                newer_than_latest: false
+            },
+            "a channel with no Windows feed yet is up to date"
+        );
+    }
+}

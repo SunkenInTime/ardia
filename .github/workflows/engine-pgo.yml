@@ -6,7 +6,13 @@ on:
       platform:
         type: choice
         description: Desktop engine to train
-        options: [linux-x64, linux-arm64, mac-arm64, mac-x64, win-x64, win-arm64]
+        options:
+          - linux-x64
+          - linux-arm64
+          - mac-arm64
+          - mac-x64
+          - win-x64
+          - win-arm64
         default: linux-x64
       chromium_ref:
         type: string
@@ -17,7 +23,7 @@ on:
         description: Also publish the verified profile as a prerelease asset from main
         default: false
   schedule:
-    - cron: "17 4 1 * *"
+    - cron: 17 4 1 * *
 
 permissions:
   contents: read
@@ -32,11 +38,11 @@ env:
 
 jobs:
   build:
-    runs-on: >-
-      ${{ inputs.platform == 'mac-arm64' && 'blacksmith-12vcpu-macos-27' ||
+    runs-on: |-
+      ${{ github.event_name == 'schedule' && 'blacksmith-16vcpu-ubuntu-2404;scheduling=flex' || inputs.platform == 'mac-arm64' && 'blacksmith-12vcpu-macos-27' ||
           inputs.platform == 'mac-x64' && 'blacksmith-12vcpu-macos-27' ||
           inputs.platform == 'win-arm64' && 'blacksmith-12vcpu-macos-27' ||
-          'blacksmith-32vcpu-ubuntu-2404' }}
+          'blacksmith-16vcpu-ubuntu-2404' }}
     timeout-minutes: 360
     steps:
       - name: Parallel checkout
@@ -46,43 +52,25 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /*
-            !/apps/site/
-            !/apps/videos/
-            !/apps/iphone/
-            !/apps/android/
-            !/apps/dashboard/
-            !/apps/docs/
-            !/assets/
-            !/crates/
-            !/extras/
-            !/packages/core/
-            !/packages/import/
-            !/packages/phone/
-            !/packages/shaders/
-            !/packages/sync/
-            !/third_party/
       - id: plan
         run: |
-          python3 -I scripts/engine/ci/plan.py --generation-only --only "$PLATFORM" >> "$GITHUB_OUTPUT"
+          python3 -I engine/scripts/ci/plan.py --generation-only --only "$PLATFORM" >> "$GITHUB_OUTPUT"
           echo "TREE=$HOME/cb" >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         with:
           key: engine-tree-${{ env.PLATFORM }}-${{ steps.plan.outputs.value }}
           path: /home/runner/cb
-          commit: "false"
+          commit: 'false'
       - if: runner.os == 'macOS'
         env:
           GENERATION: ${{ steps.plan.outputs.value }}
           GH_TOKEN: ${{ github.token }}
         run: |
           command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
-          prefix=$(scripts/engine/ci/mac_tree.sh prefix --platform "$PLATFORM" --generation "$GENERATION")
-          python3 -I scripts/engine/ci/artifact_store.py fetch-tree --prefix "${prefix#prefix=}" --parts "$RUNNER_TEMP/parts" --require-complete --unpack-root "$TREE"
-          env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --platform "$PLATFORM" --root "$TREE" --parts "$RUNNER_TEMP/parts" --finish-preunpacked
+          prefix=$(engine/scripts/ci/mac_tree.sh prefix --platform "$PLATFORM" --generation "$GENERATION")
+          python3 -I engine/scripts/ci/artifact_store.py fetch-tree --prefix "${prefix#prefix=}" --parts "$RUNNER_TEMP/parts" --require-complete --unpack-root "$TREE"
+          env -u GH_TOKEN engine/scripts/ci/mac_tree.sh unpack --platform "$PLATFORM" --root "$TREE" --parts "$RUNNER_TEMP/parts" --finish-preunpacked
           rm -rf "$RUNNER_TEMP/parts"
       - name: Check the seed and build an isolated phase-one browser
         env:
@@ -90,14 +78,14 @@ jobs:
           CHROMIUM_REF: ${{ inputs.chromium_ref || 'pinned' }}
         run: |
           src="$TREE/chromium_git/chromium/src"
-          scripts/engine/ci/tree.sh warm --platform "$PLATFORM" --root "$TREE" --generation "$GENERATION"
+          engine/scripts/ci/tree.sh warm --platform "$PLATFORM" --root "$TREE" --generation "$GENERATION"
           python3 -I engine/patches/build/pgo.py check "$PLATFORM" "$src" "$CHROMIUM_REF"
           python3 "$src/tools/clang/scripts/update.py" --package=coverage_tools --host-os=linux --output-dir="$RUNNER_TEMP/llvm"
-          scripts/engine/ci/tree.sh instrument --platform "$PLATFORM" --root "$TREE" --budget-minutes 300
+          engine/scripts/ci/tree.sh instrument --platform "$PLATFORM" --root "$TREE" --budget-minutes 300
           mkdir "$RUNNER_TEMP/runtime"
-          python3 -I scripts/engine/pgo/stage.py "$src/out/PGO_Instrument" "$PLATFORM" "$RUNNER_TEMP/runtime"
+          python3 -I engine/scripts/pgo/stage.py "$src/out/PGO_Instrument" "$PLATFORM" "$RUNNER_TEMP/runtime"
       - if: always() && runner.os == 'Linux' && steps.plan.outcome == 'success'
-        run: scripts/engine/ci/tree.sh release --root "$TREE"
+        run: engine/scripts/ci/tree.sh release --root "$TREE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pgo-browser
@@ -113,7 +101,7 @@ jobs:
 
   train:
     needs: build
-    runs-on: >-
+    runs-on: |-
       ${{ inputs.platform == 'win-arm64' && 'windows-11-arm' ||
           inputs.platform == 'win-x64' && 'windows-latest' ||
           inputs.platform == 'mac-arm64' && 'macos-26' ||
@@ -126,8 +114,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: |
-            scripts/engine/pgo
-            scripts/benchmarks/desktop
+            engine/scripts/pgo
+            scripts/perf/desktop
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -146,7 +134,7 @@ jobs:
         run: |
           tar -xf runtime/browser.tar -C runtime
           if [[ "$PLATFORM" == win-* ]]; then touch runtime/Ardia.test-build; fi
-          node scripts/engine/pgo/train.mjs "runtime/$(cat runtime/binary.txt)" training
+          node engine/scripts/pgo/train.mjs "runtime/$(cat runtime/binary.txt)" training
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: pgo-raw
@@ -176,7 +164,7 @@ jobs:
       - name: Merge and verify coverage and print the updated manifest
         run: |
           chmod +x llvm/llvm-profdata
-          node scripts/engine/pgo/merge.mjs "$PWD/llvm/llvm-profdata" raw candidate
+          node engine/scripts/pgo/merge.mjs "$PWD/llvm/llvm-profdata" raw candidate
           python3 -I engine/patches/build/pgo.py candidate "$PLATFORM" candidate/candidate.profdata "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

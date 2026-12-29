@@ -4,8 +4,8 @@ severity: error
 message: "[ardia tabs] a sleep timer test reads the wall clock, which can be a millisecond off the timers' own clock and fail at random"
 note: "Use lifecycle_now(). Only the session fixture and the reload and busy-tab tests, which compare with saved times, read the wall clock."
 files:
-  - crates/ardia-app/src/tab_lifecycle.rs
-  - crates/ardia-app/src/tab_lifecycle/**
+  - crates/app/src/tab_lifecycle.rs
+  - crates/app/src/tab_lifecycle/**
 rule:
   all:
     - kind: identifier

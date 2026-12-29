@@ -4,13 +4,13 @@ severity: error
 message: "an ambient loop asks for every frame itself: request it through crate::primitives::ambient::frame, or cap a repeating Animation (repeat or repeat_synced) with with_max_fps"
 note: "A loop that never ends on its own (a scrolling title, a pulse, a load comet, a repeating Animation) asks for a frame from the view drawing it on every vsync. Inside the sidebar pane or the browser window that re-renders the whole view at 120 Hz and fights profile swipes (#11936: the media marquee cost 9.4 ms a frame beside 100+ tabs). Draw it in its own view with crate::primitives::ambient::isolated and drive it from crate::primitives::ambient::looping (or ambient::stepping for a loop that only changes at fixed steps), which asks for frames through ambient::frame and holds the loop still through gestures, or throttle the Animation with with_max_fps."
 files:
-  - crates/ardia-ui/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
-  - crates/ardia-ui/src/primitives/ambient.rs
-  - crates/ardia-ui/src/primitives/ambient/**
+  - crates/ui/src/primitives/ambient.rs
+  - crates/ui/src/primitives/ambient/**
   - crates/**/tests/**
   - crates/**/tests.rs
-  - crates/ardia-ui/src/tests/**
+  - crates/ui/src/tests/**
 rule:
   all:
     - any:

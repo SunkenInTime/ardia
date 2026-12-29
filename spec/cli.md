@@ -1,29 +1,28 @@
 # The `ardia` command
 
-The `ardia` command drives a running Ardia from the terminal. It is its own project now: source, tests, CI, version
-and releases live in github.com/ardia-browser/plugins (`plugins/cli`), and its manual is
-[plugins/cli/docs/cli.md](https://github.com/ardia-browser/plugins/blob/main/plugins/cli/docs/cli.md) there. This page
-is what Ardia does for it: how it ships, how it's installed, and the contract the two keep.
+The `ardia` command drives a running Ardia from the terminal. Its source and tests are in
+[plugins/cli](../plugins/cli/), alongside the [command manual](../plugins/cli/docs/cli.md). The app bundles
+the release selected by its official plugin pin.
 
 ## How Ardia ships it
 
-- **The pin.** `apps/browser/official-plugins.json` names each official plugin Ardia bundles: its version, the GitHub
+- **The pin.** `spec/data/official-plugins.json` names each official plugin Ardia bundles: its version, the GitHub
   release it comes from and the SHA-256 of each artifact (`macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64` and
   `windows-arm64`, the plugin folders; `<platform>-standalone`, the command's tarballs; `installer`, `install.sh`). A `null` SHA-256 means not published yet, and every release step that needs it
   refuses. `scripts/release/official-plugins.py pin cli <version>` writes the hashes of a published release, and
-  `check` (in the tests) holds the file well formed and `apps/cli/install.sh` equal to the pinned installer. The app's
+  `check` (in the tests) holds the file well formed and `packaging/cli/install.sh` equal to the pinned installer. The app's
   official catalogue (`state/plugins/official.ts`) is held equal to it by a test.
 - **macOS.** The Release workflow's `build` job, which holds no secrets, fetches the pinned folder, checks its SHA-256 and
   unpacks it (`official-plugins.py bundle`: files and folders only, its `plugin.json` must be the pinned name and
   version). The `sign` job signs its Mach-Os inside out with the app's Developer ID and hardened runtime, writes each
   plugin's payload digest into `Info.plist` (`ArdiaBuiltInPlugins`) and the program registry its manifests' `claim`s and
-  the pin's `legacyInstall` make (`ArdiaProgramRegistry`, `spec/plugins-v3.md`), then signs the app; `verify.sh`
+  the pin's `legacyInstall` make (`ArdiaProgramRegistry`, `spec/plugins.md`), then signs the app; `verify.sh`
   recomputes both on the signed app and checks every Mach-O's signature and runtime flag. The plugins repo never needs the
   signing identity. The release no longer publishes an `ardia-cli-*.tar.gz` of its own.
 - **Linux** has no plugins yet, so the package carries the command for its installer: `official-plugins.py linux-cli
   <app version>` fetches the pinned linux-x64 tarball, checks it, and renames it `ardia-cli-<app version>-linux-x64.tar.gz`
-  with that top folder, the name the Linux engine's installer (`ac_linux_cli.cc`) expects; `scripts/linux/package.py`
-  puts it in `lib/ardia/cli/` with `apps/cli/install.sh` and its digest. The smoke's `cli-install` checks that the
+  with that top folder, the name the Linux engine's installer (`ac_linux_cli.cc`) expects; `scripts/build/linux/package.py`
+  puts it in `lib/ardia/cli/` with `packaging/cli/install.sh` and its digest. The smoke's `cli-install` checks that the
   installed `ardia --version` prints a version (the command's own, not the app's).
 - **Windows** installs the same way as macOS and Linux, from the `windows-x64` or `windows-arm64` plugin folder (its
   manifest runs `bin/ardia.exe`; `fetch` refuses a Windows folder whose programs don't end in `.exe`, `.com`, `.cmd` or
@@ -32,13 +31,13 @@ is what Ardia does for it: how it ships, how it's installed, and the contract th
   and `ardia-cli-<version>-windows-{x64,arm64}.tar.gz` (tag `cli-v<version>`), then `official-plugins.py pin cli
   <version>` here pins all four alongside the macOS and Linux ones. After a release pins them, every later
   `pin cli` requires them.
-- **`apps/cli/install.sh`** is the one file of the command kept here: `scripts/linux/package.py` puts it in the Linux
+- **`packaging/cli/install.sh`** is the one file of the command kept here: `scripts/build/linux/package.py` puts it in the Linux
   packages. It is a copy of the pinned release's `install.sh`, and `scripts/release/official-plugins.py check` fails
   when it isn't.
 
 ## Installing it
 
-On macOS it's the **Command Line** plugin (`spec/plugins-v3.md`): a
+On macOS it's the **Command Line** plugin (`spec/plugins.md`): a
 fresh profile is offered it in Settings › Plugins and onboarding; Install downloads the pinned archive, and turning **Enabled** on in Settings › Plugins activates it.
 Once installed, Command Line's page in Settings › Plugins shows whether `ardia` is on
 PATH, or why it isn't, with Try Again, and holds Show the control pill and Programs you let in. Once installed it stays: Ardia keeps `~/.local/bin/ardia` linked to its copy in
@@ -67,7 +66,7 @@ browser update turns an installed Command Line and its control on even when eith
 Ardia counts the cause in `usage_counts.cli_control_self_stop_<cause>` (`policy`, `listen`, `deadline`, `stopped`, `other`).
 
 An install you approved moves to the version this Ardia pins by itself when the new version asks
-for nothing you hadn't approved (`spec/plugins-v3.md`, #3868), and Command Line's page in Settings ›
+for nothing you hadn't approved (`spec/plugins.md`, #3868), and Command Line's page in Settings ›
 Plugins then says "Updated by itself" and lists what's new. Python 0.4.0 to Bun 0.6.0 is such a move, and so is any later
 pin with the same surface: the same control and `ardia` with the same after-update steps, plus a sandboxed, offline
 `main` that first starts from the Show Status command. Its note says it added that code. The 0.4.0 daemon keeps running
@@ -131,7 +130,7 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
   password still asks for your Mac's login, as it does in the Passwords page, since that check runs in the browser,
   not in DevTools. Plugins v3 subprocesses (when granted the Subprocesses capability) run with the user account's
   normal OS access and are not sandboxed from `ArdiaControl.json` or the app's data folder; grant Subprocesses only to
-  trusted plugins (`spec/plugins-v3.md`).
+  trusted plugins (`spec/plugins.md`).
 
   The engine records which tabs the command opened (`Target.createTarget`) for `ardia browse set viewport`'s
   off-screen move and marks off-screen targets `ardiaOffscreen: true` in `Target.getTargets` and
@@ -285,7 +284,7 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
   `ardia repl --close`. After three seconds to settle, the session daemon must average under 3% CPU for six seconds
   with no commands running (#10923). The same session then handles the `ardia browse` checks.
   The React Native release smoke (`smoke.sh`, now on `release/legacy-desktop`) ran both. The GPUI release
-  smoke (`gpui-smoke.sh`) doesn't run them yet, so run them by hand on a candidate until it does.
+  smoke (`macos-smoke.sh`) doesn't run them yet, so run them by hand on a candidate until it does.
 - **Telemetry.** The command's events go to the same service under `source = 'ardia-cli'` (the dashboard's CLI health
   page reads them); the What's Sent copy in the app lists them, since the consent is the app's. A new CLI event needs
   that copy changed here.

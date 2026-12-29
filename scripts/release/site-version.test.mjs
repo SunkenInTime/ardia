@@ -10,7 +10,7 @@ import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
-const script = fileURLToPath(new URL("../../.agents/skills/release/scripts/site-version.mjs", import.meta.url));
+const script = fileURLToPath(new URL("./site-version.mjs", import.meta.url));
 const digest = "sha256:fa6aefa51ff6bab3ed9955c96435d95367622e8c0c9746675f9e15fbf7658a48";
 
 function checkout(t) {
@@ -18,9 +18,9 @@ function checkout(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q"], { cwd });
   mkdirSync(join(cwd, "apps/site/src/data"), { recursive: true });
-  mkdirSync(join(cwd, "nix"));
+  mkdirSync(join(cwd, "packaging/nix"), { recursive: true });
   const site = join(cwd, "apps/site/src/data/release.json");
-  const pin = (channel) => join(cwd, "nix", `${channel}.json`);
+  const pin = (channel) => join(cwd, "packaging/nix", `${channel}.json`);
   writeFileSync(site, '{"version":"0.2.9","linux":"0.2.9","windows":"0.2.9"}\n');
   writeFileSync(pin("stable"), '{"version":"0.2.9","hash":"previous","arm64":{"version":"0.2.8","hash":"previous"}}\n');
   writeFileSync(pin("nightly"), '{"version":"0.2.10-nightly.9","hash":"previous","arm64":{"version":"0.2.10-nightly.8","hash":"previous"}}\n');
@@ -222,25 +222,25 @@ test("one site lock covers pin resolution through deployment on separate runners
   const jobs = (file) => YAML.parse(readFileSync(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), "utf8")).jobs;
   const { site } = jobs("deploy");
   assert.deepEqual(site.concurrency, { group: "deploy-site", "cancel-in-progress": false });
-  assert.equal(site.uses, "./.github/workflows/deploy-site.yml");
-  const { build, deploy } = jobs("deploy-site");
-  assert.equal(build.steps.find((step) => step.id === "checkout").with.ref, "${{ github.ref }}");
+  assert.deepEqual(site.needs, ["changes", "docs"]);
+  assert.equal(site.uses, "./.github/workflows/_deploy-site.yml");
+  const { build, deploy } = jobs("_deploy-site");
+  assert.equal(build.steps.find((step) => step.id === "checkout").with.ref, "${{ github.sha }}");
   assert.equal(build.outputs.sha, "${{ steps.checkout.outputs.commit }}");
   assert.equal(deploy.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with.ref, "${{ needs.build.outputs.sha }}");
   const steps = build.steps.map((step) => step.run);
-  const resolve = steps.indexOf("node .agents/skills/release/scripts/site-version.mjs --published");
+  const resolve = steps.indexOf("node scripts/release/site-version.mjs --published");
   assert.ok(resolve >= 0 && resolve < steps.indexOf("infra/site/deploy.sh build"));
   assert.doesNotMatch(JSON.stringify(build), /HEXCLAVE_SECRET_SERVER_KEY/);
+  assert.equal(build.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@")).with.path, "infra/site/dist/html");
   assert.equal(deploy.needs, "build");
+  assert.match(deploy.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["sparse-checkout"], /apps\/site\/server/);
+  assert.equal(deploy.steps.find((step) => step.uses?.startsWith("actions/download-artifact@")).with.path, "infra/site/dist/html");
   assert.ok(deploy.steps.some((step) => step.run === "infra/site/deploy.sh deploy"));
-});
-
-test("publishing an Android release, and no other, deploys only the site from main", () => {
-  const { on, jobs } = YAML.parse(readFileSync(new URL("../../.github/workflows/android-site.yml", import.meta.url), "utf8"));
-  assert.deepEqual(on, { release: { types: ["published"] } });
-  const [job, ...others] = Object.values(jobs);
-  assert.deepEqual(others, []);
-  assert.equal(job.if, "startsWith(github.event.release.tag_name, 'android-v')");
-  assert.deepEqual(job.permissions, { actions: "write" });
-  assert.deepEqual(job.steps.map((step) => step.run), ["gh workflow run deploy.yml --ref main -f service=site"]);
+  const deployScript = readFileSync(new URL("../../infra/site/deploy.sh", import.meta.url), "utf8");
+  const buildPhase = deployScript.slice(deployScript.indexOf('if [ "$step" != deploy ]'), deployScript.indexOf('if [ "$step" != build ]'));
+  const deployPhase = deployScript.slice(deployScript.indexOf('if [ "$step" != build ]'));
+  assert.doesNotMatch(buildPhase, /dist\/server/);
+  assert.match(deployPhase, /rm -rf "\$here\/dist\/server"/);
+  assert.match(deployPhase, /cp -R "\$site\/server\/server\.mjs"/);
 });

@@ -76,8 +76,8 @@ class PrivateProfileTests(unittest.TestCase):
     def test_only_the_check_creates_a_private_profile(self):
         creates = re.compile(r"GetPrimaryOTRProfile\(\s*(?!false\s*\))[^)]|GetOffTheRecordProfile\(|CreateOffTheRecordProfile\(")
         seen = 0
-        for folder in ("engine/ardiacore/src", "engine/ardiacore-desktop/src", "engine/ardiacore-linux/src",
-                       "engine/chromium/src", "scripts/windows/engine/src"):
+        for folder in ("engine/core/src", "engine/desktop/src", "engine/linux/src",
+                       "engine/chromium/src", "engine/windows/src"):
             for source in (REPO / folder).rglob("*"):
                 if source.suffix not in (".cc", ".mm", ".h") or source == SOURCE or "tests" in source.parts:
                     continue

@@ -4,20 +4,20 @@ severity: error
 message: "A styled clickable div recreates an interactive control"
 note: "Use PushButton, IconButton, PillButton, Select, Toggle or a shared row. A div, h_flex or v_flex with a look and a click is a local control, and so is any closure- or helper-built face made clickable with a11y_button or cursor_pointer (drag surfaces and full-cover scrims excepted). Put a distinct reusable control in primitives and show it in Design System."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-shell/src/**
-  - crates/ardia-app/src/**
+  - crates/ui/src/**
+  - crates/shell/src/**
+  - crates/app/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
-  - crates/ardia-app/src/capture/**
-  - crates/ardia-app/src/recorder.rs
-  - crates/ardia-app/src/synthetic_input/**
-  - crates/ardia-app/src/race_lab/**
-  - crates/ardia-app/src/menu_test.rs
-  - crates/ardia-app/src/test_fixtures.rs
+  - crates/app/src/capture/**
+  - crates/app/src/recorder.rs
+  - crates/app/src/synthetic_input/**
+  - crates/app/src/race_lab/**
+  - crates/app/src/menu_test.rs
+  - crates/app/src/test_fixtures.rs
   - third_party/**
 utils:
   div-root:

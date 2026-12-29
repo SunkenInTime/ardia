@@ -1,0 +1,6 @@
+{
+  "source": "crates/app/src/plugins/v3/safe_mode/platform.rs",
+  "stubs": {
+    "shift_held_now": "tracked:#13551"
+  }
+}

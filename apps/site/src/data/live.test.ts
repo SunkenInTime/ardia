@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import type { Scene } from "./live/types";
 
 registerHooks({
@@ -88,5 +89,85 @@ test("every placed panel lies inside one page at the wide and the narrow size of
         }
       }
     }
+  }
+});
+
+test("the live reel waits 420 ms for normal motion and settles immediately on Reduce Motion", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const source = readFileSync(new URL("../scripts/liveReel.ts", import.meta.url), "utf8");
+  const script = stripTypeScriptTypes(source.replace(/^import .* from "\.\/features\/spring";/m, ""));
+  for (const initiallyReduced of [false, true]) {
+    const motion = Object.assign(new EventTarget(), { matches: initiallyReduced });
+    const attributes = new Set<string>();
+    const camera = { jump: t.mock.fn(), to: t.mock.fn() };
+    const events = new EventTarget();
+    const scrolls: ScrollToOptions[] = [];
+    const shots = [
+      { camera: { zoom: 2 }, spots: [{ left: "5px" }, { left: "6px" }] },
+      { camera: { zoom: 3 }, spots: [{ left: "20px" }, { left: "21px" }] },
+    ];
+    const spotAttributes = new Set<string>();
+    const spotStyles = new Map<string, string>();
+    const spot = {
+      toggleAttribute: (name: string, on: boolean) => on ? spotAttributes.add(name) : spotAttributes.delete(name),
+      style: { setProperty: (name: string, value: string) => spotStyles.set(name, value) },
+      getBoundingClientRect() {},
+    };
+    const spotlight = () => spotAttributes.has("data-on") ? spotStyles.get("left") : undefined;
+    const position = () => scrolls.at(-1)?.top ?? 0;
+    const reel = {
+      offsetHeight: 3000, clientWidth: 1200, clientHeight: 800,
+      textContent: JSON.stringify(shots), dataset: {}, style: { setProperty() {} },
+      querySelector: (selector: string) => selector === "[data-spot]" ? spot : reel,
+      querySelectorAll: (selector: string) => selector === "[data-stop]" ? [reel, reel] : [],
+      getBoundingClientRect: () => ({ top: -position() }),
+      toggleAttribute() {},
+      setAttribute: (name: string) => attributes.add(name),
+      removeAttribute: (name: string) => attributes.delete(name),
+    };
+    const { read, go } = runInNewContext(`${script}\n({ read, go })`, {
+      document: reel, innerHeight: 1000, window: { setTimeout, onscrollend: null }, clearTimeout,
+      get scrollY() { return position(); }, scrollTo: (target: ScrollToOptions) => scrolls.push(target),
+      matchMedia: () => motion, calm: () => motion.matches, springs: () => camera,
+      addEventListener: events.addEventListener.bind(events), ResizeObserver: class { observe() {} },
+    });
+    const arriving = () => attributes.has("data-arriving");
+    assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "5px" : undefined);
+    t.mock.timers.tick(419);
+    assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "5px" : undefined);
+    t.mock.timers.tick(1);
+    assert.equal(arriving(), false);
+    assert.equal(spotlight(), "5px");
+    go(1, 0.12);
+    assert.equal(scrolls[0]?.behavior, initiallyReduced ? "instant" : "smooth");
+    read();
+    assert.equal(arriving(), !initiallyReduced);
+    assert.equal(spotlight(), initiallyReduced ? "20px" : "5px");
+    if (initiallyReduced) continue;
+    const jumps = camera.jump.mock.callCount();
+    motion.matches = true;
+    motion.dispatchEvent(new Event("change"));
+    assert.equal(camera.jump.mock.callCount(), jumps + 1);
+    assert.equal(scrolls[1]?.behavior, "instant");
+    assert.equal(scrolls[1]?.top, scrolls[0]?.top);
+    assert.equal(arriving(), false);
+    assert.equal(spotlight(), "20px");
+    t.mock.timers.tick(100);
+    motion.matches = false;
+    motion.dispatchEvent(new Event("change"));
+    go(0, 0.12);
+    events.dispatchEvent(new Event("scrollend"));
+    read();
+    t.mock.timers.tick(419);
+    assert.equal(arriving(), true);
+    assert.equal(spotlight(), "20px");
+    t.mock.timers.tick(1);
+    assert.equal(arriving(), false);
+    assert.equal(spotlight(), "5px");
+    motion.matches = true;
+    motion.dispatchEvent(new Event("change"));
+    assert.equal(scrolls.length, 3);
   }
 });
