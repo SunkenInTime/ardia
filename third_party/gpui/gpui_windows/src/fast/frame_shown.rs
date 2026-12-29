@@ -14,6 +14,11 @@ pub(crate) struct PresentedFrame {
 }
 
 impl PresentedFrame {
+    pub(crate) fn device_lost(&mut self) {
+        self.query = None;
+        self.incomplete = true;
+    }
+
     pub(crate) fn presented(&mut self, device: &ID3D11Device, context: &ID3D11DeviceContext) {
         self.mark(context, || {
             let desc = D3D11_QUERY_DESC {

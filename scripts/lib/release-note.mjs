@@ -56,16 +56,19 @@ export function releaseNote(path, { checkVideo = true, repoRoot = REPO_ROOT } = 
   return { date: meta.date, headline: meta.headline, video: meta.video ?? "", body: text.slice(block[0].length).replace(/^\n+/, "") };
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+function main() {
   const [path, field] = process.argv.slice(2);
   if (!path || !["date", "headline", "video", "body"].includes(field)) {
     console.error("usage: release-note.mjs <notes.md> date|headline|video|body");
-    process.exit(64);
+    process.exitCode = 64;
+    return;
   }
   try {
     process.stdout.write(`${releaseNote(path)[field]}${field === "body" ? "" : "\n"}`);
   } catch (e) {
     console.error(`error: ${e.message}`);
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

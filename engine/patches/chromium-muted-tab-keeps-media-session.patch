@@ -1,0 +1,98 @@
+A tab that is muted while it has a media session keeps the session until it is unmuted. Chromium takes the players of a
+muted tab out of it, so the app's player card vanished on Mute and the media keys lost the tab. A tab muted before it
+played anything still asks for no session, so it can't take the media keys from another tab.
+--- a/content/browser/media/session/media_session_controller.cc
++++ b/content/browser/media/session/media_session_controller.cc
+@@ -290,7 +290,8 @@
+ 
+   // We want to make sure we do not request audio focus on a muted tab as it
+   // would break user expectations by pausing/ducking other playbacks.
+-  return has_audio_ && !web_contents_->IsAudioMuted();
++  return has_audio_ && (keeps_session_while_muted_ ||
++                        !web_contents_->IsAudioMuted());
+ }
+ 
+ bool MediaSessionController::AddOrRemovePlayer() {
+--- a/content/browser/media/session/media_session_controller.h
++++ b/content/browser/media/session/media_session_controller.h
+@@ -108,6 +108,9 @@
+ 
+   // Called when the WebContents is either muted or unmuted.
+   void WebContentsMutedStateChanged(bool muted);
++  void set_keeps_session_while_muted(bool keeps) {
++    keeps_session_while_muted_ = keeps;
++  }
+ 
+   // Called when the media position state of the player has changed.
+   void OnMediaPositionStateChanged(
+@@ -158,6 +161,7 @@
+   const int player_id_ = player_count_++;
+ 
+   bool is_paused_ = true;
++  bool keeps_session_while_muted_ = false;
+   // Playing or paused, but not ended.
+   bool is_playback_in_progress_ = false;
+   bool has_audio_ = false;
+--- a/content/browser/media/session/media_session_controllers_manager.cc
++++ b/content/browser/media/session/media_session_controllers_manager.cc
+@@ -5,9 +5,11 @@
+ #include "content/browser/media/session/media_session_controllers_manager.h"
+ 
+ #include <map>
++#include <utility>
+ 
+ #include "content/browser/media/session/media_session_controller.h"
+ #include "content/browser/web_contents/web_contents_impl.h"
++#include "content/public/browser/media_session.h"
+ #include "media/base/media_switches.h"
+ #include "services/media_session/public/cpp/features.h"
+ 
+@@ -21,6 +23,14 @@
+          base::FeatureList::IsEnabled(media::kInternalMediaSession);
+ }
+ 
++bool HasMediaSession(WebContentsImpl* web_contents) {
++  MediaSession* const session = MediaSession::GetIfExists(web_contents);
++  const auto info = session ? session->GetMediaSessionInfoSync() : nullptr;
++  return info &&
++         info->state !=
++             media_session::mojom::MediaSessionInfo::SessionState::kInactive;
++}
++
+ }  // namespace
+ 
+ MediaSessionControllersManager::MediaSessionControllersManager(
+@@ -111,6 +121,15 @@
+   if (!IsMediaSessionEnabled())
+     return;
+ 
++  const bool kept = std::exchange(keeps_session_while_muted_,
++                                  muted && HasMediaSession(web_contents_));
++  for (auto& entry : controllers_map_) {
++    entry.second->set_keeps_session_while_muted(keeps_session_while_muted_);
++  }
++  if (kept || keeps_session_while_muted_) {
++    return;
++  }
++
+   for (auto& entry : controllers_map_)
+     entry.second->WebContentsMutedStateChanged(muted);
+ }
+@@ -192,6 +211,7 @@
+              .emplace(id, std::make_unique<MediaSessionController>(
+                               id, web_contents_))
+              .first;
++    it->second->set_keeps_session_while_muted(keeps_session_while_muted_);
+   }
+   return it->second.get();
+ }
+--- a/content/browser/media/session/media_session_controllers_manager.h
++++ b/content/browser/media/session/media_session_controllers_manager.h
+@@ -119,6 +119,7 @@
+   const raw_ptr<WebContentsImpl> web_contents_;
+ 
+   ControllersMap controllers_map_;
++  bool keeps_session_while_muted_ = false;
+ };
+ 
+ }  // namespace content

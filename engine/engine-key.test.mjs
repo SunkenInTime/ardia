@@ -34,7 +34,7 @@ const gitEnv = {
   GIT_COMMITTER_EMAIL: 'test@example.com',
 }
 const ardia = 'engine/chromium/src/chrome/browser/ardia'
-const win = 'scripts/windows/engine'
+const win = 'engine/windows'
 const declarationsPath = `${win}/key-inputs.json`
 const real = [
   'engine/engine-key.sh',
@@ -43,9 +43,9 @@ const real = [
   'engine/patches/series.py',
   'engine/patches/build/pathguard.py',
   'engine/patches/build/target_config.py',
-  'engine/ardiacore-linux/apply.sh',
-  'scripts/windows/engine/series_win.py',
-  'scripts/windows/engine/key-inputs.json',
+  'engine/linux/apply.sh',
+  'engine/windows/series_win.py',
+  'engine/windows/key-inputs.json',
   'engine/engine-key.win-v1.json',
   'engine/engine-key.test-paths',
 ]
@@ -78,14 +78,14 @@ chromium chromium-linux-taken.patch linux,win
 chromium chromium-skipped-on-win.patch mac
 
 layer engine/chromium
-layer engine/ardiacore mac
-layer engine/ardiacore-desktop linux
-layer engine/ardiacore-linux linux
+layer engine/core mac
+layer engine/desktop linux
+layer engine/linux linux
 `
 
 const copies = [
-  ['engine/ardiacore/src/ardia/core/ac_hooks.h', 'ardia/core/ac_hooks.h'],
-  ['packages/ardiacore/ios/page_script.js', 'ardia/core/page_script.js'],
+  ['engine/core/src/ardia/core/ac_hooks.h', 'ardia/core/ac_hooks.h'],
+  ['engine/ios/page_script.js', 'ardia/core/page_script.js'],
   ['engine/chromium/src/chrome/app/theme/chromium/product_logo_16.png', 'chrome/app/theme/chromium/linux/product_logo_16.png'],
 ]
 
@@ -166,56 +166,56 @@ const files = {
   [`${ardia}/both.cc`]: 'both\n',
   [`${ardia}/rooted_linux.cc`]: 'rooted linux\n',
   'engine/chromium/src/ardia/core/twice.cc': 'twice in chromium\n',
-  'engine/ardiacore/src/ardia/core/twice.cc': 'twice in ardiacore\n',
-  'engine/ardiacore/apply.sh': '#!/usr/bin/env bash\n',
-  'engine/ardiacore/src/ardia/core/ac_hooks.h': 'hooks\n',
-  'engine/ardiacore/src/ardia/core/ardiacore_engine.mm': 'mac engine\n',
-  'engine/ardiacore/src/ardia/core/ac_content_hooks.h': 'content hooks\n',
-  'engine/ardiacore/src/ardia/core/ac_host_visibility.h': 'host visibility\n',
-  'engine/ardiacore/src/ardia/core/ac_windowless_page.h': 'windowless page\n',
-  'engine/ardiacore/src/ardia/core/ardia_page_snapshot.h': 'page snapshot\n',
-  'engine/ardiacore/src/ardia/core/ac_launch_switches.cc': 'launch switches\n',
-  'engine/ardiacore/src/ardia/core/ac_launch_switches.h': 'launch switches header\n',
-  'engine/ardiacore/src/ardia/core/ac_mac_only.cc': 'not copied to windows\n',
-  'engine/ardiacore-linux/copies.tsv': copies.map((row) => row.join('\t')).join('\n') + '\n',
-  'engine/ardiacore-linux/src/ardia/linux/shell.cc': 'linux shell\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_contract.h': 'linux ac_linux_contract.h\n',
-  'engine/ardiacore-desktop/apply.sh': '#!/usr/bin/env bash\n',
-  'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_policy.h': 'desktop ac_desktop_policy.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_document_reducer.cc': 'linux ac_linux_document_reducer.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_document_reducer.h': 'linux ac_linux_document_reducer.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_document_schema.cc': 'linux ac_linux_document_schema.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_document_service.cc': 'linux ac_linux_document_service.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_document_service.h': 'linux ac_linux_document_service.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_documents.cc': 'linux ac_linux_documents.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_documents.h': 'linux ac_linux_documents.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_service.h': 'linux ac_linux_extension_service.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_views.cc': 'linux ac_linux_extension_views.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_views.h': 'linux ac_linux_extension_views.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_extensions.cc': 'linux ac_linux_extensions.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_extensions.h': 'linux ac_linux_extensions.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_find.cc': 'linux ac_linux_find.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_find.h': 'linux ac_linux_find.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.cc': 'linux ac_linux_page_evaluation.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_page_evaluation.h': 'linux ac_linux_page_evaluation.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_page_operations.h': 'linux ac_linux_page_operations.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_popup_geometry.h': 'linux ac_linux_popup_geometry.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_session.cc': 'linux ac_linux_session.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_session.h': 'linux ac_linux_session.h\n',
-  'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_window_state.h': 'desktop ac_desktop_window_state.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/bootstrap.js': 'linux bootstrap.js\n',
-  'engine/ardiacore-linux/src/ardia/linux/generate_bootstrap.py': 'linux generate_bootstrap.py\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.cc': 'linux ac_linux_close_hooks.cc\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_close_hooks.h': 'linux ac_linux_close_hooks.h\n',
-  'engine/ardiacore-linux/src/ardia/linux/ac_linux_content_hooks.h': 'linux ac_linux_content_hooks.h\n',
-  'engine/ardiacore-linux/src/ardia/core/ac_linux_core.cc': 'linux core\n',
-  'apps/browser/assets/offline-game/game.js': 'game\n',
-  'apps/browser/assets/offline-game-pipeline/inline.py': 'inline\n',
-  'packages/ardiacore/ios/page_script.js': 'page\n',
+  'engine/core/src/ardia/core/twice.cc': 'twice in ardiacore\n',
+  'engine/core/apply.sh': '#!/usr/bin/env bash\n',
+  'engine/core/src/ardia/core/ac_hooks.h': 'hooks\n',
+  'engine/core/src/ardia/core/ardiacore_engine.mm': 'mac engine\n',
+  'engine/core/src/ardia/core/ac_content_hooks.h': 'content hooks\n',
+  'engine/core/src/ardia/core/ac_host_visibility.h': 'host visibility\n',
+  'engine/core/src/ardia/core/ac_windowless_page.h': 'windowless page\n',
+  'engine/core/src/ardia/core/ardia_page_snapshot.h': 'page snapshot\n',
+  'engine/core/src/ardia/core/ac_launch_switches.cc': 'launch switches\n',
+  'engine/core/src/ardia/core/ac_launch_switches.h': 'launch switches header\n',
+  'engine/core/src/ardia/core/ac_mac_only.cc': 'not copied to windows\n',
+  'engine/linux/copies.tsv': copies.map((row) => row.join('\t')).join('\n') + '\n',
+  'engine/linux/src/ardia/linux/shell.cc': 'linux shell\n',
+  'engine/linux/src/ardia/linux/ac_linux_contract.h': 'linux ac_linux_contract.h\n',
+  'engine/desktop/apply.sh': '#!/usr/bin/env bash\n',
+  'engine/desktop/src/ardia/desktop/ac_desktop_policy.h': 'desktop ac_desktop_policy.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_document_reducer.cc': 'linux ac_linux_document_reducer.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_document_reducer.h': 'linux ac_linux_document_reducer.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_document_schema.cc': 'linux ac_linux_document_schema.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_document_service.cc': 'linux ac_linux_document_service.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_document_service.h': 'linux ac_linux_document_service.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_documents.cc': 'linux ac_linux_documents.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_documents.h': 'linux ac_linux_documents.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_extension_service.h': 'linux ac_linux_extension_service.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_extension_views.cc': 'linux ac_linux_extension_views.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_extension_views.h': 'linux ac_linux_extension_views.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_extensions.cc': 'linux ac_linux_extensions.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_extensions.h': 'linux ac_linux_extensions.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_find.cc': 'linux ac_linux_find.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_find.h': 'linux ac_linux_find.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_page_evaluation.cc': 'linux ac_linux_page_evaluation.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_page_evaluation.h': 'linux ac_linux_page_evaluation.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_page_operations.h': 'linux ac_linux_page_operations.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_popup_geometry.h': 'linux ac_linux_popup_geometry.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_session.cc': 'linux ac_linux_session.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_session.h': 'linux ac_linux_session.h\n',
+  'engine/desktop/src/ardia/desktop/ac_desktop_window_state.h': 'desktop ac_desktop_window_state.h\n',
+  'engine/linux/src/ardia/linux/bootstrap.js': 'linux bootstrap.js\n',
+  'engine/linux/src/ardia/linux/generate_bootstrap.py': 'linux generate_bootstrap.py\n',
+  'engine/linux/src/ardia/linux/ac_linux_close_hooks.cc': 'linux ac_linux_close_hooks.cc\n',
+  'engine/linux/src/ardia/linux/ac_linux_close_hooks.h': 'linux ac_linux_close_hooks.h\n',
+  'engine/linux/src/ardia/linux/ac_linux_content_hooks.h': 'linux ac_linux_content_hooks.h\n',
+  'engine/linux/src/ardia/core/ac_linux_core.cc': 'linux core\n',
+  'crates/app/assets/offline-game/game.js': 'game\n',
+  'crates/app/assets/offline-game-pipeline/inline.py': 'inline\n',
+  'engine/ios/page_script.js': 'page\n',
   [`${win}/series-win`]: 'chromium chromium-win-own.patch\n',
   [`${win}/patches/chromium-win-own.patch`]: 'windows\n',
   [`${win}/patches/chromium-win-unlisted.patch`]: 'not in series-win\n',
-  [`${win}/ardia_resources_win.txt`]: 'scripts/windows/engine/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n',
+  [`${win}/ardia_resources_win.txt`]: 'engine/windows/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n',
   [`${win}/accepted-patches.txt`]: 'chromium-shared.patch\n',
   [`${win}/accepted-layer-sources.txt`]: 'ac_engine.cc\n',
   [`${win}/accepted-linux-sources.txt`]: 'ac_linux_session.cc\n',
@@ -226,13 +226,13 @@ const files = {
   [`${win}/prebuilt_test.py`]: 'prebuilt test\n',
   [`${win}/prebuilt.json`]: '{}\n',
   [`${win}/syntax_check.py`]: 'compile check, run by hand\n',
-  'scripts/windows/engine/inputs/EngineApi.h': 'engine api\n',
-  'scripts/windows/engine/inputs/Ardia.ico': 'ico\n',
+  'engine/windows/inputs/EngineApi.h': 'engine api\n',
+  'engine/windows/inputs/Ardia.ico': 'ico\n',
   'scripts/windows/legacy-ui/App.cpp': 'not in the engine\n',
   'README.md': 'fixture\n',
-  'engine/ardiacore-linux/tests/test_layer.py': 'linux layer test\n',
-  'engine/ardiacore-desktop/tests/test_desktop.py': 'desktop layer test\n',
-  'packages/core-rs/tests/chromium/core_unittest.cc': 'core-rs test\n',
+  'engine/linux/tests/test_layer.py': 'linux layer test\n',
+  'engine/desktop/tests/test_desktop.py': 'desktop layer test\n',
+  'crates/import-core/tests/chromium/core_unittest.cc': 'core-rs test\n',
   [`${ardia}/tests/harness.h`]: 'a test harness inside the shared layer source\n',
   [`${ardia}/tests/scenarios/scenarios.cc`]: 'a standalone scenario the layer tests compile\n',
   [`${ardia}/test_helpers.h`]: 'a layer file whose name only starts like tests\n',
@@ -376,15 +376,15 @@ const cases = [
   ['a Linux-only patch', 'engine/patches/chromium-linux-only.patch', { macos: false, linux: true, win: false }],
   ['a macOS-only patch', 'engine/patches/chromium-mac-only.patch', { macos: true, linux: false, win: false }],
   ['a shared patch', 'engine/patches/chromium-shared.patch', { macos: true, linux: true, win: true }],
-  ['the Linux layer', 'engine/ardiacore-linux/src/ardia/linux/shell.cc', { macos: false, linux: true, win: false }],
-  ['a Linux layer file the Windows WebUI shell compiles', 'engine/ardiacore-linux/src/ardia/linux/ac_linux_session.cc', { macos: false, linux: true, win: true }],
-  ['the Linux layer apply.sh', 'engine/ardiacore-linux/apply.sh', { macos: false, linux: true, win: false }],
-  ['the desktop layer Linux and Windows share', 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_policy.h', { macos: false, linux: true, win: true }],
-  ['the desktop layer apply.sh, which Windows does not run', 'engine/ardiacore-desktop/apply.sh', { macos: false, linux: true, win: false }],
-  ['the Linux layer copies.tsv', 'engine/ardiacore-linux/copies.tsv', { macos: false, linux: true, win: false }],
-  ['the macOS layer', 'engine/ardiacore/src/ardia/core/ardiacore_engine.mm', { macos: true, linux: false, win: false }],
-  ['a macOS layer file the Linux layer copies', 'engine/ardiacore/src/ardia/core/ac_hooks.h', { macos: true, linux: true, win: true }],
-  ['page_script.js, which only the Linux layer copies', 'packages/ardiacore/ios/page_script.js', { macos: false, linux: true, win: false }],
+  ['the Linux layer', 'engine/linux/src/ardia/linux/shell.cc', { macos: false, linux: true, win: false }],
+  ['a Linux layer file the Windows WebUI shell compiles', 'engine/linux/src/ardia/linux/ac_linux_session.cc', { macos: false, linux: true, win: true }],
+  ['the Linux layer apply.sh', 'engine/linux/apply.sh', { macos: false, linux: true, win: false }],
+  ['the desktop layer Linux and Windows share', 'engine/desktop/src/ardia/desktop/ac_desktop_policy.h', { macos: false, linux: true, win: true }],
+  ['the desktop layer apply.sh, which Windows does not run', 'engine/desktop/apply.sh', { macos: false, linux: true, win: false }],
+  ['the Linux layer copies.tsv', 'engine/linux/copies.tsv', { macos: false, linux: true, win: false }],
+  ['the macOS layer', 'engine/core/src/ardia/core/ardiacore_engine.mm', { macos: true, linux: false, win: false }],
+  ['a macOS layer file the Linux layer copies', 'engine/core/src/ardia/core/ac_hooks.h', { macos: true, linux: true, win: true }],
+  ['page_script.js, which only the Linux layer copies', 'engine/ios/page_script.js', { macos: false, linux: true, win: false }],
   ['a logo the Linux layer copies from the shared layer', 'engine/chromium/src/chrome/app/theme/chromium/product_logo_16.png', { macos: true, linux: true, win: true }],
   ['ac_external_apps_linux.cc, built only inside is_linux', `${ardia}/ac_external_apps_linux.cc`, { macos: false, linux: true, win: true }],
   ['a unit in a block nested in is_linux', `${ardia}/ac_nested_linux.cc`, { macos: false, linux: true, win: true }],
@@ -402,8 +402,8 @@ const cases = [
   ['the build scripts', 'engine/patches/build/env.sh', { macos: true, linux: true, win: true }],
   ['the PGO profile manifest', 'engine/pgo-profiles.json', { macos: true, linux: true, win: true }],
   ['series.py, the series parser', 'engine/patches/series.py', { macos: true, linux: true, win: true }],
-  ['the offline game', 'apps/browser/assets/offline-game/game.js', { macos: true, linux: true, win: true }],
-  ['the offline game pipeline', 'apps/browser/assets/offline-game-pipeline/inline.py', { macos: true, linux: true, win: true }],
+  ['the offline game', 'crates/app/assets/offline-game/game.js', { macos: true, linux: true, win: true }],
+  ['the offline game pipeline', 'crates/app/assets/offline-game-pipeline/inline.py', { macos: true, linux: true, win: true }],
   ['the build scripts tests', 'engine/patches/build/tests/test_tooling.py', { macos: false, linux: false, win: false }],
   ['engine-key.py', 'engine/engine-key.py', { macos: false, linux: false, win: false }],
   ['engine-key.test.mjs', 'engine/engine-key.test.mjs', { macos: false, linux: false, win: false }],
@@ -421,18 +421,21 @@ const cases = [
   ['key-inputs.json, the Windows key inputs', `${win}/key-inputs.json`, { macos: false, linux: false, win: true }],
   ['the Windows input check', `${win}/check_inputs.py`, { macos: false, linux: false, win: false }],
   ['a Windows test', `${win}/prebuilt_test.py`, { macos: false, linux: false, win: false }],
+  ['a macOS prebuilt row', 'engine/prebuilt/macos-arm64.tsv', { macos: false, linux: false, win: false }],
+  ['a Linux prebuilt row', 'engine/prebuilt/linux-arm64.tsv', { macos: false, linux: false, win: false }],
+  ['engine tooling', 'engine/scripts/ci/plan.py', { macos: false, linux: false, win: false }],
   ['the Windows prebuilt pin', `${win}/prebuilt.json`, { macos: false, linux: false, win: false }],
-  ['the app EngineApi.h the Windows build copies', 'scripts/windows/engine/inputs/EngineApi.h', { macos: false, linux: false, win: true }],
-  ['the icon the Windows resources list brands with', 'scripts/windows/engine/inputs/Ardia.ico', { macos: false, linux: false, win: true }],
+  ['the app EngineApi.h the Windows build copies', 'engine/windows/inputs/EngineApi.h', { macos: false, linux: false, win: true }],
+  ['the icon the Windows resources list brands with', 'engine/windows/inputs/Ardia.ico', { macos: false, linux: false, win: true }],
   ['an icon the shared resources list names', 'engine/patches/build/ardia-icons/app.png', { macos: true, linux: true, win: true }],
   ['another Windows app file', 'scripts/windows/legacy-ui/App.cpp', { macos: false, linux: false, win: false }],
-  ['an ArdiaCore header the Windows build copies', 'engine/ardiacore/src/ardia/core/ac_content_hooks.h', { macos: true, linux: false, win: true }],
-  ['the ArdiaCore launch switches the Windows build rewrites', 'engine/ardiacore/src/ardia/core/ac_launch_switches.cc', { macos: true, linux: false, win: true }],
-  ['an ArdiaCore source the Windows build never copies', 'engine/ardiacore/src/ardia/core/ac_mac_only.cc', { macos: true, linux: false, win: false }],
+  ['an ArdiaCore header the Windows build copies', 'engine/core/src/ardia/core/ac_content_hooks.h', { macos: true, linux: false, win: true }],
+  ['the ArdiaCore launch switches the Windows build rewrites', 'engine/core/src/ardia/core/ac_launch_switches.cc', { macos: true, linux: false, win: true }],
+  ['an ArdiaCore source the Windows build never copies', 'engine/core/src/ardia/core/ac_mac_only.cc', { macos: true, linux: false, win: false }],
   ['the shared layer apply.sh, which Windows never runs', 'engine/chromium/apply.sh', { macos: true, linux: true, win: false }],
-  ['a Linux layer test, which engine-key.test-paths names', 'engine/ardiacore-linux/tests/test_layer.py', { macos: false, linux: false, win: false }],
-  ['a desktop layer test, which engine-key.test-paths names', 'engine/ardiacore-desktop/tests/test_desktop.py', { macos: false, linux: false, win: false }],
-  ['a core-rs test, which engine-key.test-paths names', 'packages/core-rs/tests/chromium/core_unittest.cc', { macos: false, linux: false, win: false }],
+  ['a Linux layer test, which engine-key.test-paths names', 'engine/linux/tests/test_layer.py', { macos: false, linux: false, win: false }],
+  ['a desktop layer test, which engine-key.test-paths names', 'engine/desktop/tests/test_desktop.py', { macos: false, linux: false, win: false }],
+  ['a core-rs test, which engine-key.test-paths names', 'crates/import-core/tests/chromium/core_unittest.cc', { macos: false, linux: false, win: false }],
   ['a test harness in the shared layer tests, which engine-key.test-paths names', `${ardia}/tests/harness.h`, { macos: false, linux: false, win: false }],
   ['a nested shared layer test scenario, which engine-key.test-paths names', `${ardia}/tests/scenarios/scenarios.cc`, { macos: false, linux: false, win: false }],
   ['a shared layer file beside its tests folder', `${ardia}/test_helpers.h`, { macos: true, linux: true, win: true }],
@@ -447,8 +450,8 @@ const appendable = new Set([
   'engine/engine-key.py',
   `${win}/series_win.py`,
   `${win}/key-inputs.json`,
-  'engine/ardiacore-linux/apply.sh',
-  'engine/ardiacore-linux/copies.tsv',
+  'engine/linux/apply.sh',
+  'engine/linux/copies.tsv',
   `${ardia}/BUILD.gn`,
 ])
 
@@ -458,20 +461,20 @@ const dirtyCases = [
   ['an uncommitted edit to a Linux-only patch', (fx) => appendFileSync(join(fx.root, 'engine/patches/chromium-linux-only.patch'), 'more\n'), { macos: false, linux: true, win: false }],
   ['an uncommitted edit to a linux,win patch', (fx) => appendFileSync(join(fx.root, 'engine/patches/chromium-linux-taken.patch'), 'more\n'), { macos: false, linux: true, win: true }],
   ['an uncommitted edit to a macOS-only patch', (fx) => appendFileSync(join(fx.root, 'engine/patches/chromium-mac-only.patch'), 'more\n'), { macos: true, linux: false, win: false }],
-  ['a new untracked file in the Linux layer', (fx) => fx.write('engine/ardiacore-linux/src/ardia/linux/new.cc', 'new\n'), { macos: false, linux: true, win: false }],
-  ['a new untracked file in the macOS layer', (fx) => fx.write('engine/ardiacore/src/ardia/core/new.mm', 'new\n'), { macos: true, linux: false, win: false }],
-  ['an uncommitted edit to a header the Linux layer copies', (fx) => appendFileSync(join(fx.root, 'engine/ardiacore/src/ardia/core/ac_hooks.h'), 'more\n'), { macos: true, linux: true, win: true }],
-  ['an uncommitted edit to page_script.js', (fx) => appendFileSync(join(fx.root, 'packages/ardiacore/ios/page_script.js'), 'more\n'), { macos: false, linux: true, win: false }],
+  ['a new untracked file in the Linux layer', (fx) => fx.write('engine/linux/src/ardia/linux/new.cc', 'new\n'), { macos: false, linux: true, win: false }],
+  ['a new untracked file in the macOS layer', (fx) => fx.write('engine/core/src/ardia/core/new.mm', 'new\n'), { macos: true, linux: false, win: false }],
+  ['an uncommitted edit to a header the Linux layer copies', (fx) => appendFileSync(join(fx.root, 'engine/core/src/ardia/core/ac_hooks.h'), 'more\n'), { macos: true, linux: true, win: true }],
+  ['an uncommitted edit to page_script.js', (fx) => appendFileSync(join(fx.root, 'engine/ios/page_script.js'), 'more\n'), { macos: false, linux: true, win: false }],
   ['an uncommitted edit to a shared unit', (fx) => appendFileSync(join(fx.root, ardia, 'shared.cc'), 'more\n'), { macos: true, linux: true, win: true }],
   ['an uncommitted edit to engine-key.py', (fx) => appendFileSync(join(fx.root, 'engine/engine-key.py'), '\n'), { macos: false, linux: false, win: false }],
-  ['an uncommitted edit to EngineApi.h', (fx) => appendFileSync(join(fx.root, 'scripts/windows/engine/inputs/EngineApi.h'), 'more\n'), { macos: false, linux: false, win: true }],
-  ['a deleted EngineApi.h', (fx) => rmSync(join(fx.root, 'scripts/windows/engine/inputs/EngineApi.h')), { macos: false, linux: false, win: true }],
+  ['an uncommitted edit to EngineApi.h', (fx) => appendFileSync(join(fx.root, 'engine/windows/inputs/EngineApi.h'), 'more\n'), { macos: false, linux: false, win: true }],
+  ['a deleted EngineApi.h', (fx) => rmSync(join(fx.root, 'engine/windows/inputs/EngineApi.h')), { macos: false, linux: false, win: true }],
   ['an uncommitted edit to series-win', (fx) => appendFileSync(join(fx.root, win, 'series-win'), '\n'), { macos: false, linux: false, win: true }],
   ['a new untracked file in the Windows sources', (fx) => fx.write(`${win}/src/ardia/win/new.cc`, 'new\n'), { macos: false, linux: false, win: true }],
   ['an uncommitted edit to the Windows input check', (fx) => appendFileSync(join(fx.root, win, 'check_inputs.py'), 'more\n'), { macos: false, linux: false, win: false }],
   ['an uncommitted edit to the Windows accepted patch list', (fx) => appendFileSync(join(fx.root, win, 'accepted-patches.txt'), 'chromium-new.patch\n'), { macos: false, linux: false, win: false }],
   ['an uncommitted edit to a Windows patch series-win does not name', (fx) => appendFileSync(join(fx.root, win, 'patches/chromium-win-unlisted.patch'), 'more\n'), { macos: false, linux: false, win: false }],
-  ['an uncommitted edit to a Linux layer test', (fx) => appendFileSync(join(fx.root, 'engine/ardiacore-linux/tests/test_layer.py'), 'more\n'), { macos: false, linux: false, win: false }],
+  ['an uncommitted edit to a Linux layer test', (fx) => appendFileSync(join(fx.root, 'engine/linux/tests/test_layer.py'), 'more\n'), { macos: false, linux: false, win: false }],
   ['an uncommitted edit to a shared layer test', (fx) => appendFileSync(join(fx.root, ardia, 'tests/harness.h'), 'more\n'), { macos: false, linux: false, win: false }],
   ['a new untracked shared layer test', (fx) => fx.write(`${ardia}/tests/test_new.py`, 'new\n'), { macos: false, linux: false, win: false }],
   ['an uncommitted edit to a Windows policy test', (fx) => appendFileSync(join(fx.root, win, 'tests/webui_policy_test.cc'), 'more\n'), { macos: false, linux: false, win: false }],
@@ -493,6 +496,15 @@ function frozenScript() {
   const scratch = mkdtempSync(join(tmpdir(), 'engine-key-frozen-'))
   const frozenFile = (path) => execFileSync('git', ['show', `${frozenBase}:${path}`], { cwd: repo, encoding: 'utf8' })
   const anchors = [
+    ["ROOTS = ('engine', 'apps/browser/assets/offline-game', 'apps/browser/assets/offline-game-pipeline')",
+      "OLD_ROOTS = ('engine', 'apps/browser/assets/offline-game', 'apps/browser/assets/offline-game-pipeline')\nROOTS = tuple(path.replace('apps/browser/', 'crates/app/') for path in OLD_ROOTS)"],
+    ['    return any(under(path, root) for root in ROOTS)\n', '    return any(under(path, root) for root in ROOTS + OLD_ROOTS)\n'],
+    ['        for root in ROOTS:\n',
+      "        roots = ROOTS if git('rev-parse', '--verify', '--quiet', f'{rev}:{ROOTS[1]}', check=False).returncode == 0 else OLD_ROOTS\n        for root in roots:\n"],
+    ['        self.entries = {}\n        self.load(ROOTS)\n\n    def load(self, paths):\n        listing = git(',
+      '        self.entries = {}\n        self.load(roots)\n\n    def load(self, paths):\n        listing = git('],
+    ['        self.steps, self.skipped_patches, self.skipped_layers, self.borrowed = [], set(), set(), []\n',
+      "        self.steps, self.skipped_patches, self.skipped_layers, self.borrowed = [], set(), {'engine/windows', 'engine/prebuilt', 'engine/scripts', 'engine/vendor', 'engine/tests', 'engine/ios'}, []\n"],
     ['CHECKOUT = pathlib.Path(__file__).resolve().parents[1]\n', `CHECKOUT = pathlib.Path(${JSON.stringify(repo)}).resolve()\n`],
     ["    path = CHECKOUT / 'engine/patches/series.py'\n", `    path = pathlib.Path(${JSON.stringify(join(scratch, 'engine/patches/series.py'))})\n`],
   ]
@@ -558,10 +570,10 @@ async function importCommits(fx, specs) {
 }
 
 const PREBUILT_TABLES = [
-  'packages/ardiacore/prebuilt-engines.tsv',
-  'packages/ardiacore/prebuilt-engines-mac-x64.tsv',
-  'packages/ardiacore/prebuilt-engines-linux.tsv',
-  'packages/ardiacore/prebuilt-engines-linux-arm64.tsv',
+  'engine/prebuilt/macos-arm64.tsv',
+  'engine/prebuilt/macos-x64.tsv',
+  'engine/prebuilt/linux-x64.tsv',
+  'engine/prebuilt/linux-arm64.tsv',
 ]
 
 const PROMISOR_FETCH_ATTEMPTS = 3
@@ -615,6 +627,10 @@ function prefetchKeyHistory() {
   )
   const paths = [
     ...PREBUILT_TABLES,
+    'packages/ardiacore',
+    'engine/ardiacore-linux/copies.tsv',
+    'engine/ardiacore-desktop/src/ardia/desktop/BUILD.gn',
+    'engine/ardiacore/src/ardia/core/BUILD.gn',
     ...manifests,
     ...copied,
     'engine/engine-key.test-paths',
@@ -635,7 +651,7 @@ function pinnedRevisions() {
   const revisions = new Set()
   for (const table of PREBUILT_TABLES) {
     let commit = null
-    const log = execFileSync('git', ['log', '--format=commit %H', '-p', '--no-renames', '--', table], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
+    const log = execFileSync('git', ['log', '--format=commit %H', '-p', '--follow', '--', table], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 })
     for (const line of log.split('\n')) {
       const header = line.match(/^commit ([0-9a-f]{40})$/)
       if (header) commit = header[1]
@@ -645,7 +661,7 @@ function pinnedRevisions() {
   return [...revisions]
 }
 
-const ENGINE_TOOLING_FILE = /^(engine\/[^/]+(\/[^/]+)?|engine\/patches\/build\/.+|scripts\/windows\/engine\/(?!src\/|patches\/).+)$/
+const ENGINE_TOOLING_FILE = /^(engine\/[^/]+(\/[^/]+)?|engine\/patches\/build\/.+|engine\/windows\/(?!src\/|patches\/).+)$/
 
 function notABuildReader(path) {
   const name = path.split('/').at(-1)
@@ -766,7 +782,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       const base = await git('rev-parse', 'HEAD')
       rmSync(join(root, 'engine/engine-key.test-paths'))
       const before = await commit('no test-paths, as before the rule')
-      assertKeys(before, await change('engine/ardiacore-linux/tests/test_layer.py', 'changed\n'), { macos: false, linux: true, win: false })
+      assertKeys(before, await change('engine/linux/tests/test_layer.py', 'changed\n'), { macos: false, linux: true, win: false })
       await git('reset', '--hard', '-q', base)
       write('engine/engine-key.test-paths', 'engine/**/tests\n')
       await git('add', '-A')
@@ -878,7 +894,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
           mkdirSync(dirname(join(src, target)), { recursive: true })
           writeFileSync(join(src, target), 'helium\n')
         }
-        const applied = await spawnAsync(join(root, 'engine/ardiacore-linux/apply.sh'), [], { env: { ...gitEnv, CHROMIUM_SRC: src } })
+        const applied = await spawnAsync(join(root, 'engine/linux/apply.sh'), [], { env: { ...gitEnv, CHROMIUM_SRC: src } })
         assert.equal(applied.status, 0, applied.stderr)
         const written = []
         const walk = (dir) => {
@@ -890,13 +906,13 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         }
         walk(src)
         const own = Object.keys(files)
-          .filter((path) => path.startsWith('engine/ardiacore-linux/src/'))
-          .map((path) => path.slice('engine/ardiacore-linux/src/'.length))
+          .filter((path) => path.startsWith('engine/linux/src/'))
+          .map((path) => path.slice('engine/linux/src/'.length))
         assert.deepEqual(written.sort(), [...copies.map(([, target]) => target), ...own].sort())
         for (const [source, target] of copies) {
           assert.equal(readFileSync(join(src, target), 'utf8'), readFileSync(join(root, source), 'utf8'))
         }
-        const listed = await spawnAsync(join(root, 'engine/ardiacore-linux/apply.sh'), ['--paths'])
+        const listed = await spawnAsync(join(root, 'engine/linux/apply.sh'), ['--paths'])
         assert.deepEqual(listed.stdout.trim().split('\n'), copies.map(([, target]) => target))
         let before = await keys()
         for (const [source] of copies) {
@@ -906,17 +922,17 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         }
         const base = await git('rev-parse', 'HEAD')
         const badRows = [
-          'packages/ardiacore/ios/page_script.js\tardia/core/page_script.js\r',
-          'packages/ardiacore/ios/page_script.js\tardia/core/page_script.js\textra',
-          'engine/ardiacore-linux/../../README.md\tardia/core/readme',
-          'packages/ardiacore/ios/page_script.js\t/ardia/core/page_script.js',
-          '\tpackages/ardiacore/ios/page_script.js\tardia/core/page_script.js',
+          'engine/ios/page_script.js\tardia/core/page_script.js\r',
+          'engine/ios/page_script.js\tardia/core/page_script.js\textra',
+          'engine/linux/../../README.md\tardia/core/readme',
+          'engine/ios/page_script.js\t/ardia/core/page_script.js',
+          '\tengine/ios/page_script.js\tardia/core/page_script.js',
           'engine/input\\literal.cc\tardia/core/literal.cc',
         ]
         const badRevs = []
         for (const line of badRows) {
-          write('engine/ardiacore-linux/copies.tsv', `engine/ardiacore/src/ardia/core/ac_hooks.h\tardia/core/ac_hooks.h\n${line}\n`)
-          const badListed = await spawnAsync(join(root, 'engine/ardiacore-linux/apply.sh'), ['--paths'])
+          write('engine/linux/copies.tsv', `engine/core/src/ardia/core/ac_hooks.h\tardia/core/ac_hooks.h\n${line}\n`)
+          const badListed = await spawnAsync(join(root, 'engine/linux/apply.sh'), ['--paths'])
           assert.notEqual(badListed.status, 0)
           assert.match(badListed.stderr, /copies\.tsv:2/)
           badRevs.push(await commitOnly('bad copies'))
@@ -935,16 +951,35 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
   )
 
   test('the real Linux layer names its copies only in copies.tsv', () => {
-    const script = readFileSync(join(repo, 'engine/ardiacore-linux/apply.sh'), 'utf8')
+    const script = readFileSync(join(repo, 'engine/linux/apply.sh'), 'utf8')
     const parents = script.split('\n').filter((line) => /\$\{?here\}?\/\.\./.test(line))
     assert.deepEqual(parents, ['repo=$(cd "$here/../.." && pwd)'])
-    assert.doesNotMatch(script, /packages\/ardiacore|\.\.\/ardiacore|\.\.\/chromium|page_script|ac_hooks|product_logo/)
-    const table = readFileSync(join(repo, 'engine/ardiacore-linux/copies.tsv'), 'utf8').trim().split('\n')
+    assert.doesNotMatch(script, /engine\/ios|\.\.\/core|\.\.\/chromium|page_script|ac_hooks|product_logo/)
+    const table = readFileSync(join(repo, 'engine/linux/copies.tsv'), 'utf8').trim().split('\n')
     for (const row of table) {
       const [source] = row.split('\t')
       assert.ok(existsSync(join(repo, source)), `${source} is in copies.tsv but not in the checkout`)
     }
   })
+
+  test(
+    'historical keys include the offline game and pipeline at their original paths',
+    withFixture(async ({ root, git, write, commit, change, keys }) => {
+      mkdirSync(join(root, 'apps/browser'), { recursive: true })
+      await git('mv', 'crates/app/assets', 'apps/browser/assets')
+      declare(root, write, (plan) => {
+        plan.trees = plan.trees.map((path) => path.replace('crates/app/assets/', 'apps/browser/assets/'))
+      })
+      const original = await commit('original game paths')
+      const game = await change('apps/browser/assets/offline-game/game.js', 'earlier game\n')
+      const pipeline = await change('apps/browser/assets/offline-game-pipeline/inline.py', 'earlier pipeline\n')
+      for (const platform of ['macos', 'linux', 'win']) {
+        assert.notEqual(original[platform], game[platform])
+        assert.notEqual(game[platform], pipeline[platform])
+      }
+      assert.deepEqual(await keys('HEAD~2'), original)
+    }),
+  )
 
   test(
     'platforms, aliases, commit/tree args and missing key paths',
@@ -992,19 +1027,19 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       assert.equal(await key('linux', 'HEAD~1'), linux)
       assert.equal(await key('linux', await git('rev-parse', 'HEAD~1^{tree}')), linux)
 
-      await git('rm', '-q', 'packages/ardiacore/ios/page_script.js')
+      await git('rm', '-q', 'engine/ios/page_script.js')
       await git('commit', '-q', '-m', 'no page script')
       const noPageScript = await run(['--platform', 'linux'])
       assert.equal(noPageScript.status, 1)
-      assert.match(noPageScript.stderr, /^engine-key: .*copies packages\/ardiacore\/ios\/page_script\.js, which is not there/)
+      assert.match(noPageScript.stderr, /^engine-key: .*copies engine\/ios\/page_script\.js, which is not there/)
       assert.equal((await run(['--platform', 'macos'])).status, 0)
-      write('packages/ardiacore/ios/page_script.js', 'page\n')
+      write('engine/ios/page_script.js', 'page\n')
       await commit()
-      await git('rm', '-q', '-r', '--cached', 'apps/browser/assets/offline-game')
+      await git('rm', '-q', '-r', '--cached', 'crates/app/assets/offline-game')
       await git('commit', '-q', '-m', 'no game')
       const result = await run(['--platform', 'macos'])
       assert.equal(result.status, 1)
-      assert.match(result.stderr, /^engine-key: .*has no apps\/browser\/assets\/offline-game/)
+      assert.match(result.stderr, /^engine-key: .*has no crates\/app\/assets\/offline-game/)
     }),
   )
 
@@ -1015,19 +1050,19 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     }
     const [macos, linux] = await Promise.all([pathsOf('macos'), pathsOf('linux')])
     for (const specs of [macos, linux]) {
-      assert.deepEqual(specs.slice(0, 3), ['engine', 'apps/browser/assets/offline-game', 'apps/browser/assets/offline-game-pipeline'])
+      assert.deepEqual(specs.slice(0, 3), ['engine', 'crates/app/assets/offline-game', 'crates/app/assets/offline-game-pipeline'])
       assert.ok(specs.includes(':(exclude,glob)engine/engine-key.*'))
     }
-    assert.ok(macos.includes(':(exclude)engine/ardiacore-linux'))
+    assert.ok(macos.includes(':(exclude)engine/linux'))
     assert.ok(macos.includes(`:(exclude)${ardia}/ac_external_apps_linux.cc`))
     assert.ok(macos.includes(':(exclude)engine/patches/chromium-linux-window-state.patch'))
-    assert.ok(!macos.includes('packages/ardiacore/ios/page_script.js'))
-    assert.ok(linux.includes('packages/ardiacore/ios/page_script.js'))
+    assert.ok(macos.includes(':(exclude)engine/ios'))
+    assert.ok(!linux.includes(':(exclude)engine/ios'))
     assert.ok(linux.includes(`:(exclude)${ardia}/ac_external_apps.mm`))
     assert.ok(linux.includes(':(exclude)engine/patches/chromium-window-hosted-mac.patch'))
-    assert.ok(!linux.includes(':(exclude)engine/ardiacore'))
-    assert.ok(!linux.some((spec) => spec === ':(exclude)engine/ardiacore/src/ardia/core/ac_hooks.h' || spec === ':(exclude)engine/ardiacore/src/ardia/core' || spec === ':(exclude)engine/ardiacore/src'))
-    assert.ok(linux.includes(':(exclude)engine/ardiacore/apply.sh'))
+    assert.ok(!linux.includes(':(exclude)engine/core'))
+    assert.ok(!linux.some((spec) => spec === ':(exclude)engine/core/src/ardia/core/ac_hooks.h' || spec === ':(exclude)engine/core/src/ardia/core' || spec === ':(exclude)engine/core/src'))
+    assert.ok(linux.includes(':(exclude)engine/core/apply.sh'))
     assert.ok(!linux.includes(`:(exclude)${ardia}/ac_external_apps.h`))
   })
 
@@ -1051,7 +1086,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         await git('commit', '-q', '--allow-empty', '-m', 'state')
         return keyInputsNoBuildNames(root)
       }
-      write('scripts/engine/op-coverage.test.mjs', `read("${allowlist}")\n`)
+      write('engine/scripts/op-coverage.test.mjs', `read("${allowlist}")\n`)
       const clean = await flaggedNow()
       for (const path of [allowlist, heliumCheck, syntaxCheck]) {
         assert.ok(!clean.some((line) => line.startsWith(`${path} `)), clean.join('\n'))
@@ -1063,13 +1098,13 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         declared.excluded = declared.excluded.filter((path) => path !== syntaxCheck)
       })
       write('engine/new-allowlist.json', '[]\n')
-      write('scripts/engine/new-allowlist.test.mjs', 'read("engine/new-allowlist.json")\n')
+      write('engine/scripts/new-allowlist.test.mjs', 'read("engine/new-allowlist.json")\n')
       write('engine/patches/build/01-sync.sh', 'python3 "$(dirname "$0")/chromium-pin.py"\n')
       write('engine/patches/build/chromium-pin.py', 'pin\n')
       write('engine/patches/build/pin.py', 'a dev-only pin check\n')
       write('engine/patches/build/02-gn-args.sh', 'cp "$(dirname "$0")/pin.py.bak" pin.py~ pin.py.-backup .\nrun chromium-pin.py.\n')
-      write('scripts/engine/new-allowlist.test.py', 'open("engine/new-allowlist.json")\n')
-      write('scripts/engine/new-allowlist.test.sh', 'cat engine/new-allowlist.json\n')
+      write('engine/scripts/new-allowlist.test.py', 'open("engine/new-allowlist.json")\n')
+      write('engine/scripts/new-allowlist.test.sh', 'cat engine/new-allowlist.json\n')
       write('apps/docs/docs/ops.mdx', 'The allowlist is `engine/new-allowlist.json`.\n')
       write('engine/patches/build/tools/check-symbols.py', 'a dev-only symbol check\n')
       const dropped = await flaggedNow()
@@ -1124,10 +1159,10 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     'the macOS fetch-engine.sh downloads the archive a row names by its built key',
     { skip: !(shasum && xz) && 'needs shasum and xz' },
     withFixture(async ({ root, key, git }) => {
-      const script = 'packages/ardiacore/scripts/fetch-engine.sh'
-      mkdirSync(join(root, 'packages/ardiacore/scripts'), { recursive: true })
+      const script = 'engine/scripts/fetch-engine.sh'
+      mkdirSync(join(root, 'engine/scripts'), { recursive: true })
       copyFileSync(join(repo, script), join(root, script))
-      copyFileSync(join(repo, 'packages/ardiacore/scripts/engine-match.sh'), join(root, 'packages/ardiacore/scripts/engine-match.sh'))
+      copyFileSync(join(repo, 'engine/scripts/engine-match.sh'), join(root, 'engine/scripts/engine-match.sh'))
       writeFileSync(join(root, '.gitignore'), 'apps/browser/build-ardiacore/\n')
       const built = 'f'.repeat(40)
       const tag = `engine-${built.slice(0, 12)}`
@@ -1140,7 +1175,8 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       await execFileAsync('tar', ['-cJf', archive, '-C', join(assets, 'pack'), 'Chromium Framework.framework'])
       const sha = createHash('sha256').update(readFileSync(archive)).digest('hex')
       const macos = await key('macos')
-      writeFileSync(join(root, 'packages/ardiacore/prebuilt-engines.tsv'), `# fixture\n${macos}\t${tag}\t${sha}\t${built}\n`)
+      mkdirSync(join(root, 'engine/prebuilt'), { recursive: true })
+      writeFileSync(join(root, 'engine/prebuilt/macos-arm64.tsv'), `# fixture\n${macos}\t${tag}\t${sha}\t${built}\n`)
       await git('add', '-A')
       await git('commit', '-q', '-m', 'table')
       const fetch = (env = {}) =>
@@ -1173,7 +1209,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     'a layer copy of a foreign GN unit stays in --paths for that platform',
     withFixture(async ({ root, key, pathspecs, dirty, git }) => {
       const borrowed = `${ardia}/ac_external_apps.mm`
-      appendFileSync(join(root, 'engine/ardiacore-linux/copies.tsv'), `${borrowed}\tborrowed/ac_external_apps.mm\n`)
+      appendFileSync(join(root, 'engine/linux/copies.tsv'), `${borrowed}\tborrowed/ac_external_apps.mm\n`)
       await git('add', '-A')
       await git('commit', '-q', '-m', 'copy foreign unit')
       const before = await key('linux')
@@ -1272,7 +1308,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     for (const spec of [
       'engine/chromium/src',
       'engine/patches/build',
-      'scripts/windows/engine',
+      'engine/windows',
       'engine/patches/series.py',
       `:(exclude)${win}/prebuilt.json`,
       `:(exclude)${win}/check_inputs.py`,
@@ -1280,10 +1316,10 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       assert.ok(specs.includes(spec), spec)
     }
     assert.ok(!specs.includes('engine'))
-    const linux = specs.filter((spec) => spec.startsWith('engine/ardiacore-linux'))
+    const linux = specs.filter((spec) => spec.startsWith('engine/linux'))
     assert.ok(linux.length > 0)
-    assert.ok(linux.every((spec) => spec.startsWith('engine/ardiacore-linux/src/ardia/linux/')), linux.join(', '))
-    assert.ok(!specs.includes('engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc'))
+    assert.ok(linux.every((spec) => spec.startsWith('engine/linux/src/ardia/linux/')), linux.join(', '))
+    assert.ok(!specs.includes('engine/linux/src/ardia/linux/ac_linux_host.cc'))
     assert.ok(!specs.includes('engine/patches/chromium-linux-window-state.patch'))
     assert.ok(!specs.includes('engine/patches/chromium-window-hosted-mac.patch'))
     for (const line of readFileSync(join(repo, 'engine/patches/series'), 'utf8').split('\n')) {
@@ -1300,19 +1336,19 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     withFixture(async (fx) => {
       const base = await fx.git('rev-parse', 'HEAD')
       const first = await fx.key('win')
-      declare(fx.root, fx.write, (declared) => declared.files.push('engine/ardiacore/src/ardia/core/ac_later_hooks.h'))
-      fx.write('engine/ardiacore/src/ardia/core/ac_later_hooks.h', 'later\n')
+      declare(fx.root, fx.write, (declared) => declared.files.push('engine/core/src/ardia/core/ac_later_hooks.h'))
+      fx.write('engine/core/src/ardia/core/ac_later_hooks.h', 'later\n')
       const later = await fx.commit('later inputs')
       assert.notEqual(later.win, first)
       assert.equal(await fx.key('win', 'HEAD~1'), first)
-      fx.write('engine/ardiacore/src/ardia/core/ac_later_hooks.h', 'changed\n')
+      fx.write('engine/core/src/ardia/core/ac_later_hooks.h', 'changed\n')
       assert.notEqual((await fx.commit('a file the later inputs list')).win, later.win)
 
       await fx.git('reset', '--hard', '-q', base)
       await fx.git('clean', '-fd', '-q')
       await fx.git('rm', '-q', declarationsPath)
       mkdirSync(join(fx.root, 'apps/browser/windows/Ardia'), { recursive: true })
-      await fx.git('mv', 'scripts/windows/engine/inputs/EngineApi.h', 'apps/browser/windows/Ardia/EngineApi.h')
+      await fx.git('mv', 'engine/windows/inputs/EngineApi.h', 'apps/browser/windows/Ardia/EngineApi.h')
       const old = await fx.commit('no key inputs')
       assert.match(old.win, /^[0-9a-f]{40}$/)
       const shared = await fx.change('engine/patches/chromium-shared.patch', 'changed shared\n')
@@ -1327,7 +1363,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       await fx.git('reset', '--hard', '-q', base)
       await fx.git('clean', '-fd', '-q')
       fx.write('packages/winshared/core.cc', 'shared\n')
-      fx.write('packages/winshared/scripts/windows/engine/key-inputs.json', '{"trees": ["packages/winnested"]}\n')
+      fx.write('packages/winshared/engine/windows/key-inputs.json', '{"trees": ["packages/winnested"]}\n')
       fx.write('packages/winnested/deep.cc', 'nested\n')
       const beforeTree = await fx.commit('undeclared trees')
       assertKeys(beforeTree, await fx.change('packages/winshared/core.cc', 'before\n'), { macos: false, linux: false, win: false })
@@ -1359,11 +1395,11 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
 
       await fx.git('reset', '--hard', '-q', base)
       await fx.git('clean', '-fd', '-q')
-      fx.write(`${win}/ardia_resources_win.txt`, './scripts/windows/engine/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
+      fx.write(`${win}/ardia_resources_win.txt`, './engine/windows/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
       const dotted = await fx.commit('a ./ resource')
-      assert.ok((await fx.pathspecs('win')).includes('scripts/windows/engine'))
-      assertKeys(dotted, await fx.change('scripts/windows/engine/inputs/Ardia.ico', 'new icon\n'), { macos: false, linux: false, win: true })
-      fx.write(`${win}/ardia_resources_win.txt`, 'apps/../scripts/windows/engine/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
+      assert.ok((await fx.pathspecs('win')).includes('engine/windows'))
+      assertKeys(dotted, await fx.change('engine/windows/inputs/Ardia.ico', 'new icon\n'), { macos: false, linux: false, win: true })
+      fx.write(`${win}/ardia_resources_win.txt`, 'apps/../engine/windows/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
       await assert.rejects(() => fx.commit('a resource with ..'))
 
       await fx.git('reset', '--hard', '-q', base)
@@ -1381,21 +1417,21 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       const beforeRes = await fx.keys()
       assertKeys(
         beforeRes,
-        await fx.change(`${win}/ardia_resources_win.txt`, 'scripts/windows/engine/inputs/Ardia.ico chrome/app/other.ico\n'),
+        await fx.change(`${win}/ardia_resources_win.txt`, 'engine/windows/inputs/Ardia.ico chrome/app/other.ico\n'),
         { macos: false, linux: false, win: true },
       )
       await fx.git('rm', '-q', `${win}/ardia_resources_win.txt`)
       await fx.git('commit', '-q', '-m', 'no resource list')
       const missingRes = await fx.run(['--platform', 'win'])
       assert.notEqual(missingRes.status, 0)
-      assert.match(missingRes.stderr, /reads scripts\/windows\/engine\/ardia_resources_win\.txt, which is not there/)
-      fx.write(`${win}/ardia_resources_win.txt`, 'scripts/windows/engine/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
+      assert.match(missingRes.stderr, /reads engine\/windows\/ardia_resources_win\.txt, which is not there/)
+      fx.write(`${win}/ardia_resources_win.txt`, 'engine/windows/inputs/Ardia.ico chrome/app/theme/chromium/win/chromium.ico\n')
       declare(fx.root, fx.write, (declared) => declared.excluded.push(`${win}/ardia_resources_win.txt`))
       await fx.git('add', '-A')
       await fx.git('commit', '-q', '-m', 'exclude the resource list')
       const excludedRes = await fx.run(['--platform', 'win'])
       assert.notEqual(excludedRes.status, 0)
-      assert.match(excludedRes.stderr, /reads scripts\/windows\/engine\/ardia_resources_win\.txt, which the key inputs exclude/)
+      assert.match(excludedRes.stderr, /reads engine\/windows\/ardia_resources_win\.txt, which the key inputs exclude/)
     }),
   )
 
@@ -1420,15 +1456,15 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         await fx.git('reset', '--hard', '-q', base)
       }
       const extraLines = [
-        'layer engine/ardiacore-extra',
-        'layer engine/ardiacore-extra all',
-        'layer engine/ardiacore-extra mac,linux,win',
-        'layer engine/ardiacore-extra win',
+        'layer engine/extra',
+        'layer engine/extra all',
+        'layer engine/extra mac,linux,win',
+        'layer engine/extra win',
       ]
       const extraRevs = []
       for (const line of extraLines) {
-        fx.write('engine/ardiacore-extra/apply.sh', '#!/usr/bin/env bash\n')
-        fx.write('engine/ardiacore-extra/src/ardia/extra/host.cc', 'extra host\n')
+        fx.write('engine/extra/apply.sh', '#!/usr/bin/env bash\n')
+        fx.write('engine/extra/src/ardia/extra/host.cc', 'extra host\n')
         fx.write('engine/patches/series', `${series}${line}\n`)
         extraRevs.push(await fx.commitOnly(line))
         await fx.git('reset', '--hard', '-q', base)
@@ -1449,7 +1485,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       })
       extraLines.forEach((line, i) => {
         const off = badRevs.length + i * 3
-        assert.match(out[off], /engine\/ardiacore-extra` is a layer for win, and the Windows build runs no series layer yet but engine\/chromium, engine\/ardiacore-desktop/, line)
+        assert.match(out[off], /engine\/extra` is a layer for win, and the Windows build runs no series layer yet but engine\/chromium, engine\/desktop/, line)
         assert.match(out[off + 1], /^[0-9a-f]{40}$/, `${line} macos`)
         assert.match(out[off + 2], /^[0-9a-f]{40}$/, `${line} linux`)
       })
@@ -1460,11 +1496,11 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       assert.equal(invalidCli.status, 1)
       assert.match(invalidCli.stderr, /^engine-key: .*trees must be a list of relative paths/)
       assert.equal(extraCli.status, 1)
-      assert.match(extraCli.stderr, /^engine-key: .*engine\/ardiacore-extra` is a layer for win/)
+      assert.match(extraCli.stderr, /^engine-key: .*engine\/extra` is a layer for win/)
 
       if (process.platform !== 'win32') {
-        rmSync(join(fx.root, 'scripts/windows/engine/inputs/Ardia.ico'))
-        symlinkSync('EngineApi.h', join(fx.root, 'scripts/windows/engine/inputs/Ardia.ico'))
+        rmSync(join(fx.root, 'engine/windows/inputs/Ardia.ico'))
+        symlinkSync('EngineApi.h', join(fx.root, 'engine/windows/inputs/Ardia.ico'))
         const symIcon = await fx.commitOnly('a symlinked icon')
         await fx.git('reset', '--hard', '-q', base)
         const listed = join(fx.root, win, 'series-win')
@@ -1480,12 +1516,12 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
           fx.run(['--platform', 'win', symSeries]),
           fx.run(['--platform', 'win', symIcon]),
         ])
-        assert.match(iconRes[0], /scripts\/windows\/engine\/inputs\/Ardia\.ico are symlinks/)
-        assert.match(iconRes[1], /scripts\/windows\/engine\/series-win is a symlink/)
+        assert.match(iconRes[0], /engine\/windows\/inputs\/Ardia\.ico are symlinks/)
+        assert.match(iconRes[1], /engine\/windows\/series-win is a symlink/)
         assert.equal(iconCli.status, 1)
-        assert.match(iconCli.stderr, /^engine-key: .*scripts\/windows\/engine\/inputs\/Ardia\.ico are symlinks/)
+        assert.match(iconCli.stderr, /^engine-key: .*engine\/windows\/inputs\/Ardia\.ico are symlinks/)
         assert.equal(seriesRes.status, 1)
-        assert.match(seriesRes.stderr, /^engine-key: .*scripts\/windows\/engine\/series-win is a symlink/)
+        assert.match(seriesRes.stderr, /^engine-key: .*engine\/windows\/series-win is a symlink/)
       }
     }),
   )
@@ -1620,27 +1656,27 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     'desktop layer linux,win and win-only layer behavior',
     withFixture(async (fx) => {
       const before = await fx.keys()
-      assertKeys(before, await fx.change('engine/ardiacore-desktop/src/ardia/desktop/host.cc', 'desktop host\n'), { macos: false, linux: true, win: true })
+      assertKeys(before, await fx.change('engine/desktop/src/ardia/desktop/host.cc', 'desktop host\n'), { macos: false, linux: true, win: true })
       const added = await fx.keys()
-      fx.write('engine/patches/series', series.replace('layer engine/ardiacore-desktop linux\n', 'layer engine/ardiacore-desktop linux,win\n'))
+      fx.write('engine/patches/series', series.replace('layer engine/desktop linux\n', 'layer engine/desktop linux,win\n'))
       await fx.git('add', '-A')
       await fx.git('commit', '-q', '-m', 'the desktop layer for linux,win')
       assert.deepEqual(await fx.keys(), added)
-      assert.ok((await fx.pathspecs('macos')).includes(':(exclude)engine/ardiacore-desktop'))
-      assert.ok(!(await fx.pathspecs('linux')).some((spec) => spec.includes('ardiacore-desktop')))
-      assert.ok((await fx.pathspecs('win')).includes('engine/ardiacore-desktop/src'))
-      appendFileSync(join(fx.root, 'engine/ardiacore-desktop/src/ardia/desktop/host.cc'), 'uncommitted\n')
+      assert.ok((await fx.pathspecs('macos')).includes(':(exclude)engine/desktop'))
+      assert.ok(!(await fx.pathspecs('linux')).some((spec) => /engine\/desktop(?:\/|$)/.test(spec)))
+      assert.ok((await fx.pathspecs('win')).includes('engine/desktop/src'))
+      appendFileSync(join(fx.root, 'engine/desktop/src/ardia/desktop/host.cc'), 'uncommitted\n')
       assert.equal(await fx.dirty('macos'), '')
       assert.notEqual(await fx.dirty('linux'), '')
       assert.notEqual(await fx.dirty('win'), '')
       await fx.git('checkout', '--', '.')
 
       const snap = { macos: await fx.key('macos'), linux: await fx.key('linux') }
-      fx.write('engine/ardiacore-win/apply.sh', '#!/usr/bin/env bash\n')
-      fx.write('engine/ardiacore-win/src/ardia/win/host.cc', 'windows host\n')
-      fx.write('engine/patches/series', `${series}layer engine/ardiacore-win win\n`)
+      fx.write('engine/win-only/apply.sh', '#!/usr/bin/env bash\n')
+      fx.write('engine/win-only/src/ardia/win/host.cc', 'windows host\n')
+      fx.write('engine/patches/series', `${series}layer engine/win-only win\n`)
       const r1 = await fx.commitOnly('a windows layer')
-      fx.write('engine/ardiacore-win/src/ardia/win/host.cc', 'windows host, changed\n')
+      fx.write('engine/win-only/src/ardia/win/host.cc', 'windows host, changed\n')
       const r2 = await fx.commitOnly('edit the windows layer')
       const [m1, l1, m2, l2] = await fx.batch([
         ['macos', r1],
@@ -1747,6 +1783,7 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
         ['a source-root path', '"//chrome/browser/ardia/${prefix}_mac.mm"'],
       ]
       const targetedCases = [
+        ['a Cargo manifest directory', '"CARGO_MANIFEST_DIR=$checkout/crates/sync-vectors"', { macos: false, linux: true, win: true }],
         ['a suffix finished after the interpolation', '"${stem}c"', { macos: true, linux: true, win: true }],
         ['a hex escape', '"ac_desktop.c$0x63"', { macos: true, linux: true, win: true }],
         ['an interpolated directory and a unit name', '"$target_gen_dir/ac_generated.cc"', { macos: true, linux: true, win: true }],

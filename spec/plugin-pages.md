@@ -26,7 +26,7 @@ The route key is `<plugin-id>/<page-name>`. Each component uses 1–64 lowercase
 
 A command can open the view with `await open("ardia://plugin/reading/progress")` from `ardia/tabs`. Declare `tabs` in the manifest when using that module.
 
-For a temporary page, use [registerSlot](plugins-v3.md) with the same fields and call `unregister` with the returned handle when finished. Tabs with the same address share the registered view. Use separate keys for independent views. A route carries no parameters or extra capabilities.
+For a temporary page, use [registerSlot](plugins.md) with the same fields and call `unregister` with the returned handle when finished. Tabs with the same address share the registered view. Use separate keys for independent views. A route carries no parameters or extra capabilities.
 
 Closing a tab leaves its registration intact. Disabling the plugin, removing the view or muting the slot leaves existing tabs at their original address with a native unavailable message. Restoring the view makes those tabs usable again. The usual private-window rules for chrome slots apply.
 

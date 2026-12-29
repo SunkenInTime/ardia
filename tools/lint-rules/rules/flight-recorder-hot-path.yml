@@ -3,10 +3,10 @@ language: rust
 severity: error
 message: "Keep flight recording and snapshots numeric, allocation-free and nonblocking."
 files:
-  - crates/ardia-flight-recorder/src/**/*.rs
+  - crates/flight-recorder/src/**/*.rs
 ignores:
-  - crates/ardia-flight-recorder/src/tests.rs
-  - crates/ardia-flight-recorder/src/proofs.rs
+  - crates/flight-recorder/src/tests.rs
+  - crates/flight-recorder/src/proofs.rs
 rule:
   any:
     - all:

@@ -316,4 +316,10 @@ const dock = await Promise.all(
   .dia .address i {
     width: 58%;
   }
+  @media (prefers-reduced-motion: reduce) {
+    .window,
+    .page > * {
+      transition: none;
+    }
+  }
 </style>

@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { parseArgs } from "node:util";
-import { frameKey, freezeFrames, imageUuids, nativeFrames } from "../symbols/frames.mjs";
-import { demangle } from "../symbols/symbol-map.mjs";
+import { frameKey, freezeFrames, imageUuids, nativeFrames } from "../dev/symbols/frames.mjs";
+import { demangle } from "../dev/symbols/symbol-map.mjs";
 
 const usage = `node scripts/perf/telemetry-hotspots.mjs [<telemetry.jsonl>...] [--version VERSION] [--since HOURS]
     [--sample FILE]... [--dsym PATH]... [--top N] [--json]

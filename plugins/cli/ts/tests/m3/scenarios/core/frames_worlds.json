@@ -1,0 +1,13 @@
+{
+ "live_only": "under the parallel replay the next step's navigation events (to login.html) can be released while step 3's `get url` runs, which reads the daemon's tracked URL without a CDP request, so nothing at the tap catches it; alone it replays, and it has a TypeScript recording kept for when replay gates events on step marks",
+ "steps": [
+  {"argv": ["open", "{fixture}/framejobs.html", "--no-changes"], "session": "frames"},
+  {"argv": ["get", "title"], "session": "frames"},
+  {"argv": ["wait", "--text", "Careers"], "session": "frames"},
+  {"argv": ["get", "url"], "session": "frames"},
+  {"argv": ["open", "{fixture}/login.html", "--no-changes"], "session": "frames"},
+  {"argv": ["wait", "--text", "Log in"], "session": "frames"},
+  {"argv": ["get", "title"], "session": "frames"},
+  {"argv": ["session", "info"], "session": "frames"}
+ ]
+}

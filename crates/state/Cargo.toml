@@ -1,0 +1,58 @@
+[package]
+name = "state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+arc-swap = "1.8"
+fs.workspace = true
+platform.workspace = true
+profile.workspace = true
+theme.workspace = true
+sync-merge.workspace = true
+browsing.workspace = true
+omnibox.workspace = true
+import-core.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+thiserror.workspace = true
+url.workspace = true
+percent-encoding = "2"
+unicode-segmentation = "1"
+parking_lot.workspace = true
+hashbrown = { version = "0.17", default-features = false }
+foldhash = "0.2"
+indexmap = { version = "2", features = ["serde"] }
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
+[features]
+test-hooks = ["sync-merge/test-hooks"]
+
+[dev-dependencies]
+platform = { workspace = true, features = ["test-hooks"] }
+mobile-store.workspace = true
+update-core = { workspace = true, features = ["rustcrypto"] }
+shell-migration.workspace = true
+sync-core = { workspace = true, features = ["rustcrypto"] }
+memchr = "2"
+proptest = "1"
+rayon = "1.12"
+stateright = "0.31"
+tempfile = "3"
+
+[lints]
+workspace = true

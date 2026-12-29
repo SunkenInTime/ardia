@@ -1,9 +1,8 @@
 {
   "scripts/ci/select-root-tests.test.mjs": ["a pull request that changes a file any root test names runs that test"],
-  "scripts/ci/workflow-paths.test.mjs": ["every path filter naming a script that sources the cargo helper also watches the helper"],
   "scripts/lib/cargo-path.test.mjs": ["scripts find cargo and rustup through their shared helper, never in one home folder alone"],
   "scripts/lib/control-start.test.mjs": ["no script asks a starting Ardia for hello only once"],
   "scripts/lib/entry-guards.test.mjs": ["no script compares argv[1] with its own module without resolving symlinks, or resolves argv[1] before checking it exists"],
   "scripts/lib/packages.test.mjs": ["no root check or script it imports loads an npm package except through requirePackage"],
-  "scripts/lint-pipefail-readers.test.mjs": ["no shell script or workflow in the repository stops reading early under pipefail or hides a failure behind &&"]
+  "tools/checks/lint-pipefail-readers.test.mjs": ["no shell script or workflow in the repository stops reading early under pipefail or hides a failure behind &&"]
 }

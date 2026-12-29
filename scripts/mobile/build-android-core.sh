@@ -1,14 +1,14 @@
 #!/bin/bash
-# Builds the Android Rust core into packages/mobile-core/android/core: libardia_mobile.so per ABI and the Kotlin bindings.
+# Builds the Android Rust core into mobile/core/android/core: libardia_mobile.so per ABI and the Kotlin bindings.
 # Usage: scripts/mobile/build-android-core.sh [--force] [--check|--print-hash] [--abi <abi>[,<abi>]]... [--profile <name>] [--host|--host-only] [--ndk <dir>]
-# ABIs: arm64-v8a, x86_64, armeabi-v7a, x86 (default: the abis line of packages/mobile-core/android/core.properties).
+# ABIs: arm64-v8a, x86_64, armeabi-v7a, x86 (default: the abis line of mobile/core/android/core.properties).
 # --host also builds this machine's library into core/host for JVM unit tests; --host-only builds just that.
 # --check builds nothing and fails when an output is missing or older than the Rust inputs; --print-hash prints their hash.
-# Honors CARGO_TARGET_DIR, ARDIA_MOBILE_PROFILE, ANDROID_NDK_HOME, ANDROID_HOME and TMPDIR. One build at a time per checkout, under a kernel lock on packages/mobile-core/android/.core.lockf.
+# Honors CARGO_TARGET_DIR, ARDIA_MOBILE_PROFILE, ANDROID_NDK_HOME, ANDROID_HOME and TMPDIR. One build at a time per checkout, under a kernel lock on mobile/core/android/.core.lockf.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
-module="$root/packages/mobile-core/android"
+module="$root/mobile/core/android"
 out="$module/core"
 properties="$module/core.properties"
 force=0
@@ -183,20 +183,20 @@ acquire_lock() {
 source_hash() {
   cd "$root"
   local crates rustc_version
-  crates="$(cargo tree --locked -p ardia-mobile -p ardia-uniffi-bindgen --target all -e normal,build --prefix none \
+  crates="$(cargo tree --locked -p mobile -p uniffi-bindgen --target all -e normal,build --prefix none \
     --format '{p}' | FROM="($root/" LC_ALL=C awk '
       { at = index($0, ENVIRON["FROM"]) }
       at { path = substr($0, at + length(ENVIRON["FROM"])); sub(/\).*/, "", path); print path }
     ' | LC_ALL=C sort -u)"
   if [[ -z "$crates" ]]; then
-    echo "error: cargo tree listed no local crates for ardia-mobile" >&2
+    echo "error: cargo tree listed no local crates for mobile" >&2
     return 1
   fi
   rustc_version=$(ardia_rustc_version) || return 1
   {
     printf '%s\n' "$rustc_version" "$crates"
     shasum -a 256 Cargo.toml Cargo.lock rust-toolchain.toml scripts/mobile/build-android-core.sh scripts/lib/cargo-path.sh \
-      packages/mobile-core/android/uniffi.toml packages/mobile-core/android/core.properties
+      mobile/core/android/uniffi.toml mobile/core/android/core.properties
     printf '%s\n' "$crates" | while read -r crate; do
       find "$crate" -type f -not -path '*/target/*' -not -name '.DS_Store'
     done | LC_ALL=C sort | while read -r file; do
@@ -318,7 +318,7 @@ for abi in ${todo[@]+"${todo[@]}"}; do
     "AR_${lower}=$toolchain/bin/llvm-ar" \
     "RANLIB_${lower}=$toolchain/bin/llvm-ranlib" \
     "CFLAGS_${lower}=-ffile-prefix-map=$ndk=/ndk -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$target_dir=/target -ffile-prefix-map=$root=/ardia" \
-    cargo rustc --locked --profile "$profile" --target "$triple" -p ardia-mobile --lib --crate-type cdylib -- \
+    cargo rustc --locked --profile "$profile" --target "$triple" -p mobile --lib --crate-type cdylib -- \
       -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-soname,libardia_mobile.so 9<&-
   built="$target_dir/$triple/$profile_dir/libardia_mobile.so"
   mkdir -p "$out/jniLibs/$abi"
@@ -330,7 +330,7 @@ for abi in ${todo[@]+"${todo[@]}"}; do
 done
 
 if [[ $build_host -eq 1 ]]; then
-  host_artifact="$(exec 9<&-; cargo rustc --locked -p ardia-mobile --lib --crate-type cdylib --message-format=json-render-diagnostics |
+  host_artifact="$(exec 9<&-; cargo rustc --locked -p mobile --lib --crate-type cdylib --message-format=json-render-diagnostics |
     python3 -I -c '
 import json, os, sys
 paths = [path for event in map(json.loads, sys.stdin)
@@ -360,7 +360,7 @@ if [[ $build_kotlin -eq 1 ]]; then
     echo "error: the Kotlin bindings need a built library; pass --abi or --host" >&2
     exit 1
   fi
-  cargo run --locked -p ardia-uniffi-bindgen --bin uniffi-bindgen -- generate --language kotlin --no-format \
+  cargo run --locked -p uniffi-bindgen --bin uniffi-bindgen -- generate --language kotlin --no-format \
     --config "$module/uniffi.toml" --out-dir "$work/kotlin" "$source_lib" 9<&-
   [[ -f "$work/kotlin/com/ardia/mobile/ardia_mobile.kt" ]] || { echo "error: uniffi-bindgen wrote no Kotlin" >&2; exit 1; }
   rm -rf "$out/kotlin"
