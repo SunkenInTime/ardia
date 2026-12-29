@@ -16,7 +16,7 @@ out=$2
 shift 2
 mtimes() { python3 -I -c 'import os, sys; print(" ".join(str(os.stat(p).st_mtime_ns) for p in sys.argv[1:]))' "$@"; }
 before=$(mtimes "$@")
-find "$GPUI_TREE/crates/ardia-app/swift" -name '*.swift' -exec touch -t 202001010000 {} +
+find "$GPUI_TREE/crates/app/swift" -name '*.swift' -exec touch -t 202001010000 {} +
 if [[ $(mtimes "$@") != "$before" ]]; then
   echo "error: input file '$1' was modified during the build" >&2
   exit 1
@@ -27,7 +27,7 @@ echo compiled > "$out"
 test("Swift shims compiled in the background survive the source timestamp restore and are still reused by the build", { skip: process.platform === "win32" }, (t) => {
   const tree = realpathSync(mkdtempSync(join(tmpdir(), "swift-shims-")));
   t.after(() => rmSync(tree, { recursive: true, force: true }));
-  const swift = join(tree, "crates/ardia-app/swift");
+  const swift = join(tree, "crates/app/swift");
   for (const module of ["translate", "popovers"]) {
     mkdirSync(join(swift, module), { recursive: true });
     writeFileSync(join(swift, module, "A.swift"), `${module} source`);

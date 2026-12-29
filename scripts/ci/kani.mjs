@@ -17,8 +17,8 @@ import { declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesse
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
 export const REGISTRY = "scripts/ci/kani-suites.json";
-export const PR_BLOCKING_SUITES = new Set(["desktop-transitions", "state"]);
-const EVERY_SUITE = [REGISTRY, "scripts/ci/kani.mjs", "scripts/ci/kani-harnesses.mjs", ".github/workflows/kani.yml"];
+export const PR_BLOCKING_SUITES = new Set(["desktop-transitions", "desktop-transitions-glass", "state"]);
+const EVERY_SUITE = [REGISTRY, "scripts/ci/kani.mjs", "scripts/ci/kani-harnesses.mjs", ".github/workflows/verify-formal.yml"];
 const SLOW_PROOF_SECONDS = 180;
 const STANDALONE_FLAGS = "--edition=2024 -Copt-level=1";
 
@@ -45,7 +45,7 @@ export function workspacePackages(root, workspace) {
     if (!name) continue;
     const beforeDev = text.split(/^\[(?:target\.[^\n]*\.)?dev-dependencies\b[^\n]*\]/m);
     const shipped = [beforeDev[0], ...beforeDev.slice(1).map((part) => part.slice(Math.max(0, part.search(/^\[/m))))].join("\n");
-    const dependencies = [...shipped.matchAll(/^((?:ardia|gpui)[\w-]*)(?:\.workspace)?\s*=/gm)].map((match) => match[1]);
+    const dependencies = [...shipped.matchAll(/^([\w-]+)(?:\.workspace)?\s*=/gm)].map((match) => match[1]);
     packages.set(name, { name, directory: posix.dirname(manifest), dependencies });
   }
   return packages;
@@ -53,8 +53,7 @@ export function workspacePackages(root, workspace) {
 
 function suitePackages(suite, root) {
   const local = workspacePackages(root, suite.workspace ?? ".");
-  const shared = workspacePackages(root, "packages/core-rs");
-  return new Map([...shared, ...local]);
+  return local;
 }
 
 function closure(names, packages) {
@@ -70,7 +69,7 @@ function closure(names, packages) {
   return [...seen].map((name) => packages.get(name));
 }
 
-const samePackages = (a, b) => (a.workspace ?? ".") === (b.workspace ?? ".") && a.packages?.join() === b.packages?.join();
+const sameTarget = (a, b) => (a.workspace ?? ".") === (b.workspace ?? ".") && a.packages?.join() === b.packages?.join() && a.manifest === b.manifest && a.file === b.file;
 
 function dividePart(suite, harnesses, root) {
   if (suite.proofs) {
@@ -78,7 +77,7 @@ function dividePart(suite, harnesses, root) {
     if (missing.length) throw new Error(`suite ${suite.name} names proofs that don't exist: ${missing.join(", ")}`);
     return { harnesses: harnesses.filter((harness) => suite.proofs.includes(harness.name)), divided: true };
   }
-  const named = readRegistry(root).suites.filter((other) => other.proofs && samePackages(other, suite)).flatMap((other) => other.proofs);
+  const named = readRegistry(root).suites.filter((other) => other.proofs && sameTarget(other, suite)).flatMap((other) => other.proofs);
   return { harnesses: harnesses.filter((harness) => !named.includes(harness.name)), divided: named.length > 0 };
 }
 
@@ -87,7 +86,7 @@ export function suiteHarnesses(suite, root = REPO) {
   if (!suite.packages) {
     const entry = suite.file ?? suite.root;
     const { harnesses, files } = reachableHarnesses(root, entry, cfg);
-    return { harnesses, inputs: [...files, ...(suite.manifest ? [suite.manifest] : [])], directories: [] };
+    return { ...dividePart(suite, harnesses, root), inputs: [...files, ...(suite.manifest ? [suite.manifest] : [])], directories: [] };
   }
   const packages = suitePackages(suite, root);
   const harnesses = suite.packages.flatMap((name) => {
@@ -96,8 +95,7 @@ export function suiteHarnesses(suite, root = REPO) {
     return reachableHarnesses(root, `${found.directory}/src/lib.rs`, cfg).harnesses;
   });
   const directories = closure(suite.packages, packages).map((found) => `${found.directory}/`);
-  const workspaces = [".", "packages/core-rs"].filter((workspace) => workspace === (suite.workspace ?? ".") || directories.some((directory) => directory.startsWith(`${workspace}/`)));
-  const inputs = workspaces.flatMap((workspace) => ["Cargo.toml", "Cargo.lock"].map((file) => posix.join(workspace, file)));
+  const inputs = ["Cargo.toml", "Cargo.lock"];
   return { ...dividePart(suite, harnesses, root), inputs, directories };
 }
 
@@ -114,7 +112,7 @@ export function checkCoverage(root = REPO, files = trackedFiles(root)) {
   for (const { file, fn, at } of declared) {
     if (!covered.has(`${file}@${at}`)) {
       problems.push(
-        `${file}: proof ${fn} is in no suite, so nothing ever runs it. Add its crate or file to ${REGISTRY}, or include the module from crates/ardia-app/proofs/lib.rs`,
+        `${file}: proof ${fn} is in no suite, so nothing ever runs it. Add its crate or file to ${REGISTRY}, or include the module from crates/app/proofs/lib.rs`,
       );
     }
   }

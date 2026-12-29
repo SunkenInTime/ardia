@@ -2,7 +2,8 @@ use super::{Globals, WaylandClientStatePtr};
 use anyhow::{Context as _, Result, bail, ensure};
 use collections::{HashMap, HashSet};
 use gpui::{
-    DmaBufPlane, ExternalSurface, ExternalSurfaceHandle, Pixels, PlatformExternalSurface, Size,
+    DmaBufPlane, ExternalSurface, ExternalSurfaceBackoff, ExternalSurfaceHandle,
+    ForegroundExecutor, Pixels, PlatformExternalSurface, Size, UnsupportedExternalSurface,
 };
 use gpui_util::ResultExt as _;
 use std::{
@@ -80,7 +81,7 @@ fn has_one_plane(modifier: u64) -> bool {
 
 unsafe fn open_plane(surface: &ExternalSurface) -> Result<(File, DmaBufPlane)> {
     let ExternalSurfaceHandle::DmaBuf(plane) = surface.handle else {
-        bail!("Wayland shows a DMA-BUF, not {:?}", surface.handle);
+        bail!(UnsupportedExternalSurface("Wayland requires a DMA-BUF"));
     };
     ensure!(
         plane.fd >= 0
@@ -115,6 +116,7 @@ struct Imports {
     formats: HashSet<(u32, u64)>,
     formats_known: bool,
     waiting: Option<(File, DmaBufPlane, ExternalSurface)>,
+    backoff: ExternalSurfaceBackoff,
     issued: u64,
     settled: u64,
 }
@@ -128,14 +130,25 @@ pub(super) struct DmabufHost {
     viewport: WpViewport,
     dmabuf: ZwpLinuxDmabufV1,
     imports: RefCell<Imports>,
+    executor: ForegroundExecutor,
 }
 
 impl DmabufHost {
     pub(super) fn new(globals: &Globals) -> Result<Rc<Self>> {
-        let (Some(dmabuf), Some(viewporter)) = (&globals.dmabuf, &globals.viewporter) else {
-            bail!("this compositor can't show a DMA-BUF at a page's size");
+        let (Some(dmabuf), Some(viewporter), Some(_)) =
+            (&globals.dmabuf, &globals.viewporter, &globals.subcompositor)
+        else {
+            bail!(UnsupportedExternalSurface(
+                "this compositor can't show a DMA-BUF at a page's size"
+            ));
         };
-        Self::start(&globals.compositor, viewporter, dmabuf, &globals.qh)
+        Self::start(
+            &globals.compositor,
+            viewporter,
+            dmabuf,
+            &globals.qh,
+            globals.executor.clone(),
+        )
     }
 
     fn start(
@@ -143,6 +156,7 @@ impl DmabufHost {
         viewporter: &WpViewporter,
         global: &DmabufGlobal,
         qh: &QueueHandle<WaylandClientStatePtr>,
+        executor: ForegroundExecutor,
     ) -> Result<Rc<Self>> {
         let backend = compositor.backend().upgrade();
         let connection = Connection::from_backend(backend.context("the connection closed")?);
@@ -161,6 +175,7 @@ impl DmabufHost {
             view,
             dmabuf,
             imports: RefCell::default(),
+            executor,
         });
         HOSTS.with_borrow_mut(|hosts| hosts.insert(id.0, Rc::downgrade(&host)));
         Ok(host)
@@ -174,16 +189,16 @@ impl DmabufHost {
         let mut imports = self.imports.borrow_mut();
         imports.formats_known = true;
         if let Some((file, plane, surface)) = imports.waiting.take() {
-            self.import(&mut imports, &file, &plane, &surface).log_err();
+            self.import(&mut imports, file, plane, surface).log_err();
         }
     }
 
     fn import(
         &self,
         imports: &mut Imports,
-        file: &File,
-        plane: &DmaBufPlane,
-        surface: &ExternalSurface,
+        file: File,
+        plane: DmaBufPlane,
+        surface: ExternalSurface,
     ) -> Result<()> {
         ensure!(
             imports.formats.contains(&(plane.fourcc, plane.modifier)),
@@ -200,8 +215,33 @@ impl DmabufHost {
         params.add(file.as_fd(), 0, plane.offset, plane.stride, high, low);
         let (width, height) = (surface.size.width.0, surface.size.height.0);
         params.create(width, height, plane.fourcc, Flags::empty());
+        imports.waiting = Some((file, plane, surface));
         self.connection.flush().log_err();
         Ok(())
+    }
+
+    fn failed(self: &Rc<Self>, serial: u64) {
+        let mut imports = self.imports.borrow_mut();
+        if serial != imports.issued || serial <= imports.settled {
+            return;
+        }
+        let delay = imports.backoff.next_delay();
+        log::debug!("Retrying a rejected DMA-BUF import in {delay:?}");
+        let clock = gpui::BackgroundExecutor::new(self.executor.dispatcher().clone());
+        let host = Rc::downgrade(self);
+        self.executor
+            .spawn(async move {
+                clock.timer(delay).await;
+                let Some(host) = host.upgrade() else { return };
+                let mut imports = host.imports.borrow_mut();
+                if serial == imports.issued
+                    && serial > imports.settled
+                    && let Some((file, plane, surface)) = imports.waiting.take()
+                {
+                    host.import(&mut imports, file, plane, surface).log_err();
+                }
+            })
+            .detach();
     }
 
     fn imported(&self, import: &Import, buffer: &WlBuffer) {
@@ -211,6 +251,9 @@ impl DmabufHost {
             return;
         }
         imports.settled = import.serial;
+        if import.serial == imports.issued {
+            imports.waiting = None;
+        }
         let [width, height] = [import.logical.width, import.logical.height]
             .map(|side| (side.as_f32().round() as i32).max(1));
         self.viewport.set_destination(width, height);
@@ -230,9 +273,11 @@ unsafe impl PlatformExternalSurface for DmabufHost {
         let (file, plane) = unsafe { open_plane(surface) }?;
         let mut imports = self.imports.borrow_mut();
         if imports.formats_known {
-            return self.import(&mut imports, &file, &plane, surface);
+            self.import(&mut imports, file, plane, *surface)?;
+        } else {
+            imports.waiting = Some((file, plane, *surface));
         }
-        imports.waiting = Some((file, plane, *surface));
+        imports.backoff = ExternalSurfaceBackoff::default();
         Ok(())
     }
 
@@ -314,7 +359,12 @@ impl Dispatch<ZwpLinuxBufferParamsV1, Import> for WaylandClientStatePtr {
                     None => buffer.destroy(),
                 }
             }
-            _ => log::error!("the compositor couldn't import a page's DMA-BUF"),
+            zwp_linux_buffer_params_v1::Event::Failed => {
+                if let Some(host) = DmabufHost::of(import.host) {
+                    host.failed(import.serial);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -371,6 +421,12 @@ mod tests {
 
     impl Compositor {
         fn new() -> Self {
+            Self::with_executor(ForegroundExecutor::new(std::sync::Arc::new(
+                gpui::TestDispatcher::new(0),
+            )))
+        }
+
+        fn with_executor(executor: ForegroundExecutor) -> Self {
             let (client, server) = UnixStream::pair().unwrap();
             server.set_nonblocking(true).unwrap();
             let connection = Connection::from_socket(client).unwrap();
@@ -383,7 +439,7 @@ mod tests {
             let compositor: WlCompositor = registry.bind(1, 4, &qh, ());
             let viewporter: WpViewporter = registry.bind(2, 1, &qh, ());
             let global = DmabufGlobal { registry, name: 3 };
-            let host = DmabufHost::start(&compositor, &viewporter, &global, &qh).unwrap();
+            let host = DmabufHost::start(&compositor, &viewporter, &global, &qh, executor).unwrap();
             let memory = tempfile::tempfile().unwrap();
             memory.set_len(800 * 4 * 600).unwrap();
             let mut compositor = Self {
@@ -562,6 +618,79 @@ mod tests {
             let late = compositor.create_buffer(1);
             assert!(compositor.destroyed(late));
             assert_eq!(compositor.present(2, 1).unwrap(), !close);
+        }
+    }
+
+    #[test]
+    fn an_idle_frame_survives_transient_import_failure() {
+        let cx = gpui::TestAppContext::single();
+        let mut compositor = Compositor::with_executor(cx.foreground_executor().clone());
+        compositor.list_formats();
+        assert!(compositor.present(1, 1).unwrap());
+        compositor.memory = tempfile::tempfile().unwrap();
+        for (index, delay) in [16, 32, 64].into_iter().enumerate() {
+            compositor.requests();
+            compositor.send(compositor.params[index], 1, &[]);
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(delay - 1));
+            cx.run_until_parked();
+            compositor.requests();
+            assert_eq!(compositor.params.len(), index + 1);
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1));
+            cx.run_until_parked();
+            compositor.requests();
+            assert_eq!(compositor.params.len(), index + 2);
+        }
+        let buffer = compositor.create_buffer(3);
+        assert_eq!(compositor.attached(), [buffer]);
+        assert!(compositor.host.imports.borrow().waiting.is_none());
+    }
+
+    #[test]
+    fn an_obsolete_import_never_retries_or_replaces_a_newer_buffer() {
+        for fail_first in [false, true] {
+            #[derive(Clone, Copy, PartialEq)]
+            enum Action {
+                NewFrame,
+                Replace,
+                Close,
+            }
+            for action in [Action::NewFrame, Action::Replace, Action::Close] {
+                let cx = gpui::TestAppContext::single();
+                let mut compositor = Compositor::with_executor(cx.foreground_executor().clone());
+                compositor.list_formats();
+                assert!(compositor.present(1, 1).unwrap());
+                compositor.requests();
+                if fail_first {
+                    compositor.send(compositor.params[0], 1, &[]);
+                    cx.run_until_parked();
+                }
+                match action {
+                    Action::NewFrame => assert!(compositor.present(1, 2).unwrap()),
+                    Action::Replace => compositor.slot.advance(2),
+                    Action::Close => compositor.slot.close(),
+                }
+                if !fail_first {
+                    compositor.send(compositor.params[0], 1, &[]);
+                }
+                cx.run_until_parked();
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(2));
+                cx.run_until_parked();
+                compositor.requests();
+                assert_eq!(
+                    compositor.params.len(),
+                    1 + usize::from(action == Action::NewFrame)
+                );
+                if action == Action::NewFrame {
+                    let buffer = compositor.create_buffer(1);
+                    assert_eq!(compositor.attached(), [buffer]);
+                } else {
+                    assert!(compositor.host.imports.borrow().waiting.is_none());
+                }
+            }
         }
     }
 

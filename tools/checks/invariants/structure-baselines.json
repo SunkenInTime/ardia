@@ -1,0 +1,1055 @@
+{
+  "crates/app/src/bookmark_engine.rs": {
+    "productionLines": 3713,
+    "structBools": {
+      "EngineState": 6
+    }
+  },
+  "crates/app/src/bookmark_merge.rs": {
+    "productionLines": 916
+  },
+  "crates/app/src/busy_tabs.rs": {
+    "productionLines": 1197
+  },
+  "crates/app/src/config_settings.rs": {
+    "productionLines": 773
+  },
+  "crates/app/src/content_blocker/mod.rs": {
+    "productionLines": 1835
+  },
+  "crates/app/src/control_apply.rs": {
+    "productionLines": 2440
+  },
+  "crates/app/src/control_decide.rs": {
+    "productionLines": 1484
+  },
+  "crates/app/src/control_events.rs": {
+    "productionLines": 1920
+  },
+  "crates/app/src/control_methods.rs": {
+    "productionLines": 741
+  },
+  "crates/app/src/control_ops/cascade.rs": {
+    "productionLines": 702,
+    "structBools": {
+      "Candidate": 6
+    }
+  },
+  "crates/app/src/control_ops/challenge.rs": {
+    "productionLines": 1258
+  },
+  "crates/app/src/control_ops/devtools.rs": {
+    "productionLines": 766
+  },
+  "crates/app/src/control_ops/live.rs": {
+    "productionLines": 638
+  },
+  "crates/app/src/control_ops/logpoints.rs": {
+    "productionLines": 648
+  },
+  "crates/app/src/control_ops/settings.rs": {
+    "productionLines": 809
+  },
+  "crates/app/src/control_ops/tab_engine.rs": {
+    "productionLines": 1507
+  },
+  "crates/app/src/control_ops/trace.rs": {
+    "productionLines": 1178
+  },
+  "crates/app/src/control_ops/windows.rs": {
+    "productionLines": 802
+  },
+  "crates/app/src/control_protocol.rs": {
+    "productionLines": 670
+  },
+  "crates/app/src/control_tabs.rs": {
+    "productionLines": 973
+  },
+  "crates/app/src/coordinator.rs": {
+    "structBools": {
+      "CoordinatorConfig": 11,
+      "QuitAttempt": 5
+    }
+  },
+  "crates/app/src/coordinator/bridge.rs": {
+    "structBools": {
+      "TabRuntime": 5
+    }
+  },
+  "crates/app/src/coordinator/ui_host.rs": {
+    "productionLines": 1552
+  },
+  "crates/app/src/events_pump.rs": {
+    "productionLines": 3445
+  },
+  "crates/app/src/extensions.rs": {
+    "productionLines": 2154
+  },
+  "crates/app/src/favicons.rs": {
+    "productionLines": 744
+  },
+  "crates/app/src/file_arms/mod.rs": {
+    "productionLines": 1383,
+    "structBools": {
+      "Arm": 7,
+      "PanelAsk": 5
+    }
+  },
+  "crates/app/src/full_screen_menu_bar/visibility.rs": {
+    "structBools": {
+      "MenuBarSample": 4
+    }
+  },
+  "crates/app/src/hidden_windows.rs": {
+    "productionLines": 725
+  },
+  "crates/app/src/idle_profiles.rs": {
+    "productionLines": 861
+  },
+  "crates/app/src/import_apply.rs": {
+    "productionLines": 648
+  },
+  "crates/app/src/import_readers/dia_tabs.rs": {
+    "structBools": {
+      "FakeDia": 4
+    }
+  },
+  "crates/app/src/import_run/mod.rs": {
+    "structBools": {
+      "DiaOutcome": 5
+    }
+  },
+  "crates/app/src/link_activation.rs": {
+    "structBools": {
+      "KeyCandidate": 6
+    }
+  },
+  "crates/app/src/linux_updates.rs": {
+    "productionLines": 685
+  },
+  "crates/app/src/live/mod.rs": {
+    "productionLines": 1719
+  },
+  "crates/app/src/live/sources.rs": {
+    "productionLines": 1572
+  },
+  "crates/app/src/media.rs": {
+    "productionLines": 748
+  },
+  "crates/app/src/notifications_freedesktop.rs": {
+    "productionLines": 1783,
+    "structBools": {
+      "Shown": 4
+    }
+  },
+  "crates/app/src/notifications_toast.rs": {
+    "productionLines": 672
+  },
+  "crates/app/src/pip_activation.rs": {
+    "structBools": {
+      "Scene": 6
+    }
+  },
+  "crates/app/src/plugins/programs.rs": {
+    "productionLines": 1319
+  },
+  "crates/app/src/plugins/v3/event_journal.rs": {
+    "productionLines": 661
+  },
+  "crates/app/src/plugins/v3/grants.rs": {
+    "structBools": {
+      "Effective": 11
+    }
+  },
+  "crates/app/src/plugins/v3/host/browser.rs": {
+    "productionLines": 948,
+    "structBools": {
+      "TabInfo": 11
+    }
+  },
+  "crates/app/src/plugins/v3/host/storage.rs": {
+    "productionLines": 685
+  },
+  "crates/app/src/plugins/v3/manager.rs": {
+    "productionLines": 674
+  },
+  "crates/app/src/policy.rs": {
+    "productionLines": 715
+  },
+  "crates/app/src/program_control.rs": {
+    "productionLines": 755,
+    "structBools": {
+      "Applied": 4
+    }
+  },
+  "crates/app/src/reconcile.rs": {
+    "productionLines": 3149
+  },
+  "crates/app/src/recorder/macos.rs": {
+    "productionLines": 1109
+  },
+  "crates/app/src/report.rs": {
+    "productionLines": 1343
+  },
+  "crates/app/src/screen_share.rs": {
+    "productionLines": 663
+  },
+  "crates/app/src/scripting.rs": {
+    "productionLines": 645
+  },
+  "crates/app/src/scripting/mac.rs": {
+    "productionLines": 869
+  },
+  "crates/app/src/settings_services.rs": {
+    "productionLines": 1155
+  },
+  "crates/app/src/shell/dock.rs": {
+    "structBools": {
+      "ShownWindow": 6
+    }
+  },
+  "crates/app/src/shell/menu.rs": {
+    "structBools": {
+      "MenuSyncKey": 4
+    }
+  },
+  "crates/app/src/shell/mod.rs": {
+    "structBools": {
+      "Shell": 4
+    }
+  },
+  "crates/app/src/sidebar_edge.rs": {
+    "structBools": {
+      "Fake": 4
+    }
+  },
+  "crates/app/src/sidebar_edge/macos.rs": {
+    "productionLines": 807,
+    "structBools": {
+      "Watcher": 4
+    }
+  },
+  "crates/app/src/site.rs": {
+    "productionLines": 1054
+  },
+  "crates/app/src/sync_engine/ui_bridge.rs": {
+    "productionLines": 677
+  },
+  "crates/app/src/tab_lifecycle.rs": {
+    "productionLines": 1920,
+    "structBools": {
+      "TabSleepFacts": 8
+    }
+  },
+  "crates/app/src/translate/mod.rs": {
+    "productionLines": 1373
+  },
+  "crates/app/src/update_prewarm.rs": {
+    "productionLines": 1628,
+    "structBools": {
+      "AttemptInner": 4
+    }
+  },
+  "crates/app/src/updater/mod.rs": {
+    "structBools": {
+      "Updater": 5
+    }
+  },
+  "crates/app/src/user_scripts.rs": {
+    "structBools": {
+      "Inner": 9
+    }
+  },
+  "crates/app/src/webkit/media.rs": {
+    "structBools": {
+      "TabMedia": 4
+    }
+  },
+  "crates/app/src/webkit/notifications.rs": {
+    "productionLines": 1464
+  },
+  "crates/app/src/webkit/site_data.rs": {
+    "productionLines": 1933
+  },
+  "crates/app/src/webkit/site_sync.rs": {
+    "productionLines": 982
+  },
+  "crates/app/src/webkit/tabs.rs": {
+    "productionLines": 2302
+  },
+  "crates/app/tests/macos_harnesses/webkit_native.rs": {
+    "structBools": {
+      "PromptField": 4
+    }
+  },
+  "crates/content-rules/src/user_filters.rs": {
+    "productionLines": 796
+  },
+  "crates/engine/src/desktop.rs": {
+    "productionLines": 3329
+  },
+  "crates/engine/src/desktop_ops.rs": {
+    "productionLines": 800
+  },
+  "crates/engine/src/events.rs": {
+    "productionLines": 1252
+  },
+  "crates/engine/src/launch.rs": {
+    "structBools": {
+      "LaunchOptions": 10
+    }
+  },
+  "crates/engine/src/lib.rs": {
+    "productionLines": 601
+  },
+  "crates/engine/src/macos/dialogs.rs": {
+    "structBools": {
+      "FilePanel": 4
+    }
+  },
+  "crates/engine/src/macos/menu.rs": {
+    "productionLines": 990,
+    "structBools": {
+      "CommandItem": 4
+    }
+  },
+  "crates/engine/src/macos/mod.rs": {
+    "productionLines": 1736
+  },
+  "crates/engine/src/mock.rs": {
+    "productionLines": 2462,
+    "structBools": {
+      "MockState": 19
+    }
+  },
+  "crates/engine/src/policy.rs": {
+    "structBools": {
+      "FilePanelAsk": 5
+    }
+  },
+  "crates/engine/src/types.rs": {
+    "productionLines": 948,
+    "structBools": {
+      "ProfileInfo": 6,
+      "TabInfo": 13,
+      "WindowInfo": 4
+    }
+  },
+  "crates/fs/src/beneath_windows.rs": {
+    "productionLines": 927
+  },
+  "crates/import-readers/src/arc_extras.rs": {
+    "productionLines": 630
+  },
+  "crates/import-readers/src/favicons.rs": {
+    "productionLines": 603
+  },
+  "crates/import-readers/src/platform/macos/dia_sidebar.rs": {
+    "productionLines": 663
+  },
+  "crates/import-readers/src/sqlite.rs": {
+    "productionLines": 725
+  },
+  "crates/omnibox/src/calc.rs": {
+    "productionLines": 699
+  },
+  "crates/omnibox/src/host_idn.rs": {
+    "productionLines": 852
+  },
+  "crates/omnibox/src/providers.rs": {
+    "productionLines": 669
+  },
+  "crates/omnibox/src/site_search.rs": {
+    "productionLines": 706,
+    "structBools": {
+      "KeyModifiers": 4
+    }
+  },
+  "crates/omnibox/src/suggest.rs": {
+    "productionLines": 1389
+  },
+  "crates/omnibox/src/url.rs": {
+    "productionLines": 964
+  },
+  "crates/shell/src/quickjs.rs": {
+    "productionLines": 717
+  },
+  "crates/shell/src/runtime.rs": {
+    "productionLines": 1440
+  },
+  "crates/shell/src/style.rs": {
+    "productionLines": 1221
+  },
+  "crates/shell/src/ui_runtime.rs": {
+    "productionLines": 779
+  },
+  "crates/state/src/actions/action.rs": {
+    "productionLines": 683
+  },
+  "crates/state/src/actions/changes.rs": {
+    "structBools": {
+      "ChangeSet": 4
+    }
+  },
+  "crates/state/src/actions/closing.rs": {
+    "productionLines": 1253
+  },
+  "crates/state/src/actions/group_ops.rs": {
+    "productionLines": 865
+  },
+  "crates/state/src/actions/layout_restore.rs": {
+    "productionLines": 684
+  },
+  "crates/state/src/actions/mod.rs": {
+    "productionLines": 1159
+  },
+  "crates/state/src/actions/pin_mirror.rs": {
+    "productionLines": 1291
+  },
+  "crates/state/src/actions/reopen.rs": {
+    "productionLines": 821
+  },
+  "crates/state/src/actions/split_ops.rs": {
+    "productionLines": 640
+  },
+  "crates/state/src/actions/tab_mirror.rs": {
+    "productionLines": 973
+  },
+  "crates/state/src/actions/tab_ops.rs": {
+    "productionLines": 1350
+  },
+  "crates/state/src/actions/window_ops.rs": {
+    "productionLines": 1396
+  },
+  "crates/state/src/automation_rules.rs": {
+    "productionLines": 861
+  },
+  "crates/state/src/bookmarks.rs": {
+    "productionLines": 751
+  },
+  "crates/state/src/closed.rs": {
+    "productionLines": 852
+  },
+  "crates/state/src/commands.rs": {
+    "productionLines": 861
+  },
+  "crates/state/src/groups.rs": {
+    "productionLines": 879
+  },
+  "crates/state/src/live.rs": {
+    "productionLines": 1588,
+    "structBools": {
+      "LiveFolder": 4
+    }
+  },
+  "crates/state/src/persistence/documents.rs": {
+    "productionLines": 634
+  },
+  "crates/state/src/persistence/session.rs": {
+    "productionLines": 837,
+    "structBools": {
+      "SessionFiles": 6
+    }
+  },
+  "crates/state/src/pin_share.rs": {
+    "productionLines": 653
+  },
+  "crates/state/src/profiles.rs": {
+    "structBools": {
+      "Profile": 4
+    }
+  },
+  "crates/state/src/settings.rs": {
+    "productionLines": 769
+  },
+  "crates/state/src/shared_folders.rs": {
+    "productionLines": 2137
+  },
+  "crates/state/src/shortcuts.rs": {
+    "productionLines": 706,
+    "structBools": {
+      "Modifiers": 5
+    }
+  },
+  "crates/state/src/splits.rs": {
+    "productionLines": 645
+  },
+  "crates/state/src/state.rs": {
+    "productionLines": 1271
+  },
+  "crates/state/src/store.rs": {
+    "productionLines": 991,
+    "structBools": {
+      "Dirty": 5,
+      "SaveQueue": 6
+    }
+  },
+  "crates/state/src/sync_api.rs": {
+    "structBools": {
+      "FolderInfo": 6
+    }
+  },
+  "crates/state/src/tabs.rs": {
+    "structBools": {
+      "TabLive": 8
+    }
+  },
+  "crates/sync-merge/src/apply_batches.rs": {
+    "productionLines": 1099
+  },
+  "crates/sync-merge/src/scope.rs": {
+    "productionLines": 2108
+  },
+  "crates/sync/src/adapters/extensions.rs": {
+    "productionLines": 1029,
+    "structBools": {
+      "LocalExtension": 5
+    }
+  },
+  "crates/sync/src/adapters/pinned/apply.rs": {
+    "productionLines": 1104
+  },
+  "crates/sync/src/adapters/pinned/open_tabs.rs": {
+    "productionLines": 1228
+  },
+  "crates/sync/src/adapters/pinned/small.rs": {
+    "productionLines": 1053
+  },
+  "crates/sync/src/adapters/tabs.rs": {
+    "productionLines": 671
+  },
+  "crates/sync/src/commits.rs": {
+    "productionLines": 728
+  },
+  "crates/sync/src/drive.rs": {
+    "productionLines": 708
+  },
+  "crates/sync/src/lib.rs": {
+    "productionLines": 2742
+  },
+  "crates/sync/src/links.rs": {
+    "productionLines": 1010
+  },
+  "crates/sync/src/store/migrate.rs": {
+    "productionLines": 1835
+  },
+  "crates/sync/src/store/writer.rs": {
+    "productionLines": 1292
+  },
+  "crates/telemetry/src/client.rs": {
+    "productionLines": 1713
+  },
+  "crates/telemetry/src/native_crash.rs": {
+    "productionLines": 1077
+  },
+  "crates/theme/src/layout.rs": {
+    "structBools": {
+      "FrameRules": 6
+    }
+  },
+  "crates/theme/src/profile_theme.rs": {
+    "productionLines": 1466
+  },
+  "crates/theme/src/tokens.rs": {
+    "productionLines": 982
+  },
+  "crates/ui/src/bookmarks_bar/dialog.rs": {
+    "productionLines": 971
+  },
+  "crates/ui/src/bookmarks_bar/menus.rs": {
+    "productionLines": 927
+  },
+  "crates/ui/src/bookmarks_bar/mod.rs": {
+    "productionLines": 2035
+  },
+  "crates/ui/src/chrome_slots.rs": {
+    "productionLines": 1398
+  },
+  "crates/ui/src/content/auto_hide.rs": {
+    "structBools": {
+      "ModeInput": 4
+    }
+  },
+  "crates/ui/src/content/load_fill.rs": {
+    "productionLines": 665
+  },
+  "crates/ui/src/content/nav_buttons.rs": {
+    "productionLines": 663
+  },
+  "crates/ui/src/content/pane_handle.rs": {
+    "structBools": {
+      "HandlePane": 4
+    }
+  },
+  "crates/ui/src/content/peek_motion.rs": {
+    "productionLines": 738
+  },
+  "crates/ui/src/content/split_empty.rs": {
+    "productionLines": 732
+  },
+  "crates/ui/src/content/split_view.rs": {
+    "productionLines": 1498
+  },
+  "crates/ui/src/content/toolbar.rs": {
+    "productionLines": 2025,
+    "structBools": {
+      "FieldButtons": 9,
+      "FieldInputs": 9
+    }
+  },
+  "crates/ui/src/content/web_slot.rs": {
+    "productionLines": 949
+  },
+  "crates/ui/src/host.rs": {
+    "productionLines": 1596,
+    "structBools": {
+      "NativeMenuItem": 4,
+      "OnboardingSystem": 4,
+      "PluginDetail": 10,
+      "ProfileFlags": 4,
+      "UpdaterState": 5
+    }
+  },
+  "crates/ui/src/host_data.rs": {
+    "productionLines": 922,
+    "structBools": {
+      "ExtensionItem": 7,
+      "ImportBrowser": 4,
+      "SyncStatus": 4
+    }
+  },
+  "crates/ui/src/icon_picker/mod.rs": {
+    "productionLines": 663
+  },
+  "crates/ui/src/import/mod.rs": {
+    "productionLines": 1873,
+    "structBools": {
+      "ImportWindowView": 6
+    }
+  },
+  "crates/ui/src/keybindings.rs": {
+    "productionLines": 889
+  },
+  "crates/ui/src/keybindings/plugins.rs": {
+    "productionLines": 844
+  },
+  "crates/ui/src/little_ardia/mod.rs": {
+    "productionLines": 1881,
+    "structBools": {
+      "LittleArdiaWindowView": 5
+    }
+  },
+  "crates/ui/src/live/card.rs": {
+    "productionLines": 727
+  },
+  "crates/ui/src/live/mod.rs": {
+    "productionLines": 727
+  },
+  "crates/ui/src/live/views.rs": {
+    "productionLines": 900
+  },
+  "crates/ui/src/media/mini_player.rs": {
+    "productionLines": 871
+  },
+  "crates/ui/src/media/session.rs": {
+    "productionLines": 771
+  },
+  "crates/ui/src/media/share.rs": {
+    "productionLines": 876
+  },
+  "crates/ui/src/media/sidebar_player.rs": {
+    "productionLines": 1689,
+    "structBools": {
+      "Motion": 5,
+      "Stepped": 5
+    }
+  },
+  "crates/ui/src/media/volume.rs": {
+    "productionLines": 665
+  },
+  "crates/ui/src/mock.rs": {
+    "productionLines": 2612,
+    "structBools": {
+      "Recorded": 11
+    }
+  },
+  "crates/ui/src/ntp/extras.rs": {
+    "productionLines": 1001
+  },
+  "crates/ui/src/omnibox/mod.rs": {
+    "productionLines": 1850,
+    "structBools": {
+      "CommandPanel": 8
+    }
+  },
+  "crates/ui/src/omnibox/view.rs": {
+    "productionLines": 892
+  },
+  "crates/ui/src/onboarding/flow.rs": {
+    "productionLines": 805
+  },
+  "crates/ui/src/onboarding/mock.rs": {
+    "productionLines": 3502,
+    "structBools": {
+      "SceneOpts": 4
+    }
+  },
+  "crates/ui/src/onboarding/mod.rs": {
+    "productionLines": 1493
+  },
+  "crates/ui/src/onboarding/screens.rs": {
+    "productionLines": 1497
+  },
+  "crates/ui/src/onboarding/source.rs": {
+    "productionLines": 1055
+  },
+  "crates/ui/src/onboarding/tour.rs": {
+    "productionLines": 608
+  },
+  "crates/ui/src/pages/bookmarks.rs": {
+    "productionLines": 1515,
+    "structBools": {
+      "RowData": 5
+    }
+  },
+  "crates/ui/src/pages/downloads.rs": {
+    "productionLines": 874
+  },
+  "crates/ui/src/pages/history.rs": {
+    "productionLines": 1469,
+    "structBools": {
+      "ClearDialog": 5
+    }
+  },
+  "crates/ui/src/pages/history_model.rs": {
+    "productionLines": 631
+  },
+  "crates/ui/src/plugins/markdown.rs": {
+    "productionLines": 662
+  },
+  "crates/ui/src/popovers/context_menu.rs": {
+    "productionLines": 2171,
+    "structBools": {
+      "MenuItem": 4
+    }
+  },
+  "crates/ui/src/popovers/downloads.rs": {
+    "productionLines": 1174
+  },
+  "crates/ui/src/popovers/menu_items.rs": {
+    "productionLines": 1884,
+    "structBools": {
+      "Facts": 7
+    }
+  },
+  "crates/ui/src/popovers/toast.rs": {
+    "productionLines": 1072
+  },
+  "crates/ui/src/primitives/controls/buttons.rs": {
+    "productionLines": 1582
+  },
+  "crates/ui/src/primitives/controls/forms.rs": {
+    "productionLines": 1114,
+    "structBools": {
+      "Checkbox": 4
+    }
+  },
+  "crates/ui/src/primitives/controls/menu.rs": {
+    "structBools": {
+      "MenuRow": 6
+    }
+  },
+  "crates/ui/src/primitives/favicon.rs": {
+    "productionLines": 716
+  },
+  "crates/ui/src/primitives/list.rs": {
+    "structBools": {
+      "HoverMotion": 4
+    }
+  },
+  "crates/ui/src/primitives/text_editing.rs": {
+    "productionLines": 624,
+    "structBools": {
+      "FieldEditState": 6,
+      "Substitutions": 6,
+      "TextMenuContext": 8
+    }
+  },
+  "crates/ui/src/primitives/text_input.rs": {
+    "productionLines": 3910,
+    "structBools": {
+      "TextInputOptions": 6
+    }
+  },
+  "crates/ui/src/primitives/virtual_list.rs": {
+    "productionLines": 897
+  },
+  "crates/ui/src/profiles/layer.rs": {
+    "productionLines": 719
+  },
+  "crates/ui/src/report/mod.rs": {
+    "structBools": {
+      "Attach": 4
+    }
+  },
+  "crates/ui/src/report/sheet.rs": {
+    "productionLines": 765
+  },
+  "crates/ui/src/report/state.rs": {
+    "structBools": {
+      "ReportView": 7
+    }
+  },
+  "crates/ui/src/settings/automations/parts.rs": {
+    "structBools": {
+      "Choice": 5
+    }
+  },
+  "crates/ui/src/settings/automations/rules.rs": {
+    "productionLines": 771
+  },
+  "crates/ui/src/settings/data.rs": {
+    "productionLines": 959,
+    "structBools": {
+      "InstalledExtension": 6
+    }
+  },
+  "crates/ui/src/settings/engines.rs": {
+    "productionLines": 751
+  },
+  "crates/ui/src/settings/extras.rs": {
+    "productionLines": 1850,
+    "structBools": {
+      "OfficialView": 5
+    }
+  },
+  "crates/ui/src/settings/general_subpages.rs": {
+    "productionLines": 1496
+  },
+  "crates/ui/src/settings/mini_window.rs": {
+    "productionLines": 613
+  },
+  "crates/ui/src/settings/mod.rs": {
+    "productionLines": 2794,
+    "structBools": {
+      "SettingsWindowView": 8
+    }
+  },
+  "crates/ui/src/settings/panes.rs": {
+    "productionLines": 3913
+  },
+  "crates/ui/src/settings/profiles.rs": {
+    "productionLines": 1185
+  },
+  "crates/ui/src/settings/rows.rs": {
+    "productionLines": 1445,
+    "structBools": {
+      "System": 11
+    }
+  },
+  "crates/ui/src/settings/subpages.rs": {
+    "structBools": {
+      "SubState": 5
+    }
+  },
+  "crates/ui/src/settings/sync_sheets.rs": {
+    "productionLines": 2167
+  },
+  "crates/ui/src/settings/updates.rs": {
+    "structBools": {
+      "CheckNow": 4
+    }
+  },
+  "crates/ui/src/shell_widgets.rs": {
+    "productionLines": 1617
+  },
+  "crates/ui/src/shell_widgets/tab_faces.rs": {
+    "structBools": {
+      "TabFace": 9
+    }
+  },
+  "crates/ui/src/sidebar/drag.rs": {
+    "productionLines": 4566
+  },
+  "crates/ui/src/sidebar/drag_motion.rs": {
+    "productionLines": 741
+  },
+  "crates/ui/src/sidebar/edge_peek.rs": {
+    "structBools": {
+      "PeekGate": 5
+    }
+  },
+  "crates/ui/src/sidebar/footer.rs": {
+    "productionLines": 758
+  },
+  "crates/ui/src/sidebar/group_list.rs": {
+    "productionLines": 1556
+  },
+  "crates/ui/src/sidebar/header.rs": {
+    "productionLines": 906
+  },
+  "crates/ui/src/sidebar/hover_card.rs": {
+    "productionLines": 1260
+  },
+  "crates/ui/src/sidebar/list_motion.rs": {
+    "productionLines": 668
+  },
+  "crates/ui/src/sidebar/live_folders.rs": {
+    "productionLines": 1334
+  },
+  "crates/ui/src/sidebar/mod.rs": {
+    "productionLines": 2087,
+    "structBools": {
+      "PageSnapKey": 10
+    }
+  },
+  "crates/ui/src/sidebar/pinned_grid.rs": {
+    "productionLines": 1445
+  },
+  "crates/ui/src/sidebar/row_look.rs": {
+    "productionLines": 626
+  },
+  "crates/ui/src/sidebar/search_tabs.rs": {
+    "productionLines": 983
+  },
+  "crates/ui/src/sidebar/strip_drag.rs": {
+    "productionLines": 945
+  },
+  "crates/ui/src/sidebar/strip_layout.rs": {
+    "productionLines": 861
+  },
+  "crates/ui/src/sidebar/strip_modes.rs": {
+    "productionLines": 689,
+    "structBools": {
+      "ModeViewInput": 4
+    }
+  },
+  "crates/ui/src/sidebar/tab_row.rs": {
+    "productionLines": 2226
+  },
+  "crates/ui/src/sidebar/tab_strip.rs": {
+    "productionLines": 4274
+  },
+  "crates/ui/src/sidebar/tab_switcher.rs": {
+    "productionLines": 2143
+  },
+  "crates/ui/src/sidebar/tab_switcher/deck.rs": {
+    "productionLines": 609
+  },
+  "crates/ui/src/site/mod.rs": {
+    "structBools": {
+      "SiteUi": 4
+    }
+  },
+  "crates/ui/src/site/model.rs": {
+    "productionLines": 1230,
+    "structBools": {
+      "DeviceAsk": 6,
+      "InUse": 4
+    }
+  },
+  "crates/ui/src/site/parts.rs": {
+    "productionLines": 784
+  },
+  "crates/ui/src/site/prompts.rs": {
+    "productionLines": 1095
+  },
+  "crates/ui/src/theme_editor.rs": {
+    "productionLines": 833
+  },
+  "crates/ui/src/window/browser_window.rs": {
+    "productionLines": 6624,
+    "structBools": {
+      "BrowserWindowView": 9
+    }
+  },
+  "crates/ui/src/window/caption_buttons.rs": {
+    "productionLines": 1323
+  },
+  "crates/ui/src/window/chrome.rs": {
+    "structBools": {
+      "ChromeUi": 7
+    }
+  },
+  "crates/ui/src/window/commands.rs": {
+    "productionLines": 1700
+  },
+  "crates/ui/src/window/hover_hold.rs": {
+    "structBools": {
+      "Holders": 9
+    }
+  },
+  "crates/ui/src/window/layout.rs": {
+    "productionLines": 685,
+    "structBools": {
+      "ChromeLayout": 4,
+      "LayoutInput": 6
+    }
+  },
+  "crates/ui/src/window/page_overlays.rs": {
+    "productionLines": 1891
+  },
+  "crates/ui/src/window/sidebar_peek.rs": {
+    "structBools": {
+      "PeekHolders": 7
+    }
+  },
+  "crates/ui/src/window/swipe_overlay.rs": {
+    "productionLines": 710
+  },
+  "crates/webkit/src/autofill.rs": {
+    "productionLines": 615
+  },
+  "crates/webkit/src/certs.rs": {
+    "productionLines": 622
+  },
+  "crates/webkit/src/content_rules/mac.rs": {
+    "productionLines": 900,
+    "structBools": {
+      "Blocker": 7
+    }
+  },
+  "crates/webkit/src/context_menu.rs": {
+    "structBools": {
+      "Target": 6
+    }
+  },
+  "crates/webkit/src/downloads/mod.rs": {
+    "structBools": {
+      "PauseSettled": 4
+    }
+  },
+  "crates/webkit/src/media.rs": {
+    "structBools": {
+      "AutoPip": 10
+    }
+  },
+  "crates/webkit/src/page/mod.rs": {
+    "structBools": {
+      "PageSpec": 4
+    }
+  },
+  "crates/webkit/src/page_safety.rs": {
+    "productionLines": 3329,
+    "structBools": {
+      "Safety": 7
+    }
+  },
+  "crates/webkit/src/page_text.rs": {
+    "productionLines": 807
+  },
+  "crates/webkit/src/plugin_bridge.rs": {
+    "structBools": {
+      "WebKitScript": 4
+    }
+  },
+  "crates/webkit/src/site_data/native.rs": {
+    "productionLines": 1019
+  },
+  "crates/webkit/src/telemetry.rs": {
+    "productionLines": 631,
+    "structBools": {
+      "EngineSwap": 4
+    }
+  }
+}

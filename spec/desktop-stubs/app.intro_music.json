@@ -1,0 +1,8 @@
+{
+  "source": "crates/app/src/intro_music/platform.rs",
+  "stubs": {
+    "play": "tracked:#13610",
+    "set_muted": "tracked:#13610",
+    "stop": "tracked:#13610"
+  }
+}

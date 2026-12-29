@@ -1,0 +1,6 @@
+{
+  "source": "crates/webkit/src/platform/locale.rs",
+  "stubs": {
+    "current_region": "desktop-only:webkit-engine-is-macos-only"
+  }
+}

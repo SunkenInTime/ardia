@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -76,8 +76,8 @@ function pythonExpectsOnlyEsrch(source) {
 const nodeExpectsOnlyEsrch = (source) => /process\.kill\(-[^}]*\}\s*catch \(\w+\) \{(?![^}]*EPERM)[^}]*ESRCH/.test(source);
 
 test("a script that signals a process group expects EPERM too, macOS's answer when only zombies are left", () => {
-  const onLinuxOnly = (file) => file.startsWith("scripts/linux/") || file === "scripts/agent/film-gnome";
-  const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "scripts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/end-group.test.mjs" && !onLinuxOnly(file) && existsSync(join(repo, file)));
+  const onLinuxOnly = (file) => file.startsWith("scripts/build/linux/") || file === "scripts/dev/agent/film-gnome";
+  const files = execFileSync("git", ["-C", repo, "ls-files", "-z", "scripts"], { encoding: "utf8", maxBuffer: 1 << 26 }).split("\0").filter((file) => file && file !== "scripts/lib/end-group.test.mjs" && !onLinuxOnly(file) && lstatSync(join(repo, file), { throwIfNoEntry: false })?.isFile());
   for (const after of ["", "return true;"]) {
     for (const [codes, only] of [['error.code !== "ESRCH"', true], ['error.code !== "ESRCH" && error.code !== "EPERM"', false]]) assert.equal(nodeExpectsOnlyEsrch(`try {\n  process.kill(-pid, "SIGKILL");\n  ${after}\n} catch (error) {\n  if (${codes}) throw error;\n}`), only, `${after} ${codes}`);
   }

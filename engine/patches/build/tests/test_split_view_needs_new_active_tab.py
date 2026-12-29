@@ -95,7 +95,7 @@ def function(sign):
 class SplitViewNeedsNewActiveTabTests(unittest.TestCase):
     def test_every_engine_applies_it(self):
         self.assertIn(f'chromium {NAME}', (REPO / 'engine/patches/series').read_text().splitlines())
-        self.assertIn(NAME, (REPO / 'scripts/windows/engine/accepted-patches.txt').read_text().splitlines())
+        self.assertIn(NAME, (REPO / 'engine/windows/accepted-patches.txt').read_text().splitlines())
 
     @unittest.skipUnless(COMPILER, 'needs a C++ compiler')
     def test_only_a_tab_that_became_active_gets_a_split_view(self):

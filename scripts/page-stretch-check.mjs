@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./benchmarks/desktop/gpui-driver.mjs";
+import { GpuiControl, gpuiSeedSession, writeGpuiAccess } from "./perf/desktop/driver.mjs";
 import { devtools, launch, sleep } from "./lib/instance.mjs";
 import { judgeRound } from "./lib/page-stretch-verdict.mjs";
 
@@ -16,7 +16,7 @@ the page's elastic stretch must spring back to 0 px, and a click on what is draw
   node scripts/page-stretch-check.mjs <Ardia.app> [--reps N] [--port CDP] [--page-port HTTP] [--retouch-gap-ms MS]
 
 It opens a hidden instance on a page whose top band is the page's own and whose lower part is a cross-site iframe.
-Each round holds a real phased trackpad stretch over the band (scripts/agent/trackpad) and captures the page while
+Each round holds a real phased trackpad stretch over the band (scripts/dev/agent/trackpad) and captures the page while
 those fingers are still down, then lifts them and puts them straight back down over the iframe for a second scroll,
 as a quick second flick does (#6249). The trackpad tool reports when it posted the lift and the second touch, so a
 round only counts when that native gap is within 80 ms (Chromium holds a lift for 100 ms), the measured gesture was

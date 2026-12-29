@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # The engine's identity on one platform: one hash of every file that platform's engine is built from. Prebuilt engines
-# are published and looked up under it (packages/ardiacore/prebuilt-engines.tsv for macOS arm64, prebuilt-engines-mac-x64.tsv
-# for macOS x64, prebuilt-engines-linux.tsv for Linux x64, prebuilt-engines-linux-arm64.tsv for Linux arm64, the `key` of
-# scripts/windows/engine/prebuilt.json for Windows).
+# are published and looked up under it (engine/prebuilt/macos-arm64.tsv for macOS arm64, macos-x64.tsv
+# for macOS x64, linux-x64.tsv for Linux x64, linux-arm64.tsv for Linux arm64, the `key` of
+# engine/windows/prebuilt.json for Windows).
 #
 #   engine/engine-key.sh [--platform macos|linux|win] [<commit>]   the key of <commit> or tree (default HEAD); fails if
 #                                                                  it lacks engine/ or the offline game
 #   engine/engine-key.sh [--platform macos|linux|win] --paths      git pathspecs covering the key's inputs in this
 #                                                                  checkout, one per line, for git status and rev-list
 #
-# A macOS or Linux key covers engine/, apps/browser/assets/offline-game and its pipeline, minus what the platform never
+# A macOS or Linux key covers engine/, crates/app/assets/offline-game and its pipeline, minus what the platform never
 # builds:
 #   - the lines engine/patches/series marks only for other platforms, with their patches and layers. A selector is `all`
 #     or platforms joined by commas (`linux`, `win`, `linux,win`); each set is reduced to what it means for the platform
@@ -31,13 +31,13 @@
 # The files a layer of this platform copies in (its copies.tsv, source and target per line) count even when they live in
 # the other platform's layer or outside engine/.
 #
-# A Windows key (win, or windows) covers what scripts/windows/engine/key-inputs.json declares the Windows build reads, read
+# A Windows key (win, or windows) covers what engine/windows/key-inputs.json declares the Windows build reads, read
 # as data from the commit keyed (--paths: from the working tree), never run: the patches it applies, in order
 # (engine/patches/series' lines for every platform or naming win, then series-win's own; a commit whose key-inputs.json
 # still tags mac and whose series-win skips and takes keys as it did then; a series layer Windows would select,
 # untagged or naming win, has no key until the Windows build runs series
 # layers, engine/chromium aside, which it copies itself), its trees
-# (engine/chromium/src, engine/patches/build, the offline game, scripts/windows/engine less its checks, their accepted
+# (engine/chromium/src, engine/patches/build, the offline game, engine/windows less its checks, their accepted
 # lists, syntax_check.py, tests and prebuilt.json, and less what engine/engine-key.test-paths lists), its files
 # (series.py, the ArdiaCore headers and launch switches it copies, the app's EngineApi.h) and the resource lists,
 # required and never excluded, with the sources they name. A commit without key-inputs.json is keyed with

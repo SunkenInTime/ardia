@@ -4,7 +4,7 @@
 
 ## The event
 
-`settings_snapshot` goes through the normal telemetry client, so it lands in `telemetry.events` with `source` `ardia-app`, `lib` `ardia-telemetry`, `distinct_id` = the install id and `app_version` = the build. For every allowlisted boolean, enum and number setting it carries:
+`settings_snapshot` goes through the normal telemetry client, so it lands in `telemetry.events` with `source` `app`, `lib` `telemetry`, `distinct_id` = the install id and `app_version` = the build. For every allowlisted boolean, enum and number setting it carries:
 
 - `setting_<key>`: the current value (`"true"`/`"false"`, the enum string, or the number as ClickHouse renders a double, e.g. `"0.8"`, `"1"`);
 - `default_<key>`: that build's default, same encoding.

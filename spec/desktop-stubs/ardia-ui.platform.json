@@ -1,7 +1,0 @@
-{
-  "source": "crates/ardia-ui/src/platform.rs",
-  "stubs": {
-    "install_background_guard_if_requested": "desktop-only:appkit-event-path",
-    "set_native_titlebar_visibility": "desktop-only:the-search-window-has-no-system-title-bar-there"
-  }
-}

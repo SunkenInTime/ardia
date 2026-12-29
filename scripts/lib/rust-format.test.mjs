@@ -5,14 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { requirePackage } from "./packages.cjs";
 import "./scratch-git.mjs";
 
-const YAML = requirePackage("yaml");
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const step = YAML.parse(readFileSync(join(repo, ".github/workflows/rust.yml"), "utf8")).jobs["core-linux"].steps.find(({ name }) => name === "Format and Clippy");
 
-test("the Rust workflow checks core-rs files that no crate names, each with the edition of its crate", (t) => {
+test("the workspace checks Rust files that no crate names, each with the edition of its crate", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "rust-format-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, text) => {
@@ -29,7 +26,7 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   } catch (problem) {
     if (problem.code !== "ENOENT") throw problem;
   }
-  const core = "tree/packages/core-rs";
+  const core = "tree";
   const manifests = {
     "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n\n[workspace.package]\nedition = "2021"\n',
     "crates/shared/Cargo.toml": '[package]\nname = "shared"\nedition.workspace = true\n',
@@ -86,10 +83,10 @@ test("the Rust workflow checks core-rs files that no crate names, each with the 
   git("init", "-q");
   const run = (drifted) => {
     for (const file of files) write(`${core}/${file}`, `${oneLine(file)}${file === drifted ? " drift" : ""}\n`);
-    git("add", "-A", "--", ":!packages/core-rs/target");
+    git("add", "-A", "--", ":!target");
     write(`${core}/target/debug/build/cbindgen/out/tests.rs`, "drift from a restored build cache\n");
     write("log", "");
-    const result = spawnSync("bash", ["-c", step.run], {
+    const result = spawnSync("bash", ["-c", '. scripts/lib/rust-format.sh && check_format "" "*.rs" ":!target"'], {
       cwd: join(root, core), encoding: "utf8",
       env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, RUNNER_TEMP: root, FAKE_LOG: join(root, "log") },
     });

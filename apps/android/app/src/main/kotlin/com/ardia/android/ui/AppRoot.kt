@@ -110,7 +110,7 @@ fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit, onDrawn: () -
     when (val state = launch) {
         Launch.Opening -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { Opening() }
         is Launch.Failed -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { OpenFailed(state.reason, app::open) }
-        is Launch.Ready -> BrowserRoot(state.browser, chooseFiles, onDrawn)
+        is Launch.Ready -> ProvideRockMode(state.browser) { BrowserRoot(state.browser, chooseFiles, onDrawn) }
     }
 }
 
