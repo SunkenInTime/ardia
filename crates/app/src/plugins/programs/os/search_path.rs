@@ -43,9 +43,10 @@ fn lists(list: &str, folder: &str) -> bool {
 }
 
 fn with(list: &str, folder: &str) -> String {
-    let list = list.trim_end_matches(';');
     if list.is_empty() {
         folder.to_owned()
+    } else if list.ends_with(';') {
+        format!("{list}{folder};")
     } else {
         format!("{list};{folder}")
     }
@@ -186,6 +187,16 @@ mod tests {
         assert!(settle(&key.0, &bin, false).unwrap());
         assert_eq!(key.path(), (before.to_owned(), Type::ExpandString));
         assert!(!settle(&key.0, &bin, false).unwrap());
+    }
+
+    #[test]
+    fn a_path_keeps_the_separators_it_ends_with() {
+        for before in ["C:\\a", "C:\\a;", "C:\\a;;"] {
+            let linked = with(before, "C:\\bin");
+            assert!(lists(&linked, "C:\\bin"));
+            assert_eq!(linked.ends_with(';'), before.ends_with(';'), "{linked}");
+            assert_eq!(without(&linked, "C:\\bin"), before);
+        }
     }
 
     #[test]
