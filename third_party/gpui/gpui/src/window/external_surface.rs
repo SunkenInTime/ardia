@@ -46,6 +46,21 @@ pub struct ExternalSurfaceFrame {
     pub surface: ExternalSurface,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UnsupportedExternalSurface(pub &'static str);
+
+#[derive(Default)]
+pub struct ExternalSurfaceBackoff(u8);
+
+impl ExternalSurfaceBackoff {
+    pub fn next_delay(&mut self) -> std::time::Duration {
+        let delay = std::time::Duration::from_millis(16 << self.0);
+        self.0 = (self.0 + 1).min(6);
+        delay
+    }
+}
+
 pub unsafe trait PlatformExternalSurface {
     fn native_view(&self) -> NonNull<c_void>;
 
@@ -57,6 +72,7 @@ pub unsafe trait PlatformExternalSurface {
 pub struct ExternalSurfaceSlot {
     host: Rc<dyn PlatformExternalSurface>,
     generation: u64,
+    newest: u64,
     sequence: Option<u64>,
     shown: Option<ExternalSurface>,
     closed: bool,
@@ -67,6 +83,7 @@ impl ExternalSurfaceSlot {
         Self {
             host,
             generation: 0,
+            newest: 0,
             sequence: None,
             shown: None,
             closed: false,
@@ -78,16 +95,17 @@ impl ExternalSurfaceSlot {
             return Ok(false);
         }
         self.advance(frame.generation);
-        if self.sequence.is_some_and(|shown| shown >= frame.sequence) {
+        if frame.sequence < self.newest || self.sequence == Some(frame.sequence) {
             return Ok(false);
         }
-        self.sequence = Some(frame.sequence);
+        self.newest = frame.sequence;
         ensure!(
             frame.surface.is_valid(),
             "an external surface needs a size and a scale: {:?}",
             frame.surface
         );
         unsafe { self.host.show(&frame.surface) }?;
+        self.sequence = Some(frame.sequence);
         self.shown = Some(frame.surface);
         Ok(true)
     }
@@ -95,6 +113,7 @@ impl ExternalSurfaceSlot {
     pub fn advance(&mut self, generation: u64) {
         if generation > self.generation {
             self.generation = generation;
+            self.newest = 0;
             self.sequence = None;
             self.detach();
         }
@@ -170,6 +189,7 @@ mod tests {
     struct RecordingHost {
         shown: Cell<Option<ExternalSurface>>,
         clears: Cell<usize>,
+        fail_once: Cell<bool>,
     }
 
     unsafe impl PlatformExternalSurface for RecordingHost {
@@ -179,7 +199,7 @@ mod tests {
 
         unsafe fn show(&self, surface: &ExternalSurface) -> Result<()> {
             ensure!(
-                surface.size.width.0 != REFUSED_SEQUENCE as i32,
+                !self.fail_once.take() && surface.size.width.0 != REFUSED_SEQUENCE as i32,
                 "refused by the host"
             );
             self.shown.set(Some(*surface));
@@ -318,6 +338,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_idle_frame_survives_transient_presentation_failure() {
+        let host = Rc::new(RecordingHost::default());
+        let mut slot = ExternalSurfaceSlot::new(host.clone());
+        let first = frame(1, 1);
+        let latest = frame(1, 3);
+        assert!(present(&mut slot, &first).unwrap());
+        host.fail_once.set(true);
+        assert!(present(&mut slot, &latest).is_err());
+        assert_eq!(host.shown.get(), Some(first.surface));
+        assert!(present(&mut slot, &latest).unwrap());
+        assert_eq!(host.shown.get(), Some(latest.surface));
+        assert!(!present(&mut slot, &latest).unwrap());
+    }
+
     #[gpui::test]
     fn a_view_attaches_its_host_and_releases_both_when_dropped(cx: &mut TestAppContext) {
         let host = Rc::new(RecordingHost::default());
@@ -326,7 +361,8 @@ mod tests {
         let view = window
             .update(cx, |_, window, cx| {
                 assert!(
-                    ExternalSurfaceView::new(window, cx).is_err(),
+                    ExternalSurfaceView::new(window, cx)
+                        .is_err_and(|e| e.is::<UnsupportedExternalSurface>()),
                     "a platform without external surfaces says so"
                 );
                 ExternalSurfaceView::hosted_by(host.clone(), window, cx).unwrap()

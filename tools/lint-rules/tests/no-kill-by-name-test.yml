@@ -9,6 +9,9 @@ valid:
   - "fn f() -> std::path::PathBuf { std::path::PathBuf::from(\"/usr/bin/pkill\") }"
   - "fn f() -> Option<String> { Some(String::from(\"killall\")) }"
   - "fn f() { let _ = std::ffi::CString::new(\"pkill\"); }"
+  - "fn f() { LiveCommand::new(\"killall\"); }"
+  - "fn f() { <LiveCommand>::new(\"killall\"); }"
+  - "fn f() { Wrapper::<Command>::new(\"killall\"); }"
 invalid:
   - "fn f() { std::process::Command::new(\"/usr/bin/killall\").arg(\"Dock\").spawn(); }"
   - "fn f() { Command::new(\"killall\").arg(\"Finder\").status(); }"
@@ -19,3 +22,5 @@ invalid:
   - "fn f() { tokio::process::Command::new(\"pkill\").arg(\"Dock\").spawn(); }"
   - "fn f() { let mut c = std::process::Command::new(\"killall\"); c.env_remove(\"X\").arg(\"Dock\").spawn(); }"
   - "use std::process::Command; fn f() { let mut c = Command::new(\"pkill\"); c.arg(\"Dock\"); }"
+  - "fn f() { <std::process::Command>::new(\"killall\").arg(\"Dock\").spawn(); }"
+  - "fn f() { <Command>::new(\"pkill\").arg(\"Dock\").spawn(); }"

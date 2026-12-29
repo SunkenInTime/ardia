@@ -11,7 +11,7 @@ import { testFolder } from "../lib/test-folder.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/official-plugins.py");
-const realPin = JSON.parse(readFileSync(join(root, "apps/browser/official-plugins.json"), "utf8"));
+const realPin = JSON.parse(readFileSync(join(root, "spec/data/official-plugins.json"), "utf8"));
 
 function run(args, { ok = true } = {}) {
   const result = spawnSync("python3", ["-I", tool, ...args], { encoding: "utf8" });
@@ -79,7 +79,7 @@ function scratch({ pluginVersion = "0.3.0", link = false } = {}) {
   tarball(artifacts, "cli-plugin-0.3.0-macos-arm64.tar.gz", "cli", { "plugin.json": JSON.stringify({ manifest: 3, id: "cli", version: pluginVersion, contributes: { programs: [{ name: "ardia", path: "bin/ardia", claim: true }] } }), "bin/ardia": "#!/bin/sh\necho ardia 0.3.0\n" }, link ? (top) => symlinkSync("/etc/passwd", join(top, "bin/evil")) : undefined);
   tarball(artifacts, "cli-plugin-0.3.0-linux-x64.tar.gz", "cli", { "plugin.json": JSON.stringify({ manifest: 3, id: "cli", version: "0.3.0", contributes: { programs: [{ name: "ardia", path: "bin/ardia", claim: true }] } }), "bin/ardia": "#!/bin/sh\necho ardia 0.3.0\n" });
   tarball(artifacts, "ardia-cli-0.3.0-linux-x64.tar.gz", "ardia-cli-0.3.0", { "bin/ardia": "#!/bin/sh\necho ardia 0.3.0\n", "python/README": "python" });
-  writeFileSync(join(artifacts, "install.sh"), readFileSync(join(root, "apps/cli/install.sh")));
+  writeFileSync(join(artifacts, "install.sh"), readFileSync(join(root, "packaging/cli/install.sh")));
   const pin = join(dir, "pin.json");
   const unpublished = structuredClone(realPin);
   unpublished.plugins = unpublished.plugins.filter((plugin) => plugin.name === "cli");
@@ -97,7 +97,7 @@ function scratch({ pluginVersion = "0.3.0", link = false } = {}) {
   return { dir, artifacts, pin };
 }
 
-test("the checked-in pin is well formed and apps/cli/install.sh is its installer", () => {
+test("the checked-in pin is well formed and packaging/cli/install.sh is its installer", () => {
   assert.match(run(["check"]), new RegExp(`${realPin.plugins.length} pinned, ${realPin.comingSoon.length} coming soon`));
 });
 
@@ -219,7 +219,7 @@ test("the pin's own fields are checked: preselected, anchor aliases and a legacy
   assert.match(bad((p) => (p.reservedPrograms = [])), /legacyInstall.program ardia must be one of its reservedPrograms/);
 });
 
-const historyFile = join(root, "apps/browser/official-plugins-history.json");
+const historyFile = join(root, "spec/data/official-plugins-history.json");
 const hasTags = spawnSync("git", ["-C", root, "tag", "-l", "v*"], { encoding: "utf8" }).stdout.trim().length > 0;
 
 test("the signed pin carries each plugin's earlier pinned artifacts and shipped bundled digests from the history", () => {
@@ -316,7 +316,7 @@ test("a Windows plugin folder whose program Windows can't run, or that lacks it,
 
 function loadingElf({ align = 0x10000, machine = "EM_AARCH64" } = {}) {
   const make = `import sys; sys.path.insert(0, sys.argv[1]); import elf_fixture; sys.stdout.buffer.write(elf_fixture.elf_loading(align=int(sys.argv[2]), machine=getattr(elf_fixture, sys.argv[3])))`;
-  return execFileSync("python3", ["-I", "-c", make, join(root, "scripts/linux"), String(align), machine]);
+  return execFileSync("python3", ["-I", "-c", make, join(root, "scripts/build/linux"), String(align), machine]);
 }
 
 function linuxRelease(artifacts, platform, files) {
@@ -365,11 +365,11 @@ test("a linux-arm64 plugin folder or command with an ELF built for 4K or 16K pag
   run([...args, "fetch", "cli", "macos-arm64", join(dir, "macos.tar.gz")]);
 });
 
-test("a macOS release checkout without scripts/linux still signs, verifies and fetches non-Linux artifacts, and a Linux check names the missing folder", () => {
+test("a macOS release checkout without scripts/build/linux still signs, verifies and fetches non-Linux artifacts, and a Linux check names the missing folder", () => {
   const { dir, artifacts, pin } = scratch();
   run(["--pin", pin, "--from", artifacts, "pin", "cli", "0.3.0"]);
   const sparse = join(dir, "sparse");
-  for (const path of ["scripts/release/official-plugins.py", "apps/browser/official-plugins.json", "apps/browser/official-plugins-history.json", "apps/cli/install.sh"]) {
+  for (const path of ["scripts/release/official-plugins.py", "spec/data/official-plugins.json", "spec/data/official-plugins-history.json", "packaging/cli/install.sh"]) {
     mkdirSync(dirname(join(sparse, path)), { recursive: true });
     writeFileSync(join(sparse, path), readFileSync(join(root, path)));
   }
@@ -394,7 +394,7 @@ test("a macOS release checkout without scripts/linux still signs, verifies and f
   sparseRun([...args, "fetch", "cli", "macos-arm64", join(dir, "macos.tar.gz")]);
   sparseRun([...args, "fetch", "cli", "installer", join(dir, "install.sh")]);
   sparseRun([...args, "fixtures", join(dir, "fixtures")]);
-  assert.match(sparseRun([...args, "fetch", "cli", "linux-x64", join(dir, "linux.tar.gz")], false), /needs .*scripts\/linux\/runtime_files\.py, which this checkout lacks .*add scripts\/linux to its sparse checkout/);
+  assert.match(sparseRun([...args, "fetch", "cli", "linux-x64", join(dir, "linux.tar.gz")], false), /needs .*scripts\/build\/linux\/runtime_files\.py, which this checkout lacks .*add scripts\/build\/linux to its sparse checkout/);
   assert.equal(existsSync(join(dir, "linux.tar.gz")), false);
 });
 

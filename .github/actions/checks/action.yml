@@ -1,0 +1,181 @@
+name: checks
+description: checks
+inputs:
+  windows:
+    description: Check Windows engine inputs
+    default: 'true'
+  rust:
+    description: Run native workspace tests
+    default: 'true'
+outputs: {}
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - shell: bash
+      name: Install dependencies
+      run: |-
+        pnpm install --frozen-lockfile
+        npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast" @ast-grep/cli@0.51.3
+        echo "$RUNNER_TEMP/ast/node_modules/.bin" >> "$GITHUB_PATH"
+    - shell: bash
+      name: Check Rust formatting
+      if: inputs.rust == 'true'
+      run: GPUI_CHECKS_HERE=1 scripts/check.sh fmt
+    - shell: bash
+      name: Lint patterns and render calls
+      run: |-
+        tools/checks/lint-patterns.sh --test
+        node tools/checks/lint-render-reach.mjs
+    - shell: bash
+      name: Repository conventions, security boundaries and invariants
+      run: |-
+        node --test tools/checks/conventions/conventions.test.mjs tools/checks/security/boundaries.test.mjs
+        scripts/ci/desktop.sh invariants
+        python3 -m unittest engine/scripts/tests/test_patch_lifecycle_check.py
+        python3 -IB engine/scripts/patch-lifecycle-check.py
+        python3 -IB engine/patches/build/tests/test_patch_docs.py
+        python3 -m unittest crates/import-core/tests/linux-update/test_linux_update.py crates/import-core/tests/windows-update/test_windows_update.py
+    - shell: bash
+      name: CI contracts
+      run: node --test .github/land/*.test.cjs .github/vouch/*.test.cjs .github/cla/*.test.cjs .github/stale/*.test.cjs .github/quota/*.test.cjs
+    - shell: bash
+      name: TypeScript and JavaScript tests
+      run: |-
+        pnpm exec tsrs -p spec/data
+        node --test "spec/data/*.test.ts" integrations/raycast/src/scripts.test.ts
+        node --test "plugins/pdf-viewer/test/*.test.ts" plugins/kitchen-sink/test/sink.test.ts engine/desktop/tests/media_command_script.test.mjs
+        node --test "apps/site/server/test/*.test.mjs"
+        (cd apps/dashboard && node --import ./test-resolve.mjs --test "src/**/*.test.ts")
+        (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
+        node --test crates/app/src/translate/pageTranslator.test.mjs infra/vault/test/*.test.mjs
+        node --test plugins/cloud-vault/test/*.test.ts plugins/opencode-sidechat/test/*.test.ts plugins/zen-tiling-shell/test/*.test.ts
+        python3 -m unittest discover -s plugins/cli/bench/harness
+        python3 scripts/build/linux/linux_formats_test.py
+        python3 scripts/ci/metal-inputs.test.py
+        python3 scripts/ci/mobile-lock-hash.test.py
+        python3 scripts/ci/plan.test.py
+        python3 scripts/ci/test-runner.test.py
+        python3 scripts/mobile/phonon/phonon-notices.test.py
+        python3 crates/import-core/tests/test_check_exports.py
+        c++ -std=c++20 -Wall -Werror engine/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/prerender-posts"
+        "$RUNNER_TEMP/prerender-posts"
+        pnpm run test:root
+        pnpm -r --if-present run typecheck
+        pnpm -r --if-present run test
+    - shell: bash
+      name: Workspace tests including sync vectors
+      if: inputs.rust == 'true'
+      env:
+        ARDIA_REQUIRE_IMPORT_CROSSCHECK: rust
+        ARDIA_GOLDENS: check
+        ARDIA_GOLDENS_OUT: ${{ runner.temp }}/ui-goldens
+      run: |-
+        scripts/ci/linux-dev-packages.sh --runtime "$RUNNER_TEMP/apt"
+        cargo clippy --locked --workspace --exclude 'gpui*' --no-deps --all-targets -- -D warnings
+        scripts/ci/core-smoke.sh
+        timeout --verbose -k 30s 40m xvfb-run -a scripts/build/linux/keyring-session cargo test --locked --workspace --exclude ui
+        timeout --verbose -k 30s 15m xvfb-run -a scripts/build/linux/keyring-session cargo test --locked -p ui --lib --test integration --test scale
+        FONTCONFIG_FILE="${{ github.workspace }}/third_party/gpui/gpui_linux/src/linux/test-fonts.conf" timeout --verbose -k 30s 15m xvfb-run -a scripts/build/linux/keyring-session cargo test --locked -p ui --test shots
+    - name: Upload UI golden diffs on failure
+      if: failure() && inputs.rust == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: ui-goldens-linux
+        path: ${{ runner.temp }}/ui-goldens
+        if-no-files-found: ignore
+        retention-days: 7
+    - name: Windows engine input checks
+      shell: bash
+      if: inputs.windows == 'true'
+      env:
+        PYTHONDONTWRITEBYTECODE: "1"
+      run: |
+        set -uo pipefail
+        logs="$RUNNER_TEMP/win-inputs"
+        mkdir -p "$logs"
+        jobs=$(nproc 2>/dev/null || echo 4)
+        names=()
+        pids=()
+        launch() {
+          local name=$1
+          shift
+          while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do
+            wait -n 2>/dev/null || true
+          done
+          names+=("$name")
+          (
+            started=$(date +%s)
+            rc=0
+            "$@" >"$logs/$name.log" 2>&1 || rc=$?
+            printf '%s %s %s\n' "$rc" "$name" "$(( $(date +%s) - started ))" >"$logs/$name.status"
+          ) &
+          pids+=("$!")
+        }
+        launch_cc() {
+          local name=$1 src=$2 bin=$3
+          while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do
+            wait -n 2>/dev/null || true
+          done
+          names+=("$name")
+          (
+            started=$(date +%s)
+            rc=0
+            { c++ -std=c++20 -Wall -Wextra -Werror -I engine/windows/src "$src" -o "$bin" && "$bin"; } >"$logs/$name.log" 2>&1 || rc=$?
+            printf '%s %s %s\n' "$rc" "$name" "$(( $(date +%s) - started ))" >"$logs/$name.status"
+          ) &
+          pids+=("$!")
+        }
+        launch check-inputs-test python3 engine/windows/check_inputs_test.py
+        launch api-v2-test python3 engine/windows/api_v2_test.py
+        launch desktop-parity-test python3 engine/windows/desktop_parity_test.py
+        launch launch-memory-test bash -c 'cd engine/linux/tests && python3 -m unittest test_launch_switches'
+        launch prebuilt-test python3 engine/windows/prebuilt_test.py
+        launch check-inputs python3 engine/windows/check_inputs.py
+        launch series-win-test python3 engine/windows/series_win_test.py
+        launch startup-background-test python3 -m unittest discover -s engine/windows -p startup_background_test.py
+        launch launch-switches-test python3 -m unittest discover -s engine/windows/tests -p test_launch_switches.py
+        launch profile-path-test python3 -m unittest discover -s engine/windows/tests -p test_profile_path_normalization.py
+        launch crash-folder-test python3 -m unittest discover -s engine/windows/tests -p test_crash_folder.py
+        launch shell-choice-test python3 -m unittest discover -s engine/windows/tests -p test_shell_choice.py
+        launch extension-shortcuts-test python3 -m unittest discover -s engine/windows/tests -p test_extension_action_shortcuts.py
+        launch native-hosts-test python3 -m unittest discover -s engine/windows/tests -p test_native_hosts.py
+        launch_cc profile-op-policy-cc engine/windows/tests/profile_op_policy_test.cc "$RUNNER_TEMP/profile_op_policy_test"
+        launch_cc region-shape-cc engine/windows/tests/region_shape_test.cc "$RUNNER_TEMP/region_shape_test"
+        launch_cc extension-view-policy-cc engine/windows/tests/extension_view_policy_test.cc "$RUNNER_TEMP/extension_view_policy_test"
+        launch_cc page-theme-cc engine/windows/tests/page_theme_test.cc "$RUNNER_TEMP/page_theme_test"
+        launch_cc launch-features-cc engine/windows/tests/launch_features_test.cc "$RUNNER_TEMP/launch_features_test"
+        launch_cc start-failure-cc engine/windows/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
+        launch start-settled-test python3 -m unittest discover -s engine/windows/tests -p test_start_settled.py
+        launch_cc start-settled-cc engine/windows/tests/start_settled_test.cc "$RUNNER_TEMP/start_settled_test"
+        launch_cc cli-control-file-policy-cc engine/windows/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
+        launch test-log-test python3 -m unittest discover -s engine/windows/tests -p test_test_log.py
+        launch launch-defaults-test python3 -m unittest discover -s engine/core/tests
+        for pid in "${pids[@]}"; do
+          wait "$pid" || true
+        done
+        failed=0
+        printf '| Check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
+        for name in "${names[@]}"; do
+          if [ ! -f "$logs/$name.status" ]; then
+            echo "FAIL  $name reported no status"
+            echo "| $name | - | missing |" >> "$GITHUB_STEP_SUMMARY"
+            failed=1
+            continue
+          fi
+          read -r rc _ elapsed <"$logs/$name.status"
+          echo "| $name | $elapsed | $rc |" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" -eq 0 ]; then
+            echo "ok    ${elapsed}s  $name"
+          else
+            echo "::group::FAIL $name (exit $rc, ${elapsed}s)"
+            cat "$logs/$name.log"
+            echo "::endgroup::"
+            failed=1
+          fi
+        done
+        exit "$failed"

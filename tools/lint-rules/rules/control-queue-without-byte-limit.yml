@@ -3,8 +3,8 @@ language: rust
 severity: error
 message: "Limit what waits for a program by bytes as well as by count: one event can be megabytes. Keep a bytes field beside the list, check it before adding, and report what was dropped (devtools/held.rs)."
 files:
-  - crates/ardia-app/src/control_ops/devtools.rs
-  - crates/ardia-app/src/control_ops/devtools/**/*.rs
+  - crates/app/src/control_ops/devtools.rs
+  - crates/app/src/control_ops/devtools/**/*.rs
 rule:
   all:
     - any:

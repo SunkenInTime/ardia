@@ -1,14 +1,14 @@
 id: process-wide-view-state
 language: rust
 severity: error
-message: "A mutable static in ardia-ui is shared by every window, view and parallel test; keep the state on the view, entity or task that owns it"
+message: "A mutable static in ui is shared by every window, view and parallel test; keep the state on the view, entity or task that owns it"
 note: "One window's or test's write changes every other's (#5490: one settings window's settle generation cancelled another's count). Hold it in a view field, an Entity or a Task the view owns. An id generator, a cache keyed by its inputs, or state the app truly has once goes in tools/lint-rules/allow.txt as `process-wide-view-state <file>::<NAME> <reason>` after checking no view or test owns it. A OnceLock is flagged only where the file calls its set(), since get_or_init alone gives every caller the same value. thread_local! is not flagged: each test runs on its own thread."
 files:
-  - crates/ardia-ui/src/**/*.rs
+  - crates/ui/src/**/*.rs
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
-  - crates/ardia-ui/src/tests/**
+  - crates/ui/src/tests/**
 rule:
   all:
     - kind: static_item

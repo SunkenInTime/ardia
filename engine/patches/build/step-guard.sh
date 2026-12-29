@@ -22,6 +22,6 @@ fi
 if [[ $step_lock == real && "$(cd "${AC_LOCK_ROOT:-/tmp}" 2>/dev/null && pwd -P)" != "$(cd /tmp && pwd -P)" ]]; then
   step_refuse "$step_why: the real ~/chromium-build needs the real chromium lock: unset AC_LOCK_ROOT"
 fi
-python3 "$step_dir/pathguard.py" lock-held || step_refuse "hold the chromium lock: scripts/agent/locked chromium --as <you> -- $0 --apply"
+python3 "$step_dir/pathguard.py" lock-held || step_refuse "hold the chromium lock: scripts/dev/agent/locked chromium --as <you> -- $0 --apply"
 export AC_CHROMIUM_BUILD="$step_cb"
 unset step_dir step_cb_in step_why step_class step_lock step_cb step_src step_want

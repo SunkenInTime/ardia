@@ -62,10 +62,19 @@ const {
     });
   }
 
+  const staticHighlight = matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)");
   for (const group of document.querySelectorAll<HTMLElement>(".segments:not(.expanding)")) {
     const highlight = group.querySelector<HTMLElement>(".highlight")!;
     let start: HTMLLabelElement | null = null;
     let motion: Animation | undefined;
+    const stop = () => {
+      motion?.cancel();
+      motion = undefined;
+      group.removeAttribute("data-sliding");
+    };
+    staticHighlight.addEventListener("change", () => {
+      if (staticHighlight.matches) stop();
+    });
     const clip = (label: HTMLLabelElement) => {
       const track = highlight.getBoundingClientRect();
       const option = label.getBoundingClientRect();
@@ -79,20 +88,19 @@ const {
     group.addEventListener("change", (event) => {
       const input = event.target as HTMLInputElement;
       const end = input.closest("label");
-      if (!start || !end || input.matches(":focus-visible") || matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)").matches) return;
-      const from = motion?.playState === "running" ? getComputedStyle(highlight).clipPath : clip(start);
+      const origin = start;
+      start = null;
+      if (!origin || !end || input.matches(":focus-visible") || staticHighlight.matches) return stop();
+      const from = motion?.playState === "running" ? getComputedStyle(highlight).clipPath : clip(origin);
       motion?.cancel();
       const slide = highlight.animate({ clipPath: [from, clip(end)] }, {
         duration: 165, easing: "cubic-bezier(.25, .8, .3, 1)", fill: "both",
       });
       group.toggleAttribute("data-sliding", true);
       slide.onfinish = () => {
-        if (motion !== slide) return;
-        group.removeAttribute("data-sliding");
-        slide.cancel();
+        if (motion === slide) stop();
       };
       motion = slide;
-      start = null;
     });
   }
 </script>

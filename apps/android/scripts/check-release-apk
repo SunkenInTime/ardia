@@ -474,7 +474,7 @@ def main():
         results += registrar_checks(manifest, kept) + work_manager_checks(manifest, kept)
         results += native_checks(options.apk, abis)
 
-        engine = run([sys.executable, "-I", str(root / "scripts/phonon/phonon-check.py"), "apk", options.apk, "--abis", options.abis])
+        engine = run([sys.executable, "-I", str(root / "scripts/mobile/phonon/phonon-check.py"), "apk", options.apk, "--abis", options.abis])
         engine_problems = "none" if engine.returncode == 0 else "; ".join((engine.stdout + engine.stderr).strip().splitlines()) or "the check failed without saying why"
         results.append(("Talk to Me's engine problems", engine_problems, "none", engine.returncode == 0))
         aligned = run([str(tools / "zipalign"), "-c", "-P", "16", "4", options.apk])

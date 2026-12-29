@@ -2,7 +2,7 @@ id: silent-platform-answer
 language: rust
 severity: error
 message: "a non-macOS branch drops its inputs and answers without asking: a button that waits on this answer silently does nothing on Windows and Linux"
-note: "Route the question through a path that works on every platform: confirmations through ShellEffect::Confirm (AppCoordinator::ask_confirm_with) or ardia_ui::prompt_confirmation, file and folder pickers through AppCoordinator::choose_path (crate::path_picker). If a platform truly can't do it yet, list the file in tools/lint-rules/pending.txt with the issue that tracks it (#8450, #8452)."
+note: "Route the question through a path that works on every platform: confirmations through ShellEffect::Confirm (AppCoordinator::ask_confirm_with) or ui::prompt_confirmation, file and folder pickers through AppCoordinator::choose_path (crate::path_picker). If a platform truly can't do it yet, list the file in tools/lint-rules/pending.txt with the issue that tracks it (#8450, #8452)."
 files:
   - crates/**/src/**/*.rs
 ignores:

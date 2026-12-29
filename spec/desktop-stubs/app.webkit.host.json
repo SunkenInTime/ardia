@@ -1,0 +1,10 @@
+{
+  "source": "crates/app/src/webkit/host/platform.rs",
+  "stubs": {
+    "activate_on_click": "desktop-only:webkit-engine-is-macos-only",
+    "carry_host_zoom": "desktop-only:webkit-engine-is-macos-only",
+    "install_notification_responder": "desktop-only:webkit-engine-is-macos-only",
+    "post_plugin_frame": "desktop-only:webkit-engine-is-macos-only",
+    "post_plugin_scripts": "desktop-only:webkit-engine-is-macos-only"
+  }
+}

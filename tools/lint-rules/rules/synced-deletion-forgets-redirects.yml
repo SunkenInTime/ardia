@@ -1,0 +1,12 @@
+id: synced-deletion-forgets-redirects
+language: rust
+severity: error
+message: "Pages that sync deletes must leave the typed redirects as well as the closed tabs, or the command bar keeps suggesting them"
+note: "Call state::closed::forget_deleted_pages, which clears both (#18703)."
+files:
+  - crates/sync/src/**
+rule:
+  kind: call_expression
+  has:
+    field: function
+    regex: (^|::)forget_removed_pages$

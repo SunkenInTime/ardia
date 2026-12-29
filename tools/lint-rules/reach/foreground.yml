@@ -12,8 +12,8 @@ ignores:
   - crates/**/proofs/**
   - crates/**/mock.rs
   - crates/**/mock/**
-  - crates/ardia-app/src/folder_watch/**
-  - crates/ardia-mobile-store/**
+  - crates/app/src/folder_watch/**
+  - crates/mobile-store/**
 rule:
   kind: closure_expression
   not:

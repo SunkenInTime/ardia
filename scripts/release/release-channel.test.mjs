@@ -8,7 +8,7 @@ import test from "node:test";
 import { testFolder } from "../lib/test-folder.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const release = join(root, "scripts/release.sh");
+const release = join(root, "scripts/release/release.sh");
 const bin = join(testFolder("release-channel-"), "bin");
 mkdirSync(bin, { recursive: true });
 writeFileSync(join(bin, "node"), '#!/bin/sh\nprintf "preflight:"\nprintf " %s" "$@"\nprintf "\\n"\nexit 1\n');
@@ -63,7 +63,7 @@ test("the usage and the hand-off name both channels and the stable perf gate", (
   const text = readFileSync(release, "utf8");
   assert.doesNotMatch(text, /nightly only/);
   assert.match(text, /<major>\.<minor>\.<patch> is a stable/);
-  assert.match(text, /\[ "\$channel" = stable \] && \[ "\$rc" = 0 \] && \[ "\$arch" = arm64 \] && echo "Stable: gate it with scripts\/benchmarks\/desktop\/stable-gate\.sh/);
+  assert.match(text, /\[ "\$channel" = stable \] && \[ "\$rc" = 0 \] && \[ "\$arch" = arm64 \] && echo "Stable: gate it with scripts\/perf\/desktop\/stable-gate\.sh/);
 });
 
 test("codesign prepares the exact notary submission and packaging waits for both stapled outputs", () => {
@@ -71,7 +71,7 @@ test("codesign prepares the exact notary submission and packaging waits for both
   for (const path of ["bin", "scripts/lib", "scripts/release", "engine", "apps/site/src/content/release-notes"]) {
     mkdirSync(join(dir, path), { recursive: true });
   }
-  for (const path of ["release.sh", "lib/releases.sh", "lib/paths.sh", "lib/launchservices.sh", "release/lib.sh", "release/notarize.sh"]) {
+  for (const path of ["release/release.sh", "lib/releases.sh", "lib/paths.sh", "lib/launchservices.sh", "release/lib.sh", "release/notarize.sh"]) {
     copyFileSync(join(root, "scripts", path), join(dir, "scripts", path));
   }
   const stub = (path, body) => writeFileSync(join(dir, path), "#!/usr/bin/env bash\nset -eu\n" + body + "\n", { mode: 0o755 });
@@ -109,7 +109,7 @@ test("codesign prepares the exact notary submission and packaging waits for both
     'esac',
   ].join("\n"));
   stub("scripts/release/appcast.sh", 'test -s "$1/Ardia-$2.zip"; echo feed > "$1/appcast.xml"');
-  const phase = (name, extra = {}) => spawnSync("bash", [join(dir, "scripts/release.sh"), "0.2.52", "--rc", "--phase", name], {
+  const phase = (name, extra = {}) => spawnSync("bash", [join(dir, "scripts/release/release.sh"), "0.2.52", "--rc", "--phase", name], {
     encoding: "utf8", timeout: 30_000,
     env: { PATH: join(dir, "bin") + ":" + process.env.PATH, HOME: dir, GPUI_PORT_SHA: sha, RELEASE_ENGINE_FLOOR: "150.0.0.0", RELEASE_PROVISIONING_PROFILE: "fixture", SPARKLE_BIN: dir, FAIL_DMG: "0", ...extra },
   });

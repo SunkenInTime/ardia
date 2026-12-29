@@ -1,5 +1,5 @@
-import { loadColor } from "../../data/loadColor";
-import { calm, whileVisible } from "../features/spring";
+import { loadColor } from "../../data/loadColor.ts";
+import { whileMoving } from "./motion.ts";
 
 const pace = 13;
 const densest = 49;
@@ -69,10 +69,9 @@ function drain(node: HTMLElement) {
 
   draw();
   new ResizeObserver(draw).observe(canvas);
-  if (calm()) return;
-  whileVisible(node, (visible) => {
+  whileMoving(node, (running) => {
     cancelAnimationFrame(frame);
-    if (!visible) return;
+    if (!running) return;
     last = performance.now();
     frame = requestAnimationFrame(tick);
   });

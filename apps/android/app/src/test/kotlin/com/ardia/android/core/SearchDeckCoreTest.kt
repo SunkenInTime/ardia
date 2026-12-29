@@ -51,6 +51,7 @@ class SearchDeckCoreTest {
         val seeded = core()
         val tab = checkNotNull(seeded.tabs().apply(open("https://example.com/"), now).opened)
         seeded.tabs().commitNavigation(NavigationCommit(tab.id, 1u, "https://example.com/docs", "Example Docs", null, Transition.TYPED, canGoBack = false, canGoForward = false, committedMs = now))
+        seeded.tabs().apply(TabAction.Close(tab.id), now)
         seeded.shutdown()
         val core = core()
         val omnibox = core.omnibox()
@@ -59,7 +60,7 @@ class SearchDeckCoreTest {
         val cold = omnibox.suggest("exam", options, null)
         val warm = checkNotNull(omnibox.suggestWarm("exam", options))
         assertEquals(cold, warm)
-        assertTrue(warm.items.any { it is Suggestion.Page })
+        assertTrue(warm.items.any { it is Suggestion.Page && it.url == "https://example.com/docs" && it.visited && it.tabId == null })
         core.shutdown()
     }
 

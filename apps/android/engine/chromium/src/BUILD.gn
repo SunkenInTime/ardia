@@ -1,0 +1,178 @@
+import("//build/config/android/config.gni")
+import("//build/config/android/rules.gni")
+import("//third_party/icu/config.gni")
+import("//third_party/jni_zero/jni_zero.gni")
+import("//tools/grit/repack.gni")
+
+ardia_manifest = "$target_gen_dir/ardia_chromium_manifest/AndroidManifest.xml"
+
+group("all") {
+  deps = [
+    ":ardia_chromium_aar",
+    ":ardia_chromium_apk",
+  ]
+}
+
+generate_jni("ardia_jni_headers") {
+  sources = [ "java/src/org/chromium/ardia/ArdiaTabManager.java" ]
+}
+
+repack("ardia_chromium_pak") {
+  sources = [
+    "$root_gen_dir/content/content_resources.pak",
+    "$root_gen_dir/net/net_resources.pak",
+    "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
+    "$root_gen_dir/third_party/blink/public/resources/blink_scaled_resources_100_percent.pak",
+    "$root_gen_dir/third_party/blink/public/strings/blink_strings_en-US.pak",
+    "$root_gen_dir/ui/resources/ui_resources_100_percent.pak",
+    "$root_gen_dir/ui/strings/app_locale_settings_en-US.pak",
+    "$root_gen_dir/ui/strings/ax_strings_en-US.pak",
+    "$root_gen_dir/ui/strings/ui_strings_en-US.pak",
+  ]
+  deps = [
+    "//content:content_resources",
+    "//net:net_resources",
+    "//third_party/blink/public:resources",
+    "//third_party/blink/public:scaled_resources_100_percent",
+    "//third_party/blink/public/strings",
+    "//ui/resources",
+    "//ui/strings",
+  ]
+  output = "$root_out_dir/ardia_chromium.pak"
+}
+
+android_assets("ardia_chromium_assets") {
+  sources = [ "$root_out_dir/ardia_chromium.pak" ]
+  disable_compression = true
+  deps = [
+    ":ardia_chromium_pak",
+    "//gin:v8_snapshot_assets",
+    "//third_party/icu:icu_assets",
+  ]
+}
+
+jinja_template("ardia_chromium_manifest") {
+  input = "AndroidManifest.xml.jinja2"
+  output = ardia_manifest
+  variables = [
+    "manifest_package=com.ardia.chromium",
+    "library_name=ardia_chromium",
+  ]
+}
+
+shared_library_with_jni("libardia_chromium") {
+  sources = [
+    "ardia_browser_context.cc",
+    "ardia_browser_context.h",
+    "ardia_browser_main_parts.cc",
+    "ardia_browser_main_parts.h",
+    "ardia_content_browser_client.cc",
+    "ardia_content_browser_client.h",
+    "ardia_content_client.cc",
+    "ardia_content_client.h",
+    "ardia_descriptors.h",
+    "ardia_library_loader.cc",
+    "ardia_main_delegate.cc",
+    "ardia_main_delegate.h",
+    "ardia_tab.cc",
+    "ardia_tab.h",
+  ]
+  deps = [
+    ":ardia_chromium_pak",
+    ":ardia_jni_headers",
+    "//base",
+    "//base:i18n",
+    "//components/embedder_support",
+    "//components/embedder_support:user_agent",
+    "//components/embedder_support/android:view",
+    "//components/keyed_service/content",
+    "//components/keyed_service/core",
+    "//content/public/app",
+    "//content/public/browser",
+    "//content/public/child",
+    "//content/public/common",
+    "//content/public/gpu",
+    "//content/public/renderer",
+    "//content/public/utility",
+    "//media",
+    "//net",
+    "//net:net_resources",
+    "//services/network:network_service",
+    "//services/network/public/cpp",
+    "//services/network/public/mojom",
+    "//skia",
+    "//third_party/blink/public:blink",
+    "//third_party/jni_zero",
+    "//ui/android",
+    "//ui/base",
+    "//ui/gfx",
+    "//url",
+    "//v8",
+  ]
+  configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
+  configs += [ "//build/config/android:hide_all_but_jni" ]
+  add_stubs_for_missing_jni = true
+  remove_uncalled_jni = true
+  java_targets = [ ":ardia_chromium_apk" ]
+}
+
+android_library("ardia_chromium_java") {
+  deps = [
+    ":ardia_chromium_manifest",
+    "//base:base_java",
+    "//build/android:build_java",
+    "//components/embedder_support/android:content_view_java",
+    "//components/embedder_support/android:view_java",
+    "//components/viz/service:service_java",
+    "//content/public/android:content_java",
+    "//media/base/android:media_java",
+    "//media/capture/video/android:capture_java",
+    "//mojo/public/java:system_java",
+    "//net/android:net_java",
+    "//third_party/jni_zero:jni_zero_java",
+    "//ui/android:ui_java",
+    "//ui/base/cursor/mojom:cursor_type_java",
+    "//url:gurl_java",
+  ]
+  srcjar_deps = [ ":ardia_jni_headers" ]
+  sources = [ "java/src/org/chromium/ardia/ArdiaTabManager.java" ]
+}
+
+android_apk("ardia_chromium_apk") {
+  apk_name = "ArdiaChromium"
+  android_manifest = ardia_manifest
+  android_manifest_dep = ":ardia_chromium_manifest"
+  shared_libraries = [ ":libardia_chromium" ]
+  srcjar_deps = [ ":libardia_chromium__jni_registration" ]
+  deps = [
+    ":ardia_chromium_assets",
+    ":ardia_chromium_java",
+    "//content/public/android:content_java",
+    "//media/capture/video/android:capture_java",
+    "//net/android:net_java",
+    "//ui/android:ui_java",
+    "//ui/gl:gl_headers",
+  ]
+}
+
+dist_aar("ardia_chromium_aar") {
+  output = "$root_build_dir/ArdiaChromiumJava.aar"
+  deps = [
+    ":ardia_chromium_java",
+    "//media/capture/video/android:capture_java",
+  ]
+  jar_excluded_patterns = [
+    "META-INF/*",
+    "androidx/*",
+    "android/support/*",
+    "kotlin/*",
+    "kotlinx/*",
+    "org/jetbrains/*",
+    "com/google/common/*",
+    "com/google/android/*",
+  ]
+  resource_excluded_patterns = [
+    "*third_party/androidx/*",
+    "*third_party/android_deps/*",
+  ]
+}

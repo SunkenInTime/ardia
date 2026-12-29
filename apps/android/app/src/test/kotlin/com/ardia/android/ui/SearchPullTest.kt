@@ -109,7 +109,7 @@ class SearchPullTest {
             Triple(40f, 0f, false),
             Triple(120f, 0f, true),
         )) assertEquals("$translation at $velocity", dismisses, SearchDismiss.shouldDismiss(translation, velocity, 874f))
-        val iphone = File("../../iphone/ArdiaUI/Sources/ArdiaSearch/Model/SearchOutcome.swift").readText()
+        val iphone = File("../../ios/ArdiaUI/Sources/ArdiaSearch/Model/SearchOutcome.swift").readText()
         val android = File("src/main/kotlin/com/ardia/android/ui/SearchPull.kt").readText()
         fun here(name: String) = Regex("""val $name = (-?[\d.]+)f""").find(android)!!.groupValues[1].toFloat()
         for ((swift, kotlin) in mapOf("keyboardRelease" to "KEYBOARD_RELEASE", "flingVelocity" to "FLING_VELOCITY", "keepVelocity" to "KEEP_VELOCITY", "projection" to "PROJECTION")) {
