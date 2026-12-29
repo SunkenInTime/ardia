@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Controller, VERIFY_EMAIL } from "../../../extras/plugins/cloud-vault/src/controller.ts";
-import type { Login } from "../../../extras/plugins/cloud-vault/src/items.ts";
-import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "../../../extras/plugins/cloud-vault/test/helpers.ts";
+import { Controller, VERIFY_EMAIL } from "../../../plugins/cloud-vault/src/controller.ts";
+import type { Login } from "../../../plugins/cloud-vault/src/items.ts";
+import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "../../../plugins/cloud-vault/test/helpers.ts";
 import type { VerificationMessage } from "../src/auth.ts";
 import { MAX_RESPONSE_BYTES } from "../src/repository.ts";
 import { BASE, harness } from "./support.ts";

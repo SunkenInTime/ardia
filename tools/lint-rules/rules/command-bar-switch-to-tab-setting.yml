@@ -4,8 +4,8 @@ severity: error
 message: "the desktop command bar must take switch_to_open_tab from the commandBarSwitchToTab setting"
 note: "SuggestOptions::new turns switch_to_open_tab on, so an open or pinned tab takes the default row even when Settings › General › Search › Switch to open tabs first is off (#12651). Set options.switch_to_open_tab = state.settings.command_bar_switch_to_tab in the same function, never a literal."
 files:
-  - crates/ardia-ui/src/**
-  - crates/ardia-app/src/**
+  - crates/ui/src/**
+  - crates/app/src/**
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs

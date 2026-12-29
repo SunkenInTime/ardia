@@ -2,7 +2,7 @@ id: sleep-on-main-thread
 language: rust
 severity: error
 message: "thread::sleep in UI code blocks the main thread"
-note: "Flags sleeps in render bodies, window-open paths, Render/RenderOnce/Element impls and functions that take &mut App, &mut Window or &mut Context, which all run on the main thread. Use a gpui timer (cx.background_executor().timer(..).await inside a spawned task) instead. Worker threads (std::thread::spawn, background_spawn, the ardia-profile reporter) and tests are not flagged."
+note: "Flags sleeps in render bodies, window-open paths, Render/RenderOnce/Element impls and functions that take &mut App, &mut Window or &mut Context, which all run on the main thread. Use a gpui timer (cx.background_executor().timer(..).await inside a spawned task) instead. Worker threads (std::thread::spawn, background_spawn, the profile reporter) and tests are not flagged."
 files:
   - crates/**/src/**/*.rs
 ignores:

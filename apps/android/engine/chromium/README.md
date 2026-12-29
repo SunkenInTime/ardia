@@ -2,7 +2,7 @@
 
 Engine Android builds Ardia's Compose app with a bundled Chromium engine. It checks out the
 desktop Chromium revision from `engine/patches/build/helium-pins.ini`, applies the five
-portable patches selected by `scripts/engine/android/prepare.py` in series order, and stages
+portable patches selected by `engine/scripts/android/prepare.py` in series order, and stages
 Ardia's minimal `//content` embedder (`apps/android/engine/chromium/src`) into `//ardia/android`.
 The workflow rejects missing, duplicate, restricted and offset patches. The repository contains
 no Chromium binaries.
@@ -60,7 +60,7 @@ as a CI artifact for three days. The WebView control uses `-PardiaEngineComparis
 and the package `com.ardia.browser.webview.preview`. Both apps use the same ABI and
 native library packaging. Install all four APKs on one dedicated test phone with
 fresh preview profiles. Keep brightness, refresh rate, temperature and power state
-stable. Use `scripts/agent/locked perflab -- python3 scripts/engine/android/compare.py SERIAL`
+stable. Use `scripts/dev/agent/locked perflab -- python3 engine/scripts/android/compare.py SERIAL`
 with the Android test device serial and adb on PATH.
 
 The test opens the same loopback page with 1,200 articles and scrolls for ten seconds.

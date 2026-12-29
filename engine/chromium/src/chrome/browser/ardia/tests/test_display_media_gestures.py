@@ -8,7 +8,7 @@ import unittest
 TESTS = pathlib.Path(__file__).resolve().parent
 REPO = TESTS.parents[6]
 SCENARIOS = TESTS / "display_media_gestures" / "scenarios.cc"
-ARDIACORE = REPO / "engine" / "ardiacore" / "src"
+ARDIACORE = REPO / "engine" / "core" / "src"
 PAGE_CHANNEL = ARDIACORE / "ardia" / "core" / "ac_page_channel.mm"
 
 

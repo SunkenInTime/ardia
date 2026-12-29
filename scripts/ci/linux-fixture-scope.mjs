@@ -1,3 +1,4 @@
+import { plan } from "./plan.mjs";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix } from "node:path";
@@ -5,18 +6,18 @@ import { fileURLToPath } from "node:url";
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
 export const SUITES = [
-  "engine/ardiacore-linux/tests",
+  "engine/linux/tests",
   "engine/patches/build/tests",
   "engine/chromium/src/chrome/browser/ardia/tests",
-  "engine/ardiacore-desktop/tests",
+  "engine/desktop/tests",
 ];
-export const DIRECT_ENTRIES = ["engine/ardiacore-linux/tests/bootstrap.test.mjs"];
+export const DIRECT_ENTRIES = ["engine/linux/tests/bootstrap.test.mjs"];
 export const SCOPABLE_EXACT_FILES = new Set([
-  "scripts/linux/linux-port.md",
+  "scripts/build/linux/linux-port.md",
   "spec/engine/build.md",
   "spec/engine/build-windows.md",
   "infra/site/nginx.conf",
-  "scripts/agent/engine-build",
+  "scripts/dev/agent/engine-build",
 ]);
 const QUOTES = ["'", '"', "`"];
 
@@ -78,22 +79,13 @@ function importersOf(path, files) {
   return readers;
 }
 
-export function triggerGlobs(root = REPO) {
-  const lines = readFileSync(join(root, ".github/workflows/linux-engine-fixtures.yml"), "utf8").replace(/\r\n/g, "\n").split("\n");
-  const start = lines.findIndex((line) => /^    paths: &linux$/.test(line));
-  if (start < 0) throw new Error("linux-engine-fixtures.yml has no &linux paths list");
-  const globs = [];
-  for (let at = start + 1; lines[at]?.startsWith("      - "); at++) globs.push(JSON.parse(lines[at].slice(8)));
-  return globs;
-}
-
 const globPattern = (glob) =>
   new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*\//g, "\u0001").replace(/\*\*/g, "\0").replace(/\*/g, "[^/]*").replace(/\0/g, ".*").replace(/\u0001/g, "(?:.*/)?")}$`);
 
-export const triggered = (globs, path) => globs.findLast((glob) => globPattern(glob.replace(/^!/, "")).test(path))?.startsWith("!") === false;
+export const triggered = (globs, path) => globs == null ? plan([path]).linux : globs.findLast((glob) => globPattern(glob.replace(/^!/, "")).test(path))?.startsWith("!") === false;
 
 export const editsEngine = (paths, globs) =>
-  paths.some((path) => /^engine\/ardiacore-(linux|desktop)\/.*(?<!\.md)$/.test(path) && triggered(globs, path));
+  paths.some((path) => /^engine\/(linux|desktop)\/.*(?<!\.md)$/.test(path) && triggered(globs, path));
 
 const isSuiteEntry = (path, files) =>
   SUITES.includes(posix.dirname(path)) && isEntry(path) && files.has(path);
@@ -144,9 +136,8 @@ function main() {
     return;
   }
   const paths = changedPaths(process.argv[at + 1]);
-  const globs = triggerGlobs();
-  const picked = scope(paths, suiteFiles(), globs);
-  const engine = editsEngine(paths, globs);
+  const picked = scope(paths, suiteFiles());
+  const engine = editsEngine(paths);
   const only = picked ? picked.join(",") : "";
   console.log(picked
     ? `the only fixture inputs this change touches are scoped crate sources, suite test entries, or text-read files, which ${picked.length} fixture modules cover: ${picked.join(" ")}`

@@ -4,17 +4,17 @@ severity: error
 message: "[ardia tabs] a sleep timer reads the wall clock, so a changed clock keeps tabs awake for hours or asks too early"
 note: "Pass tab_lifecycle::lifecycle_now(), which never jumps and matches the engine's own clock. Only times compared with a tab's saved last_active_at, toasts and busy-tab samples stay on now_ms()."
 files:
-  - crates/ardia-app/src/tab_lifecycle.rs
-  - crates/ardia-app/src/tab_lifecycle/**
-  - crates/ardia-app/src/idle_profiles.rs
-  - crates/ardia-app/src/reconcile.rs
-  - crates/ardia-app/src/coordinator/host_commands.rs
+  - crates/app/src/tab_lifecycle.rs
+  - crates/app/src/tab_lifecycle/**
+  - crates/app/src/idle_profiles.rs
+  - crates/app/src/reconcile.rs
+  - crates/app/src/coordinator/host_commands.rs
 ignores:
   - crates/**/tests/**
 rule:
   all:
     - any:
-        - pattern: ardia_state::store::now_ms()
+        - pattern: state::store::now_ms()
         - pattern: store::now_ms()
         - pattern: now_ms()
     - any:

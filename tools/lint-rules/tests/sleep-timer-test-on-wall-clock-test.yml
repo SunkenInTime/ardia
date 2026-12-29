@@ -8,26 +8,26 @@ valid:
   - |
     #[test]
     fn recent_tabs_reload_once() {
-        let now = ardia_state::store::now_ms();
+        let now = state::store::now_ms();
     }
   - |
     fn wake_restored_tab(&self) {
-        let now = ardia_state::store::now_ms();
+        let now = state::store::now_ms();
     }
 invalid:
   - |
     #[test]
     fn a_retry_waits_a_tick() {
-        let before = ardia_state::store::now_ms();
+        let before = state::store::now_ms();
     }
   - |
     fn vetoes(&self) {
-        let now = ardia_state::store::now_ms();
+        let now = state::store::now_ms();
     }
     #[test]
     fn a_woken_tab_counts() {}
   - |
     #[test]
     fn a_visit_counts() {
-        assert!(idle.due(&folder, ardia_state::store::now_ms(), delay), "recent");
+        assert!(idle.due(&folder, state::store::now_ms(), delay), "recent");
     }

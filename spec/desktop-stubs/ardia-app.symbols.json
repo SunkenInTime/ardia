@@ -1,7 +1,0 @@
-{
-  "source": "crates/ardia-app/src/symbols/platform.rs",
-  "stubs": {
-    "mask": "desktop-only:sf-symbols-exist-only-on-macos",
-    "render": "desktop-only:sf-symbols-exist-only-on-macos"
-  }
-}

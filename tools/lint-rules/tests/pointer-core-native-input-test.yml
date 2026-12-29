@@ -1,6 +1,6 @@
 id: pointer-core-native-input
 valid:
-  - "use ardia_state::windows::WindowKind;"
+  - "use state::windows::WindowKind;"
   - "pub fn note_button(phase: PointerPhase, button: PointerButton, keys: PointerKeys, at: Instant) {\n    crate::peek_links::note_mouse_up(keys.link_keys(), at);\n}"
   - "#[cfg(test)]\nmod tests;"
   - "#[cfg(kani)]\n#[kani::proof]\nfn proof() {}"

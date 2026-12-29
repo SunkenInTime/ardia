@@ -26,7 +26,7 @@
 | --- | --- |
 | macOS 14+ | [Download Ardia 0.2.53](https://github.com/ardia-browser/ardia/releases/download/v0.2.53/Ardia-0.2.53.dmg) (Apple Silicon, 209 MB DMG) · [Intel](https://ardia.dev/downloads/) · [Nightly](https://ardia.dev/nightly) |
 | Windows | [x64 and Arm64 installers](https://ardia.dev/downloads/) · [Code signing policy](SECURITY.md#code-signing-policy) |
-| Linux | [Packages and install commands for x86-64 and Arm64](https://ardia.dev/docs/linux) · [NixOS](nix/README.md) · [Set the default browser](scripts/linux/linux-port.md#default-browser-launch-at-login-and-links-to-other-apps) |
+| Linux | [Packages and install commands for x86-64 and Arm64](https://ardia.dev/docs/linux) · [NixOS](packaging/nix/README.md) · [Set the default browser](scripts/build/linux/linux-port.md#default-browser-launch-at-login-and-links-to-other-apps) |
 | iPhone | [TestFlight](https://testflight.apple.com/join/yXHasDmr) |
 | Android | [APK](https://ardia.dev/downloads/) |
 
@@ -48,14 +48,14 @@ For a local macOS build, install Xcode 26+ and run these commands from the repos
 
 ```sh
 pnpm install
-scripts/build-gpui-macos.sh --out build
+scripts/build/macos.sh --out build
 open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR="$(mktemp -d "$HOME/.ardia.XXXXXX")" build/Ardia.app
 ```
 
-This starts a hidden instance with a fresh profile. Run `scripts/gpui-checks.sh` for desktop checks and
+This starts a hidden instance with a fresh profile. Run `scripts/check.sh` for desktop checks and
 `pnpm typecheck` and `pnpm test` for the workspace.
 
-[Contributing](CONTRIBUTING.md) · [Desktop UI preview](CONTRIBUTING.md#preview-a-rust-desktop-view) · [iPhone](apps/iphone/AGENTS.md) · [Android](apps/android/README.md) · [Website](apps/site/README.md)
+[Contributing](CONTRIBUTING.md) · [Desktop UI preview](CONTRIBUTING.md#preview-a-rust-desktop-view) · [iPhone](apps/ios/AGENTS.md) · [Android](apps/android/README.md) · [Website](apps/site/README.md)
 
 ## Sponsors
 

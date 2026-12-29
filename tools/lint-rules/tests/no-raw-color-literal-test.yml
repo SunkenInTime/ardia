@@ -25,6 +25,6 @@ invalid:
   - "fn ink() -> Hsla { <Hsla>::white() }"
   - "fn ink() -> Rgba { <gpui::Rgba>::black() }"
   - "fn ink(dark: bool) -> RgbaColor { <RgbaColor>::hex(if dark { 0x111111 } else { 0xEEEEEE }) }"
-  - "fn ink(dark: bool) -> RgbaColor { <ardia_theme::RgbaColor>::hex(if dark { 0x111111 } else { 0xEEEEEE }) }"
+  - "fn ink(dark: bool) -> RgbaColor { <theme::RgbaColor>::hex(if dark { 0x111111 } else { 0xEEEEEE }) }"
   - "fn ink() -> RgbaColor { <RgbaColor>::new(0., 0., 0., 1.) }"
   - "fn ink() -> Hsla { <gpui::Hsla>::new(0., 1., 0., 1.) }"

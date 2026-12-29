@@ -2,10 +2,10 @@ id: slow-work-under-phone-store-lock
 language: rust
 severity: error
 message: "a phone's main thread needs this lock for every tab change or search setting, so it freezes until the work done here ends"
-note: "Copy what the work needs while the lock is held, let go of it, then rank, query or wait. RankedTabs::copied_from and OmniboxState::config in crates/ardia-mobile/src do that and share their copies with Arc."
+note: "Copy what the work needs while the lock is held, let go of it, then rank, query or wait. RankedTabs::copied_from and OmniboxState::config in crates/mobile/src do that and share their copies with Arc."
 files:
-  - crates/ardia-mobile/src/**/*.rs
-  - crates/ardia-mobile-store/src/**/*.rs
+  - crates/mobile/src/**/*.rs
+  - crates/mobile-store/src/**/*.rs
 rule:
   any:
     - all:

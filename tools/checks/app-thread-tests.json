@@ -1,0 +1,14 @@
+{
+  "waitsForRealThreads": {
+    "crates/app/src/plugins/v3/commands_tests.rs": [
+      "a_personal_manifest_3_plugin_gets_its_commands_from_the_bar_shortcuts_and_the_control_socket",
+      "commands_from_several_plugins_stay_apart_and_need_a_receiver"
+    ],
+    "crates/app/src/plugins/v3/tests.rs": [
+      "opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behind"
+    ],
+    "crates/app/src/plugins/v3/zen_tests.rs": [
+      "zen_tiling_shell_mounts_the_window_root_and_leaves_nothing_behind_when_disabled"
+    ]
+  }
+}

@@ -9,7 +9,7 @@ ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs
-  - crates/ardia-ui/src/window/outside_drop.rs
+  - crates/ui/src/window/outside_drop.rs
 rule:
   kind: call_expression
   all:

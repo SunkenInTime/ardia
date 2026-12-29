@@ -3,7 +3,7 @@ language: rust
 severity: error
 message: "Keep scrolling content below the traffic lights with primitives::sheets::window_scroll_body."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 rule:
   all:
     - any:

@@ -1,4 +1,4 @@
-import { held } from "../agent/ci-lane.mjs";
+import { held } from "../dev/agent/ci-lane.mjs";
 
 export const HOLD_MINUTES = 60;
 

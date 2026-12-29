@@ -1,5 +1,5 @@
 name: Phonon for Android
-description: Restores or builds Talk to Me's engine, libptts_ffi.so and its third-party notices, with scripts/phonon/build-phonon-android into ~/.cache/ardia-phonon, where build-apk finds it. A restored entry is checked against its recorded hashes and the ELF rules and rebuilt when it fails. Selects the NDK the script pins, installing it when the runner lacks it. Only trusted runs save under the key main and release builds restore; a pull request saves under a key named by its number, and a dispatch on another branch under one named by its ref.
+description: Restores or builds Talk to Me's engine, libptts_ffi.so and its third-party notices, with scripts/mobile/phonon/build-phonon-android into ~/.cache/ardia-phonon, where build-apk finds it. A restored entry is checked against its recorded hashes and the ELF rules and rebuilt when it fails. Selects the NDK the script pins, installing it when the runner lacks it. Only trusted runs save under the key main and release builds restore; a pull request saves under a key named by its number, and a dispatch on another branch under one named by its ref.
 outputs:
   dir:
     description: The folder holding jniLibs/ and assets/ for this build
@@ -15,7 +15,7 @@ runs:
         PULL: ${{ github.event.pull_request.number }}
       run: |
         set -euo pipefail
-        inputs="${{ hashFiles('scripts/phonon/build-phonon-android', 'scripts/lib/cargo-path.sh', 'scripts/phonon/phonon-notices.py', 'scripts/phonon/phonon-check.py', 'packages/phone/ios/ArdiaTalk/Package.resolved') }}"
+        inputs="${{ hashFiles('scripts/mobile/phonon/build-phonon-android', 'scripts/lib/cargo-path.sh', 'scripts/mobile/phonon/phonon-notices.py', 'scripts/mobile/phonon/phonon-check.py', 'mobile/shared/ios/ArdiaTalk/Package.resolved') }}"
         name="arm64-v8a-$inputs"
         echo "name=$name" >> "$GITHUB_OUTPUT"
         echo "trusted=phonon-android-v1-$name" >> "$GITHUB_OUTPUT"
@@ -40,7 +40,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        ndk="$(sed -n 's/^ndkVersion=//p' scripts/phonon/build-phonon-android)"
+        ndk="$(sed -n 's/^ndkVersion=//p' scripts/mobile/phonon/build-phonon-android)"
         [ -n "$ndk" ] || { echo "::error::build-phonon-android pins no NDK"; exit 1; }
         sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
         [ -d "$sdk" ] || { echo "::error::no Android SDK at ANDROID_HOME"; exit 1; }
@@ -55,7 +55,7 @@ runs:
         scripts/ci/rustup.sh
         export PATH="$HOME/.cargo/bin:$PATH"
         started=$(date +%s)
-        dir="$(scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir)"
+        dir="$(scripts/mobile/phonon/build-phonon-android --abi arm64-v8a --print-dir)"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"

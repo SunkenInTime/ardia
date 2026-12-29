@@ -2,7 +2,7 @@ id: badge-text-cut
 valid:
   - |
     fn merge(item: &mut Item, state: &State) {
-        item.badge = ardia_state::extension_rules::badge_text(&state.badge_text);
+        item.badge = state::extension_rules::badge_text(&state.badge_text);
     }
   - |
     fn initials(name: &str) -> String {

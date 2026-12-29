@@ -4,9 +4,9 @@ severity: error
 message: "interactive control hidden with opacity(0.) until group_hover is unreachable by keyboard"
 note: "Keep the control visible when selected or focused (for example .when(selected || focused, |s| s.opacity(1.))) rather than hover-only opacity(0.)."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

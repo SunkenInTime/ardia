@@ -2,11 +2,11 @@ id: no-raw-duration
 language: rust
 severity: error
 message: "a motion duration holds a raw number instead of a duration token"
-note: "A literal Duration passed straight to Animation::new, a timer or a motion call counts too. Use the duration scale in crate::primitives::tokens::duration (FAST, BASE, SLOW, LONG) or a named token in ardia_theme::motion. Timeouts, debounces and ticks are not motion: name them *_TIMEOUT, *_DEBOUNCE, *_DEADLINE, *_WINDOW, *_GIVE_UP or *_TICK."
+note: "A literal Duration passed straight to Animation::new, a timer or a motion call counts too. Use the duration scale in crate::primitives::tokens::duration (FAST, BASE, SLOW, LONG) or a named token in theme::motion. Timeouts, debounces and ticks are not motion: name them *_TIMEOUT, *_DEBOUNCE, *_DEADLINE, *_WINDOW, *_GIVE_UP or *_TICK."
 files:
-  - crates/ardia-ui/src/**
+  - crates/ui/src/**
 ignores:
-  - crates/ardia-ui/src/primitives/**
+  - crates/ui/src/primitives/**
   - crates/**/tests/**
   - crates/**/tests.rs
   - crates/**/*_tests.rs

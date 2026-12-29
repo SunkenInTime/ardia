@@ -59,28 +59,9 @@ const REVIEW_BOT_BLOCKS = [
 ];
 const CODE_SPAN = /^ {0,3}(`{3,})[^`\n]*$[\s\S]*?(?:^ {0,3}\1|(?![\s\S]))|^ {0,3}(~{3,}).*$[\s\S]*?(?:^ {0,3}\2|(?![\s\S]))|(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?(?<!`)\3(?!`)/gm;
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
-const GATED_WORKFLOWS = [
-  "bot.yml",
-  "mobile-core.yml",
-  "arch.yml",
-  "mac-keyboard.yml",
-  "macos-scripts.yml",
-  "linux.yml",
-  "linux-engine-fixtures.yml",
-  "windows.yml",
-  "rust.yml",
-  "gpui.yml",
-  "kani.yml",
-  "engine-android.yml",
-  "engine-series.yml",
-  "checks.yml",
-  "conventions.yml",
-  "windows-engine-inputs.yml",
-  "engine-ci.yml",
-  "verus.yml",
-];
+const GATED_WORKFLOWS = ["ci.yml", "verify-formal.yml", "engine.yml", "engine-android.yml"];
 const GATE_JOB = "gate";
-const GATE_JOB_BY_WORKFLOW = { "engine-ci.yml": "vouch" };
+const GATE_JOB_BY_WORKFLOW = { "engine.yml": "vouch" };
 const ROUTE_JOB = "route";
 const NOT_BUILD_JOBS = [GATE_JOB, ROUTE_JOB, ...Object.values(GATE_JOB_BY_WORKFLOW)];
 const TRUSTED_STATUSES = ["bot", "team", "collaborator", "vouched"];

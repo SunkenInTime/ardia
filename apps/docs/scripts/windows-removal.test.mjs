@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const read = (path) => readFileSync(join(import.meta.dirname, path), "utf8").replaceAll("\r\n", "\n");
-const installer = read("../../../scripts/windows/installer/Ardia.iss");
+const installer = read("../../../packaging/windows/installer/Ardia.iss");
 const page = read("../docs/windows-blocked.mdx");
 const setting = (pattern) => installer.match(pattern)[1];
 const list = (values) => values.map((value) => `"${value}"`).join(", ");

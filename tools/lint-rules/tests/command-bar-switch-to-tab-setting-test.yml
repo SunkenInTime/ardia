@@ -56,7 +56,7 @@ invalid:
     }
   - |
     fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
-        let options = ardia_state::omnibox::suggest::SuggestOptions::new(&engine, now);
+        let options = state::omnibox::suggest::SuggestOptions::new(&engine, now);
         self.session.suggest(&self.typed, &options)
     }
   - |
@@ -76,6 +76,6 @@ invalid:
     }
   - |
     fn suggest(&mut self, state: &BrowserState, now: i64) -> SuggestionResult {
-        let options = <::ardia_state::omnibox::suggest::SuggestOptions>::new(&engine, now);
+        let options = <::state::omnibox::suggest::SuggestOptions>::new(&engine, now);
         self.session.suggest(&self.typed, &options)
     }

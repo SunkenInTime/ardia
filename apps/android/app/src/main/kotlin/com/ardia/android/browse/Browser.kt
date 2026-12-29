@@ -48,6 +48,7 @@ import com.ardia.mobile.validateExternalUrl
 import com.ardia.phone.NativePictureInPicture
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -166,7 +167,7 @@ class Browser(
         closeTab(id)
         store.apply(TabAction.DeleteArchived(listOf(id)))
     }
-    private val patched = HashMap<String, TabPatch>()
+    private val patched = ConcurrentHashMap<String, TabPatch>()
     private val warming = HashSet<String>()
     private var searchSerial = 0L
     private var openedFromApp: String? = null
@@ -953,7 +954,11 @@ class Browser(
         val last = patched[id]
         if (icon == last?.faviconUrl && color == last?.themeColor) return
         val patch = TabPatch(url = null, title = null, faviconUrl = icon, themeColor = color, snapshotFile = null, pinnedKey = null)
-        if ((icon == null && color == null) || patch(id, patch)) patched[id] = patch
+        patched[id] = patch
+        if (icon == null && color == null) return
+        scope.launch(commitDispatcher) {
+            if (!patch(id, patch)) patched.remove(id, patch)
+        }
     }
 
     private fun patch(id: String, patch: TabPatch): Boolean {
@@ -970,6 +975,9 @@ class Browser(
                 navigations[id] = navigation
                 committed[id] = event.url
                 commit(id, page, navigation, event.url, event.title, transitionOf(event.kind))
+                patched.remove(id)
+                val look = page.state.value
+                describe(id, page, look.title, storableFaviconUrl(look.faviconUrl), look.themeColor)
             }
             is PageEvent.OpenWindow -> openPopup(page, event.popup)
             is PageEvent.Download -> retries.ask(id, event.download)

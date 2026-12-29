@@ -7,24 +7,24 @@ build, seed and publish on Blacksmith Engine CI ([engine-ci.md](ci.md)): **x64**
 tree), and **ARM64** on the arm64 macOS runner, because x86_64 hosts build V8's `mksnapshot` under the arm64 simulator
 and its snapshots crash. No build machine of our own holds a Windows tree.
 
-The scripts are in `scripts/windows/engine/`, not next to the Mac ones: nothing for Windows may live under `engine/`,
+The scripts are in `engine/windows/`, not next to the Mac ones: nothing for Windows may live under `engine/`,
 because `engine/engine-key.sh` hashes what is under `engine/` into the keys the Mac and Linux prebuilt engines are
 fetched under, so a new file there would make Mac or Linux builds miss their prebuilt engine. Windows-only patches go in
-`scripts/windows/engine/patches/` and their order in `scripts/windows/engine/series-win`. The scripts source the Mac's
+`engine/windows/patches/` and their order in `engine/windows/series-win`. The scripts source the Mac's
 `engine/patches/build/env.sh` through their own `env.sh` and call its `step-guard.sh`, `gn_defines.sh`,
 `03-helium.py` and `game-resource.sh`; they change nothing the Mac scripts do. Everything lives in the tree
-`AC_CHROMIUM_BUILD` names (Engine CI sets it in `scripts/engine/ci/tree.sh`; the scripts fall back to
+`AC_CHROMIUM_BUILD` names (Engine CI sets it in `engine/scripts/ci/tree.sh`; the scripts fall back to
 `~/chromium-build-win`).
 
 The Windows engine has its own key, `engine/engine-key.sh --platform win` (`windows` too), beside the Mac's and Linux's,
-which it leaves as they were. It hashes what `scripts/windows/engine/key-inputs.json` declares this build reads: the
+which it leaves as they were. It hashes what `engine/windows/key-inputs.json` declares this build reads: the
 patches it applies, in order (the lines of `engine/patches/series` for every platform or naming `win`, then
 `series-win`'s own; a commit from before platform sets, whose `key-inputs.json` still tags `mac` and whose `series-win`
 skips and takes, is keyed as it was then), `engine/chromium/src`, `engine/patches/build` and `series.py`, the ArdiaCore headers and launch
-switches it copies, the offline game, `scripts/windows/engine` (less `check_inputs.py` and its `accepted-*.txt`,
+switches it copies, the offline game, `engine/windows` (less `check_inputs.py` and its `accepted-*.txt`,
 `syntax_check.py`, `*_test.py` and `prebuilt.json`, which no build step reads), the app's `EngineApi.h` and the files
 the resource lists brand with, less what `engine/engine-key.test-paths` lists for every key. A Linux-only line, the Linux
-layer or the rest of `engine/ardiacore` leaves it alone. The resource lists themselves are required and can't be
+layer or the rest of `engine/core` leaves it alone. The resource lists themselves are required and can't be
 excluded. `check_inputs.py` proves the declaration covers the build by watching it. Under an audit hook that records
 every repository file opened, folder listed and path handed to a subprocess, in a scratch tree it removes afterwards,
 it runs `series_win.py apply` against an empty tree with the patching stubbed out, the offline game's packer
@@ -36,7 +36,7 @@ resource lists the branding reads, and `key-inputs.json` must list each one. It 
 judged by `engine-key.py`'s own plan. `engine-key.sh` reads the declaration of the commit it keys as data and runs nothing from
 that commit, so a later declaration never moves an older commit's key. A commit without `key-inputs.json` is read with
 the first declaration, frozen in `engine/engine-key.win-v1.json`. That keys main from `991f98e9e`, the first commit
-with `scripts/windows/engine`, on; older commits, and side-branch commits such as `5ecc45e58` from before the app's
+with `engine/windows`, on; older commits, and side-branch commits such as `5ecc45e58` from before the app's
 `EngineApi.h`, have no Windows key. An input that is a symlink has no key either, since the build copies what it
 points at. The key covers the toolchain's recipe (`toolchain.sh`, `env.sh`), not the
 toolchain itself: the Visual Studio tools and Windows SDK it downloads from Microsoft can change under the same
@@ -69,9 +69,9 @@ Helium and our series apply, `gn gen` passes, and `base_unittests.exe` and `chro
 `chrome.dll` (332 MB) are PE32+ x86-64; the output has 525 runtime files (472 MB of `.exe` and `.dll`), and
 `helium-check-build.py`, run against `chrome.dll` and the paks, finds no Helium uBlock Origin, onboarding page, non-free
 search data or Helium hosts (703,485 resources in 232 paks; 8 still say "Helium"). It runs: the app is hosted in it on
-x64 and ARM64 (`scripts/windows/windows.md`, The engine in the app), and CI launches both from the published packages. The exe's product
+x64 and ARM64 (`scripts/build/windows/windows.md`, The engine in the app), and CI launches both from the published packages. The exe's product
 name is "Chromium", as the Mac framework's is (`chromium-branding.patch`). Not built yet: the official configuration (below). The Windows side of
-ArdiaCore is `//ardia/win` (`scripts/windows/engine/src/ardia/win`), not the Mac's `engine/ardiacore`. Packaged: `ardia-chromium-win-x64.zip` ([Packaging](#packaging)). ARM64 (for Windows on
+ArdiaCore is `//ardia/win` (`engine/windows/src/ardia/win`), not the Mac's `engine/core`. Packaged: `ardia-chromium-win-x64.zip` ([Packaging](#packaging)). ARM64 (for Windows on
 ARM, where x64 runs emulated): `gn gen` passes and `chrome` was at 51,230 of 54,203 steps with no failures when the 2026-11-11 run ended at
 02:37 IST, left running with its packaging queued behind it ([ARM64](#arm64)).
 
@@ -104,13 +104,13 @@ took hours. When the Chromium version moves, take the new versions from a full `
 
 x64 Windows engines are cross-built on Engine CI's Linux runner (`/dev/fuse` available; ~62–85 GB per tree). Nothing
 from Microsoft's packages leaves the build host except inside the built engine. Engine CI seeds and builds the tree
-through `scripts/engine/ci/tree.sh`; by hand on a Linux host, the setup is:
+through `engine/scripts/ci/tree.sh`; by hand on a Linux host, the setup is:
 
 ```
 sudo apt-get install -y msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64
 git clone https://github.com/ardia-browser/ardia.git ~/winengine/repo   # at the commit to build
 export AC_CHROMIUM_BUILD=~/chromium-build-win AC_LOCK_ROOT=~/winengine/lock WIN_CPU=x64   # or arm64
-E=~/winengine/repo/scripts/windows/engine
+E=~/winengine/repo/engine/windows
 for repo in helium-chromium:helium helium-windows:helium-windows; do
   section=${repo%%:*} dir=$AC_CHROMIUM_BUILD/${repo##*:}
   url=$(awk -F' *= *' -v s="[$section]" '/^\[/{c=$0} c==s && $1=="url"{print $2}' $E/helium-pins.ini)
@@ -257,7 +257,7 @@ On the Windows tree (2026-11-10): `pins` and `guard` pass, 356 patches applied w
 ## Our series on Windows
 
 `04-series.sh` applies every `chromium` line of `engine/patches/series` for every platform or naming `win`, in the
-series' order, then the `chromium` lines of `scripts/windows/engine/series-win` (patches in `scripts/windows/engine/patches/`),
+series' order, then the `chromium` lines of `engine/windows/series-win` (patches in `engine/windows/patches/`),
 strictly with `git apply` and else with `patch`'s fuzz. It stops at the first patch that fails (the rest show as not
 reached), so a tree always carries the plan's first patches and a retry resumes in order, and writes
 `~/chromium-build-win/logs/series-win.tsv`. Each patch that goes in is recorded in `.series-win-applied` beside `src`
@@ -275,7 +275,7 @@ commas (`linux,win`, `mac,win`, `mac,linux`). Windows applies a line for every p
 Windows has no use for names the platforms that do (`mac`, `mac,linux`), and `series-win` holds only Windows' own
 patches. A `layer` line Windows would
 select (untagged, `all`, or naming `win`) is refused, here and by the Windows key, until `series_win.py` runs series
-layers; `engine/chromium` and `engine/ardiacore-desktop` (`linux,win`) are the exceptions, since `series_win.py` copies
+layers; `engine/chromium` and `engine/desktop` (`linux,win`) are the exceptions, since `series_win.py` copies
 them itself. The layer's `BUILD.gn` conditions are
 read the same way: `is_mac`, `is_linux` and `is_win` joined by `!`, `&&`, `||` and parentheses, read token by token, so
 wrapped conditions, `else if` and `else`, and comments or strings holding braces are followed as GN reads them; any
@@ -288,7 +288,7 @@ The layers:
   copy `series_win.py layer` makes: the shared sources as they are (paths go through `ardia::PathFromUTF8` and
   `PathToUTF8` in `ac_engine.h`, UTF-8 on Windows and the native bytes elsewhere, then `IsAbsolute`, and the few Windows differences, a card prompt string and the Windows password
   store's partial reads, sit behind `#if BUILDFLAG(IS_WIN)` in the source), Windows stand-ins for the three POSIX-only
-  files in `scripts/windows/engine/src/chrome/browser/ardia` (among them `ac_scripts_policy.cc`, whose
+  files in `engine/windows/src/chrome/browser/ardia` (among them `ac_scripts_policy.cc`, whose
   `RegisterManagementPolicyProviders` registers nothing on Windows), and a build file generated from the shared one: its shared sources less `.mm` and `pip/`, and from
   its Mac block the portable files in `WINDOWS_FROM_MAC_BLOCK` (`ac_reauth.cc`). The Ardia logos it replaces are
   OS-neutral and give the Windows build its branding.
@@ -301,8 +301,8 @@ The layers:
   that isn't there. The patches Windows applies and the layer sources it compiles are recorded in
   `accepted-patches.txt` and `accepted-layer-sources.txt`; a change to either is taken on purpose with
   `check_inputs.py --accept`. `chrome.dll` depends on it.
-- `series_win.py layer` copies to `//ardia/linux` the `engine/ardiacore-linux` files `//ardia/win/BUILD.gn` and
-  `linux-hooks.gn` name: the WebUI shell (`--ardia-shell=webui`, `scripts/windows/windows.md`, WebUI pilot) compiles the first as
+- `series_win.py layer` copies to `//ardia/linux` the `engine/linux` files `//ardia/win/BUILD.gn` and
+  `linux-hooks.gn` name: the WebUI shell (`--ardia-shell=webui`, `scripts/build/windows/windows.md`, WebUI pilot) compiles the first as
   they are, and `linux-hooks.gn` becomes `//ardia/linux/BUILD.gn` with the hook targets the taken patches depend on
   (`close_hooks` for `chromium-linux-document-close.patch`, the `content_hooks` header for
   `chromium-linux-media-player-pip.patch`). `check_inputs.py`
@@ -315,12 +315,12 @@ The layers:
   (a tree copied in with `tar`, as on the MSI's WSL), that target schedules its whole closure (101,938 steps there on
   2026-11-24): stop it with SIGINT and check syntax instead, running each unit's `clang-cl` line from its target's
   `.ninja` file (`$:` unescaped, `/Fo` and the module flags dropped) with `-fsyntax-only`, which writes nothing under
-  `out/`. `scripts/windows/engine/syntax_check.py` does exactly that, with the checkout's `//ardia/win`, Linux and
+  `out/`. `engine/windows/syntax_check.py` does exactly that, with the checkout's `//ardia/win`, Linux and
   desktop sources searched before the tree's copies, so it also checks a change on a tree whose series is behind the
   checkout (one `04-series.sh` would refuse until a long rewind): `syntax_check.py ardia/win/webui/<file>.cc …`, and
   `--as chrome/browser/…/<file>.cc <scratch copy>` for a Chromium file patched in a scratch copy (#4619: five units in
   about 30 s).
-- `engine/ardiacore/apply.sh` doesn't run: it is Mac code. Only `ardia/core/ac_hooks.h`, `ac_content_hooks.h` and `ac_host_visibility.h`
+- `engine/core/apply.sh` doesn't run: it is Mac code. Only `ardia/core/ac_hooks.h`, `ac_content_hooks.h` and `ac_host_visibility.h`
   are copied, because the hook patches include them (`// nogncheck`) and they are OS-neutral. With nothing setting the
   hooks, Chrome behaves as stock.
 
@@ -563,7 +563,7 @@ stand-in `ac_scripts_policy.cc`.
 
 ### Windows-only patches
 
-Each line of `series-win` is a `chromium` line that applies one of `scripts/windows/engine/patches/` after the shared
+Each line of `series-win` is a `chromium` line that applies one of `engine/windows/patches/` after the shared
 series; which shared lines Windows applies is their platforms in `engine/patches/series`, not this file.
 `engine/patches/build/tests/test_patch_docs.py` fails when a line has no row here, a Removable when is empty, or a row
 names a line `series-win` no longer has.
@@ -573,11 +573,11 @@ names a line `series-win` no longer has.
 | `chromium-win-rtl-unittest-domsub.patch` | Puts back the `base_unittests` literals Helium's domain substitution breaks | Helium's domain substitution leaves those literals alone |
 | `chromium-win-mac-host-sdk-any-toolchain.patch` | `mac_sdk.gni` may be read from any toolchain when a Mac host builds for Windows; arm64 needs it ([ARM64](#arm64)) | Chromium reads `mac_sdk.gni` from any toolchain, or Windows engines stop being built on a Mac |
 | `chromium-win-app-message-pump.patch` | The UI message pump offers each message to the app first (`ArdiaAppPreTranslateMessage`), so the GPUI app's windows get their keys and accelerators | Never while the app (`ArdiaApp.dll`) runs in the browser process |
-| `chromium-win-hosted-browser-windows.patch` | The app path's hooks for every normal browser window, which `//ardia/win` sets at startup when `ArdiaApp.dll` (the GPUI app, `crates/ardia-app-host`) is beside the launcher: with `g_ardia_win_hosts_normal_windows` the window has no tab strip, toolbar or bookmark bar and is custom drawn with no system frame, and `g_ardia_win_frame_view` gives it the host's frameless frame view. (The app's main parts joining the browser's is `chromium-win-app-in-browser-process.patch`) | Never while the GPUI app hosts Chromium's page windows on Windows; the `--ardia-shell=webui` shell returns before `//ardia/win` sets them |
+| `chromium-win-hosted-browser-windows.patch` | The app path's hooks for every normal browser window, which `//ardia/win` sets at startup when `ArdiaApp.dll` (the GPUI app, `crates/app-host`) is beside the launcher: with `g_ardia_win_hosts_normal_windows` the window has no tab strip, toolbar or bookmark bar and is custom drawn with no system frame, and `g_ardia_win_frame_view` gives it the host's frameless frame view. (The app's main parts joining the browser's is `chromium-win-app-in-browser-process.patch`) | Never while the GPUI app hosts Chromium's page windows on Windows; the `--ardia-shell=webui` shell returns before `//ardia/win` sets them |
 | `chromium-win-app-in-browser-process.patch` | `chrome.dll` links `//ardia/win` and calls it before Chrome's main and after it: with `ArdiaApp.dll` beside the launcher the browser process runs the app, and ends as soon as Chromium's shutdown returns, without running exit handlers (#1706). Its `g_ardia_win_add_main_parts` adds the host's parts to `ChromeBrowserMainParts`; the app path and the `--ardia-shell=webui` shell both set it | Never while Ardia's Windows host runs in the browser process, whichever shell it starts |
 | `chromium-win-install-names.patch` | The install is named Ardia (`%LOCALAPPDATA%\Ardia\User Data`), and `ARDIA_DATA_DIR` moves Chromium's data | Never: Ardia's Windows names |
-| `chromium-win-webui-user-data-dir.patch` | In the WebUI shell (a browser process with no `ArdiaApp.dll` beside the launcher and without `--ardia-shell=rnw`; beside the app the switch chooses nothing, since old shortcuts still pass `--ardia-shell=webui` (#18837); a `--type=` child never; the switch read as `base::CommandLine` reads it: any case, `--`, `-` or `/`), `install_static` picks `%LOCALAPPDATA%\Ardia WebUI\Chromium`, exits before Crashpad starts if the chosen folder (from any source) resolves into the React Native app's folders (their `User Data` included), can't be created, has any link inside it or a `UserDataDir` policy is set, then holds the folder open (`FILE_LIST_DIRECTORY`, no delete sharing) and hands Chromium its final path; `install_static_unittests` checks its parser against `base::CommandLine`, so neither the profile nor Crashpad ever lands there (`scripts/windows/windows.md`, WebUI pilot) | When the WebUI build gets its own install mode at the cutover |
-| `chromium-win-data-dir-picks-profile.patch` | When the launch runs the GPUI app, `ARDIA_DATA_DIR` picks the profile over `--user-data-dir`, as `crates/ardia-app/src/hosted_desktop` reads it, so a test instance's crash dumps never land in another profile. A folder that can't be made, one whose path is too long, or a `UserDataDir` policy that names another ends the launch before Crashpad starts. With `ArdiaApp.dll` beside the launcher `BREAKPAD_DUMP_LOCATION` is ignored, so dumps always go to `Crashpad` in the profile the engine opens. `host.info` says so with `crashesStayInProfile`. `scripts/windows/engine/tests/test_crash_folder.py` compiles the rule out of this patch and runs it | Never while `ARDIA_DATA_DIR` names a launch's own data folder |
+| `chromium-win-webui-user-data-dir.patch` | In the WebUI shell (a browser process with no `ArdiaApp.dll` beside the launcher and without `--ardia-shell=rnw`; beside the app the switch chooses nothing, since old shortcuts still pass `--ardia-shell=webui` (#18837); a `--type=` child never; the switch read as `base::CommandLine` reads it: any case, `--`, `-` or `/`), `install_static` picks `%LOCALAPPDATA%\Ardia WebUI\Chromium`, exits before Crashpad starts if the chosen folder (from any source) resolves into the React Native app's folders (their `User Data` included), can't be created, has any link inside it or a `UserDataDir` policy is set, then holds the folder open (`FILE_LIST_DIRECTORY`, no delete sharing) and hands Chromium its final path; `install_static_unittests` checks its parser against `base::CommandLine`, so neither the profile nor Crashpad ever lands there (`scripts/build/windows/windows.md`, WebUI pilot) | When the WebUI build gets its own install mode at the cutover |
+| `chromium-win-data-dir-picks-profile.patch` | When the launch runs the GPUI app, `ARDIA_DATA_DIR` picks the profile over `--user-data-dir`, as `crates/app/src/hosted_desktop` reads it, so a test instance's crash dumps never land in another profile. A folder that can't be made, one whose path is too long, or a `UserDataDir` policy that names another ends the launch before Crashpad starts. With `ArdiaApp.dll` beside the launcher `BREAKPAD_DUMP_LOCATION` is ignored, so dumps always go to `Crashpad` in the profile the engine opens. `host.info` says so with `crashesStayInProfile`. `engine/windows/tests/test_crash_folder.py` compiles the rule out of this patch and runs it | Never while `ARDIA_DATA_DIR` names a launch's own data folder |
 | `chromium-win-hosted-page-fills-window.patch` | A window the app path hosts (`g_ardia_win_hosts_normal_windows`) has no rounded page frame or insets: the page fills it | Never while the GPUI app hosts Chromium's page windows on Windows; the `--ardia-shell=webui` shell never sets the hook |
 | `chromium-win-hosted-no-browser-shortcuts.patch` | Chrome's own accelerators are off in hosted windows, so Ctrl+L and the rest reach the app | Never while the app owns the shortcuts of hosted windows |
 | `chromium-win-relaunch-to-app.patch` | A second launch's command line goes to `//ardia/win` instead of Chrome's startup, which would open nothing under `--no-startup-window` | Never while the app opens its own windows under `--no-startup-window` |
@@ -777,12 +777,12 @@ Helium checkouts and `out/Release_GN_win_x64`. With the scripts in a clone of th
 
 ```
 lock() { lockf -k "$AC_LOCK_ROOT/ac-chromium.lockf" "$@" < /dev/null; }
-WIN_CPU=x64 lock scripts/windows/engine/02-gn-args.sh --apply
-WIN_CPU=x64 TARGETS=chrome lock scripts/windows/engine/05-build.sh --apply
-WIN_CPU=x64 lock scripts/windows/engine/06-package.sh --apply
-WIN_CPU=arm64 lock scripts/windows/engine/02-gn-args.sh --apply
-WIN_CPU=arm64 TARGETS=chrome JOBS=16 lock scripts/windows/engine/05-build.sh --apply
-WIN_CPU=arm64 lock scripts/windows/engine/06-package.sh --apply
+WIN_CPU=x64 lock engine/windows/02-gn-args.sh --apply
+WIN_CPU=x64 TARGETS=chrome lock engine/windows/05-build.sh --apply
+WIN_CPU=x64 lock engine/windows/06-package.sh --apply
+WIN_CPU=arm64 lock engine/windows/02-gn-args.sh --apply
+WIN_CPU=arm64 TARGETS=chrome JOBS=16 lock engine/windows/05-build.sh --apply
+WIN_CPU=arm64 lock engine/windows/06-package.sh --apply
 ```
 
 16 jobs held on a 24 GB host once Blink's bindings generators were done (`05-build.sh` runs those first, at 3).

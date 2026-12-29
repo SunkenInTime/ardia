@@ -3,7 +3,7 @@ import { chromium } from "playwright-core";
 import { WebSocketServer, WebSocket } from "ws";
 
 const seed = readFileSync(
-  new URL("../../../crates/ardia-web-demo/src/seed/sites.rs", import.meta.url),
+  new URL("../../../crates/web-demo/src/seed/sites.rs", import.meta.url),
   "utf8",
 );
 const pages = new Map(

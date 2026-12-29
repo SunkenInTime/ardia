@@ -4,7 +4,7 @@
    OnActiveTabChanged(change, selection);
  }
  
-+// Ardia: ArdiaCore (engine/ardiacore) keeps its windows open without tabs.
++// Ardia: ArdiaCore (engine/core) keeps its windows open without tabs.
 +bool (*g_ardia_keeps_window_without_tabs)(
 +    const BrowserWindowInterface* browser) = nullptr;
 +

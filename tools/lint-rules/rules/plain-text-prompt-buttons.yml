@@ -1,7 +1,7 @@
 id: plain-text-prompt-buttons
 language: rust
 severity: error
-message: "A prompt with more than one button takes gpui::PromptButton values, not plain text; use ardia_ui::host::confirmation_prompt or PromptButton::cancel so Esc and the close button answer it"
+message: "A prompt with more than one button takes gpui::PromptButton values, not plain text; use ui::host::confirmation_prompt or PromptButton::cancel so Esc and the close button answer it"
 note: "GPUI makes a plain-text button Cancel only when its text is \"Cancel\", so \"Keep Downloading\" left Esc without an answer on macOS and Windows (#13618). This rule only sees buttons listed in the call as string literals or .as_str(), not a variable or constant."
 files:
   - crates/**/*.rs
